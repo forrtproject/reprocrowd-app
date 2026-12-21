@@ -1,0 +1,28 @@
+{
+  "id": "actions-20261220T205504-9fbc",
+  "task": "actions",
+  "profile": "ok",
+  "argv": [
+    "test"
+  ],
+  "model": "fake-1",
+  "effort": "low",
+  "vetting": {
+    "list_version": "2026-12-19",
+    "requested": "fake-1",
+    "vetted": false
+  },
+  "recipe": {
+    "name": "actions/mossy-lantern",
+    "digest": "sha256:12dd8f4e870742d30232825a47c03f42da241ae0ae76359cb08046caf5fdcd32",
+    "custom_prompt": false
+  },
+  "instructions": "",
+  "prompt": "Fixture prompt",
+  "output": "Fixture output",
+  "output_format": "text",
+  "started_at": "2026-12-20T19:55:04Z",
+  "duration_ms": 54,
+  "exit_code": 0,
+  "schema_version": "1.1"
+}

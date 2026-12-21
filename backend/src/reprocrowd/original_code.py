@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 
 from . import extractor
-from .curation import Curation, canonical_sha256, find_cycle, freeze_targets, load_frozen, target_set_sha256
+from .cycles import find_cycle
+from .curation import Curation, canonical_sha256, freeze_targets, load_frozen, target_set_sha256
 from .errors import conflict, invalid, not_found
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
@@ -354,7 +355,7 @@ def _reference_errors(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, st
         errors += mapping_reference_errors(x, ids, targets)
     for b in [*spec.blockers, *spec.suggested_blockers]:
         errors += blocker_reference_errors(b, ids, targets)
-    if not errors and (cycle := find_cycle(spec.entrypoints)):
+    if not errors and (cycle := find_cycle({e.id: e.depends_on for e in spec.entrypoints})):
         errors.append(f"depends_on: cycle {' → '.join(cycle)}")
     return errors
 

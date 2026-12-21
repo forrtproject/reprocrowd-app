@@ -16,7 +16,7 @@ from .config import CODEX_FILES_ARGS, AgentProfile, expand_argv, isolate_argv, r
 from .errors import ApiError, conflict
 from .package import Package
 from .schemas.jobs import CodegenResult, Job
-from .scripts import Template, agent_prompt, current_template, todo_status
+from .scripts import Template, agent_prompt, agent_prompt_written, current_template, todo_status
 
 
 def agent_profile(name: str | None) -> tuple[str, AgentProfile]:
@@ -101,7 +101,7 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
     first = track_b and attempts.stage(pkg) == "first"
     record = None
     if first:  # the blinded files, the mask and the search; refuses (blinding_leak) before anything is committed
-        boundary, record = blinding.prepare(pkg, boundary, prompt, blind=blind)
+        boundary, record = blinding.prepare(pkg, boundary, prompt, blind=blind, written=agent_prompt_written(pkg, instructions))
     elif track_b:
         record = blinding.Blinding(status="not_blinded", file_mask=boundary.backend, planner_saw_results=blinding.planner_saw_results(pkg),
                                    summary="An informed revision: the comparison had been revealed.")

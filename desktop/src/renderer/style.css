@@ -406,7 +406,12 @@ pre.code-view .ln.todo { background: var(--caution-strong); }
 .gen-row label.inline { flex-direction: row; align-items: center; }
 .gen-row textarea { width: 100%; }
 .log-head { display: flex; gap: 8px; align-items: baseline; border-top: 1px solid var(--border); padding-top: 6px; }
-.log-head h4 { margin: 4px 0; }
+.log-head h4 { margin: 4px 0; flex-shrink: 0; }
+.log-head .muted { overflow-wrap: anywhere; }
+button.model-benchmark { padding: 0; font: inherit; background: none; border: 0; text-decoration: underline dotted; text-underline-offset: 3px; }
+button.model-benchmark:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.benchmark-note { width: min(390px, 90vw); padding: 16px; background: var(--panel); color: var(--ink); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow); font-size: 14px; line-height: 1.5; text-align: left; white-space: normal; }
 .events { flex: 1; min-height: 160px; overflow: auto; margin: 0; background: var(--code-bg); border: 1px solid var(--border); border-radius: 5px; padding: 6px 6px 6px 10px; list-style: none; font: 12px/1.45 var(--mono); }
 .events li { padding: 1px 0; white-space: pre-wrap; word-break: break-word; }
 .ev-tool_result { color: var(--muted); }
@@ -724,3 +729,46 @@ button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-bl
 #problem-banner details summary { cursor: pointer; margin: 4px 0; }
 #problem-banner pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 30vh; overflow: auto; background: var(--code-bg); padding: 8px; border-radius: 6px; margin: 4px 0 8px; }
 #problem-banner .pb-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+
+/* A paper's checks share source controls but retain their own evidence. */
+.paper-home { padding: 18px 0 42px; overflow-wrap: anywhere; }
+.paper-home .paper-header { display: flex; justify-content: space-between; gap: 1rem; align-items: center; margin: 12px 0; }
+.paper-header button { flex-shrink: 0; }
+.paper-home :is(h1,h2) { margin: 0; }
+.paper-home p { margin: 5px 0; }
+.paper-home .materials { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem; padding: 16px 20px; }
+.materials button { margin: 4px 4px 0 0; }
+.paper-home .check-list { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; }
+.check-card { display: flex; flex-direction: column; padding: 18px; gap: 12px; }
+.check-card h3 { margin: 0; font-size: 19px; color: var(--accent); }
+.check-result { border-top: 1px solid var(--border); padding-top: 12px; }
+.check-card .actions { margin-top: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+#paper-notice { color: var(--accent); min-height: 1.4em; }
+.assessment { max-width: 860px; margin: 24px auto; }
+@media (max-width: 850px) {
+  .paper-home .check-list { grid-template-columns: 1fr; }
+  .check-card { display: grid; grid-template-columns: 1fr 1fr; }
+  .check-card .actions { grid-column: 1 / -1; }
+  .check-result { border: 0; padding: 0; }
+}
+
+#paper-btn, #library-btn { white-space: nowrap; flex: none; }
+@media (max-width: 1150px) {
+  .paper-home { padding-top: 0; }
+  .paper-home .check-list { gap: 10px; }
+  .check-card { padding: 12px; gap: 6px; }
+  .paper-home .materials { padding: 10px 14px; }
+  .paper-home .paper-header { margin: 8px 0; }
+}
+@media (max-width: 1400px) {
+  .view-package header { flex-wrap: wrap; row-gap: 6px; }
+  .view-package .package-heading { flex: 1 1 180px; }
+  .view-package #route { order: 2; flex: 1 0 100%; }
+}
+.dlg-new .track-choices:has(input:checked) .empty-choice { display: none; }
+.dlg-new .nd-error { scroll-margin-block: 1rem; }
+.assessment details { margin: 10px 0; overflow-wrap: anywhere; }
+@media (max-height: 740px) {
+  .dlg-new form { gap: 4px; }
+  .dlg-new h3, .dlg-new menu { margin: 0; }
+}

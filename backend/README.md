@@ -19,6 +19,16 @@ cp config.example.toml ~/.config/reprocrowd/config.toml   # optional; the file s
 uv run rc serve                                            # http://127.0.0.1:8770/docs
 ```
 
+Or install directly from Git without cloning (append `@v<version>` before `#subdirectory=backend` to pin a release):
+
+```sh
+uv tool install "git+https://github.com/forrtproject/reprocrowd-app.git#subdirectory=backend"
+# include the `server` extra if you also want `rc serve`:
+uv tool install "reprocrowd[server] @ git+https://github.com/forrtproject/reprocrowd-app.git#subdirectory=backend"
+# or add to a Python project:
+uv add "git+https://github.com/forrtproject/reprocrowd-app.git#subdirectory=backend"
+```
+
 In another terminal with the same environment activated, the commands below illustrate individual steps.
 AI commands can send paper text or other project material to the configured provider. Check permission
 before using them. Review the report and ZIP before submission. A local paper or supplement requires
@@ -110,19 +120,44 @@ To use the same commands from an agent, copy or link the
 [reprocrowd skill folder](../.agents/skills/reprocrowd/) into your agent's skills folder.
 See the [workflow contract](../docs/contracts.md#automated-workflow).
 
-### One paper, both tracks
+### One paper, three checks
 
-A paper folder holds a paper's Track A and Track B packages side by side, so that one command runs every check, also
-over many papers:
+Start with the checks you have materials for. If only the article and scripts are available, you can
+request the descriptive model assessment on its own. Add the data later to run an independent recreation.
+Choose checks explicitly with repeated `--check` options or save the selection with `paper select`.
 
 ```sh
-rc paper create papers/smith-2020 --id 10.1234/abcd          # paper.json + original_code/ (Track A) + recreation/ (Track B)
+rc paper create papers/smith-2020 --id 10.1234/abcd --check descriptive
 rc paper fulltext papers/smith-2020 smith-2020.jats.xml      # into both packages, parsed in both (a PDF: --convert docling)
+rc paper input papers/smith-2020 code/ --role code           # author workspace only
+rc paper run papers/smith-2020 --check descriptive           # opts in to a model call
 rc paper input papers/smith-2020 data.csv                    # into both packages
-rc paper input papers/smith-2020 code/ --role code           # Track A only
+rc paper select papers/smith-2020 --check descriptive --check recreation
+rc paper run papers/smith-2020 --check descriptive --check recreation
+rc paper select papers/smith-2020 --check computational --check recreation --check descriptive
 rc original-code discover smith-2020-original-code           # set up Track A as usual (rc original-code …)
 rc paper run papers/* --allow-execution --descriptive        # Track A, Track B, descriptive check; one JSON entry per paper
 rc paper show papers/smith-2020                              # both packages, and whether each recorded result is current
+```
+
+A bare `rc paper run PATH` uses the selected execution workflows (both by default). Opt in to descriptive
+assessment per invocation with `--check descriptive` or add it to the workflows with `--descriptive`.
+Execution needs separate consent. Run outcomes use the check keys `computational`, `descriptive` and
+`recreation`. Package references still use `original_code` and `recreation`. Add mixed folders or ZIPs with
+`--role code` and share only study data separately. The same operations are available in Python.
+
+```python
+from reprocrowd import Workspace
+
+ws = Workspace()
+root = "papers/second-study"
+ws.create_paper(root, checks=["descriptive"])
+ws.add_paper_fulltext(root, "article.md")
+ws.add_paper_input(root, "analysis.py")
+ws.select_checks(root, ["descriptive", "recreation"])
+ws.add_paper_input(root, "data.csv")
+print(ws.run_paper(root, checks=["descriptive", "recreation"]))  # calls models, pauses before execution
+print(ws.paper(root).checks)
 ```
 
 `rc paper run` skips a track whose result is current, and resumes a paused pass. It exits 0 when everything is
@@ -166,6 +201,14 @@ Several configurations can be used in one process, for example to compare models
 from reprocrowd import Workspace, load_settings
 
 workspaces = [Workspace(load_settings(path)) for path in ("opus.toml", "codex.toml")]
+```
+
+To try a recipe without changing a package, extract from a parsed paper outside it. Only the call's record is written, to
+`experiment/llm-calls/`; the result holds the answer, the items read from it and those rejected:
+
+```python
+result = ws.extract(pkg.path / text.path, "experiment", recipe="targets/coastal-island")   # or the default, targets/linen-lantern
+print(len(result.items), [r.errors for r in result.rejected])
 ```
 
 Configurations with the same `registry` see the same packages. Failed steps raise `reprocrowd.ApiError`, whose `code` is the one the HTTP API reports;

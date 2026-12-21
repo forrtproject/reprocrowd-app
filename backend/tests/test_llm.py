@@ -6,7 +6,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
-from reprocrowd import llm, providers
+from reprocrowd import llm, providers, recipes
 from reprocrowd.schemas.common import LlmCall
 
 
@@ -20,7 +20,7 @@ def test_custom_prompt_preserves_instructions_and_only_counts_real_placeholders(
 
 def _call(output: str, fmt: str) -> LlmCall:
     return LlmCall(id="x", task="targets", profile="opencode", argv=[], model="m", effort="",
-                   template="default", instructions="", prompt="p", output=output, output_format=fmt,
+                   recipe=recipes.default("targets").use(), instructions="", prompt="p", output=output, output_format=fmt,
                    started_at=datetime.now(timezone.utc), duration_ms=1)
 
 
@@ -70,7 +70,7 @@ def test_calls_in_the_same_second_get_their_own_folders(tmp_path, monkeypatch):
     monkeypatch.setattr(llm.time, "strftime", lambda fmt: "20260101T000000")
     suffixes = iter(["abcd", "abcd", "ef01"])
     monkeypatch.setattr(llm.secrets, "token_hex", lambda n: next(suffixes))
-    first, second = llm._new_call_folder(pkg, "reconcile"), llm._new_call_folder(pkg, "reconcile")
+    first, second = llm._new_call_folder(pkg.root, "reconcile"), llm._new_call_folder(pkg.root, "reconcile")
     assert [c for c, _ in (first, second)] == ["reconcile-20260101T000000-abcd", "reconcile-20260101T000000-ef01"]
     assert first[1].is_dir() and second[1].is_dir()
 

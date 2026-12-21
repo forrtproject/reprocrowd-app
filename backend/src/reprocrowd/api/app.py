@@ -371,9 +371,24 @@ def create_package(body: M.PackageCreate, response: Response):
           responses=errors("paper_exists", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "no_identifier",
                            "openalex_not_found", "openalex_failed"))
 def create_paper(body: M.PaperCreate, response: Response):
-    out = Workspace().create_paper(body.path, body.identifier, fetch_metadata=body.fetch_metadata)
+    out = Workspace().create_paper(body.path, body.identifier, fetch_metadata=body.fetch_metadata, checks=body.checks, starts_over=body.starts_over)
     created(response, "/v1/papers?" + urlencode({"path": out.path}))
     return out
+
+
+@api.put("/papers/checks", tags=["papers"], response_model=papers.PaperSummary, summary="Choose checks without starting them",
+         responses=errors("not_found", "paper_invalid", "path_not_allowed"))
+def select_checks(body: M.PaperChecks):
+    return Workspace().select_checks(body.path, body.checks)
+
+
+@api.post("/papers/inputs", tags=["papers"], status_code=201, response_model=dict[str, list[Resource]],
+          summary="Add study inputs to both packages or scripts to original code only",
+          responses=errors("not_found", "paper_invalid", "path_not_allowed", "invalid_path", "not_a_file", "invalid_archive",
+                           "archive_too_large", "directory_too_large", "directory_empty", "invalid_filename", "request_invalid",
+                           "job_running", "package_read_only"))
+def paper_input(path: Annotated[str, Query(min_length=1)], body: M.InputCreate):
+    return Workspace().add_paper_input(path, body.path, role=body.role, note=body.note, unpack=body.unpack)
 
 
 @api.get("/papers", tags=["papers"], response_model=papers.PaperSummary, summary="A paper folder and the result of each track",
@@ -403,6 +418,7 @@ def list_packages(page: Paged):
             continue  # folder gone; still registered
     listed = []
     for p, summary in page(out):  # only the requested page reads its records
+        summary["paper_path"] = papers.linked_root(p, summary["track"])
         if summary["version"].access in ("unsupported", "newer"):  # its records may not be readable
             listed.append(summary)
             continue
@@ -415,7 +431,8 @@ def list_packages(page: Paged):
 
 @api.get("/packages/{pkg}", tags=["packages"], response_model=M.PackageSummary, summary="Get a package", responses=errors("not_found", "package_missing"))
 def get_package(pkg: AnyPkg):
-    return pkg.summary()
+    summary = pkg.summary()
+    return {**summary, "paper_path": papers.linked_root(pkg, summary["track"])}
 
 
 @api.get("/packages/{pkg}/manifest", tags=["packages"], summary="The package's datapackage.json", response_model=dict[str, Any])
@@ -736,7 +753,7 @@ def acquire_preview(pkg: Pkg, body: M.AcquireCreate):
 def curation_routes(kind: str, fields: type, view: type, patch_model: type, blinded_view: type | None = None) -> None:
     noun = kind[:-1]
     base = f"/packages/{{pkg}}/{kind}"
-    run_errors = errors("not_found", "unknown_ids", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
+    run_errors = errors("not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
     FileModel = curation.CURATIONS[kind].file_model
     Views = Literal["effective", "raw", "blinded"] if blinded_view else Literal["effective", "raw"]
@@ -767,22 +784,24 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
         return page(curation.Curation(pkg, kind).load().llm_runs)
 
     @api.post(base + "/runs", tags=[kind], status_code=201, response_model=LlmRunModel, summary=f"Extract {kind} with an LLM",
-              description="Runs the default (or a custom) prompt over the extraction (or a scope of it) with a configured profile. "
+              description="Runs a recipe's prompt (the task's default recipe unless `recipe` names another), or a custom one, over the extraction (or a scope of it) with a configured profile. "
                           "Items that fail validation are kept in the run's `rejected` list; the call itself fails only if the "
                           "output has no usable JSON (`llm_output_invalid`).", responses=run_errors)
     def create_run(pkg: Pkg, body: M.RunCreate, response: Response):
         run = curation.Curation(pkg, kind).generate(body.extraction, Scope(body.scope.sections, body.scope.items),
-                                                    instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model)
+                                                    instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
+                                                    recipe=body.recipe)
         created(response, f"/v1/packages/{pkg.id}/{kind}/runs/{run.id}")
         return run
 
     @api.post(base + "/runs:preview", tags=[kind], response_model=M.PromptPreview, summary=f"Show the prompt of a {noun} extraction",
               description=f"Takes the body of `POST …/{kind}/runs` and returns what would be sent. Runs nothing and stores nothing.",
-              responses=errors("not_found", "unknown_ids", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
+              responses=errors("not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
     def preview_run(pkg: Pkg, body: M.RunCreate):
         c = curation.Curation(pkg, kind)
-        text = c.render_prompt(body.extraction, Scope(body.scope.sections, body.scope.items), instructions=body.instructions, prompt=body.prompt)
-        return _llm_preview(text, body.profile, schema=c.output_schema, model=body.model)
+        text = c.render_prompt(body.extraction, Scope(body.scope.sections, body.scope.items), instructions=body.instructions, prompt=body.prompt,
+                               recipe=body.recipe)
+        return _llm_preview(text, body.profile, schema=c.recipe(body.recipe).schema, model=body.model)
 
     @api.get(base + "/runs/{run}", tags=[kind], response_model=LlmRunModel, summary="Get an LLM run", responses=errors("not_found"))
     def get_run(pkg: Pkg, run: str):
@@ -839,7 +858,7 @@ def import_targets(pkg: Pkg, body: M.TargetsImport):
 @api.post("/packages/{pkg}/targets:freeze", tags=["targets"], response_model=ResultsSchema, summary="Freeze the enabled targets",
           description="Writes `results_schema.json` from the enabled targets, without actions or a master script. In an original-code "
                       "package, confirmations of extraction mappings that were given for other targets are cleared.",
-          responses=errors("job_running"))
+          responses=errors("job_running", "invalid_reference"))
 def freeze_targets(pkg: Pkg):
     return curation.freeze_targets(pkg)
 
@@ -987,7 +1006,7 @@ def get_script(pkg: Pkg):
                      "`analysis_plan.json`, `results_schema.json`, the template's files and README.md. Returns 201 the first "
                      "time, 200 when replacing. Files edited since they were generated (e.g. by the agent) are "
                      "protected: `on_modified` = refuse (409), keep (regenerate the rest) or overwrite.",
-         responses={201: {"model": M.ScriptResult, "description": "created"}, **errors("track_mismatch", "unknown_template", "nothing_to_script", "script_modified")})
+         responses={201: {"model": M.ScriptResult, "description": "created"}, **errors("track_mismatch", "unknown_template", "nothing_to_script", "script_modified", "invalid_reference")})
 def put_script(pkg: Pkg, body: M.ScriptRequest, response: Response):
     out = scripts.write(pkg, body.template, body.on_modified)
     if out["created"]:

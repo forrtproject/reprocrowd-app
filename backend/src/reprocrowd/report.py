@@ -1,6 +1,7 @@
 """The local reproduction report and its shareable archive edition."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from datetime import datetime
@@ -12,13 +13,14 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
 from . import attempts, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
-from .errors import conflict
+from .errors import ApiError, conflict
 from .figures import listing as figure_listing
-from .package import Package, atomic_write
+from .package import Package, atomic_write, dump_json
 from .providers import model_label
 from . import vetted_models
 from .run import RESULTS, comparison, frozen_targets
-from .schemas.common import now
+from .schemas import schema_path
+from .schemas.common import ModelBenchmark, now
 from . import provenance
 from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
@@ -709,13 +711,18 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     first_jobs = [j for j in attempts_file.attempts[0].agent_jobs if j.status != "not_started"] if attempts_summary else []
     attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
                              first_jobs[-1].blinding if first_jobs else None)
+    assistants = [j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else []
+    snapshots = [x["vetting"] for x in llm_runs]
+    snapshots.extend(j.vetting for j in [context.get("codegen"), *assistants] if j)
+    snapshots.extend(a.provenance.vetting for a in (interp, desc) if a)
+    has_benchmark = any(isinstance(s, ModelBenchmark) and s.benchmark for s in snapshots)
     return template_env().get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets},
         plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
-        assistants=[j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else [],
+        assistants=assistants, has_benchmark=has_benchmark,
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
         interpretation_prompt_problem=interpretation.saved_prompt(pkg, interp)[1] if interp is not None else None,
@@ -789,6 +796,18 @@ def _inventory(m) -> list[dict[str, Any]]:
     return out
 
 
+def _write_export(pkg: Package, m: Manifest, name: str, rel: str, data: Any, *, schema: str) -> None:
+    """Write an export record the archive is built with. One that comes out byte for byte the same keeps its entry in the
+    file list, ``added_at`` included: the archive's basis covers every entry, so an unchanged package keeps the basis of
+    its last ZIP even when the next build fails (#246)."""
+    raw, old, path = dump_json(data), m.get(name), pkg.path(rel)
+    if (old is not None and old.path == rel and old.jsonSchema == schema_path(schema) and old.reprocrowd.kind == "export"
+            and old.hash == "sha256:" + hashlib.sha256(raw).hexdigest() and path.is_file() and path.read_bytes() == raw):
+        pkg.ensure_schema(m, schema)
+        return
+    pkg.write_json(m, name, rel, data, schema=schema, meta=OtherMeta(kind="export", added_at=now()))
+
+
 def write_archive(pkg: Package) -> ArchiveInfo:
     jobs.ensure_idle(pkg)
     # one lock from the checks to the archive's record: a resource registered meanwhile (another request) would be in the
@@ -822,20 +841,29 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             entries = [InputEntry(path=r.path, role=r.reprocrowd.role, note=r.reprocrowd.note, used=r.reprocrowd.used,
                                   archive=m.get(r.reprocrowd.archive).path if r.reprocrowd.archive and m.get(r.reprocrowd.archive) else None)
                        for r in m.by_kind("input")]
-            pkg.write_json(m, "inputs-list", "inputs.json", InputsList(inputs=entries), schema="inputs", meta=OtherMeta(kind="export", added_at=now()))
+            _write_export(pkg, m, "inputs-list", "inputs.json", InputsList(inputs=entries), schema="inputs")
         with pkg.edit() as m:
             pkg.ensure_schema(m, "licenses")
         licenses = licensing.license_map(pkg)  # which licence applies to which file, including the schema copy just added
         with pkg.edit() as m:
-            pkg.write_json(m, "licenses", licensing.FILE, licenses.model_dump(mode="json"), schema="licenses", meta=OtherMeta(kind="export", added_at=now()))
+            _write_export(pkg, m, "licenses", licensing.FILE, licenses.model_dump(mode="json"), schema="licenses")
         targets = frozen_targets(pkg)
         if v is not None:
             spec = original_code.load_spec(pkg)
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
         else:
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
-        return publication_archive.build(pkg, m, targets, plan,
-                                         lambda paper, exported: render_html(pkg, paper=paper, exported=exported), patch=patch)
+        try:
+            return publication_archive.build(pkg, m, targets, plan,
+                                             lambda paper, exported: render_html(pkg, paper=paper, exported=exported), patch=patch)
+        except ApiError as error:
+            # A refusal (a verbatim passage, a copy of a local-only file, a file that can't be checked) would refuse the
+            # earlier ZIP too, for instance after an update made a check stricter: withdraw its record so it can't be shared.
+            # A failure of the build itself (500) leaves the earlier ZIPs as they were.
+            if error.status == 409:
+                with pkg.edit() as current:
+                    current.reprocrowd.archive = None
+            raise
 
 
 def require_archive_matches(pkg: Package) -> Path:

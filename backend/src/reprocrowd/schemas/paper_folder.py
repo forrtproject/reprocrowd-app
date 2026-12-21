@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .badges import BadgeKind
 from .common import Identifier
 from .manifest import unsafe_parts
 
@@ -27,3 +28,11 @@ class PaperFile(BaseModel):
         if not name or name == "." or "/" in name or "\\" in name or unsafe_parts([name]):
             return None
         return root / name
+
+
+class PaperChecks(BaseModel):
+    """Local preferences beside paper.json. Never part of either package or consent for a run."""
+
+    model_config = {"extra": "forbid"}
+    schema_version: Literal["1"] = "1"
+    checks: list[BadgeKind] = Field(default=["computational", "recreation"], min_length=1)

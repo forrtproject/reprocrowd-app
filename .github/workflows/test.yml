@@ -24,7 +24,8 @@ jobs:
         if: github.event_name == 'pull_request'
         id: filter
         with:
-          # backend: its tests also read docs/contracts.md and the app's example packages.
+          predicate-quantifier: 'some-with-excludes'
+          # backend: its tests also read docs/contracts.md and the app's example packages; pure docs under backend/ are excluded.
           # desktop: the app is built with the backend's shipped configuration and profile schema, and its tests check the API version.
           filters: |
             shared: &shared
@@ -33,12 +34,15 @@ jobs:
             backend:
               - *shared
               - 'backend/**'
-              - 'docs/**'
+              - '!backend/README.md'
+              - '!backend/docs/**'
+              - 'docs/contracts.md'
               - 'desktop/resources/examples/**'
             desktop:
               - *shared
               - 'desktop/**'
-              - 'backend/**'
+              - 'backend/src/**'
+              - 'backend/schemas/**'
             sandbox:
               - '.github/workflows/test.yml'
               - '.github/actions/setup-backend/**'
@@ -76,7 +80,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          fetch-depth: 0  # the frozen-schema check compares with the base branch
+          fetch-depth: 0  # the check of frozen schemas and published recipes compares with the base branch
       - uses: ./.github/actions/setup-backend
       - run: uv run --project backend reprocrowd-schemas check backend
       - name: Frozen schemas are never changed or removed
@@ -88,6 +92,18 @@ jobs:
           changed=$(git diff --name-only --diff-filter=MDRT "$base" HEAD -- backend/schemas/frozen)
           if [ -n "$changed" ]; then
             echo "::error::A frozen schema describes packages already written with that version; bump the version instead of changing it:"
+            echo "$changed"
+            exit 1
+          fi
+      - name: Records of published recipes are never changed or removed
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          base=$(git merge-base "origin/$BASE_REF" HEAD)
+          changed=$(git diff --name-only --diff-filter=MDRT "$base" HEAD -- backend/src/reprocrowd/recipes/published)
+          if [ -n "$changed" ]; then
+            echo "::error::A published recipe never changes, and its codename is never used again; add a new recipe instead:"
             echo "$changed"
             exit 1
           fi

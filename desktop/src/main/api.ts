@@ -18,7 +18,7 @@ import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "
 import { get, post, request, ResponseType, ServiceError } from "./service";
 import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
-import type { PackageTrack, RunIsolationStatus } from "../renderer/types";
+import type { Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
 const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo", "/v1/run-isolation", "/v1/descriptive-budgets"]);
@@ -169,6 +169,7 @@ export interface TextProgress { step: number; steps: number; label: string; elap
  * was done.
  */
 export class Progress {
+  workspace = "";
   private i = -1;
   private since = Date.now();
   cancelled = false;
@@ -185,7 +186,7 @@ export class Progress {
   }
   snapshot(): TextProgress {
     const i = Math.max(this.i, 0);
-    return { step: i + 1, steps: this.plan.length, label: STEPS[this.plan[i]], elapsed: Date.now() - this.since, cancelling: this.cancelled };
+    return { step: i + 1, steps: this.plan.length, label: this.workspace + STEPS[this.plan[i]], elapsed: Date.now() - this.since, cancelling: this.cancelled };
   }
 }
 
@@ -433,70 +434,80 @@ export function makeApi(wc: WebContents) {
     zenodoRecords: async (doi: string) => get<any[]>("/v1/zenodo/records", { doi, sandbox: loadSettings().zenodo.sandbox }, 20_000),
     pilotRecords: async (doi: string) => get<any[]>("/v1/github-pilots/records", { doi, repo: loadSettings().github.repo }, 20_000),
     /** `beside`: a package to put the new one next to. */
-    suggestFolder: async (name: string, beside?: string) => (beside ? suggestFolder(name, path.dirname((await summary(beside)).path)) : suggestFolder(name)),
+    suggestFolder: async (name: string, beside?: string) => {
+      if (!beside) return suggestFolder(name);
+      const entry = await summary(beside);
+      return suggestFolder(name, path.dirname(entry.paper_path ?? entry.path));
+    },
     chooseFolder: async (defaultPath?: string) => {
       const r = await dialog.showOpenDialog(win(), { title: "Folder for the package", defaultPath, properties: ["openDirectory", "createDirectory"] });
       return r.canceled ? null : r.filePaths[0];
     },
-    /** A package for the paper's DOI, with its JATS XML retrieved and parsed. Undone if that fails. */
-    createPackage: (opts: { doi: string; folder: string; track?: PackageTrack; startsOver?: string }) => track(["create", "metadata", "locate", "download", "parse"], async (p) => {
-      const doi = normalizeDoi(opts.doi);
-      if (!doi) throw new Error("A DOI is needed: the paper's JATS XML is found through it.");
-      const target = path.resolve(opts.folder);
-      const existed = fs.existsSync(target);
-      if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
-      p.to("create");
-      const created = (await request("POST", "/v1/packages", { json: { path: target, identifier: doi, track: opts.track ?? "recreation", starts_over: opts.startsOver }, timeout: 60_000 })).data as any;
-      try {
-        p.to("metadata");
-        await request("POST", `/v1/packages/${enc(created.id)}/metadata`, { json: {}, timeout: 60_000 });
-        await ensureText(created.id, p);
-        p.check(); // cancelled during the last step: undone all the same
-      } catch (e) {
-        await request("DELETE", `/v1/packages/${enc(created.id)}`).catch(() => {});
-        if (existed) for (const f of fs.readdirSync(target)) fs.rmSync(path.join(target, f), { recursive: true, force: true });
-        else fs.rmSync(target, { recursive: true, force: true });
-        throw e;
-      }
-      return { id: created.id as string };
-    }),
     /** Detect a DOI in a local paper file (PDF metadata/opening pages, DOCX, Markdown) before creating a package. */
     detectDoi: async (filePath: string) => post<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("/v1/fulltexts:detect-doi", { path: filePath }, 15_000),
-    /** A package from a local paper file (PDF, DOCX or Markdown), with its text parsed (a PDF converted with Docling
-     * when it is installed). An optional DOI links the paper and fetches OpenAlex metadata. `notes`: what the user
-     * should know about the text or metadata, e.g. that Docling failed, so the PDF's tables came out as plain text. */
-    createPackageFromFile: (opts: { path: string; folder: string; track?: PackageTrack; doi?: string; startsOver?: string }) => {
-      const rawDoi = opts.doi?.trim() ?? "";
-      const doi = rawDoi ? normalizeDoi(rawDoi) : "";
-      if (rawDoi && !doi) return Promise.reject(new Error(`“${rawDoi}” doesn't look like a DOI (10.xxxx/…).`));
-      const steps: Step[] = doi ? ["create", "metadata", "upload", "convert", "extract"] : ["create", "upload", "convert", "extract"];
-      return track(steps, async (p) => {
+    paper: (folder: string) => get<Paper>("/v1/papers", { path: folder }, LONG),
+    selectChecks: async (folder: string, checks: Check[]) =>
+      (await request("PUT", "/v1/papers/checks", { json: { path: folder, checks }, timeout: LONG })).data,
+    paperInputs: async (folder: string, role: "code" | "data", directory: boolean) => {
+      const r = await dialog.showOpenDialog(win(), { title: role === "code" ? "Authors’ scripts" : "Study data",
+        properties: directory ? ["openDirectory"] : ["openFile", "multiSelections"] });
+      if (r.canceled) return [];
+      const added: string[] = [];
+      for (const file of r.filePaths) {
+        try {
+          const result = await request("POST", "/v1/papers/inputs", { query: { path: folder }, json: { path: file, role }, timeout: LONG });
+          const shared = "recreation" in (result.data as object);
+          added.push(path.basename(file) + (shared ? " · study inputs" : " · author workspace only"));
+        } catch (e) {
+          throw new Error([...added, (e as Error).message].join("\n"));
+        }
+      }
+      return added;
+    },
+    createPaper: (opts: NewPaper) => {
+      const doi = normalizeDoi(opts.doi ?? "");
+      if (!doi && (opts.doi || !opts.path)) throw new Error("Enter a DOI (10.xxxx/…).");
+      const prepare: Step[] = opts.path ? ["upload", "convert", "extract"] : ["locate", "download", "parse"];
+      const steps: Step[] = doi ? ["metadata", ...prepare] : prepare;
+      return track(["create", ...steps, ...steps], async (p) => {
         const target = path.resolve(opts.folder);
         const existed = fs.existsSync(target);
-        if (existed && fs.readdirSync(target).length) throw new Error(`${target} isn't empty; choose another folder.`);
         p.to("create");
-        const created = (await request("POST", "/v1/packages", { json: { path: target, ...(doi ? { identifier: doi } : {}), track: opts.track ?? "recreation", starts_over: opts.startsOver }, timeout: 60_000 })).data as any;
-        const notes: string[] = [];
+        const paper = await post<Paper>("/v1/papers", { path: target, identifier: doi || undefined, checks: opts.checks, starts_over: opts.startsOver }, 60_000);
+        const packages = Object.values(paper.packages);
+        const notes = new Set<string>();
         try {
-          if (doi) {
-            p.to("metadata");
-            try {
-              await request("POST", `/v1/packages/${enc(created.id)}/metadata`, { json: {}, timeout: 60_000 });
-            } catch (e) {
-              notes.push(`Could not fetch OpenAlex metadata for ${doi} (${(e as Error).message}). The DOI is linked and you can retry later.`);
+          for (const item of packages) {
+            if (!item) throw new Error("A newly created workspace is missing.");
+            p.workspace = item === paper.packages.original_code ? "Author workspace · " : "Recreation · ";
+            const base = `/v1/packages/${enc(item.id)}`;
+            if (doi) {
+              p.to("metadata");
+              try {
+                await post(base + "/metadata", {}, 60_000);
+              } catch (e) {
+                if (!opts.path) throw e;
+                notes.add(`Could not fetch OpenAlex metadata for ${doi} (${(e as Error).message}). You can retry later.`);
+              }
             }
+            if (opts.path) {
+              p.to("upload");
+              await post(base + "/fulltexts", { path: opts.path, name: "ft-local", document_role: "article" }, 300_000);
+            }
+            await ensureText(item.id, p, (msg) => notes.add(msg));
+            p.check();
           }
-          p.to("upload");
-          await request("POST", `/v1/packages/${enc(created.id)}/fulltexts`, { json: { path: opts.path, name: "ft-local", document_role: "article" }, timeout: 300_000 });
-          await ensureText(created.id, p, (msg) => notes.push(msg));
-          p.check();
         } catch (e) {
-          await request("DELETE", `/v1/packages/${enc(created.id)}`).catch(() => {});
-          if (existed) for (const f of fs.readdirSync(target)) fs.rmSync(path.join(target, f), { recursive: true, force: true });
-          else fs.rmSync(target, { recursive: true, force: true });
+          for (const item of packages) if (item) {
+            await request("DELETE", `/v1/packages/${enc(item.id)}`).catch(() => {});
+            fs.rmSync(item.path, { recursive: true, force: true });
+          }
+          fs.rmSync(path.join(target, "paper-checks.json"), { force: true });
+          fs.rmSync(path.join(target, "paper.json"), { force: true });
+          if (!existed && !fs.readdirSync(target).length) fs.rmdirSync(target);
           throw e;
         }
-        return { id: created.id as string, notes };
+        return { folder: paper.path, notes: [...notes] };
       });
     },
     /** What the window's creation or opening of a package is doing (null when there is none): for its progress bar. */
@@ -518,19 +529,35 @@ export function makeApi(wc: WebContents) {
       return r.canceled ? null : r.filePaths[0];
     },
     adoptFolder: async () => {
-      const r = await dialog.showOpenDialog(win(), { title: "Open a package folder (with datapackage.json)", properties: ["openDirectory"] });
+      const r = await dialog.showOpenDialog(win(), { title: "Open a paper or package folder", properties: ["openDirectory"] });
       if (r.canceled) return null;
       const dir = r.filePaths[0];
-      if (!fs.existsSync(path.join(dir, "datapackage.json"))) throw new Error(`${dir} has no datapackage.json, so it isn't a ReproCrowd package.`);
-      const known = (await get<any[]>("/v1/packages")).find((p) => norm(p.path) === norm(dir));
-      if (known) return known.id as string;
-      if (!(await confirmToolSettings(win(), dir))) return null;
-      return ((await request("POST", "/v1/packages", { json: { path: dir, adopt: true } })).data as any).id as string;
+      const paper = fs.existsSync(path.join(dir, "paper.json")) && !fs.existsSync(path.join(dir, "datapackage.json"))
+        ? await get<Paper>("/v1/papers", { path: dir }, LONG) : null;
+      const folders = paper ? Object.values(paper.folders) : [dir];
+      const known = await get<any[]>("/v1/packages");
+      const pending = folders.filter((folder) => !known.some((p) => norm(p.path) === norm(folder)));
+      if (!folders.length) throw new Error("This paper lists no usable workspace folders.");
+      for (const folder of pending) {
+        if (!fs.existsSync(path.join(folder, "datapackage.json"))) throw new Error(`${folder} has no datapackage.json. Choose a paper or package folder.`);
+        if (!(await confirmToolSettings(win(), folder))) return null;
+      }
+      let entry = known.find((p) => norm(p.path) === norm(dir));
+      for (const folder of pending) {
+        const item = await post<{ id: string }>("/v1/packages", { path: folder, adopt: true });
+        if (!paper) entry = await summary(item.id);
+      }
+      if (paper) return { paper: paper.path };
+
+      return entry.paper_path ? { paper: entry.paper_path } : entry.id as string;
     },
     removePackage: async (id: string) => {
       await request("DELETE", `/v1/packages/${enc(id)}`);
     },
-    revealPackage: async (id: string) => shell.showItemInFolder(path.join((await summary(id)).path, "datapackage.json")),
+    revealPackage: async (id: string) => {
+      const entry = await summary(id);
+      shell.showItemInFolder(entry.paper_path ? path.join(entry.paper_path, "paper.json") : path.join(entry.path, "datapackage.json"));
+    },
     openPackage: async (id: string) => {
       await summary(id); // exists
       bindPackage(wc, id);
@@ -649,7 +676,7 @@ export function makeApi(wc: WebContents) {
     info: async () => {
       const s = await summary();
       const doi = s.identifiers?.doi ?? (s.identifier?.scheme === "doi" ? s.identifier.value : "");
-      return { key: s.id, title: s.title ?? path.basename(s.path), doi, folder: s.path, apiUrl: backend.status().url ?? "" };
+      return { key: s.id, title: s.title ?? path.basename(s.paper_path ?? s.path), doi, folder: s.path, apiUrl: backend.status().url ?? "" };
     },
     connect: () => track(["open", "locate", "download", "parse", "metadata"], async (p) => {
       p.to("open");

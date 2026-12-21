@@ -37,6 +37,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 | `backend/schemas/*.schema.json` | **Yes** — never hand-edit | Run `uv run --project backend reprocrowd-schemas export backend` (or `npm run schemas` in `desktop/`) and verify with `uv run --project backend reprocrowd-schemas check backend` |
 | `backend/schemas/config-profiles.json` | **Yes** — never hand-edit | Written by the same `export` from the profile models in `config.py`; the desktop app is built with it and with `backend/src/reprocrowd/default-config.toml` (edit that one by hand) |
 | `backend/schemas/frozen/<name>/<version>.schema.json` | **Yes** — written once by `export` for each new version, never edited or removed (CI checks) | Change a stored file's shape → bump its `schema_version` (prompt formats: their version in `SCHEMAS`) and run `export`; `check` fails on a shape change without a bump |
+| `backend/src/reprocrowd/recipes/published/<task>/<codename>.json` | **Yes** — written once by `export` for each new extraction recipe, never edited or removed (CI checks) | Change a target or action prompt, its answer format or its adapter → add a new recipe with a new codename (see `recipes/__init__.py`); `check` fails when a published one changed |
 | `backend/docs/schemas.md`, `backend/docs/openapi.json` | **No** (gitignored) | Generate the Markdown reference and OpenAPI snapshot locally with `uv run --project backend reprocrowd-schemas docs backend` |
 | `desktop/build/`, `desktop/dist/`, `test-output/` (also under `desktop/`) | **No** (gitignored) — never commit | Rebuilt locally via `npm run build`, `npm run bundle-backend`, `npm run dist`, or test runs |
 
@@ -75,7 +76,7 @@ Install checkout dependencies once with `npm ci` (in `desktop/`) and `uv sync --
 
 ### Standard offline checks
 
-Run `npm run typecheck` locally before opening a PR. In `.github/workflows/test.yml`, changes in `desktop/` or `backend/` trigger `desktop`, and changes in `backend/`, `docs/` or the example packages trigger `backend` and the Windows process checks. Changes in `.github/` or `.gitattributes` trigger both sets of checks. `macos-sandbox` runs focused sandbox and staging tests when a PR touches the sandbox code, its tests, the workflow or the shared backend setup. Pushes to `main` run all these checks. Merge when `ci-pass` succeeds. When a test starts reading another module's files, add them to that job's filter.
+Run `npm run typecheck` locally before opening a PR. In `.github/workflows/test.yml`, changes in `desktop/`, `backend/src/` or `backend/schemas/` trigger `desktop`, and changes in `backend/` (excluding `backend/README.md` and `backend/docs/`), `docs/contracts.md` or the example packages trigger `backend` and the Windows process checks. Changes in `.github/` or `.gitattributes` trigger both sets of checks. `macos-sandbox` runs focused sandbox and staging tests when a PR touches the sandbox code, its tests, the workflow or the shared backend setup. Pushes to `main` run all these checks. Merge when `ci-pass` succeeds. When a test starts reading another module's files, add them to that job's filter.
 
 `.github/workflows/nightly.yml` runs the full backend suite on Ubuntu (with bubblewrap), macOS and Windows when `main` has changed since its last run, whatever that run's outcome, or whenever triggered manually.
 

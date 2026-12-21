@@ -10,11 +10,28 @@ export function modelLabel(requested: string, used?: string | null): string {
   if (!used) return requested ? `requested ${requested}` : "CLI default (model unknown)";
   return used === requested ? used : `${used} (requested ${requested || "CLI default"})`;
 }
-/** Whether the model was on the vetted-model list that applied when the record was made. */
+/** Display the stored recommendation, including historical family flags. */
 export function vettingLabel(v?: ModelVetting | null): string {
   if (!v) return "not checked against the vetted-model list";
+  if ("status" in v) {
+    const status = { meets: "meets provisional benchmark", below: "below benchmark", unknown: "no comparable benchmark available" }[v.status];
+    const list = v.benchmark ? ` (list ${v.list_version})` : "";
+    return `effort ${v.effort || "unknown"} · ${status}${list}${v.mismatch ? " · model mismatch" : ""}`;
+  }
   const text = v.vetted ? `vetted model (list ${v.list_version})` : `not on the vetted-model list (${v.list_version})`;
   return v.mismatch ? `${text}; the CLI reported ${v.reported}, not the requested ${v.requested}` : text;
+}
+
+let benchmarkNoteId = 0;
+export function vettingHtml(v?: ModelVetting | null): string {
+  const text = esc(vettingLabel(v));
+  if (!v || !("status" in v)) return text;
+  const b = v.benchmark;
+  const id = `benchmark-note-${++benchmarkNoteId}`;
+  const source = b ? `ReproCrowd compares each reviewed model and effort with ${b.reference} at ${b.reference_effort} effort using the ${b.source} v${b.index_version} (${b.extract_date}).` : "No benchmark list is available.";
+  return `${text} · <button type="button" class="model-benchmark" popovertarget="${id}" aria-describedby="${id}">Advisory only</button>
+    <span id="${id}" class="benchmark-note" popover>All models remain usable. This recommendation has no effect on the verdict.
+      Accuracy and repeatability on these tasks are unknown. ${esc(source)} Artificial Analysis has not endorsed this recommendation.</span>`;
 }
 export const trackBadge = (track: PackageTrack | null) => track === "original_code"
   ? `<span class="badge track-badge original-track">original code</span>`

@@ -35,7 +35,7 @@ def test_the_committed_schemas_match_their_frozen_versions():
 def test_a_new_field_without_a_bump_is_refused(root):
     edit_frozen(root, "targets", lambda s: s["properties"].pop("schema_version"))
     [problem] = version_problems(root, write=False)
-    assert problem.startswith("targets 1.0: the shape changed without a version bump; bump the model's schema_version")
+    assert problem.startswith("targets 1.3: the shape changed without a version bump; bump the model's schema_version")
     assert version_problems(root, write=True) == [problem]  # export refuses too, and leaves the frozen copy alone
     assert "schema_version" not in json.loads(frozen_path(root, "targets").read_text())["properties"]
 

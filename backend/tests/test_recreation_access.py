@@ -215,7 +215,7 @@ def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
     import shutil
     from pathlib import Path
 
-    from reprocrowd import evidence, recreation
+    from reprocrowd import evidence, recreation, report
     from reprocrowd.package import Registry
     from reprocrowd.validation import validate_package
 
@@ -233,6 +233,22 @@ def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
     assert not ev.stale and not ev.added_since_run and ev.results_match_run and ev.log_path
     assert ev.determinism.status == "identical"
     assert example.read_json("comparison.json")["summary"] == {"match": 26, "deviation": 18}
+    report.recorded(example)  # raises if the report is stale, so that it couldn't be shared
+
+
+def test_bundled_example_does_not_read_masked_files():
+    """Every Track B run hides these files, so a script that reads one can't be run again (seen with analysis_plan.json)."""
+    import re
+    from pathlib import Path
+
+    from reprocrowd import blinding
+
+    root = Path(__file__).resolve().parents[2] / "desktop/resources/examples/geers-lassiter-2003"
+    code = re.sub(r"#.*", "", (root / "analysis.R").read_text(encoding="utf-8"))
+    paths = re.findall(r"""["']([^"'\n]+)["']""", code)
+    assert "outputs/results.json" in paths  # the pattern finds the script's paths
+    hidden = {n.lower() for n in blinding.SENSITIVE}  # case-insensitively, as on Windows and macOS
+    assert not [p for p in paths if p.replace("\\", "/").removeprefix("./").split("/")[0].lower() in hidden]
 
 
 def test_missing_used_data_prevents_plan(client, pkg, tmp_path):

@@ -30,7 +30,7 @@ from typing import Literal, get_args
 
 from pydantic import ConfigDict, Field, model_validator
 
-from .common import Model, ModelVetting
+from .common import Model, Vetting
 
 DescriptivePolicy = Literal["reprocrowd-descriptive/3", "reprocrowd-descriptive/2", "reprocrowd-descriptive/1"]
 DescriptiveTaxonomy = Literal["cummins-elson-devito-2026"]
@@ -425,6 +425,13 @@ LEGACY_BUDGETS = DescriptiveBudgets(paper=120_000, code=200_000, script=80_000)
 class DescriptiveCoverage(Model):
     """Which paper sources and author scripts were actually inspected vs omitted due to size or budget limits."""
 
+    # A missing omitted list has the same meaning as an empty one.
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"paper_complete": {"const": True}, "omitted": {"maxItems": 0}}},
+        "then": {"properties": {"complete": {"const": True}}},
+        "else": {"properties": {"complete": {"const": False}}},
+    })
+
     paper_sources: list[str] = Field(default_factory=list)
     paper_complete: bool
     scripts: list[InspectedScript] = Field(default_factory=list)
@@ -460,7 +467,7 @@ class DescriptiveProvenance(Model):
     model: str = Field(description="requested model, passed to the CLI; runs without one are refused, so it is empty only in records made before that")
     model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
     effort: str
-    vetting: ModelVetting | None = Field(default=None, description="the model checked against the vetted-model list when the record was made; absent in records made before the list")
+    vetting: Vetting | None = Field(default=None, description="advisory decision recorded at the time, absent in older records")
     template: Literal["default", "custom"]
     instructions: str = ""
     generated_at: datetime
@@ -483,7 +490,7 @@ class Descriptive(Model):
         }}}},
     })
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.3"] = "1.3"
     policy: DescriptivePolicy = "reprocrowd-descriptive/1"  # older files could omit this field
     taxonomy: DescriptiveTaxonomy = "cummins-elson-devito-2026"
     advisory_notice: str = ADVISORY_NOTICE

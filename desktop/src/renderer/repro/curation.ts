@@ -5,7 +5,7 @@
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
 import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Target } from "../types";
-import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingLabel, when } from "../util";
+import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
 import type { Step, Wizard } from "./wizard";
@@ -747,10 +747,10 @@ function callDetails(run: LlmRun<Item>, kind: Kind) {
   modal("dlg-wide", `<h3>LLM ${esc(run.id)} · ${esc(kind)}</h3>
     <div class="kv">
       <span>Text source</span><span><code>${esc(run.request.extraction ?? "")}</code> · scope: ${esc(!scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [...(scope.sections ?? []), ...(scope.items ?? [])].join(", "))}</span>
-      <span>Profile</span><span>${esc(c.profile)} · ${esc(modelLabel(c.model, c.model_used))} · effort ${esc(c.effort || "default")} · ${esc(vettingLabel(c.vetting))}</span>
+      <span>Profile</span><span>${esc(c.profile)} · ${esc(modelLabel(c.model, c.model_used))} · ${c.vetting && "status" in c.vetting ? "" : `effort ${esc(c.effort || "default")} · `}${vettingHtml(c.vetting)}</span>
       <span>Command</span><code>${esc(commandLine(c.argv))}</code>
       <span>When</span><span>${esc(when(c.started_at))} · ${seconds(c.duration_ms)} · exit ${c.exit_code ?? "?"}</span>
-      <span>Prompt</span><span>${c.template} template${c.instructions ? ` + instructions: ${esc(c.instructions)}` : ""}${c.output_schema ? ` · structured output (${esc(c.output_schema)})` : ""}</span>
+      <span>Prompt</span><span>${c.recipe ? `recipe ${esc(c.recipe.name)}${c.recipe.custom_prompt ? ", with a custom prompt" : ""}` : "unknown"}${c.instructions ? ` + instructions: ${esc(c.instructions)}` : ""}${c.output_schema ? ` · structured output (${esc(c.output_schema)})` : ""}</span>
     </div>
     <h4>Prompt</h4><textarea class="mono big" readonly>${esc(c.prompt)}</textarea>
     <h4>Answer</h4><textarea class="mono big" readonly>${esc(c.output)}</textarea>

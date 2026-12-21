@@ -135,6 +135,22 @@ export interface Target extends Referenced {
   unit?: string | null;
   /** Categorical: every answer the claim chooses among, the expected one among them. */
   options?: string[] | null;
+  /** The finding it belongs to, a TargetBundle's id. */
+  bundle?: string | null;
+  /** Numbers in a bundle: what the number is in the finding (free text, e.g. point, interval_lower, p_value). */
+  role?: string | null;
+}
+/** A finding that several targets report parts of, such as an estimate with its interval and test. */
+export interface TargetBundle {
+  id: string;
+  parent?: string | null;
+  kind?: string | null;
+  description: string;
+  measure?: string | null;
+  method?: string | null;
+  refs: Ref[];
+  /** The LLM run that created it, which may have been deleted since; null: made by hand. */
+  run?: string | null;
 }
 export interface Action extends Referenced {
   id: string;
@@ -146,21 +162,35 @@ export interface Action extends Referenced {
 }
 export type Item = Target | Action;
 
-/** Whether a record's model was on the project's vetted-model list, and which list version decided it.
- * The reported model is checked when the CLI output identifies one, else the requested one. */
-export interface ModelVetting {
-  list_version: string;
+/** Decisions are recorded by the backend and never recalculated by the desktop. */
+interface ModelIdentity {
   /** The model passed to the CLI. */
   requested?: string | null;
   /** The model identified from the CLI output (named by Claude stream-json and Antigravity, inferred from Claude's
    * modelUsage); null for Codex, OpenCode and ambiguous modelUsage. */
   reported?: string | null;
-  /** The reported model differs from the requested one (a Claude tier alias, case, [1m], a provider prefix or a date suffix
-   * is no difference); null unless both are known. */
+  /** Stored model identity comparison. Null unless both names were known. */
   mismatch?: boolean | null;
+}
+export type ModelVetting = ModelIdentity & ({
+  list_version: string;
   vetted: boolean;
   entry?: string | null;
-}
+} | {
+  status: "meets" | "below" | "unknown";
+  effort: string | null;
+  list_version: string | null;
+  benchmark: {
+    source: string;
+    index_version: string;
+    extract_date: string;
+    reference: string;
+    reference_effort: string;
+  } | null;
+});
+
+/** How a model was asked for targets or actions. The digest covers what was used, a custom prompt included. */
+export interface RecipeUse { name: string; digest: string; custom_prompt: boolean }
 
 export interface LlmCall {
   id: string;
@@ -170,10 +200,13 @@ export interface LlmCall {
   model: string;
   /** Primary model inferred from Claude’s modelUsage. Unknown for ambiguous counts or unsupported formats. */
   model_used?: string | null;
-  /** The model checked against the vetted-model list when the record was made; absent in older records. */
+  /** Advisory model decision when the record was made; absent in older records. */
   vetting?: ModelVetting | null;
   effort: string;
-  template: "default" | "custom";
+  /** Targets and actions. */
+  recipe?: RecipeUse | null;
+  /** The other tasks. */
+  template?: "default" | "custom" | null;
   instructions: string;
   prompt: string;
   output: string;
@@ -198,6 +231,7 @@ export interface LlmRun<T> {
   rejected?: { item: unknown; errors: string[] }[];
 }
 export interface CurationFile<T> { schema_version: string; kind: "targets" | "actions"; manual: T[]; llm_runs: LlmRun<T>[] }
+export interface TargetsFile extends CurationFile<Target> { kind: "targets"; bundles: TargetBundle[] }
 
 export interface TemplateView { id: string; label: string; language: string; command: string; master: string }
 export interface LlmProfile { available: boolean; name: string; default: boolean; argv: string[]; model: string; effort: string; timeout_s: number; output: string }
@@ -321,7 +355,7 @@ export interface Job {
   stderr: string;
   /** The model the agent CLI reports having run; null if it doesn't say. */
   model_used?: string | null;
-  /** The model checked against the vetted-model list when the record was made; absent in older records. */
+  /** Advisory model decision when the record was made; absent in older records. */
   vetting?: ModelVetting | null;
   result?:
     | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
@@ -507,7 +541,7 @@ export interface ScopeNote {
   evidence: EvidenceExcerpt[];
 }
 export interface Interpretation {
-  schema_version: "1.0";
+  schema_version: "1.2";
   policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
   advisory_notice: string;
   basis: {
@@ -530,7 +564,7 @@ export interface Interpretation {
     profile: string;
     model: string;
     model_used?: string | null;
-    /** The model checked against the vetted-model list when the record was made; absent in older records. */
+    /** Advisory model decision when the record was made; absent in older records. */
     vetting?: ModelVetting | null;
     effort: string;
     template: "default" | "custom";
@@ -553,13 +587,21 @@ export interface InterpretationView { interpretation: Interpretation; stale: boo
 export type DescriptiveRowStatus = "consistent" | "differs" | "not_found_in_code" | "unclear";
 export type CodeQuotesPolicy = "included" | "withheld";
 /** Subset of descriptive.json read by the desktop Step 7 card (full contract in backend/schemas/descriptive.schema.json). */
+export interface AssessmentCitations {
+  paper_evidence?: { extraction?: string | null; passage?: string | null; quote?: string | null; verbatim: boolean }[];
+  code_evidence: { path: string; cell?: number | null; line_start: number; line_end: number; verbatim: boolean }[];
+}
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; vetting?: ModelVetting | null; generated_at: string };
   coverage: { paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
-  code_only: { id: string }[];
+  reported_analyses: (AssessmentCitations & {
+    title: string; status: DescriptiveRowStatus; summary: string;
+    dimensions: (AssessmentCitations & { dimension: string; status: string; note?: string; paper_says: string; code_does: string })[];
+  })[];
+  code_only: (AssessmentCitations & { id: string; title: string; description: string })[];
 }
 /** Character budgets of the descriptive prompt (GET /v1/descriptive-budgets gives the configured defaults). */
 export interface DescriptiveBudgets { paper: number; code: number; script: number }
@@ -656,9 +698,10 @@ export interface OriginalCodeSpec {
   allow_localhost: boolean;
 }
 export interface ResultsSchema {
-  schema_version: "1.0";
+  schema_version: "1.1";
   paper: { doi: string | null; title: string | null; identifier: Identifier | null; identifiers: Record<string, string> };
   results: Target[];
+  bundles: TargetBundle[];
   target_set_sha256: string | null;
   disabled_targets?: string[];
 }
@@ -933,4 +976,25 @@ export interface AutomationRequest extends AutomationOptions {
   action: "start" | "resume";
   mode?: AutomationMode;
   allow_execution?: boolean;
+}
+
+export type Check = "computational" | "descriptive" | "recreation";
+export interface NewPaper { folder: string; checks: Check[]; path?: string; doi?: string; startsOver?: string }
+export interface Paper {
+  title?: string | null;
+  folders: Partial<Record<PackageTrack, string>>;
+  scripts: number;
+  data_files: number;
+  path: string;
+  selected: Check[];
+  packages: Record<PackageTrack, { id: string; path: string; report: string | null } | null>;
+  checks: Record<Check, {
+    status: "in_progress" | "skipped" | "blocked" | "ready" | "running" | "paused" | "stale" | "completed";
+    detail: string;
+    needs_scripts: boolean;
+    coverage?: string | null;
+    badge?: { level: "earned" | "partial" | "not_earned" | "not_assessed"; line: string; machine: boolean; certified?: string | null } | null;
+    evidence?: string | null;
+    attempts?: string | null;
+  }>;
 }

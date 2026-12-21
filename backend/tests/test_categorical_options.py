@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from reprocrowd import curation
+from reprocrowd.recipes import extract
 from reprocrowd.api.models import BlindedTarget
 from reprocrowd.package import dump_json
 from reprocrowd.schemas.curation import Target, TargetFields
@@ -54,10 +55,16 @@ def test_a_models_options_that_are_no_set_of_answers_are_dropped_not_the_target(
 def test_a_models_malformed_options_are_dropped_before_the_target_is_validated(pkg_a):
     cur = curation.Curation(pkg_a, "targets")
     item = {"key": "k1", "type": "categorical", "description": "AIC", "expected": "favors M1", "refs": ["sec1.p1.s1"]}
+    index = {"sec1.p1.s1": None}
+
+    def saved(raw):
+        c = extract._candidate("targets", raw, "x1", index, set(index))
+        assert c.errors == []
+        return cur._from_llm(c.item, "T001", "x1", {}, None)
     for bad in (["favors M1", None], ["favors M1", 2], "favors M1", {"a": "favors M1"}):
-        t = cur._from_llm(item | {"options": bad}, "T001", "x1", {}, None)
+        t = saved(item | {"options": bad})
         assert (t.expected, t.options) == ("favors M1", None), bad
-    assert cur._from_llm(item | {"options": ANSWERS}, "T001", "x1", {}, None).options == ANSWERS
+    assert saved(item | {"options": ANSWERS}).options == ANSWERS
 
 
 def test_old_frozen_targets_keep_their_hash_and_bytes():

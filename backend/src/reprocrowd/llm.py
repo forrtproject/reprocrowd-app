@@ -1,6 +1,7 @@
 """Running LLM calls through configured profiles, and reading JSON out of their output.
 
-Every call leaves an audit trail in llm-calls/<id>/: prompt.txt, stdout.txt, stderr.txt, call.json.
+Every call leaves an audit trail in llm-calls/<id>/: prompt.txt, stdout.txt, stderr.txt, call.json. That folder is in the package
+the call is for, or, for a call made for no package (``run_outside``), in the folder the caller names.
 Errors are classed so callers can tell them apart:
     unknown_profile     400  the requested profile is not configured
     llm_call_failed     502  the command could not start or exited non-zero
@@ -17,6 +18,7 @@ import secrets
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from importlib import resources
 from pathlib import Path
@@ -30,7 +32,7 @@ from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, resolv
 from .errors import ApiError
 from .package import Package, atomic_write, dump_json
 from .schemas import json_schema
-from .schemas.common import LlmCall, LlmCallRecord, now
+from .schemas.common import LlmCall, LlmCallRecord, RecipeUse, now
 
 log = logging.getLogger(__name__)
 
@@ -97,12 +99,12 @@ def command(profile_name: str | None, *, read_files: bool = False, schema: str |
     return name, p, isolate_argv(argv), structured
 
 
-def _new_call_folder(pkg: Package, task: str) -> tuple[str, Path]:
-    """A new folder for a call, named by its task and the second it started. Calls in the same second get different
-    suffixes; creating the folder reserves the name, so calls running at the same time can't share one either."""
+def _new_call_folder(root: Path, task: str) -> tuple[str, Path]:
+    """A new folder in ``root``/llm-calls for a call, named by its task and the second it started. Calls in the same second get
+    different suffixes; creating the folder reserves the name, so calls running at the same time can't share one either."""
     while True:
         call_id = f"{task}-{time.strftime('%Y%m%dT%H%M%S')}-{secrets.token_hex(2)}"
-        folder = pkg.path(f"llm-calls/{call_id}")
+        folder = root / "llm-calls" / call_id
         try:
             folder.mkdir(parents=True)
             return call_id, folder
@@ -130,9 +132,10 @@ def _communicate(proc: subprocess.Popen[str], prompt: str, timeout: float, cance
     raise _CallCancelled
 
 
-def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool = False,
-        schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
-    """``cwd``: where the CLI starts; default the package folder, or, where no OS sandbox can mask a Track B project, a
+def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, instructions: str, template: str | None = None, recipe: RecipeUse | None = None,
+        read_files: bool = False, schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
+    """``recipe``: for targets and actions; the other tasks say whether their ``template`` was the default or a custom one.
+    ``cwd``: where the CLI starts; default the package folder, or, where no OS sandbox can mask a Track B project, a
     staged copy of its permitted files and selected inputs (removed afterwards; nothing is copied back)."""
     boundary = recreation.access(pkg)  # once: the staging decision and the enforced boundary are the same
     if cwd is None and boundary.backend == "staged":
@@ -140,22 +143,34 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, templ
         boundary.require_login(argv)  # an unusable profile fails before anything is copied
         stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, track=False)  # nothing comes back: no hashes
         try:
-            return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions,
+            return _run(pkg.root, task, prompt, profile_name=profile_name, template=template, recipe=recipe, instructions=instructions,
                         read_files=read_files, schema=schema, model=model, cwd=stage.root, cancel=cancel, workspace="staged",
                         boundary=boundary)
         finally:
             staging.cleanup(stage)
-    return _run(pkg, task, prompt, profile_name=profile_name, template=template, instructions=instructions, read_files=read_files,
-                schema=schema, model=model, cwd=cwd, cancel=cancel, boundary=boundary)
+    return _run(pkg.root, task, prompt, profile_name=profile_name, template=template, recipe=recipe, instructions=instructions, read_files=read_files,
+                schema=schema, model=model, cwd=cwd or pkg.root, cancel=cancel, boundary=boundary)
 
 
-def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, template: str, instructions: str, read_files: bool,
-         schema: str | None, model: str | None, cwd: Path | None, cancel: Event | None, workspace: str | None = None,
+def run_outside(root: Path, task: str, prompt: str, *, profile_name: str | None, instructions: str, template: str | None = None,
+                recipe: RecipeUse | None = None, schema: str | None = None, model: str | None = None, cancel: Event | None = None) -> LlmCall:
+    """A call made for no package, such as one of an experiment: ``run`` with its record in ``root``/llm-calls/<id>/. The CLI starts
+    in a new empty folder, removed afterwards, so the files it finds there are none of the caller's; it gets only the prompt. No
+    sandbox masks anything else on the computer, as for a package of the original-code track."""
+    with tempfile.TemporaryDirectory(prefix="reprocrowd-llm-", ignore_cleanup_errors=True) as start:
+        return _run(Path(root), task, prompt, profile_name=profile_name, template=template, recipe=recipe, instructions=instructions,
+                    read_files=False, schema=schema, model=model, cwd=Path(start), cancel=cancel, boundary=recreation.Access("none", [], []))
+
+
+def _run(root: Path, task: str, prompt: str, *, profile_name: str | None, template: str | None, recipe: RecipeUse | None, instructions: str, read_files: bool,
+         schema: str | None, model: str | None, cwd: Path, cancel: Event | None, workspace: str | None = None,
          boundary: recreation.Access) -> LlmCall:
+    """``root``: the folder whose llm-calls/ gets the record; ``cwd``: where the CLI starts."""
     name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
     requested_model = resolve_model(name, p, model)
+    effort = resolve_effort(name, p)
     boundary.require_login(argv)
-    call_id, folder = _new_call_folder(pkg, task)
+    call_id, folder = _new_call_folder(root, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()
 
@@ -164,7 +179,7 @@ def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, temp
         (folder / "stderr.txt").write_text(err, encoding="utf-8")
         used = providers.model_used(out, p.output, requested_model)
         call = LlmCall(id=call_id, task=task, profile=name, argv=argv, model=requested_model, model_used=used,
-                       effort=resolve_effort(name, p), vetting=vetted_models.check(requested_model, used), template=template,
+                       effort=effort, vetting=vetted_models.check(requested_model, used, effort), template=template, recipe=recipe,
                        instructions=instructions, prompt=prompt, output=out, output_format=p.output, output_schema=structured, started_at=started,
                        duration_ms=int((time.monotonic() - t0) * 1000), exit_code=code, workspace=workspace)
         atomic_write(folder / "call.json", dump_json(LlmCallRecord(**dict(call))))
@@ -172,8 +187,7 @@ def _run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, temp
 
     try:
         # PWD follows cwd: some CLIs (OpenCode) resolve relative paths from $PWD, which would otherwise be the service's folder.
-        start = cwd or pkg.root
-        proc = sandbox.popen(boundary.wrap(resolve_argv(argv)), cwd=start, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(start)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        proc = sandbox.popen(boundary.wrap(resolve_argv(argv)), cwd=cwd, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(cwd)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, encoding="utf-8", errors="replace")
     except OSError as e:
         record("", str(e), None)

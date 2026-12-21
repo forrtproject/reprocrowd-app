@@ -2,9 +2,13 @@
 # Scoring decisions and limits of the moderator calculation are in README.md.
 raw <- read.csv2("inputs/gl2003-replication-raw-2023-03-28.csv", fileEncoding="latin1",
                  na.strings=c("", "-9"))
-plan <- jsonlite::read_json("analysis_plan.json")$steps
-steps <- Filter(function(step) step$kind == "analysis", plan)
-target <- unlist(lapply(steps, function(step) step$produces), use.names = FALSE)
+# The targets each step of the analysis plan produces. They are listed here because
+# the app hides analysis_plan.json, like every file near the expected values, from a run.
+steps <- lapply(list(
+  A01=28:29, A02=58:59, A03=c(74:76, 81:97), A04=99:110,
+  A05=115:116, A06=117:118, A07=c(119, 130:132)
+), function(index) sprintf("T%03d", index))
+target <- unlist(steps, use.names=FALSE)
 est <- setNames(rep(NA_real_, length(target)), target)
 put <- function(index, values) {
   key <- sprintf("T%03d", index)
@@ -77,9 +81,9 @@ put(130:132,model_stats(update(main,data=restricted)))
 stopifnot(length(est)==44,all(is.finite(est)))
 # Keep unrounded estimates and their analysis step together.
 results <- list()
-for (step in steps) {
-  for (id in step$produces) {
-    row <- list(id=id, step=step$id, value=est[[id]])
+for (step in names(steps)) {
+  for (id in steps[[step]]) {
+    row <- list(id=id, step=step, value=est[[id]])
     if (id == "T029") row$unit <- "%"
     results[[length(results)+1]] <- row
   }

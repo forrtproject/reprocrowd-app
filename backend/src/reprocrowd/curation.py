@@ -1,8 +1,8 @@
 """Targets and actions: manual items, LLM runs, and non-destructive edits (see schemas/curation.py).
 
-Both kinds share all logic; a ``Spec`` says what differs (models, id prefix, prompt). Semantic checks that no
-schema can express (references resolve, inputs exist, produced targets exist, no dependency cycles) are in
-``Context`` and are also used by validation.py.
+Both kinds share all logic; a ``Spec`` says what differs (models, id prefix), and a recipe how a model is asked (recipes/).
+Semantic checks that no schema can express (references resolve, inputs exist, produced targets exist, no dependency cycles)
+are in ``Context`` and are also used by validation.py.
 """
 from __future__ import annotations
 
@@ -16,14 +16,16 @@ from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ValidationError
 
-from . import llm, providers, recreation
+from . import providers, recipes, recreation, versions
+from .cycles import find_cycle
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
-from .extractions import Passages, Scope, check_scope, listing_with_ids
+from .extractions import Passages, Scope, listing_with_ids
 from .extractions import get as get_extraction
 from .package import Package
-from .schemas import json_schema
+from .recipes import extract
 from .schemas.common import now
+from .schemas.document import Document
 from .schemas.manifest import Resource
 from .schemas.curation import (
     Action,
@@ -35,8 +37,11 @@ from .schemas.curation import (
     Ref,
     Rejected,
     Target,
+    TargetBundle,
     TargetFields,
     answer_key,
+    bundle_errors,
+    with_ancestors,
     TargetLlmItem,
     TargetsFile,
 )
@@ -54,14 +59,13 @@ class Spec:
     item: type[BaseModel]
     fields: type[BaseModel]
     llm_item: type[BaseModel]
-    output_key: str  # list key in the LLM output
     prefix: str
     width: int
 
 
 CURATIONS: dict[str, Spec] = {
-    "targets": Spec("targets", TargetsFile, Target, TargetFields, TargetLlmItem, "targets", "T", 3),
-    "actions": Spec("actions", ActionsFile, Action, ActionFields, ActionLlmItem, "actions", "A", 2),
+    "targets": Spec("targets", TargetsFile, Target, TargetFields, TargetLlmItem, "T", 3),
+    "actions": Spec("actions", ActionsFile, Action, ActionFields, ActionLlmItem, "A", 2),
 }
 
 
@@ -92,8 +96,13 @@ class Context:
             return {r.name: r for r in inputs}
         return {r.name: r for r in inputs if recreation.selected(self.pkg, r)}
 
-    def item_errors(self, spec: Spec, item: BaseModel, actions: list[Action] | None = None) -> list[str]:
-        errors = self.ref_errors(item.refs)
+    def item_errors(self, spec: Spec, item: BaseModel, actions: list[Action] | None = None,
+                    bundles: Sequence[TargetBundle] = (), *, refs: bool = True) -> list[str]:
+        """``actions``: those an action may depend on (None: not checked); ``bundles``: those a target may be in; ``refs``: whether
+        to check the item's refs."""
+        errors = self.ref_errors(item.refs) if refs else []
+        if spec.kind == "targets" and item.bundle is not None and item.bundle not in {b.id for b in bundles}:
+            errors.append(f"bundle: no bundle {item.bundle!r}")
         if spec.kind == "actions":
             inputs = self.action_inputs
             errors += [f"inputs: no available input {i!r}" for i in item.inputs if i not in inputs]
@@ -105,27 +114,8 @@ class Context:
         return errors
 
 
-def find_cycle(actions: Sequence[Any]) -> list[str] | None:
-    deps = {a.id: [d for d in a.depends_on] for a in actions}
-    state: dict[str, int] = {}
-    stack: list[str] = []
-
-    def visit(n: str) -> list[str] | None:
-        state[n] = 1
-        stack.append(n)
-        for d in deps.get(n, []):
-            if state.get(d) == 1:
-                return stack[stack.index(d):] + [d]
-            if d in deps and not state.get(d) and (c := visit(d)):
-                return c
-        stack.pop()
-        state[n] = 2
-        return None
-
-    for n in deps:
-        if not state.get(n) and (c := visit(n)):
-            return c
-    return None
+def action_cycle(actions: Sequence[Action]) -> list[str] | None:
+    return find_cycle({a.id: a.depends_on for a in actions})
 
 
 # ---------- the curated collection ----------
@@ -142,7 +132,7 @@ class Curation:
         return f"{self.spec.kind}.json"
 
     def load(self) -> Any:
-        return self._mark_issued(self.spec.file_model.model_validate(self.pkg.read_json(self.rel)))
+        return self._mark_issued(versions.read(self.spec.kind, self.pkg.read_json(self.rel)))
 
     def _save(self, f: BaseModel) -> None:
         self._mark_issued(f)
@@ -174,12 +164,14 @@ class Curation:
         return {i.id for i in f.manual} | {e.base.id for r in f.llm_runs for e in r.entries}
 
     def _mark_issued(self, f) -> Any:
-        """Raise ``last_item``/``last_run`` to the numbers the file holds. Done on every load and save, so they are
+        """Raise ``last_item``/``last_run``/``last_bundle`` to the numbers the file holds. Done on every load and save, so they are
         recorded before anything is deleted and deleted ids are never issued again (files from before these fields
         existed get them on their first save). A stopgap until ids are content-based, see issue #65."""
         nums = [int(i[1:]) for i in self._all_ids(f) if re.fullmatch(rf"{self.spec.prefix}\d+", i)]
         f.last_item = max([f.last_item, *nums])
         f.last_run = max([f.last_run, *(int(r.id[3:]) for r in f.llm_runs)])
+        if self.spec.kind == "targets":
+            f.last_bundle = max([f.last_bundle, *(int(b.id[1:]) for b in f.bundles)])
         return f
 
     def _next_ids(self, f, n: int) -> list[str]:
@@ -194,6 +186,18 @@ class Curation:
                 for name in names:
                     if m.get(name) is not None:
                         self.pkg.remove(m, name)
+
+    def _bundles(self, f) -> list[TargetBundle]:
+        return f.bundles if self.spec.kind == "targets" else []
+
+    def _drop_bundles(self, f, run_id: str) -> None:
+        """Remove the bundles of a deleted run that nothing left needs: no target (in its current or its extracted version, which
+        dropping an edit restores) and no bundle that stays is in them."""
+        used = {t.bundle for t in f.manual}
+        for e in (e for r in f.llm_runs for e in r.entries):
+            used |= {e.base.bundle, (e.edit or {}).get("bundle")}
+        used |= {b.id for b in f.bundles if b.run != run_id}
+        f.bundles = with_ancestors(f.bundles, used - {None})
 
     def _locate(self, f, item_id: str) -> tuple[Any, LlmRun | None, LlmEntry | None]:
         for i in f.manual:
@@ -214,11 +218,11 @@ class Curation:
         actions = None
         if self.spec.kind == "actions":
             actions = [a for a, _ in self._effective_of(f, include_disabled=True)]
-        errors = ctx.item_errors(self.spec, item, actions)
+        errors = ctx.item_errors(self.spec, item, actions, self._bundles(f))
         if not errors and self.spec.kind == "actions":
             if item.id in item.depends_on:
                 errors.append("depends_on: an action can't depend on itself")
-            elif cycle := find_cycle([a for a, _ in self._effective_of(f, include_disabled=False)]):
+            elif cycle := action_cycle([a for a, _ in self._effective_of(f, include_disabled=False)]):
                 errors.append(f"depends_on: cycle {' → '.join(cycle)}")
         if errors:
             raise invalid("invalid_reference", f"{item.id}: references don't resolve", {"errors": errors})
@@ -279,6 +283,8 @@ class Curation:
             # An edited value replaces the previous printed token and derived precision.
             changes.setdefault("printed", None)
             changes.setdefault("decimals", None)
+        if self.spec.kind == "targets" and (changes.get("type", "number") != "number" or ("bundle" in changes and changes["bundle"] is None)):
+            changes.setdefault("role", None)  # only a number in a bundle has one
         with self.pkg.locked():
             f = self.load()
             item, run, entry = self._locate(f, item_id)
@@ -351,13 +357,13 @@ class Curation:
                 raise invalid("reason_without_disable", f"{run_id} is used; a reason is given only when leaving it out")
             run.disabled = disabled
             run.disabled_reason = _reason(reason) if disabled else None
-            if self.spec.kind == "actions" and (cycle := find_cycle([a for a, _ in self._effective_of(f, False)])):
+            if self.spec.kind == "actions" and (cycle := action_cycle([a for a, _ in self._effective_of(f, False)])):
                 raise invalid("invalid_reference", f"enabling {run_id} creates a dependency cycle", {"cycle": cycle})
             self._save(f)
             return run
 
     def delete_run(self, run_id: str) -> None:
-        """Delete a whole LLM run, its entries and their figures (unlike disabling, this can't be undone).
+        """Delete a whole LLM run, its entries with their figures, and the bundles only they were in (unlike disabling, this can't be undone).
         Their ids and the run's number are not issued again."""
         with self.pkg.locked():
             f = self.load()
@@ -373,47 +379,43 @@ class Curation:
             if users:
                 raise conflict("in_use", f"run {run_id} contains items used by {', '.join(sorted(users))}", {"used_by": sorted(users)})
             f.llm_runs = [r for r in f.llm_runs if r.id != run_id]
+            if self.spec.kind == "targets":
+                self._drop_bundles(f, run_id)
             self._save(f)
             self._drop_figures(ids)
 
-    @property
-    def output_schema(self) -> str:
-        return f"{self.spec.kind[:-1]}-llm-output"
+    def recipe(self, name: str | None = None) -> recipes.Recipe:
+        """How a model is asked for these items, and how its answer is read: the registered recipe ``name``, default the default."""
+        return recipes.get(name, self.spec.kind)
 
-    def render_prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> str:
+    def render_prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, recipe: str | None = None) -> str:
         """The full prompt of a run; nothing is written."""
-        return self._prompt(extraction, scope, instructions=instructions, prompt=prompt)[0]
+        chosen = self.recipe(recipe)
+        _, doc = self._extraction(extraction)
+        return extract.prompt(chosen, doc, scope, instructions=instructions, template=prompt, context=self._context())[0]
 
-    def _prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> tuple[str, set[str], str]:
-        """The prompt, the ids of the passages it shows (the only ones the model's answer may cite) and the hash of the
-        extraction it was made from."""
+    def _extraction(self, name: str) -> tuple[Resource, Document]:
         with self.pkg.locked():  # the hash and the text read together
-            resource, doc = get_extraction(self.pkg, extraction)
-        check_scope(doc, scope)
-        document, supplied = listing_with_ids(doc, scope)
-        values = {
-            "document": document,
-            "schema": json.dumps(json_schema(self.output_schema), indent=1),
-            "instructions": f"\nAdditional instructions:\n{instructions.strip()}\n" if instructions.strip() else "",
-        }
-        if self.spec.kind == "actions":
-            values |= {"inputs": self._inputs_listing(), "targets": self._targets_listing()}
-        required = ("document", "schema") + (("inputs", "targets") if self.spec.kind == "actions" else ())
-        return llm.render(prompt if prompt is not None else llm.load_prompt(self.spec.kind), values, required=required), supplied, resource.hash
+            return get_extraction(self.pkg, name)
+
+    def _context(self) -> dict[str, str]:
+        """What a prompt of this kind shows from the package besides the document (extract.CONTEXT)."""
+        return {"inputs": self._inputs_listing(), "targets": self._targets_listing()} if self.spec.kind == "actions" else {}
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
-                 model: str | None = None, cancel: Event | None = None) -> LlmRun:
-        text, supplied, source_hash = self._prompt(extraction, scope, instructions=instructions, prompt=prompt)
-        call = llm.run(self.pkg, self.spec.kind, text, profile_name=profile, template="custom" if prompt is not None else "default",
-                       instructions=instructions, schema=self.output_schema, model=model, cancel=cancel)
-        # The call succeeded; problems from here on are the output's fault.
-        try:
-            raw = llm.output_json(call)
-        except ValueError as e:
-            raise llm.output_invalid(call, "json", [str(e)])
-        items = raw.get(self.spec.output_key) if isinstance(raw, dict) else None
-        if not isinstance(items, list):
-            raise llm.output_invalid(call, "schema", [f"expected an object with a {self.spec.output_key!r} list"])
+                 model: str | None = None, cancel: Event | None = None, recipe: str | None = None) -> LlmRun:
+        """Ask a model for items in an extraction (recipes.extract) and save them, with the run's record, to the package. ``recipe``:
+        the name of a registered recipe for these items; default the default."""
+        chosen = self.recipe(recipe)
+        resource, doc = self._extraction(extraction)
+        result = extract.extract(chosen, doc, extraction, calls=self.pkg, scope=scope, instructions=instructions, template=prompt,
+                                 context=self._context(), profile=profile, model=model, cancel=cancel)
+        return self._save_run(result, extraction, scope, resource.hash, cancel)
+
+    def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None) -> LlmRun:
+        """The items of ``result`` that the package accepts, with IDs, and the rest as rejected, saved as a new run. Its bundles are
+        added to the file's, with IDs too; a bundle in which (and below which) no item was accepted is rejected."""
+        call = result.call
         request = {"extraction": extraction, "scope": {"sections": scope.sections, "items": scope.items}}
 
         with self.pkg.locked():
@@ -426,50 +428,79 @@ class Curation:
                 raise conflict("extraction_changed", f"{extraction} changed while the model read it; nothing was added. Generate "
                                "again to use its current text", {"call": call.id, "extraction": extraction})
             f = self.load()
-            ids = iter(self._next_ids(f, len(items)))  # consumed by accepted items only: no gaps
+            ids = iter(self._next_ids(f, len(result.candidates)))  # consumed by accepted items only: no gaps
             new_id = next(ids, None)
             ctx = Context(self.pkg)
             existing_actions = [a for a, _ in self._effective_of(f, True)] if self.spec.kind == "actions" else []
             external = {t.external_id for t, _ in self._effective_of(f, True) if t.external_id} if self.spec.kind == "targets" else set()
             key_to_id: dict[str, str] = {}
+            run_id = f"run{self._mark_issued(f).last_run + 1}"  # numbers of deleted runs are not reused either
+            bundles = self._new_bundles(f, result.bundles, extraction, run_id)  # by key in the answer
             entries, rejected = [], []
-            for raw_item in items:
-                try:
-                    item = self._from_llm(raw_item, new_id, extraction, key_to_id, ctx)
-                    accepted = existing_actions + [e.base for e in entries]
-                    errors = ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None)
-                    # A model can only cite what it was shown; another passage of the same extraction is a guess.
-                    errors += [f"refs: {r.id!r} is in {extraction} but not in the text supplied for this request"
-                               for r in item.refs if r.id not in supplied and r.id in ctx.passages.index(extraction)]
-                    if self.spec.kind == "targets" and item.external_id in external:
-                        errors.append(f"external_id: {item.external_id!r} is already used by another target")
-                except ValidationError as e:
-                    errors = pydantic_errors(e)
-                except ValueError as e:
-                    errors = [str(e)]
+            for c in result.candidates:
+                errors = list(c.errors)
+                # An item in a bundle that won't be saved was rejected in recipes.extract; it can't be made an item of the package.
+                if c.item is not None and getattr(c.item, "bundle", None) in (None, *bundles):
+                    try:
+                        item = self._from_llm(c.item, new_id, extraction, key_to_id, ctx, {k: b.id for k, b in bundles.items()})
+                        accepted = existing_actions + [e.base for e in entries]
+                        # Its refs were checked against the text the model was shown (recipes.extract).
+                        errors += ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None,
+                                                  self._bundles(f) + list(bundles.values()), refs=False)
+                        if self.spec.kind == "targets" and item.external_id in external:
+                            errors.append(f"external_id: {item.external_id!r} is already used by another target")
+                    except ValidationError as e:
+                        errors += pydantic_errors(e)
+                    except ValueError as e:
+                        errors.append(str(e))
                 if errors:
-                    rejected.append(Rejected(item=raw_item, errors=errors))
+                    rejected.append(Rejected(item=c.raw, errors=errors))
                 else:
                     entries.append(LlmEntry[self.spec.item](base=item))
                     if self.spec.kind == "actions":
                         # Rejected actions never get an ID, even if a later entry reuses the candidate ID.
-                        key_to_id[raw_item["key"]] = new_id
+                        key_to_id[c.item.key] = new_id
                     elif item.external_id:
                         external.add(item.external_id)
                     new_id = next(ids, None)
-            run_no = self._mark_issued(f).last_run + 1  # numbers of deleted runs are not reused either
+            if result.bundles:
+                entries, kept_bundles, unused = self._keep_bundles(f, bundles, entries)
+                f.bundles.extend(kept_bundles)
+                rejected = [Rejected(item=c.raw, errors=c.errors or ["no accepted target is in this bundle or below it"])
+                            for c in result.bundles if c.errors or c.item.key in unused] + rejected
             # The run record travels with the package (archive, deposit): keep the answer, not the CLI's tool outputs.
             kept = call.model_copy(update={"output": providers.recorded_output(call.output, call.output_format)})
-            run = LlmRun[self.spec.item](id=f"run{run_no}", request=request, call=kept, entries=entries, rejected=rejected)
+            run = LlmRun[self.spec.item](id=run_id, request=request, call=kept, entries=entries, rejected=rejected)
             f.llm_runs.append(run)
             self._save(f)
             return run
 
-    def _from_llm(self, raw: Any, new_id: str, extraction: str, key_to_id: dict[str, str], ctx: Context) -> BaseModel:
-        if self.spec.kind == "targets":
-            raw = _sanitize_options(raw)
-        it = self.spec.llm_item.model_validate(raw)
+    def _new_bundles(self, f, found: list[extract.Candidate], extraction: str, run_id: str) -> dict[str, TargetBundle]:
+        """The accepted bundles of an answer, by their key in it, with the next free IDs."""
+        accepted = [c.item for c in found if not c.errors]
+        start = self._mark_issued(f).last_bundle + 1 if accepted else 0
+        ids = {b.key: f"B{start + k:03d}" for k, b in enumerate(accepted)}
+        return {b.key: TargetBundle(id=ids[b.key], parent=ids.get(b.parent) if b.parent else None, kind=b.kind, description=b.description,
+                                    measure=b.measure or None, method=b.method or None, run=run_id,
+                                    refs=[Ref(extraction=extraction, id=r) for r in b.refs]) for b in accepted}
+
+    def _keep_bundles(self, f, bundles: dict[str, TargetBundle], entries: list[LlmEntry]) -> tuple[list[LlmEntry], list[TargetBundle], set[str]]:
+        """The bundles an accepted target is in or below, numbered again so that IDs have no gaps; the entries with those IDs; and
+        the keys of the bundles left out."""
+        keep = with_ancestors(bundles.values(), {e.base.bundle for e in entries if e.base.bundle is not None})
+        start = self._mark_issued(f).last_bundle + 1
+        new = {b.id: f"B{start + k:03d}" for k, b in enumerate(keep)}
+        kept = [b.model_copy(update={"id": new[b.id], "parent": new.get(b.parent) if b.parent else None}) for b in keep]
+        entries = [LlmEntry[Target](base=e.base.model_copy(update={"bundle": new[e.base.bundle]})) if e.base.bundle else e for e in entries]
+        return entries, kept, {k for k, b in bundles.items() if b.id not in new}
+
+    def _from_llm(self, it: BaseModel, new_id: str, extraction: str, key_to_id: dict[str, str], ctx: Context,
+                  bundle_ids: dict[str, str] | None = None) -> BaseModel:
+        """A model's item (extract.ITEMS, BundledTargetLlmItem) as an item of the package, with its ID, its refs into ``extraction`` and
+        the ID of its bundle (``bundle_ids``: by key in the answer)."""
         data = it.model_dump(exclude={"refs", "key"}) | {"id": new_id, "refs": [{"extraction": extraction, "id": r} for r in it.refs]}
+        if data.get("bundle") is not None:
+            data["bundle"] = (bundle_ids or {})[data["bundle"]]  # recipes.extract rejected items in a bundle that isn't there
         if self.spec.kind == "targets":
             data = _normalize_target(data)
         else:
@@ -501,16 +532,6 @@ def _reason(text: str | None) -> str | None:
     return (text or "").strip() or None
 
 
-def _sanitize_options(raw: Any) -> Any:
-    """A model's item with ``options`` that aren't a list of strings left out, before the item is validated: a malformed
-    list of answers (a null or a number among them) drops the list, never the target."""
-    if isinstance(raw, dict) and raw.get("options") is not None:
-        opts = raw["options"]
-        if not (isinstance(opts, list) and all(isinstance(o, str) for o in opts)):
-            return raw | {"options": None}
-    return raw
-
-
 def _normalize_target(d: dict[str, Any]) -> dict[str, Any]:
     # TargetFields owns numeric normalization, including LLM strings and precision.
     if d["type"] != "number":
@@ -519,7 +540,7 @@ def _normalize_target(d: dict[str, Any]) -> dict[str, Any]:
         d["options"] = None
     elif d.get("options") is not None:
         # A model's list that isn't a valid set of answers is dropped, not the target: the answer is what matters.
-        opts = d["options"]  # a list of strings (_sanitize_options)
+        opts = d["options"]  # a list of strings (recipes.extract)
         keys = [answer_key(o) for o in opts]
         if not (2 <= len(keys) <= 8 and len(set(keys)) == len(keys) and answer_key(d.get("expected")) in keys
                 and all(0 < len(o.strip()) <= 200 for o in opts)):
@@ -565,7 +586,7 @@ def import_targets(pkg: Package, items: list[dict[str, Any]], source_namespace: 
                 id_map[ext] = known.id
                 continue
             item = Target.model_validate(fields.model_dump() | {"id": next(ids)})
-            errors += [f"{ext}: {msg}" for msg in ctx.item_errors(cur.spec, item)]
+            errors += [f"{ext}: {msg}" for msg in ctx.item_errors(cur.spec, item, bundles=f.bundles)]
             id_map[ext] = item.id
             new.append(item)
         if clashes:
@@ -660,6 +681,28 @@ def target_selection(pkg: Package) -> TargetSelection:
                            extraction_runs=runs)
 
 
+def active_bundles(pkg: Package, targets: Sequence[Target]) -> list[TargetBundle]:
+    """The bundles these targets are in, and those that enclose them: what is frozen with the targets."""
+    bundles = Curation(pkg, "targets").load().bundles
+    errors = bundle_errors(bundles, targets)
+    active = with_ancestors(bundles, {t.bundle for t in targets if t.bundle is not None})
+    if active:
+        ctx = Context(pkg)
+        errors += [f"{b.id}: {e}" for b in active for e in ctx.ref_errors(b.refs)]
+    if errors:
+        raise invalid("invalid_reference", "the bundles in targets.json have references that don't resolve", {"errors": errors})
+    return active
+
+
+def refrozen(before: ResultsSchema, selection: TargetSelection, bundles: list[TargetBundle]) -> ResultsSchema:
+    """``before``, frozen from the same targets, with what no run reads (evidence.NOT_LAUNCHED_SCHEMA) as it is now; itself when
+    that is the same. A file frozen before the selection was kept gets none: a run recorded from it holds the hash of its bytes."""
+    now_: dict[str, Any] = {"selection": selection} if before.selection is not None and before.selection != selection else {}
+    if before.bundles != bundles:
+        now_["bundles"] = bundles
+    return before.model_copy(update=now_) if now_ else before
+
+
 def item_origins(pkg: Package, kind: Kind, ids: list[str]) -> list[ItemOrigin]:
     """Where each item came from, as the curation says now: call when freezing them, so the record stays with the frozen item."""
     f = Curation(pkg, kind).load()
@@ -677,7 +720,7 @@ def item_origins(pkg: Package, kind: Kind, ids: list[str]) -> list[ItemOrigin]:
                 edited = True
             found[e.base.id] = ItemOrigin(id=e.base.id, source="model_edited" if edited else "model", run=r.id,
                                           extraction=extraction if isinstance(extraction, str) else None, llm_call=c.id, task=c.task,
-                                          template=c.template, profile=c.profile, model_requested=c.model or None, model_reported=c.model_used)
+                                          recipe=c.recipe, profile=c.profile, model_requested=c.model or None, model_reported=c.model_used)
     return [found.get(i) or ItemOrigin(id=i, source="unknown") for i in ids]
 
 
@@ -691,7 +734,7 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
     with pkg.locked():
         everything = cur.effective(include_disabled=True)
         targets = sorted((t for t, o in everything if not o.get("disabled")), key=lambda t: t.id)
-        frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, target_set_sha256=target_set_sha256(targets),
+        frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, bundles=active_bundles(pkg, targets), target_set_sha256=target_set_sha256(targets),
                                disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=target_selection(pkg),
                                producer=producer(), origins=item_origins(pkg, "targets", [t.id for t in targets]))
         try:
@@ -701,13 +744,11 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
         same = ("paper", "results", "target_set_sha256", "disabled_targets")
         if before is not None and all(getattr(before, k) == getattr(frozen, k) for k in same):
             # The same targets and exclusions: the file keeps what it recorded (the version and the origins that froze them), so
-            # a run and a verdict made from it stay current. A file frozen before the selection was kept stays as it is: a run
-            # recorded from it holds the hash of its bytes. A changed selection (a reason, a paraphrased description) is written
-            # into the kept file: no run reads it (evidence.NOT_LAUNCHED), only the report, which goes stale.
-            if before.selection is None or before.selection == frozen.selection:
-                frozen = before
-            else:
-                frozen = before.model_copy(update={"selection": frozen.selection})
+            # a run and a verdict made from it stay current. A changed selection (a reason, a paraphrased description) or bundle
+            # is written into the kept file: no run reads them, only the report, which goes stale.
+            assert frozen.selection is not None
+            frozen = refrozen(before, frozen.selection, frozen.bundles)
+            if frozen is not before:
                 with pkg.edit() as m:
                     pkg.write_json(m, "results-schema", "results_schema.json", frozen, schema="results-schema", meta=OtherMeta(kind="export", added_at=now()))
         else:
@@ -719,12 +760,14 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
 
 #: What a target says about the result's value, or may quote from the paper. Refs are kept: they are ids, not text.
 BLINDED_FIELDS = {"expected", "printed", "note"}
+#: Left out of the blinded view too: it doesn't show the bundles, and each target's description stands on its own.
+_GROUPING_FIELDS = {"bundle", "role"}
 
 
 def blinded(target: Target) -> dict[str, Any]:
     """A target without its reported value, for mapping outputs to targets without knowing the answer. A categorical
     target's options are sorted: the order they were extracted in could give the paper's answer away."""
-    out = target.model_dump(mode="json", exclude=BLINDED_FIELDS) | {"blinded": True}
+    out = target.model_dump(mode="json", exclude=BLINDED_FIELDS | _GROUPING_FIELDS) | {"blinded": True}
     if out.get("options"):
         out["options"] = sorted(out["options"], key=lambda o: (answer_key(o), o))
     return out

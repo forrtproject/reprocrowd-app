@@ -8,8 +8,8 @@ from typing import Literal
 from pydantic import ConfigDict, Field, StrictFloat, StrictInt, model_serializer, model_validator
 
 from ..numbers import reproduced_decimal
-from .common import Identifier, Model, Producer
-from .curation import Ref, Target
+from .common import Identifier, Model, Producer, RecipeUse
+from .curation import Ref, Target, TargetBundle, bundle_errors
 
 
 class Paper(Model):
@@ -31,7 +31,7 @@ class ItemOrigin(Model):
     extraction: str | None = Field(default=None, description="the extraction the run read")
     llm_call: str | None = Field(default=None, description="id of the recorded LLM call")
     task: str | None = Field(default=None, description="the call's task (targets, actions)")
-    template: Literal["default", "custom"] | None = Field(default=None, description="the built-in prompt template or a caller-supplied one")
+    recipe: RecipeUse | None = Field(default=None, description="how the model was asked")
     profile: str | None = Field(default=None, description="name of the LLM profile")
     model_requested: str | None = Field(default=None, description="the model asked for; null: the CLI's default")
     model_reported: str | None = Field(default=None, description="the model the CLI reported it ran, if known")
@@ -90,9 +90,10 @@ class ResultsSchema(Model):
     """results_schema.json: the enabled targets at the time the master script was created. The list is called
     "results", as in the package database's format."""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.1"] = "1.1"
     paper: Paper
     results: list[Target] = Field(description="the targets")
+    bundles: list[TargetBundle] = Field(default_factory=list, description="the findings the targets belong to, and the bundles that enclose those")
     target_set_sha256: str | None = Field(default=None, description="hash of the targets alone (set when they are frozen without a master script)")
     disabled_targets: list[str] = Field(default_factory=list, description="ids of targets disabled when the targets were frozen")
     selection: TargetSelection | None = Field(default=None, description="which extracted targets were checked and which were left out, "
@@ -105,6 +106,12 @@ class ResultsSchema(Model):
     def _one_origin_per_result(self):
         if self.origins is not None and [o.id for o in self.origins] != [t.id for t in self.results]:
             raise ValueError("origins must name the results, one each, in their order")
+        return self
+
+    @model_validator(mode="after")
+    def _bundles_resolve(self):
+        if errors := bundle_errors(self.bundles, self.results):
+            raise ValueError("; ".join(errors))
         return self
 
     @model_serializer(mode="wrap")
@@ -132,7 +139,7 @@ class PlanStep(Model):
 class AnalysisPlan(Model):
     """analysis_plan.json: load steps (one per used data input), the enabled actions, the results step."""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.1"] = "1.1"
     steps: list[PlanStep]
     producer: Producer | None = Field(default=None, description="the tool that wrote the plan; null: not recorded")
     origins: list[ItemOrigin] | None = Field(default=None, description="where each action step came from (load steps and the results "

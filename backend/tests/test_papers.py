@@ -257,16 +257,16 @@ def test_rc_paper_runs_both_tracks_and_the_descriptive_check(client, tmp_path, s
     assert r.exit_code == 3, r.output
     [res] = json.loads(r.stdout)
     assert res["paper"] == str(root.resolve())
-    assert {t: (res[t]["status"], res[t]["problem"]["code"]) for t in ("original_code", "recreation")} == {
-        "original_code": ("paused", "execution_consent_required"), "recreation": ("paused", "execution_consent_required")}
+    assert {t: (res[t]["status"], res[t]["problem"]["code"]) for t in ("computational", "recreation")} == {
+        "computational": ("paused", "execution_consent_required"), "recreation": ("paused", "execution_consent_required")}
     assert res["descriptive"]["status"] == "completed"
-    assert "original_code paused [execution_consent_required]" in r.stderr
+    assert "computational paused [execution_consent_required]" in r.stderr
 
     # with consent the paused passes resume to their reports
     r = rc("paper", "run", str(root), "--allow-execution", "--descriptive")
     assert r.exit_code == 0, r.output
     [res] = json.loads(r.stdout)
-    assert (res["original_code"]["status"], res["original_code"]["outcome"]["package_status"]) == ("completed", "reproduced_original")
+    assert (res["computational"]["status"], res["computational"]["outcome"]["package_status"]) == ("completed", "reproduced_original")
     assert (res["recreation"]["status"], res["recreation"]["outcome"]["matched"]) == ("completed", 3)
     assert res["descriptive"]["status"] == "current"
     shown = json.loads(rc("paper", "show", str(root)).stdout)["packages"]
@@ -277,7 +277,7 @@ def test_rc_paper_runs_both_tracks_and_the_descriptive_check(client, tmp_path, s
     r = rc("paper", "run", str(root), str(tmp_path / "nowhere"), "--descriptive")
     assert r.exit_code == 1, r.output
     first, missing = json.loads(r.stdout)
-    assert [first[k]["status"] for k in ("original_code", "recreation", "descriptive")] == ["current", "current", "current"]
+    assert [first[k]["status"] for k in ("computational", "recreation", "descriptive")] == ["current", "current", "current"]
     assert missing["error"]["code"] == "not_found"
     assert [j["type"] for j in client.get(f"/v1/packages/{ids['recreation']}/jobs").json()] == ["codegen", "run"]
 
@@ -402,20 +402,24 @@ def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):
     assert other["current"] is False and "comparison.json changed" in other["stale_reason"]
 
 
-def test_rc_paper_reports_missing_tracks_and_refuses_descriptive_without_track_a(client, tmp_path, rc):
+def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(client, tmp_path, rc):
     paper = make_paper(client, tmp_path)
     root = paper["path"]
     r = rc("paper", "run", root, "--only", "recreation", "--descriptive")
-    assert r.exit_code == 2 and "Track A" in r.output
+    assert r.exit_code == 1
+    [out] = json.loads(r.stdout)
+    assert "computational" not in out
+    assert out["descriptive"]["problem"]["code"] == "descriptive_inputs_missing"
+    assert out["recreation"]["status"] == "paused"
     assert client.delete(f"/v1/packages/{paper['packages']['original_code']['id']}").status_code == 204
     code = tmp_path / "a.py"
     code.write_text("print(1)\n")
     r = rc("paper", "input", root, str(code), "--role", "code")
-    assert r.exit_code == 1 and "no registered original_code package" in r.stderr
+    assert r.exit_code == 1 and "not_found" in r.stderr
     r = rc("paper", "input", root, str(FIXTURES / "data.csv"))
     assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"recreation"} and "no registered original_code" in r.stderr
     r = rc("paper", "run", root, "--only", "original_code")
-    assert r.exit_code == 1 and json.loads(r.stdout)[0]["original_code"]["status"] == "missing"
+    assert r.exit_code == 1 and json.loads(r.stdout)[0]["computational"]["status"] == "missing"
 
 
 def test_rc_paper_waits_for_a_running_pass_before_trusting_a_current_report(monkeypatch):
@@ -430,3 +434,246 @@ def test_rc_paper_waits_for_a_running_pass_before_trusting_a_current_report(monk
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
     got = cli._paper_track("p", {"current": True, "report": "/r"}, {"action": "start"})
     assert got["status"] == "discarded" and calls == [("GET", "/packages/p/automation")] * 2
+
+
+def test_paper_check_selection_and_independent_freshness(client, tmp_path, rc):
+    root = tmp_path / "study"
+    r = rc("paper", "create", str(root), "--check", "descriptive")
+    assert r.exit_code == 0, r.output
+    paper = json.loads(r.stdout)
+    assert paper["selected"] == ["descriptive"]
+    assert paper["checks"]["computational"]["status"] == "skipped"
+    assert paper["checks"]["descriptive"]["status"] == "blocked"
+    assert "Add readable paper text" in paper["checks"]["descriptive"]["detail"]
+    assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
+    assert "Add or select readable author scripts" in papers.summary(root).checks["descriptive"].detail
+    code = tmp_path / "analysis.py"
+    code.write_text("print('authors only')\n")
+    added = rc("paper", "input", str(root), str(code), "--role", "data")
+    assert set(json.loads(added.stdout)) == {"original_code"}
+    assert not (root / "recreation/inputs/analysis.py").exists()
+    assert rc("paper", "run", str(root)).exit_code == 1  # saving a choice is not model consent
+    assert not (root / "original_code/descriptive.json").exists()
+    r = rc("paper", "run", str(root), "--check", "descriptive")
+    assert r.exit_code == 0, r.output
+    [out] = json.loads(r.stdout)
+    assert out["descriptive"]["status"] == "completed" and "computational" not in out
+    r = rc("paper", "select", str(root), "--check", "computational", "--check", "descriptive", "--check", "recreation")
+    assert r.exit_code == 0, r.output
+    checks = json.loads(r.stdout)["checks"]
+    assert checks["descriptive"]["badge"]["line"] and checks["descriptive"]["status"] == "completed"
+    assert checks["computational"]["status"] == checks["recreation"]["status"] == "blocked"
+    r = rc("paper", "run", str(root), "--check", "descriptive", "--check", "recreation")
+    assert r.exit_code == 3, r.output
+    [out] = json.loads(r.stdout)
+    assert out["descriptive"]["status"] == "current" and out["recreation"]["problem"]["code"] == "inputs_missing"
+    assert not (root / "original_code/jobs/automation.json").exists()
+    assert rc("paper", "input", str(root), str(FIXTURES / "data.csv")).exit_code == 0
+    checks = papers.summary(root).checks
+    assert checks["descriptive"].status == "completed"
+    assert checks["recreation"].status == "paused" and "Resume" in checks["recreation"].detail
+    (root / "original_code/inputs/analysis.py").write_text("print('changed')\n")
+    assert papers.summary(root).checks["descriptive"].status == "stale"
+    assert not (root / "recreation/attempts.json").exists()
+
+
+def test_unreadable_manuscript_needs_paper_text_not_scripts(client, tmp_path):
+    from reprocrowd import Workspace
+
+    ws = Workspace()
+    root = tmp_path / "study"
+    ws.create_paper(root, checks=["descriptive"])
+    manuscript = tmp_path / "manuscript.jats.xml"
+    manuscript.write_bytes((FIXTURES / "scenario.jats.xml").read_bytes())
+    extraction = ws.add_paper_fulltext(root, manuscript)["original_code"]
+    assert ws.paper(root).checks["descriptive"].needs_scripts
+    script = tmp_path / "analysis.py"
+    script.write_text("print(42)\n")
+    ws.add_paper_input(root, script)
+    assert ws.paper(root).checks["descriptive"].status == "ready"
+    (root / "original_code" / extraction.path).write_text("invalid JSON")
+    check = ws.paper(root).checks["descriptive"]
+    assert check.status == "blocked" and not check.needs_scripts
+    assert "Add readable paper text" in check.detail
+
+
+def test_python_paper_routing_and_legacy_links(client, tmp_path):
+    from reprocrowd import Workspace
+
+    ws = Workspace()
+    root = tmp_path / "study"
+    ws.create_paper(root, DOI)
+    original = (root / "paper.json").read_bytes()
+    (root / "paper-checks.json").unlink()  # a pre-selection folder
+    assert ws.paper(root).selected == ["computational", "recreation"]
+    ws.select_checks(root, ["descriptive", "recreation"])
+    assert (root / "paper.json").read_bytes() == original
+    ws.create_package(tmp_path / "another", DOI)
+    entries = client.get("/v1/packages").json()
+    assert [p["paper_path"] for p in entries].count(str(root.resolve())) == 2
+    assert next(p for p in entries if p["id"] == "another")["paper_path"] is None
+    ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    code = tmp_path / "script.py"
+    code.write_text("print('independent checks')\n")
+    ws.add_paper_input(root, code)
+    assert ws.paper(root).checks["descriptive"].status == "ready"
+    outcome = ws.run_paper(root, checks=["recreation", "descriptive"])
+    assert outcome["recreation"]["status"] == "paused"
+    assert outcome["descriptive"]["status"] == "completed"
+    assert ws.run_paper(root)["recreation"]["status"] == "paused"
+    with pytest.raises(ApiError, match="outside"):
+        ws.add_paper_input(root, root / "original_code/descriptive.json")
+
+
+def test_real_blocked_run_and_independent_descriptive_evidence(client, tmp_path, sandboxed, rc):
+    from test_original_code_run import configure, run_job
+
+    paper = make_paper(client, tmp_path)
+    root = Path(paper["path"])
+    assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
+    pkg = Registry().get(paper["packages"]["original_code"]["id"])
+    url, _ = configure(client, pkg, tmp_path, {"a.py": "raise SystemExit(3)\n"}, mappings=[cell()])
+    assert run_job(client, pkg, url, runs=2)["status"] == "failed"
+    assert client.put(url + "/report", json={}).status_code == 201
+    verdict = pkg.path("verdict.json").read_bytes()
+    result = rc("paper", "run", str(root), "--check", "descriptive")
+    assert result.exit_code == 0, result.output
+    checks = papers.summary(root).checks
+    assert checks["computational"].status == "blocked"
+    assert checks["computational"].badge.level == "not_assessed"
+    assert checks["descriptive"].status == "completed"
+    assert pkg.path("verdict.json").read_bytes() == verdict
+    assert not pkg.path("comparison.json").exists()
+    assert not (root / "recreation/descriptive.json").exists()
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_mixed_deposit_never_shared_as_study_data(client, tmp_path, archive):
+    import zipfile
+
+    paper = make_paper(client, tmp_path)
+    root = Path(paper["path"])
+    params = {"path": paper["path"]}
+    src = tmp_path / "deposit"
+    members = {"analysis.R": "print(42)", "data.csv": "n\n42", "outputs/secret.csv": "answer\n42"}
+    if archive:
+        src = src.with_suffix(".zip")
+        with zipfile.ZipFile(src, "w") as z:
+            for name, content in members.items():
+                z.writestr(name, content)
+    else:
+        for name, content in members.items():
+            (src / name).parent.mkdir(parents=True, exist_ok=True)
+            (src / name).write_text(content)
+    for role in ("data", None):
+        result = client.post("/v1/papers/inputs", params=params, json={"path": str(src), "role": role})
+        assert result.status_code == 422 and "--role code" in result.json()["detail"]
+    result = client.post("/v1/papers/inputs", params=params, json={"path": str(src), "role": "code"})
+    assert result.status_code == 201 and set(result.json()) == {"original_code"}
+    roles = {Path(r["path"]).name: r["reprocrowd"]["role"] for r in result.json()["original_code"]}
+    assert roles["analysis.R"] == "code" and roles["data.csv"] == "data"
+    assert papers.summary(root).scripts == 1
+    if archive:
+        assert roles["deposit.zip"] == "other"
+    assert not list((root / "recreation/inputs").rglob("*"))
+
+
+def test_bad_selection_never_runs_and_missing_recreation_is_reported(client, tmp_path, rc):
+    paper = make_paper(client, tmp_path)
+    root = Path(paper["path"])
+    (root / "paper-checks.json").write_text("bad choices")
+    r = rc("paper", "run", str(root), "--allow-execution")
+    assert r.exit_code == 1 and "unreadable" in r.stdout
+    assert not list(root.rglob("automation.json"))
+    assert rc("paper", "select", str(root), "--check", "computational").exit_code == 0
+    assert client.delete("/v1/packages/" + paper["packages"]["recreation"]["id"]).status_code == 204
+    r = rc("paper", "input", str(root), str(FIXTURES / "data.csv"))
+    assert r.exit_code == 0 and "no registered recreation" in r.stderr
+
+
+def test_paper_import_uses_visible_members_and_checks_archive_content(client, tmp_path):
+    import zipfile
+    from reprocrowd import Workspace
+
+    root = Path(make_paper(client, tmp_path)["path"])
+    ws = Workspace()
+    data = tmp_path / "description"  # matches a code filename, but is a folder
+    (data / ".git").mkdir(parents=True)
+    (data / ".git/description").write_text("Study data")
+    (data / "data.csv").write_text("n\n42")
+    (data / "alias.py").symlink_to(data / "data.csv")
+    added = ws.add_paper_input(root, data)
+    assert [r.path for r in added["recreation"]] == ["inputs/description/data.csv"]
+    (tmp_path / "data.zip").write_bytes(b"corrupt")
+    with pytest.raises(ApiError) as exc:
+        ws.add_paper_input(root, tmp_path / "data.zip")
+    assert exc.value.code == "invalid_archive"
+    with zipfile.ZipFile(tmp_path / "data.zip", "w") as archive:
+        archive.writestr("records.csv", "n\n42")
+    result = ws.add_paper_input(root, tmp_path / "data.zip", role="data")
+    for resources in result.values():
+        assert [r.reprocrowd.role for r in resources] == ["other", "data"]
+    for name in ("deposit", "disguised.csv", "data.xlsx"):
+        path = tmp_path / name
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("analysis.R", "print(42)")
+        with pytest.raises(ApiError, match="ZIP archive|Author scripts"):
+            ws.add_paper_input(root, path)
+        assert not (root / "recreation/inputs" / name).exists()
+    with zipfile.ZipFile(tmp_path / "data.xlsx", "w") as archive:
+        archive.writestr("xl/workbook.xml", "<workbook/>")
+    assert "recreation" in ws.add_paper_input(root, tmp_path / "data.xlsx")
+    r = client.post("/v1/papers/inputs", params={"path": str(root)}, json={"path": str(root / "paper.json")})
+    assert r.status_code == 400 and r.json()["code"] == "invalid_path"
+    r = client.post("/v1/papers/inputs", params={"path": str(root)}, json={"path": str(tmp_path / "missing.R")})
+    assert r.status_code == 400 and r.json()["code"] == "not_a_file"
+
+
+def test_linked_paper_requires_allowed_target(client, tmp_path, monkeypatch):
+    from reprocrowd.config import settings
+
+    root = Path(make_paper(client, tmp_path)["path"])
+    target = (root / "paper.json").rename(tmp_path / "linked.json")
+    (root / "paper.json").symlink_to(target)
+    assert papers.summary(root).packages["original_code"]
+    monkeypatch.setattr(type(settings()), "path_allowed", lambda self, path: path.resolve() != target.resolve())
+    assert papers.read(root) is None
+    assert client.get("/v1/papers", params={"path": str(root)}).status_code == 403
+
+
+def test_partial_fulltext_error_names_completed_track_and_recovery(client, tmp_path, monkeypatch):
+    from reprocrowd.library import PackageHandle, Workspace
+
+    root = Path(make_paper(client, tmp_path)["path"])
+    parse = PackageHandle.parse_fulltext
+
+    def fail_second(pkg, name):
+        if pkg.path.name == "recreation":
+            raise ApiError(409, "parse_failed", "cannot parse", {"reason": "missing text"})
+        return parse(pkg, name)
+
+    monkeypatch.setattr(PackageHandle, "parse_fulltext", fail_second)
+    with pytest.raises(ApiError, match="Parse ft-scenario-jats in smith-2020-recreation") as exc:
+        Workspace().add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    assert exc.value.details["completed"] == {"original_code": "ex-scenario-jats"}
+    assert exc.value.details["cause"] == {"reason": "missing text"}
+
+
+def test_read_only_paper_displays_recorded_evidence_and_preflights_fulltext(client, tmp_path, sandboxed):
+    from reprocrowd import Workspace
+    from test_package_versions import _older_manifest, _snapshot
+
+    paper = make_paper(client, tmp_path)
+    root = Path(paper["path"])
+    url, pkg = configure_track_a(client, paper["packages"]["original_code"]["id"], tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    _older_manifest(root / "recreation")
+    with pytest.raises(ApiError) as exc:
+        Workspace().add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    assert exc.value.code == "package_read_only" and not pkg.load().by_kind("fulltext")
+    _older_manifest(pkg.root)
+    before = _snapshot(pkg.root)
+    check = papers.summary(root).checks["computational"]
+    assert check.evidence and check.status == "completed" and "Read-only" in check.detail
+    assert _snapshot(pkg.root) == before

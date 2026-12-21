@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.2",
+  "id": "job-20261220-192147-b634",
+  "type": "run",
+  "status": "succeeded",
+  "argv": [
+    "/usr/bin/Rscript",
+    "analysis.R"
+  ],
+  "request": {
+    "template": "r",
+    "command": "Rscript analysis.R",
+    "runs": 2,
+    "code_context": "linux_bwrap"
+  },
+  "created_at": "2026-12-20T17:21:47.572051Z",
+  "finished_at": "2026-12-20T17:21:50Z",
+  "duration_ms": 3246,
+  "exit_code": 0,
+  "stdout": "jobs/job-20261220-192147-b634/stdout.log",
+  "stderr": "jobs/job-20261220-192147-b634/stderr.log",
+  "events_format": "text",
+  "result": {
+    "commit_before": "dbd089b",
+    "snapshot": {
+      "AGENT_PROMPT.md": "sha256:28f6af516195786e7cf4796ddda1d3d8942ecbf77abb48bd9095b43eba502e77",
+      "README.md": "sha256:89c00f4d43b7aa67fb4664737f831086b72665cf16b76084b1ca1edff7e0f036",
+      "analysis.R": "sha256:6a9258031eb539712e3adde47ad9e3c45cf8f018420fe7d62020af8ab2d2d34a",
+      "analysis_plan.json": "sha256:584bd6a766161a0c2c15b722a6f4bbea7258d9defd683618063d3b906c800970",
+      "inputs/dictionary.txt": "sha256:bd6504cf617a38b7dd96624d862f26c2caf20a2b8da93ce1c0d0cc6e6796cb8e",
+      "inputs/gl2003-replication-raw-2023-03-28.csv": "sha256:8e86ba0a3a956269f8017a8bf97d6826e8b4ec76e84d76ca7ea8b4105fcd9762",
+      "inputs/questionnaire_german.pdf": "sha256:a0b4a383acbe04b6a2653bcdb7c8e7723e6f85a95d4a44bb3478cdddd8f90a00",
+      "install.R": "sha256:67db99e6071cecbc802ab5a1be6566002788d720a0fb8420a6e75453a5733635",
+      "results_schema.json": "launch-sha256:222a16093b252346437c1d18850a131df6bdd4fd0d6a9fe4d7164c556f851c0e"
+    },
+    "results_sha256": "sha256:947f70af12a54a4d3a8bb6b4dd620e83e92c2ba40a6366a2dfa9cdc44b468111",
+    "log_sha256": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
+    "type": "run",
+    "command": "Rscript analysis.R",
+    "log": "jobs/job-20261220-192147-b634/stdout.log",
+    "results_file": true,
+    "output_errors": [],
+    "output_warnings": [],
+    "commit_after": "b609dcb",
+    "runs": 2,
+    "determinism": {
+      "runs": 2,
+      "status": "identical",
+      "run1_results_sha256": "sha256:947f70af12a54a4d3a8bb6b4dd620e83e92c2ba40a6366a2dfa9cdc44b468111",
+      "run2_results_sha256": "sha256:947f70af12a54a4d3a8bb6b4dd620e83e92c2ba40a6366a2dfa9cdc44b468111",
+      "differences": [],
+      "summary": "Two runs produced identical results and output files.",
+      "invalid_runs": [],
+      "run1_output_errors": []
+    },
+    "isolation": {
+      "network_denied_by": "namespace",
+      "clean_home": true,
+      "tz": "UTC",
+      "locale": "C.utf8",
+      "runtime_caches": [],
+      "residual_risks": []
+    },
+    "failure_hints": [],
+    "entrypoints": [],
+    "quarantined_preexisting": {},
+    "applied_patches": [],
+    "staged_sha256": {}
+  },
+  "owner": {
+    "pid": 287319,
+    "host": "laptop"
+  }
+}

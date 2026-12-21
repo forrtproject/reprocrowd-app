@@ -42,6 +42,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import versions
 from .schemas.descriptive import DIMENSION_ORDER, Descriptive, DescriptiveDimension
 
 #: Reserved for development in #162 (Wittmann's sheets ``bloy`` and ``radtke``); never part of held-out estimates.
@@ -380,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if not a.predictions.is_dir():
         ap.error(f"--predictions must be a folder: {a.predictions}")
-    predictions = {p.name.removesuffix(".descriptive.json"): Descriptive.model_validate_json(p.read_text(encoding="utf-8"))
+    predictions = {p.name.removesuffix(".descriptive.json"): versions.read("descriptive", json.loads(p.read_bytes()))
                    for p in sorted(a.predictions.glob("*.descriptive.json"))}
     result = evaluate(Reference.model_validate_json(a.reference.read_text(encoding="utf-8")),
                       Pairing.model_validate_json(a.pairing.read_text(encoding="utf-8")), predictions, a.split,

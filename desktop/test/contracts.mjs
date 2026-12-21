@@ -20,6 +20,17 @@ assert.match(statusBadge({ ...agent, request: { model: 'opus' }, model_used: 'cl
 assert.match(statusBadge({ ...agent, model_used: 'claude-haiku-5-5', vetting: { ...opus, requested: 'sonnet', reported: 'claude-haiku-5-5', mismatch: true, vetted: false, entry: null } }),
   /not on the vetted-model list \(2026-12-19\); the CLI reported claude-haiku-5-5, not the requested sonnet/);
 assert.match(statusBadge(agent), /not checked against the vetted-model list/);  // a job recorded before the list
+for (const [status, label] of [["meets", "meets provisional benchmark"], ["below", "below benchmark"], ["unknown", "no comparable benchmark available"]]) {
+  const vetting = { status, effort: "medium", list_version: "fixture", mismatch: true,
+    benchmark: { source: 'fixture"<tag>', index_version: "1", extract_date: "2026-01-01", reference: "ref", reference_effort: "medium" } };
+  const badge = statusBadge({ ...agent, vetting });
+  assert.ok(badge.includes(`effort medium · ${label} (list fixture) · model mismatch`));
+  const note = badge.match(/<button type="button" class="model-benchmark" popovertarget="([^"]+)" aria-describedby="\1">Advisory only<\/button>/);
+  assert.ok(note && badge.includes(`id="${note[1]}" class="benchmark-note" popover>`));
+  assert.match(badge, /All models remain usable.*no effect on the verdict.*unknown.*has not endorsed/s);
+  assert.ok(!statusBadge({ ...agent, vetting }).includes(`id="${note[1]}"`));
+  assert.ok(badge.includes("fixture&quot;&lt;tag&gt;") && !badge.includes("<tag>"));
+}
 // the preliminary layer's texts: a verb that agrees with one claim, and the step where each kind of item is confirmed
 const { claimsRest, machineCaveat } = await load('src/renderer/repro/original-code.ts');
 assert.equal(claimsRest(1), '1 claim rests');

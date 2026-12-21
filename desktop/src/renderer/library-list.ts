@@ -58,7 +58,7 @@ export interface LibFilter {
   to: string;
 }
 
-export const pkgName = (p: LibraryEntry) => p.title ?? p.path.split(/[\\/]/).pop() ?? p.id;
+export const pkgName = (p: LibraryEntry) => p.title ?? (p.paper_path || p.path).split(/[\\/]/).pop() ?? p.id;
 const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
 export const dateOf = (p: LibraryEntry, f: DateField) => time(f === "run" ? p.activity?.last_run?.at : p.activity?.created_at);
 

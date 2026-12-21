@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from .attempts import AttemptsFile
 from .automation import AutomationState
 from .common import LlmCallRecord
-from .curation import ActionLlmOutput, ActionsFile, TargetLlmOutput, TargetsFile
+from .curation import ActionLlmOutput, ActionsFile, TargetLlmOutput, TargetNestedLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
 from .comparison import Comparison
@@ -34,7 +34,7 @@ from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
 from .manifest import Manifest, PackageMeta
 from .paper import PaperEvidence
-from .paper_folder import PaperFile
+from .paper_folder import PaperChecks, PaperFile
 from .original_code import AttestationsFile, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatchRecord, RepairsFile
 
 Kind = Literal["package", "paper", "state", "prompt"]
@@ -72,6 +72,7 @@ SCHEMAS: dict[str, Schema] = {
     "targets": Schema(TargetsFile, "targets.json"),
     "actions": Schema(ActionsFile, "actions.json"),
     "target-llm-output": Schema(TargetLlmOutput, "output of the target-extraction prompt", "prompt", "1"),
+    "target-nested-llm-output": Schema(TargetNestedLlmOutput, "output of the nested target-extraction prompt", "prompt", "1"),
     "action-llm-output": Schema(ActionLlmOutput, "output of the action-extraction prompt", "prompt", "1"),
     "results-schema": Schema(ResultsSchema, "results_schema.json"),
     "analysis-plan": Schema(AnalysisPlan, "analysis_plan.json"),
@@ -81,6 +82,7 @@ SCHEMAS: dict[str, Schema] = {
     "results-output": Schema(ReproducedOutput, "outputs/results.json"),
     "job": Schema(Job, "jobs/<id>.json (including original-code entrypoint records)"),
     "llm-call": Schema(LlmCallRecord, "llm-calls/<id>/call.json (local only, never archived)"),
+    "paper-checks": Schema(PaperChecks, "paper-checks.json (local check choices beside paper.json, never archived)", "state"),
     "automation": Schema(AutomationState, "jobs/automation.json (the automated workflow's state; local only, never archived)", "state"),
     "attempts": Schema(AttemptsFile, "attempts.json (Track B: the blinded first attempt and informed revisions)"),
     "comparison": Schema(Comparison, "comparison.json (written with the report; also GET …/comparison)"),

@@ -32,13 +32,15 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 from pydantic import BaseModel, ValidationError
 
 from . import (activity, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, fulltexts, inputs,
-               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, report, run, scripts, usage, validation,
-               verdict, versions)
+               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, recipes, report, run, scripts, usage,
+               validation, verdict, versions)
 from .config import Settings
 from .errors import ApiError, invalid, not_found, request_errors
 from .identifiers import parse_identifier
 from .package import MANIFEST, Package, Registry, Track
 from .papers import PaperSummary
+from .recipes.extract import Extracted, extract as run_recipe
+from .schemas.badges import BadgeKind
 from .schemas.automation import AutomationState, Mode
 from .schemas.comparison import Comparison, CompareSettings
 from .schemas.curation import Action, LlmRun, Target
@@ -119,18 +121,147 @@ class Workspace:
         with config.using(self.settings):
             Registry().remove(id)
 
-    def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False) -> PaperSummary:
+    def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False,
+                     checks: list[BadgeKind] | None = None, starts_over: str | None = None) -> PaperSummary:
         """A paper folder with a package for each track."""
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
         with config.using(self.settings):
-            return papers.create(Path(path), ident, fetch_metadata=fetch_metadata)
+            return papers.create(Path(path), ident, fetch_metadata=fetch_metadata, checks=checks, starts_over=starts_over)
 
     def paper(self, path: PathLike) -> PaperSummary:
         """A paper folder: its packages, and whether each one's recorded result is current."""
         with config.using(self.settings):
             return papers.summary(Path(path))
+
+    def select_checks(self, path: PathLike, checks: list[BadgeKind]) -> PaperSummary:
+        """Save the checks of interest without starting work or changing either package."""
+        with config.using(self.settings):
+            return papers.select(Path(path), checks)
+
+    def add_paper_fulltext(self, path: PathLike, file: PathLike, *, parse: bool = True) -> dict[Track, Resource]:
+        """Register the article once per workspace and return the extractions (or unparsed full texts)."""
+        paper = self.paper(path)
+        with config.using(self.settings):
+            file = inputs.paper_source(Path(paper.path), os.fspath(file))
+            for record in paper.packages.values():
+                if record:
+                    versions.ensure_writable(Path(record.path))
+        added = {}
+        for track, record in paper.packages.items():
+            if not record:
+                continue
+            ft = None
+            try:
+                pkg = self.package(record.id)
+                ft = pkg.add_fulltext(file, role="article")
+                added[track] = pkg.parse_fulltext(ft.name) if parse and ft.format != "pdf" else ft
+            except ApiError as e:
+                if not added and ft is None:
+                    raise
+                done = {k: v.name for k, v in added.items()}
+                retry = f"Parse {ft.name} in {record.id}" if ft else f"Add the full text to {record.id}"
+                raise ApiError(e.status, e.code, f"Completed workspaces: {', '.join(done) or 'none'}. {retry} separately. {e.message}",
+                               {"completed": done, "failed_track": track, "fulltext": ft.name if ft else None,
+                                "cause": e.details}) from e
+        if not added:
+            raise not_found("package", paper.path)
+        return added
+
+    def add_paper_input(self, path: PathLike, file: PathLike, *, role: Role | None = None, note: str = "",
+                        unpack: bool = True) -> dict[Track, list[Resource]]:
+        """Route author material only to original code. Share study inputs even before both checks are selected."""
+        paper = self.paper(path)
+        with config.using(self.settings):
+            source = inputs.paper_source(Path(paper.path), os.fspath(file))
+            authors = role == "code" or (source.is_file() and inputs.guess_role(source.name) == "code")
+            if not authors:
+                inputs.check_study_inputs(source)
+        # Routing applies to the project. Classify members individually and keep ZIP containers as "other".
+        project = source.is_dir() or source.suffix.lower() in inputs.ARCHIVE_SUFFIXES
+        member_role = None if project else "code" if authors else role
+        added = {}
+        for track, record in paper.packages.items():
+            if record and (not authors or track == "original_code"):
+                try:
+                    added[track] = self.package(record.id).add_input(source, role=member_role, note=note, unpack=unpack)
+                except ApiError as e:
+                    if not added:
+                        raise
+                    raise ApiError(e.status, e.code, f"Already added to the author workspace. Add to {record.id} separately: {e.message}",
+                                   e.details) from e
+        if not added:
+            raise not_found("package", "no registered original_code package" if authors else paper.path)
+        return added
+
+    def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False,
+                  mode: Mode = "full", **options: str | None) -> dict[BadgeKind, dict]:
+        """Run explicit checks, or selected execution workflows. Only explicit 'descriptive' authorises its model call.
+        Wait for each pass and return each outcome independently, including pauses. Options are those of automate()."""
+        paper = self.paper(path)
+        if checks is None and paper.selected == ["descriptive"]:
+            raise invalid("request_invalid", "Opt in with checks=['descriptive'] to run the model assessment.")
+        requested = papers.selection(checks if checks is not None else [k for k in paper.selected if k != "descriptive"])
+        results = {}
+        for kind in requested:
+            record = paper.packages[papers.CHECKS[kind]]
+            if not record:
+                results[kind] = {"status": "missing"}
+                continue
+            pkg = self.package(record.id)
+            try:
+                if kind == "descriptive":
+                    if record.descriptive:
+                        results[kind] = {"status": "current"}
+                    else:
+                        pkg.describe(profile=options.get("llm_profile"), model=options.get("llm_model"))
+                        results[kind] = {"status": "completed"}
+                    continue
+                state = pkg.automation()
+                if state and state.status == "running":
+                    pass
+                elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
+                    pkg.automate("resume", allow_execution=allow_execution, **options)
+                elif record.current:
+                    results[kind] = {"status": "current", "report": record.report}
+                    continue
+                else:
+                    pkg.automate(mode=mode, allow_execution=allow_execution, **options)
+                state = pkg.wait_for_automation()
+                results[kind] = state.model_dump(mode="json") if state else {"status": "discarded"}
+            except ApiError as e:
+                results[kind] = {"status": "error", "problem": {"code": e.code, "detail": e.message}}
+        return results
+
+    def extract(self, document: Document | PathLike, out: PathLike, *, recipe: str | None = None, name: str | None = None,
+                sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "", prompt: str | None = None,
+                context: Mapping[str, str] | None = None, profile: str | None = None, model: str | None = None) -> Extracted:
+        """Ask a model for targets or actions in a document, outside any package, e.g. to compare recipes. Calls a model.
+
+        ``document``: a parsed paper, or the path of one saved as JSON (a package's extractions/*.json); ``name``: what refs call
+        it (default the file's name without .json, or "document"). ``recipe``: the name of a registered recipe (``recipes.RECIPES``);
+        default the default for targets.
+        ``out``: the folder whose llm-calls/ gets the call's record. ``context``: what an action prompt shows besides the document
+        (``recipes.extract.CONTEXT``). Nothing else is written; the result has the answer, the items read from it and those rejected, and,
+        for a recipe that groups them (such as ``targets/coastal-island``), the bundles they are in."""
+        chosen = recipes.get(recipe if recipe is not None else recipes.DEFAULTS["targets"])
+        if isinstance(document, Document):
+            doc, name = document, name or "document"
+        else:
+            path = Path(document).expanduser()
+            try:
+                doc = Document.model_validate_json(path.read_bytes())
+            except OSError as e:
+                raise invalid("request_invalid", f"can't read {path}: {e}") from e
+            except ValidationError as e:
+                raise invalid("request_invalid", f"{path} is no parsed document", {"errors": request_errors(e)}) from e
+            name = name or path.name.removesuffix(".json")
+        folder = Path(out).expanduser()
+        folder.mkdir(parents=True, exist_ok=True)
+        with config.using(self.settings):
+            return run_recipe(chosen, doc, name, calls=folder, scope=extractions.Scope(list(sections), list(items)),
+                              instructions=instructions, template=prompt, context=context, profile=profile, model=model)
 
 
 def _step(write: bool) -> Callable[[Callable[Concatenate[PackageHandle, P], T]], Callable[Concatenate[PackageHandle, P], T]]:
@@ -269,9 +400,10 @@ class PackageHandle:
 
     @_changes
     def extract_targets(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
-                        prompt: str | None = None, profile: str | None = None, model: str | None = None) -> LlmRun:
-        """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model."""
-        return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model)
+                        prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
+        """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model. ``recipe``: a
+        registered recipe (``recipes.RECIPES``), default the default; one that groups targets adds its bundles too."""
+        return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe)
 
     @_changes
     def freeze_targets(self) -> ResultsSchema:
@@ -295,14 +427,14 @@ class PackageHandle:
 
     @_changes
     def extract_actions(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
-                        prompt: str | None = None, profile: str | None = None, model: str | None = None) -> LlmRun:
+                        prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
         """Extract the steps of the analysis, like ``extract_targets``. Calls a model."""
-        return self._extract("actions", extraction, sections, items, instructions, prompt, profile, model)
+        return self._extract("actions", extraction, sections, items, instructions, prompt, profile, model, recipe)
 
     def _extract(self, kind: str, extraction: str, sections: Sequence[str], items: Sequence[str], instructions: str, prompt: str | None,
-                 profile: str | None, model: str | None) -> LlmRun:
+                 profile: str | None, model: str | None, recipe: str | None) -> LlmRun:
         return curation.Curation(self._pkg, kind).generate(extraction, extractions.Scope(list(sections), list(items)), instructions=instructions,
-                                                           prompt=prompt, profile=profile, model=model)
+                                                           prompt=prompt, profile=profile, model=model, recipe=recipe)
 
     # ---------- the analysis ----------
 

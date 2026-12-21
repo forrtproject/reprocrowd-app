@@ -3,8 +3,400 @@
   "$id": "https://reprocrowd.example/schemas/llm-call.schema.json",
   "title": "LlmCallRecord (llm-calls/<id>/call.json (local only, never archived))",
   "$defs": {
+    "BenchmarkSource": {
+      "additionalProperties": false,
+      "description": "The single extract behind a published ReproCrowd recommendation.",
+      "properties": {
+        "source": {
+          "const": "Artificial Analysis Intelligence Index",
+          "title": "Source",
+          "type": "string"
+        },
+        "index_version": {
+          "pattern": "^[0-9]+(?:\\.[0-9]+)*$",
+          "title": "Index Version",
+          "type": "string"
+        },
+        "extract_date": {
+          "format": "date",
+          "title": "Extract Date",
+          "type": "string"
+        },
+        "reference": {
+          "const": "gpt-6.2-sol",
+          "title": "Reference",
+          "type": "string"
+        },
+        "reference_effort": {
+          "const": "medium",
+          "title": "Reference Effort",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "index_version",
+        "extract_date",
+        "reference",
+        "reference_effort"
+      ],
+      "title": "BenchmarkSource",
+      "type": "object"
+    },
+    "ModelBenchmark": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "list_version": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "list_version"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "benchmark"
+            ]
+          },
+          "then": {
+            "properties": {
+              "list_version": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "list_version"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "meets",
+                  "below"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "effort": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "effort",
+              "benchmark"
+            ]
+          }
+        }
+      ],
+      "description": "Snapshot for a release at the effort passed to the CLI. Never recomputed on read.",
+      "properties": {
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mismatch"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
+        "status": {
+          "enum": [
+            "meets",
+            "below",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "list_version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "List Version"
+        },
+        "benchmark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BenchmarkSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ModelBenchmark",
+      "type": "object"
+    },
     "ModelVetting": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "entry": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "entry"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "vetted": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "entry"
+            ]
+          }
+        }
+      ],
       "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
       "properties": {
         "list_version": {
@@ -78,10 +470,63 @@
       ],
       "title": "ModelVetting",
       "type": "object"
+    },
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "description": "llm-calls/<id>/call.json: the call as recorded on its own (copies inside targets.json and actions.json carry no version\nof their own: their file's version covers them).",
+  "else": {
+    "properties": {
+      "recipe": {
+        "type": "null"
+      },
+      "template": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "template"
+    ]
+  },
+  "if": {
+    "properties": {
+      "task": {
+        "enum": [
+          "targets",
+          "actions"
+        ]
+      }
+    }
+  },
   "properties": {
     "id": {
       "description": "also the folder llm-calls/<id>/ holding prompt.txt, stdout.txt, stderr.txt",
@@ -138,6 +583,9 @@
     "vetting": {
       "anyOf": [
         {
+          "$ref": "#/$defs/ModelBenchmark"
+        },
+        {
           "$ref": "#/$defs/ModelVetting"
         },
         {
@@ -145,16 +593,37 @@
         }
       ],
       "default": null,
-      "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
+      "description": "advisory decision recorded at the time, absent in older records",
+      "title": "Vetting"
+    },
+    "recipe": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecipeUse"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "targets and actions: the recipe that was used"
     },
     "template": {
-      "description": "whether the built-in prompt template or a caller-supplied one was used",
-      "enum": [
-        "default",
-        "custom"
+      "anyOf": [
+        {
+          "enum": [
+            "default",
+            "custom"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
       ],
-      "title": "Template",
-      "type": "string"
+      "default": null,
+      "description": "the other tasks: whether the built-in prompt template or a caller-supplied one was used",
+      "title": "Template"
     },
     "instructions": {
       "default": "",
@@ -234,8 +703,8 @@
       "title": "Workspace"
     },
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "1.3",
+      "default": "1.3",
       "title": "Schema Version",
       "type": "string"
     }
@@ -247,11 +716,23 @@
     "argv",
     "model",
     "effort",
-    "template",
     "prompt",
     "output",
     "started_at",
     "duration_ms"
   ],
+  "then": {
+    "properties": {
+      "recipe": {
+        "type": "object"
+      },
+      "template": {
+        "type": "null"
+      }
+    },
+    "required": [
+      "recipe"
+    ]
+  },
   "type": "object"
 }

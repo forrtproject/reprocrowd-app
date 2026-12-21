@@ -9,7 +9,7 @@ def test_retained_usage(client, pkg):
     for name, code in (("targets-1", 0), ("targets-2", 1), ("targets-3", None)):
         folder = root / "llm-calls" / name
         folder.mkdir(parents=True)
-        (folder / "call.json").write_text(json.dumps(dict(profile="codex", task="targets", model="test",
+        (folder / "call.json").write_text(json.dumps(dict(schema_version="1.1", profile="codex", task="targets", model="test",
                                                           output_format="codex-json", exit_code=code)))
         if code is not None:
             turn = dict(type="turn.completed", usage=dict(input_tokens=12, cached_input_tokens=10,
@@ -76,7 +76,7 @@ def test_opencode_usage_sums_steps_and_normalizes_token_categories(client, pkg):
     root = Registry().get(pkg).root
     folder = root / "llm-calls" / "actions-1"
     folder.mkdir(parents=True)
-    (folder / "call.json").write_text(json.dumps(dict(profile="opencode", model="test", task="actions",
+    (folder / "call.json").write_text(json.dumps(dict(schema_version="1.1", profile="opencode", model="test", task="actions",
                                                       output_format="opencode-json", exit_code=0)))
     tokens = dict(input=10, output=5, reasoning=3, cache=dict(read=15, write=2), total=35)
     step = json.dumps(dict(type="step_finish", part=dict(tokens=tokens)))
@@ -116,7 +116,7 @@ def test_corrupt_records_do_not_hide_other_usage(client, pkg):
         folder = root / "llm-calls" / name
         folder.mkdir(parents=True)
         metadata = {} if name == "missing" else dict(task="targets", profile="codex", model="test")
-        (folder / "call.json").write_text(json.dumps(dict(metadata, output_format=protocol, exit_code=0)))
+        (folder / "call.json").write_text(json.dumps(dict(metadata, schema_version="1.1", output_format=protocol, exit_code=0)))
         (folder / "stdout.txt").write_text('{"type":"turn.completed","usage":{"input_tokens":2,"output_tokens":3}}')
     (root / "jobs").mkdir(exist_ok=True)
     (root / "jobs/job-broken.json").write_text("{")

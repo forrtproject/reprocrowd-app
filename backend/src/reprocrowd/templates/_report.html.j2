@@ -155,13 +155,16 @@ if (dag) dag.querySelectorAll(".node").forEach((g) => g.addEventListener("click"
 </tbody></table></div>{% endif %}
 {% if llm_runs %}<h3>LLM extraction of targets and actions</h3>
 <div class="tw"><table><thead><tr><th>Run</th><th>Profile · model · effort</th><th class="n">Accepted</th><th class="n">Rejected</th></tr></thead><tbody>
-{% for x in llm_runs %}<tr><td>{{ x.kind }} {{ x.id }}{% if x.disabled %} (disabled){% endif %}</td><td>{{ x.profile }} · {{ x.model|model_label(x.model_used) }} · {{ x.effort or "default" }} · {{ x.vetting|vetting_label }}</td><td class="n">{{ x.entries }}</td><td class="n">{{ x.rejected }}</td></tr>{% endfor %}
+{% for x in llm_runs %}<tr><td>{{ x.kind }} {{ x.id }}{% if x.disabled %} (disabled){% endif %}</td><td>{{ x.profile }} · {{ x.model|model_label(x.model_used) }}{% if x.vetting.status is not defined %} · {{ x.effort or "default" }}{% endif %} · {{ x.vetting|vetting_label }}</td><td class="n">{{ x.entries }}</td><td class="n">{{ x.rejected }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
 {% if assistants %}<h3>Original-code assistant</h3>
 <p class="src-note">The assistant can propose changes. Job status describes the assistant’s work. See the verdict for the results of running the authors’ code.</p>
 <div class="tw"><table><thead><tr><th>Job</th><th>Profile · model</th><th>Status</th></tr></thead><tbody>
 {% for j in assistants %}<tr><td>{{ j.id }}</td><td>{{ j.profile }} · {{ j.request.get("model")|model_label(j.model_used) }} · {{ j.vetting|vetting_label }}</td><td>{{ j.status }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
+{% if has_benchmark %}
+<p class="src-note">ReproCrowd’s provisional benchmark compares general capability with GPT-6.2 Sol at medium effort. The recommendations draw on the <a href="https://artificialanalysis.ai/">Artificial Analysis</a> Intelligence Index and reviewed provider model and effort mappings. Accuracy and repeatability on these tasks are unknown. Recommendations have no effect on the verdict and imply neither independent review nor endorsement by Artificial Analysis.</p>
+{% endif %}
 <h3>Package files</h3>
 <p class="prose src-note" style="margin:0 0 .4rem">Every file of the package is listed with its SHA-256 in <code>datapackage.json</code> (a Frictionless Data Package).</p>
 {% if inputs_left_out %}<p class="prose src-note" style="margin:0 0 .4rem"><b>This copy leaves out {{ inputs_left_out }} input file{{ "s" if inputs_left_out != 1 }}</b> (data and code of the original study) and their notes. <code>excluded-files.json</code> lists each with its hash and where it came from; where this report describes how the results were produced, it still names them.</p>{% endif %}

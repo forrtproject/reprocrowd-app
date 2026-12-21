@@ -4,7 +4,7 @@ These are research notes, not policy. They cover the parts of #110 and #97 that 
 
 ## #110 Published approaches to quantity and claim extraction
 
-ReproCrowd's target extraction (`curation.py` with `prompts/targets.md`) asks an LLM to propose reported results (numbers, categorical findings, tables and figures) with their printed values and references to sentences, tables or figures. People then review the targets. Precision handling (`numbers.py`) and comparison (`compare.py`) are deterministic. An outside method would therefore fit as a *candidate generator or cross-check* for targets, not as a replacement for review.
+ReproCrowd's target extraction (`curation.py` with the recipe `targets/linen-lantern`) asks an LLM to propose reported results (numbers, categorical findings, tables and figures) with their printed values and references to sentences, tables or figures. People then review the targets. Precision handling (`numbers.py`) and comparison (`compare.py`) are deterministic. An outside method would therefore fit as a *candidate generator or cross-check* for targets, not as a replacement for review.
 
 All ten DOIs in the issue resolve (Crossref or DataCite, checked 18 December 2026). Performance figures are as the abstracts state them (via OpenAlex), on each paper's own data.
 

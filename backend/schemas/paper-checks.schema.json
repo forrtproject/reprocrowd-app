@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/paper-checks.schema.json",
+  "title": "PaperChecks (paper-checks.json (local check choices beside paper.json, never archived))",
+  "additionalProperties": false,
+  "description": "Local preferences beside paper.json. Never part of either package or consent for a run.",
+  "properties": {
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "checks": {
+      "default": [
+        "computational",
+        "recreation"
+      ],
+      "items": {
+        "enum": [
+          "computational",
+          "descriptive",
+          "recreation"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Checks",
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

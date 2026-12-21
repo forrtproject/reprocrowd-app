@@ -1,0 +1,756 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/actions.schema.json",
+  "title": "ActionsFile (actions.json)",
+  "$defs": {
+    "Action": {
+      "additionalProperties": false,
+      "properties": {
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "unreferenced": {
+          "default": false,
+          "description": "set to allow an empty refs list; then note is required",
+          "title": "Unreferenced",
+          "type": "boolean"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "kind": {
+          "enum": [
+            "transform",
+            "analysis"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "summary": {
+          "description": "imperative description, specific enough to code",
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        },
+        "inputs": {
+          "description": "input resource names (in-…) used directly",
+          "items": {
+            "type": "string"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "depends_on": {
+          "description": "ids of actions that must run first",
+          "items": {
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "produces": {
+          "description": "ids of targets this action computes",
+          "items": {
+            "type": "string"
+          },
+          "title": "Produces",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^A\\d{2,}$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "summary",
+        "id"
+      ],
+      "title": "Action",
+      "type": "object"
+    },
+    "BenchmarkSource": {
+      "additionalProperties": false,
+      "description": "The single extract behind a published ReproCrowd recommendation.",
+      "properties": {
+        "source": {
+          "const": "Artificial Analysis Intelligence Index",
+          "title": "Source",
+          "type": "string"
+        },
+        "index_version": {
+          "pattern": "^[0-9]+(?:\\.[0-9]+)*$",
+          "title": "Index Version",
+          "type": "string"
+        },
+        "extract_date": {
+          "format": "date",
+          "title": "Extract Date",
+          "type": "string"
+        },
+        "reference": {
+          "const": "gpt-6.2-sol",
+          "title": "Reference",
+          "type": "string"
+        },
+        "reference_effort": {
+          "const": "medium",
+          "title": "Reference Effort",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "index_version",
+        "extract_date",
+        "reference",
+        "reference_effort"
+      ],
+      "title": "BenchmarkSource",
+      "type": "object"
+    },
+    "LlmCall": {
+      "additionalProperties": false,
+      "description": "Everything needed to understand (and repeat) one LLM call.",
+      "else": {
+        "properties": {
+          "recipe": {
+            "type": "null"
+          },
+          "template": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ]
+      },
+      "if": {
+        "properties": {
+          "task": {
+            "enum": [
+              "targets",
+              "actions"
+            ]
+          }
+        }
+      },
+      "properties": {
+        "id": {
+          "description": "also the folder llm-calls/<id>/ holding prompt.txt, stdout.txt, stderr.txt",
+          "title": "Id",
+          "type": "string"
+        },
+        "task": {
+          "enum": [
+            "reconcile",
+            "targets",
+            "actions",
+            "interpretation",
+            "descriptive"
+          ],
+          "title": "Task",
+          "type": "string"
+        },
+        "profile": {
+          "description": "name of the LLM profile in the service config",
+          "title": "Profile",
+          "type": "string"
+        },
+        "argv": {
+          "description": "the exact command line that was run (prompt goes to stdin)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Argv",
+          "type": "array"
+        },
+        "model": {
+          "description": "model passed to the CLI; runs without one are refused, so it is empty only in records made before that",
+          "title": "Model",
+          "type": "string"
+        },
+        "model_used": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "primary model identified from the CLI's modelUsage, if known",
+          "title": "Model Used"
+        },
+        "effort": {
+          "description": "effort level passed to the CLI; runs without one are refused, so it is empty only in records made before that",
+          "title": "Effort",
+          "type": "string"
+        },
+        "vetting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelBenchmark"
+            },
+            {
+              "$ref": "#/$defs/ModelVetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "advisory decision recorded at the time, absent in older records",
+          "title": "Vetting"
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecipeUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "targets and actions: the recipe that was used"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "enum": [
+                "default",
+                "custom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the other tasks: whether the built-in prompt template or a caller-supplied one was used",
+          "title": "Template"
+        },
+        "instructions": {
+          "default": "",
+          "description": "extra instructions appended to the template",
+          "title": "Instructions",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "the full prompt sent",
+          "title": "Prompt",
+          "type": "string"
+        },
+        "output": {
+          "description": "stdout of the call. In run records kept with the package (targets.json, actions.json) event-stream CLIs keep only answer and turn-status events; the raw stdout is in llm-calls/<id>/stdout.txt",
+          "title": "Output",
+          "type": "string"
+        },
+        "output_format": {
+          "default": "text",
+          "description": "how stdout was read",
+          "enum": [
+            "text",
+            "claude-json",
+            "opencode-json",
+            "codex-json",
+            "agy-stream-json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "name of the JSON Schema the CLI was asked to constrain its output to (structured output)",
+          "title": "Output Schema"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "duration_ms": {
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exit Code"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "const": "staged",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "staged: the CLI started in a temporary copy of the project's permitted files, outside the project, because no OS sandbox could mask it; other files on the computer stayed readable. Absent: no staged workspace was used (the CLI started in the project folder, or in a folder the step chose itself)",
+          "title": "Workspace"
+        }
+      },
+      "required": [
+        "id",
+        "task",
+        "profile",
+        "argv",
+        "model",
+        "effort",
+        "prompt",
+        "output",
+        "started_at",
+        "duration_ms"
+      ],
+      "then": {
+        "properties": {
+          "recipe": {
+            "type": "object"
+          },
+          "template": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "recipe"
+        ]
+      },
+      "title": "LlmCall",
+      "type": "object"
+    },
+    "LlmEntry_Action_": {
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/Action",
+          "description": "the item as extracted from the LLM output (never changed)"
+        },
+        "edit": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "user changes: fields of the item that override base",
+          "title": "Edit"
+        },
+        "disabled": {
+          "default": false,
+          "title": "Disabled",
+          "type": "boolean"
+        },
+        "disabled_reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the entry was left out (optional; cleared when it is used again)",
+          "title": "Disabled Reason"
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "title": "LlmEntry[Action]",
+      "type": "object"
+    },
+    "LlmRun_Action_": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^run\\d+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "disabled": {
+          "default": false,
+          "description": "true: none of the run's entries are effective",
+          "title": "Disabled",
+          "type": "boolean"
+        },
+        "disabled_reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the whole run was left out (optional; cleared when it is used again)",
+          "title": "Disabled Reason"
+        },
+        "request": {
+          "additionalProperties": true,
+          "description": "what was asked: extraction, scope, …",
+          "title": "Request",
+          "type": "object"
+        },
+        "call": {
+          "$ref": "#/$defs/LlmCall"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/LlmEntry_Action_"
+          },
+          "title": "Entries",
+          "type": "array"
+        },
+        "rejected": {
+          "description": "items of the output that failed validation",
+          "items": {
+            "$ref": "#/$defs/Rejected"
+          },
+          "title": "Rejected",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "request",
+        "call",
+        "entries"
+      ],
+      "title": "LlmRun[Action]",
+      "type": "object"
+    },
+    "ModelBenchmark": {
+      "additionalProperties": false,
+      "description": "Snapshot for a release at the effort passed to the CLI. Never recomputed on read.",
+      "properties": {
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mismatch"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
+        "status": {
+          "enum": [
+            "meets",
+            "below",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "list_version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "List Version"
+        },
+        "benchmark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BenchmarkSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ModelBenchmark",
+      "type": "object"
+    },
+    "ModelVetting": {
+      "additionalProperties": false,
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
+      "properties": {
+        "list_version": {
+          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "title": "List Version",
+          "type": "string"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model passed to the CLI",
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model identified from the CLI output: named by Claude's stream-json and Antigravity's init event, inferred from Claude's modelUsage. None when the output does not identify it (Codex, OpenCode, ambiguous modelUsage)",
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "whether the reported model differs from the requested one. Case, a bracketed CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias ('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known",
+          "title": "Mismatch"
+        },
+        "vetted": {
+          "description": "whether the checked model matched an entry of that list version",
+          "title": "Vetted",
+          "type": "boolean"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the list entry it matched, exactly when vetted",
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "list_version",
+        "vetted"
+      ],
+      "title": "ModelVetting",
+      "type": "object"
+    },
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
+    },
+    "Ref": {
+      "additionalProperties": false,
+      "description": "Points at one sentence, figure or table of an extraction.",
+      "properties": {
+        "extraction": {
+          "description": "resource name of the extraction, e.g. ex-grobid",
+          "title": "Extraction",
+          "type": "string"
+        },
+        "id": {
+          "description": "sentence (sec3.p2.s1, fig1.s1), figure (fig1) or table (tab1) id in that extraction",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extraction",
+        "id"
+      ],
+      "title": "Ref",
+      "type": "object"
+    },
+    "Rejected": {
+      "additionalProperties": false,
+      "properties": {
+        "item": {
+          "description": "the LLM's item as returned",
+          "title": "Item"
+        },
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Errors",
+          "type": "array"
+        }
+      },
+      "required": [
+        "item",
+        "errors"
+      ],
+      "title": "Rejected",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "actions.json",
+  "properties": {
+    "schema_version": {
+      "const": "1.2",
+      "default": "1.2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "kind": {
+      "const": "actions",
+      "default": "actions",
+      "title": "Kind",
+      "type": "string"
+    },
+    "manual": {
+      "items": {
+        "$ref": "#/$defs/Action"
+      },
+      "title": "Manual",
+      "type": "array"
+    },
+    "llm_runs": {
+      "items": {
+        "$ref": "#/$defs/LlmRun_Action_"
+      },
+      "title": "Llm Runs",
+      "type": "array"
+    },
+    "last_item": {
+      "default": 0,
+      "description": "highest item number ever issued; ids of deleted items are not reused",
+      "minimum": 0,
+      "title": "Last Item",
+      "type": "integer"
+    },
+    "last_run": {
+      "default": 0,
+      "description": "highest run number ever issued; numbers of deleted runs are not reused",
+      "minimum": 0,
+      "title": "Last Run",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

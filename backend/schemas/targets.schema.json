@@ -3,9 +3,72 @@
   "$id": "https://reprocrowd.example/schemas/targets.schema.json",
   "title": "TargetsFile (targets.json)",
   "$defs": {
+    "BenchmarkSource": {
+      "additionalProperties": false,
+      "description": "The single extract behind a published ReproCrowd recommendation.",
+      "properties": {
+        "source": {
+          "const": "Artificial Analysis Intelligence Index",
+          "title": "Source",
+          "type": "string"
+        },
+        "index_version": {
+          "pattern": "^[0-9]+(?:\\.[0-9]+)*$",
+          "title": "Index Version",
+          "type": "string"
+        },
+        "extract_date": {
+          "format": "date",
+          "title": "Extract Date",
+          "type": "string"
+        },
+        "reference": {
+          "const": "gpt-6.2-sol",
+          "title": "Reference",
+          "type": "string"
+        },
+        "reference_effort": {
+          "const": "medium",
+          "title": "Reference Effort",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "index_version",
+        "extract_date",
+        "reference",
+        "reference_effort"
+      ],
+      "title": "BenchmarkSource",
+      "type": "object"
+    },
     "LlmCall": {
       "additionalProperties": false,
       "description": "Everything needed to understand (and repeat) one LLM call.",
+      "else": {
+        "properties": {
+          "recipe": {
+            "type": "null"
+          },
+          "template": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ]
+      },
+      "if": {
+        "properties": {
+          "task": {
+            "enum": [
+              "targets",
+              "actions"
+            ]
+          }
+        }
+      },
       "properties": {
         "id": {
           "description": "also the folder llm-calls/<id>/ holding prompt.txt, stdout.txt, stderr.txt",
@@ -62,6 +125,9 @@
         "vetting": {
           "anyOf": [
             {
+              "$ref": "#/$defs/ModelBenchmark"
+            },
+            {
               "$ref": "#/$defs/ModelVetting"
             },
             {
@@ -69,16 +135,37 @@
             }
           ],
           "default": null,
-          "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
+          "description": "advisory decision recorded at the time, absent in older records",
+          "title": "Vetting"
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecipeUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "targets and actions: the recipe that was used"
         },
         "template": {
-          "description": "whether the built-in prompt template or a caller-supplied one was used",
-          "enum": [
-            "default",
-            "custom"
+          "anyOf": [
+            {
+              "enum": [
+                "default",
+                "custom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "title": "Template",
-          "type": "string"
+          "default": null,
+          "description": "the other tasks: whether the built-in prompt template or a caller-supplied one was used",
+          "title": "Template"
         },
         "instructions": {
           "default": "",
@@ -165,12 +252,24 @@
         "argv",
         "model",
         "effort",
-        "template",
         "prompt",
         "output",
         "started_at",
         "duration_ms"
       ],
+      "then": {
+        "properties": {
+          "recipe": {
+            "type": "object"
+          },
+          "template": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "recipe"
+        ]
+      },
       "title": "LlmCall",
       "type": "object"
     },
@@ -283,8 +382,360 @@
       "title": "LlmRun[Target]",
       "type": "object"
     },
+    "ModelBenchmark": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "list_version": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "list_version"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "benchmark"
+            ]
+          },
+          "then": {
+            "properties": {
+              "list_version": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "list_version"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "meets",
+                  "below"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "effort": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "effort",
+              "benchmark"
+            ]
+          }
+        }
+      ],
+      "description": "Snapshot for a release at the effort passed to the CLI. Never recomputed on read.",
+      "properties": {
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mismatch"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
+        "status": {
+          "enum": [
+            "meets",
+            "below",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "list_version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "List Version"
+        },
+        "benchmark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BenchmarkSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ModelBenchmark",
+      "type": "object"
+    },
     "ModelVetting": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "entry": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "entry"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "vetted": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "entry"
+            ]
+          }
+        }
+      ],
       "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
       "properties": {
         "list_version": {
@@ -359,6 +810,36 @@
       "title": "ModelVetting",
       "type": "object"
     },
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
+    },
     "Ref": {
       "additionalProperties": false,
       "description": "Points at one sentence, figure or table of an extraction.",
@@ -405,6 +886,29 @@
     },
     "Target": {
       "additionalProperties": false,
+      "dependentSchemas": {
+        "role": {
+          "anyOf": [
+            {
+              "properties": {
+                "role": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "properties": {
+                "bundle": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "bundle"
+              ]
+            }
+          ]
+        }
+      },
       "else": {
         "properties": {
           "printed": {
@@ -414,6 +918,9 @@
             "type": "null"
           },
           "decimals": {
+            "type": "null"
+          },
+          "role": {
             "type": "null"
           }
         }
@@ -590,6 +1097,34 @@
           "description": "categorical only: every answer the claim chooses among (2–8 short, mutually exclusive strings), the paper's own (expected) among them. Track A's assistant sees them, sorted, instead of the answer, and labels its findings with them",
           "title": "Options"
         },
+        "bundle": {
+          "anyOf": [
+            {
+              "pattern": "^B\\d{3,}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the bundle it belongs to; null: it stands on its own",
+          "title": "Bundle"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "numbers in a bundle only: what the number is in the finding, e.g. point, interval_lower, interval_upper, se, sd, statistic, df, p_value (free text: no fixed list yet)",
+          "title": "Role"
+        },
         "id": {
           "pattern": "^T\\d{3,}$",
           "title": "Id",
@@ -603,14 +1138,114 @@
       ],
       "title": "Target",
       "type": "object"
+    },
+    "TargetBundle": {
+      "additionalProperties": false,
+      "description": "A finding that several targets report parts of, such as an estimate with its interval and test. Bundles can be nested: a\ncomparison above its group summaries, a model above its coefficients. ``kind`` and ``measure`` are free text: there is no\nfixed list yet.",
+      "properties": {
+        "id": {
+          "pattern": "^B\\d{3,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "pattern": "^B\\d{3,}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the enclosing bundle; null at the top level",
+          "title": "Parent"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the kind of finding, e.g. descriptive, comparison, association, model, coefficient",
+          "title": "Kind"
+        },
+        "description": {
+          "description": "what is estimated or tested",
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "measure": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the estimate is, e.g. mean, mean difference, odds ratio, regression coefficient",
+          "title": "Measure"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the test or estimator, if the paper states it",
+          "title": "Method"
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "pattern": "^run\\d+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the LLM run that created it, which may have been deleted since; null: made by hand",
+          "title": "Run"
+        }
+      },
+      "required": [
+        "id",
+        "description"
+      ],
+      "title": "TargetBundle",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "description": "targets.json",
   "properties": {
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "1.3",
+      "default": "1.3",
       "title": "Schema Version",
       "type": "string"
     },
@@ -646,6 +1281,21 @@
       "description": "highest run number ever issued; numbers of deleted runs are not reused",
       "minimum": 0,
       "title": "Last Run",
+      "type": "integer"
+    },
+    "bundles": {
+      "description": "the findings that targets belong to",
+      "items": {
+        "$ref": "#/$defs/TargetBundle"
+      },
+      "title": "Bundles",
+      "type": "array"
+    },
+    "last_bundle": {
+      "default": 0,
+      "description": "highest bundle number ever issued; ids of deleted bundles are not reused",
+      "minimum": 0,
+      "title": "Last Bundle",
       "type": "integer"
     }
   },

@@ -95,7 +95,7 @@ class AttemptOutcome(Model):
     run_status: RunStatus
     run_job: str | None = None
     snapshot: dict[str, str] = Field(default_factory=dict, description="launch snapshot of the run the outcome comes from")
-    targets: list[str] = Field(description="ids of the frozen targets: the denominator")
+    targets: list[str] = Field(description="ids of the frozen targets, figures included; total is the denominator")
     results_schema_sha256: str | None = None
     results_sha256: str | None = None
     statuses: dict[str, str] = Field(default_factory=dict, description=(

@@ -15,7 +15,7 @@ from typing import Any, Literal
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
 from . import jobs, recreation
-from .curation import Curation, item_origins, load_frozen, paper_of, producer, target_selection
+from .curation import Curation, active_bundles, item_origins, load_frozen, paper_of, producer, refrozen, target_selection
 from .errors import ApiError, conflict, invalid
 from .extractions import Passages
 from .package import Package, atomic_write, sha256_file, slug
@@ -138,7 +138,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         m = pkg.load()
         plan = resolve_plan(pkg)
         paper = paper_of(m)
-        selection = target_selection(pkg)  # before any file is written
+        selection, bundles = target_selection(pkg), active_bundles(pkg, targets)  # before any file is written
         try:
             before = load_frozen(pkg)
         except (OSError, ValueError):
@@ -198,14 +198,13 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                                         mediatype="text/plain", meta=ScriptMeta(added_at=now(), template=tpl.id, generated_hash=digest)))
             meta = OtherMeta(kind="export", added_at=now())
             # Unchanged targets or steps keep their file, with the version and the origins recorded when they were first written:
-            # a rewrite would make a recorded run stale and fill in origins from today's curation. Only a changed selection is
-            # written into a kept file (as freeze_targets does): no run reads it.
+            # a rewrite would make a recorded run stale and fill in origins from today's curation. Only a changed
+            # selection or bundle is written into a kept file (as freeze_targets does): no run reads them.
             if before and before.paper == paper and before.results == targets:
-                if before.selection is not None and before.selection != selection:
-                    pkg.write_json(m, "results-schema", "results_schema.json", before.model_copy(update={"selection": selection}),
-                                   schema="results-schema", meta=meta)
+                if (kept_schema := refrozen(before, selection, bundles)) is not before:
+                    pkg.write_json(m, "results-schema", "results_schema.json", kept_schema, schema="results-schema", meta=meta)
             else:
-                pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets, selection=selection, producer=producer(),
+                pkg.write_json(m, "results-schema", "results_schema.json", ResultsSchema(paper=paper, results=targets, bundles=bundles, selection=selection, producer=producer(),
                                                                       origins=item_origins(pkg, "targets", [t.id for t in targets])),
                                schema="results-schema", meta=meta)
             if not (before_plan and before_plan.steps == plan.steps):
@@ -273,3 +272,10 @@ def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_e
     if instructions.strip():
         text += f"\nAdditional instructions:\n{instructions.strip()}\n"
     return text
+
+
+def agent_prompt_written(pkg: Package, instructions: str = "") -> str:
+    """The parts of the coding agent's prompt that come from the package or the person: the inputs' paths and notes, and
+    the instructions. The blinding search covers these, not ReproCrowd's own wording (blinding.prepare)."""
+    used = [r for r in pkg.load().by_kind("input") if recreation.selected(pkg, r)]
+    return "\n".join([*(f"{r.path}: {r.reprocrowd.note or ''}" for r in used), instructions.strip()])

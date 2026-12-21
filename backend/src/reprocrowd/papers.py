@@ -12,26 +12,31 @@ other track's report and other_track.json when those badges change; nothing else
 """
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import threading
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from . import badges, descriptive, jobs, metadata, report, verdict, versions
 from .config import settings
-from .errors import ApiError, conflict, not_found
+from .errors import ApiError, conflict, invalid, not_found
 from .package import MANIFEST, Package, Registry, Track, atomic_write, dump_json, sha256_file, slug
-from .schemas.badges import OtherTrack
+from .locks import package_lock
+from .schemas.automation import AutomationState
+from .schemas.badges import Badge, BadgeKind, OtherTrack
 from .schemas.common import Identifier, now
 from .schemas.comparison import Comparison
-from .schemas.descriptive import Descriptive
+from .schemas.exports import ResultsSchema
 from .schemas.original_code import PackageVerdict, ProvisionalVerdict
-from .schemas.paper_folder import PaperFile
+from .schemas.paper_folder import PaperChecks, PaperFile
 
 log = logging.getLogger("reprocrowd.papers")
 FILE = "paper.json"
+CHOICES = "paper-checks.json"
 _create_lock = threading.Lock()  # one paper folder is created at a time, so a rollback never removes another request's folders
 TRACKS: tuple[Track, ...] = ("original_code", "recreation")
 OTHER: dict[str, Track] = {"original_code": "recreation", "recreation": "original_code"}
@@ -54,7 +59,26 @@ class TrackResult(BaseModel):
     descriptive_stale: bool = Field(default=False, description="Track A: descriptive.json is present but out of date or unreadable")
 
 
+CHECKS: dict[BadgeKind, Track] = {"computational": "original_code", "descriptive": "original_code", "recreation": "recreation"}
+
+
+class CheckResult(BaseModel):
+    status: Literal["in_progress", "skipped", "blocked", "ready", "running", "paused", "stale", "completed"]
+    detail: str = ""
+    needs_scripts: bool = False
+    badge: Badge | None = None
+    attempts: str | None = None
+    coverage: str | None = None
+    evidence: str | None = None
+
+
 class PaperSummary(BaseModel):
+    title: str | None = None
+    scripts: int = 0
+    data_files: int = 0
+    folders: dict[Track, str]
+    selected: list[BadgeKind]
+    checks: dict[BadgeKind, CheckResult]
     path: str = Field(description="paper folder")
     identifier: Identifier | None = None
     packages: dict[Track, TrackResult | None] = Field(description="track → its package; null when its folder holds no registered package of that track")
@@ -63,7 +87,10 @@ class PaperSummary(BaseModel):
 def read(root: Path) -> PaperFile | None:
     """The paper.json of a folder, or None if there is none or it can't be read."""
     try:
-        return PaperFile.model_validate_json((root / FILE).read_bytes())
+        path = (root / FILE).resolve()
+        if not settings().path_allowed(path) or not path.is_file():
+            return None
+        return PaperFile.model_validate_json(path.read_bytes())
     except (OSError, ValueError):
         return None
 
@@ -76,7 +103,7 @@ def _registered(root: Path) -> Package | None:
 def _track_package(paper: PaperFile, paper_root: Path, track: str) -> Package | None:
     """The registered package the paper lists for this track, if it is one of that track."""
     folder = paper.folder(paper_root, track)
-    if folder is None or not (folder / MANIFEST).is_file():
+    if folder is None or folder.resolve() != folder or not (folder / MANIFEST).is_file():
         return None
     pkg = _registered(folder)
     try:
@@ -192,7 +219,7 @@ def snapshot(pkg: Package) -> OtherTrack | None:
             bs = [read("computational", PackageVerdict, other.verdict, "Its recorded verdict isn't current.", computational)]
             # the descriptive check doesn't depend on the run or the report: current while descriptive.json is
             try:
-                bs.append(badges.descriptive(Descriptive.model_validate_json(Path(other.descriptive).read_bytes())) if other.descriptive
+                bs.append(badges.descriptive(versions.read("descriptive", json.loads(Path(other.descriptive).read_bytes()))) if other.descriptive
                           else badges.not_assessed("descriptive", "Its descriptive check is out of date." if other.descriptive_stale else "Not run."))
             except (OSError, ValueError):
                 log.warning("descriptive check of %s unreadable", other.id, exc_info=True)
@@ -233,7 +260,117 @@ def update_other(pkg: Package) -> None:
         log.warning("could not update the other track's report of %s", pkg.id, exc_info=True)
 
 
-def summary(root: Path) -> PaperSummary:
+def linked_root(pkg: Package, track: Track | None) -> str | None:
+    root = pkg.root.resolve()
+    paper = read(root.parent) if track and settings().path_allowed(root.parent / FILE) else None
+    if paper and paper.folder(root.parent, track) == root:
+        return str(root.parent)
+    return None
+
+
+def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None) -> CheckResult:
+    # Never request a comparison or generate a report here. Either would reveal a blinded first attempt.
+    from . import original_code, recreation
+
+    if kind == "descriptive":
+        if record.descriptive_stale:
+            return CheckResult(status="stale", detail="The paper, scripts or assessment changed. Review the sources and regenerate.")
+        if record.descriptive:
+            saved = descriptive.get(pkg)
+            c = saved.coverage
+            return CheckResult(status="completed", badge=badges.descriptive(saved), evidence=record.descriptive,
+                               detail=f"{len(c.scripts)} script{'s' if len(c.scripts) != 1 else ''} inspected, {len(c.omitted)} omitted. Paper coverage: "
+                                      + ("complete." if c.paper_complete else "excerpts only."))
+        if not selected:
+            return CheckResult(status="skipped")
+        try:
+            c = descriptive.build_context(pkg).coverage  # same local eligibility checks as preview, no provider
+        except ApiError as e:
+            if e.code != "descriptive_inputs_missing":
+                raise
+            # Extraction names such as "manuscript" can also contain "script".
+            prefix = "no readable author scripts found among used inputs"
+            if e.message.startswith(prefix):
+                return CheckResult(status="blocked", needs_scripts=True,
+                                   detail="Add or select readable author scripts." + e.message.removeprefix(prefix))
+            return CheckResult(status="blocked", detail="Add readable paper text or parse the article.")
+        return CheckResult(status="ready", detail="Review the sources and choose a model to start.",
+                           coverage=None if c.complete else f"Partial coverage with default limits. Scripts omitted: {len(c.omitted)}.")
+
+    if state and state.status == "running":
+        return CheckResult(status="running", detail=state.stage)
+    if (active := jobs.active(pkg)) and active.type == "run":
+        return CheckResult(status="running", detail="Analysis in progress.")
+    if record.current:
+        from . import coverage
+
+        frozen = ResultsSchema.model_validate(pkg.read_json("results_schema.json"))
+        cmp = Comparison.model_validate(pkg.read_json(report.COMPARISON)) if record.comparison else None
+        shown = None
+        if kind == "computational":
+            v = PackageVerdict.model_validate(pkg.read_json(verdict.FILE))
+            prov = ProvisionalVerdict.model_validate(pkg.read_json(verdict.PROVISIONAL_FILE)) if record.provisional else None
+            shown = badges.shown_verdict(v, prov)
+            status = {"blocked": "blocked", "stale_or_invalid": "stale"}.get(shown.package_status, "completed")
+            check = CheckResult(status=status, badge=badges.computational(v, prov), evidence=record.report,
+                                detail=shown.reason or shown.package_status.replace("_", " "))
+        else:
+            check = CheckResult(status="completed", badge=badges.recreation(cmp), evidence=record.report)
+        scope = coverage.build(frozen, cmp, shown)
+        omitted = f"{scope.left_out} left out" if scope.recorded else "earlier selection not recorded"
+        check.coverage = f"{scope.selected} selected · {omitted} · {scope.unchecked_count} unchecked"
+        return check
+    if record.report:
+        reason = record.stale_reason or "Regenerate the report."
+        return CheckResult(status="stale", detail=reason[:1].upper() + reason[1:].rstrip(".") + ".")
+    if not selected:
+        return CheckResult(status="skipped")
+    if state and state.problem:
+        # Resume is still required even when the user has since fixed the prerequisite.
+        if kind == "recreation" and state.problem.code == "inputs_missing" and any(
+                r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in pkg.load().by_kind("input")):
+            return CheckResult(status="paused", detail="Study data added. Resume the workflow.")
+        return CheckResult(status="paused" if state.status == "paused" else "blocked",
+                           detail=f"Last stop: {state.problem.detail} Resume after addressing it.")
+    from . import evidence
+
+    latest = evidence.latest_run(pkg)
+    if latest or record.verdict or record.comparison:
+        return CheckResult(status="in_progress", detail="Review the run and generate a report to record the outcome.")
+    m = pkg.load()
+    used = [r for r in m.by_kind("input") if r.reprocrowd.used]
+    if kind == "recreation":
+        if not any(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in used):
+            return CheckResult(status="blocked", detail="Add study data for an independent implementation.")
+    else:
+        spec = original_code.load_spec(pkg)
+        if not spec or not any(e.enabled for e in spec.entrypoints):
+            code = any(recreation.author_code(r) for r in used)
+            return CheckResult(status="blocked", detail=("Open the workflow to set up the scripts, required inputs and runtime." if code
+                                                       else "Add the authors’ scripts and any required inputs."))
+    if not m.by_kind("extraction"):
+        return CheckResult(status="blocked", detail="Parse the article to extract results automatically.")
+    return CheckResult(status="ready", detail="Review the inputs before starting. Execution requires permission.")
+
+
+def _status(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None) -> CheckResult:
+    from . import attempts
+
+    try:
+        check = _check(pkg, record, kind, selected, state)
+        if kind == "recreation" and (history := attempts.summarize(pkg)):
+            check.attempts = history.headline
+            if history.stage == "first" and check.status in ("ready", "in_progress"):
+                check.status = "in_progress"
+                check.detail = "Review the run before revealing the comparison."
+        return check
+    except ApiError as e:
+        return CheckResult(status="blocked", detail=e.message)
+    except (OSError, ValueError) as e:
+        return CheckResult(status="blocked", detail=f"Could not read the evidence: {e}")
+
+
+def _load(root: Path) -> PaperFile:
     root = root.expanduser().resolve()
     for p in (root, root / FILE):  # paper.json may be a link
         if not settings().path_allowed(p):
@@ -241,17 +378,88 @@ def summary(root: Path) -> PaperSummary:
     paper = read(root)
     if paper is None:
         if (root / FILE).exists():
-            versions.ensure_paper_readable(root / FILE)
+            versions.ensure_paper_readable((root / FILE).resolve())
             raise conflict("paper_invalid", f"{root / FILE} can't be read; fix or remove it")
         raise not_found("paper", str(root / FILE))
+    return paper
+
+
+def summary(root: Path) -> PaperSummary:
+    root = root.expanduser().resolve()
+    paper = _load(root)
+    try:
+        if not settings().path_allowed(root / CHOICES):
+            raise ApiError(403, "path_not_allowed", "Check selection outside allowed_roots")
+        if versions.regular_stat(root, root / CHOICES) is None:
+            (root / CHOICES).lstat()  # absent is a legacy folder, a link or other special file is invalid
+            raise ValueError("invalid choices file")
+        selected = PaperChecks.model_validate_json((root / CHOICES).read_bytes()).checks
+    except FileNotFoundError:
+        selected = PaperChecks().checks  # existing paper folders
+    except (OSError, ValueError):
+        # Never choose execution workflows on the strength of unreadable state.
+        selected = []
+    from . import automation, recreation
+
+    title = None
+    scripts = data_files = 0
     packages: dict[Track, TrackResult | None] = {}
+    checks = {}
+    folders = {}
     for track in TRACKS:
-        p = _track_package(paper, root, track)
-        packages[track] = result(p) if p is not None else None
-    return PaperSummary(path=str(root), identifier=paper.identifier, packages=packages)
+        folder = paper.folder(root, track)
+        if folder and folder.resolve() == folder:
+            folders[track] = str(folder)
+        pkg = _registered(folder) if track in folders else None
+        kinds = [k for k, t in CHECKS.items() if t == track]
+        version = versions.check(pkg.root) if pkg and pkg.root.is_dir() else None
+        if version and version.access in ("newer", "unsupported") and pkg.summary()["track"] == track:
+            packages[track] = TrackResult(id=pkg.id, track=track, path=str(pkg.root), current=False, stale_reason=version.message)
+            for kind in kinds:
+                checks[kind] = CheckResult(status="blocked", detail=version.message)
+            continue
+        if not pkg or not _track_package(paper, root, track):
+            packages[track] = None
+            for kind in kinds:
+                checks[kind] = CheckResult(status="blocked", detail=f"No registered {track} package. Open its folder from the library.")
+            continue
+        state = automation.status(pkg)  # automation takes its own lock before package operations
+        with pkg.locked():
+            m = pkg.load()
+            title = title or m.title
+            if track == "original_code":
+                scripts = sum(r.reprocrowd.used and recreation.author_code(r) for r in m.by_kind("input"))
+            else:
+                data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
+            packages[track] = record = result(pkg)
+            for kind in kinds:
+                check = _status(pkg, record, kind, kind in selected, state)
+                if version and version.access == "read_only":
+                    if check.status in ("completed", "stale", "blocked") and (check.evidence or check.status == "stale"):
+                        check.detail = f"Read-only. {check.detail}".strip()
+                    elif check.status != "skipped":
+                        check = CheckResult(status="blocked", detail=version.message)
+                checks[kind] = check
+    return PaperSummary(path=str(root), folders=folders, title=title, identifier=paper.identifier, packages=packages, selected=selected, checks=checks,
+                        scripts=scripts, data_files=data_files)
 
 
-def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = False) -> PaperSummary:
+def selection(checks: list[BadgeKind]) -> list[BadgeKind]:
+    if not checks or any(k not in CHECKS for k in checks):
+        raise invalid("request_invalid", "Choose computational, descriptive or recreation.")
+    return list(dict.fromkeys(checks))
+
+
+def select(root: Path, checks: list[BadgeKind]) -> PaperSummary:
+    root = root.expanduser().resolve()
+    with package_lock(root):
+        _load(root)
+        atomic_write(root / CHOICES, dump_json(PaperChecks(checks=selection(checks))))
+    return summary(root)
+
+
+def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = False, *, checks: list[BadgeKind] | None = None,
+           starts_over: str | None = None) -> PaperSummary:
     """A new paper folder with paper.json and an empty, registered package per track (ids ``<slug of folder>-original-code``
     and ``<slug of folder>-recreation``, the slug cut to 34 characters). Refused unless the folder is new or empty; if a
     package or paper.json can't be made, what this call made is unregistered and removed again. A failed metadata fetch keeps
@@ -260,6 +468,8 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
     if not settings().path_allowed(root):
         raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
     registry = Registry()
+    earlier = registry.get(starts_over) if starts_over else None
+    chosen = PaperChecks(checks=selection(checks)) if checks is not None else PaperChecks()
     made: list[Package] = []
     ours: list[Path] = []  # what this call creates (track folders, paper.json); only these are removed on failure
 
@@ -282,7 +492,9 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
                 if (root / track).exists():
                     raise conflict("folder_not_empty", f"{root / track} appeared while the paper folder was being made")
                 ours.append(root / track)
-                made.append(registry.create(root / track, identifier, track=track, pid=f"{slug(root.name, 34)}-{track.replace('_', '-')}"))
+                made.append(registry.create(root / track, identifier, track=track, starts_over=earlier, pid=f"{slug(root.name, 34)}-{track.replace('_', '-')}"))
+            ours.append(root / CHOICES)
+            atomic_write(root / CHOICES, dump_json(chosen))
             ours.append(root / FILE)
             atomic_write(root / FILE, dump_json(PaperFile(identifier=identifier, created_at=now(), packages={t: t for t in TRACKS})))
         except BaseException:

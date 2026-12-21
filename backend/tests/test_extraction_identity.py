@@ -144,7 +144,7 @@ def test_an_unreadable_frozen_file_still_protects_its_extraction(client, pkg, tm
     assert client.delete(P + "/actions/A01").status_code == 204
     for t in ("T001", "T002", "T003", "T004"):
         assert client.delete(f"{P}/targets/{t}").status_code == 204
-    (root / "analysis_plan.json").write_text('{"steps": 3}')  # valid JSON, wrong shape
+    (root / "analysis_plan.json").write_text('{"schema_version": "1.1", "steps": 3}')  # valid JSON, wrong shape
     (root / "results_schema.json").write_text("{not json")
     e = problem(client.put(P + "/extractions/ex-paper-tei", json={"method": "parse", "fulltext": "ft-changed-tei"}), 409, "in_use")
     assert e["used_by"] == ["results_schema.json (unreadable)", "analysis_plan.json (unreadable)"]
