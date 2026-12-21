@@ -19,6 +19,16 @@ cp config.example.toml ~/.config/reprocrowd/config.toml   # optional; the file s
 uv run rc serve                                            # http://127.0.0.1:8770/docs
 ```
 
+Or install directly from Git without cloning (append `@v<version>` before `#subdirectory=backend` to pin a release):
+
+```sh
+uv tool install "git+https://github.com/forrtproject/reprocrowd-app.git#subdirectory=backend"
+# include the `server` extra if you also want `rc serve`:
+uv tool install "reprocrowd[server] @ git+https://github.com/forrtproject/reprocrowd-app.git#subdirectory=backend"
+# or add to a Python project:
+uv add "git+https://github.com/forrtproject/reprocrowd-app.git#subdirectory=backend"
+```
+
 In another terminal with the same environment activated, the commands below illustrate individual steps.
 AI commands can send paper text or other project material to the configured provider. Check permission
 before using them. Review the report and ZIP before submission. A local paper or supplement requires
