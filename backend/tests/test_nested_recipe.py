@@ -208,3 +208,32 @@ def test_the_api_takes_a_recipe(client, tmp_path):
 
 def test_extract_checks_bundles_only_for_recipes_that_group():
     assert extract.ITEMS["targets"].__name__ == "TargetLlmItem"  # flat answers validate as before
+
+
+def test_an_item_naming_a_bundle_that_isnt_saved_is_rejected_in_a_package_run(pkg, monkeypatch):
+    """Not converted with a bundle ID it doesn't have (a KeyError before)."""
+    extraction, = pkg.extractions()
+    answer(monkeypatch, {"bundles": [bundle("B1", numbers=[point("512.40")])],
+                         "tables": [{"description": "t", "expected": [["a"]], "refs": ["sec3.p1.s1"], "bundle": "B9"}]})
+    run = pkg.extract_targets(extraction.name, recipe="targets/coastal-island")
+    assert [e.base.bundle for e in run.entries] == ["B001"]
+    assert [r.errors for r in run.rejected] == [["bundle: no bundle 'B9' in the answer"]]
+
+
+def test_numbers_need_a_role_from_the_list(ws, pkg, tmp_path, monkeypatch):
+    extraction, = pkg.extractions()
+    answer(monkeypatch, {"bundles": [bundle("B1", numbers=[point("1"), {"role": "ci", "expected": "2"}, {"expected": "3"}])]})
+    result = ws.extract(pkg.path / extraction.path, tmp_path / "experiment", recipe="targets/coastal-island")
+    errors = {c.raw["expected"]: c.errors for c in result.candidates}
+    assert errors["1"] == [] and len(errors["2"]) == 1 and "role" in errors["2"][0]
+    assert errors["3"] == ["Value error, a number in a bundle needs a role"]
+
+
+def test_what_is_in_a_bundle_without_a_key_or_with_a_bad_shape_is_rejected_with_it(ws, pkg, tmp_path, monkeypatch):
+    extraction, = pkg.extractions()
+    keyless = {k: v for k, v in bundle("x", findings=[{"expected": "significant"}]).items() if k != "key"}
+    shapeless = bundle("B2", numbers=[point("2")]) | {"kind": "nonsense"}
+    answer(monkeypatch, {"bundles": [keyless, shapeless]})
+    result = ws.extract(pkg.path / extraction.path, tmp_path / "experiment", recipe="targets/coastal-island")
+    assert result.items == [] and all(c.item is None for c in result.bundles)
+    assert [c.errors for c in result.candidates] == [["bundle: no bundle 'bundle 1 (no key)' in the answer"], ["bundle: bundle 'B2' was rejected"]]

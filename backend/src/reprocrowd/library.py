@@ -243,7 +243,8 @@ class Workspace:
         it (default the file's name without .json, or "document"). ``recipe``: the name of a registered recipe (``recipes.RECIPES``);
         default the default for targets.
         ``out``: the folder whose llm-calls/ gets the call's record. ``context``: what an action prompt shows besides the document
-        (``recipes.extract.CONTEXT``). Nothing else is written; the result has the answer, the items read from it and those rejected."""
+        (``recipes.extract.CONTEXT``). Nothing else is written; the result has the answer, the items read from it and those rejected, and,
+        for a recipe that groups them (such as ``targets/coastal-island``), the bundles they are in."""
         chosen = recipes.get(recipe if recipe is not None else recipes.DEFAULTS["targets"])
         if isinstance(document, Document):
             doc, name = document, name or "document"

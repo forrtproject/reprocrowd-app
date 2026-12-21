@@ -439,7 +439,8 @@ class Curation:
             entries, rejected = [], []
             for c in result.candidates:
                 errors = list(c.errors)
-                if c.item is not None:
+                # An item in a bundle that won't be saved was rejected in recipes.extract; it can't be made an item of the package.
+                if c.item is not None and getattr(c.item, "bundle", None) in (None, *bundles):
                     try:
                         item = self._from_llm(c.item, new_id, extraction, key_to_id, ctx, {k: b.id for k, b in bundles.items()})
                         accepted = existing_actions + [e.base for e in entries]

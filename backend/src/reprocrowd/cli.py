@@ -455,7 +455,7 @@ def curation_commands(kind: str) -> typer.Typer:
                  prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"), profile: Optional[str] = None,
                  recipe: Optional[str] = typer.Option(None, help=f"a registered recipe, e.g. {'targets/coastal-island' if kind == 'targets' else 'actions/mossy-lantern'}")):
         body = {"extraction": extraction, "scope": {"sections": section, "items": item}, "instructions": instructions,
-                "prompt": read_text(prompt_file), "profile": profile} | ({"recipe": recipe} if recipe else {})
+                "prompt": read_text(prompt_file), "profile": profile} | ({"recipe": recipe} if recipe is not None else {})
         out(call("POST", f"/packages/{pkg}/{kind}/runs", body, timeout=LLM_TIMEOUT))
 
     @t.command("edit", help="Change fields (LLM entries keep their original; restore undoes) or disable/enable.")

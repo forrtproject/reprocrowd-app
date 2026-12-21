@@ -344,7 +344,13 @@ class BundledTargetLlmItem(TargetLlmItem):
     """A target read from a nested answer: an item of the flat format, and where it sits. Not a format a model is asked for."""
 
     bundle: str | None = Field(default=None, description="key of its bundle in the answer")
-    role: str | None = None
+    role: NumberRole | None = None
+
+    @model_validator(mode="after")
+    def _number_has_role(self):
+        if self.type == "number" and self.bundle is not None and self.role is None:
+            raise ValueError("a number in a bundle needs a role")
+        return self
 
 
 class ActionLlmItem(_LlmItem):

@@ -24,17 +24,19 @@ def convert(answer: Any) -> Converted:
             raise ValueError(f"'{name}' must be a list")
     items: list[Any] = []
     bundles: list[Any] = []
-    for b in answer["bundles"]:
+    for k, b in enumerate(answer["bundles"], 1):
         if not isinstance(b, dict):
             bundles.append(b)  # refused when it is validated
             continue
-        bundles.append({k: v for k, v in b.items() if k not in ("numbers", "findings")})
+        bundles.append({key: v for key, v in b.items() if key not in ("numbers", "findings")})
+        # What is in a bundle without a key still names it, so that it is rejected with it rather than saved on its own.
+        key = b["key"] if isinstance(b.get("key"), str) and b["key"] else f"bundle {k} (no key)"
         about = b.get("description") if isinstance(b.get("description"), str) else ""
         for n in _listed(b.get("numbers")):
-            items.append(_number(n, b, about) if isinstance(n, dict) else n)
+            items.append(_number(n, b, key, about) if isinstance(n, dict) else n)
         for f in _listed(b.get("findings")):
             items.append({"type": "categorical", "description": about, "expected": f.get("expected"), "options": f.get("options"),
-                          "refs": f.get("refs") or b.get("refs"), "bundle": b.get("key")} if isinstance(f, dict) else f)
+                          "refs": f.get("refs") or b.get("refs"), "bundle": key} if isinstance(f, dict) else f)
     for t in answer.get("tables") or []:
         items.append({**t, "type": "table"} if isinstance(t, dict) else t)
     for f in answer.get("figures") or []:
@@ -46,10 +48,10 @@ def _listed(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [] if value is None else [value]
 
 
-def _number(n: dict, bundle: dict, about: str) -> dict:
+def _number(n: dict, bundle: dict, key: str, about: str) -> dict:
     role = n.get("role")
     what = ROLES.get(role, role) if isinstance(role, str) else ""
     label = n.get("label") if isinstance(n.get("label"), str) and n["label"].strip() else None
     description = about + (f", {what}" if what else "") + (f" ({label.strip()})" if label else "")
     return {"type": "number", "description": description, **{k: n[k] for k in _NUMBER if k in n},
-            "refs": n.get("refs") or bundle.get("refs"), "bundle": bundle.get("key"), "role": role}
+            "refs": n.get("refs") or bundle.get("refs"), "bundle": key, "role": role}

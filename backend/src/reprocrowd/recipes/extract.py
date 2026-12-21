@@ -111,14 +111,15 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
         return Extracted(recipe, call, answer, [_candidate(recipe.task, raw, name, index, supplied) for raw in found.items])
     bundles = _bundles(found.bundles, name, index, supplied)
     by_key = {c.item.key: c for c in bundles if c.item is not None}
+    unreadable = {c.raw["key"] for c in bundles if c.item is None and isinstance(c.raw, dict) and isinstance(c.raw.get("key"), str)}
     items = []
     for raw in found.items:
         c = _candidate(recipe.task, raw, name, index, supplied, BundledTargetLlmItem)
         if c.item is not None and c.item.bundle is not None:
-            if c.item.bundle not in by_key:
-                c.errors.append(f"bundle: no bundle {c.item.bundle!r} in the answer")
-            elif by_key[c.item.bundle].errors:
+            if c.item.bundle in unreadable - set(by_key) or (c.item.bundle in by_key and by_key[c.item.bundle].errors):
                 c.errors.append(f"bundle: bundle {c.item.bundle!r} was rejected")
+            elif c.item.bundle not in by_key:
+                c.errors.append(f"bundle: no bundle {c.item.bundle!r} in the answer")
         items.append(c)
     return Extracted(recipe, call, answer, items, bundles)
 
