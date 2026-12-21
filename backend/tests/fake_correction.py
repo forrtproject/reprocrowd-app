@@ -32,6 +32,8 @@ if feedback in prompt:
         assert "Run 1: Omitted targets: T002" in contents[1]
     if mode == "persistent":
         script = "raise SystemExit(4)"
+    if mode == "unchanged":
+        script = Path("analysis.py").read_text()
 elif mode in ("fail", "persistent"):
     script = "print(not_a_plot)"
 elif mode == "error":
@@ -49,7 +51,7 @@ if not marker.exists():
 elif mode == "wrong":
     script = script.replace('means["A"] - means["B"]', 'means["B"] - means["A"]')
 else:
-    note = {"null": "plot code unclear", "absent": "DATA_UNAVAILABLE: plot survey not shared"}[mode]
+    note = {"null": "plot code unclear", "unchanged": "plot code unclear", "absent": "DATA_UNAVAILABLE: plot survey not shared"}[mode]
     script = script.replace('"value": means["A"],', f'"value": None, "note": "{note}",')
     script += '\nprint("Read the plots", means["A"])\n'
 Path("analysis.py").write_text(script)

@@ -238,6 +238,9 @@ class _Pass:
         with _lock:
             self.state.stage, self.state.job = stage, job
             if job:
+                if stage == "correction":
+                    # The next run must be fresh even if the agent leaves the script unchanged.
+                    self.state.jobs.pop("run", None)
                 self.state.jobs[stage] = job
             _save(self.pkg, self.state)
 
@@ -390,7 +393,7 @@ class _Pass:
                 self.unavailable.append(warning)
 
     def finished_run(self) -> Job | None:
-        """Reuse a completed attempt on report retry only while its inputs and outputs still match."""
+        """Reuse a completed attempt only while its inputs and outputs still match."""
         jid = self.state.jobs.get("run")
         latest = evidence.latest_run(self.pkg)
         if not jid or latest is None or latest.id != jid or not latest.result or latest.result.type != "run":
@@ -447,16 +450,20 @@ class _Pass:
         self.items("actions")
         tpl = self.script()
         self.code(tpl)
-        job = self.finished_run() if self.retry_report else None
-        if job is None:
-            # A stop before launching the correction keeps the original run and its diagnostics.
-            previous = evidence.latest_run(self.pkg)
-            feedback = self.correction_feedback(previous)
-            if not feedback:
-                job = self.recreation_run(tpl)
-                feedback = self.correction_feedback(job)
-            if feedback:
+        # A stop before launching the correction keeps the original run and its diagnostics.
+        job = evidence.latest_run(self.pkg) if "run" in self.state.jobs else None
+        feedback = self.correction_feedback(job)
+        if not feedback and (job is None or self.finished_run() is None):
+            job = self.recreation_run(tpl)
+            feedback = self.correction_feedback(job)
+        if feedback:
+            try:
                 self.code(tpl, correction=feedback)
+            except ApiError as exc:
+                if exc.code != "blinding_leak" or attempts.stage(self.pkg) != "first":
+                    raise
+                self.state.warnings.append("Skipped the correction because the agent could see a withheld value.")
+            else:
                 job = self.recreation_run(tpl)
         if job.status != "succeeded":
             hints = [h.model_dump() for h in (job.result.failure_hints if job.result and job.result.type == "run" else [])]

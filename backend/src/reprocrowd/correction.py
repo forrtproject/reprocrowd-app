@@ -19,14 +19,23 @@ _STEP_ERROR = re.compile(r"^(?:STEP_ERROR:|(?:step\s+)?[A-Z]\d+\s*[:\-]?\s*(?:fa
 _LIMIT = 32_768
 
 
-def _problem(pkg: Package, kind: str, row: OutputResult) -> str | None:
+def _problem(pkg: Package, kind: str, row: OutputResult, layout: list[list[str | None]]) -> str | None:
     if row.interval is not None:
         return "omit the interval and compute the unrounded value"
     if kind == "figure":
         return figure_problem(pkg.root, row.file) if row.file else "no figure file"
     if kind == "table":
-        if not row.table or not any(row.table) or any(v is None for line in row.table for v in line):
+        if not row.table or not any(row.table):
             return "empty or incomplete table"
+        for i, line in enumerate(layout):
+            for j, slot in enumerate(line):
+                if slot is not None and not slot.strip():
+                    continue
+                if i >= len(row.table) or j >= len(row.table[i]):
+                    return "incomplete table"
+                value = row.table[i][j]
+                if value is None or not str(value).strip():
+                    return "incomplete table"
     elif row.value is None or row.value == "":
         return "no value"
     elif kind == "number":
@@ -37,7 +46,7 @@ def _problem(pkg: Package, kind: str, row: OutputResult) -> str | None:
     return None
 
 
-def problems(pkg: Package, kinds: dict[str, str]) -> str:
+def problems(pkg: Package, kinds: dict[str, str], layouts: dict[str, list[list[str | None]]]) -> str:
     """Inspect one repeat while its files exist. Never use comparison rows or comparison-based validation messages."""
     try:
         output = ReproducedOutput.model_validate(pkg.read_json("outputs/results.json"))
@@ -54,7 +63,7 @@ def problems(pkg: Package, kinds: dict[str, str]) -> str:
             lines.append(f"{row.id}: duplicate result")
         remaining.discard(row.id)
         note = (row.note or "").strip()
-        problem = _problem(pkg, kinds[row.id], row)
+        problem = _problem(pkg, kinds[row.id], row, layouts.get(row.id, []))
         if (problem or _STEP_ERROR.search(note)) and not _UNAVAILABLE.search(note):
             lines.append(f"{row.id} ({row.step or 'no step'}): {problem or 'step error'} {note[:1000]}")
     if remaining:

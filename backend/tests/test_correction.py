@@ -1,11 +1,13 @@
 """The unattended Recreation workflow can debug once before it reveals anything."""
+import json
 from pathlib import Path
 
 import pytest
 
-from reprocrowd import attempts, automation, codegen, correction
+from reprocrowd import attempts, automation, blinding, codegen, correction
 from reprocrowd.config import settings
 from reprocrowd.errors import conflict
+from reprocrowd.package import Package
 from reprocrowd.schemas.common import now
 from reprocrowd.schemas.manifest import OtherMeta
 from test_automation import client, job_types, new_package, post, settle
@@ -65,6 +67,56 @@ def test_absent_data_and_disagreement_do_not_trigger_correction(client, tmp_path
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
 
 
+def test_readable_withheld_value_skips_correction_and_reports(client, tmp_path):
+    url = setup(client, tmp_path, "null")
+    (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
+    assert any("Skipped the correction" in w for w in state["warnings"])
+    assert "512.4" not in str(state["warnings"])
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
+    first, = client.get(url + "/attempts").json()["record"]["attempts"]
+    agent, = first["agent_jobs"]
+    assert first["frozen"] and any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"])
+    assert (tmp_path / "pkg/comparison.json").is_file()
+    assert "one turn to correct the script" not in (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", ["wrong", "null"])
+def test_resume_between_run_and_report_reuses_current_results(client, tmp_path, monkeypatch, mode):
+    url = setup(client, tmp_path, mode)
+
+    def interrupt(self, job):
+        raise automation._pause("automation_interrupted", "Test interruption", status="interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(automation._Pass, "report", interrupt)
+        post(client, url, action="start", allow_execution=True)
+        stopped = settle(client, url)
+    assert stopped["status"] == "interrupted" and stopped["stage"] == "run"
+    before = job_types(client, url)
+    post(client, url, action="resume")
+    state = settle(client, url)
+    assert state["status"] == "completed" and state["outcome"]["run_job"] == stopped["jobs"]["run"], state
+    assert job_types(client, url) == before
+
+
+@pytest.mark.parametrize("row,missing", [
+    (["A", 0], False), (["A", 0, None], False), (["A", 0, " "], False),
+    (["A"], True), (["A", ""], True), (["A", "   "], True), (["A", None], True), ([], True),
+])
+def test_table_diagnostics_use_only_blinded_positions(tmp_path, row, missing):
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    layout = blinding._layout([["Group", "Count", "Other"], ["A", "314.159", ""]], str)
+    assert layout[1] == ["A", None, ""]
+    output = {"results": [{"id": "T001", "table": [layout[0], row]}]}
+    pkg.path("outputs/results.json").write_text(json.dumps(output))
+    notes = correction.problems(pkg, {"T001": "table"}, {"T001": layout})
+    assert bool(notes) == missing and "314.159" not in notes
+
+
 def test_one_turn_even_if_run_still_fails_after_resume(client, tmp_path):
     url = setup(client, tmp_path, "persistent")
     post(client, url, action="start", allow_execution=True)
@@ -78,8 +130,9 @@ def test_one_turn_even_if_run_still_fails_after_resume(client, tmp_path):
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")] * 2 + [("run", "failed")]
 
 
-def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch):
-    url = setup(client, tmp_path, "null")
+@pytest.mark.parametrize("mode,matched", [("null", 3), ("unchanged", 2)])
+def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch, mode, matched):
+    url = setup(client, tmp_path, mode)
     start = codegen.start
 
     def pause(pkg, **kwargs):
@@ -97,7 +150,7 @@ def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch):
     assert state["problem"]["code"] == "execution_consent_required", state
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
     post(client, url, action="resume", allow_execution=True)
-    assert settle(client, url)["outcome"]["matched"] == 3
+    assert settle(client, url)["outcome"]["matched"] == matched
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
 
 

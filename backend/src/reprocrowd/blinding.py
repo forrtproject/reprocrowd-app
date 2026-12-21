@@ -299,7 +299,8 @@ def _layout(rows: list[list[str]], redact) -> list[list[str | None]]:
         for j, c in enumerate(row):
             text = str(c)
             is_label = j == 0 and text.strip() and _number_value(text, "") is None
-            cells.append(redact(text) if is_label else None)
+            # Keep structural blanks distinct from null placeholders for values to compute.
+            cells.append(redact(text) if is_label or not text.strip() else None)
         out.append(cells)
     return out
 

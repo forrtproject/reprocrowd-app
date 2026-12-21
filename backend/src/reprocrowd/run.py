@@ -513,6 +513,10 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
         raise conflict("script_missing", "create the master script first (PUT …/script)")
     jobs.ensure_idle(pkg)
     targets = frozen_targets(pkg)
+    layouts = {}
+    if diagnostics and any(t.type == "table" for t in targets):
+        blinded = blinding.BlindView(pkg).blind_targets()["results"]
+        layouts = {t["id"]: t["table_layout"] for t in blinded if "table_layout" in t}
     # An analysis never reads the expected values: the targets, the article, the comparison and the report are hidden too.
     boundary = blinding.masked(recreation.access(pkg), pkg)
     argv = run_argv(tpl.command)  # before anything is cleaned up or committed: a missing program changes nothing
@@ -559,7 +563,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
 
         def check_repeat(number: int) -> None:
             if diagnostics and not refused:
-                notes = correction.problems(pkg, {t.id: t.type for t in targets})
+                notes = correction.problems(pkg, {t.id: t.type for t in targets}, layouts)
                 if notes:
                     problems.append(f"Run {number}: {notes}")
 
