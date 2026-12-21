@@ -21,7 +21,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
+from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, files, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
@@ -580,8 +580,8 @@ class _Pass:
                     self.stage("correction", author.job)
                     raise self.correction_failed(jobs.load(self.pkg, author.job))
                 if scripts.todo_status(self.pkg, tpl).remaining:
-                    raise _pause("todo_remaining", "The correction left unimplemented steps. Finish them before resuming.",
-                                 status="failed", place="codegen")
+                    raise _pause("todo_remaining", "The correction left unimplemented steps.", status="failed", place="codegen",
+                                 hint="Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
                 return
             if author.status == "succeeded" and not scripts.todo_status(self.pkg, tpl).remaining:
                 return
@@ -616,14 +616,15 @@ class _Pass:
                          place="script", job=job.id, missing=missing)
         if left:
             raise _pause("todo_remaining", f"The coding agent left {left} TODO(LLM): marker(s); the analysis is not run with unimplemented steps.",
-                         status="failed", place="codegen", hint="Finish them before resuming." if correction else
+                         status="failed", place="codegen", hint="The agent will not retry. Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand." if correction else
                          "Resume to let the agent try again, or implement them yourself and run the analysis in step 6.",
                          job=job.id, remaining=left)
 
     def script_author(self) -> AgentJob | None:
-        """Who wrote the analysis code: None while it is the rendered template, else the coding agent job whose output it is,
+        """Who wrote the analysis code: None while the template is as rendered, else the coding agent job whose output it is,
         byte for byte. The workflow is automatic only as long as nobody else wrote any of it, so code that matches neither
         (edited by hand or by an agent following someone's own instructions) is neither run nor overwritten."""
+        files.sync(self.pkg)  # a file nobody registered yet is code too: the run's own sync would add it
         code = attempts.scripts(evidence.snapshot(self.pkg))
         if scripts.as_rendered(self.pkg, code):
             return None
@@ -640,7 +641,7 @@ class _Pass:
     def correction_failed(job: Job) -> _Pause:
         return _pause("codegen_failed", f"The correction job {job.id} ended with status {job.status}.",
                       status="failed", place="codegen", job=job.id,
-                      hint="Review the job log and finish editing the script before resuming. The agent will not retry.")
+                      hint="Review the job log. The agent will not retry. Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
 
     # ----- Computational check -----
 

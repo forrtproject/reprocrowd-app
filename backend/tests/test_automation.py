@@ -468,14 +468,28 @@ def test_files_the_analysis_writes_are_products_not_edits_of_the_code(client, tm
     script.write_text(script.read_text() + '\nimport pathlib\npathlib.Path("Rplots.pdf").write_bytes(b"%PDF-1.4")\n')
     as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
-    assert settle(client, url)["status"] == "completed"
+    s = settle(client, url)
+    assert s["status"] == "completed"
     kinds = {r["path"]: r["reprocrowd"]["kind"] for r in client.get(url + "/manifest").json()["resources"]}
-    if (root / "Rplots.pdf").exists():  # a staged run discards it with its folder
+    if client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()["request"]["code_context"] == "staged":
+        assert not (root / "Rplots.pdf").exists() and "Rplots.pdf" not in kinds  # discarded with the staged copy
+    else:
         assert kinds["Rplots.pdf"] == "output"
     assert client.delete(url + "/automation").status_code == 204
     post(client, url, action="start", allow_execution=True)  # still the agent's code: reused and run again
     assert settle(client, url)["status"] == "completed"
     assert [t for t, _ in job_types(client, url)].count("codegen") == 1
+
+
+def test_an_unregistered_file_next_to_the_agent_s_code_is_an_edit(client, tmp_path):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    settle(client, url)
+    (root / "helper.py").write_text("print('not written by the agent')\n")  # never synced: the run's sync would register it
+    post(client, url, action="resume", allow_execution=True)
+    assert settle(client, url)["problem"]["code"] == "script_modified"
+    assert job_types(client, url) == [("codegen", "succeeded")]
 
 
 def test_an_agent_that_followed_someone_s_instructions_did_not_write_automatic_code(client, tmp_path):
