@@ -412,6 +412,8 @@ def summary(root: Path) -> PaperSummary:
             raise ValueError("invalid choices file")
         data = json.loads((root / CHOICES).read_bytes())
         if isinstance(data, dict) and data.get("schema_version") == "1":
+            if not data.get("checks"):
+                raise ValueError("a version 1 choices file names at least one check")
             data = {**data, "schema_version": "2"}  # version 1 is version 2 with at least one check
         selected: list[BadgeKind] | None = PaperChecks.model_validate(data).checks
     except FileNotFoundError:

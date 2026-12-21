@@ -3,7 +3,7 @@
   "$id": "https://reprocrowd.example/schemas/paper-checks.schema.json",
   "title": "PaperChecks (paper-checks.json (local check choices beside paper.json, never archived))",
   "additionalProperties": false,
-  "description": "Local preferences beside paper.json. Never part of either package or consent for a run. Version 2 allows no checks (a new\npaper starts with none; they are added on its page); a version 1 file, which names at least one, reads as version 2.",
+  "description": "Local preferences beside paper.json. Never part of either package or consent for a run. Version 2 allows no checks: the\ndesktop app creates a paper with an empty list, and its checks are added on its page. Leaving ``checks`` out, or a folder\nwithout this file, gives the default. ``papers.summary`` reads a version 1 file, which names at least one check, as\nversion 2; this model itself accepts only version 2.",
   "properties": {
     "schema_version": {
       "const": "2",
@@ -16,7 +16,7 @@
         "computational",
         "recreation"
       ],
-      "description": "the checks of interest; none in a new paper. A folder without this file has the default",
+      "description": "the checks of interest; may be empty (what the desktop app sends for a new paper). Left out, or a folder without this file, gives the default",
       "items": {
         "enum": [
           "computational",

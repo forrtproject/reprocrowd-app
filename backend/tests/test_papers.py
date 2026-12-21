@@ -454,6 +454,8 @@ def test_a_new_paper_can_start_without_checks(client, tmp_path, rc):
     assert client.put("/v1/papers/checks", json={"path": str(root), "checks": []}).status_code == 422  # choosing is adding
     (root / "paper-checks.json").write_text(json.dumps({"schema_version": "1", "checks": ["recreation"]}))
     assert papers.summary(root).selected == ["recreation"]  # version 1 reads as version 2
+    (root / "paper-checks.json").write_text(json.dumps({"schema_version": "1", "checks": []}))
+    assert papers.summary(root).selected is None  # version 1 named at least one: an empty one is unreadable, not none
     (root / "paper-checks.json").write_text("bad choices")
     assert papers.summary(root).selected is None
     with pytest.raises(ApiError, match="can't be read"):

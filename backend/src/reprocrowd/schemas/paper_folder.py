@@ -31,10 +31,13 @@ class PaperFile(BaseModel):
 
 
 class PaperChecks(BaseModel):
-    """Local preferences beside paper.json. Never part of either package or consent for a run. Version 2 allows no checks (a new
-    paper starts with none; they are added on its page); a version 1 file, which names at least one, reads as version 2."""
+    """Local preferences beside paper.json. Never part of either package or consent for a run. Version 2 allows no checks: the
+    desktop app creates a paper with an empty list, and its checks are added on its page. Leaving ``checks`` out, or a folder
+    without this file, gives the default. ``papers.summary`` reads a version 1 file, which names at least one check, as
+    version 2; this model itself accepts only version 2."""
 
     model_config = {"extra": "forbid"}
     schema_version: Literal["2"] = "2"
     checks: list[BadgeKind] = Field(default=["computational", "recreation"],
-                                    description="the checks of interest; none in a new paper. A folder without this file has the default")
+                                    description="the checks of interest; may be empty (what the desktop app sends for a new paper). "
+                                                "Left out, or a folder without this file, gives the default")

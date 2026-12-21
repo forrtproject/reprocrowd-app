@@ -529,6 +529,11 @@ function createGate(dlg: HTMLDialogElement, button: HTMLButtonElement, err: (msg
       if (shown) err(shown);
       return shown;
     },
+    /** Shows why creating failed. It replaces a reason `stop` showed, so a later recheck doesn't clear it. */
+    fail(msg: string) {
+      shown = "";
+      err(msg);
+    },
   };
 }
 
@@ -709,7 +714,7 @@ function newDialog(earlier?: EarlierReproduction) {
       openPaper(r.folder);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "cancelled") return dlg.close("cancel");
-      err((e2 as Error).message);
+      gate.fail((e2 as Error).message);
     } finally {
       busy = false;
       create.textContent = "Create";
@@ -983,7 +988,7 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
       openPaper(r.folder);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "cancelled") return dlg.close("cancel");
-      err((e2 as Error).message);
+      gate.fail((e2 as Error).message);
     } finally {
       busy = false;
       create.textContent = "Create";
