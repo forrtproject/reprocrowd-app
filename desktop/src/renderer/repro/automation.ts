@@ -4,8 +4,9 @@
 // run the analysis is asked for each start or resume and never stored. (The problem's `hint` names rc commands, for the
 // CLI; here the step button stands in for it.)
 import { cliModel, pkg } from "../api";
-import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState } from "../types";
+import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, FailureHint } from "../types";
 import { choose, esc, showError } from "../util";
+import { failureHintsHtml } from "./run";
 import type { Wizard } from "./wizard";
 
 /** The wizard step where the person acts on a pause (the steps are the same for both tracks; step 3 is Original code there). */
@@ -139,11 +140,13 @@ export class AutomationPanel {
       const p = s.problem;
       const step = p?.place ? STEP[p.place] : undefined;
       const consent = p?.code === "execution_consent_required";
+      const hints = (p?.data.failure_hints ?? []) as FailureHint[]; // a failed run: what the backend recognised in its log
       // A failed model command: what it printed (a sandboxed CLI that couldn't start says why there). One that never started
       // has no output; its detail names the cause.
       const output = [p?.data.stderr, p?.data.stdout].filter((x): x is string => typeof x === "string" && !!x.trim()).join("\n").trim();
       return `<div class="card auto-card" id="auto-card">${head}
         <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the profile is the cause, change" : "Change"} the profile in step 2 or 5, or in ⚙ Settings, then resume.</p>` : ""}</div>
+        ${hints.length ? failureHintsHtml(hints) : ""}
         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
         <div class="auto-actions">
           ${step !== undefined && step !== 0 ? `<button id="auto-go" data-step="${step}">Go to ${esc(this.w.steps[step].title)}</button>` : ""}
