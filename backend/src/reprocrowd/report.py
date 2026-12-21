@@ -749,7 +749,7 @@ def _checks(context: dict[str, Any], cmp: Comparison | None) -> list[dict[str, A
         return [check(badges.computational(v), "computational"), own_desc,
                 from_other("recreation", "recreation", "This paper's folder has no Recreation package.")]
     return [from_other("computational", "computational", "This paper's folder has no Computational package."),
-            from_other("descriptive", "descriptive", "It checks the authors' code, so it needs an Computational package."),
+            from_other("descriptive", "descriptive", "It checks the authors' code, so it needs a Computational package."),
             check(badges.recreation(cmp), "recreation")]
 
 
