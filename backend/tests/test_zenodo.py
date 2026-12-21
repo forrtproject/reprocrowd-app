@@ -927,3 +927,89 @@ def test_an_archive_that_misdescribes_its_files_is_not_kept(client, pkg, tmp_pat
     monkeypatch.setattr(zip_inventory, "check", lambda path: ["licenses.json doesn't list x"])
     assert "doesn't list x" in problem(client.put(P + "/archive"), 500, "archive_inventory_mismatch")["detail"]
     assert zips() == before and p.load().reprocrowd.archive == info and not list(p.path("archive").glob("*.part"))
+
+
+def later_clock(monkeypatch, minutes=1):
+    """Exports are stamped to the second: move the clock on so a rebuild can't reuse the earlier stamps by chance."""
+    from datetime import timedelta
+
+    from reprocrowd import publication_archive, report
+    at = report.now() + timedelta(minutes=minutes)
+    monkeypatch.setattr(report, "now", lambda: at)
+    monkeypatch.setattr(publication_archive, "now", lambda: at)
+
+
+def fail_second_candidate(monkeypatch):
+    """The offline inventory check passes the copy without the inputs and fails the full ZIP, the second one built."""
+    from reprocrowd import zip_inventory
+    real, calls = zip_inventory.check, []
+
+    def check(path):
+        calls.append(path)
+        return ["licenses.json doesn't list x"] if len(calls) == 2 else real(path)
+    monkeypatch.setattr(zip_inventory, "check", check)
+    return calls
+
+
+def shareable(p):
+    """Both ZIPs pass the checks made before a download or an upload."""
+    from reprocrowd import publication_archive, report
+    report.require_archive_matches(p)
+    copy = p.path(p.load().reprocrowd.archive.without_inputs.path)
+    publication_archive.manifest(p, copy, without_inputs=True)
+    publication_archive.verify_bytes(p, copy, without_inputs=True)
+
+
+@respx.mock
+def test_a_failed_rebuild_of_an_unchanged_package_keeps_the_last_zips_current(client, pkg, tmp_path, monkeypatch):
+    """A late build failure leaves both ZIPs, their record and the export records as they were, and the ZIPs shareable."""
+    from typer.testing import CliRunner
+
+    from reprocrowd.cli import app
+    from reprocrowd.package import Registry
+
+    mock_openalex()
+    P, _ = with_input(client, pkg, tmp_path)
+    p = Registry().get(pkg)
+    info = p.load().reprocrowd.archive
+    before = local_state(pkg)
+    later_clock(monkeypatch)
+    calls = fail_second_candidate(monkeypatch)
+    problem(client.put(P + "/archive"), 500, "archive_inventory_mismatch")
+    assert len(calls) == 2
+    assert local_state(pkg) == before and p.load().reprocrowd.archive == info and not list(p.path("archive").glob("*.part"))
+    shareable(p)
+
+    monkeypatch.undo()  # the clock stays later than the first build
+    later_clock(monkeypatch, minutes=2)
+    assert client.put(P + "/archive").status_code == 200
+    rebuilt = p.load().reprocrowd.archive
+    assert rebuilt.created_at > info.created_at and rebuilt.source_manifest_sha256 == info.source_manifest_sha256
+    shareable(p)
+    for rel in (rebuilt.path, rebuilt.without_inputs.path):
+        result = CliRunner().invoke(app, ["check-zip", str(p.path(rel))])
+        assert result.exit_code == 0, result.output
+
+
+@respx.mock
+def test_a_failed_rebuild_of_a_changed_package_leaves_the_last_zips_stale(client, pkg, tmp_path, monkeypatch):
+    """Keeping the export records only when they come out the same doesn't hide a real change."""
+    from reprocrowd import report
+    from reprocrowd.errors import ApiError
+    from reprocrowd.package import Registry
+
+    mock_openalex()
+    P, _ = with_input(client, pkg, tmp_path)
+    p = Registry().get(pkg)
+    name = p.load().by_kind("input")[0].name
+    assert client.patch(f"{P}/inputs/{name}", json={"note": "Synthetic note, rewritten"}).status_code == 200
+    with pytest.raises(ApiError) as stale:
+        report.require_archive_matches(p)
+    assert stale.value.code == "archive_stale"
+    later_clock(monkeypatch)
+    fail_second_candidate(monkeypatch)
+    problem(client.put(P + "/archive"), 500, "archive_inventory_mismatch")
+    assert b"Synthetic note, rewritten" in p.path("inputs.json").read_bytes()  # the input list describes the package as it is
+    with pytest.raises(ApiError) as still:
+        report.require_archive_matches(p)
+    assert still.value.code == "archive_stale"
