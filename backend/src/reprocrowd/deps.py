@@ -479,9 +479,11 @@ def python_installer(program: list[str], lib: Path | None, env: dict[str, str], 
     lent = [sys.executable, "-m", "pip"]
     if not run([*lent, "--version"], env)[0]:
         return [*lent, "--python", exe, "install", "--no-input", "--disable-pip-version-check"]
-    if lib and (uv := shutil.which("uv")):
+    uv = shutil.which("uv")
+    if lib and uv:
         return [uv, "pip", "install", "--python", exe]
-    raise InstallerFailed("this Python has no pip, and ReproCrowd has none to lend it" + ("" if lib else "; use the isolated scope"))
+    # uv can lend one only to the isolated library (it has no --user); without uv, no scope helps
+    raise InstallerFailed("this Python has no pip, and ReproCrowd has none to lend it" + ("; use the isolated scope" if uv else ""))
 
 
 def install_python(program: list[str], specs: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report) -> None:

@@ -205,6 +205,8 @@ def test_only_the_installed_version_is_described(pkg_a):
     ((1, "error: externally-managed-environment\n"), {"python": ["six"], "scope": "global"}, "PEP 668"),
     ((1, "/fake/python3: No module named pip\n"), {"python": ["six"]}, "no pip"),
     ((1, "WARNING: Retrying: NewConnectionError('nodename nor servname provided')\nERROR: No matching distribution"), {"python": ["six"]}, "can't be reached"),
+    ((2, "error: Request failed after 3 retries\n  Caused by: error sending request for url (https://pypi.org/simple/six/)\n"), {"python": ["six"]}, "can't be reached"),  # uv
+    ((2, "error: Failed to fetch: `https://pypi.org/simple/six/`\n  Caused by: dns error: failed to lookup address information\n"), {"python": ["six"]}, "can't be reached"),  # uv
     ((3, "\nRC-LIB\t/x\nRC-NOINDEX\n"), {"r": ["car"]}, "package index"),
     ((1, "Segmentation fault"), {"r": ["car"]}, "status 1"),
 ])
@@ -244,6 +246,8 @@ def test_without_any_pip_uv_installs_into_the_isolated_library(install, pkg_a, m
     monkeypatch.setattr(deps.shutil, "which", lambda name: None)
     job = install(pipless(), python=["six"])
     assert job["status"] == "failed" and "has none to lend" in job["error"]
+    job = install(pipless(), python=["six"], scope="global")
+    assert job["status"] == "failed" and "isolated scope" not in job["error"]  # without uv it wouldn't help
 
 
 def test_from_discovery(client, install, pkg_a, tmp_path, monkeypatch):
