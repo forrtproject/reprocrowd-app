@@ -6,6 +6,7 @@ import errno
 import hashlib
 import io
 import json
+import logging
 import math
 import operator
 import os
@@ -40,6 +41,7 @@ from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, C
 if TYPE_CHECKING:
     from .extractions import Passages
 
+log = logging.getLogger(__name__)
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_CELLS = 1_000_000
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
@@ -957,34 +959,27 @@ def _regex_spec_key(spec_dict: dict[str, Any]) -> str:
 REGEX_DEADLINE_S = 30
 
 
-def _run_regex_batch(specs: list[dict[str, Any]], log: str, run_process: Callable | None) -> list[dict[str, Any]]:
-    """Run one or more regex specs against ONE log file in a minimal stdlib-only child process.
-
-    Preserves the ReDoS deadline (`REGEX_DEADLINE_S`). If a multi-spec batch times out, falls back to evaluating
-    each spec individually with its own deadline so one slow regex cannot starve siblings.
-    """
+def _run_regex_batch(specs: list[dict[str, Any]], log_text: str, run_process: Callable | None) -> list[dict[str, Any]]:
+    """Run one or more regex specs against ONE log file in a minimal stdlib-only child process under one deadline."""
     if not specs:
         return []
     runner = run_process or (lambda argv, **kwargs: sandbox.run(argv, capture_output=True, **kwargs))
     argv = [sys.executable, "-I", "-m", "reprocrowd._regex_worker"]
-
-    def run_raw(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        payload = json.dumps({"specs": batch, "log": log}).encode("utf-8")
-        result = runner(argv, input=payload, timeout=REGEX_DEADLINE_S, check=True)
-        return json.loads(result.stdout)["results"]
-
+    payload = json.dumps({"specs": specs, "log": log_text}).encode("utf-8")
     try:
-        return run_raw(specs)
-    except subprocess.TimeoutExpired:
-        if len(specs) == 1:
-            return [{"error_code": "extraction_timeout", "error_detail": "The log regex exceeded its execution deadline."}]
-        out: list[dict[str, Any]] = []
-        for single in specs:
-            try:
-                out.extend(run_raw([single]))
-            except subprocess.TimeoutExpired:
-                out.append({"error_code": "extraction_timeout", "error_detail": "The log regex exceeded its execution deadline."})
-        return out
+        result = runner(argv, input=payload, timeout=REGEX_DEADLINE_S, check=True)
+    except subprocess.TimeoutExpired as error:
+        raise _ExtractionError("extraction_timeout", "The log regex exceeded its execution deadline.") from error
+    except subprocess.CalledProcessError as error:
+        raise _ExtractionError("invalid_artifact", f"The log regex worker exited with status {error.returncode}.") from error
+    try:
+        data = json.loads(result.stdout)
+    except (ValueError, TypeError) as error:
+        raise _ExtractionError("invalid_artifact", "The log regex worker returned invalid JSON.") from error
+    if (not isinstance(data, dict) or not isinstance(data.get("results"), list)
+            or len(data["results"]) != len(specs) or not all(isinstance(item, dict) for item in data["results"])):
+        raise _ExtractionError("invalid_artifact", "The log regex worker returned an unexpected response.")
+    return data["results"]
 
 
 def _is_html(path: str) -> bool:
@@ -1007,7 +1002,9 @@ def _log(data: bytes, selector: Mapping, run_process: Callable | None, relative:
         if cache_key is not None:
             cache.regex_results[cache_key] = payload
     if "error_code" in payload:
-        raise _ExtractionError(payload["error_code"], payload["error_detail"])
+        raise _ExtractionError(str(payload["error_code"]), str(payload.get("error_detail", "")))
+    if not isinstance(payload.get("raw_token"), str):
+        raise _ExtractionError("invalid_artifact", "The log regex worker returned an unexpected response.")
     # Match the actual source line, then decode only the captured text.
     token = unescape(payload["raw_token"]) if _is_html(relative) else payload["raw_token"]
     return _printed_result(token)
@@ -1039,7 +1036,9 @@ def _console_values(selections: Sequence[ConsoleSelection], read: Callable[[str]
         for i, selection in enumerate(unique):
             res = fetched[i] if i in fetched else cache.regex_results[(root, relative, spec_keys[i])]
             if "error_code" in res:
-                raise _ExtractionError(res["error_code"], f"{relative}: {res['error_detail']}")
+                raise _ExtractionError(str(res["error_code"]), f"{relative}: {res.get('error_detail', '')}")
+            if not isinstance(res.get("raw_token"), str):
+                raise _ExtractionError("invalid_artifact", f"{relative}: The log regex worker returned an unexpected response.")
             tokens[_console_key(selection)] = unescape(res["raw_token"]) if _is_html(relative) else res["raw_token"]
     return tokens
 
@@ -1255,7 +1254,14 @@ class ExtractionCache:
         except (_ExtractionError, OSError, UnicodeDecodeError):
             return  # individual extract() will report the exact artifact error
         keys = list(unique)
-        results = _run_regex_batch([unique[k] for k in keys], log_text, run_process)
+        try:
+            results = _run_regex_batch([unique[k] for k in keys], log_text, run_process)
+        except sandbox.ProcessTreeTerminationError:
+            raise
+        except (_ExtractionError, subprocess.TimeoutExpired, subprocess.CalledProcessError,
+                OSError, ValueError, RuntimeError) as error:
+            log.warning("Regex prefetch failed for %s; falling back to per-mapping extraction: %s", relative, error)
+            return
         for sk, res in zip(keys, results, strict=True):
             self.regex_results[(root, relative, sk)] = res
 
@@ -1281,7 +1287,10 @@ class ExtractionCache:
                 return
             keys = list(unique)
             results = _rds_batch(data, [unique[k] for k in keys], run_process, read_deny)
-        except (_ExtractionError, OSError, ValueError, TypeError, subprocess.SubprocessError):
+        except sandbox.ProcessTreeTerminationError:
+            raise
+        except (_ExtractionError, OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+            log.warning("RDS prefetch failed for %s; falling back to per-mapping extraction: %s", relative, error)
             return  # individual extract() will report the exact error
         for sk, res in zip(keys, results, strict=True):
             self.rds_results[(root, relative, sk)] = res

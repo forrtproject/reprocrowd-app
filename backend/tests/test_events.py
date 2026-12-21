@@ -163,3 +163,33 @@ def test_read_events_incremental_cache_seeks_and_resets_on_overwrite(tmp_path, m
     with real_open(log, "a") as f:
         f.write("-continued\nline2\n")
     assert [(e.seq, e.text) for e in events.read_events(log, "text", after=0, final=True)] == [(1, "part1-continued"), (2, "line2")]
+
+
+def test_read_events_invalidates_on_same_size_overwrite_preserving_tail(tmp_path):
+    """P2 #11: same-size in-place rewrite preserving the last 64 bytes with a changed mtime returns fresh events."""
+    import os
+    from reprocrowd import events
+
+    events.clear_event_cache()
+    log = tmp_path / "stdout.log"
+    shared_tail = "tail-" + ("x" * 70) + "\n"
+    assert len(shared_tail.encode()) > 64
+    old_content = "HEAD_OLD_1\n" + shared_tail
+    new_content = "HEAD_NEW_2\n" + shared_tail
+    assert len(old_content.encode()) == len(new_content.encode())
+
+    log.write_text(old_content)
+    ev1 = events.read_events(log, "text", after=0, final=False)
+    assert [(e.seq, e.text) for e in ev1] == [(1, "HEAD_OLD_1"), (2, shared_tail.strip())]
+
+    # Rewrite in place keeping the same inode, exact same byte size, and identical final 64+ bytes, with a new mtime.
+    st_before = log.stat()
+    with log.open("r+b") as f:
+        f.seek(0)
+        f.write(new_content.encode())
+    os.utime(log, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000_000))
+    assert log.stat().st_ino == st_before.st_ino and log.stat().st_size == st_before.st_size
+
+    ev2 = events.read_events(log, "text", after=0, final=False)
+    assert [(e.seq, e.text) for e in ev2] == [(1, "HEAD_NEW_2"), (2, shared_tail.strip())]
+

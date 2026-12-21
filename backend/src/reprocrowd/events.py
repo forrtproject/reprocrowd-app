@@ -326,11 +326,13 @@ def read_events(path: Path, fmt: str, after: int = 0, final: bool = True) -> lis
         can_resume = (
             entry.reader is not None
             and entry.ino == st.st_ino
-            and st.st_size >= entry.reader.pos
-            and not (entry.flushed_partial and st.st_size > entry.size)
             and (
                 (st.st_size == entry.size and st.st_mtime_ns == entry.mtime_ns)
-                or _tail_matches(path, entry.reader.pos, entry.tail_sample)
+                or (
+                    st.st_size > entry.size
+                    and not entry.flushed_partial
+                    and _tail_matches(path, entry.reader.pos, entry.tail_sample)
+                )
             )
         )
         if not can_resume:
