@@ -11,6 +11,7 @@ import contextlib
 import difflib
 import json
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -50,6 +51,8 @@ def _clip(text: str) -> str:
 class RunFeedback:
     """Only execution and extraction diagnostics. Never feed comparison results back to the assistant."""
     job: Job | None = None
+    mapping_only: bool = False
+    unread: set[str] = field(default_factory=set)
     failures: list[str] = field(default_factory=list)
     unavailable: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
@@ -58,7 +61,7 @@ class RunFeedback:
 
 
 def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
-    feedback = RunFeedback(job)
+    feedback = RunFeedback(job, mapping_only=job.status == "succeeded")
     # Check both repeats, including failures hidden by a successful second run.
     attempt = pkg.read_json(f"jobs/{job.id}/attempt.json")
     for repeat in attempt["runs"]:
@@ -75,8 +78,19 @@ def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
             missing.discard(row["target_id"])
             if not row["ok"]:
                 feedback.failures.append(f"Run {number}, {row['target_id']}: {row['error_code']} ({row.get('error_detail') or 'see log'})")
+                feedback.unread.add(row["target_id"])
+            elif row["copied_from_workspace"]:
+                feedback.failures.append(f"Run {number}, {row['target_id']}: identical to a staged input. Find a computed output.")
+                feedback.unread.add(row["target_id"])
         if missing:
             feedback.failures.append(f"Run {number}, unmapped: {', '.join(sorted(missing))}")
+            feedback.unread.update(missing)
+    # A selector can read a non-numeric string for a number. Only relay the affected id.
+    if isinstance(job.result, RunResult):
+        for error in job.result.output_errors:
+            if match := re.match(r"(?:results\[\d+\] \()?(T\d+)\)?:", error):
+                feedback.unread.add(match[1])
+                feedback.failures.append(f"{match[1]}: the extracted field does not supply a usable value.")
     return feedback
 
 
@@ -125,7 +139,8 @@ def plan(pkg: Package, *, profile: str | None = None, model: str | None = None, 
     prompt = agent_prompt(pkg, allow_install=allow_install, instructions=instructions, feedback=feedback)
     if feedback and childenv.cli_name(argv) == "codex" and CODEX_FILES_ARGS in argv and f"mcp_servers.rc_files.command='{sys.executable}'" in argv:
         argv[argv.index(CODEX_FILES_ARGS)] = CODEX_FILES_ARGS[:-1] + ', "--edit-master", "original_code.json"]'
-        prompt += "\nUse rc_files.write_script for original_code.json, repairs.json and ports/<name>.R or .py. Supply complete contents.\n"
+        files = "original_code.json" if feedback.mapping_only else "original_code.json, repairs.json and ports/<name>.R or .py"
+        prompt += f"\nUse rc_files.write_script for {files}. Supply complete contents.\n"
     return Plan(name, prof, tools, argv, prompt, env)
 
 
@@ -429,7 +444,7 @@ def _kept_entrypoints(new: list[EntrypointSpec], old: OriginalCodeSpec | None, m
     return [*(out.pop(e.id) for e in new), *out.values()], unconfirmed
 
 
-def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Before) -> OriginalCodeSpec | None:
+def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Before, *, mapping_only: bool = False) -> OriginalCodeSpec | None:
     """The agent's original_code.json, item by item: an invalid mapping or blocker, one naming a target or entrypoint that
     doesn't exist, or a categorical predicate whose labels aren't among its target's options, is dropped (and listed in
     ``rejected`` with its reason) and the others are admitted. A stored mapping the agent left out, or replaced with one
@@ -445,7 +460,12 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             if not isinstance(v, list):
                 raise ValueError(f"{k} is not a list")
         raw["source_bundle"] = {}  # the user's, never the agent's (see _admit_spec): an older saved bundle doesn't count against it
-        base = OriginalCodeSpec.model_validate(raw)
+        if mapping_only and old:
+            if raw.get("entrypoints") != json.loads(b.spec).get("entrypoints"):
+                b.rejected.append("Mapping rounds cannot change entrypoints. The scripts and working folders were kept.")
+            base = old
+        else:
+            base = OriginalCodeSpec.model_validate(raw)
     except (ValueError, ValidationError) as e:
         b.rejected.append(f"{F}: {_problem(e)}")
         return None
@@ -497,6 +517,8 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
         if t not in proposed:
             b.rejected.append(f"{F}: mapping {t} left out (the stored mapping is kept; only a person can remove one)")
 
+    if mapping_only:
+        return base.model_copy(update={"mappings": merged})
     blockers: dict[str, list[Blocker]] = {"blockers": [], "suggested_blockers": []}
     for key in blockers:
         for i, entry in enumerate(items[key]):
@@ -515,7 +537,7 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
     return base.model_copy(update={"mappings": merged, **blockers})
 
 
-def _admit_spec(pkg: Package, b: Before) -> None:
+def _admit_spec(pkg: Package, b: Before, *, mapping_only: bool = False) -> None:
     """The agent's entrypoints and mappings (and, in a package without settings, where the code is), saved through the server's
     checks: they keep the stored approvals and confirmations that still hold, and accept no new ones."""
     p = pkg.path(original_code.FILE)
@@ -525,7 +547,7 @@ def _admit_spec(pkg: Package, b: Before) -> None:
     old = original_code.load_spec(pkg)
     merged = old
     if data is not None and data != b.spec and not linked:
-        new = _parse_spec(pkg, data, old, b)
+        new = _parse_spec(pkg, data, old, b, mapping_only=mapping_only)
         if new is not None:
             for name in ("author_root", "staged_paths"):
                 if old and getattr(new, name) != getattr(old, name):
@@ -581,7 +603,7 @@ def _applied_diff(pkg: Package, b: Before, ports: list[EntrypointSpec]) -> None:
 
 
 def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage | None = None,
-          ai_ports: dict[str, str] | None = None) -> None:
+          ai_ports: dict[str, str] | None = None, mapping_only: bool = False) -> None:
     """Undo, then admit. The order matters: nothing is admitted on top of a file the agent may not change."""
     with pkg.locked():
         if not (pkg.root / ".git" / "objects").is_dir():
@@ -615,6 +637,9 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
                 ai_ports.pop(key, None)
 
             def discard(rel: str) -> bool:
+                if mapping_only and (rel == repairs.FILE or rel.startswith(PORTS)):
+                    b.rejected.append(f"Mapping rounds cannot change {rel}. The file was left unchanged.")
+                    return True
                 if stage.key(rel) not in protected:
                     return False
                 b.rejected.append(f"Translation {rel} was left unchanged. Create a new file instead of overwriting an existing translation.")
@@ -631,7 +656,9 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
         proposals = _read(pkg.path(repairs.FILE))
         if proposals != b.repairs or pkg.path(repairs.FILE).is_symlink():
             _put_back(pkg, repairs.FILE, b.repairs)
-        _admit_spec(pkg, b)
+        _admit_spec(pkg, b, mapping_only=mapping_only)
+        if mapping_only:
+            return
         rejected = len(b.rejected)
         _admit_repairs(pkg, b, proposals, automated=stage is not None and not b.violations)
         if proposals and len(b.rejected) > rejected:
@@ -702,7 +729,8 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
             except BaseException:
                 staging.cleanup(stage)
                 raise
-            request.update(automated=True, code_context=boundary.backend, run=feedback.job.id if feedback.job else None)
+            request.update(automated=True, code_context=boundary.backend, run=feedback.job.id if feedback.job else None,
+                           mapping_only=feedback.mapping_only)
         held = held.pop_all()  # kept past this block, released below once the job has started (or failed to); nothing in between can raise
 
     def finish(job: Job) -> OriginalCodeAssistResult:
@@ -717,7 +745,7 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
         try:
             check(pkg, before, allow_install=allow_install, stage=stage if job.status == "succeeded" else None,
-                  ai_ports=feedback.ai_ports if feedback else None)
+                  ai_ports=feedback.ai_ports if feedback else None, mapping_only=bool(feedback and feedback.mapping_only))
         except Exception as e:  # the result still says what was found until then
             before.violations.append(f"the package could not be checked completely: {type(e).__name__}: {_problem(e)}")
         if before.violations:

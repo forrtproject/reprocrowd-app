@@ -39,6 +39,7 @@ cat(sprintf('Difference: %.2f\\n', d$M[1] - d$M[2]))
     jobs = complete(client, url, pkg, matched=3)
     assert [j["type"] for j in jobs] == ["original_code_assist", "run"] * 3
     assert jobs[1]["status"] == "failed"
+    assert jobs[-1]["request"]["reextracted_from"] == jobs[3]["id"]
     assert jobs[-1]["result"]["entrypoints"][0]["provenance"] == "technical_adaptation"
     assert repairs.load(pkg).patches[0].working_dir == "code"
     assert pkg.path("inputs/proj/code/fit.R").read_text() == source
@@ -51,6 +52,7 @@ def test_maps_after_first_knit(client, tmp_path):
     jobs = complete(client, url, pkg)
     assert [j["type"] for j in jobs] == ["original_code_assist", "run"] * 2
     assert not jobs[1]["result"]["results_file"]
+    assert jobs[-1]["request"]["reextracted_from"] == jobs[1]["id"]
 
 
 @pytest.mark.parametrize("suffix", ["sps", "do", "sas", "jl", "m"])
