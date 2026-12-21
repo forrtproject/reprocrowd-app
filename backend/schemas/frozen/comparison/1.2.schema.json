@@ -1,0 +1,589 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/comparison.schema.json",
+  "title": "Comparison (comparison.json (written with the report; also GET …/comparison))",
+  "$defs": {
+    "Cell": {
+      "additionalProperties": false,
+      "properties": {
+        "parts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/NumericPart"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parts"
+        },
+        "printed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Printed"
+        },
+        "comparator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comparator"
+        },
+        "quantum": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quantum"
+        },
+        "expected": {
+          "title": "Expected",
+          "type": "string"
+        },
+        "reproduced": {
+          "title": "Reproduced",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "match",
+            "within",
+            "deviation",
+            "missing",
+            "figure",
+            "unparsable",
+            "not_produced",
+            "not_checked"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "deviation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "% deviation of a numeric cell",
+          "title": "Deviation"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why a cell was left out, or a note about the direction of a contrast",
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "expected",
+        "reproduced",
+        "status"
+      ],
+      "title": "Cell",
+      "type": "object"
+    },
+    "CompareRow": {
+      "additionalProperties": false,
+      "properties": {
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "enum": [
+                "printed",
+                "explicit",
+                "inferred"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "where the rounding place came from: \"printed\" token, an \"explicit\" legacy decimals field, or \"inferred\" from an older numeric value",
+          "title": "Precision"
+        },
+        "quantum": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "decimal exponent the reported value is read at: its last printed digit (-2 for 0.17, 2 for 1.2e3), or 1 for an approximate integer ending in zero (~80)",
+          "title": "Quantum"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "number",
+            "categorical",
+            "table",
+            "figure"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "match",
+            "within",
+            "deviation",
+            "missing",
+            "figure",
+            "unparsable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "expected_text": {
+          "title": "Expected Text",
+          "type": "string"
+        },
+        "reproduced_text": {
+          "title": "Reproduced Text",
+          "type": "string"
+        },
+        "deviation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "% deviation (numbers)",
+          "title": "Deviation"
+        },
+        "cells": {
+          "anyOf": [
+            {
+              "items": {
+                "items": {
+                  "$ref": "#/$defs/Cell"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "table targets: cell by cell",
+          "title": "Cells"
+        },
+        "matched": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "tables: numeric cells that match",
+          "title": "Matched"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "tables: numeric cells compared, all missing if the output has no table (cells the code doesn't produce are not counted)",
+          "title": "Total"
+        },
+        "not_produced": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "tables: manuscript cells that print a number and that the mapping declares the code doesn't produce; not in total",
+          "title": "Not Produced"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the reproduction's note on this result",
+          "title": "Note"
+        }
+      },
+      "required": [
+        "target",
+        "type",
+        "description",
+        "status",
+        "expected_text",
+        "reproduced_text"
+      ],
+      "title": "CompareRow",
+      "type": "object"
+    },
+    "CompareSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "rounding": {
+          "anyOf": [
+            {
+              "const": "reported",
+              "type": "string"
+            },
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "default": "reported",
+          "description": "\"reported\": round to the decimals printed in the paper; or a number of decimals (0–10)",
+          "title": "Rounding"
+        },
+        "threshold": {
+          "default": 5,
+          "description": "deviation in % up to which a numeric result counts as within tolerance",
+          "minimum": 0,
+          "title": "Threshold",
+          "type": "number"
+        }
+      },
+      "title": "CompareSettings",
+      "type": "object"
+    },
+    "ComparisonBasis": {
+      "additionalProperties": false,
+      "properties": {
+        "results_sha256": {
+          "title": "Results Sha256",
+          "type": "string"
+        },
+        "results_schema_sha256": {
+          "title": "Results Schema Sha256",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "policy": {
+          "default": "reprocrowd-compare/4",
+          "enum": [
+            "reprocrowd-compare/10",
+            "reprocrowd-compare/9",
+            "reprocrowd-compare/8",
+            "reprocrowd-compare/7",
+            "reprocrowd-compare/6",
+            "reprocrowd-compare/5",
+            "reprocrowd-compare/4",
+            "reprocrowd-compare/3",
+            "reprocrowd-compare/2"
+          ],
+          "title": "Policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "results_sha256",
+        "results_schema_sha256",
+        "created_at"
+      ],
+      "title": "ComparisonBasis",
+      "type": "object"
+    },
+    "NumericPart": {
+      "additionalProperties": false,
+      "description": "One number in a combined cell, in print order.",
+      "properties": {
+        "printed": {
+          "title": "Printed",
+          "type": "string"
+        },
+        "comparator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comparator"
+        },
+        "quantum": {
+          "title": "Quantum",
+          "type": "integer"
+        },
+        "reproduced": {
+          "title": "Reproduced",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "match",
+            "within",
+            "deviation",
+            "missing",
+            "figure",
+            "unparsable"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "printed",
+        "quantum",
+        "reproduced",
+        "status"
+      ],
+      "title": "NumericPart",
+      "type": "object"
+    },
+    "Ref": {
+      "additionalProperties": false,
+      "description": "Points at one sentence, figure or table of an extraction.",
+      "properties": {
+        "extraction": {
+          "description": "resource name of the extraction, e.g. ex-grobid",
+          "title": "Extraction",
+          "type": "string"
+        },
+        "id": {
+          "description": "sentence (sec3.p2.s1, fig1.s1), figure (fig1) or table (tab1) id in that extraction",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extraction",
+        "id"
+      ],
+      "title": "Ref",
+      "type": "object"
+    },
+    "TableCellCounts": {
+      "additionalProperties": false,
+      "description": "Numeric cells over every table target, next to the per-target counts in ``summary``.",
+      "properties": {
+        "tables": {
+          "description": "table targets with cells to compare, including tables missing from the output",
+          "minimum": 0,
+          "title": "Tables",
+          "type": "integer"
+        },
+        "matched": {
+          "description": "numeric cells that match",
+          "minimum": 0,
+          "title": "Matched",
+          "type": "integer"
+        },
+        "total": {
+          "description": "numeric cells compared; a table missing from the output counts all its numeric cells as missing",
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        },
+        "not_produced": {
+          "default": 0,
+          "description": "manuscript cells that print a number, declared not produced by the code; not in total",
+          "minimum": 0,
+          "title": "Not Produced",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tables",
+        "matched",
+        "total"
+      ],
+      "title": "TableCellCounts",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "GET …/comparison, and comparison.json written with the report.",
+  "properties": {
+    "schema_version": {
+      "const": "1.2",
+      "default": "1.2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "policy": {
+      "anyOf": [
+        {
+          "enum": [
+            "reprocrowd-compare/10",
+            "reprocrowd-compare/9",
+            "reprocrowd-compare/8",
+            "reprocrowd-compare/7",
+            "reprocrowd-compare/6",
+            "reprocrowd-compare/5",
+            "reprocrowd-compare/4",
+            "reprocrowd-compare/3",
+            "reprocrowd-compare/2"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: an older comparison.json that recorded no policy",
+      "title": "Policy"
+    },
+    "rounding_mode": {
+      "anyOf": [
+        {
+          "enum": [
+            "either_direction_at_ties",
+            "half_even_exact_binary"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rounding Mode"
+    },
+    "basis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ComparisonBasis"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "settings": {
+      "$ref": "#/$defs/CompareSettings"
+    },
+    "summary": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "description": "number of targets per status",
+      "title": "Summary",
+      "type": "object"
+    },
+    "table_cells": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TableCellCounts"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "numeric table cells over all table targets; null without table targets"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/$defs/CompareRow"
+      },
+      "title": "Rows",
+      "type": "array"
+    },
+    "output_errors": {
+      "description": "outputs/results.json does not have the required format",
+      "items": {
+        "type": "string"
+      },
+      "title": "Output Errors",
+      "type": "array"
+    },
+    "output_warnings": {
+      "description": "targets missing from the output, unknown ids",
+      "items": {
+        "type": "string"
+      },
+      "title": "Output Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "settings",
+    "summary",
+    "rows",
+    "output_errors",
+    "output_warnings"
+  ],
+  "type": "object"
+}

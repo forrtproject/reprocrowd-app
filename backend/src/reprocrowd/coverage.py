@@ -116,8 +116,10 @@ def _cells(cmp: Comparison | None) -> list[dict[str, Any]]:
         numbers = [c for c in flat if c.status == "not_produced" and prints_number(c.expected)]
         not_produced = row.not_produced if row.not_produced is not None else len(numbers)
         reasons = sorted({c.reason for c in numbers if c.reason}) if not_produced else []
-        if row.status != "missing" and (missing or not_produced):
-            out.append({"id": row.target, "description": row.description, "missing": missing, "not_produced": not_produced, "reasons": reasons})
+        unchecked = [c.reason for c in flat if c.status == "not_checked"]
+        if unchecked or (row.status != "missing" and (missing or not_produced)):
+            out.append({"id": row.target, "description": row.description, "missing": missing, "not_produced": not_produced,
+                        "reasons": reasons, "unchecked": unchecked})
     return out
 
 

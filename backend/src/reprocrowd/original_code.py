@@ -13,13 +13,14 @@ from . import extractor, versions
 from .cycles import find_cycle
 from .curation import Curation, canonical_sha256, freeze_targets, load_frozen, target_set_sha256
 from .errors import conflict, invalid, not_found
+from .extractions import Passages
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
 from .schemas.curation import Target, answer_key
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import DeterminismCheck, DeterminismDiff, EntrypointRunRecord
 from .schemas.manifest import Manifest, OtherMeta, Resource
-from .schemas.original_code import (Blocker, CategoricalPredicateSelector, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, ReversedContrast, SourceBundle,
+from .schemas.original_code import (Blocker, CategoricalPredicateSelector, Direction, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle,
                                     TableCellsSelector, safe_relative)
 
 FILE = "original_code.json"
@@ -91,6 +92,8 @@ def mapping_fingerprint(x: ExtractionMapping) -> str:
                "uses_shipped_intermediate", "target_freeze_sha256"}
     if x.reversed_contrast:
         covered.add("reversed_contrast")
+    if x.undirected_difference:
+        covered.add("undirected_difference")
     return canonical_sha256(x.model_dump(mode="json", include=covered))
 
 
@@ -256,8 +259,8 @@ def load_spec(pkg: Package) -> OriginalCodeSpec | None:
     return versions.read(RESOURCE, pkg.read_json(FILE)) if pkg.path(FILE).exists() else None
 
 
-def reversals(spec: OriginalCodeSpec | None) -> dict[str, ReversedContrast]:
-    return {m.target_id: m.reversed_contrast for m in spec.mappings if m.reversed_contrast} if spec else {}
+def directions(spec: OriginalCodeSpec | None) -> dict[str, Direction]:
+    return {m.target_id: m.direction for m in spec.mappings if m.direction} if spec else {}
 
 
 def table_layouts(spec: OriginalCodeSpec | None) -> dict[str, TableCellsSelector]:
@@ -296,12 +299,10 @@ def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list
     return {t.id: t.options for t in mapping_targets(pkg, frozen).values() if t.options}
 
 
-def contrast_errors(x: ExtractionMapping, target: Target | None) -> list[str]:
-    """Check declared statistics against the target, without returning any reported values to the assistant."""
-    if target and (x.reversed_contrast or (x.kind == "table_cells" and any(
-            cell and cell.get("reversed_contrast") for row in x.selector["cells"] for cell in row))):
-        if not extractor.compatible(target, x):
-            return [f"mapping {x.target_id}: reverse only signed estimates, t, z or interval limits with compatible labels"]
+def declaration_errors(x: ExtractionMapping, target: Target | None, passages: Passages | None = None) -> list[str]:
+    """Revalidate declarations when saving a configuration or verifying a recorded extraction."""
+    if target and (x.direction or x.kind == "table_cells") and (problem := extractor.mapping_problem(target, x, passages)):
+        return [f"mapping {x.target_id}: {problem}"]
     return []
 
 
@@ -322,17 +323,18 @@ def option_errors(x: ExtractionMapping, options: list[str] | None) -> list[str]:
     return errors
 
 
-def label_errors(spec: OriginalCodeSpec, options: dict[str, list[str]], before: OriginalCodeSpec | None = None) -> list[str]:
-    """Predicate labels that aren't among their target's answers. With ``before`` (a save), only for the mappings the save
-    adds, changes or confirms: a stored predicate saved unchanged is kept, as the assistant's admission keeps it, so other
-    edits aren't refused for it; package validation reports it."""
+def _mapping_errors(spec: OriginalCodeSpec, targets: dict[str, Target], before: OriginalCodeSpec | None, passages: Passages) -> list[str]:
+    """Check new, changed or confirmed mappings. An unrelated edit can leave a stale mapping for later review."""
     stored = {x.target_id: x for x in before.mappings} if before else {}
     errors: list[str] = []
     for x in spec.mappings:
         old = stored.get(x.target_id)
-        if old and (old.kind, old.selector) == (x.kind, x.selector) and (not x.confirmed_by or _same_confirmation(x, old)):
+        if (old and (old.kind, old.selector, old.direction) == (x.kind, x.selector, x.direction)
+                and (not x.confirmed_by or _same_confirmation(x, old))):
             continue
-        errors += option_errors(x, options.get(x.target_id))
+        target = targets.get(x.target_id)
+        errors += option_errors(x, target.options if target else None)
+        errors += declaration_errors(x, target, passages)
     return errors
 
 
@@ -454,8 +456,8 @@ def save_mapping(pkg: Package, target: str, mapping: ExtractionMapping | str | N
         result = next((t for t in frozen.results if t.id == target), None)
         if result is None or (mapping and mapping.target_id != target):
             raise invalid("invalid_reference", "The mapping must refer to this frozen target.")
-        if mapping and not extractor.compatible(result, mapping):
-            raise invalid("invalid_reference", f"{mapping.kind} cannot extract this {result.type} target. Choose another selector.")
+        if mapping and (problem := extractor.mapping_problem(result, mapping, Passages(pkg))):
+            raise invalid("invalid_reference", problem)
         if mapping and not any(e.id == mapping.entrypoint and e.enabled for e in spec.entrypoints):
             raise invalid("invalid_reference", "Select an enabled entrypoint.")
         mappings = list(spec.mappings)
@@ -528,9 +530,7 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
         before = load_spec(pkg)
         # before anything is written: a refused save doesn't freeze the targets either
         by_id = mapping_targets(pkg, frozen)
-        options = {t.id: t.options for t in by_id.values() if t.options}
-        errors = _reference_errors(pkg, spec, staged, known) + label_errors(spec, options, before)
-        errors += [error for x in spec.mappings for error in contrast_errors(x, by_id.get(x.target_id))]
+        errors = _reference_errors(pkg, spec, staged, known) + _mapping_errors(spec, by_id, before, Passages(pkg))
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
         if frozen is None and known and not within_job:

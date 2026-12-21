@@ -6,6 +6,21 @@
     "Cell": {
       "additionalProperties": false,
       "properties": {
+        "parts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/NumericPart"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parts"
+        },
         "printed": {
           "anyOf": [
             {
@@ -58,7 +73,8 @@
             "missing",
             "figure",
             "unparsable",
-            "not_produced"
+            "not_produced",
+            "not_checked"
           ],
           "title": "Status",
           "type": "string"
@@ -86,7 +102,7 @@
             }
           ],
           "default": null,
-          "description": "not_produced cells: why the code doesn't produce it, from the mapping",
+          "description": "Why a cell was left out, or a note about the direction of a contrast",
           "title": "Reason"
         }
       },
@@ -322,6 +338,7 @@
         "policy": {
           "default": "reprocrowd-compare/4",
           "enum": [
+            "reprocrowd-compare/10",
             "reprocrowd-compare/9",
             "reprocrowd-compare/8",
             "reprocrowd-compare/7",
@@ -341,6 +358,56 @@
         "created_at"
       ],
       "title": "ComparisonBasis",
+      "type": "object"
+    },
+    "NumericPart": {
+      "additionalProperties": false,
+      "description": "One number in a combined cell, in print order.",
+      "properties": {
+        "printed": {
+          "title": "Printed",
+          "type": "string"
+        },
+        "comparator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comparator"
+        },
+        "quantum": {
+          "title": "Quantum",
+          "type": "integer"
+        },
+        "reproduced": {
+          "title": "Reproduced",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "match",
+            "within",
+            "deviation",
+            "missing",
+            "figure",
+            "unparsable"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "printed",
+        "quantum",
+        "reproduced",
+        "status"
+      ],
+      "title": "NumericPart",
       "type": "object"
     },
     "Ref": {
@@ -408,8 +475,8 @@
   "description": "GET …/comparison, and comparison.json written with the report.",
   "properties": {
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "1.2",
+      "default": "1.2",
       "title": "Schema Version",
       "type": "string"
     },
@@ -417,6 +484,7 @@
       "anyOf": [
         {
           "enum": [
+            "reprocrowd-compare/10",
             "reprocrowd-compare/9",
             "reprocrowd-compare/8",
             "reprocrowd-compare/7",

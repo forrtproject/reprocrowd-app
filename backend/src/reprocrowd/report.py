@@ -12,7 +12,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
+from . import attempts, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict, versions
 from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write, dump_json
@@ -26,7 +26,7 @@ from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
-from .compare import declared_intervals, table_cell_counts
+from .compare import declared_intervals, table_cell_counts, text_differences, unchecked_text
 from .schemas.curation import Ref
 from .schemas.descriptive import (
     CODE_ONLY_KIND_LABEL,
@@ -603,8 +603,15 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> t
     """Provenance and strict Computational comparisons for the report."""
     nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
     strict = verdict.strict_table_rows(pkg, targets, spec)
+    # Keep explanations in the outcome and the numeric count in the narrow Code column.
+    for claim in v.claims:
+        row = strict.get(claim.target_id)
+        if row and row.cells:
+            for detail in (text_differences(row.cells), unchecked_text(row.cells)):
+                if detail and detail in claim.reason:
+                    row.reproduced_text = row.reproduced_text.replace(f"; {detail}", "")
     return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL,
-                   "reversals": original_code.reversals(spec),
+                   "directions": original_code.directions(spec),
                    "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
                    "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 
@@ -901,7 +908,7 @@ def recorded_comparison(pkg: Package) -> Comparison:
     if not pkg.path(COMPARISON).exists():
         raise conflict("report_stale", "create or regenerate the report before archiving or depositing")
     try:
-        saved = Comparison.model_validate(pkg.read_json(COMPARISON))
+        saved = versions.read("comparison", pkg.read_json(COMPARISON))
     except ValueError as error:
         raise conflict("report_stale", "the recorded comparison is invalid; regenerate the report and archive") from error
     if pkg.path("evidence/execution.json").exists():

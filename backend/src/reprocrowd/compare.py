@@ -30,10 +30,11 @@ from typing import Any, Sequence
 from pydantic import ValidationError
 
 from .errors import pydantic_errors
-from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, Status, TableCellCounts
+from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, NumericPart, Status, TableCellCounts
+from .table_layout import combined_tokens
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
-from .schemas.original_code import ReversedContrast, TableCellsSelector
+from .schemas.original_code import Direction, ReversedContrast, TableCellsSelector, UndirectedDifference
 
 
 def parse_num(s: Any) -> float | None:
@@ -92,6 +93,23 @@ def reverse_number(out: OutputResult) -> OutputResult:
     return out.model_copy(update={"value": str(value), "interval": interval})
 
 
+def comparison_number(t: Target, out: OutputResult, direction: Direction) -> OutputResult:
+    if isinstance(direction, ReversedContrast):
+        return reverse_number(out)
+    # Magnitude comparison in the paper's coordinates. The original signed extraction remains the evidence.
+    try:
+        value = reproduced_decimal(out.value).copy_abs()
+    except ValueError:
+        return out
+    interval = None
+    if out.interval:  # output rounding uncertainty, distinct from separate confidence-limit targets
+        lo, hi = map(Decimal, out.interval)
+        left, right = sorted((lo.copy_abs(), hi.copy_abs()))
+        interval = ("0" if lo <= 0 <= hi else format(left, "f"), format(right, "f"))
+    magnitude = out.model_copy(update={"value": str(value), "interval": interval})
+    return reverse_number(magnitude) if t.expected < 0 else magnitude
+
+
 def _only_sign(paper: Decimal, value: Decimal, comparator: str, exponent: int) -> bool:
     return (comparator in ("=", "~") and (paper < 0 < value or value < 0 < paper)
             and compare_num(paper, value.copy_negate(), comparator, exponent, 0)[0] == "match")
@@ -114,7 +132,7 @@ def align_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettings,
 
 def _text_matches(cells: list[list[Cell]], row_off: int, col_off: int) -> int:
     """Non-blank text cells the output reproduces; omitted header and label cells, taken as given, don't count."""
-    return sum(c.printed is None and c.status == "match" and bool(_norm(c.expected))
+    return sum(c.printed is None and not c.parts and c.status == "match" and bool(_norm(c.expected))
                for i, row in enumerate(cells) if i >= row_off for j, c in enumerate(row) if j >= col_off)
 
 
@@ -147,6 +165,31 @@ def _bracketed_number(token: str) -> bool:
     return True
 
 
+def _combined_cell(expected: str, actual: Any, st: CompareSettings, threshold: float) -> Cell | None:
+    if not isinstance(actual, str) or not (left := combined_tokens(expected)):
+        return None
+    right = combined_tokens(actual)
+    if len(left) != len(right):
+        return None
+    parts = []
+    for token, output in zip(left, right):
+        try:
+            p = parse_printed(token)
+            observed = parse_printed(output)
+        except ValueError:
+            return None
+        exponent = approximate_quantum(p.token, p.comparator, p.quantum)
+        precision = exponent if st.rounding == "reported" else -st.rounding
+        if observed.comparator not in (None, "="):
+            status = "unparsable"
+        else:
+            status, _ = compare_num(p.value, observed.value, p.comparator or "=", precision, threshold)
+        parts.append(NumericPart(printed=p.token, comparator=p.comparator, quantum=exponent, reproduced=output, status=status))
+    statuses = {part.status for part in parts}
+    status = next(s for s in ("unparsable", "deviation", "within", "match") if s in statuses)
+    return Cell(expected=expected, reproduced=actual, status=status, parts=parts)
+
+
 def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col_off: int,
                    st: CompareSettings, *, description: str = "", layout: TableCellsSelector | None = None) -> tuple[list[list[Cell]], int, int]:
     excluded = layout.excluded() if layout else {}
@@ -156,8 +199,8 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
         out_row = []
         for j, e in enumerate(row):
             if excluded and (i, j) in excluded:
-                # The mapping declares the code doesn't produce this cell (a null slot of the layout, so no output value is hidden).
-                out_row.append(Cell(expected=e, reproduced="—", status="not_produced", reason=excluded[(i, j)]))
+                kind, why = excluded[(i, j)]
+                out_row.append(Cell(expected=e, reproduced="Not checked" if kind == "not_checked" else "—", status=kind, reason=why))
                 continue
             given = i < row_off or j < col_off  # omitted header / label cells are taken as given, numbers are missing
             token = e.strip()
@@ -179,6 +222,13 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                 printed = parse_printed(token)
             except (ValueError, InvalidOperation):
                 printed = None
+            threshold = _threshold(f"{description} {row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st)
+            if not printed and not given and not (address and address.reversed_contrast):
+                if combined := _combined_cell(e, rv, st, threshold):
+                    total += 1
+                    matched += combined.status == "match"
+                    out_row.append(combined)
+                    continue
             if given:
                 rv = e if printed is None else None
             reason = None
@@ -196,8 +246,7 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                         value = value.copy_negate()
                         reason = reversal.note
                     precision = exponent if st.rounding == "reported" else -st.rounding
-                    status, deviation = compare_num(printed.value, value, printed.comparator or "=", precision,
-                                                    _threshold(f"{description} {row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st))
+                    status, deviation = compare_num(printed.value, value, printed.comparator or "=", precision, threshold)
                     if not reversal and status != "match" and _only_sign(printed.value, value, printed.comparator or "=", precision):
                         reason = SIGN_NOTE
                 if status == "match":
@@ -346,11 +395,33 @@ def prints_number(text: str) -> bool:
 
 
 def nothing_compared(cells: list[list[Cell]]) -> bool:
-    """The table prints numbers, and every one of them is marked as not produced by the code: no number was compared, so
-    matching labels and headers alone can't make the table match."""
+    """Matching labels alone cannot verify a table whose numbers were all left out."""
     flat = [c for row in cells for c in row]
-    return (not any(c.printed is not None and c.status != "not_produced" for c in flat)
-            and any(c.status == "not_produced" and prints_number(c.expected) for c in flat))
+    return (not any(c.printed is not None or c.parts for c in flat)
+            and any(c.status == "not_checked" or (c.status == "not_produced" and prints_number(c.expected)) for c in flat))
+
+
+def unchecked_text(cells: list[list[Cell]]) -> str:
+    skipped = [c for row in cells for c in row if c.status == "not_checked"]
+    if not skipped:
+        return ""
+    kind = "combined cell" if all(combined_tokens(c.expected) for c in skipped) else "cell"
+    return f"{len(skipped)} {kind}{'' if len(skipped) == 1 else 's'} not checked"
+
+
+def text_differences(cells: list[list[Cell]]) -> str:
+    """Explain a table deviation even when all its numeric cells match."""
+    issues = [(i, j, c) for i, row in enumerate(cells, 1) for j, c in enumerate(row, 1)
+              if not c.parts and c.printed is None and c.status in ("deviation", "missing")]
+    if not issues:
+        return ""
+    i, j, first = issues[0]
+    if len(issues) == 1:
+        detail = "is missing" if first.status == "missing" else "differs"
+        return f"1 text cell {detail} (row {i}, column {j})"
+    missing = sum(c.status == "missing" for _, _, c in issues)
+    detail = "are missing" if missing == len(issues) else "differ" if not missing else "are missing or different"
+    return f"{len(issues)} text cells {detail} (first at row {i}, column {j})"
 
 
 def not_produced_text(absent: int, cells: int) -> str:
@@ -361,21 +432,24 @@ def not_produced_text(absent: int, cells: int) -> str:
 def _absent_table(t: Target, base: dict, st: CompareSettings, table_layout: TableCellsSelector | None) -> CompareRow:
     """A table the output doesn't give: its numeric cells count as missing, as in an empty table, so leaving a table out can't
     raise the cell match rate. Every printed number counts, a standard error "(0.07)" included, as it would if the output gave it
-    in parentheses; cells the mapping declares not produced stay out of the total, as for a table that is there."""
+    in parentheses. Declared omissions stay out of the total even when the file is absent."""
     cells, _, _ = _compare_table(t.expected, [], st, table_layout, t.description)
-    total = sum(c.status != "not_produced" and prints_number(c.expected) for row in cells for c in row)
+    total = sum(c.status not in {"not_produced", "not_checked"} and prints_number(c.expected) for row in cells for c in row)
     absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)
     text = f"Not in the output: 0/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
-    return CompareRow(**base, status="missing", reproduced_text=text, matched=0, total=total,
+    unchecked = unchecked_text(cells)
+    if unchecked:
+        text += f"; {unchecked}"
+    return CompareRow(**base, status="missing", reproduced_text=text, matched=0, total=total, cells=cells if unchecked else None,
                       not_produced=absent if table_layout is not None else None)
 
 
 def table_direction_notes(cells: list[list[Cell]] | None) -> list[str]:
-    return list(dict.fromkeys(c.reason for row in cells or [] for c in row if c.reason and c.status != "not_produced"))
+    return list(dict.fromkeys(c.reason for row in cells or [] for c in row if c.reason and c.status not in {"not_produced", "not_checked"}))
 
 
 def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, root: Path | None = None,
-                   *, table_layout: TableCellsSelector | None = None, reversal: ReversedContrast | None = None) -> CompareRow:
+                   *, table_layout: TableCellsSelector | None = None, direction: Direction | None = None) -> CompareRow:
     if t.type == "table":
         expected_text = f"{len(t.expected or [])} rows"
     elif t.type == "figure":
@@ -412,7 +486,13 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             status = "deviation" if any(s in ("deviation", "missing") for s in flat) else "within" if "within" in flat else "match"
         if notes := table_direction_notes(cells):
             base["note"] = " ".join(filter(None, [base["note"], *notes]))
-        text = f"{matched}/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
+        text = f"{matched}/{total} numeric cells match" if total or absent else "No numeric cells compared"
+        if differences := text_differences(cells):
+            text += f"; {differences}"
+        if absent:
+            text += f"; {not_produced_text(absent, total + absent)}"
+        if unchecked := unchecked_text(cells):
+            text += f"; {unchecked}"
         return CompareRow(**base, status=status, reproduced_text=text, cells=cells, matched=matched, total=total,
                           not_produced=absent if table_layout is not None else None)
     if out is None:
@@ -421,17 +501,19 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         return CompareRow(**base, status="missing", reproduced_text="—")
     if t.type == "categorical":
         return CompareRow(**base, status="match" if _norm(out.value) == _norm(t.expected) else "deviation", reproduced_text=_fmt(out.value))
-    if reversal:
-        out = reverse_number(out)
-        base["note"] = " ".join(filter(None, [base["note"], reversal.note]))
+    raw = out
+    if direction:
+        out = comparison_number(t, raw, direction)
+        base["note"] = " ".join(filter(None, [base["note"], direction.note]))
+    observed_output = raw if isinstance(direction, UndirectedDifference) else out
     try:
         value = reproduced_decimal(out.value)
     except ValueError:
         if parse_num(out.value) is not None:
             base["note"] = f"{out.note} {_BOUND_NOTE}" if out.note else _BOUND_NOTE
-        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value))
     if parse_num(t.expected) is None:
-        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value))
     printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
     exponent = target_exponent(t)
     if t.printed is not None and t.comparator == "~" and exponent != printed.quantum and st.rounding == "reported":
@@ -445,7 +527,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         elif unit_ambiguous(t, out):
             problem = 'could be a percentage or a proportion; set "unit" in the output'
             base["note"] = f"{out.note}; {problem}" if out.note else problem
-            return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+            return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value))
     threshold = _threshold(t.description, st)
     comparator = t.comparator or "="
     status, dev = compare_num(printed.value, value, comparator, used_exponent, threshold)
@@ -462,19 +544,23 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
                 status = "within"
             elif outcome and outcome[0] == "undecided":
                 base["note"] = f"{base['note']}; {outcome[1]}" if base["note"] else outcome[1]
-                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
+                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value), precision=precision, quantum=exponent)
             elif within == "some":
                 problem = "The output's range lies partly within the tolerance and partly outside it: not comparable at the printed precision."
                 base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
-                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
+                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value), precision=precision, quantum=exponent)
             else:
                 status = "deviation"
-    if not reversal and status != "match" and _only_sign(printed.value, value, comparator, used_exponent):
+    if not direction and status != "match" and _only_sign(printed.value, value, comparator, used_exponent):
         opposite = reverse_number(out)
         opposite_range = output_interval(t, opposite)
         if (not opposite_range or decide_interval(printed.value, comparator, used_exponent, *opposite_range)
                 or ((outcome := coarse_outcome(t, opposite, used_exponent)) and outcome[0] == "within_rounding")):
             base["note"] = " ".join(filter(None, [base["note"], SIGN_NOTE]))
+    # Magnitudes decide agreement only. Display the signed observation and its original uncertainty.
+    if isinstance(direction, UndirectedDifference):
+        out = observed_output
+        value = value.copy_sign(reproduced_decimal(out.value))
     if t.comparator in ("<", ">"):
         # A rounded display can appear to violate a bound that the raw result satisfies.
         observed = f"{_fmt(out.value)} (unrounded)"
@@ -564,19 +650,19 @@ def check_output(raw: Any, targets: list[Target], plan=None, root: Path | None =
 
 def compare(targets: list[Target], raw_output: Any, st: CompareSettings, root: Path | None = None,
             *, table_layouts: dict[str, TableCellsSelector] | None = None, plan=None, trusted_intervals: bool = False,
-            reversals: dict[str, ReversedContrast] | None = None) -> Comparison:
-    return _evaluate(targets, raw_output, st, root, table_layouts, plan, trusted_intervals, reversals)[0]
+            directions: dict[str, Direction] | None = None) -> Comparison:
+    return _evaluate(targets, raw_output, st, root, table_layouts, plan, trusted_intervals, directions)[0]
 
 
 def _evaluate(targets: list[Target], raw_output: Any, st: CompareSettings, root: Path | None,
               table_layouts: dict[str, TableCellsSelector] | None, plan,
-              trusted_intervals: bool = False, reversals: dict[str, ReversedContrast] | None = None) -> tuple[Comparison, ReproducedOutput | None]:
+              trusted_intervals: bool = False, directions: dict[str, Direction] | None = None) -> tuple[Comparison, ReproducedOutput | None]:
     errors, warnings, output = _parse_output(raw_output, targets, plan, root, trusted_intervals)
     results = output.results if output else []
     counts = Counter(r.id for r in results)
     outs = {r.id: r for r in results if counts[r.id] == 1}  # duplicates are an output error, not a choice
     layouts = table_layouts or {}
-    rows = [compare_target(t, outs.get(t.id), st, root, table_layout=layouts.get(t.id), reversal=(reversals or {}).get(t.id)) for t in targets]
+    rows = [compare_target(t, outs.get(t.id), st, root, table_layout=layouts.get(t.id), direction=(directions or {}).get(t.id)) for t in targets]
     summary: dict[str, int] = {}
     for r in rows:
         if r.type == "table" and r.status == "unparsable":

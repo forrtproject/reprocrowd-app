@@ -137,7 +137,7 @@ def test_declared_table_statistic_cannot_override_unsigned_labels():
         m = ExtractionMapping.model_validate(mapping(kind="table_cells", selector={"cells": [[address]], "omit_header": True}))
         t = Target.model_validate(target([[paper], ["0.459"]], type="table") | {"id": "T001"})
         assert not compatible(t, m)
-        assert original_code.contrast_errors(m, t)
+        assert original_code.declaration_errors(m, t)
 
 
 def test_schema_checks_signed_mappings_and_each_table_address():

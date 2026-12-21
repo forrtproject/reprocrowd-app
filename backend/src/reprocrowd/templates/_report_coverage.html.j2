@@ -57,7 +57,7 @@ recorded files, so the shareable report states the scope at the time of the chec
 {% endif %}
 
 {% if c.cells %}<h3>Table cells not compared</h3>
-<ul>{% for t in c.cells %}<li><a href="#target-{{ t.id }}">{{ t.id }}</a> {{ t.description }} <span class="rep">·{% if t.missing %} {{ plural(t.missing, "cell", "cells") }} missing from the output{% endif %}{% if t.missing and t.not_produced %};{% endif %}{% if t.not_produced %} {{ plural(t.not_produced, "cell", "cells") }} not produced by the code{% endif %}</span>{% if t.reasons %}<span class="why">Reason{{ "s" if t.reasons|length != 1 }}: {{ t.reasons|join("; ") }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+<ul>{% for t in c.cells %}<li><a href="#target-{{ t.id }}">{{ t.id }}</a> {{ t.description }} <span class="rep">{% if t.missing or t.not_produced %}·{% endif %}{% if t.missing %} {{ plural(t.missing, "cell", "cells") }} missing from the output{% endif %}{% if t.missing and t.not_produced %};{% endif %}{% if t.not_produced %} {{ plural(t.not_produced, "cell", "cells") }} not produced by the code{% endif %}</span>{% if t.reasons %}<span class="why">Reason{{ "s" if t.reasons|length != 1 }}: {{ t.reasons|join("; ") }}</span>{% endif %}{% if t.unchecked %}<span class="why">{{ plural(t.unchecked|length, "cell", "cells") }} not checked. {{ t.unchecked|unique|join("; ") }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
 
 <h3>What the extraction covered</h3>
 {% if c.recorded %}

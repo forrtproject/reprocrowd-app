@@ -145,7 +145,8 @@ def test_a_table_left_out_of_the_output_counts_its_cells_as_missing(second):
     if second is None or "table" not in second:  # left out: missing, with what it leaves uncompared; an empty table deviates
         assert (row.status, row.reproduced_text, row.cells) == ("missing", "Not in the output: 0/4 numeric cells match", None)
     else:
-        assert (row.status, row.reproduced_text) == ("deviation", "0/4 numeric cells match")
+        assert (row.status, row.reproduced_text) == (
+            "deviation", "0/4 numeric cells match; 4 text cells are missing (first at row 1, column 2)")
     assert cmp.summary == {"match": 1, row.status: 1}  # per-target counts unchanged
 
 

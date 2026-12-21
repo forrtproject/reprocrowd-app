@@ -37,6 +37,7 @@ log = logging.getLogger("reprocrowd.automation")
 
 FILE = "jobs/automation.json"
 MAX_ASSISTS = 3
+MAX_MAPPING_ROUNDS = 2
 
 
 class AutomationRequest(AutomationOptions):
@@ -647,16 +648,23 @@ class _Pass:
         untranslated = translate - {e.ported_from for e in enabled}
         need_setup = not enabled or bool(unmapped or untranslated)
         feedback = original_code_agent.RunFeedback()
-        assists = 0
+        setup_rounds = mapping_rounds = 0
         while True:
+            reuse = feedback.job if feedback.mapping_only else None
+            if reuse:
+                mapping_rounds += 1
+            else:
+                setup_rounds += 1
             if need_setup or feedback.job:
                 feedback.unavailable = self.unavailable
                 opts = self.state.options
-                assistant = self.start_job("setup", lambda: original_code_agent.start(
+                assistant = self.start_job("mappings" if reuse else "setup", lambda: original_code_agent.start(
                     self.pkg, profile=opts.agent_profile, model=opts.agent_model, feedback=feedback, preview_warnings=self.state.warnings))
-                assists += 1
                 self.check_cancel()
                 if assistant.status != "succeeded" or not isinstance(assistant.result, OriginalCodeAssistResult):
+                    if reuse and assistant.status != "interrupted" and reuse.result.snapshot == evidence.snapshot(self.pkg):
+                        self.state.warnings.append(f"Mapping assistant {assistant.id} failed. The last successful run was kept.")
+                        break
                     raise _pause("original_code_blocked", f"Setup assistant {assistant.id} {assistant.status}: {assistant.error or 'see its log'}",
                                  place="original_code", status="failed", job=assistant.id)
                 feedback.rejected = assistant.result.rejected
@@ -665,33 +673,47 @@ class _Pass:
                 staged = original_code.staging_map(self.pkg, spec)
                 if not any(e.enabled and original_code.resolve_script(staged, e) not in translate for e in spec.entrypoints):
                     reason = next((b.detail for b in spec.suggested_blockers if b.code == "unsupported_language" and b.detail.strip()), None)
-                    if not reason and assists < MAX_ASSISTS:
+                    if not reason and setup_rounds < MAX_ASSISTS:
                         feedback.failures.append("No enabled entrypoint. Translate the script or explain why translation failed.")
                         continue
                     raise _pause("original_code_blocked", reason or "The assistant could not configure a runnable script.",
                                  place="original_code", job=assistant.id)
                 # A suggestion alone does not change the launch basis. Keep the existing evidence.
                 if feedback.job and isinstance(feedback.job.result, RunResult) and feedback.job.result.snapshot == evidence.snapshot(self.pkg):
-                    if feedback.rejected and assists < MAX_ASSISTS:
+                    if feedback.rejected and (mapping_rounds < MAX_MAPPING_ROUNDS if reuse else setup_rounds < MAX_ASSISTS):
                         continue
                     self.state.warnings.append("The setup assistant made no further changes. Some scripts or extractions remain unresolved.")
-                    return feedback.job
-            self.dependencies(deps.missing(self.pkg))
-            job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True))
+                    break
+            if not reuse:
+                self.dependencies(deps.missing(self.pkg))
+            job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True, reuse=reuse))
             if job.status in ("cancelled", "interrupted"):
                 raise _pause("run_stopped", f"The run {job.id} was {job.status}. No report was written.",
                              status="cancelled" if job.status == "cancelled" else "failed", place="run", job=job.id)
+            if reuse and job.status != "succeeded":
+                raise _pause("run_failed", f"Could not extract again from {reuse.id}. {job.error or 'See the job log.'}",
+                             status="failed", place="run", job=job.id, error=job.error)
             if not isinstance(job.result, RunResult) or not job.result.entrypoints:
                 raise _pause("run_failed", f"The run {job.id} ended ({job.status}) before any author scripts ran. {job.error or ''}",
                              status="failed", place="run", job=job.id, error=job.error)
             current = original_code_agent.run_feedback(self.pkg, job, targets)
-            if not current.failures or assists >= MAX_ASSISTS:
-                if current.failures:
-                    self.state.warnings.append(f"Reached the limit of {MAX_ASSISTS} setup calls. Some scripts or extractions still failed.")
-                return job
             current.rejected = feedback.rejected
             current.ai_ports = feedback.ai_ports
             feedback = current
+            if current.mapping_only:
+                if not current.unread:
+                    return job
+                if mapping_rounds >= MAX_MAPPING_ROUNDS:
+                    self.state.warnings.append(f"Reached the limit of {MAX_MAPPING_ROUNDS} mapping rounds.")
+                    break
+            elif not current.failures or setup_rounds >= MAX_ASSISTS:
+                if current.failures:
+                    self.state.warnings.append(f"Reached the limit of {MAX_ASSISTS} setup rounds. Some scripts still failed.")
+                return job
+        if feedback.mapping_only and feedback.unread:
+            n = len(feedback.unread)
+            self.state.warnings.append(f"The code ran, but {n} result{'' if n == 1 else 's'} could not be read from its output.")
+        return feedback.job
 
 
 PLACES: dict[str, Place] = {

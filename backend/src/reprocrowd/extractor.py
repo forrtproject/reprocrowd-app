@@ -22,18 +22,21 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lxml import etree, html
 from pydantic import ValidationError
 
-from . import sandbox
+from . import sandbox, table_layout
 from .drivers import driver_path
 from .schemas.curation import Target
 from .numbers import Printed, parse_printed, printed_interval
 from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
-                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellsSelector,
+                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellParts, TableCellsSelector,
                                     anchored_line_regex, console_selections, predicate_number)
+
+if TYPE_CHECKING:
+    from .extractions import Passages
 
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_CELLS = 1_000_000
@@ -158,62 +161,145 @@ def _unsigned(*labels: object) -> bool:
     return False
 
 
-def _unsigned_selector(mapping: ExtractionMapping) -> bool:
+def _unsigned_selector(mapping: ExtractionMapping, check: Callable[..., bool] = _unsigned) -> bool:
     selector = mapping.selector
     if mapping.kind == "json_pointer":
         pointer = selector.get("pointer")
-        return isinstance(pointer, str) and _unsigned(*pointer.split("/"))
+        return isinstance(pointer, str) and check(*pointer.split("/"))
     if mapping.kind == "rds_path":
         steps = selector.get("path", selector.get("steps"))
-        return isinstance(steps, list) and any(_unsigned(step, step.get("row"), step.get("col"))
+        return isinstance(steps, list) and any(check(step, step.get("row"), step.get("col"))
                                                for step in steps if isinstance(step, Mapping))
-    return _unsigned(_selector_axis(selector, "col"), _selector_axis(selector, "row"))
+    return check(_selector_axis(selector, "col"), _selector_axis(selector, "row"))
 
 
-def compatible(target: Target, mapping: ExtractionMapping) -> bool:
-    """Can this selector produce the frozen target's shape? Actual values still need a run."""
+_UNDIRECTED = re.compile(r"\b(?:differ(?:s|ed)? by|(?:difference|gap) (?:of|between|in|was|is)|absolute difference)\b", re.I)
+_CLAUSE = re.compile(r";|,\s+|\b(?:whereas|while|but|yet)\b", re.I)
+_AND = re.compile(r"\band\b", re.I)
+_DIRECTION = re.compile(r"\b(?:high(?:er|est)|low(?:er|est)|greater|less|more|fewer|larger|smaller|better|worse|minus|"
+                        r"above|below|positive|negative|increase\w*|decrease\w*|exceed\w*|declin\w*|reduc\w*|rise|fell|"
+                        r"chang(?:e[ds]?|ing)|from|(?:pre|before|baseline|start|initial|time \w+|T\d+) to|"
+                        r"subtract\w*|relative to|versus|vs|gain\w*|loss\w*|drop\w*|rose|fall\w*)\b|[<>≤≥−]|\w\s+[-–]\s+\w|\b\w[-–]\w\b", re.I)
+_NOT_ESTIMATE = re.compile(r"\b(?:p|F|t|z|SE|SD|df|CI|interval|bound\w*|upper|lower|low|high|LL|UL|lcl|ucl|lwr|upr|limit\w*|statistic|"
+                           r"ratio|variance|standard (?:error|deviation)|std err|percentile|quantile)\b", re.I)
+
+
+def _not_estimate(*labels: object) -> bool:
+    names = (label.get("key", label.get("label")) if isinstance(label, Mapping) else label for label in labels)
+    return _unsigned(*labels) or any(_NOT_ESTIMATE.search(name.replace("_", " ")) for name in names if isinstance(name, str))
+
+
+def _value_clauses(text: str, value: Decimal) -> list[str]:
+    """Locate the claim by its printed number alone, without consulting the code's output.
+
+    Split only between numbers. Keep qualifiers like 'A was higher, corresponding to a difference of ...'.
+    """
+    clauses = []
+    start = end = 0
+    found = False
+    for left, right, number in table_layout.numbers_in(text):
+        if end and (boundary := _CLAUSE.search(text, end, left) or _AND.search(text, end, left)):
+            if found:
+                clauses.append(text[start:boundary.start()])
+            start, found = boundary.end(), False
+        found |= number == value
+        end = right
+    if found:
+        clauses.append(text[start:])
+    return clauses
+
+
+def undirected_wording(target: Target, mapping: ExtractionMapping, passages: Passages | None) -> str | None:
+    """Return only a fixed, number-free cue. Neither the passage nor a reason based on its contents goes to the agent."""
+    if (target.type != "number" or target.comparator not in (None, "=", "~") or mapping.reversed_contrast
+            or (target.role or "point").casefold() not in {"point", "estimate", "difference", "mean_difference", "coefficient"}
+            or _not_estimate(target.description, target.unit)):
+        return None
+    try:
+        if _unsigned_selector(mapping, _not_estimate):
+            return None
+        sources = [s for ref in target.refs if (s := passages.text(ref).strip())] if passages else []
+    except (_ExtractionError, OSError, ValueError):
+        return None
+    if sources:
+        value = Decimal(target.printed or str(target.expected)).copy_abs()
+        clauses = [c for text in sources for c in _value_clauses(text, value)]
+    else:
+        # A parenthetical list of the two groups in a description does not specify a subtraction order.
+        clauses = [re.sub(r"\([^()]*\)", lambda m: re.sub(r"\b(?:vs|versus)\b", "", m[0], flags=re.I), target.description)]
+    wording = None
+    for clause in clauses:
+        clause = " ".join(clause.split())
+        cue = _UNDIRECTED.search(clause)
+        if not cue or _DIRECTION.search(clause) or _not_estimate(clause):
+            return None  # including conflicting uses of the same printed number
+        if cue[0].casefold().endswith(" in") and not re.search(r"\b(?:between|among|of)\b", clause[cue.end():], re.I):
+            return None
+        wording = cue[0]
+    return wording
+
+
+def compatible(target: Target, mapping: ExtractionMapping, passages: Passages | None = None) -> bool:
+    return mapping_problem(target, mapping, passages) is None
+
+
+def mapping_problem(target: Target, mapping: ExtractionMapping, passages: Passages | None = None) -> str | None:
+    """Admission and run diagnostics can reach the assistant. Report structure, never the printed answers."""
     kind = mapping.kind
-    if rev := mapping.reversed_contrast:
-        if target.type != "number" or _unsigned(target.role, getattr(target, "description", ""), rev.code_label, rev.paper_wording):
-            return False
-        try:
-            if _unsigned_selector(mapping):
-                return False
-        except _ExtractionError:
-            return False
-    if kind == "figure_file":
-        return target.type == "figure"
-    if kind == "categorical_predicate":
-        return target.type == "categorical"
-    if kind == "derived_value":
-        return target.type == "number"
+    mismatch = f"A {target.type} target cannot use {kind}." + (" Use figure_file." if target.type == "figure" else "")
+    try:
+        if direction := mapping.undirected_difference:
+            wording = undirected_wording(target, mapping, passages)
+            if not wording or wording.casefold() != direction.paper_wording.casefold():
+                return "The wording and labels must establish a difference without direction for a signed point estimate."
+        if rev := mapping.reversed_contrast:
+            if (target.type != "number" or _unsigned(target.role, getattr(target, "description", ""), rev.code_label, rev.paper_wording)
+                    or _unsigned_selector(mapping)):
+                return "Reverse only signed estimates, t, z or interval limits with compatible labels."
+        if kind == "html_table" and not _html_cell(mapping.selector):
+            return None if target.type == "table" else mismatch
+    except _ExtractionError:
+        return f"Invalid row or column selection for {kind}."
     if kind == "table_cells":
         if target.type != "table":
-            return False
+            return mismatch
         selector = TableCellsSelector.model_validate(mapping.selector)
         expected = [row[int(selector.omit_row_labels):] for row in target.expected[int(selector.omit_header):]]
-        # a cell the code doesn't produce must be one the manuscript prints: leaving out a blank cell hides nothing and says nothing
-        if (not any(cell.strip() for row in expected for cell in row) or list(map(len, selector.cells)) != list(map(len, expected))
-                or not all(expected[x.row][x.col].strip() for x in selector.not_produced)):
-            return False
+        if list(map(len, selector.cells)) != list(map(len, expected)):
+            first = next((f" Grid row {i} needs {len(e)} slots, received {len(c)}."
+                          for i, (e, c) in enumerate(zip(expected, selector.cells), 1) if len(e) != len(c)), "")
+            return (f"Expected {table_layout.shape(expected)} after header and row label omissions. "
+                    f"The cells grid has {table_layout.shape(selector.cells)}.{first} Include blank slots.")
+        if not any(cell.strip() for row in expected for cell in row):
+            return "The selected grid is blank. Check omit_header and omit_row_labels."
+        for x in selector.not_produced:
+            if not expected[x.row][x.col].strip():
+                return f"Blank slot ({x.row}, {x.col}) cannot be listed in not_produced."
+        for x in selector.not_checked:
+            if not any(table_layout.numbers_in(expected[x.row][x.col])):
+                return f"Only printed numeric results with missing parts or ambiguous sources can be not_checked. Check slot ({x.row}, {x.col})."
         for i, row in enumerate(selector.cells, int(selector.omit_header)):
             for j, address in enumerate(row, int(selector.omit_row_labels)):
+                if isinstance(address, TableCellParts):
+                    count = len(table_layout.combined_tokens(target.expected[i][j]))
+                    if len(address.parts) != count:
+                        return (f"Paper row {i + 1}, column {j + 1} needs {count} parts, received {len(address.parts)}."
+                                if count else f"Paper row {i + 1}, column {j + 1} is not a combined numeric cell. Use a single address.")
+                    continue
                 if address and (rev := address.reversed_contrast):
                     header = target.expected[0][j] if i and j < len(target.expected[0]) else None
                     label = target.expected[i][0] if j else None
                     if _unsigned(address.col, address.row, header, label, rev.code_label, rev.paper_wording):
-                        return False
-        return True
-    if kind in {"csv_table", "tsv_table", "xlsx_table"}:
-        return target.type == "table"
-    if kind == "html_table":
-        try:
-            if not _html_cell(mapping.selector):
-                return target.type == "table"
-        except _ExtractionError:
-            return False
+                        return f"Cannot reverse an unsigned statistic at paper row {i + 1}, column {j + 1}."
+        return None
+    required = {"figure_file": "figure", "categorical_predicate": "categorical", "derived_value": "number",
+                "csv_table": "table", "tsv_table": "table", "xlsx_table": "table"}.get(kind)
+    if required:
+        return None if target.type == required else mismatch
     # An RDS path can resolve to a scalar or a table. JSON pointers only publish scalar values.
-    return target.type in {"number", "categorical"} or (kind == "rds_path" and target.type == "table")
+    if target.type in {"number", "categorical"} or (kind == "rds_path" and target.type == "table"):
+        return None
+    return mismatch
 
 
 def _index(selection: Any, keys: Sequence, *, axis: str, skip_label: bool = False) -> int:
@@ -462,7 +548,23 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
         return _cell_token(grid, cell.row, cell.col, keys, selector.header)
 
     if isinstance(selector, TableCellsSelector):
-        return {"table": [[_number(read(cell)) if cell is not None else None for cell in row] for row in selector.cells]}
+        def result(cell: CellAddress | TableCellParts | None) -> Cell:
+            if not isinstance(cell, TableCellParts):
+                return _number(read(cell)) if cell is not None else None
+            # Keep full decimal precision and unambiguous boundaries in the ordinary string output cell.
+            tokens = []
+            for index, part in enumerate(cell.parts, 1):
+                token = read(part).strip()
+                if token.startswith("(") and token.endswith(")"):
+                    token = token[1:-1]
+                try:
+                    number = parse_printed(token)
+                except ValueError as exc:
+                    raise _ExtractionError("invalid_extracted_value", f"Part {index} must supply one numeric value.") from exc
+                tokens.append((number.comparator or "") + number.token)
+            return ", ".join(tokens)
+
+        return {"table": [[result(cell) for cell in row] for row in selector.cells]}
 
     derived = isinstance(selector, DerivedValueSelector)
 
