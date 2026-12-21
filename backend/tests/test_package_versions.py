@@ -658,12 +658,18 @@ def test_starting_over_is_refused_inside_the_earlier_package_or_without_one(clie
     assert _snapshot(_root(client, pkg)) == before
 
 
-@pytest.mark.parametrize("legacy", [True, False], ids=["family-flags", "first-benchmark"])
-def test_historical_snapshots_open_read_only(client, tmp_path, legacy):
+@pytest.mark.parametrize("descriptive_version", ["1.0", "1.1", "1.2"])
+def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_version):
+    legacy = descriptive_version == "1.0"
     root = tmp_path / "historical"
     pkg = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
     for name in ("job", "llm-call", "actions", "targets", "interpretation", "descriptive"):
-        version = versions.readable(name)[0 if legacy else 1]
+        if name == "descriptive":
+            version = descriptive_version
+        elif name in ("job", "interpretation"):
+            version = "1.0" if legacy else "1.1"
+        else:
+            version = "1.1" if legacy else "1.2"
         sample, = (VERSIONS / f"{name}-{version}").glob("*.json")
         data = json.loads(sample.read_bytes())
         frozen = json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())

@@ -425,6 +425,13 @@ LEGACY_BUDGETS = DescriptiveBudgets(paper=120_000, code=200_000, script=80_000)
 class DescriptiveCoverage(Model):
     """Which paper sources and author scripts were actually inspected vs omitted due to size or budget limits."""
 
+    # A missing omitted list has the same meaning as an empty one.
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"paper_complete": {"const": True}, "omitted": {"maxItems": 0}}},
+        "then": {"properties": {"complete": {"const": True}}},
+        "else": {"properties": {"complete": {"const": False}}},
+    })
+
     paper_sources: list[str] = Field(default_factory=list)
     paper_complete: bool
     scripts: list[InspectedScript] = Field(default_factory=list)
@@ -483,7 +490,7 @@ class Descriptive(Model):
         }}}},
     })
 
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.3"] = "1.3"
     policy: DescriptivePolicy = "reprocrowd-descriptive/1"  # older files could omit this field
     taxonomy: DescriptiveTaxonomy = "cummins-elson-devito-2026"
     advisory_notice: str = ADVISORY_NOTICE

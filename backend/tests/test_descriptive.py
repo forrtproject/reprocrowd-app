@@ -25,6 +25,27 @@ FAKE_LLM = str(Path(__file__).parent / "fake_llm.py")
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "descriptive"
 
 
+@pytest.mark.parametrize("paper_complete", [True, False])
+@pytest.mark.parametrize("omitted", [None, [], [{"path": "extra.R", "reason": "budget"}]])
+def test_coverage_flag_agrees_in_exported_schema_and_python(paper_complete, omitted):
+    from jsonschema import Draft202012Validator
+
+    from reprocrowd.schemas import json_schema
+    from reprocrowd.schemas.descriptive import DescriptiveCoverage
+
+    defs = json_schema("descriptive")["$defs"]
+    validator = Draft202012Validator({"$defs": defs, "$ref": "#/$defs/DescriptiveCoverage"})
+    coverage = {"paper_complete": paper_complete, "complete": paper_complete and not omitted}
+    if omitted is not None:
+        coverage["omitted"] = omitted
+    validator.validate(coverage)
+    DescriptiveCoverage.model_validate(coverage)
+    coverage["complete"] = not coverage["complete"]
+    assert not validator.is_valid(coverage)
+    with pytest.raises(ValidationError, match="complete must be"):
+        DescriptiveCoverage.model_validate(coverage)
+
+
 def _add_fake_profiles(monkeypatch):
     for mode in ("ok", "badschema", "badref", "badpath", "badline", "nonverbatim", "leakline", "crossfile", "structured"):
         prof = LlmProfile(

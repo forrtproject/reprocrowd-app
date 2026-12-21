@@ -294,8 +294,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 33851,
-      "hash": "sha256:25727189956bce1121e7eefc94942330e6c63f2aa23dc1f90d1affe8af50c4c2",
+      "bytes": 34281,
+      "hash": "sha256:cd2cfe3579f67e56811ece2e76a2536276a48f25d4b2880fd8bdbf97e56c0768",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
