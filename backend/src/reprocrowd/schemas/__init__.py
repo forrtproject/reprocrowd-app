@@ -29,7 +29,13 @@ from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, Reprod
 from .comparison import Comparison
 from .evidence import ExecutionEvidence
 from .badges import OtherTrack
-from .descriptive import Descriptive, DescriptiveLlmOutput
+from .descriptive import (
+    Descriptive,
+    DescriptiveBatchLlmOutput,
+    DescriptiveExtrasLlmOutput,
+    DescriptiveInventoryLlmOutput,
+    DescriptiveLlmOutput,
+)
 from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
 from .manifest import Manifest, PackageMeta
@@ -95,6 +101,9 @@ SCHEMAS: dict[str, Schema] = {
     "interpretation-llm-output": Schema(InterpretationLlmOutput, "output of the interpretive-reporting prompt", "prompt", "1"),
     "descriptive": Schema(Descriptive, "descriptive.json (opt-in Descriptive reproducibility check for Computational packages)"),
     "descriptive-llm-output": Schema(DescriptiveLlmOutput, "output of the descriptive-reproducibility prompt", "prompt", "3"),
+    "descriptive-inventory-llm-output": Schema(DescriptiveInventoryLlmOutput, "output of Phase 1 (paper-only inventory) of the descriptive-reproducibility check", "prompt", "1"),
+    "descriptive-batch-llm-output": Schema(DescriptiveBatchLlmOutput, "output of a Phase 2 analysis batch of the descriptive-reproducibility check", "prompt", "1"),
+    "descriptive-extras-llm-output": Schema(DescriptiveExtrasLlmOutput, "output of the Phase 2 extras pass (shared differences, code-only, data corrections) of the descriptive-reproducibility check", "prompt", "1"),
     "other-track": Schema(OtherTrack, "other_track.json (written with the report of a package in a reproduction folder: the other track's badges)"),
     "paper": Schema(PaperFile, "paper.json (in a reproduction folder: one package per track)", "paper"),
 }

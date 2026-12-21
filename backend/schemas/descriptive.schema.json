@@ -419,6 +419,14 @@
           "title": "Llm Call Id",
           "type": "string"
         },
+        "sub_call_ids": {
+          "description": "additional ids under llm-calls/ for parallel map-reduce phase calls (local only, never archived)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Sub Call Ids",
+          "type": "array"
+        },
         "profile": {
           "title": "Profile",
           "type": "string"
@@ -1439,8 +1447,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "1.5",
-      "default": "1.5",
+      "const": "1.6",
+      "default": "1.6",
       "title": "Schema Version",
       "type": "string"
     },

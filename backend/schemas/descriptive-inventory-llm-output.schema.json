@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/descriptive-inventory-llm-output.schema.json",
+  "title": "DescriptiveInventoryLlmOutput (output of Phase 1 (paper-only inventory) of the descriptive-reproducibility check; prompt format 1)",
+  "$defs": {
+    "InventoryAnalysisLlm": {
+      "additionalProperties": false,
+      "description": "One statistical analysis reported in the paper, inventoried before seeing author scripts (Phase 1).",
+      "properties": {
+        "title": {
+          "description": "short descriptive title using the paper's model, table, or figure labels",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "paper_description": {
+          "description": "concise summary of the analysis as described in the paper",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Paper Description",
+          "type": "string"
+        },
+        "paper_evidence": {
+          "description": "at least one paper quote locating and describing this analysis",
+          "items": {
+            "$ref": "#/$defs/PaperQuoteLlm"
+          },
+          "minItems": 1,
+          "title": "Paper Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "title",
+        "paper_description",
+        "paper_evidence"
+      ],
+      "title": "InventoryAnalysisLlm",
+      "type": "object"
+    },
+    "PaperQuoteLlm": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "extraction": {
+              "type": "string"
+            },
+            "passage": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "extraction",
+            "passage"
+          ]
+        },
+        {
+          "properties": {
+            "extraction": {
+              "type": "null"
+            },
+            "passage": {
+              "type": "null"
+            }
+          }
+        }
+      ],
+      "description": "A grounded citation to a specific paper passage (or plain fulltext fallback).",
+      "properties": {
+        "extraction": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "extraction resource name (e.g. 'ex-paper-jats'); required when structured extractions are provided, null only for plain fulltext",
+          "title": "Extraction"
+        },
+        "passage": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "passage ID within that extraction (e.g. 'sec2.p1.s1', 'tab1'); required when extraction is set",
+          "title": "Passage"
+        },
+        "quote": {
+          "description": "concise verbatim quote from the cited passage (ideally <= 300 chars; join pieces with ' … ')",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quote"
+      ],
+      "title": "PaperQuoteLlm",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Structured JSON returned by Phase 1 (paper-only inventory) of the descriptive check.",
+  "properties": {
+    "reported_analyses": {
+      "items": {
+        "$ref": "#/$defs/InventoryAnalysisLlm"
+      },
+      "maxItems": 40,
+      "title": "Reported Analyses",
+      "type": "array"
+    }
+  },
+  "required": [
+    "reported_analyses"
+  ],
+  "type": "object"
+}

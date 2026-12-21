@@ -89,17 +89,27 @@ elif "interpretive assessment" in prompt.lower():
     elif mode == "badref":
         out["claim_assessments"][0]["paper_refs"] = [{"extraction": "ex-paper-tei", "id": "sec99.p9.s9"}]
 elif "descriptive reproducibility check" in prompt.lower():
+    prompt_low = prompt.lower()
+    is_inventory = "phase 1 (paper-only inventory)" in prompt_low
+    is_batch = "phase 2 (analysis batch)" in prompt_low
+    is_extras = "phase 2 (cross-cutting extras)" in prompt_low
+
     passages = re.findall(r"^\[(ex-[^:\]]+):([^\]]+)\]\s*(.+)$", prompt, re.M)
-    script_headers = list(re.finditer(r"^### Script: (\S+) \(([^)]+)\).*$", prompt, re.M))
+    materials_end = prompt.find("\n---\n") if (is_batch or is_extras) else len(prompt)
+    materials = prompt[:materials_end] if materials_end != -1 else prompt
+    script_headers = list(re.finditer(r"^### Script: (\S+) \(([^)]+)\).*$", materials, re.M))
     scripts = []
     for idx_h, hm in enumerate(script_headers):
         start = hm.end()
-        end = script_headers[idx_h + 1].start() if idx_h + 1 < len(script_headers) else len(prompt)
-        body = prompt[start:end]
+        end = script_headers[idx_h + 1].start() if idx_h + 1 < len(script_headers) else len(materials)
+        body = materials[start:end]
         lines = [(int(m.group(1)), m.group(2)) for m in re.finditer(r"^L(\d+): (.*)$", body, re.M)]
         scripts.append((hm.group(1), lines))
 
-    plain = prompt.partition("### Full text (")[2].rpartition("\n### Author scripts (cite using exact script path")[0]
+    plain = materials.partition("### Full text (")[2]
+    for sep in ("\n### Author scripts (cite using exact script path", "\n---\n"):
+        if sep in plain:
+            plain = plain.partition(sep)[0]
     excerpt = next((line for line in plain.splitlines()[1:] if len(line.strip()) >= 8 and not line.startswith("### Full text")), "")
     first_ex, first_pid, first_ptext = passages[0] if passages else (None, None, excerpt)
     second_ex, second_pid, second_ptext = passages[1] if len(passages) > 1 else (first_ex, first_pid, first_ptext)
@@ -149,78 +159,109 @@ elif "descriptive reproducibility check" in prompt.lower():
         p_ev1["quote"] = "Completely paraphrased paper statement that never appears word for word"
         c_ev1["quote"] = "completely_invented_code_call(not_in_file = TRUE)"
 
-    out = {
-        "summary": summary_text,
-        "reported_analyses": [
-            {
-                "title": "Primary regression model",
-                "paper_description": "Primary statistical model described in the methods.",
-                "found_in_code": True,
-                "summary": "Implemented in the author script with discrepancies in variables and inference threshold.",
-                "dimensions": [
-                    {
-                        "dimension": "variable",
-                        "status": "differs",
-                        "paper_says": "Includes all reported covariates.",
-                        "code_does": code_does_var,
-                        "note": "Covariate omitted in model formula.",
-                        "paper_evidence": [p_ev1],
-                        "code_evidence": [c_ev1],
-                    },
-                    {
-                        "dimension": "test",
-                        "status": "consistent",
-                        "paper_says": "Uses the reported regression family.",
-                        "code_does": "Uses the matching regression function.",
-                        "paper_evidence": [],
-                        "code_evidence": [],
-                    },
-                    {
-                        "dimension": "inference",
-                        "status": "differs",
-                        "paper_says": "Evaluates significance at alpha = .05.",
-                        "code_does": "Applies a stricter significance threshold.",
-                        "paper_evidence": [_pquote(second_ex, second_pid, second_ptext)],
-                        "code_evidence": [c_ev2],
-                    },
-                ],
-                "paper_evidence": [p_ev1],
-                "code_evidence": [c_ev1],
-            },
-            {
-                "title": "Unimplemented secondary check",
-                "paper_description": "Secondary check described in the text.",
-                "found_in_code": False,
-                "summary": "No corresponding implementation found in the supplied scripts.",
-                "dimensions": [],
-                "paper_evidence": [_pquote(second_ex, second_pid, second_ptext)],
-                "code_evidence": [],
-            },
-        ],
-        "code_only": [
-            {
-                "title": "Unreported sensitivity model",
-                "kind": "variant",
-                "dimension": "sample",
-                "description": "Additional subgroup model present in code but absent from the paper.",
-                "code_evidence": [c_ev2],
-            }
-        ],
-    }
-    if mode == "badschema":
-        out = {"summary": "", "reported_analyses": [{"title": "bad", "found_in_code": True, "code_evidence": []}]}
-    elif mode == "badref":
-        out["reported_analyses"][0]["paper_evidence"] = [{"extraction": "ex-missing", "passage": "sec99.p9.s9", "quote": "Missing passage text"}]
+    full_analyses = [
+        {
+            "title": "Primary regression model",
+            "paper_description": "Primary statistical model described in the methods.",
+            "found_in_code": True,
+            "summary": "Implemented in the author script with discrepancies in variables and inference threshold.",
+            "dimensions": [
+                {
+                    "dimension": "variable",
+                    "status": "differs",
+                    "paper_says": "Includes all reported covariates.",
+                    "code_does": code_does_var,
+                    "note": "Covariate omitted in model formula.",
+                    "paper_evidence": [p_ev1],
+                    "code_evidence": [c_ev1],
+                },
+                {
+                    "dimension": "test",
+                    "status": "consistent",
+                    "paper_says": "Uses the reported regression family.",
+                    "code_does": "Uses the matching regression function.",
+                    "paper_evidence": [],
+                    "code_evidence": [],
+                },
+                {
+                    "dimension": "inference",
+                    "status": "differs",
+                    "paper_says": "Evaluates significance at alpha = .05.",
+                    "code_does": "Applies a stricter significance threshold.",
+                    "paper_evidence": [_pquote(second_ex, second_pid, second_ptext)],
+                    "code_evidence": [c_ev2],
+                },
+            ],
+            "paper_evidence": [p_ev1],
+            "code_evidence": [c_ev1],
+        },
+        {
+            "title": "Unimplemented secondary check",
+            "paper_description": "Secondary check described in the text.",
+            "found_in_code": False,
+            "summary": "No corresponding implementation found in the supplied scripts.",
+            "dimensions": [],
+            "paper_evidence": [_pquote(second_ex, second_pid, second_ptext)],
+            "code_evidence": [],
+        },
+    ]
+    code_only_items = [
+        {
+            "title": "Unreported sensitivity model",
+            "kind": "variant",
+            "dimension": "sample",
+            "description": "Additional subgroup model present in code but absent from the paper.",
+            "code_evidence": [c_ev2],
+        }
+    ]
+    if mode == "badref":
+        full_analyses[0]["paper_evidence"] = [{"extraction": "ex-missing", "passage": "sec99.p9.s9", "quote": "Missing passage text"}]
     elif mode == "badpath":
-        out["reported_analyses"][0]["code_evidence"] = [{"path": "inputs/does_not_exist.R", "line_start": 1, "line_end": 1, "quote": "x <- 1"}]
+        full_analyses[0]["code_evidence"] = [{"path": "inputs/does_not_exist.R", "line_start": 1, "line_end": 1, "quote": "x <- 1"}]
     elif mode == "badline":
-        out["reported_analyses"][0]["code_evidence"] = [{"path": first_path, "line_start": 9999, "line_end": 9999, "quote": "x <- 1"}]
+        full_analyses[0]["code_evidence"] = [{"path": first_path, "line_start": 9999, "line_end": 9999, "quote": "x <- 1"}]
     elif mode == "crossfile" and len(scripts) >= 2:
         # Cite a line that exists in script 2, using a quote copied from script 1 (must NOT verify as verbatim!).
         s2_path, s2_lines = scripts[1]
         s2_ln = s2_lines[0][0] if s2_lines else 1
-        out["reported_analyses"][0]["code_evidence"] = [{"path": s2_path, "line_start": s2_ln, "line_end": s2_ln, "quote": c1_txt.strip()[:120]}]
-        out["reported_analyses"][0]["dimensions"][0]["code_evidence"] = [{"path": s2_path, "line_start": s2_ln, "line_end": s2_ln, "quote": c1_txt.strip()[:120]}]
+        full_analyses[0]["code_evidence"] = [{"path": s2_path, "line_start": s2_ln, "line_end": s2_ln, "quote": c1_txt.strip()[:120]}]
+        full_analyses[0]["dimensions"][0]["code_evidence"] = [{"path": s2_path, "line_start": s2_ln, "line_end": s2_ln, "quote": c1_txt.strip()[:120]}]
+
+    if mode == "badschema":
+        out = {"summary": "", "reported_analyses": [{"title": "bad", "found_in_code": True, "code_evidence": []}]}
+    elif is_inventory:
+        out = {
+            "reported_analyses": [
+                {
+                    "title": a["title"],
+                    "paper_description": a["paper_description"],
+                    "paper_evidence": [_pquote(first_ex, first_pid, first_ptext)] if i == 0 else [_pquote(second_ex, second_pid, second_ptext)],
+                }
+                for i, a in enumerate(full_analyses)
+            ]
+        }
+    elif is_batch:
+        assigned = [int(m) for m in re.findall(r"`inventory_index:\s*(\d+)`", prompt)]
+        out = {
+            "reported_analyses": [
+                {**full_analyses[i], "inventory_index": i}
+                for i in assigned
+                if 0 <= i < len(full_analyses)
+            ]
+        }
+    elif is_extras:
+        out = {
+            "summary": summary_text,
+            "shared_differences": [],
+            "data_corrections": [],
+            "code_only": code_only_items,
+        }
+    else:
+        out = {
+            "summary": summary_text,
+            "reported_analyses": full_analyses,
+            "code_only": code_only_items,
+        }
 elif "reconciling" in prompt:
     out = {"title": "A Test Paper", "sections": [
         {"title": "Results", "level": 1, "paragraphs": [{"sentences": ["The effect was significant, t(38) = 2.31, p = .026."]}],

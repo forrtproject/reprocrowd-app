@@ -344,6 +344,65 @@ class DescriptiveLlmOutput(Model):
     code_only: list[CodeOnlyItemLlm] = Field(default_factory=list, max_length=20)
 
 
+class InventoryAnalysisLlm(Model):
+    """One statistical analysis reported in the paper, inventoried before seeing author scripts (Phase 1)."""
+
+    title: str = Field(min_length=1, max_length=200, description="short descriptive title using the paper's model, table, or figure labels")
+    paper_description: str = Field(min_length=1, max_length=500, description="concise summary of the analysis as described in the paper")
+    paper_evidence: list[PaperQuoteLlm] = Field(min_length=1, description="at least one paper quote locating and describing this analysis")
+
+
+class DescriptiveInventoryLlmOutput(Model):
+    """Structured JSON returned by Phase 1 (paper-only inventory) of the descriptive check."""
+
+    reported_analyses: list[InventoryAnalysisLlm] = Field(max_length=40)
+
+
+class BatchReportedAnalysisLlm(ReportedAnalysisLlm):
+    """One assigned Phase-1 analysis evaluated against author scripts in a Phase-2 batch."""
+
+    inventory_index: int = Field(strict=True, ge=0, le=39, description="exact 0-based inventory_index from the Phase-1 paper inventory")
+
+
+class DescriptiveBatchLlmOutput(Model):
+    """Structured JSON returned by a Phase-2 analysis batch of the descriptive check."""
+
+    reported_analyses: list[BatchReportedAnalysisLlm] = Field(min_length=1, max_length=40)
+
+
+InventoryIndex = Annotated[int, Field(strict=True, ge=0, le=39)]
+
+
+class SharedDifferenceExtrasLlm(SharedDifferenceLlm):
+    """One upstream contradiction affecting multiple Phase-1 analyses, identified by the Phase-2 extras pass."""
+
+    affected_inventory_indices: list[InventoryIndex] = Field(
+        min_length=2,
+        max_length=40,
+        json_schema_extra={"uniqueItems": True},
+        description="distinct 0-based inventory_index values of the Phase-1 analyses that actually use the result of this step",
+    )
+
+    @model_validator(mode="after")
+    def _distinct_indices(self):
+        if len(set(self.affected_inventory_indices)) != len(self.affected_inventory_indices):
+            raise ValueError("affected_inventory_indices must list distinct inventory indices")
+        return self
+
+
+class DescriptiveExtrasLlmOutput(Model):
+    """Structured JSON returned by the Phase-2 extras pass (shared differences, code-only items, data corrections, overview)."""
+
+    summary: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="concise plain-text cross-cutting synthesis of overall paper-to-code alignment, shared discrepancies, and extra code",
+    )
+    shared_differences: list[SharedDifferenceExtrasLlm] = Field(default_factory=list, max_length=40)
+    data_corrections: list[DataCorrectionLlm] = Field(default_factory=list, max_length=10)
+    code_only: list[CodeOnlyItemLlm] = Field(default_factory=list, max_length=20)
+
+
 # ---------- Stored artifact models (descriptive.json) ----------
 
 
@@ -562,6 +621,10 @@ class DescriptiveProvenance(Model):
     """Which LLM profile, model, prompt template, and context digest produced this check."""
 
     llm_call_id: str = Field(description="id under llm-calls/ for full prompt/output audit trail (local only, never archived)")
+    sub_call_ids: list[str] = Field(
+        default_factory=list,
+        description="additional ids under llm-calls/ for parallel map-reduce phase calls (local only, never archived)",
+    )
     profile: str
     model: str = Field(description="requested model, passed to the CLI; runs without one are refused, so it is empty only in records made before that")
     model_used: str | None = Field(default=None, description="primary model identified from the CLI's modelUsage, if known")
@@ -603,7 +666,7 @@ class Descriptive(Model):
         }}}},
     })
 
-    schema_version: Literal["1.5"] = "1.5"
+    schema_version: Literal["1.6"] = "1.6"
     policy: DescriptivePolicy = "reprocrowd-descriptive/1"  # older files could omit this field
     taxonomy: DescriptiveTaxonomy = "cummins-elson-devito-2026"
     advisory_notice: str = ADVISORY_NOTICE
