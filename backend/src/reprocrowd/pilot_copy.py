@@ -34,6 +34,7 @@ import os
 import re
 import zipfile
 import zlib
+from datetime import datetime
 from typing import Any, Iterable, Iterator
 
 import httpx
@@ -408,14 +409,16 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
             if "verdict.json" not in members:
                 raise Refused("the ZIP of an original-code package lacks a readable `verdict.json`")
             raw = _json_member(z, "verdict.json")
+            basis = raw.get("basis") if isinstance(raw, dict) else None
+            digest = basis.get("attestations_sha256") if isinstance(basis, dict) else None
+            if ("attestations.json" in members) != (digest is not None):
+                raise Refused("The presence of `attestations.json` does not match the Computational verdict.")
             review = None
-            if "attestations.json" in members:
-                record = _json_member(z, "attestations.json")
-                if isinstance(record, dict) and record.get("review") is not None:
-                    if not (isinstance(raw, dict) and isinstance(raw.get("basis"), dict)
-                            and raw["basis"].get("attestations_sha256") == "sha256:" + hashlib.sha256(z.read("attestations.json")).hexdigest()):
-                        raise Refused("The review record does not match the Computational verdict.")
-                    review = record["review"]
+            if digest is not None:
+                record = _json_member(z, "attestations.json", expected_sha256=digest)
+                if not isinstance(record, dict):
+                    raise Refused("`attestations.json` must be a JSON object")
+                review = record.get("review")
             verdict = _verdict(raw, review=review)
         if "licenses.json" not in members or ("comparison.json" not in members and not (verdict and verdict["package_status"] == "blocked")):
             raise Refused("the ZIP lacks a readable `comparison.json` or `licenses.json`")
@@ -460,7 +463,7 @@ def _open_zip(zipped: bytes) -> zipfile.ZipFile:
         raise Refused("the ZIP can't be read")
 
 
-def _json_member(z: zipfile.ZipFile, name: str) -> Any:
+def _json_member(z: zipfile.ZipFile, name: str, *, expected_sha256: str | None = None) -> Any:
     """A JSON file of the ZIP, refused with its own name if it can't be read, rather than as a missing comparison. It is read
     only up to MAX_JSON bytes unpacked, whatever size its header gives, and only if stored or deflated."""
     try:
@@ -472,6 +475,8 @@ def _json_member(z: zipfile.ZipFile, name: str) -> Any:
             raw = f.read(MAX_JSON + 1)
         if len(raw) > MAX_JSON:
             raise Refused(f"`{name}` in the ZIP is over {MAX_JSON // 1024**2} MiB")
+        if expected_sha256 is not None and expected_sha256 != "sha256:" + hashlib.sha256(raw).hexdigest():
+            raise Refused(f"`{name}` does not match the Computational verdict.")
         return json.loads(raw)
     except UNREADABLE:
         raise Refused(f"`{name}` in the ZIP isn't readable JSON")
@@ -508,9 +513,16 @@ def _follows(v: dict[str, Any], review: Any = None) -> bool:
         return False
     judge = MACHINE_LABEL if MACHINE_LABEL in judges else next((j for j in judges if j), None)
     if judge == MACHINE_LABEL and isinstance(review, dict) and review.get("verdict_sha256") == review_sha256(v):
-        if (not isinstance(review.get("reviewed_by"), str) or not review["reviewed_by"].strip()
-                or not isinstance(review.get("reviewed_at"), str) or not review["reviewed_at"].strip()
+        name, timestamp = review.get("reviewed_by"), review.get("reviewed_at")
+        if (set(review) != {"reviewed_by", "reviewed_at", "verdict_sha256"}
+                or not isinstance(name, str) or not name.strip() or len(name) > 200
+                or not isinstance(timestamp, str) or "T" not in timestamp
                 or v["package_status"] in ("blocked", "inconclusive", "stale_or_invalid")):
+            return False
+        try:
+            if datetime.fromisoformat(timestamp.replace("Z", "+00:00")).tzinfo is None:  # Python 3.10 needs the offset
+                return False
+        except ValueError:
             return False
         judge = "Judged by a person"
     if (v.get("judged_by") != judge or type(v.get("run_complete")) is not bool

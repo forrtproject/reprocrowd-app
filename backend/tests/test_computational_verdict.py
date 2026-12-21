@@ -246,6 +246,8 @@ def test_a_report_on_a_persons_work_names_the_reviewer(confined, pkg_a, tmp_path
     html = pkg_a.path("report.html").read_text()
     assert "This verdict concerns computational reproducibility" in html and "Machine-generated" not in html
     summary = html[html.index('<section id="summary">'):]
+    assert "Judged by a person" in summary.split("</section>", 1)[0]
+    assert html.count("Judged by a person") == 1 and "Overall review" not in html
     assert summary.index('<span class="tag st-reproduced_original">') < summary.index("This verdict concerns computational reproducibility")
     assert "Of 1 selected result reported in the paper, 1 reproduced" in html and "person-confirmed" not in html  # nothing to set apart
     # a suggestion for a mapped target never counts: the report names it as awaiting review
@@ -370,6 +372,9 @@ def test_one_review_endorses_the_package_without_confirming_its_claims(confined,
         assert "attestations.json" in z.namelist()
         with pytest.raises(pilot_copy.Refused):
             pilot_copy._verdict(current)  # label alone cannot override the evidence
+        for bad in ({"reviewed_by": "x" * 201}, {"reviewed_at": "not a time"}, {"reviewed_at": "2026-02-30T12:00:00Z"}, {"extra": True}):
+            with pytest.raises(pilot_copy.Refused):
+                pilot_copy._verdict(current, review=reviewed.json() | bad)
         changed = current | {"basis": current["basis"] | {"attempt_job_id": "different"}}
         with pytest.raises(pilot_copy.Refused):
             pilot_copy._verdict(changed, review=reviewed.json())
@@ -443,7 +448,9 @@ def test_the_pilot_action_accepts_a_model_mapped_figure_awaiting_attestation(con
         if attested:
             assert attest(confined, url, note="same curves").status_code == 200
             # A later figure decision must not change the summary of the already prepared ZIP.
-            assert pilots._summary(plan)["verdict"]["judged_by"] == "Judged by a person"
+            prepared, _ = pilot_copy._from_zip(next(f.path for f in plan.files if f.name.endswith(".zip")).read_bytes())
+            assert prepared["verdict"] == pilots._summary(plan)["verdict"] == summary["verdict"]
+            assert prepared["verdict"]["judged_by"] == "Judged by a person"
         else:
             body = {"expected": verdict_of(confined, url), "reviewed_by": "Example reviewer"}
             assert confined.put(url + "/verdict/review", json=body).status_code == 200
@@ -456,12 +463,26 @@ def test_the_pilot_action_accepts_a_model_mapped_figure_awaiting_attestation(con
         assert set(re.findall(r'href="#([^"]+)"', html)) <= set(re.findall(r'id="([^"]+)"', html))  # every link inside the report lands
         archived = confined.put(url + "/archive")
         assert archived.status_code in (200, 201), archived.text
-        summary, _ = pilot_copy._from_zip(pkg_a.path(archived.json()["path"]).read_bytes())
+        data = pkg_a.path(archived.json()["path"]).read_bytes()
+        summary, _ = pilot_copy._from_zip(data)
         if not attested:
+            folder = tmp_path / "prepared"
+            folder.mkdir()
             with pkg_a.locked():
                 plan = pilots._plan(pkg_a, None, None, "", True, (doi, {"title": "Synthetic"}))
-            assert summary["verdict"] == pilots._summary(plan)["verdict"]
+                pilots._build_files(plan, folder)
     assert summary["verdict"]["judged_by"] == "Judged by AI"
+    # The second archive has a figure decision but no overall endorsement.
+    for replacement in (None, b'{"schema_version":"1.1","figures":[]}'):
+        changed = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(changed, "w") as dst:
+            for name in src.namelist():
+                if name != "attestations.json":
+                    dst.writestr(name, src.read(name))
+                elif replacement:
+                    dst.writestr(name, replacement)
+        with pytest.raises(pilot_copy.Refused, match="attestations.json"):
+            pilot_copy._from_zip(changed.getvalue())
 
 
 def test_interpretation_reads_the_same_verdict(confined, pkg_a, tmp_path):
