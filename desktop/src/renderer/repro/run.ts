@@ -177,7 +177,7 @@ export class RunStep implements Step {
     const original = this.w.originalCode;
     const twice = this.runTwice ?? original;
     const unconfined = sandboxControls(this.isolation).allowUnconfined;
-    const busy = ["run-start", "stop", "attest", "crop"].some((key) => this.w.running.has(key));
+    const busy = ["run-start", "stop", "attest", "endorse", "crop"].some((key) => this.w.running.has(key));
     const det = original ? res?.claim_determinism : res?.determinism;
     const attesting = original ? {
       disabled: !!running || busy,
@@ -202,7 +202,7 @@ export class RunStep implements Step {
       ${this.codeChecks ? codeChecksHtml(this.codeChecks) : ""}
       ${j ? `<details ${running || (j.status !== "succeeded") ? "open" : ""}><summary>Run log</summary><div id="rp-log" class="log"></div></details>` : ""}
     </div>
-    ${this.verdict ? verdictHtml(this.verdict) : ""}
+    ${this.verdict ? verdictHtml(this.verdict, !!running || busy) : ""}
     <div class="card" id="rp-compare" style="--fig-h:${st.figureHeight}px">
       <div class="card-head"><h3>${original ? "Exploratory comparison" : "Comparison"}</h3><span class="spacer"></span>
         ${this.cmp?.rows.some((r) => r.type === "figure") ? `<label title="Height of figures in the table">Figure size <input id="rp-figsize" type="range" min="${FIGURE_HEIGHT.min}" max="${FIGURE_HEIGHT.max}" step="20" value="${st.figureHeight}" /></label>` : ""}
@@ -261,6 +261,19 @@ export class RunStep implements Step {
         </div>
         ${risks}`);
     });
+    const shown = this.verdict;
+    body.querySelector("#rp-review-verdict")?.addEventListener("click", async () => {
+      if (!shown) return;
+      const decision = await reviewDecision("Review Computational verdict", `
+        <p>${verdictBadge(shown.package_status)} ${esc(shown.reason)}</p>
+        ${claimCountsHtml(shown.counts)}
+        <p>Endorse this assessment if you have reviewed the method, discrepancies and unchecked results.
+        Individual mappings keep their original provenance. Figures still need a separate visual check.</p>
+        <p class="hint">Your name will appear in the report and archive. Regenerate the report in step 7 after endorsing.</p>`,
+        [["endorse", "Endorse verdict"]]);
+      if (decision && this.verdict === shown)
+        await this.w.busy("endorse", "Recording overall review", () => pkg.put("/verdict/review", { expected: shown, reviewed_by: decision.name }));
+    });
     body.querySelector("#rp-verdict-info")?.addEventListener("click", (e) => {
       e.preventDefault();
       infoPopup("How verification verdicts work", `
@@ -273,7 +286,7 @@ export class RunStep implements Step {
           <li><b>Reproduced (translation and changes that may affect results):</b> both, on different targets or on the same target. All are disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
           <li>A full match requires every checked result to reproduce and every required script to succeed in each run. Otherwise at least half matching earns a partial result. Fewer than half means the results did not reproduce.</li>
           <li>A failed script leaves its results unchecked unless the other run produced them. Missing, cancelled or interrupted runs and runs without comparable results are inconclusive unless blocked or stale.</li>
-          <li>Judged by AI means at least one decision relies on a model’s work that no person has reviewed. Figures need a visual check by a person.</li>
+          <li>Judged by AI means a model contributed to the assessment and no one has endorsed it overall or reviewed all contributing decisions. A person can review the method and exceptions once for the package. Figures need their own visual check.</li>
         </ul>`);
     });
     body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
@@ -389,14 +402,17 @@ async function reviewImage(path: string) {
   return { url, sha256: `sha256:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}` };
 }
 
-function verdictHtml(v: PackageVerdict) {
+function verdictHtml(v: PackageVerdict, busy: boolean) {
+  const reviewable = v.judged_by === "Judged by AI" && v.run_complete && !["blocked", "inconclusive", "stale_or_invalid"].includes(v.package_status);
   const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.entrypoint ?? null, b.target_ids]);
   const counted = new Set((v.ai_blockers ?? []).map(key));
   const otherSuggestions = (v.suggested_blockers ?? []).filter((b) => !counted.has(key(b)));
   const detLabel = v.claim_determinism_status === "identical" ? "Identical in 2 runs"
     : v.claim_determinism_status ? `Determinism check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
   return `<section class="card original-verdict">
-    <div class="card-head"><h3>Computational verdict</h3>${verdictBadge(v.package_status)}${v.judged_by ? `<strong>${esc(v.judged_by)}</strong>` : ""}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
+    <div class="card-head"><h3>Computational verdict</h3>${verdictBadge(v.package_status)}${v.judged_by ? `<strong>${esc(v.judged_by)}</strong>` : ""}<span class="spacer"></span>
+      ${reviewable ? `<button id="rp-review-verdict" ${busy ? "disabled" : ""}>Review verdict…</button>` : ""}
+      <a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
     <p>${esc(v.reason)}</p>
     ${claimCountsHtml(v.counts)}
     <p class="summary">
@@ -404,13 +420,13 @@ function verdictHtml(v: PackageVerdict) {
       <span class="badge ${v.claim_determinism_status === "identical" ? "ok-badge" : ""}">${esc(detLabel)}</span>
     </p>
     ${v.blockers.length ? `<h4>Blockers</h4>${blockersHtml(v.blockers)}` : ""}
-    ${v.ai_blockers.length ? `<h4>Blockers counted as Judged by AI</h4>${blockersHtml(v.ai_blockers)}` : ""}
+    ${v.ai_blockers.length ? `<h4>Blockers suggested by the model and counted</h4>${blockersHtml(v.ai_blockers)}` : ""}
     ${otherSuggestions.length ? `<h4>Other suggestions excluded from this verdict</h4>${blockersHtml(otherSuggestions)}` : ""}
     ${v.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
       <thead><tr><th>Target</th><th>Verdict</th><th>Provenance</th><th>Match</th><th>Output</th></tr></thead>
       <tbody>${v.claims.map((c) => `<tr>
         <td><b>${esc(c.target_id)}</b>${c.external_id ? `<div class="muted small">${esc(c.external_id)}</div>` : ""}</td>
-        <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div>${c.judged_by ? `<div class="small muted">${esc(c.judged_by)}</div>` : ""}${c.repeat_note ? `<div class="small">${esc(c.repeat_note)}</div>` : ""}</td>
+        <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div>${c.repeat_note ? `<div class="small">${esc(c.repeat_note)}</div>` : ""}</td>
         <td>${c.provenance ? esc(provenanceLabel(c.provenance)) : "—"}</td><td>${esc(c.match_basis === "categorical_exact" ? "Text ignoring case and extra whitespace" : c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
         <td>${c.artifact_relpath ? `<code>${esc(c.artifact_relpath)}</code>${c.artifact_sha256 ? `<div class="muted small mono" title="${esc(c.artifact_sha256)}">${esc(c.artifact_sha256.replace(/^sha256:/, "").slice(0, 10))}…</div>` : ""}` : "—"}</td>
       </tr>`).join("")}</tbody>

@@ -47,7 +47,7 @@ from typing import Any, Iterator
 
 import httpx
 
-from . import __version__, identifiers, licensing, paper_export, paper_sharing, pilot_copy, verdict, versions
+from . import __version__, attestations, identifiers, licensing, paper_export, paper_sharing, pilot_copy, verdict, versions
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid
@@ -56,6 +56,7 @@ from .pilot_copy import ACTION_LOGIN, MAX_RUN, disclaimer, doi_tag, doi_url, RUN
 from .report import archive_path
 from .schemas.common import now
 from .schemas.manifest import GithubPilot, PilotAsset
+from .schemas.original_code import VerdictReview
 from .zenodo import GROUPS, _publication_zip, contents, exclusions
 
 BODY_LIMIT = 65_000  # GitHub's issue/comment body limit is 65,536 characters
@@ -242,6 +243,7 @@ class Plan:
     reproduction_id: str | None
     synthetic: bool
     note: str
+    review: VerdictReview | None
     files: list[Asset] = field(default_factory=list)
     excluded: list[str] = field(default_factory=list)
     licences: dict[str, Any] = field(default_factory=dict)  # from the archived licenses.json, not the current setting
@@ -266,7 +268,8 @@ def _plan(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, 
         note = posted.note
     elif note:
         paper_export.VerbatimCheck(pkg).check("pilot note", note, next_action="Paraphrase the note and retry.")
-    return Plan(pkg, p, repo, ex, key, p.m.reprocrowd.reproduction_id, synthetic, note, sharing=sharing)
+    review = attestations.load(pkg).review if p.verdict else None
+    return Plan(pkg, p, repo, ex, key, p.m.reprocrowd.reproduction_id, synthetic, note, review, sharing=sharing)
 
 
 def _build_files(plan: Plan, tmp: Path) -> None:
@@ -346,7 +349,8 @@ def _summary(plan: Plan) -> dict[str, Any]:
               "numeric": sum(r.type != "figure" for r in cmp.rows), "threshold": cmp.settings.threshold,
               "rounding": cmp.settings.rounding, "policy": cmp.policy}
     if v is not None:
-        s |= {"track": v.track, "verdict": pilot_copy._verdict(v.model_dump(mode="json"))}
+        s |= {"track": v.track, "verdict": pilot_copy._verdict(v.model_dump(mode="json", exclude_none=True),
+                                                                review=plan.review.model_dump(mode="json") if plan.review else None)}
     return s
 
 

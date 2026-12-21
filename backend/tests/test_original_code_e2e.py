@@ -561,7 +561,7 @@ def test_figure_attestation_lifecycle(confined, pkg_a, tmp_path):
     assert (claim(v)["blocker_code"], v["figures_pending_visual"], v["package_status"]) == ("figure_pending_visual", 1, "inconclusive")
     report(confined, url)
     assert confined.put(url + "/archive").status_code == 201
-    assert confined.get(url + "/figures/attestations").json() == {"schema_version": "1.0", "figures": []}
+    assert confined.get(url + "/figures/attestations").json() == {"schema_version": "1.1", "figures": [], "review": None}
 
     snapshot = evidence.snapshot(pkg_a)
     r = attest(confined, url, note="same curves")
@@ -1120,7 +1120,7 @@ def test_cli(confined, tmp_path, monkeypatch):
         assert confined.post(url + "/targets", json=t).status_code == 201
     assert rc("original-code", "discover", pkg.id)["executable_entrypoints"][0]["path"].endswith("a.py")
     f = tmp_path / "oc.json"
-    f.write_text(json.dumps(spec(entrypoints=[py()], mappings=[cell(), mapping("T002", artifact_relpath="fig.png", kind="figure_file", selector={})])))
+    f.write_text(json.dumps(spec(entrypoints=[py()], mappings=[cell(author="llm"), mapping("T002", artifact_relpath="fig.png", kind="figure_file", selector={})])))
     assert rc("original-code", "set", pkg.id, f) == rc("original-code", "get", pkg.id)
 
     f.write_text(json.dumps({"target_file": "inputs/proj/a.py", "category": "non_interactive", "rationale": "no terminal",
@@ -1134,7 +1134,12 @@ def test_cli(confined, tmp_path, monkeypatch):
     from test_jobs import wait
     assert wait(confined, pkg.id, job["id"], timeout=55)["status"] == "succeeded"
     text = rc("verdict", pkg.id)
-    assert "1 not checked" in text and "figure_pending_visual" in text and "Judged by a person" in text
+    assert "1 not checked" in text and "figure_pending_visual" in text and text.count("Judged by AI") == 1
+    reviewed = tmp_path / "reviewed.json"
+    reviewed.write_text(json.dumps(rc("verdict", pkg.id, "--json")))
+    assert rc("endorse-verdict", pkg.id, reviewed, "--reviewed-by", "LW")["reviewed_by"] == "LW"
+    assert rc("verdict", pkg.id).count("Judged by a person") == 1
+    assert "figure_pending_visual" in rc("verdict", pkg.id)
     run_id = text.splitlines()[2].removeprefix("run ")
     assert run_id == rc("verdict", pkg.id, "--json")["basis"]["attempt_job_id"]
     reproduced = evidence.digest(pkg, "outputs/figures/T002.png")
@@ -1147,6 +1152,7 @@ def test_cli(confined, tmp_path, monkeypatch):
     assert rc(*attest_args, "--paper")["attested_by"] == "LW"
     assert len(rc("figures", "attestations", pkg.id)["figures"]) == 1
     v = rc("verdict", pkg.id, "--json")
+    assert v["judged_by"] == "Judged by AI"  # the figure decision changed the reviewed assessment
     assert (v["package_status"], v["provenance_counts"]) == ("reproduced_with_technical_adaptations", {"technical_adaptation": 2})
     assert rc("report", pkg.id)["package_status"] == "reproduced_with_technical_adaptations"
     assert rc("archive", pkg.id)["files"] > 1

@@ -326,12 +326,70 @@ def test_archive_and_badge_share_one_verdict(confined, pkg_a, tmp_path):
         assert not any("provisional" in name for name in z.namelist())
         assert json.loads(z.read("verdict.json")) == pkg_a.read_json("verdict.json")
         for html in (z.read("report.html").decode(), pkg_a.path("report.html").read_text()):
-            assert "Judged by AI" in html and "Judged by a person" in html and "3 of 4 checked results reproduced" in html
+            assert html.count("Judged by AI") == 1 and "Judged by a person" not in html
+            assert "3 of 4 checked results reproduced" in html
+            results = html.split('id="targets"', 1)[1].split("</section>", 1)[0]
+            assert "Judged by" not in results and "✓ reproduced" in results and "did not reproduce" in results
             assert "1 not checked" in html and "1 did not reproduce" in html
             assert "provisional.json" not in html
     summary, _ = pilot_copy._from_zip(data)
     assert summary["verdict"]["package_status"] == "partial_reproduction"
     assert "Judged by AI" in pilot_copy.summary_line(summary)
+
+
+def test_one_review_endorses_the_package_without_confirming_its_claims(confined, pkg_a, tmp_path):
+    url = mixed_package(confined, pkg_a, tmp_path)
+    report(confined, url)
+    before = verdict_of(confined, url)
+    mappings = pkg_a.path("original_code.json").read_bytes()
+    body = {"expected": before, "reviewed_by": "Example reviewer"}
+    for bad in ({"reviewed_by": "   "}, {"expected": before | {"package_status": "reproduced_original"}}):
+        assert confined.put(url + "/verdict/review", json=body | bad).status_code in (409, 422)
+        assert not pkg_a.path("attestations.json").exists()
+    reviewed = confined.put(url + "/verdict/review", json=body)
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["reviewed_by"] == "Example reviewer"
+    result = verdict_of(confined, url)
+    assert result["judged_by"] == "Judged by a person"
+    assert result["package_status"] == "partial_reproduction"
+    assert result["basis"]["attempt_job_id"] == before["basis"]["attempt_job_id"]
+    assert result["claims"] == before["claims"] and result["counts"] == before["counts"]
+    assert pkg_a.path("original_code.json").read_bytes() == mappings
+    problem(confined.put(url + "/verdict/review", json=body), 409, "review_stale")
+    problem(confined.put(url + "/archive"), 409, "report_stale")
+    assert report(confined, url)["judged_by"] == "Judged by a person"
+    html = pkg_a.path("report.html").read_text()
+    assert "Example reviewer" in html and html.count("Judged by a person") == 1 and "Judged by AI" not in html
+    archived = confined.put(url + "/archive")
+    assert archived.status_code == 201, archived.text
+    data = pkg_a.path(archived.json()["path"]).read_bytes()
+    summary, _ = pilot_copy._from_zip(data)
+    assert summary["verdict"]["judged_by"] == "Judged by a person"
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        current = json.loads(z.read("verdict.json"))
+        assert "attestations.json" in z.namelist()
+        with pytest.raises(pilot_copy.Refused):
+            pilot_copy._verdict(current)  # label alone cannot override the evidence
+        changed = current | {"basis": current["basis"] | {"attempt_job_id": "different"}}
+        with pytest.raises(pilot_copy.Refused):
+            pilot_copy._verdict(changed, review=reviewed.json())
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    assert verdict_of(confined, url)["judged_by"] == "Judged by AI"
+    problem(confined.put(url + "/verdict/review", json=body), 409, "review_stale")
+
+
+def test_library_endorsement_does_not_follow_a_changed_blocker(confined, pkg_a, tmp_path):
+    from reprocrowd import Workspace
+
+    url = mixed_package(confined, pkg_a, tmp_path)
+    handle = Workspace().package(pkg_a.id)
+    snapshot = handle.verdict()
+    handle.endorse_verdict(snapshot, reviewed_by="Example reviewer")
+    assert handle.verdict().judged_by == "Judged by a person"
+    spec = confined.get(url + "/original-code").json()
+    spec["suggested_blockers"] = []
+    assert confined.put(url + "/original-code", json=spec).is_success
+    assert handle.verdict().judged_by == "Judged by AI"
 
 
 def test_a_verdict_that_isnt_the_reports_is_stale_wherever_the_report_is_used(confined, pkg_a, tmp_path):
@@ -371,7 +429,11 @@ def test_a_verdict_that_isnt_the_reports_is_stale_wherever_the_report_is_used(co
 
 def test_the_pilot_action_accepts_a_model_mapped_figure_awaiting_attestation(confined, pkg_a, tmp_path):
     from test_original_code_e2e import PNG, attest
+    from reprocrowd import pilots
 
+    doi = "10.1234/synthetic"
+    with pkg_a.edit() as m:
+        m.reprocrowd.identifiers["doi"] = doi
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": f"from pathlib import Path\nPath('fig.png').write_bytes({PNG})\n" + writes(res__csv="n\n42\n")},
                        entrypoints=[py()], targets=[target(None, type="figure"), target("42")],
                        mappings=[mapping(artifact_relpath="fig.png", kind="figure_file", selector={}, author="llm"),
@@ -380,6 +442,11 @@ def test_the_pilot_action_accepts_a_model_mapped_figure_awaiting_attestation(con
     for attested in (False, True):
         if attested:
             assert attest(confined, url, note="same curves").status_code == 200
+            # A later figure decision must not change the summary of the already prepared ZIP.
+            assert pilots._summary(plan)["verdict"]["judged_by"] == "Judged by a person"
+        else:
+            body = {"expected": verdict_of(confined, url), "reviewed_by": "Example reviewer"}
+            assert confined.put(url + "/verdict/review", json=body).status_code == 200
         p = verdict_of(confined, url)
         want = ("verified", "Judged by a person") if attested else ("unverifiable_blocked", None)
         assert (claim(p)["status"], claim(p)["judged_by"]) == want, claim(p)
@@ -390,6 +457,10 @@ def test_the_pilot_action_accepts_a_model_mapped_figure_awaiting_attestation(con
         archived = confined.put(url + "/archive")
         assert archived.status_code in (200, 201), archived.text
         summary, _ = pilot_copy._from_zip(pkg_a.path(archived.json()["path"]).read_bytes())
+        if not attested:
+            with pkg_a.locked():
+                plan = pilots._plan(pkg_a, None, None, "", True, (doi, {"title": "Synthetic"}))
+            assert summary["verdict"] == pilots._summary(plan)["verdict"]
     assert summary["verdict"]["judged_by"] == "Judged by AI"
 
 
