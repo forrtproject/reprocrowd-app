@@ -111,17 +111,23 @@ _UNKNOWN = "The starting data could not be established."
 
 def _declarations(pkg: Package, master: str) -> tuple[set[str], set[str]]:
     """Only recognise declarations for selected inputs. Never publish arbitrary script comments."""
-    allowed = {r.path for r in pkg.load().by_kind("input") if recreation.selected(pkg, r)}
+    allowed = {r.path: r.reprocrowd.role for r in pkg.load().by_kind("input") if recreation.selected(pkg, r)}
+    missing = {p for p, role in allowed.items() if role == "data"}
     kinds, reasons = set(), set()
     for line in pkg.path(master).read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip().startswith("# DATA_SOURCE:"):
             continue
         kind, _, rest = line.partition(":")[2].strip().partition("|")
         path, _, reason = rest.partition("|")
-        if path.strip() in allowed and kind.strip() in ("raw", "processed", "unknown"):
-            kinds.add(kind.strip())
-            if kind.strip() == "processed" and reason.strip() in _REASONS:
+        kind, path = kind.strip(), path.strip()
+        if path in allowed and kind in ("raw", "processed", "unknown", "unused"):
+            missing.discard(path)
+            if kind != "unused":
+                kinds.add(kind)
+            if kind == "processed" and reason.strip() in _REASONS:
                 reasons.add(_REASONS[reason.strip()])
+    if missing:
+        kinds.add("unknown")
     return kinds, reasons
 
 

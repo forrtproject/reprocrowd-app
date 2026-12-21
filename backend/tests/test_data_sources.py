@@ -52,15 +52,18 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path, both):
     assert client.put(url + "/script", json={"template": "python"}).status_code == 201
     source = "inputs/b.csv" if both else "inputs/a.csv"
     steps = blinding.BlindView(package).blind_plan()["steps"]
-    assert [s["inputs"] for s in steps[:3]] == [[source], [source], []]
-    assert steps[2]["depends_on"] == ["A01"]
+    assert steps[0]["inputs"] == [source]
+    transform, analysis = steps[-3:-1]
+    assert transform["inputs"] == [source] and transform["depends_on"] == ["L01"]
+    assert not analysis["inputs"] and analysis["depends_on"] == ["A01"]
     if both:
-        assert "least processed" in steps[0]["summary"] and "inputs/a.csv" not in str(steps)
+        assert "least processed" in steps[0]["summary"]
+        assert steps[1]["inputs"] == ["inputs/a.csv"] and "Also supplied" in steps[1]["summary"]
     editor = scripts.agent_prompt(package, scripts.current_template(package), allow_exec=False)
     assert "raw observations" in editor and "input suggestions can be misleading" in editor
     assert "# DATA_SOURCE:" in editor and "raw_unavailable" in editor and "# ASSUMPTION:" in editor
     assert "Do not compare the two datasets" in editor and "Do not run the analysis" in editor
-    declaration = "raw | inputs/b.csv" if both else "processed | inputs/a.csv | raw_unavailable"
+    declaration = "raw | inputs/b.csv\n# DATA_SOURCE: unused | inputs/a.csv" if both else "processed | inputs/a.csv | raw_unavailable"
     package.path("analysis.py").write_text(f"""# DATA_SOURCE: {declaration}
 import csv, json
 from pathlib import Path
@@ -74,6 +77,14 @@ Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001",
     report(client, url)
     html = package.path("report.html").read_text(encoding="utf-8")
     assert ("Starts from the raw data." if both else "The raw observations were unavailable.") in html
+    if both:
+        # A partial declaration cannot establish a raw-only start, even for an opaque filename.
+        script = package.path("analysis.py")
+        script.write_text(script.read_text().replace("# DATA_SOURCE: unused | inputs/a.csv", 'open("inputs/a.csv").read()'))
+        assert run_job(client, package, url)["status"] == "succeeded"
+        report(client, url)
+        html = package.path("report.html").read_text(encoding="utf-8")
+        assert "The starting data could not be established" in html and "Starts from the raw data." not in html
 
 
 def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
@@ -88,8 +99,11 @@ def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
         assert client.post(url + "/actions", json=action).status_code == 201
     steps = scripts.resolve_plan(package).steps
     assert [s.depends_on for s in steps if s.kind == "transform"] == [["L01"], ["L02"]]
-    for action in ("A01", "A02"):
-        assert client.patch(url + "/actions/" + action, json={"inputs": []}).status_code == 200
+    assert client.patch(url + "/actions/A01", json={"inputs": []}).status_code == 200
+    first, other = scripts.resolve_plan(package).steps[:2]
+    assert first.inputs == ["inputs/right.csv"] and other.inputs == ["inputs/left.csv"]
+    assert "least processed" in other.summary
+    assert client.patch(url + "/actions/A02", json={"inputs": []}).status_code == 200
     loads = [s for s in scripts.resolve_plan(package).steps if s.kind == "load"]
     assert len(loads) == 1 and "least processed" in loads[0].summary
     assert loads[0].inputs == ["inputs/left.csv", "inputs/right.csv"]
