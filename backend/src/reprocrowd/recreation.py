@@ -213,7 +213,7 @@ def access(pkg: Package) -> Access:
     for p in folder.rglob("*"):
         if p.is_symlink() or os.path.isjunction(p) or (p.is_file() and p.stat().st_nlink != 1):
             raise conflict("package_invalid", "Recreation cannot use linked inputs. Import a regular copy instead.")
-    # The other folders of a paper folder (Track A's holds the authors' code), registered or not.
+    # The other folders of a reproduction folder (Track A's holds the authors' code), registered or not.
     siblings = _paper_siblings(root)
     for other in Registry().list():
         path = other.root.resolve()

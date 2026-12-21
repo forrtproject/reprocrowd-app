@@ -170,7 +170,7 @@ print(ws.paper(root).checks)
 completed or current, 3 when something paused, and 1 when something failed. Without a working OS
 sandbox, including on Windows, Computational and Recreation run in separate temporary copies.
 Each copy excludes other projects, which remain readable elsewhere on disk. Recreation’s blinding is unverified.
-See the [paper folder contract](../docs/contracts.md#one-paper-both-tracks-paper-folders).
+See the [reproduction folder contract](../docs/contracts.md#one-paper-both-tracks-reproduction-folders).
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on
 another machine, `rc fulltext add … --upload` and `rc input add … --upload` send the file's content.

@@ -986,14 +986,15 @@ export interface AutomationRequest extends AutomationOptions {
 }
 
 export type Check = "computational" | "descriptive" | "recreation";
-export interface NewPaper { folder: string; checks: Check[]; path?: string; doi?: string; startsOver?: string }
+export interface NewPaper { folder: string; path?: string; doi?: string; startsOver?: string }
 export interface Paper {
   title?: string | null;
   folders: Partial<Record<PackageTrack, string>>;
   scripts: number;
   data_files: number;
   path: string;
-  selected: Check[];
+  /** The checks of interest: none yet in a new paper; null when the saved choices can't be read. */
+  selected: Check[] | null;
   packages: Record<PackageTrack, { id: string; path: string; report: string | null } | null>;
   checks: Record<Check, {
     status: "in_progress" | "skipped" | "blocked" | "ready" | "running" | "paused" | "failed" | "interrupted" | "cancelled" | "stale" | "completed";

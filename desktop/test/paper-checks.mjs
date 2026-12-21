@@ -60,16 +60,19 @@ async function create(folder, checks) {
   await win.click("#file-btn");
   await win.fill("[name=file]", paper);
   await win.fill("[name=folder]", folder);
-  await win.uncheck("[name=check][value=recreation]");
-  assert(await win.isDisabled("#nf-create"));
-  await win.waitForSelector(".empty-choice");
-  for (const key of ["computational", "descriptive", "recreation"])
-    await win.setChecked(`[name=check][value=${key}]`, checks.includes(key));
+  assert.equal(await win.locator("dialog [name=check]").count(), 0); // checks are chosen on the paper's page
   await win.getByText("No DOI detected", { exact: false }).waitFor();
   await win.locator("#nf-create").scrollIntoViewIfNeeded();
-  await shot("create-" + checks.join("-"));
+  await shot("create");
   await go("#nf-create");
-  await win.waitForSelector("#choose-checks");
+  await win.locator("#paper-notice").filter({ hasText: "Add the checks you want" }).waitFor();
+  assert.equal(await win.locator("[data-add]").count(), 3);
+  for (const key of checks) {
+    await win.click(`[data-add=${key}]`);
+    await win.locator("#paper-notice").filter({ hasText: "Checks saved" }).waitFor();
+    await win.waitForSelector(`[data-add=${key}]`, { state: "detached" });
+  }
+  await shot("checks-" + checks.join("-"));
 }
 async function pick(file) {
   await app.evaluate(({ dialog }, file) => {

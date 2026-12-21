@@ -105,7 +105,8 @@ try {
   await win.click("#file-btn");
   await win.fill(".dlg-new [name=file]", paperMd);
   await win.fill(".dlg-new [name=folder]", path.join(packagesRoot, "local-paper"));
-  await Promise.all([win.waitForEvent("load"), win.click("#nf-create:not([disabled])")]);
+  await Promise.all([win.waitForEvent("load"), win.click("#nf-create")]);
+  await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
   const { jats: local } = await call("connect");

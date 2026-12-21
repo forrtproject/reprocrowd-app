@@ -45,11 +45,10 @@ try {
   win.on("pageerror", e => errors.push(e.message));
   await win.setViewportSize({ width: 1260, height: 840 });
   await win.click("#file-btn", { timeout: 90000 });
-  await win.uncheck(".dlg-new [name=check][value=recreation]");
-  await win.check(".dlg-new [name=check][value=computational]");
   await win.fill(".dlg-new [name=file]", paper);
   await win.fill(".dlg-new [name=folder]", project);
-  await Promise.all([win.waitForEvent("load"), win.click("#nf-create:not([disabled])")]);
+  await Promise.all([win.waitForEvent("load"), win.click("#nf-create")]);
+  await win.click("[data-add=computational]", { timeout: 90000 });
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="computational"]')]);
   await win.waitForSelector("#route button", { timeout: 90000 });
   await api("POST", "/inputs", { path: inputs });

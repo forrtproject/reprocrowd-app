@@ -25,7 +25,7 @@ class Badge(Model):
 
 class OtherTrack(Model):
     """other_track.json: the other track's package of the same paper (from paper.json in the parent folder) and its badges,
-    as they stood when this package's report was written. Absent when the package is not in a paper folder with another track."""
+    as they stood when this package's report was written. Absent when the package is not in a reproduction folder with another track."""
 
     model_config = ConfigDict(json_schema_extra={  # the validators below, as far as JSON Schema can say them (not: repeated kinds)
         "if": {"properties": {"track": {"const": "recreation"}}},
@@ -37,7 +37,7 @@ class OtherTrack(Model):
     package_id: str
     track: Literal["original_code", "recreation"]
     folder: str = Field(pattern=r"^[^/\\]+$", json_schema_extra={"not": {"enum": [".", ".."]}},
-                        description="its sub-folder in the paper folder (one path component)")
+                        description="its sub-folder in the reproduction folder (one path component)")
     taken_at: datetime
     current: bool = Field(description="its recorded result was current then (the checks archiving makes passed)")
     has_report: bool = Field(description="it had a report.html then (the report links to it, except in the ZIP)")
@@ -48,7 +48,7 @@ class OtherTrack(Model):
     @classmethod
     def _one_component(cls, v: str) -> str:
         if v in (".", ".."):
-            raise ValueError("folder is one sub-folder of the paper folder")
+            raise ValueError("folder is one sub-folder of the reproduction folder")
         return v
 
     @model_validator(mode="after")
