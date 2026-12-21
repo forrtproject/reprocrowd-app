@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ApiError, conflict, not_found
-from .extractions import get as get_extraction
+from .extractions import get as get_extraction, is_backmatter
 from .package import MANIFEST, Package, atomic_write
 from .schemas.manifest import Resource
 
@@ -126,10 +126,20 @@ def format_section_lines(ex_name: str, sec: Any) -> list[str]:
     return [line for line, _, _ in section_entries(ex_name, sec)]
 
 
-def format_extraction_outline(ex_name: str, doc: Any) -> list[str]:
-    """Build the full [extraction:passage_id] outline lines for one extraction document."""
+def format_extraction_outline(ex_name: str, doc: Any, *, exclude_backmatter: bool = False, keep_sections: set[str] | None = None) -> list[str]:
+    """Build the full [extraction:passage_id] outline lines for one extraction document.
+    When ``exclude_backmatter`` is True, administrative/reference sections are omitted unless named in
+    ``keep_sections`` or every section would be omitted."""
+    skip_secs: set[str] = set()
+    if exclude_backmatter:
+        keep = keep_sections or set()
+        candidates = {sec.id for sec in doc.sections if sec.id not in keep and is_backmatter(sec.title)}
+        if len(candidates) < len(doc.sections):
+            skip_secs = candidates
     lines = [extraction_header(ex_name, doc)]
     for sec in doc.sections:
+        if sec.id in skip_secs:
+            continue
         lines.extend(format_section_lines(ex_name, sec))
     for tab in doc.tables:
         lines.append(format_table_line(ex_name, tab))

@@ -305,8 +305,15 @@ def _collect_paper_excerpts(pkg: Package, targets: list, priority_target_ids: se
                     seen_guaranteed.add(key)
                     guaranteed.append(key)
 
-    # 2. Build full outline across extractions.
-    full_chunks = ["\n".join(format_extraction_outline(ex_name, doc)) for ex_name, doc in docs.items()]
+    # 2. Build full outline across extractions, omitting unreferenced backmatter/bibliography sections.
+    guaranteed_secs: dict[str, set[str]] = {}
+    for ex_name, pid in guaranteed:
+        if (doc := docs.get(ex_name)) is not None and (sec_id := doc.section_of(pid)):
+            guaranteed_secs.setdefault(ex_name, set()).add(sec_id)
+    full_chunks = [
+        "\n".join(format_extraction_outline(ex_name, doc, exclude_backmatter=True, keep_sections=guaranteed_secs.get(ex_name)))
+        for ex_name, doc in docs.items()
+    ]
 
     full_text = "\n\n".join(full_chunks)
     if len(full_text) <= _PAPER_BUDGET:
