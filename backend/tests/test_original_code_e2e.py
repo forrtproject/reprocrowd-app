@@ -795,7 +795,7 @@ def test_an_invalid_package_is_not_blocked(client, pkg_a, tmp_path):
     url = blocked_package(client, pkg_a, {"d.csv": "x\n1\n"}, tmp_path)
     pkg_a.path("inputs/proj/d.csv").write_text("changed")
     assert verdict_of(client, url)["package_status"] == "stale_or_invalid"
-    pkg_a.path("inputs/proj/d.csv").write_text("x\n1\n")
+    pkg_a.path("inputs/proj/d.csv").write_bytes(b"x\n1\n")
     assert verdict_of(client, url)["package_status"] == "blocked"
     pkg_a.path("datapackage.json").write_text("{}")
     assert verdict.evaluate(pkg_a).package_status == "stale_or_invalid"

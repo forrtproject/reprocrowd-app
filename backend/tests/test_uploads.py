@@ -131,7 +131,7 @@ def test_unsafe_file_names_are_refused(client, pkg, tmp_path):
     d = tmp_path / "replication"
     d.mkdir()
     (d / "good.csv").write_text("a\n1\n")
-    (d / "bad\rname.csv").write_text("a\n1\n")
+    (d / ("bad\u2028name.csv" if os.name == "nt" else "bad\rname.csv")).write_text("a\n1\n")
     problem(client.post(P + "/inputs", json={"path": str(d)}), 400, "invalid_filename")
     assert not (Path(client.get(P).json()["path"]) / "inputs" / "replication").exists()  # nothing copied
     assert client.get(P + "/inputs").json() == []
