@@ -19,7 +19,7 @@ from ..schemas.interpretation import Interpretation
 from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
-from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, Judgement, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
+from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, Judgement, LineEdit, OriginalCodeSpec, PackageStatus, PackageVerdict, PatchCategory
 
 
 class Req(Model):
@@ -455,6 +455,11 @@ class BlockerDismissal(Req):
     """Dismiss one of the assistant's suggested blockers, as reviewed in this configuration."""
 
     expected_spec_sha256: str = Field(pattern=SHA256, description="the hash of original_code.json the suggestion was reviewed in")
+
+
+class VerdictReviewCreate(Req):
+    reviewed_by: str = Field(pattern=r"\S", max_length=200)
+    expected: PackageVerdict = Field(description="The exact Computational verdict the person reviewed, as returned by GET …/verdict")
 
 
 class AttestationCreate(Req):

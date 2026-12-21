@@ -169,7 +169,7 @@ export class LookupMappingsStep implements Step {
       ${m?.uses_shipped_intermediate ? "<b>Uses a shipped intermediate</b>" : ""}
       ${m?.specification_status === "different" ? `<b>Different specification · ${esc(m.specification_note)}</b>` : ""}
       <label>Confirm this selection with your name${advanced ? "" : " (optional)"}<input name="reviewer" autocomplete="off" ${advanced ? "required" : ""}></label>
-      <div class="hint">Unreviewed model selections count as “Judged by AI”. After confirming a mapping, run the code again.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
+      <div class="hint">Individual confirmation is optional. You can review the overall verdict in step 6. Confirming a mapping requires a new run.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
       <menu><button type="button">Cancel</button><button class="primary" type="submit">${advanced ? "Confirm" : "Save mapping"}</button></menu></form>`);
     const form = $("form", dlg) as HTMLFormElement;
     const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;

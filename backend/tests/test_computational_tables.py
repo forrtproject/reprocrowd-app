@@ -276,7 +276,8 @@ def test_agent_requests_magnitude_from_the_cited_clause_or_description(confined,
              "s['mappings'][1]['selector']['row'] = 5\nPath('original_code.json').write_text(json.dumps(s))")
     ok(assist(again))
     later = original_code.get_spec(pkg_a).mappings
-    assert later[0] == stored[0] and later[1].undirected_difference is None
+    assert later[0] == stored[0]
+    assert later[1].undirected_difference is None and later[1].selector["row"] == 5
     withdrawn = ("s = json.loads(Path('original_code.json').read_text())\n"
                  "s['mappings'][0]['undirected_difference'] = False\nPath('original_code.json').write_text(json.dumps(s))")
     ok(assist(withdrawn))
