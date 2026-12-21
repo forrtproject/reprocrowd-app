@@ -373,7 +373,8 @@ class _Pass:
         library). A package that can't be installed is a warning, not a stop: the run shows whether it was needed."""
         if not any(need.values()):
             return
-        job = self.start_job("dependencies", lambda: deps.start(self.pkg, r=[], python=[], from_discovery=True))
+        # exactly what the consent named, not a new scan that could have grown since
+        job = self.start_job("dependencies", lambda: deps.start(self.pkg, r=need["r"], python=need["python"]))
         self.check_cancel()
         if job.status != "succeeded":
             raise _pause("dependency_install_failed", f"Installing the packages the scripts need ({job.id}) ended with status {job.status}"
