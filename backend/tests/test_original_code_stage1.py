@@ -633,6 +633,17 @@ def test_path_portability_accepted(rep, file, line, text, resource, kw):
     assert p["output_changing"] is False and p["status"] == "approved" and p["attested_by"] == repairs.AUTO_ATTESTER and p["target_input_sha256"].startswith("sha256:")
 
 
+def test_path_portability_names_the_input_by_its_package_path(rep):
+    client, url, names, pkg = rep
+    r = client.post(url, json={"target_file": "inputs/proj/main.R", "category": "path_portability", "rationale": "absolute path",
+                               "edits": [edit_line(pkg, "main.R", 3, GOOD)], "target_input_resource": "inputs/proj/data/survey.csv"})
+    assert r.status_code == 201, r.text
+    assert r.json()["target_input_resource"] == names["data/survey.csv"] and r.json()["status"] == "approved"
+    wrong = client.post(url, json={"target_file": "inputs/proj/main.R", "category": "path_portability", "rationale": "absolute path",
+                                   "edits": [edit_line(pkg, "main.R", 3, GOOD)], "target_input_resource": "inputs/proj/data/none.csv"})
+    assert wrong.status_code >= 400 and "resource name or its package path" in wrong.text
+
+
 @pytest.mark.parametrize("file,line,text,resource,kw", [
     ("main.R", 3, GOOD.replace("data/survey", "survey2"), "survey2.csv", {}),  # another file
     ("main.R", 3, GOOD.replace("data/survey", "data/other"), "data/other.csv", {}),
