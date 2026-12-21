@@ -11,7 +11,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Mapping
@@ -101,6 +104,8 @@ def _stage(pkg: Package, workspace: Path, staged: dict[str, str], expected: dict
     for src, name in staged.items():
         if status := ctx.stop_status():
             raise jobs.JobStopped(status)
+        if ctx.aborted():
+            raise jobs.JobAborted()
         source = pkg.path(src)
         if not _within(pkg.root, source) or not _regular(source):
             raise ValueError(f"{src} is missing or is not a regular input file.")
@@ -190,28 +195,28 @@ def _probe(ctx: jobs.JobContext, argv: list[str], cwd: Path, env: dict[str, str]
     return proc.stdout.decode("utf-8", errors="replace").strip() if proc.returncode == 0 else None
 
 
-def _installed_libraries(workspace: Path, staged: dict[str, str]) -> dict[str, list[str]]:
+def _installed_libraries(pkg: Package, staged: dict[str, str], patched: dict[str, bytes]) -> dict[str, list[str]]:
     r: set[str] = set()
     python: set[str] = set()
-    for dest in staged.values():
+    for src, dest in staged.items():
         suffix = Path(dest).suffix.lower()
         if suffix not in {".r", ".py", ".rmd", ".qmd", ".ipynb"}:
             continue
-        text = discovery._read(workspace / dest)
+        text = repairs.decode(patched[src])[0] if src in patched else discovery._read(pkg.path(src))
         if text is None:
             continue
         for script in discovery._scripts(dest, text):
             if script.language == "r":
-                lint._check_r_file(dest, script.code, workspace, [], r, [])
+                lint._check_r_file(dest, script.code, pkg.root, [], r, [])
             elif script.language == "python":
-                lint._check_python_file(dest, script.code, workspace, [], python, [])
+                lint._check_python_file(dest, script.code, pkg.root, [], python, [])
     return {"r": sorted(r), "python": sorted(python - set(sys.stdlib_module_names))}
 
 
 def _environment(ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pandoc: bool, scratch: Path,
-                 staged: dict[str, str], envs: dict[str, dict[str, str]], base: dict[str, str], attempt: Attempt) -> dict[str, Any]:
-    workspace = scratch / "workspace"
-    names = _installed_libraries(workspace, staged)
+                 pkg: Package, staged: dict[str, str], patched: dict[str, bytes],
+                 envs: dict[str, dict[str, str]], base: dict[str, str], attempt: Attempt) -> dict[str, Any]:
+    names = _installed_libraries(pkg, staged, patched)
     versions: dict[str, dict[str, str]] = {"r": {}, "python": {}}
     github: dict[str, dict[str, str]] = {"r": {}}
     python_version = r_version = None
@@ -275,6 +280,22 @@ print(json.dumps(result))
     }
 
 
+def _prepare_environment(
+    pkg: Package, ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pandoc: bool,
+    staged: dict[str, str], patched: dict[str, bytes], base: dict[str, str], attempt: Attempt,
+) -> None:
+    """Probe preserved user libraries and runtime versions once before concurrent repeats start."""
+    if not attempt.preserved:
+        probe_env = {k: v for k, v in base.items() if k.upper() != "PYTHONPATH"}
+        attempt.preserved = {name: _preserve_user_libs(runtime[name] or [], probe_env) for name in ("Rscript", "python3")}
+    if attempt.environment is None:
+        with tempfile.TemporaryDirectory(prefix="reprocrowd-env-") as env_dir:
+            env_scratch = Path(env_dir)
+            clean_envs = {name: _prepare_clean_env(runtime[name] or [], env_scratch, preserved=libs, means="proxy")[0]
+                          for name, libs in attempt.preserved.items()}
+            attempt.environment = _environment(ctx, runtime, pandoc, env_scratch, pkg, staged, patched, clean_envs, base, attempt)
+
+
 def _with_r_lib(env: dict[str, str], libs: dict[str, Path]) -> dict[str, str]:
     """The isolated R library ahead of the user's and the system's, after the empty scratch library a script may install into."""
     return deps.run_env(env, {"r": libs["r"]} if "r" in libs else {})
@@ -321,6 +342,8 @@ def _run_step(ctx: jobs.JobContext, cmd: drivers.DriverCommand, argv: list[str],
                     drain()
                     if terminal := ctx.stop_status():
                         break
+                    if ctx.aborted():
+                        raise jobs.JobAborted()
                     try:
                         proc.wait(timeout=min(0.1, ctx.remaining()))
                     except subprocess.TimeoutExpired:
@@ -550,29 +573,20 @@ def _run_repeat(
     pkg: Package, repeat: Repeat, run_dir: Path, ctx: jobs.JobContext, scratch: Path,
     spec: OriginalCodeSpec, staged: dict[str, str], expected: dict[str, str],
     patched: dict[str, bytes], patches: dict[str, RepairPatch], ordered: list[tuple[EntrypointSpec, str]],
-    runtime: dict[str, list[str] | None], pandoc: bool,
+    runtime: dict[str, list[str] | None], pandoc: bool, base: dict[str, str],
     attempt: Attempt, read_deny: list[Path], enforce: bool, allow_unconfined: bool,
-) -> None:
+) -> dict[str, str]:
     workspace = scratch / "workspace"
     workspace.mkdir()
     sentinels = scratch / "sentinels"
     sentinels.mkdir()
     initial = _stage(pkg, workspace, staged, expected, patched, ctx)
-    attempt.staged_sha256 = attempt.staged_sha256 or dict(initial)
     staged_hashes = set(initial.values())
     baseline = initial
-
-    base = jobs.job_env(base=childenv.for_script())
-    if not attempt.preserved:
-        # A startup probe runs before the author's script is confined.
-        probe_env = {k: v for k, v in base.items() if k.upper() != "PYTHONPATH"}
-        attempt.preserved = {name: _preserve_user_libs(runtime[name] or [], probe_env) for name in ("Rscript", "python3")}
 
     default_env, clean = _prepare_clean_env([], scratch, preserved={}, means="proxy")
     clean_envs = {name: _prepare_clean_env(runtime[name] or [], scratch, preserved=libs, means="proxy")[0]
                   for name, libs in attempt.preserved.items()}
-    if attempt.environment is None:
-        attempt.environment = _environment(ctx, runtime, pandoc, scratch, staged, clean_envs, base, attempt)
     if os.name == "nt":
         default_env.update(R_USER=str(scratch / "home"), APPDATA=str(scratch / "config"), LOCALAPPDATA=str(scratch / "cache"))
 
@@ -692,6 +706,7 @@ def _run_repeat(
                 raise
         finally:
             record.duration_ms = int((time.monotonic() - started) * 1000)
+    return initial
 
 
 def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated: bool = False, reuse: Job | None = None) -> Job:
@@ -784,19 +799,73 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                             fig.unlink(missing_ok=True)
             if not reuse:
                 runtime, pandoc = _runtime_info()
-                for k in range(1, runs + 1):
-                    if ctx.stop_status():
-                        break
-                    repeat = Repeat(k)
-                    attempt.repeats.append(repeat)
-                    stage = staging.empty(pkg)
-                    try:
-                        scratch = stage.root / f"reprocrowd-run{k}-scratch"
-                        scratch.mkdir()
-                        _run_repeat(pkg, repeat, run_dir, ctx, scratch, spec, staged, expected, patched, approved, ordered,
-                                    runtime, pandoc, attempt, read_deny, enforce, allow_unconfined)
-                    finally:
-                        staging.cleanup(stage)
+                base = jobs.job_env(base=childenv.for_script())
+                _prepare_environment(pkg, ctx, runtime, pandoc, staged, patched, base, attempt)
+                if not ctx.stop_status():
+                    repeats = [Repeat(k) for k in range(1, runs + 1)]
+                    attempt.repeats.extend(repeats)
+                    if runs == 1:
+                        stage = staging.empty(pkg)
+                        try:
+                            scratch = stage.root / "reprocrowd-run1-scratch"
+                            scratch.mkdir()
+                            attempt.staged_sha256 = _run_repeat(
+                                pkg, repeats[0], run_dir, ctx, scratch, spec, staged, expected, patched, approved, ordered,
+                                runtime, pandoc, base, attempt, read_deny, enforce, allow_unconfined,
+                            )
+                        finally:
+                            staging.cleanup(stage)
+                    else:
+                        fatal_abort = threading.Event()
+                        buf2 = tempfile.SpooledTemporaryFile(max_size=1_048_576)
+                        ctx1 = ctx.sub(stdout=ctx.stdout, abort=fatal_abort)
+                        ctx2 = ctx.sub(stdout=buf2, abort=fatal_abort)
+
+                        def run_one(repeat: Repeat, repeat_ctx: jobs.JobContext, sibling_ctx: jobs.JobContext) -> dict[str, str] | None:
+                            stage = staging.empty(pkg)
+                            try:
+                                scratch = stage.root / f"reprocrowd-run{repeat.number}-scratch"
+                                scratch.mkdir()
+                                return _run_repeat(
+                                    pkg, repeat, run_dir, repeat_ctx, scratch, spec, staged, expected, patched, approved, ordered,
+                                    runtime, pandoc, base, attempt, read_deny, enforce, allow_unconfined,
+                                )
+                            except jobs.JobAborted:
+                                return None
+                            except BaseException:
+                                fatal_abort.set()
+                                sibling_ctx.cancel_processes()
+                                raise
+                            finally:
+                                staging.cleanup(stage)
+
+                        try:
+                            with ThreadPoolExecutor(max_workers=2) as pool:
+                                fut1 = pool.submit(run_one, repeats[0], ctx1, ctx2)
+                                fut2 = pool.submit(run_one, repeats[1], ctx2, ctx1)
+                                err1 = err2 = None
+                                staged1 = staged2 = None
+                                try:
+                                    staged1 = fut1.result()
+                                except BaseException as e:
+                                    err1 = e
+                                try:
+                                    staged2 = fut2.result()
+                                except BaseException as e:
+                                    err2 = e
+                            buf2.seek(0)
+                            while chunk := buf2.read(_CHUNK):
+                                ctx.stdout.write(chunk)
+                            if err1 is not None:
+                                raise err1
+                            if err2 is not None:
+                                raise err2
+                            if staged1 is not None:
+                                attempt.staged_sha256 = staged1
+                            elif staged2 is not None:
+                                attempt.staged_sha256 = staged2
+                        finally:
+                            buf2.close()
             if automated and not ctx.stop_status():
                 spec = _resolve_paths(pkg, spec, attempt, targets)
             passages = Passages(pkg)

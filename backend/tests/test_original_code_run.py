@@ -416,3 +416,53 @@ def test_a_run_cancelled_while_preparing_keeps_the_last_outputs(portable, pkg_a,
         release.set()
     assert wait(portable, pkg_a.id, jid)["status"] == "cancelled"
     assert pkg_a.path("outputs/results.json").read_bytes() == before and validate_package(Registry().get(pkg_a.id)).valid
+
+
+def test_parallel_repeats_overlap_and_preserve_log_order(portable, pkg_a, tmp_path):
+    """Repeat 1 and Repeat 2 run concurrently in independent scratch workspaces with non-interleaved stdout.log."""
+    code = """
+import time
+from pathlib import Path
+t0 = time.monotonic()
+print('STEP_START', t0, flush=True)
+time.sleep(0.5)
+t1 = time.monotonic()
+print('STEP_END', t1, flush=True)
+Path('res.csv').write_text('n\\n42\\n')
+"""
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": code})
+    job = run_job(portable, pkg_a, url, runs=2)
+    assert job["status"] == "succeeded", job
+    attempt = read(pkg_a, job["result"]["attempt_file"])
+    assert [r["run"] for r in attempt["runs"]] == [1, 2]
+    assert job["result"]["claim_determinism"]["status"] == "identical"
+    times = []
+    for k in (1, 2):
+        text = pkg_a.path(f"jobs/{job['id']}/logs/run{k}_E01.log").read_text()
+        s = float(next(ln.split()[1] for ln in text.splitlines() if ln.startswith("STEP_START ")))
+        e = float(next(ln.split()[1] for ln in text.splitlines() if ln.startswith("STEP_END ")))
+        times.append((s, e))
+    # True concurrent overlap: both repeats were running at the same instant.
+    assert max(times[0][0], times[1][0]) < min(times[0][1], times[1][1]), times
+    combined = pkg_a.path(job["stdout"]).read_text()
+    assert combined.index("=== Run 1 E01:") < combined.index("=== Run 2 E01:")
+
+
+def test_cancel_parallel_repeats_stops_both_children(portable, pkg_a, tmp_path):
+    """Cancelling a 2-repeat Track A run kills both concurrent child processes cleanly."""
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "import time\nprint('started', flush=True)\ntime.sleep(300)\n"})
+    jid = start(portable, url, runs=2)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        with jobs._guard:
+            active = sum(len(v) for v in jobs._active_procs.values())
+        if active >= 2:
+            break
+        time.sleep(0.05)
+    assert active >= 2
+    assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
+    job = wait(portable, pkg_a.id, jid)
+    assert job["status"] == "cancelled"
+    assert portable.get("/v1/jobs").json() == []
+    with jobs._guard:
+        assert not jobs._active_procs

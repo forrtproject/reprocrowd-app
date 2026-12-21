@@ -142,10 +142,8 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
 def test_an_interval_in_either_recreation_run_is_rejected(client, pkg, bad_runs):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(f"""import json, os, pathlib
-c = pathlib.Path('.counter')
-n = int(c.read_text()) + 1 if c.exists() else 1
-c.write_text(str(n))
+    (root / "analysis.py").write_text(f"""import json, os
+n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 row = {{'id': 'T001', 'value': 2.31, 'step': 'A01'}}
 if n in {bad_runs}:

@@ -634,9 +634,9 @@ def test_an_installer_that_cant_work_stops_before_the_run(client, tmp_path, monk
 
 
 FIRST_RUN_ONLY = """
-import json as _json, pathlib as _pl
+import json as _json, os as _os, pathlib as _pl
 _marker = _pl.Path("scratch-first-run-done")
-if not _marker.exists():
+if not _marker.exists() and "reprocrowd-run-2-" not in _os.environ.get("HOME", ""):
     _marker.write_text("1")
     _res = _pl.Path("outputs/results.json")
     _data = _json.loads(_res.read_text())
@@ -704,11 +704,9 @@ def test_resume_retries_invalid_first_run_with_clean_evidence(client, tmp_path, 
 
 
 SECOND_RUN_DELETES = """
-import pathlib as _pl
-_marker = _pl.Path("scratch-first-run-done")
-if _marker.exists():
+import os as _os, pathlib as _pl
+if "reprocrowd-run-2-" in _os.environ.get("HOME", ""):
     _pl.Path("outputs/results.json").unlink()
-_marker.write_text("1")
 """
 
 

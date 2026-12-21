@@ -142,7 +142,14 @@ class Access:
             for p in logs:
                 rules.append(f"(allow file-read-metadata (literal {json.dumps(str(p.resolve()), ensure_ascii=False)}))")
             for p in readonly:
-                rules.append(f"(deny file-write* (subpath {json.dumps(str(p.resolve()), ensure_ascii=False)}))")
+                rp = json.dumps(str(p.resolve()), ensure_ascii=False)
+                rules.append(f"(allow file-read* file-read-data (subpath {rp}))")
+                rules.append(f"(deny file-write* (subpath {rp}))")
+            # realpath(3) stats ancestors of readonly libraries when the package root itself is hidden.
+            for p in readonly:
+                for parent in p.resolve().parents:
+                    if any(parent.is_relative_to(h) for h in self.hidden):
+                        rules.append(f"(allow file-read-metadata file-test-existence (literal {json.dumps(str(parent), ensure_ascii=False)}))")
             return ["sandbox-exec", "-p", "\n".join(rules), *argv]
 
         system = sandbox.linux_runtime_mounts()  # --ro-bind src dst triples

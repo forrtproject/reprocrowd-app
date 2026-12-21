@@ -219,6 +219,20 @@ def _copy_in(stage: Stage, root_dir: Path, source: Path, track: bool) -> None:
         shutil.copyfile(source, target)
 
 
+def clone(pkg: Package, src: Stage) -> Stage:
+    """Create a second independent staged workspace from an already-verified Stage without re-reading the package."""
+    dst = empty(pkg)
+    try:
+        shutil.copytree(src.root, dst.root, dirs_exist_ok=True, symlinks=False)
+        dst.basis = dict(src.basis)
+        dst.staged = dict(src.staged)
+        dst.sizes = dict(src.sizes)
+        return dst
+    except BaseException:
+        cleanup(dst)
+        raise
+
+
 def rebase(stage: Stage, pkg: Package, prefix: str) -> None:
     """After the project's files under ``prefix`` changed on purpose (run 1's outputs cleared before run 2), take their
     current state as the basis, and forget the staged copies there."""
@@ -240,14 +254,9 @@ def _bad_name(rel: str) -> str | None:
     return None
 
 
-def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, only: str | None = None,
-              discard: Callable[[str], bool] = lambda rel: False) -> list[str]:
-    """Bring back what the step created or changed and ``may_change`` allows (``only``: look under this folder alone; the
-    rest of the staged copy is scratch and discarded). Everything is checked, and copied next to its target, before any
-    project file is replaced: a link or special file, a disallowed path, too much data, or a project file that changed
-    since it was staged refuses the whole copy (StagingRefused), and no project file is touched. Deletions are not
-    propagated. ``discard``: paths whose changes are dropped without refusing (git's own files)."""
-    root_dir = pkg.root.resolve()
+def _scan_staged(stage: Stage, may_change: Callable[[str], bool], *, only: str | None = None,
+                 discard: Callable[[str], bool] = lambda rel: False) -> tuple[list[tuple[str, Path, str, int]], list[str]]:
+    """Inspect a staged folder (or its ``only`` subfolder) and return ``(changed, problems)``."""
     start = stage.root / only if only else stage.root
     changed: list[tuple[str, Path, str, int]] = []
     problems: list[str] = []
@@ -312,6 +321,27 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
         pass
     except OSError as e:
         problems.append(f"the staged folder could not be read: {e}")
+    return changed, problems
+
+
+def check_staged(stage: Stage, may_change: Callable[[str], bool], *, only: str | None = None,
+                 discard: Callable[[str], bool] = lambda rel: False) -> list[str]:
+    """Validate what a step created or changed without copying anything into the project."""
+    changed, problems = _scan_staged(stage, may_change, only=only, discard=discard)
+    if problems:
+        raise StagingRefused(problems)
+    return [rel for rel, _, _, _ in changed]
+
+
+def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, only: str | None = None,
+              discard: Callable[[str], bool] = lambda rel: False) -> list[str]:
+    """Bring back what the step created or changed and ``may_change`` allows (``only``: look under this folder alone; the
+    rest of the staged copy is scratch and discarded). Everything is checked, and copied next to its target, before any
+    project file is replaced: a link or special file, a disallowed path, too much data, or a project file that changed
+    since it was staged refuses the whole copy (StagingRefused), and no project file is touched. Deletions are not
+    propagated. ``discard``: paths whose changes are dropped without refusing (git's own files)."""
+    root_dir = pkg.root.resolve()
+    changed, problems = _scan_staged(stage, may_change, only=only, discard=discard)
     temps: list[tuple[Path, Path]] = []
     done: list[tuple[Path, Path | None]] = []  # target, and where its earlier version waits
     with pkg.locked():
