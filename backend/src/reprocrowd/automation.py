@@ -16,12 +16,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, files, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, revision, run, scripts
+from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, recreation, report, revision, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
@@ -336,20 +337,12 @@ class _Pass:
         raise _pause("source_ambiguous", f"The package has several extractions; choose the one to extract the {kind} from.", place="inputs",
                      hint=f"Pass --extraction (one of {', '.join(names)}).", extractions=names)
 
-    def items(self, kind: Literal["targets", "actions"]) -> list:
-        """Extract with an LLM only in a package that never had any: a retry, or a set someone emptied or disabled, is kept."""
-        cur = Curation(self.pkg, kind)
+    def _is_fresh(self, cur: Curation) -> bool:
         f = cur.load()
-        fresh = not f.manual and not f.llm_runs and not f.last_item and not f.last_run
-        if fresh:
-            source = self.extraction(kind)
-            self.stage(kind)
-            with self.phase_lock:
-                self.check_cancel()
-                cur.generate(source, Scope(), instructions="", prompt=None, profile=self.state.options.llm_profile,
-                             model=self.state.options.llm_model, cancel=self.cancelled)
-            self.check_cancel()
-            f = cur.load()
+        return not f.manual and not f.llm_runs and not f.last_item and not f.last_run
+
+    def _require_items(self, cur: Curation, kind: Literal["targets", "actions"], *, fresh: bool) -> list:
+        f = cur.load()
         items = [i for i, _ in cur.effective()]
         if not items:
             rejected = sum(len(r.rejected) for r in f.llm_runs)
@@ -360,6 +353,102 @@ class _Pass:
             raise _pause(f"{kind}_empty", detail, place=kind, hint=f"Add or enable {kind} (rc {kind[:-1]} add / rc {kind[:-1]} edit), then resume.",
                          rejected=rejected, fresh=fresh)
         return items
+
+    def items(self, kind: Literal["targets", "actions"]) -> list:
+        """Extract with an LLM only in a package that never had any: a retry, or a set someone emptied or disabled, is kept."""
+        cur = Curation(self.pkg, kind)
+        fresh = self._is_fresh(cur)
+        if fresh:
+            source = self.extraction(kind)
+            self.stage(kind)
+            reused = kind == "targets" and papers.copy_matching_targets(self.pkg, source)
+            if not reused:
+                with self.phase_lock:
+                    self.check_cancel()
+                    cur.generate(source, Scope(), instructions="", prompt=None, profile=self.state.options.llm_profile,
+                                 model=self.state.options.llm_model, cancel=self.cancelled)
+            self.check_cancel()
+        return self._require_items(cur, kind, fresh=fresh)
+
+    def targets_and_actions_concurrent(self) -> None:
+        """Run fresh targets and actions extractions concurrently in full recreation mode, then link produces."""
+        cur_t, cur_a = Curation(self.pkg, "targets"), Curation(self.pkg, "actions")
+        source = self.extraction("targets")
+        self.stage("targets")
+        if papers.copy_matching_targets(self.pkg, source):
+            self.check_cancel()
+            self._require_items(cur_t, "targets", fresh=True)
+            self.stage("review")
+            self.review()
+            self.items("actions")
+            return
+        local_cancel = threading.Event()
+
+        class _CancelView:
+            def __init__(self, outer: threading.Event, inner: threading.Event):
+                self._outer, self._inner = outer, inner
+
+            def is_set(self) -> bool:
+                return self._inner.is_set() or self._outer.is_set()
+
+        cancel = _CancelView(self.cancelled, local_cancel)
+        opts = self.state.options
+        action_ctx = {
+            "inputs": cur_a._inputs_listing(),
+            "targets": "(targets are being extracted concurrently; leave produces empty and they will be linked afterwards)",
+        }
+
+        def run_targets():
+            return cur_t.extract_only(source, Scope(), instructions="", prompt=None, profile=opts.llm_profile,
+                                      model=opts.llm_model, cancel=cancel)
+
+        def run_actions():
+            return cur_a.extract_only(source, Scope(), instructions="", prompt=None, profile=opts.llm_profile,
+                                      model=opts.llm_model, cancel=cancel, context=action_ctx)
+
+        with self.phase_lock:
+            self.check_cancel()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ft = pool.submit(copy_context().run, run_targets)
+                fa = pool.submit(copy_context().run, run_actions)
+                t_res = a_res = None
+                t_err = a_err = None
+                for fut in as_completed((ft, fa)):
+                    try:
+                        res = fut.result()
+                        if fut is ft:
+                            t_res = res
+                        else:
+                            a_res = res
+                    except BaseException as exc:
+                        if fut is ft:
+                            t_err = exc
+                        else:
+                            a_err = exc
+                        local_cancel.set()
+            if t_err is not None and a_err is not None:
+                t_cancel = isinstance(t_err, ApiError) and t_err.code == "llm_call_cancelled"
+                a_cancel = isinstance(a_err, ApiError) and a_err.code == "llm_call_cancelled"
+                if t_cancel and not a_cancel:
+                    self.stage("actions")
+                    raise a_err
+                raise t_err
+            if t_err is not None:
+                raise t_err
+            assert t_res is not None
+            cur_t._save_run(t_res[0], source, t_res[0].scope, t_res[1], self.cancelled)
+            self.check_cancel()
+            targets = self._require_items(cur_t, "targets", fresh=True)
+            self.stage("actions")
+            if a_err is not None:
+                raise a_err
+            assert a_res is not None
+            linked = curation.link_actions_to_targets(
+                self.pkg, source, a_res[0], targets, profile=opts.llm_profile, model=opts.llm_model, cancel=self.cancelled,
+            )
+            cur_a._save_run(linked, source, linked.scope, a_res[1], self.cancelled)
+        self.check_cancel()
+        self._require_items(cur_a, "actions", fresh=True)
 
     def review(self) -> None:
         if self.state.mode == "review_targets" and self.state.review_resumed_at is None:
@@ -470,10 +559,13 @@ class _Pass:
         if not any(recreation.selected(self.pkg, r) and r.reprocrowd.role == "data" for r in m.by_kind("input")):
             raise _pause("inputs_missing", "Add the study's data (inputs used with role data) before the analysis can be recreated.", place="inputs",
                          hint=f"rc input add {self.pkg.id} DATA_FILE")
-        self.items("targets")
-        self.stage("review")
-        self.review()
-        self.items("actions")
+        if self.state.mode == "full" and self._is_fresh(Curation(self.pkg, "targets")) and self._is_fresh(Curation(self.pkg, "actions")):
+            self.targets_and_actions_concurrent()
+        else:
+            self.items("targets")
+            self.stage("review")
+            self.review()
+            self.items("actions")
         tpl = self.script()
         self.code(tpl)
         # A stop before launching the correction keeps the original run and its diagnostics.
@@ -749,9 +841,12 @@ class _Pass:
         enabled = [e for e in spec.entrypoints if e.enabled]
         unmapped = targets.keys() - {m.target_id for m in spec.mappings}
         untranslated = translate - {e.ported_from for e in enabled}
-        need_setup = not enabled or bool(unmapped or untranslated)
+        # When runnable native scripts exist and >= PARALLEL_MAPPING_MIN_TARGETS targets are unmapped, run the
+        # scripts first so the parallel batched mapper can inspect real artifacts instead of guessing blindly.
+        need_setup = not enabled or bool(untranslated) or (bool(unmapped) and len(unmapped) < original_code_agent.PARALLEL_MAPPING_MIN_TARGETS)
         feedback = original_code_agent.RunFeedback()
         setup_rounds = mapping_rounds = 0
+        parallel_mapped = False
         fallback = {}
         while True:
             reuse = feedback.job if feedback.mapping_only else None
@@ -803,6 +898,7 @@ class _Pass:
                         continue
                     break
             if not reuse:
+                parallel_mapped = False
                 spec = original_code.save_spec(self.pkg, spec, available=native, failed=fallback)
                 self.dependencies(self.consent())
             job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True, reuse=reuse))
@@ -828,6 +924,36 @@ class _Pass:
                 if not current.unread and not (original_code_agent.direction_rejected(current.rejected)
                                                and mapping_rounds < MAX_MAPPING_ROUNDS):
                     return job
+                if len(current.unread) >= original_code_agent.PARALLEL_MAPPING_MIN_TARGETS and not parallel_mapped:
+                    parallel_mapped = True
+                    self.stage("mappings")
+                    opts = self.state.options
+                    with self.phase_lock:
+                        self.check_cancel()
+                        pm = original_code_agent.map_targets_parallel(
+                            self.pkg, job, targets, unread=current.unread, failures=current.failures,
+                            profile=opts.llm_profile, model=opts.llm_model, cancel=self.cancelled,
+                        )
+                    self.check_cancel()
+                    if pm.rejected:
+                        current.rejected = [*current.rejected, *pm.rejected]
+                        self.state.warnings.extend(pm.rejected)
+                    if pm.admitted:
+                        reextracted = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True, reuse=job))
+                        if reextracted.status in ("cancelled", "interrupted"):
+                            raise _pause("run_stopped", f"The run {reextracted.id} was {reextracted.status}. No report was written.",
+                                         status="cancelled" if reextracted.status == "cancelled" else "failed", place="run", job=reextracted.id)
+                        if reextracted.status != "succeeded":
+                            raise _pause("run_failed", f"Could not extract again from {job.id}. {reextracted.error or 'See the job log.'}",
+                                         status="failed", place="run", job=reextracted.id, error=reextracted.error)
+                        job = reextracted
+                        updated = original_code_agent.run_feedback(self.pkg, job, targets)
+                        updated.rejected = current.rejected
+                        updated.ai_ports = current.ai_ports
+                        feedback = current = updated
+                        if not current.unread and not (original_code_agent.direction_rejected(current.rejected)
+                                                       and mapping_rounds < MAX_MAPPING_ROUNDS):
+                            return job
                 if mapping_rounds >= MAX_MAPPING_ROUNDS:
                     self.state.warnings.append(f"Reached the limit of {MAX_MAPPING_ROUNDS} mapping rounds.")
                     break
@@ -845,7 +971,7 @@ class _Pass:
 PLACES: dict[str, Place] = {
     "exec_restriction_unsupported": "settings", "unknown_profile": "settings", "model_missing": "settings", "model_not_passed": "settings", "effort_missing": "settings", "effort_not_passed": "settings", "script_missing": "script", "nothing_to_script": "actions",
     "unknown_template": "script", "program_not_found": "run", "original_code_blocked": "original_code", "port_unapproved": "original_code",
-    "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "isolation_unavailable": "run",
+    "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "mapping_stale": "original_code", "isolation_unavailable": "run",
     "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
     "blinding_leak": "codegen", "run_required": "run",
 }

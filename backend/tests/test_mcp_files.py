@@ -121,3 +121,137 @@ def test_pdf_pages_have_distinct_lines():
 
     pages = [SimpleNamespace(extract_text=lambda: "first"), SimpleNamespace(extract_text=lambda: "second\n")]
     assert list(_pdf_lines(pages)) == ["first\n", "second\n"]
+
+
+def test_patch_script_edits_in_place_and_enforces_scope(tmp_path):
+    tools = handle(tmp_path, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, "analysis.py")["result"]["tools"]
+    assert {"write_script", "patch_script"} <= {t["name"] for t in tools}
+
+    def patch(path, old_text, new_text, master="analysis.py"):
+        args = {"name": "patch_script", "arguments": {"path": path, "old_text": old_text, "new_text": new_text}}
+        r = handle(tmp_path, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": args}, master)["result"]
+        return r["content"][0]["text"], r.get("isError", False)
+
+    # Missing file is refused
+    text, err = patch("analysis.py", "a", "b")
+    assert err and "does not exist" in text
+
+    (tmp_path / "analysis.py").write_text("x = 1\ny = 2\nz = 1\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("numpy\n", encoding="utf-8")
+    # Exact single match succeeds
+    text, err = patch("analysis.py", "y = 2", "y = 42")
+    assert not err and text == "Patched analysis.py"
+    assert (tmp_path / "analysis.py").read_text(encoding="utf-8") == "x = 1\ny = 42\nz = 1\n"
+    # Dependency file is editable too
+    text, err = patch("requirements.txt", "numpy", "numpy\npandas")
+    assert not err and (tmp_path / "requirements.txt").read_text(encoding="utf-8") == "numpy\npandas\n"
+    # Missing snippet and ambiguous multi-match are refused without modifying the file
+    text, err = patch("analysis.py", "missing", "nope")
+    assert err and "not found" in text
+    text, err = patch("analysis.py", "= 1", "= 9")
+    assert err and "matched 2 places" in text
+    assert (tmp_path / "analysis.py").read_text(encoding="utf-8") == "x = 1\ny = 42\nz = 1\n"
+    # Path outside scope is refused
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs" / "data.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    text, err = patch("inputs/data.csv", "1,2", "3,4")
+    assert err and "editable" in text
+    # Disabled when master is empty
+    text, err = patch("analysis.py", "y = 42", "y = 0", master="")
+    assert err
+    # Symlink refusal
+    outside = tmp_path / "outside.py"
+    outside.write_text("secret = 1\n", encoding="utf-8")
+    (tmp_path / "analysis.py").unlink()
+    (tmp_path / "analysis.py").symlink_to(outside)
+    text, err = patch("analysis.py", "secret = 1", "secret = 2")
+    assert err and outside.read_text(encoding="utf-8") == "secret = 1\n"
+
+
+def test_pdf_pagination_caches_extraction_by_stat(tmp_path, monkeypatch):
+    import os
+    import pytest
+    import reprocrowd.mcp_files as m
+
+    if os.name != "posix":
+        pytest.skip("PDF subprocess extraction is POSIX-only")
+
+    m._PDF_CACHE.clear()
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    spawns = 0
+
+    class FakeProc:
+        returncode = 0
+        stdout = "".join(f"page line {i}\n" for i in range(1, 11)).encode("utf-8")
+
+    def fake_run(argv, **kwargs):
+        nonlocal spawns
+        spawns += 1
+        assert argv[4:] == ["--pdf", str(pdf)]
+        return FakeProc()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    chunk1 = m.read(pdf, offset=1, limit=3)
+    chunk2 = m.read(pdf, offset=4, limit=3)
+    chunk3 = m.read(pdf, offset=7, limit=4)
+    assert chunk1 == "page line 1\npage line 2\npage line 3\n"
+    assert chunk2 == "page line 4\npage line 5\npage line 6\n"
+    assert chunk3 == "page line 7\npage line 8\npage line 9\npage line 10\n"
+    assert spawns == 1  # subsequent paginated chunks served from cache!
+
+    # Modifying the file (size/mtime change) invalidates the cache key.
+    pdf.write_bytes(b"%PDF-1.4 updated content")
+    m.read(pdf, offset=1, limit=2)
+    assert spawns == 2
+    # Cache stores compact UTF-8 bytes rather than list[str] line objects.
+    assert all(isinstance(v, bytes) for v in m._PDF_CACHE.values())
+
+
+def test_patch_script_preserves_crlf_line_endings(tmp_path):
+    script = tmp_path / "analysis.py"
+    script.write_bytes(b"x = 1\r\ny = 2\r\nz = 3\r\n")
+
+    def patch(old_text, new_text):
+        args = {"name": "patch_script", "arguments": {"path": "analysis.py", "old_text": old_text, "new_text": new_text}}
+        r = handle(tmp_path, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": args}, "analysis.py")["result"]
+        return r["content"][0]["text"], r.get("isError", False)
+
+    # Multi-line patch passed with LF newlines matches CRLF file and preserves CRLF everywhere.
+    text, err = patch("x = 1\ny = 2", "x = 10\ny = 20")
+    assert not err and text == "Patched analysis.py"
+    assert script.read_bytes() == b"x = 10\r\ny = 20\r\nz = 3\r\n"
+
+    # Single-line edit also preserves CRLF endings across the whole file.
+    text, err = patch("z = 3", "z = 30")
+    assert not err
+    assert script.read_bytes() == b"x = 10\r\ny = 20\r\nz = 30\r\n"
+
+
+def test_pdf_cache_enforces_total_byte_cap(tmp_path, monkeypatch):
+    import os
+    import pytest
+    import reprocrowd.mcp_files as m
+
+    if os.name != "posix":
+        pytest.skip("PDF subprocess extraction is POSIX-only")
+
+    m._PDF_CACHE.clear()
+    monkeypatch.setattr(m, "_PDF_CACHE_MAX_BYTES", 200)
+    monkeypatch.setattr(m, "_PDF_CACHE_MAX", 8)
+    pdfs = []
+    for i in range(3):
+        p = tmp_path / f"p{i}.pdf"
+        p.write_bytes(f"%PDF-1.4 #{i}".encode())
+        pdfs.append(p)
+
+    class FakeProc:
+        returncode = 0
+        stdout = (b"a" * 89 + b"\n")  # 90 bytes each -> at most 2 fit in 200 bytes
+
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: FakeProc())
+    for p in pdfs:
+        m.read(p, offset=1, limit=1)
+    assert len(m._PDF_CACHE) == 2
+    assert sum(len(v) for v in m._PDF_CACHE.values()) <= 200
+

@@ -212,7 +212,7 @@ To try a recipe without changing a package, extract from a parsed paper outside 
 `experiment/llm-calls/`; the result holds the answer, the items read from it and those rejected:
 
 ```python
-result = ws.extract(pkg.path / text.path, "experiment", recipe="targets/coastal-island")   # or the default, targets/linen-lantern
+result = ws.extract(pkg.path / text.path, "experiment", recipe="targets/coastal-island")   # or the default, targets/windy-russet-thicket
 print(len(result.items), [r.errors for r in result.rejected])
 ```
 

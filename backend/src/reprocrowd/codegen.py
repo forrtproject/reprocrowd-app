@@ -6,8 +6,11 @@ markers are counted.
 """
 from __future__ import annotations
 
+import json
+import os
+import stat
 import sys
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from . import attempts, blinding, data_preview, files, gitrepo, jobs, recreation, revision, staging
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
@@ -53,6 +56,64 @@ def command(name: str, prof: AgentProfile, *, allow_exec: bool, model: str | Non
     return tools, isolate_argv(argv), dict(prof.no_exec_env) if restricted else {}
 
 
+INLINE_CONTEXT_BUDGET = 80_000
+
+
+def _prompt_suffix(pkg: Package, tpl: Template, argv: list[str], *, allow_exec: bool, blind: bool) -> str:
+    suffix = data_preview.instructions(data_preview.paths(r.path for r in pkg.load().by_kind("input") if recreation.selected(pkg, r)))
+    if (not allow_exec and pkg.load().reprocrowd.track == "recreation" and cli_name(argv) == "codex"
+            and any("--edit-master" in a for a in argv) and f"mcp_servers.rc_files.command='{sys.executable}'" in argv):
+        suffix += (f"\nUse rc_files.patch_script for targeted edits or rc_files.write_script to save complete contents of "
+                   f"{tpl.master} and its dependency file. Use these tools instead of apply_patch.\n")
+        if sys.platform == "win32":
+            suffix += ("Direct PDF reading is disabled on Windows. Use the article text in "
+                       f"{blinding.FILES['paper'] if blind else 'extractions/'} instead.\n")
+    return suffix
+
+
+def _safe_inline_master(pkg: Package, rel: str) -> str:
+    """Read the master script for inlining only when it is a regular unlinked file inside pkg.root."""
+    root = pkg.root.resolve()
+    master_path = pkg.path(rel)
+    if not master_path.is_relative_to(pkg.root):
+        return ""
+    for part in (master_path, *master_path.parents):
+        if part == pkg.root or not part.is_relative_to(pkg.root):
+            break
+        if part.is_symlink() or os.path.isjunction(part):
+            return ""
+    try:
+        st = master_path.lstat()
+    except OSError:
+        return ""
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        return ""
+    if not master_path.resolve().is_relative_to(root):
+        return ""
+    try:
+        return master_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _inline_blind_context(pkg: Package, tpl: Template, previews: dict[str, str], extra: dict[str, str],
+                          *, include_master: bool) -> tuple[dict[str, Any], str] | None:
+    """Build compact inline blinded targets, previews, and master script when they fit within INLINE_CONTEXT_BUDGET."""
+    view = blinding.BlindView(pkg)
+    targets_json = json.dumps(view.blind_targets(), separators=(",", ":"), ensure_ascii=False)
+    redacted_previews = [(dest, previews[dest], view.redact(extra[dest])) for dest in previews if dest in extra]
+    master_text = _safe_inline_master(pkg, tpl.master) if include_master else ""
+    # Only inline tpl.master if it contains no distinctive withheld value (file-level leaks stay recorded as partial).
+    master_inlined = master_text if (master_text and not view.redact.find(master_text)) else None
+    total = len(targets_json) + sum(len(text) for _, _, text in redacted_previews) + (len(master_inlined) if master_inlined else 0)
+    if total > INLINE_CONTEXT_BUDGET:
+        return None
+    written_parts = [targets_json, *(text for _, _, text in redacted_previews)]
+    if master_inlined:
+        written_parts.append(master_inlined)
+    return {"targets_json": targets_json, "previews": redacted_previews, "master": master_inlined}, "\n".join(written_parts)
+
+
 def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None, blind: bool = True) -> Plan:
     """What a code-generation job would run; nothing is written. The first attempt of a recreation is blinded unless the
     request turns that off (``blind``); a revision, after the comparison was revealed, never is."""
@@ -64,18 +125,13 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
         raise conflict("script_missing", "create the master script first (PUT …/script)")
     tools, argv, env = command(name, prof, allow_exec=allow_exec, model=model)
     blind = blind and attempts.applies(pkg) and attempts.stage(pkg) == "first"
-    prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec, blind=blind)
-    prompt += data_preview.instructions(data_preview.paths(r.path for r in pkg.load().by_kind("input") if recreation.selected(pkg, r)))
     # With a second OS sandbox around Codex, its own patch helper can require
     # interactive approval. Give only the app's editing-only profile a scoped writer.
     if (not allow_exec and pkg.load().reprocrowd.track == "recreation" and cli_name(argv) == "codex"
             and CODEX_FILES_ARGS in argv and f"mcp_servers.rc_files.command='{sys.executable}'" in argv):
         argv[argv.index(CODEX_FILES_ARGS)] = CODEX_FILES_ARGS[:-1] + f', "--edit-master", "{tpl.master}"]'
-        prompt += (f"\nUse rc_files.write_script to save {tpl.master} and its dependency file. "
-                   "Pass the complete file contents. Use this tool instead of apply_patch.\n")
-        if sys.platform == "win32":
-            prompt += ("Direct PDF reading is disabled on Windows. Use the article text in "
-                       f"{blinding.FILES['paper'] if blind else 'extractions/'} instead.\n")
+    prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec, blind=blind)
+    prompt += _prompt_suffix(pkg, tpl, argv, allow_exec=allow_exec, blind=blind)
     return Plan(name, prof, tpl, tools, argv, prompt, env, blind)
 
 
@@ -110,6 +166,13 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
     first = track_b and attempts.stage(pkg) == "first"
     previews = data_preview.paths(p.relative_to(pkg.root).as_posix() for p in boundary.allowed)
     extra = data_preview.prepare(pkg, previews, warnings=preview_warnings)
+    written = agent_prompt_written(pkg, instructions)
+    if not allow_exec and blind and first:
+        if inlined := _inline_blind_context(pkg, tpl, previews, extra, include_master=correction is None):
+            inline_ctx, inline_written = inlined
+            prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec, blind=blind, inline_context=inline_ctx)
+            prompt += _prompt_suffix(pkg, tpl, argv, allow_exec=allow_exec, blind=blind)
+            written = f"{written}\n{inline_written}" if written else inline_written
     if correction is not None:
         if not first or not blind or allow_exec:
             raise conflict("blinding_leak", "A correction requires an editing-only job before the comparison is revealed.")
@@ -134,7 +197,7 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
             boundary.allowed.append(pkg.path(dest))
     record = None
     if first:  # the blinded files, the mask and the search; refuses (blinding_leak) before anything is committed
-        boundary, record = blinding.prepare(pkg, boundary, prompt, blind=blind, written=agent_prompt_written(pkg, instructions), extra=extra)
+        boundary, record = blinding.prepare(pkg, boundary, prompt, blind=blind, written=written, extra=extra)
         if correction is not None:
             if record.leaks:
                 raise conflict("blinding_leak", "A readable file contains a withheld value. The correction was not started.")

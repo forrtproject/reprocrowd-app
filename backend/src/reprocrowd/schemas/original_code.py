@@ -981,3 +981,16 @@ class PackageVerdict(Model):
     confined: bool | None = Field(default=None, description="every step of the run was confined by an OS sandbox; null: no run")
     claim_determinism_status: str | None = None
     claims: list[ClaimVerdict] = Field(default_factory=list)
+
+
+class OriginalCodeMappingLlmOutput(Model):
+    """Output format of a batched Computational target-mapping prompt."""
+
+    mappings: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Extraction mappings for targets in this batch (same shape as original_code.json mappings, without confirmation or hash fields)",
+    )
+    suggested_blockers: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Unaccepted blocker suggestions for targets in this batch that the authors' code does not compute (e.g. code 'not_computed_by_code')",
+    )

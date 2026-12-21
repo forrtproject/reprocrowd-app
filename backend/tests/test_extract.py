@@ -34,11 +34,11 @@ def test_an_extraction_outside_a_package_writes_only_its_call(ws, paper, tmp_pat
     result = ws.extract(doc_path, tmp_path / "experiment")  # the default recipe for targets
 
     assert [i.refs for i in result.items] == [["sec3.p1.s1"], ["sec3.p1.s2"], ["tab1"]] and result.rejected == []
-    assert result.recipe.name == "targets/linen-lantern" and result.answer["targets"]
+    assert result.recipe.name == recipes.DEFAULTS["targets"] and result.answer["targets"]
     assert result.call.recipe == recipes.default("targets").use() and result.call.workspace is None
     folder = tmp_path / "experiment" / "llm-calls" / result.call.id
     assert sorted(p.name for p in folder.iterdir()) == ["call.json", "prompt.txt", "stderr.txt", "stdout.txt"]
-    assert json.loads((folder / "call.json").read_text())["recipe"]["name"] == "targets/linen-lantern"
+    assert json.loads((folder / "call.json").read_text())["recipe"]["name"] == recipes.DEFAULTS["targets"]
     assert sorted(p.relative_to(pkg.path) for p in pkg.path.rglob("*")) == before  # no target, no run, no call record
     assert pkg.targets() == []
 
