@@ -451,8 +451,8 @@
       "type": "file",
       "format": "r",
       "mediatype": "text/plain",
-      "bytes": 3769,
-      "hash": "sha256:9d2626b11ed494e18add36a7634949e32b3a219a90d16d8415805e01b4353146",
+      "bytes": 3960,
+      "hash": "sha256:6a9258031eb539712e3adde47ad9e3c45cf8f018420fe7d62020af8ab2d2d34a",
       "reprocrowd": {
         "kind": "script",
         "added_at": "2026-12-12T14:18:54Z",
@@ -466,8 +466,8 @@
       "type": "file",
       "format": "md",
       "mediatype": "text/plain",
-      "bytes": 3408,
-      "hash": "sha256:56cfded62b9624a3bcd9960fcf88a707f9d140f29d3014fe225d273b1157805e",
+      "bytes": 3841,
+      "hash": "sha256:89c00f4d43b7aa67fb4664737f831086b72665cf16b76084b1ca1edff7e0f036",
       "reprocrowd": {
         "kind": "script",
         "added_at": "2026-12-12T14:18:54Z",
@@ -537,12 +537,26 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 3796,
-      "hash": "sha256:24a1e2300ff5a7d19446b91b76f34a505612134f11864d2ba551b20aea5a660b",
+      "bytes": 3799,
+      "hash": "sha256:947f70af12a54a4d3a8bb6b4dd620e83e92c2ba40a6366a2dfa9cdc44b468111",
       "jsonSchema": "schemas/results-output.schema.json",
       "reprocrowd": {
         "kind": "output",
-        "added_at": "2026-12-12T15:44:59Z"
+        "added_at": "2026-12-20T17:21:50Z"
+      }
+    },
+    {
+      "name": "attempts",
+      "path": "attempts.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/json",
+      "bytes": 4787,
+      "hash": "sha256:35b7314f42a91fca5cf381a1794833767a2c34e531b41cb5ca502a508e70d7e2",
+      "jsonSchema": "schemas/attempts.schema.json",
+      "reprocrowd": {
+        "kind": "export",
+        "added_at": "2026-12-20T17:21:50Z"
       }
     },
     {
@@ -555,7 +569,7 @@
       "hash": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-20T17:10:48Z"
+        "added_at": "2026-12-20T17:21:50Z"
       }
     },
     {
@@ -564,12 +578,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 11884,
-      "hash": "sha256:fbd11d3b6b8dc81a9e63e167eb9178a402109b3375821fcd45ac964e12fc21bc",
+      "bytes": 11932,
+      "hash": "sha256:7670ddd43c77d95f78f1cf2a12116f071945c1ab0533f8d377874c6720e7be62",
       "jsonSchema": "schemas/execution-evidence.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-20T17:10:48Z"
+        "added_at": "2026-12-20T17:21:50Z"
       }
     },
     {
@@ -578,11 +592,11 @@
       "type": "file",
       "format": "html",
       "mediatype": "text/html",
-      "bytes": 159437,
-      "hash": "sha256:4bcc6793846406e7805e5a15e5f68847e58c7f8c7acbac4aebffc9580e9538f1",
+      "bytes": 161848,
+      "hash": "sha256:829a2a2da16fff1327b8530b99776d8eb2cef159307299e68b4897d663b1fff4",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-20T17:10:48Z"
+        "added_at": "2026-12-20T17:21:51Z"
       }
     },
     {
@@ -591,12 +605,25 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 19441,
-      "hash": "sha256:d5e8a978f781c7f3cffacfc184fa48013777ec5ec55ca8b8d3c8e7d777d8cf9c",
+      "bytes": 19455,
+      "hash": "sha256:dcfcf5d7d239a82e218d34322b17d5421e58b4fbaee9b10fbafd5b8a576fce60",
       "jsonSchema": "schemas/comparison.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-20T17:10:48Z"
+        "added_at": "2026-12-20T17:21:51Z"
+      }
+    },
+    {
+      "name": "schema-attempts",
+      "path": "schemas/attempts.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 18198,
+      "hash": "sha256:5bf1b39603943e424dcae7894bdbdf3f4a00c5ed513af08821a05cd320c5f484",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-20T23:16:05Z"
       }
     }
   ],

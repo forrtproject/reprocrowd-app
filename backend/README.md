@@ -193,6 +193,14 @@ from reprocrowd import Workspace, load_settings
 workspaces = [Workspace(load_settings(path)) for path in ("opus.toml", "codex.toml")]
 ```
 
+To try a recipe without changing a package, extract from a parsed paper outside it. Only the call's record is written, to
+`experiment/llm-calls/`; the result holds the answer, the items read from it and those rejected:
+
+```python
+result = ws.extract(pkg.path / text.path, "experiment", recipe="targets/coastal-island")   # or the default, targets/linen-lantern
+print(len(result.items), [r.errors for r in result.rejected])
+```
+
 Configurations with the same `registry` see the same packages. Failed steps raise `reprocrowd.ApiError`, whose `code` is the one the HTTP API reports;
 a wait longer than its `timeout` raises `TimeoutError`.
 A job that fails raises nothing; its record says so (`status`, `error`). Jobs run in the script's own process and are stopped when it ends, so

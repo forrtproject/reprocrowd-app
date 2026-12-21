@@ -67,6 +67,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "unknown_ids": (422, "Ids are not in the extraction"),
     # LLM calls
     "unknown_profile": (400, "No LLM profile with this name is configured"),
+    "unknown_recipe": (400, "No extraction recipe with this name is registered for this task"),
     "model_missing": (409, "Neither the profile nor the request names a model; runs never use a CLI's default model"),
     "model_not_passed": (409, "The profile's command line has no {model} placeholder, so the CLI would use its own default"),
     "effort_missing": (409, "The profile names no effort level; runs never use a CLI's default effort"),

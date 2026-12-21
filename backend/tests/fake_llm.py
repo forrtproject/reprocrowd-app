@@ -225,6 +225,18 @@ elif "reconciling" in prompt:
          "tables": [{"label": "Table 1", "caption": ["Descriptives."], "rows": [["Group", "M"], ["A", "512.4"]]}]}]}
     if mode == "badschema":
         out = {"sections": [{"title": "x", "paragraphs": [{"sentences": []}]}]}
+elif "RESULTS" in prompt and "Group the results into bundles" in prompt:  # the nested recipe (targets/coastal-island)
+    out = {"bundles": [
+        {"key": "B1", "kind": "comparison", "description": "Difference in mean response time, A minus B", "measure": "mean difference",
+         "refs": ["sec3.p1.s2"], "numbers": [{"role": "point", "expected": "14.30", "unit": "ms"}]},
+        {"key": "B2", "parent": "B1", "kind": "descriptive", "description": "Mean response time in group A", "measure": "mean",
+         "refs": ["sec3.p1.s1"], "numbers": [{"role": "point", "expected": "512.40", "unit": "ms"}]},
+        {"key": "B3", "parent": "B1", "kind": "descriptive", "description": "Mean response time in group B", "measure": "mean",
+         "refs": ["sec3.p1.s1"], "numbers": [{"role": "point", "expected": "498.10", "unit": "ms"}]},
+    ], "tables": [{"description": "Group means", "expected": [["Group", "M"], ["A", "512.40"], ["B", "498.10"]], "refs": ["tab1"], "bundle": "B1"}],
+        "figures": []}
+    if mode == "badschema":
+        out = {"targets": []}
 elif "RESULTS" in prompt:
     out = {"targets": [
         {"type": "number", "description": "t statistic", "expected": "2.31", "refs": ["sec3.p1.s1"]},

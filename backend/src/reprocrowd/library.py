@@ -32,13 +32,14 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 from pydantic import BaseModel, ValidationError
 
 from . import (activity, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, fulltexts, inputs,
-               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, report, run, scripts, usage, validation,
-               verdict, versions)
+               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, recipes, report, run, scripts, usage,
+               validation, verdict, versions)
 from .config import Settings
 from .errors import ApiError, invalid, not_found, request_errors
 from .identifiers import parse_identifier
 from .package import MANIFEST, Package, Registry, Track
 from .papers import PaperSummary
+from .recipes.extract import Extracted, extract as run_recipe
 from .schemas.badges import BadgeKind
 from .schemas.automation import AutomationState, Mode
 from .schemas.comparison import Comparison, CompareSettings
@@ -233,6 +234,35 @@ class Workspace:
                 results[kind] = {"status": "error", "problem": {"code": e.code, "detail": e.message}}
         return results
 
+    def extract(self, document: Document | PathLike, out: PathLike, *, recipe: str | None = None, name: str | None = None,
+                sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "", prompt: str | None = None,
+                context: Mapping[str, str] | None = None, profile: str | None = None, model: str | None = None) -> Extracted:
+        """Ask a model for targets or actions in a document, outside any package, e.g. to compare recipes. Calls a model.
+
+        ``document``: a parsed paper, or the path of one saved as JSON (a package's extractions/*.json); ``name``: what refs call
+        it (default the file's name without .json, or "document"). ``recipe``: the name of a registered recipe (``recipes.RECIPES``);
+        default the default for targets.
+        ``out``: the folder whose llm-calls/ gets the call's record. ``context``: what an action prompt shows besides the document
+        (``recipes.extract.CONTEXT``). Nothing else is written; the result has the answer, the items read from it and those rejected, and,
+        for a recipe that groups them (such as ``targets/coastal-island``), the bundles they are in."""
+        chosen = recipes.get(recipe if recipe is not None else recipes.DEFAULTS["targets"])
+        if isinstance(document, Document):
+            doc, name = document, name or "document"
+        else:
+            path = Path(document).expanduser()
+            try:
+                doc = Document.model_validate_json(path.read_bytes())
+            except OSError as e:
+                raise invalid("request_invalid", f"can't read {path}: {e}") from e
+            except ValidationError as e:
+                raise invalid("request_invalid", f"{path} is no parsed document", {"errors": request_errors(e)}) from e
+            name = name or path.name.removesuffix(".json")
+        folder = Path(out).expanduser()
+        folder.mkdir(parents=True, exist_ok=True)
+        with config.using(self.settings):
+            return run_recipe(chosen, doc, name, calls=folder, scope=extractions.Scope(list(sections), list(items)),
+                              instructions=instructions, template=prompt, context=context, profile=profile, model=model)
+
 
 def _step(write: bool) -> Callable[[Callable[Concatenate[PackageHandle, P], T]], Callable[Concatenate[PackageHandle, P], T]]:
     """A method that runs with its workspace's configuration, on a package whose version allows it (versions.ensure_access)."""
@@ -370,9 +400,10 @@ class PackageHandle:
 
     @_changes
     def extract_targets(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
-                        prompt: str | None = None, profile: str | None = None, model: str | None = None) -> LlmRun:
-        """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model."""
-        return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model)
+                        prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
+        """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model. ``recipe``: a
+        registered recipe (``recipes.RECIPES``), default the default; one that groups targets adds its bundles too."""
+        return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe)
 
     @_changes
     def freeze_targets(self) -> ResultsSchema:
@@ -396,14 +427,14 @@ class PackageHandle:
 
     @_changes
     def extract_actions(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
-                        prompt: str | None = None, profile: str | None = None, model: str | None = None) -> LlmRun:
+                        prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
         """Extract the steps of the analysis, like ``extract_targets``. Calls a model."""
-        return self._extract("actions", extraction, sections, items, instructions, prompt, profile, model)
+        return self._extract("actions", extraction, sections, items, instructions, prompt, profile, model, recipe)
 
     def _extract(self, kind: str, extraction: str, sections: Sequence[str], items: Sequence[str], instructions: str, prompt: str | None,
-                 profile: str | None, model: str | None) -> LlmRun:
+                 profile: str | None, model: str | None, recipe: str | None) -> LlmRun:
         return curation.Curation(self._pkg, kind).generate(extraction, extractions.Scope(list(sections), list(items)), instructions=instructions,
-                                                           prompt=prompt, profile=profile, model=model)
+                                                           prompt=prompt, profile=profile, model=model, recipe=recipe)
 
     # ---------- the analysis ----------
 

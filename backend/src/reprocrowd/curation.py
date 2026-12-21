@@ -16,14 +16,16 @@ from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ValidationError
 
-from . import llm, providers, recipes, recreation, versions
+from . import providers, recipes, recreation, versions
 from .cycles import find_cycle
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
-from .extractions import Passages, Scope, check_scope, listing_with_ids
+from .extractions import Passages, Scope, listing_with_ids
 from .extractions import get as get_extraction
 from .package import Package
+from .recipes import extract
 from .schemas.common import now
+from .schemas.document import Document
 from .schemas.manifest import Resource
 from .schemas.curation import (
     Action,
@@ -95,9 +97,10 @@ class Context:
         return {r.name: r for r in inputs if recreation.selected(self.pkg, r)}
 
     def item_errors(self, spec: Spec, item: BaseModel, actions: list[Action] | None = None,
-                    bundles: Sequence[TargetBundle] = ()) -> list[str]:
-        """``actions``: those an action may depend on (None: not checked); ``bundles``: those a target may be in."""
-        errors = self.ref_errors(item.refs)
+                    bundles: Sequence[TargetBundle] = (), *, refs: bool = True) -> list[str]:
+        """``actions``: those an action may depend on (None: not checked); ``bundles``: those a target may be in; ``refs``: whether
+        to check the item's refs."""
+        errors = self.ref_errors(item.refs) if refs else []
         if spec.kind == "targets" and item.bundle is not None and item.bundle not in {b.id for b in bundles}:
             errors.append(f"bundle: no bundle {item.bundle!r}")
         if spec.kind == "actions":
@@ -381,46 +384,38 @@ class Curation:
             self._save(f)
             self._drop_figures(ids)
 
-    @property
-    def recipe(self) -> recipes.Recipe:
-        """How a model is asked for these items, and how its answer is read."""
-        return recipes.default(self.spec.kind)
+    def recipe(self, name: str | None = None) -> recipes.Recipe:
+        """How a model is asked for these items, and how its answer is read: the registered recipe ``name``, default the default."""
+        return recipes.get(name, self.spec.kind)
 
-    def render_prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> str:
+    def render_prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, recipe: str | None = None) -> str:
         """The full prompt of a run; nothing is written."""
-        return self._prompt(extraction, scope, instructions=instructions, prompt=prompt)[0]
+        chosen = self.recipe(recipe)
+        _, doc = self._extraction(extraction)
+        return extract.prompt(chosen, doc, scope, instructions=instructions, template=prompt, context=self._context())[0]
 
-    def _prompt(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None) -> tuple[str, set[str], str]:
-        """The prompt, the ids of the passages it shows (the only ones the model's answer may cite) and the hash of the
-        extraction it was made from."""
+    def _extraction(self, name: str) -> tuple[Resource, Document]:
         with self.pkg.locked():  # the hash and the text read together
-            resource, doc = get_extraction(self.pkg, extraction)
-        check_scope(doc, scope)
-        document, supplied = listing_with_ids(doc, scope)
-        values = {
-            "document": document,
-            "schema": self.recipe.schema_text,
-            "instructions": f"\nAdditional instructions:\n{instructions.strip()}\n" if instructions.strip() else "",
-        }
-        if self.spec.kind == "actions":
-            values |= {"inputs": self._inputs_listing(), "targets": self._targets_listing()}
-        required = ("document", "schema") + (("inputs", "targets") if self.spec.kind == "actions" else ())
-        return llm.render(prompt if prompt is not None else self.recipe.prompt, values, required=required), supplied, resource.hash
+            return get_extraction(self.pkg, name)
+
+    def _context(self) -> dict[str, str]:
+        """What a prompt of this kind shows from the package besides the document (extract.CONTEXT)."""
+        return {"inputs": self._inputs_listing(), "targets": self._targets_listing()} if self.spec.kind == "actions" else {}
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
-                 model: str | None = None, cancel: Event | None = None) -> LlmRun:
-        text, supplied, source_hash = self._prompt(extraction, scope, instructions=instructions, prompt=prompt)
-        call = llm.run(self.pkg, self.spec.kind, text, profile_name=profile, instructions=instructions, recipe=self.recipe.use(prompt),
-                       schema=self.recipe.schema, model=model, cancel=cancel)
-        # The call succeeded; problems from here on are the output's fault.
-        try:
-            raw = llm.output_json(call)
-        except ValueError as e:
-            raise llm.output_invalid(call, "json", [str(e)])
-        try:
-            items = self.recipe.adapter(raw).items
-        except ValueError as e:
-            raise llm.output_invalid(call, "schema", [str(e)])
+                 model: str | None = None, cancel: Event | None = None, recipe: str | None = None) -> LlmRun:
+        """Ask a model for items in an extraction (recipes.extract) and save them, with the run's record, to the package. ``recipe``:
+        the name of a registered recipe for these items; default the default."""
+        chosen = self.recipe(recipe)
+        resource, doc = self._extraction(extraction)
+        result = extract.extract(chosen, doc, extraction, calls=self.pkg, scope=scope, instructions=instructions, template=prompt,
+                                 context=self._context(), profile=profile, model=model, cancel=cancel)
+        return self._save_run(result, extraction, scope, resource.hash, cancel)
+
+    def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None) -> LlmRun:
+        """The items of ``result`` that the package accepts, with IDs, and the rest as rejected, saved as a new run. Its bundles are
+        added to the file's, with IDs too; a bundle in which (and below which) no item was accepted is rejected."""
+        call = result.call
         request = {"extraction": extraction, "scope": {"sections": scope.sections, "items": scope.items}}
 
         with self.pkg.locked():
@@ -433,50 +428,79 @@ class Curation:
                 raise conflict("extraction_changed", f"{extraction} changed while the model read it; nothing was added. Generate "
                                "again to use its current text", {"call": call.id, "extraction": extraction})
             f = self.load()
-            ids = iter(self._next_ids(f, len(items)))  # consumed by accepted items only: no gaps
+            ids = iter(self._next_ids(f, len(result.candidates)))  # consumed by accepted items only: no gaps
             new_id = next(ids, None)
             ctx = Context(self.pkg)
             existing_actions = [a for a, _ in self._effective_of(f, True)] if self.spec.kind == "actions" else []
             external = {t.external_id for t, _ in self._effective_of(f, True) if t.external_id} if self.spec.kind == "targets" else set()
             key_to_id: dict[str, str] = {}
+            run_id = f"run{self._mark_issued(f).last_run + 1}"  # numbers of deleted runs are not reused either
+            bundles = self._new_bundles(f, result.bundles, extraction, run_id)  # by key in the answer
             entries, rejected = [], []
-            for raw_item in items:
-                try:
-                    item = self._from_llm(raw_item, new_id, extraction, key_to_id, ctx)
-                    accepted = existing_actions + [e.base for e in entries]
-                    errors = ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None, self._bundles(f))
-                    # A model can only cite what it was shown; another passage of the same extraction is a guess.
-                    errors += [f"refs: {r.id!r} is in {extraction} but not in the text supplied for this request"
-                               for r in item.refs if r.id not in supplied and r.id in ctx.passages.index(extraction)]
-                    if self.spec.kind == "targets" and item.external_id in external:
-                        errors.append(f"external_id: {item.external_id!r} is already used by another target")
-                except ValidationError as e:
-                    errors = pydantic_errors(e)
-                except ValueError as e:
-                    errors = [str(e)]
+            for c in result.candidates:
+                errors = list(c.errors)
+                # An item in a bundle that won't be saved was rejected in recipes.extract; it can't be made an item of the package.
+                if c.item is not None and getattr(c.item, "bundle", None) in (None, *bundles):
+                    try:
+                        item = self._from_llm(c.item, new_id, extraction, key_to_id, ctx, {k: b.id for k, b in bundles.items()})
+                        accepted = existing_actions + [e.base for e in entries]
+                        # Its refs were checked against the text the model was shown (recipes.extract).
+                        errors += ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None,
+                                                  self._bundles(f) + list(bundles.values()), refs=False)
+                        if self.spec.kind == "targets" and item.external_id in external:
+                            errors.append(f"external_id: {item.external_id!r} is already used by another target")
+                    except ValidationError as e:
+                        errors += pydantic_errors(e)
+                    except ValueError as e:
+                        errors.append(str(e))
                 if errors:
-                    rejected.append(Rejected(item=raw_item, errors=errors))
+                    rejected.append(Rejected(item=c.raw, errors=errors))
                 else:
                     entries.append(LlmEntry[self.spec.item](base=item))
                     if self.spec.kind == "actions":
                         # Rejected actions never get an ID, even if a later entry reuses the candidate ID.
-                        key_to_id[raw_item["key"]] = new_id
+                        key_to_id[c.item.key] = new_id
                     elif item.external_id:
                         external.add(item.external_id)
                     new_id = next(ids, None)
-            run_no = self._mark_issued(f).last_run + 1  # numbers of deleted runs are not reused either
+            if result.bundles:
+                entries, kept_bundles, unused = self._keep_bundles(f, bundles, entries)
+                f.bundles.extend(kept_bundles)
+                rejected = [Rejected(item=c.raw, errors=c.errors or ["no accepted target is in this bundle or below it"])
+                            for c in result.bundles if c.errors or c.item.key in unused] + rejected
             # The run record travels with the package (archive, deposit): keep the answer, not the CLI's tool outputs.
             kept = call.model_copy(update={"output": providers.recorded_output(call.output, call.output_format)})
-            run = LlmRun[self.spec.item](id=f"run{run_no}", request=request, call=kept, entries=entries, rejected=rejected)
+            run = LlmRun[self.spec.item](id=run_id, request=request, call=kept, entries=entries, rejected=rejected)
             f.llm_runs.append(run)
             self._save(f)
             return run
 
-    def _from_llm(self, raw: Any, new_id: str, extraction: str, key_to_id: dict[str, str], ctx: Context) -> BaseModel:
-        if self.spec.kind == "targets":
-            raw = _sanitize_options(raw)
-        it = self.spec.llm_item.model_validate(raw)
+    def _new_bundles(self, f, found: list[extract.Candidate], extraction: str, run_id: str) -> dict[str, TargetBundle]:
+        """The accepted bundles of an answer, by their key in it, with the next free IDs."""
+        accepted = [c.item for c in found if not c.errors]
+        start = self._mark_issued(f).last_bundle + 1 if accepted else 0
+        ids = {b.key: f"B{start + k:03d}" for k, b in enumerate(accepted)}
+        return {b.key: TargetBundle(id=ids[b.key], parent=ids.get(b.parent) if b.parent else None, kind=b.kind, description=b.description,
+                                    measure=b.measure or None, method=b.method or None, run=run_id,
+                                    refs=[Ref(extraction=extraction, id=r) for r in b.refs]) for b in accepted}
+
+    def _keep_bundles(self, f, bundles: dict[str, TargetBundle], entries: list[LlmEntry]) -> tuple[list[LlmEntry], list[TargetBundle], set[str]]:
+        """The bundles an accepted target is in or below, numbered again so that IDs have no gaps; the entries with those IDs; and
+        the keys of the bundles left out."""
+        keep = with_ancestors(bundles.values(), {e.base.bundle for e in entries if e.base.bundle is not None})
+        start = self._mark_issued(f).last_bundle + 1
+        new = {b.id: f"B{start + k:03d}" for k, b in enumerate(keep)}
+        kept = [b.model_copy(update={"id": new[b.id], "parent": new.get(b.parent) if b.parent else None}) for b in keep]
+        entries = [LlmEntry[Target](base=e.base.model_copy(update={"bundle": new[e.base.bundle]})) if e.base.bundle else e for e in entries]
+        return entries, kept, {k for k, b in bundles.items() if b.id not in new}
+
+    def _from_llm(self, it: BaseModel, new_id: str, extraction: str, key_to_id: dict[str, str], ctx: Context,
+                  bundle_ids: dict[str, str] | None = None) -> BaseModel:
+        """A model's item (extract.ITEMS, BundledTargetLlmItem) as an item of the package, with its ID, its refs into ``extraction`` and
+        the ID of its bundle (``bundle_ids``: by key in the answer)."""
         data = it.model_dump(exclude={"refs", "key"}) | {"id": new_id, "refs": [{"extraction": extraction, "id": r} for r in it.refs]}
+        if data.get("bundle") is not None:
+            data["bundle"] = (bundle_ids or {})[data["bundle"]]  # recipes.extract rejected items in a bundle that isn't there
         if self.spec.kind == "targets":
             data = _normalize_target(data)
         else:
@@ -508,16 +532,6 @@ def _reason(text: str | None) -> str | None:
     return (text or "").strip() or None
 
 
-def _sanitize_options(raw: Any) -> Any:
-    """A model's item with ``options`` that aren't a list of strings left out, before the item is validated: a malformed
-    list of answers (a null or a number among them) drops the list, never the target."""
-    if isinstance(raw, dict) and raw.get("options") is not None:
-        opts = raw["options"]
-        if not (isinstance(opts, list) and all(isinstance(o, str) for o in opts)):
-            return raw | {"options": None}
-    return raw
-
-
 def _normalize_target(d: dict[str, Any]) -> dict[str, Any]:
     # TargetFields owns numeric normalization, including LLM strings and precision.
     if d["type"] != "number":
@@ -526,7 +540,7 @@ def _normalize_target(d: dict[str, Any]) -> dict[str, Any]:
         d["options"] = None
     elif d.get("options") is not None:
         # A model's list that isn't a valid set of answers is dropped, not the target: the answer is what matters.
-        opts = d["options"]  # a list of strings (_sanitize_options)
+        opts = d["options"]  # a list of strings (recipes.extract)
         keys = [answer_key(o) for o in opts]
         if not (2 <= len(keys) <= 8 and len(set(keys)) == len(keys) and answer_key(d.get("expected")) in keys
                 and all(0 < len(o.strip()) <= 200 for o in opts)):

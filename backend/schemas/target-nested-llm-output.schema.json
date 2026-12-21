@@ -1,0 +1,376 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/target-nested-llm-output.schema.json",
+  "title": "TargetNestedLlmOutput (output of the nested target-extraction prompt; prompt format 1)",
+  "$defs": {
+    "FigureLlmItem": {
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "refs": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Refs",
+          "type": "array"
+        },
+        "bundle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "key of the finding it belongs to; null if it stands on its own",
+          "title": "Bundle"
+        }
+      },
+      "required": [
+        "description",
+        "refs"
+      ],
+      "title": "FigureLlmItem",
+      "type": "object"
+    },
+    "FindingLlmItem": {
+      "properties": {
+        "expected": {
+          "title": "Expected",
+          "type": "string"
+        },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "every answer the claim chooses among, the expected one verbatim among them",
+          "title": "Options"
+        },
+        "refs": {
+          "description": "ids in brackets, only if other than the bundle's",
+          "items": {
+            "type": "string"
+          },
+          "title": "Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "expected"
+      ],
+      "title": "FindingLlmItem",
+      "type": "object"
+    },
+    "NestedBundleLlmItem": {
+      "properties": {
+        "key": {
+          "description": "B1, B2, … in order; used by parent and by the bundle of tables and figures",
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "key of the enclosing bundle; null at the top level",
+          "title": "Parent"
+        },
+        "kind": {
+          "enum": [
+            "descriptive",
+            "frequency",
+            "comparison",
+            "association",
+            "model",
+            "coefficient",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "description": "what is estimated or tested, of which variable, in which group, sample or model",
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "measure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the point value is: mean, proportion, mean difference, odds ratio, regression coefficient, …",
+          "title": "Measure"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the test or estimator if the paper states it, e.g. paired t-test; otherwise null",
+          "title": "Method"
+        },
+        "refs": {
+          "description": "ids in brackets the finding comes from",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Refs",
+          "type": "array"
+        },
+        "numbers": {
+          "description": "the printed numbers of this finding; empty for a bundle that only groups others",
+          "items": {
+            "$ref": "#/$defs/NumberLlmItem"
+          },
+          "title": "Numbers",
+          "type": "array"
+        },
+        "findings": {
+          "description": "checkable qualitative findings about it",
+          "items": {
+            "$ref": "#/$defs/FindingLlmItem"
+          },
+          "title": "Findings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "kind",
+        "description",
+        "refs"
+      ],
+      "title": "NestedBundleLlmItem",
+      "type": "object"
+    },
+    "NumberLlmItem": {
+      "properties": {
+        "role": {
+          "enum": [
+            "point",
+            "interval_lower",
+            "interval_upper",
+            "se",
+            "sd",
+            "min",
+            "max",
+            "n",
+            "count",
+            "percent",
+            "statistic",
+            "df",
+            "p_value",
+            "other"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "only if needed: the statistic (t, F, chi2, z), the interval (95% CI, IQR), or what tells it apart from the bundle's other numbers with the same role",
+          "title": "Label"
+        },
+        "expected": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected"
+        },
+        "comparator": {
+          "anyOf": [
+            {
+              "enum": [
+                "=",
+                "<",
+                "<=",
+                ">",
+                ">=",
+                "~"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comparator"
+        },
+        "decimals": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decimals"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "refs": {
+          "description": "ids in brackets, only if other than the bundle's",
+          "items": {
+            "type": "string"
+          },
+          "title": "Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "NumberLlmItem",
+      "type": "object"
+    },
+    "TableLlmItem": {
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "expected": {
+          "description": "the rows of cell strings as printed, header row(s) included",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Expected",
+          "type": "array"
+        },
+        "refs": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Refs",
+          "type": "array"
+        },
+        "bundle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "key of the finding it belongs to; null if it stands on its own",
+          "title": "Bundle"
+        }
+      },
+      "required": [
+        "description",
+        "expected",
+        "refs"
+      ],
+      "title": "TableLlmItem",
+      "type": "object"
+    }
+  },
+  "description": "Output format of the nested target-extraction prompt.",
+  "properties": {
+    "bundles": {
+      "items": {
+        "$ref": "#/$defs/NestedBundleLlmItem"
+      },
+      "title": "Bundles",
+      "type": "array"
+    },
+    "tables": {
+      "items": {
+        "$ref": "#/$defs/TableLlmItem"
+      },
+      "title": "Tables",
+      "type": "array"
+    },
+    "figures": {
+      "items": {
+        "$ref": "#/$defs/FigureLlmItem"
+      },
+      "title": "Figures",
+      "type": "array"
+    }
+  },
+  "required": [
+    "bundles"
+  ],
+  "type": "object"
+}

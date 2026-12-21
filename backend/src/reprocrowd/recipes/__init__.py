@@ -9,6 +9,9 @@ codename and ``derived_from``. ``published/<task>/<codename>.json`` holds each r
 writes the record of a new recipe, ``check`` fails when a recipe no longer has the digest it was published with, and CI refuses
 changes to the records. They stay when a recipe is retired, so that no codename is used twice.
 
+``recipes.extract`` asks a model with a recipe and reads the answer, without saving it; ``Curation.generate`` saves the result to a
+package, ``Workspace.extract`` leaves it to the caller.
+
 To add one: put its prompt in ``prompts/``, write or pick an adapter in ``adapters/``, draw a codename with
 ``python -m reprocrowd.recipes.codenames``, add it to ``_ALL`` and run ``export``.
 """
@@ -23,9 +26,10 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
+from ..errors import ApiError
 from ..schemas import json_schema
 from ..schemas.common import RecipeUse
-from .adapters import Adapter, flat_actions, flat_targets
+from .adapters import Adapter, flat_actions, flat_targets, nested_targets
 
 Task = Literal["targets", "actions"]
 
@@ -75,6 +79,8 @@ def _prompt(name: str) -> str:
 
 _ALL = (
     Recipe("targets", "linen-lantern", "flat list, one call", _prompt("targets-flat"), "target-llm-output", flat_targets.convert),
+    Recipe("targets", "coastal-island", "nested: findings as bundles holding their numbers, tables and figures apart; one call",
+           _prompt("targets-nested"), "target-nested-llm-output", nested_targets.convert, derived_from="targets/linen-lantern"),
     Recipe("actions", "mossy-lantern", "ordered list of steps, one call", _prompt("actions"), "action-llm-output", flat_actions.convert),
 )
 RECIPES: dict[str, Recipe] = {r.name: r for r in _ALL}
@@ -86,6 +92,17 @@ PUBLISHED = Path("src") / "reprocrowd" / "recipes" / "published"
 
 def default(task: Task) -> Recipe:
     return RECIPES[DEFAULTS[task]]
+
+
+def get(name: str | None, task: Task | None = None) -> Recipe:
+    """The registered recipe called ``name`` (for ``task``, if given), or the task's default when ``name`` is None."""
+    if name is None and task is not None:
+        return default(task)
+    found = RECIPES.get(name or "")
+    if found is None or (task is not None and found.task != task):
+        known = [n for n, r in RECIPES.items() if task is None or r.task == task]
+        raise ApiError(400, "unknown_recipe", f"no {task + ' ' if task else ''}recipe {name!r}; registered: {', '.join(known)}", {"recipes": known})
+    return found
 
 
 def problems(root: Path, *, write: bool, recipes: tuple[Recipe, ...] = _ALL) -> list[str]:
