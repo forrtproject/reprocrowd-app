@@ -44,6 +44,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% set off = cmp.rows|rejectattr("status", "in", ["match", "figure"])|list %}{% set n_fig = cmp.rows|selectattr("status", "equalto", "figure")|list|length %}
 <section id="recreation"><h2>{{ rm.num(ns) }}Recreation</h2>
 {{ chk.head("recreation") }}
+<p class="prose data-start">{{ data_start }}</p>
 <p class="src-note">Deterministic comparison · <code>comparison.json</code> · policy {{ cmp.policy }} · rounding mode {{ cmp.rounding_mode }}</p>
 <div class="headline"><div>
 <p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} selected results compared automatically match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>

@@ -21,7 +21,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
+from . import attempts, codegen, correction, curation, data_preview, data_sources, deps, discovery, evidence, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
@@ -654,12 +654,17 @@ class _Pass:
         if not (scan.executable_entrypoints or scan.unsupported_language_files or (spec and spec.entrypoints)):
             raise _pause("original_code_setup_required", "Add the authors' scripts or syntax to the inputs.", place="inputs")
         translate = set(discovery.translation_candidates(scan))
+        native = [e for e in scan.executable_entrypoints if e.path not in translate]
         if spec is None:
             # Give unavailable native runners the same starting point as syntax with no runner.
-            native = [e for e in scan.executable_entrypoints if e.path not in translate]
             spec = original_code.save_spec(self.pkg, OriginalCodeSpec(
                 source_bundle={}, author_root=scan.author_root_candidates[0], entrypoints=native,
                 quarantine_preexisting=scan.preexisting_outputs))
+        else:
+            # Respect a person's disabled scripts when filling in the pipeline.
+            staged = original_code.staging_map(self.pkg, spec)
+            disabled = {original_code.resolve_script(staged, e) for e in spec.entrypoints if not e.enabled}
+            native = [e for e in native if e.path not in disabled]
         enabled = [e for e in spec.entrypoints if e.enabled]
         unmapped = targets - {m.target_id for m in spec.mappings}
         untranslated = translate - {e.ported_from for e in enabled}
@@ -702,6 +707,9 @@ class _Pass:
                     self.state.warnings.append("The setup assistant made no further changes. Some scripts or extractions remain unresolved.")
                     break
             if not reuse:
+                configured = data_sources.configure(self.pkg, spec, original_code.staging_map(self.pkg, spec), native)
+                if configured != spec:
+                    spec = original_code.save_spec(self.pkg, configured)
                 self.dependencies(deps.missing(self.pkg))
             job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True, reuse=reuse))
             if job.status in ("cancelled", "interrupted"):

@@ -27,6 +27,10 @@ Scripts:
 Python packages not installed: {{ report.missing_libraries.python|join(", ")|oneline or "none" }}
 Runtimes not available on this computer: {{ unavailable|join(", ") or "none" }}
 Outputs shipped by the authors (never a source of results): {{ report.preexisting_outputs|join(", ")|oneline or "none" }}
+{% if not (feedback and feedback.mapping_only) %}
+Trace the author's data pipeline backwards from each analysis. Inspect script reads and writes, documentation and any data previews. File names alone are not evidence. Enable the shared preparation scripts that start from the raw observations. Put each producer's entrypoint id in its consumer's "depends_on", in processing order. Let the scripts read their freshly generated files in the same workspace. Do not run sourced helpers twice, copy a shipped output over a fresh file or invent unshared preparation code.
+{% endif %}
+Set "uses_shipped_intermediate": true on each affected extraction mapping if the analysis relies on a supplied processed dataset that the shared scripts do not recreate, including through an earlier step. Leave it false for raw inputs or files regenerated in this run. This records the starting point. Do not mark the specification different solely for that reason.
 {% if report.hazards %}Hazards:
 {% for h in report.hazards[:40] %}- [{{ h.rule }}] {{ h.file|oneline if h.file else "" }}{{ ":" ~ h.line if h.line else "" }} {{ h.message|oneline }}
 {% endfor %}{% endif %}

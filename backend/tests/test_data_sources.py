@@ -1,0 +1,150 @@
+"""Starting data for both checks. Synthetic observations and scripts only."""
+import pytest
+
+from reprocrowd import blinding, curation, original_code_agent, scripts
+from reprocrowd.extractions import Scope
+from reprocrowd.package import Registry
+from test_api import add_fulltexts
+from test_automation import post, settle
+from test_original_code_e2e import cell, confined, py, report, verdict_of
+from test_original_code_run import configure, run_job
+from test_original_code_stage1 import entry, pkg_a, target
+
+RAW = "code,x\n1,6\n2,9\n"
+SWAPPED = "label,x\nred,9\nblue,6\n"
+PREP = """from pathlib import Path
+assert not Path("clean.csv").exists()
+rows = Path("raw.csv").read_text().splitlines()[1:]
+with open("clean.csv", "w") as out:
+    print("label,x", file=out)
+    for row in rows:
+        k, x = row.split(",")
+        print(("red" if k == "1" else "blue") + "," + x, file=out)
+"""
+ANALYSIS = """from pathlib import Path
+with open("clean.csv") as data:
+    x = next(line.split(",")[1] for line in data if line.startswith("red,"))
+Path("res.csv").write_text("n\\n" + x)
+"""
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_recreation_plan_prompt_and_report(client, pkg, tmp_path, both):
+    package = Registry().get(pkg)
+    url = f"/v1/packages/{pkg}"
+    add_fulltexts(client, pkg)
+    assert client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"}).status_code == 201
+    # Neither name identifies its role. The authors' processed copy is registered first.
+    for file, text, note in [("a.csv", SWAPPED, "Processed scores"), ("b.csv", RAW, "Raw observations")]:
+        if not both and file == "b.csv":
+            continue
+        path = tmp_path / file
+        path.write_text(text)
+        assert client.post(url + "/inputs", json={"path": str(path), "note": note}).status_code == 201
+    assert client.post(url + "/targets", json=target("6", description="Red score", note="Synthetic score")).status_code == 201
+    actions = curation.Curation(package, "actions")
+    prompt = actions.render_prompt("ex-paper-tei", Scope(), instructions="", prompt=None)
+    assert "least processed" in prompt and "preceding transform" in prompt and "raw observations" in prompt
+    assert "red,9" not in prompt
+    if both:
+        assert prompt.index("Raw observations") < prompt.index("Processed scores")
+    assert client.post(url + "/actions/runs", json={"extraction": "ex-paper-tei"}).status_code == 201
+    assert client.put(url + "/script", json={"template": "python"}).status_code == 201
+    source = "inputs/b.csv" if both else "inputs/a.csv"
+    steps = blinding.BlindView(package).blind_plan()["steps"]
+    assert [s["inputs"] for s in steps[:3]] == [[source], [source], []]
+    assert steps[2]["depends_on"] == ["A01"]
+    if both:
+        assert "least processed" in steps[0]["summary"] and "inputs/a.csv" not in str(steps)
+    editor = scripts.agent_prompt(package, scripts.current_template(package), allow_exec=False)
+    assert "raw observations" in editor and "input suggestions can be misleading" in editor
+    assert "# DATA_SOURCE:" in editor and "raw_unavailable" in editor and "# ASSUMPTION:" in editor
+    assert "Do not compare the two datasets" in editor and "Do not run the analysis" in editor
+    declaration = "raw | inputs/b.csv" if both else "processed | inputs/a.csv | raw_unavailable"
+    package.path("analysis.py").write_text(f"""# DATA_SOURCE: {declaration}
+import csv, json
+from pathlib import Path
+rows = csv.DictReader(open("{source}"))
+x = next(int(r["x"]) for r in rows if r.get("code") == "1" or r.get("label") == "red")
+Path("outputs").mkdir(exist_ok=True)
+Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001", "value": x}}]}}))
+""")
+    assert run_job(client, package, url)["status"] == "succeeded"
+    assert package.read_json("outputs/results.json")["results"][0]["value"] == (6 if both else 9)
+    report(client, url)
+    html = package.path("report.html").read_text(encoding="utf-8")
+    assert ("Starts from the raw data." if both else "The raw observations were unavailable.") in html
+
+
+def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
+    package = Registry().get(pkg)
+    url = f"/v1/packages/{pkg}"
+    for name in ("left.csv", "right.csv"):
+        path = tmp_path / name
+        path.write_text(RAW)
+        assert client.post(url + "/inputs", json={"path": str(path)}).status_code == 201
+        action = {"kind": "transform", "summary": "Score rows", "unreferenced": True,
+                  "note": "Scoring", "inputs": [f"in-{name}"]}
+        assert client.post(url + "/actions", json=action).status_code == 201
+    steps = scripts.resolve_plan(package).steps
+    assert [s.depends_on for s in steps if s.kind == "transform"] == [["L01"], ["L02"]]
+    for action in ("A01", "A02"):
+        assert client.patch(url + "/actions/" + action, json={"inputs": []}).status_code == 200
+    loads = [s for s in scripts.resolve_plan(package).steps if s.kind == "load"]
+    assert len(loads) == 1 and "least processed" in loads[0].summary
+    assert loads[0].inputs == ["inputs/left.csv", "inputs/right.csv"]
+
+
+def test_preparation_supersedes_shipped_file_in_both_repeats(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {
+        "a.py": ANALYSIS, "z.py": PREP, "raw.csv": RAW, "clean.csv": SWAPPED,
+    }, targets=[target("6")], entrypoints=[py(), py("z.py", id="E02")], mappings=[cell()])
+    spec = pkg_a.read_json("original_code.json")
+    assert spec["entrypoints"][0]["depends_on"] == ["E02"]
+    assert spec["quarantine_preexisting"] == ["inputs/proj/clean.csv"]
+    assert not spec["mappings"][0]["uses_shipped_intermediate"]
+    job = run_job(confined, pkg_a, url, runs=2)
+    assert job["status"] == "succeeded", job
+    assert [e["id"] for e in job["result"]["entrypoints"]] == ["E02", "E01"]
+    assert job["result"]["claim_determinism"]["status"] == "identical"
+    assert pkg_a.path("inputs/proj/clean.csv").read_text() == SWAPPED
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+    report(confined, url)
+    assert "Starts from the raw data." in pkg_a.path("report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_shipped_file_disclosed_with_or_without_raw_data(confined, pkg_a, tmp_path, both):
+    tree = {"a.py": ANALYSIS, "clean.csv": SWAPPED}
+    if both:
+        tree["raw.csv"] = RAW
+    url, _ = configure(confined, pkg_a, tmp_path, tree, targets=[target("9")], mappings=[cell()])
+    assert pkg_a.read_json("original_code.json")["mappings"][0]["uses_shipped_intermediate"]
+    prompt = original_code_agent.agent_prompt(pkg_a, allow_install=False)
+    assert '"uses_shipped_intermediate": true' in prompt and "freshly generated files" in prompt
+    job = run_job(confined, pkg_a, url, runs=2)
+    assert job["status"] == "succeeded", job
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+    report(confined, url)
+    assert "No shared script rebuilt the file" in pkg_a.path("report.html").read_text(encoding="utf-8")
+
+
+def test_only_consumers_of_processed_data_are_marked(client, pkg_a, tmp_path):
+    configure(client, pkg_a, tmp_path, {"a.R": 'readxl::read_excel("scored.xlsx")', "b.R": 'read.csv("raw.csv")',
+        "raw.csv": RAW, "scored.xlsx": b"synthetic"}, targets=[target("6"), target("9")],
+        entrypoints=[entry(), entry(id="E02", path="b.R")], mappings=[cell(), cell("T002", entrypoint="E02")])
+    assert [m["uses_shipped_intermediate"] for m in pkg_a.read_json("original_code.json")["mappings"]] == [True, False]
+
+
+def test_unattended_setup_recovers_the_missing_producer(confined, pkg_a, tmp_path):
+    # The saved setup names only the analysis. It must not be allowed to use the shipped copy.
+    url, _ = configure(confined, pkg_a, tmp_path, {
+        "a.py": ANALYSIS, "z.py": PREP, "raw.csv": RAW, "clean.csv": SWAPPED,
+    }, targets=[target("6")], entrypoints=[py()], mappings=[cell()])
+    post(confined, url, action="start", allow_execution=True)
+    state = settle(confined, url)
+    assert state["status"] == "completed" and state["outcome"]["package_status"] == "reproduced_original", state
+    spec = pkg_a.read_json("original_code.json")
+    assert spec["entrypoints"][0]["depends_on"] == ["E02"]
+    assert not spec["mappings"][0]["uses_shipped_intermediate"]
+    assert "Starts from the raw data." in pkg_a.path("report.html").read_text(encoding="utf-8")

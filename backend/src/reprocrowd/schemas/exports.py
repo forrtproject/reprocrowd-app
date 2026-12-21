@@ -137,7 +137,7 @@ class PlanStep(Model):
 
 
 class AnalysisPlan(Model):
-    """analysis_plan.json: load steps (one per used data input), the enabled actions, the results step."""
+    """analysis_plan.json: load steps, enabled actions and the results step."""
 
     schema_version: Literal["1.1"] = "1.1"
     steps: list[PlanStep]

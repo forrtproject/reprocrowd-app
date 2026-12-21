@@ -526,7 +526,7 @@ def decide_suggested_blocker(pkg: Package, index: int, *, expected_spec_sha256: 
 
 def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False) -> OriginalCodeSpec:
     """``within_job``: called by the package's own running job (the assistant), which may not freeze the targets."""
-    from . import jobs, repairs
+    from . import data_sources, jobs, repairs
 
     require_track(pkg)
     if not within_job:
@@ -541,6 +541,7 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
         errors = _reference_errors(pkg, spec, staged, known) + _mapping_errors(spec, by_id, before, Passages(pkg))
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
+        spec = data_sources.configure(pkg, spec, staged)
         if frozen is None and known and not within_job:
             frozen = freeze_targets(pkg)
         frozen_sha = target_set_sha256(frozen.results) if frozen else None

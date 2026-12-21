@@ -275,15 +275,22 @@ def _scan_py(s: Script, roots: list[str], modules: set[str], directories: set[st
         elif isinstance(x, ast.Call):
             leaf = x.func.attr if isinstance(x.func, ast.Attribute) else x.func.id if isinstance(x.func, ast.Name) else ""
             arg = x.args[0] if x.args else next((k.value for k in x.keywords if k.arg in lint._PY_IO_FUNCS | {"file", "path", "filepath_or_buffer", "io", "fname", "path_or_buf"}), None)
-            if arg is None or leaf not in _PY_DATA | _PY_OUTPUT | {"chdir"}:
+            method = (isinstance(x.func, ast.Attribute) and isinstance(x.func.value, ast.Call)
+                      and leaf in {"read_text", "read_bytes", "write_text", "write_bytes", "open"})
+            if method:
+                arg = x.func.value
+            if arg is None or (not method and leaf not in _PY_DATA | _PY_OUTPUT | {"chdir"}):
                 continue
+            if isinstance(arg, ast.Call) and ast.unparse(arg.func) in ("Path", "pathlib.Path") and len(arg.args) == 1:
+                arg = arg.args[0]
             path = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
             if leaf == "chdir":
                 s.dirs += [path] if path else []
                 continue
-            kind = "output" if leaf in _PY_OUTPUT else "data"
+            kind = "output" if leaf in _PY_OUTPUT or leaf in {"write_text", "write_bytes"} else "data"
             if leaf == "open":
-                mode = x.args[1] if len(x.args) > 1 else next((k.value for k in x.keywords if k.arg == "mode"), None)
+                index = 0 if method else 1
+                mode = x.args[index] if len(x.args) > index else next((k.value for k in x.keywords if k.arg == "mode"), None)
                 if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and set(mode.value) & set("wax"):
                     kind = "output"
             s.references.append(Reference(kind, path if path is not None else ast.unparse(arg)[:200], path))
@@ -566,6 +573,33 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], r
             hazards.append(DiscoveryHazard(rule="unparsed_script", file=s.path, message="the script can't be parsed; its dependencies are unknown"))
     stdlib = set(sys.stdlib_module_names) | {"__future__"}
     return {"r": sorted(r_libs - lint._R_SHIPPED), "python": sorted(py_libs - stdlib - {""})}
+
+
+def data_paths(pkg: Package, source: str, working_dir: str) -> tuple[set[str], set[str]]:
+    """Literal reads and writes in the staged workspace, including files that don't exist until a step runs."""
+    reads, writes = set(), set()
+    text = _read(pkg.path(source))
+    if not text or Path(source).suffix.lower() not in RUNNERS:
+        return reads, writes
+    for s in _scripts(source, text):
+        if s.language == "r":
+            _scan_r(s)
+        elif s.language == "python":
+            _scan_py(s, [], set(), set(), set())
+        else:
+            _scan_stata(s, [])
+        for ref in s.references:
+            if not ref.path or ref.kind not in ("data", "output") or _URL.match(ref.path):
+                continue
+            path = ref.path.replace("\\", "/")
+            if ref.default_suffix and not posixpath.splitext(path)[1]:
+                path += ref.default_suffix
+            if (s.dirs and not ref.from_root) or re.match(r"^(?:[/~]|[A-Za-z]:)", path):
+                continue  # the effective working directory isn't known
+            dest = posixpath.normpath(posixpath.join("." if ref.from_root else working_dir, path))
+            if dest != ".." and not dest.startswith("../"):
+                (writes if ref.kind == "output" else reads).add(dest)
+    return reads, writes
 
 
 def _preexisting(paths: list[str], executable: list[str], edges: list[DiscoveryEdge]) -> list[str]:
