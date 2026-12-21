@@ -802,6 +802,27 @@ oc = typer.Typer(help="Original code (Track A): the authors' entrypoints, extrac
 app.add_typer(oc, name="original-code")
 
 
+@app.command("install-deps")
+def install_deps(pkg: str, r: str = typer.Option("", "--r", help="R packages from CRAN, or CRAN Archive pins (e.g. car@3.1-2), comma-separated"),
+                 r_forge: str = typer.Option("", "--r-forge", help="R-Forge package names, comma-separated"),
+                 r_github: str = typer.Option("", "--r-github", help="GitHub R packages pinned to a commit (owner/repo@<commit SHA>), comma-separated; needs --allow-github"),
+                 allow_github: bool = typer.Option(False, "--allow-github", help="explicitly opt in to installing GitHub R packages after reviewing the repo"),
+                 python: str = typer.Option("", "--python", help="Python packages, separated by commas (e.g. pandas,numpy==1.26.4)"),
+                 from_discovery: bool = typer.Option(False, "--from-discovery", help="also what the scripts need and isn't installed (original code: a scan of the inputs; a recreation: its scripts, install.R and requirements.txt)"),
+                 scope: Optional[str] = typer.Option(None, help="isolated (the package's own library) or global (your libraries); default: the service's setting"),
+                 follow_: bool = typer.Option(True, "--follow/--detach", help="print the log until it ends")):
+    """Install R and Python packages the scripts need (a job), outside the sandbox. Runs none of the scripts; reports packages that don't exist."""
+    body: dict[str, Any] = {"from_discovery": from_discovery}
+    for field, value in (("r", r), ("r_forge", r_forge), ("r_github", r_github), ("python", python)):
+        if names := [n.strip() for n in value.split(",") if n.strip()]:
+            body[field] = names
+    if allow_github:
+        body["allow_github"] = True
+    if scope:
+        body["scope"] = scope
+    start_job(pkg, {"type": "install_deps", **body}, follow_)
+
+
 @oc.command("discover")
 def original_code_discover(pkg: str):
     """Scan the inputs for the authors' code, without running it."""
@@ -818,27 +839,6 @@ def original_code_get(pkg: str):
 def original_code_set(pkg: str, json_file: Path = typer.Argument(..., help="original_code.json ('-' = stdin)")):
     """Create or replace original_code.json. Freezes the targets, and makes earlier runs out of date (unless only blockers change)."""
     out(call("PUT", f"/packages/{pkg}/original-code", json.loads(read_text(json_file))))
-
-
-@oc.command("install-deps")
-def original_code_install_deps(pkg: str, r: str = typer.Option("", "--r", help="R packages from CRAN, or CRAN Archive pins (e.g. car@3.1-2), comma-separated"),
-                               r_forge: str = typer.Option("", "--r-forge", help="R-Forge package names, comma-separated"),
-                               r_github: str = typer.Option("", "--r-github", help="GitHub R packages pinned to a commit (owner/repo@<commit SHA>), comma-separated; needs --allow-github"),
-                               allow_github: bool = typer.Option(False, "--allow-github", help="explicitly opt in to installing GitHub R packages after reviewing the repo"),
-                               python: str = typer.Option("", "--python", help="Python packages, separated by commas (e.g. pandas,numpy==1.26.4)"),
-                               from_discovery: bool = typer.Option(False, "--from-discovery", help="also what a scan of the inputs reports as missing"),
-                               scope: Optional[str] = typer.Option(None, help="isolated (the package's own library) or global (your libraries); default: the service's setting"),
-                               follow_: bool = typer.Option(True, "--follow/--detach", help="print the log until it ends")):
-    """Install R and Python packages the authors' code needs (a job). Runs no author code; reports packages that don't exist."""
-    body: dict[str, Any] = {"from_discovery": from_discovery}
-    for field, value in (("r", r), ("r_forge", r_forge), ("r_github", r_github), ("python", python)):
-        if names := [n.strip() for n in value.split(",") if n.strip()]:
-            body[field] = names
-    if allow_github:
-        body["allow_github"] = True
-    if scope:
-        body["scope"] = scope
-    start_job(pkg, {"type": "install_deps", **body}, follow_)
 
 
 @oc.command("assist")

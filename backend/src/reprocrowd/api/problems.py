@@ -200,6 +200,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "run_failed": (409, "The analysis run did not succeed"),
     "outputs_invalid": (409, "The run's outputs/results.json is missing or doesn't match the targets"),
     "run_stopped": (409, "The run was cancelled or interrupted; no report was written"),
+    "dependency_install_failed": (502, "The packages the scripts need could not be installed"),
     "original_code_setup_required": (409, "Set up the authors' code (entrypoints and mappings) first"),
     "mapping_review_required": (409, "Changed targets cleared mapping confirmations; review the mappings"),
     # data & code acquisition (metacheck-style)

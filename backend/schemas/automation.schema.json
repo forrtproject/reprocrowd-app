@@ -317,8 +317,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "1",
-      "default": "1",
+      "const": "2",
+      "default": "2",
       "title": "Schema Version",
       "type": "string"
     },
@@ -353,6 +353,7 @@
         "setup",
         "mappings",
         "consent",
+        "dependencies",
         "run",
         "report",
         "done"

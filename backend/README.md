@@ -76,8 +76,8 @@ rc validate phacking                             # validate package integrity, s
 # Track A (original-code verification)
 rc package create ~/papers/orig --id <doi> --track original_code --fetch
 rc original-code discover orig                   # inspect authors' scripts and dependencies
-rc original-code install-deps orig --from-discovery   # install missing R/Python packages
-rc original-code install-deps orig --r car@3.1-2 --r-forge carEx   # install an exact CRAN Archive version and an R-Forge package
+rc install-deps orig --from-discovery   # install missing R/Python packages
+rc install-deps orig --r car@3.1-2 --r-forge carEx   # install an exact CRAN Archive version and an R-Forge package
 rc repairs list orig                             # review proposed portability/code repairs
 rc verdict orig                                  # deterministic Track A verdict; its second line names the run (JOB)
 shasum -a 256 outputs/figures/T005.png           # the reproduced figure you reviewed (and targets/figures/T005.png, if there is a crop)

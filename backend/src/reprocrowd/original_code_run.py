@@ -271,11 +271,7 @@ print(json.dumps(result))
 
 def _with_r_lib(env: dict[str, str], libs: dict[str, Path]) -> dict[str, str]:
     """The isolated R library ahead of the user's and the system's, after the empty scratch library a script may install into."""
-    if "r" not in libs:
-        return env
-    scratch_lib, _, rest = env["R_LIBS"].partition(os.pathsep)
-    return env | {"R_LIBS": os.pathsep.join(p for p in (scratch_lib, str(libs["r"]), rest) if p),
-                  "R_LIBS_USER": os.pathsep.join([str(libs["r"]), env["R_LIBS_USER"]])}
+    return deps.run_env(env, {"r": libs["r"]} if "r" in libs else {})
 
 
 def _isolation(meta: dict[str, Any], clean: RunIsolation) -> RunIsolation:
