@@ -2,6 +2,7 @@
 Offline: the fake LLM and agent of the paper scenario, synthetic author code."""
 import io
 import json
+import re
 import os
 import subprocess
 import sys
@@ -119,6 +120,8 @@ def test_recreation_full_run_needs_consent_and_reaches_the_report(client, tmp_pa
     assert first["status"] == "running" and first["mode"] == "full"
     s = settle(client, url)
     assert (s["status"], s["stage"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "consent", "execution_consent_required", "run")
+    assert "After seeing the comparison, the agent may revise the analysis. This pass allows at most 2 revisions in total." in s["problem"]["detail"]
+    assert "applies these revisions without human review" in s["problem"]["detail"]
     # targets, actions, script and editing-only code generation happened; nothing was run
     assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1
     assert job_types(client, url) == [("codegen", "succeeded")]
@@ -925,15 +928,20 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     runner = CliRunner()
     r = runner.invoke(cli.app, ["automation", "status", pid])
     assert r.exit_code == 1 and r.stdout.strip() == "null" and "no automated workflow" in r.stderr
-    r = runner.invoke(cli.app, ["automation", "start", pid, "--mode", "review-targets"])
+    r = runner.invoke(cli.app, ["automation", "start", pid, "--max-revisions", "6"])
+    usage = re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─\s]", "", r.output)  # rich colours and wraps it in a terminal
+    assert r.exit_code == 2 and "--max-revisions" in usage
+    r = runner.invoke(cli.app, ["automation", "start", pid, "--mode", "review-targets", "--max-revisions", "0"])
     assert r.exit_code == 3, r.output
     state = json.loads(r.stdout)
     assert (state["status"], state["problem"]["code"]) == ("paused", "targets_review")
+    assert state["options"]["max_revisions"] == 0
     assert "next: Review: rc target list" in r.stderr
     r = runner.invoke(cli.app, ["automation", "start", pid])
     assert r.exit_code == 1 and "automation_paused" in r.stderr
     r = runner.invoke(cli.app, ["automation", "resume", pid])  # not a terminal: no question, pauses for consent
     assert r.exit_code == 3 and json.loads(r.stdout)["problem"]["code"] == "execution_consent_required"
+    assert "After seeing the comparison" not in json.loads(r.stdout)["problem"]["detail"]
     r = runner.invoke(cli.app, ["automation", "resume", pid, "--allow-execution"])
     assert r.exit_code == 0, r.output
     assert json.loads(r.stdout)["outcome"]["report"] == "report.html" and "completed: report.html; 3/3 reproduced" in r.stderr
@@ -956,3 +964,4 @@ def test_older_state_records_still_read_as_stopped(tmp_path, version):
     pkg = SimpleNamespace(path=lambda rel: tmp_path / rel, read_json=lambda rel: json.loads((tmp_path / rel).read_text()))
     state = automation.status(pkg)
     assert state is not None and (state.status, state.stage, state.problem.code) == ("failed", "dependencies", "dependency_install_failed")
+    assert state.options.max_revisions == 0 and state.revision_jobs == []

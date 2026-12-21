@@ -11,7 +11,7 @@ DEFAULT_TEMPLATE = "python"
 
 Mode = Literal["full", "review_targets"]
 Status = Literal["running", "paused", "completed", "failed", "cancelled", "interrupted"]
-Stage = Literal["prerequisites", "targets", "review", "actions", "script", "codegen", "correction", "setup", "mappings", "consent", "dependencies", "run", "report", "done"]
+Stage = Literal["prerequisites", "targets", "review", "actions", "script", "codegen", "correction", "revision", "setup", "mappings", "consent", "dependencies", "run", "report", "done"]
 #: Where a client takes the person to act on a pause.
 Place = Literal["inputs", "targets", "actions", "script", "codegen", "original_code", "run", "report", "settings"]
 
@@ -48,6 +48,7 @@ class AutomationOutcome(BaseModel):
 
 
 class AutomationOptions(BaseModel):
+    max_revisions: int = Field(default=2, ge=0, le=5, strict=True, description="Recreation: maximum informed revisions after the first report (0 disables them)")
     extraction: str | None = Field(default=None, description="the extraction to use for targets and actions when there are several")
     template: str | None = Field(default=None, description=f"master-script template for a new script (default {DEFAULT_TEMPLATE})")
     llm_profile: str | None = None
@@ -57,7 +58,8 @@ class AutomationOptions(BaseModel):
 
 
 class AutomationState(BaseModel):
-    schema_version: Literal["5"] = "5"
+    schema_version: Literal["6"] = "6"
+    revision_jobs: list[str] = Field(default_factory=list, description="Recreation: informed editing jobs launched by this pass, in order")
     installed_packages: dict[str, dict[str, str]] = Field(default_factory=dict, description="R and Python package versions installed by this workflow, including after setup")
     mode: Mode
     status: Status

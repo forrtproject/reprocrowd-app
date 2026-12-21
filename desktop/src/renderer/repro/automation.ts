@@ -14,6 +14,7 @@ const STEP: Partial<Record<AutomationPlace, number>> = { inputs: 0, targets: 1, 
 const STAGES: Record<AutomationState["stage"], string> = {
   prerequisites: "checking the package", targets: "extracting targets", review: "targets ready", actions: "extracting the analysis plan",
   script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "preparing the authors' code and checking mappings",
+  revision: "revising the analysis after comparison (editing only)",
   correction: "correcting the script before comparison (editing only)", mappings: "checking the mappings", consent: "ready to run", dependencies: "installing the packages the scripts need",
   run: "running the analysis", report: "writing the report", done: "done",
 };
@@ -25,6 +26,7 @@ const STATUS: Record<AutomationState["status"], [string, string]> = {
 export class AutomationPanel {
   state: AutomationState | null = null;
   private mode: AutomationMode = "full";
+  private maxRevisions = 2;
   private busy = false;
   /** Start or resume while its request is under way (their buttons say so). */
   private pending?: "start" | "resume";
@@ -70,6 +72,7 @@ export class AutomationPanel {
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
       action, ...(action === "start" ? { mode: this.mode, template: st.template || undefined } : {}), allow_execution: allow,
+      ...(action === "start" && !this.w.originalCode ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
         llm_profile: st.llmProfile || null, llm_model: st.llmModel ? cliModel(st.llmModel) : null,
@@ -81,10 +84,12 @@ export class AutomationPanel {
   }
 
   /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */
-  private async consent(atRun: boolean): Promise<boolean | null> {
+  private async consent(atRun: boolean, action: AutomationRequest["action"]): Promise<boolean | null> {
+    const limit = action === "start" ? this.maxRevisions : this.state?.options.max_revisions ?? 2;
+    const informed = limit ? ` After seeing the comparison, the agent may revise the analysis. This pass allows at most ${limit} revision${limit === 1 ? "" : "s"} in total. The workflow applies these revisions without human review.` : "";
     const what = this.w.originalCode
       ? "may call the setup assistant three times, install additional packages outside the sandbox for its repairs or translations and run the code twice per attempt without human review. It enforces available OS isolation. Otherwise, a staged copy can still access other files on this computer"
-      : "runs the generated script twice. If a step fails or a result is missing, it may ask the agent for one correction, install any new dependencies outside the sandbox and repeat both runs. The script can access files outside the package";
+      : `runs the generated script twice. It may ask the agent for one blinded correction.${informed} After each change it can install new dependencies outside the sandbox and repeat both runs. The script can access files outside the package`;
     const need = (this.state?.problem?.data.packages ?? {}) as Partial<Record<"r" | "python", string[]>>;
     const names = [...(need.r ?? []), ...(need.python ?? [])];
     const install = atRun && names.length
@@ -103,7 +108,7 @@ export class AutomationPanel {
   private async submit(action: AutomationRequest["action"]) {
     const atRun = action === "resume" && this.state?.problem?.code === "execution_consent_required";
     const needsAsk = !(action === "start" && this.mode === "review_targets");
-    const allow = needsAsk ? await this.consent(atRun) : false;
+    const allow = needsAsk ? await this.consent(atRun, action) : false;
     if (allow === null) return;
     this.pending = action;
     await this.act(action === "start" ? "Starting the automated workflow" : "Resuming the automated workflow", async () => {
@@ -137,7 +142,7 @@ export class AutomationPanel {
     if (s?.status === "running") {
       const job = s.job ? ` <span class="muted small">job ${esc(s.job)}</span>` : "";
       // the installation shows in the Run step, or for the authors' code in the Original code step
-      const where = s.stage === "codegen" || s.stage === "correction" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
+      const where = s.stage === "codegen" || s.stage === "correction" || s.stage === "revision" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
       return `<div class="card auto-card" id="auto-card">${head}
         <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
         <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
@@ -180,6 +185,8 @@ export class AutomationPanel {
           ? "Extracts and freezes targets, sets up the authors' code, checks mappings against actual outputs and retries failed steps before writing the report. AI repairs and translations can run without human review."
           : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report. The agent can fix failed or incomplete runs once before seeing any comparison.")}
         ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
+        ${original ? "" : `<label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
+        <p id="auto-revisions-help" class="hint">After the first report, the agent can use the comparison to try justified changes. Each revision runs twice. Set 0 to stop at the first report.</p>`}
       </fieldset>
       <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : "Start"}</button></div>
       <p class="hint">Both modes can send paper text to your AI provider before you approve running code. Interpretation, sharing and deposits stay manual.</p>
@@ -188,7 +195,14 @@ export class AutomationPanel {
 
   bind(body: HTMLElement) {
     body.querySelectorAll<HTMLInputElement>('input[name="auto-mode"]').forEach((r) => r.addEventListener("change", () => (this.mode = r.value as AutomationMode)));
-    body.querySelector("#auto-start")?.addEventListener("click", () => this.submit("start").catch((e) => showError("Automated workflow", e)));
+    const revisions = body.querySelector<HTMLInputElement>("#auto-revisions");
+    revisions?.addEventListener("input", () => {
+      if (revisions.validity.valid) this.maxRevisions = revisions.valueAsNumber;
+    });
+    body.querySelector("#auto-start")?.addEventListener("click", () => {
+      if (revisions && !revisions.reportValidity()) return;
+      this.submit("start").catch((e) => showError("Automated workflow", e));
+    });
     body.querySelector("#auto-resume")?.addEventListener("click", () => this.submit("resume").catch((e) => showError("Automated workflow", e)));
     body.querySelector("#auto-cancel")?.addEventListener("click", () =>
       this.act("Cancelling the automated workflow", async () => { await pkg.post("/automation:cancel", {}); await this.load(); }));
