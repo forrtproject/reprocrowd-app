@@ -460,10 +460,25 @@ def test_combined_cells_compare_in_order_at_each_printed_precision():
     assert [p.status for p in row.cells[1][1].parts] == ["match", "deviation", "deviation"]
     output[1][1] = "0.5291 [0.3310]"
     _, row = _table(expected, output)
-    assert (row.status, row.matched, row.total) == ("deviation", 1, 1)
+    assert (row.status, row.matched, row.total) == ("deviation", 1, 2)
     assert "1 combined cell differs (row 2, column 2)" in row.reproduced_text and "text cell" not in row.reproduced_text
     output[1][2] = "-3.01 (p < .05)"
     assert _table(expected, output)[1].status == "unparsable"
+
+
+@pytest.mark.parametrize(("actual", "status"), [
+    (None, "missing"), ("", "missing"), ("0.5291 [0.3310]", "deviation"),
+    ("unreadable", "deviation"), (0.5291, "deviation"), ("0.5291 [0.3310, 0.87]", "deviation"),
+])
+def test_failed_combined_result_counts_once_but_unchecked_cell_stays_out(actual, status):
+    from reprocrowd.schemas.original_code import TableCellsSelector
+
+    layout = TableCellsSelector(cells=[[{"row": 0, "col": 0}, {"row": 0, "col": 1}, None]],
+                                not_checked=[{"row": 0, "col": 2, "reason": "SE missing"}])
+    _, row = _table([["3.1", ".53 [.33, .68]", "572 (22)"]], [[3.1, actual, None]], layout=layout)
+    assert [c.status for c in row.cells[0]] == ["match", status, "not_checked"]
+    assert (row.status, row.matched, row.total) == ("deviation", 1, 2)
+    assert "1/2 numeric cells match" in row.reproduced_text
 
 
 def test_absent_tables_and_missing_combined_cells_count_each_result_once():
@@ -513,11 +528,11 @@ def test_parenthesized_numbers_in_an_omitted_row_or_column_are_missing():
     assert row.status == "deviation" and (row.matched, row.total) == (2, 4)
 
 
-def test_parenthesized_pairs_and_integer_labels_stay_text():
+def test_parenthesized_pairs_count_as_combined_results_but_integer_labels_stay_text():
     with pytest.raises(ValueError):
         parse_printed("1, 234")
     _, row = _table([["Term", "df", "CI"], ["A", "(1, 234)", "(-2, 100)"]], [["Term", "df", "CI"], ["A", "(1234)", "(-2100)"]])
-    assert row.status == "deviation" and row.total == 0
+    assert (row.status, row.matched, row.total) == ("deviation", 0, 2)
     _, row = _table([["", "DV: Y", "DV: Y"], ["", "(1)", "(2)"], ["X", "0.42", "0.40"], ["", "(0.07)", "(0.10)"]],
                     [["", "DV: Y", "DV: Y"], ["", "(1.4)", "(2)"], ["X", "0.42", "0.40"], ["", "(0.07)", "(0.10)"]])
     assert (row.matched, row.total) == (4, 4) and row.cells[1][1].status == "deviation"

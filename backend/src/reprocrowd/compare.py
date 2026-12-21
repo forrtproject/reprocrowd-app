@@ -229,8 +229,6 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                     matched += combined.status == "match"
                     out_row.append(combined)
                     continue
-                if (rv is None or not _norm(rv)) and combined_tokens(e):
-                    total += 1
             if given:
                 rv = e if printed is None else None
             reason = None
@@ -256,6 +254,9 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
             else:
                 status = ("match" if not _norm(e) or _norm(e) == _norm(rv) else
                           "missing" if rv is None or not _norm(rv) else "deviation")
+                # The text fallback for incomplete or unreadable output must not shrink the numeric denominator.
+                if status in ("missing", "deviation") and combined_tokens(e):
+                    total += 1
             out_row.append(Cell(expected=e, reproduced=_fmt(rv), status=status, deviation=_finite(deviation),
                                  printed=printed.token if printed else None, comparator=printed.comparator if printed else None,
                                  quantum=exponent, reason=reason))
