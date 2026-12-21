@@ -511,8 +511,8 @@ function newDialog(earlier?: EarlierReproduction) {
     <div id="nd-work" class="work-box" hidden></div>
     <div id="nd-jats" hidden></div>
     <div id="nd-records" hidden></div>
-    <label>Paper folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nd-folder">Choose…</button></span></label>
-    <p class="hint">Choose a new or empty folder for this paper and its evidence.</p>
+    <label>Reproduction folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nd-folder">Choose…</button></span></label>
+    <p class="hint">A new or empty folder that will hold this reproduction and its evidence.</p>
     <div class="nd-progress" hidden></div>
     <p class="nd-error warn-inline" role="alert" hidden></p>
     <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nd-create" disabled>Create</button></menu></form>`);
@@ -734,8 +734,8 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
     <p id="nf-doi-note" class="hint" hidden></p>
     <div id="nf-work" class="work-box" hidden></div>
     <div id="nf-records" hidden></div>
-    <label>Paper folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
-    <p class="hint">Choose a new or empty folder for this paper and its evidence.</p>
+    <label>Reproduction folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
+    <p class="hint">A new or empty folder that will hold this reproduction and its evidence.</p>
     <div class="nf-pdf-wrap" hidden><div class="nf-pdf" hidden></div></div>
     <div class="nd-progress" hidden></div>
     <p class="nd-error warn-inline" role="alert" hidden></p>
