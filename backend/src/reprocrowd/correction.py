@@ -24,7 +24,8 @@ _LIMIT = 32_768
 _MESSAGES = {
     "interval": "Omit the interval and compute the unrounded value",
     "figure": "Missing, empty or invalid figure file",
-    "table": "Empty or incomplete table",
+    "empty_table": "Empty table",
+    "table": "Incomplete table",
     "bound": "Replace table bounds or approximations with measured values",
     "missing": "No value",
     "number": "Needs an unrounded number",
@@ -35,13 +36,13 @@ _MESSAGES = {
     "step": "Step error",
     "omitted": "Omitted targets",
 }
-_EXCEPTIONS = {"KeyError", "IndexError", "NameError", "TypeError", "ValueError", "AttributeError", "FileNotFoundError",
+EXCEPTIONS = {"KeyError", "IndexError", "NameError", "TypeError", "ValueError", "AttributeError", "FileNotFoundError",
                "ModuleNotFoundError", "ZeroDivisionError", "SyntaxError", "RuntimeError", "PermissionError"}
 _ERROR_LINE = re.compile(r"^(?:STEP_ERROR:\s*)?(\w+Error)(?::|$)", re.M)
 
 
 def _exceptions(text: str) -> set[str]:
-    return _EXCEPTIONS.intersection(_ERROR_LINE.findall(text))
+    return EXCEPTIONS.intersection(_ERROR_LINE.findall(text))
 
 
 def _non_measured(value: str) -> bool:
@@ -61,7 +62,7 @@ def _problem(pkg: Package, kind: str, row: OutputResult, layout: list[list[str |
         return "figure" if not row.file or figure_problem(pkg.root, row.file) else None
     if kind == "table":
         if not row.table or not any(row.table):
-            return "table"
+            return "empty_table"
         for i, line in enumerate(layout):
             for j, slot in enumerate(line):
                 if slot is not None and not slot.strip():
@@ -122,7 +123,7 @@ def feedback(pkg: Package, job: Job, target_ids: set[str]) -> str | None:
     if pkg.path(diagnostics).is_file():
         for label, issues in zip(("First", "Second"), pkg.read_json(diagnostics)):
             for code, ids in issues.items():
-                message = _MESSAGES.get(code) or (code if code in _EXCEPTIONS else None)
+                message = _MESSAGES.get(code) or (code if code in EXCEPTIONS else None)
                 if message:
                     known = ", ".join(t for t in ids if t in target_ids)
                     lines.append(f"{label} run: {message}" + (f": {known}" if known else ""))

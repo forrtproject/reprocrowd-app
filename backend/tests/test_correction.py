@@ -121,20 +121,20 @@ def test_absent_data_and_disagreement_do_not_trigger_correction(client, tmp_path
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
 
 
-def test_readable_withheld_value_skips_correction_and_reports(client, tmp_path):
+def test_readable_withheld_value_skips_correction_and_stops(client, tmp_path):
     url = setup(client, tmp_path, "null")
     (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
-    assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
+    assert (state["status"], state["problem"]["code"]) == ("failed", "run_failed"), state
+    assert "T001" in state["problem"]["detail"] and "an error instead of a value" in state["problem"]["detail"]
     assert any("Skipped the correction" in w for w in state["warnings"])
     assert "512.4" not in str(state["warnings"])
-    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")]
     first, = client.get(url + "/attempts").json()["record"]["attempts"]
     agent, = first["agent_jobs"]
-    assert first["frozen"] and any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"])
-    assert (tmp_path / "pkg/comparison.json").is_file()
-    assert "one turn to correct the script" not in (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
+    assert any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"])
+    assert not (tmp_path / "pkg/report.html").exists()
 
 
 @pytest.mark.parametrize("mode", ["wrong", "null"])
@@ -190,7 +190,7 @@ def test_failed_correction_is_not_retried_and_a_manual_repair_is_not_automatic(c
         post(client, url, action=action, allow_execution=True)
         state = settle(client, url)
         assert state["stage"] == "correction" and state["problem"]["code"] == "codegen_failed", state
-        assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded"), ("codegen", "failed")]
+        assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "failed")]
         assert not (tmp_path / "pkg/report.html").exists()
     repaired = Path(__file__).with_name("scenario_analysis.py").read_text()
     (tmp_path / "pkg/analysis.py").write_text(repaired)
@@ -230,7 +230,7 @@ def test_one_turn_even_if_run_still_fails_after_resume(client, tmp_path):
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")] * 2 + [("run", "failed")]
 
 
-@pytest.mark.parametrize("mode,matched", [("null", 3), ("unchanged", 2)])
+@pytest.mark.parametrize("mode,matched", [("null", 3), ("unchanged", None)])
 def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch, mode, matched):
     url = setup(client, tmp_path, mode)
     start = codegen.start
@@ -250,7 +250,11 @@ def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch, m
     assert state["problem"]["code"] == "execution_consent_required", state
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
     post(client, url, action="resume", allow_execution=True)
-    assert settle(client, url)["outcome"]["matched"] == matched
+    state = settle(client, url)
+    if matched is None:  # the correction left the value out again: the run fails, no report
+        assert (state["problem"]["code"], state["problem"]["detail"].count("an error instead of a value")) == ("run_failed", 1), state
+    else:
+        assert state["outcome"]["matched"] == matched
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
 
 
@@ -267,4 +271,4 @@ def test_reveal_cannot_turn_correction_into_informed_job(client, tmp_path, monke
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
     assert state["problem"]["code"] == "blinding_leak", state
-    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")]
