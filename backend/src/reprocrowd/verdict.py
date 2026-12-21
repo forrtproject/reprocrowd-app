@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
-from . import attestations, evidence, extractor, original_code, repairs
+from . import attestations, evidence, extractor, original_code, repairs, versions
 from .compare import (LABEL_NOTE, SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
                       comparison_number, table_direction_notes, target_exponent, cell_differences, unbracket, unchecked_text, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
@@ -759,6 +759,10 @@ def _read(read, errors: list[str]):
 def evaluate(pkg: Package) -> PackageVerdict:
     """The verdict on the package as it is now. Writes nothing."""
     with pkg.locked():
+        # Older setups lack preparation records. Leave historical grades in their saved reports.
+        version = versions.ensure_readable(pkg.root)
+        if any(f.schema_name in {original_code.RESOURCE, RESOURCE} for f in version.files):
+            raise versions.refusal(version)
         return _evaluate(pkg)
 
 

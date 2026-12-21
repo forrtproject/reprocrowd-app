@@ -747,6 +747,9 @@ def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, vers
     assert client.get(f"/v1/packages/{pkg}").json()["version"]["access"] == "read_only"
     validation = client.get(f"/v1/packages/{pkg}/validation").json()
     assert validation["valid"], validation
+    if name == "verdict":
+        live = client.get(f"/v1/packages/{pkg}/verdict")
+        assert live.status_code == 409 and live.json()["code"] == "package_read_only"
     assert before == _snapshot(root)
 
 
@@ -790,4 +793,6 @@ def test_historical_mappings_open_without_a_direction_change(client, tmp_path, v
     assert client.get(f"/v1/packages/{pid}").json()["version"]["access"] == "read_only"
     spec = client.get(f"/v1/packages/{pid}/original-code").json()
     assert spec["mappings"][0].get("reversed_contrast") == json.loads(sample.read_bytes())["mappings"][0].get("reversed_contrast")
+    live = client.get(f"/v1/packages/{pid}/verdict")
+    assert live.status_code == 409 and live.json()["code"] == "package_read_only"
     assert _snapshot(root) == before

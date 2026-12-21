@@ -1247,8 +1247,9 @@ def get_evidence(pkg: Pkg):
 
 @api.get("/packages/{pkg}/verdict", tags=["original-code"], response_model=PackageVerdict, summary="The verdict on an original-code package, as it is now",
          description="Policy `reprocrowd-verdict/4`: every target's status from the latest run of the authors' code, and the package's. Always "
-                     "compares strictly (reported rounding, no tolerance). `PUT …/report` writes it to `verdict.json`.",
-         responses=errors("track_mismatch"))
+                     "compares strictly (reported rounding, no tolerance). `PUT …/report` writes it to `verdict.json`. "
+                     "For older setups or verdicts, consult the saved report instead.",
+         responses=errors("track_mismatch", "package_read_only"))
 def get_verdict(pkg: Pkg):
     original_code.require_track(pkg)
     return verdict.evaluate(pkg)
