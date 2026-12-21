@@ -371,7 +371,9 @@ def _resolve_paths(pkg: Package, spec: OriginalCodeSpec, attempt: Attempt, targe
             relative = f"{workdirs[m.entrypoint]}/{name}"
             candidates = [p for p in paths if p.endswith("/" + name)]
             resolved = relative if relative in paths else candidates[0] if len(candidates) == 1 else None
-            if resolved:
+            # Use the union to detect ambiguity, but require every repeat to support the same correction.
+            if resolved and all((step := r.entrypoints.get(m.entrypoint)) is not None and step.status == "succeeded"
+                                and resolved in step.artifacts for r in attempt.repeats):
                 changes.append({"target_id": m.target_id, "entrypoint": m.entrypoint, "from": name, "to": resolved,
                                 "reason": "working_dir" if resolved == relative else "unique_suffix"})
                 m = m.model_copy(update={"artifact_relpath": resolved, "outputs_seen": True,
