@@ -383,7 +383,7 @@ def _clip_fields(fields: list[_Field], spans: list[tuple[int, int, int]], offset
 
 
 def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[_Field]]:
-    """Format the comparisons and Computational verdict with attribution."""
+    """Format each target’s comparison and Computational outcome. The summary gives package attribution."""
     cmp_by_id = {r.target: r for r in cmp.rows} if cmp else {}
     claim_by_id = {c.target_id: c for c in v.claims} if v else {}
     chunks: list[str] = []
