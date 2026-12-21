@@ -199,7 +199,8 @@ def test_tables():
     for hole in (None, "", "NA"):
         assert table(expected, change(1, 1, hole))[1] == "missing"
     assert table(expected, change(1, 1, None) + [])[0]  # says why
-    assert table(expected, change(1, 2, "<.001"))[1] == "missing"  # a bound, not a value
+    assert table(expected, change(1, 2, "<.001")) == (None, "match", "exact", True)
+    assert table(expected, change(1, 2, "≤.001"))[1] == "missing"
     assert table(expected, change(2, 2, "<.2"))[1] == "missing"
     assert table(expected, change(1, 0, None))[1] == "missing"  # a label
     assert table(expected, change(1, 0, "z")) == (None, "match", "exact", True)  # a differing label is disclosed, not a failure

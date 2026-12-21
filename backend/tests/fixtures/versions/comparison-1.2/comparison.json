@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.2",
+  "policy": "reprocrowd-compare/10",
+  "settings": {"rounding": "reported", "threshold": 0},
+  "summary": {"unparsable": 1},
+  "rows": [{
+    "target": "T001", "type": "number", "description": "Threshold",
+    "status": "unparsable", "expected_text": "< .05", "reproduced_text": "<.01"
+  }],
+  "output_errors": ["The output is a bound."],
+  "output_warnings": []
+}

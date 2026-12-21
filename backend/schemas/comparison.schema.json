@@ -338,6 +338,7 @@
         "policy": {
           "default": "reprocrowd-compare/4",
           "enum": [
+            "reprocrowd-compare/11",
             "reprocrowd-compare/10",
             "reprocrowd-compare/9",
             "reprocrowd-compare/8",
@@ -475,8 +476,8 @@
   "description": "GET …/comparison, and comparison.json written with the report.",
   "properties": {
     "schema_version": {
-      "const": "1.2",
-      "default": "1.2",
+      "const": "1.3",
+      "default": "1.3",
       "title": "Schema Version",
       "type": "string"
     },
@@ -484,6 +485,7 @@
       "anyOf": [
         {
           "enum": [
+            "reprocrowd-compare/11",
             "reprocrowd-compare/10",
             "reprocrowd-compare/9",
             "reprocrowd-compare/8",

@@ -263,6 +263,8 @@ def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     exponent = target_exponent(t)
     if (outcome := coarse_outcome(t, out, exponent)) and outcome[0] == "within_rounding":
         return "rounded"
+    if _is_bound(out.value):  # Called only for a match, so the bound implies the paper's.
+        return "bound_satisfied"
     value = reproduced_decimal(out.value)
     if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
         value = _as_percent(value)
@@ -287,7 +289,7 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
             wrong |= cell.status in ("deviation", "within") and cell.reason != LABEL_NOTE
             if cell.parts:
                 if cell.status == "match":
-                    numeric.extend(numeric_basis(parse_printed(p.printed).value, reproduced_decimal(p.reproduced),
+                    numeric.extend(numeric_basis(parse_printed(p.printed).value, parse_printed(p.reproduced).value,
                                                  p.comparator or "=", p.quantum) for p in cell.parts)
                 continue
             if cell.printed is None:
@@ -297,9 +299,10 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
             if cell.status in ("missing", "unparsable"):
                 continue
             raw = unbracket(rep[i - row_off][j - col_off])
-            if _is_bound(raw):
-                missing = True
-            elif cell.status == "match":
+            if cell.status == "match":
+                if _is_bound(raw):
+                    numeric.append("bound_satisfied")
+                    continue
                 p = parse_printed(cell.printed, cell.comparator)
                 value = reproduced_decimal(raw)
                 if layout and (address := layout.address(i - row_off, j - col_off)) and address.reversed_contrast:
@@ -622,8 +625,8 @@ def _unverified_value(c: _Context, t: Target) -> tuple[str, str] | None:
         return "missing", NOTHING_COMPARED
     if row is None or out is None or row.status == "missing":
         return "missing", "The output holds no value."
-    if t.type == "number" and _is_bound(out.value):
-        return "bound_in_output", "The output gives a bound or an approximation, not a value."
+    if t.type == "number" and _is_bound(out.value) and row.status != "match":
+        return "bound_in_output", "The output bound or approximation cannot establish the reported result."
     if t.type == "number" and unit_ambiguous(t, out):
         return "unparsable", row.note or "The output can't be compared."
     if t.type == "number" and (problem := undecided(t, out, target_exponent(t))):
