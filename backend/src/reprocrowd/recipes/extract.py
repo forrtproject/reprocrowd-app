@@ -11,9 +11,14 @@ an action's dependencies) is checked when the items are saved to one.
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
+import re
 from threading import Event
+import time
 from typing import Any, Mapping
 
 from pydantic import BaseModel, ValidationError
@@ -21,11 +26,11 @@ from pydantic import BaseModel, ValidationError
 from .. import llm
 from ..cycles import find_cycle
 from ..errors import invalid, pydantic_errors
-from ..extractions import Scope, check_scope, effective_scope, listing_with_ids
+from ..extractions import Scope, check_scope, effective_scope, float_number, listing_with_ids, mentions
 from ..package import Package
 from ..schemas.common import LlmCall
 from ..schemas.curation import ActionLlmItem, BundledTargetLlmItem, BundleLlmItem, Rejected, TargetLlmItem
-from ..schemas.document import Document
+from ..schemas.document import Document, ref_kind
 from . import Recipe, Task
 
 #: The shape of one item of each task, whatever the answer format of the recipe.
@@ -33,6 +38,17 @@ ITEMS: dict[Task, type[BaseModel]] = {"targets": TargetLlmItem, "actions": Actio
 
 #: What a prompt shows besides the document and the answer format: an action prompt lists the package's inputs and targets.
 CONTEXT: dict[Task, tuple[str, ...]] = {"targets": (), "actions": ("inputs", "targets")}
+
+#: Automatic parallel section-chunked target extraction thresholds.
+CHUNK_MIN_CHARS = 15_000
+CHUNK_MIN_GROUPS = 3
+CHUNK_MAX_WORKERS = 4
+_FLOAT_UNIT_CHARS = 4_000
+_BACKMATTER = re.compile(
+    r"^\s*(?:[\dIVX]+(?:\.\d+)*\.?\s*)?(?:references|bibliography|works\s+cited|acknowledg(?:e)?ments?|"
+    r"funding|competing\s+interests?|conflicts?\s+of\s+interest|author\s+contributions?|declarations?|ethics\s+statement)\s*$",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -54,6 +70,8 @@ class Extracted:
     bundles: list[Candidate] = field(default_factory=list)
     #: The effective scope shown to the model (records kept sections/floats when unscoped backmatter exclusion omitted sections).
     scope: Scope = field(default_factory=Scope)
+    #: Individual chunk calls when parallel section chunking ran (empty for single-call extractions).
+    chunk_calls: tuple[LlmCall, ...] = ()
 
     @property
     def items(self) -> list[BaseModel]:
@@ -64,6 +82,130 @@ class Extracted:
     def rejected(self) -> list[Rejected]:
         """Bundles first, then items."""
         return [Rejected(item=c.raw, errors=c.errors) for c in self.bundles + self.candidates if c.errors]
+
+
+class _CombinedCancel:
+    """A read-only Event view that is set when either the caller cancels or a sibling chunk fails."""
+
+    def __init__(self, outer: Event | None, inner: Event):
+        self._outer, self._inner = outer, inner
+
+    def is_set(self) -> bool:
+        return self._inner.is_set() or (self._outer is not None and self._outer.is_set())
+
+
+def _non_backmatter_sections(doc: Document):
+    kept = []
+    skip_level: int | None = None
+    for sec in doc.sections:
+        if skip_level is not None and sec.level <= skip_level:
+            skip_level = None
+        if skip_level is None and _BACKMATTER.match(sec.title or ""):
+            skip_level = sec.level
+        if skip_level is None:
+            kept.append(sec)
+    return kept or list(doc.sections)
+
+
+def _float_chars(item: object) -> int:
+    caption = sum(len(s.text) + 10 for s in getattr(item, "caption", ()))
+    rows = sum(sum(len(c) + 1 for c in row) + 1 for row in (getattr(item, "rows", None) or ()))
+    return len(getattr(item, "label", "")) + caption + rows + 16
+
+
+def _partition_weights(weights: list[int], k: int) -> list[tuple[int, int]]:
+    """Optimal contiguous partition of ``weights`` into ``k`` non-empty slices minimizing the max slice weight."""
+    n = len(weights)
+    k = max(1, min(k, n))
+    prefix = [0]
+    for w in weights:
+        prefix.append(prefix[-1] + max(1, w))
+
+    # dp[c][i] = min max-slice weight for partitioning weights[:i] into c chunks
+    inf = 10**18
+    dp = [[inf] * (n + 1) for _ in range(k + 1)]
+    split = [[0] * (n + 1) for _ in range(k + 1)]
+    for i in range(1, n + 1):
+        dp[1][i] = prefix[i]
+    for c in range(2, k + 1):
+        for i in range(c, n + 1):
+            best, best_j = inf, c - 1
+            for j in range(c - 1, i):
+                cost = max(dp[c - 1][j], prefix[i] - prefix[j])
+                if cost < best:
+                    best, best_j = cost, j
+            dp[c][i] = best
+            split[c][i] = best_j
+
+    bounds: list[tuple[int, int]] = []
+    end = n
+    for c in range(k, 0, -1):
+        start = 0 if c == 1 else split[c][end]
+        bounds.append((start, end))
+        end = start
+    bounds.reverse()
+    return bounds
+
+
+def chunk_scopes(doc: Document, *, min_chars: int = CHUNK_MIN_CHARS, min_groups: int = CHUNK_MIN_GROUPS,
+                 max_chunks: int = CHUNK_MAX_WORKERS) -> list[Scope] | None:
+    """Partition a large document into balanced section/float Scopes for parallel target extraction.
+    Returns None when the document is small enough for a single call."""
+    full_text, _ = listing_with_ids(doc, Scope())
+    if len(full_text) <= min_chars:
+        return None
+    kept = _non_backmatter_sections(doc)
+    kept_ids = {sec.id for sec in kept}
+    sec_texts = {sec.id: " ".join(s.text for p in sec.paragraphs for s in p.sentences) for sec in kept}
+    sec_weights = {
+        sec.id: len(sec.title) + sum(len(s.text) + 12 for p in sec.paragraphs for s in p.sentences)
+        for sec in kept
+    }
+    has_floats: set[str] = set()
+    orphan_floats: list[tuple[str, int]] = []
+    for f in [*doc.figures, *doc.tables]:
+        w = _float_chars(f)
+        owner = f.section if f.section in kept_ids else None
+        if owner is None and (num := float_number(f.label)):
+            kind = ref_kind(f.id)
+            owner = next((sec.id for sec in kept if any(num == m for m in mentions(sec_texts[sec.id], kind))), None)
+        if owner is not None:
+            sec_weights[owner] += w
+            has_floats.add(owner)
+        else:
+            orphan_floats.append((f.id, w))
+
+    # Each unit is (kind, ids, weight): either one section or a small group of unattached floats.
+    units: list[tuple[str, list[str], int]] = []
+    for sec in kept:
+        if any(p.sentences for p in sec.paragraphs) or sec.id in has_floats:
+            units.append(("section", [sec.id], max(1, sec_weights[sec.id])))
+    if orphan_floats:
+        group_ids: list[str] = []
+        group_w = 0
+        for fid, w in orphan_floats:
+            if group_ids and group_w + w > _FLOAT_UNIT_CHARS:
+                units.append(("items", group_ids, max(1, group_w)))
+                group_ids, group_w = [], 0
+            group_ids.append(fid)
+            group_w += w
+        if group_ids:
+            units.append(("items", group_ids, max(1, group_w)))
+
+    if len(units) < min_groups:
+        return None
+    bounds = _partition_weights([w for _, _, w in units], min(max_chunks, len(units)))
+    scopes: list[Scope] = []
+    for start, end in bounds:
+        sections: list[str] = []
+        items: list[str] = []
+        for kind, ids, _ in units[start:end]:
+            if kind == "section":
+                sections.extend(ids)
+            else:
+                items.extend(ids)
+        scopes.append(Scope(sections=sections, items=items))
+    return scopes if len(scopes) >= 2 else None
 
 
 def prompt(recipe: Recipe, doc: Document, scope: Scope = Scope(), *, instructions: str = "", template: str | None = None,
@@ -92,6 +234,17 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
     the folder whose llm-calls/ gets its record (``llm.run_outside``). The other arguments are as for ``prompt``.
 
     Raises the errors of ``llm.run``, and ``llm_output_invalid`` when the answer isn't JSON or its adapter can't read it."""
+    if recipe.task == "targets" and scope.empty() and template is None and recipe.schema == "target-llm-output":
+        if scopes := chunk_scopes(doc):
+            return _extract_chunked(recipe, doc, name, scopes, calls=calls, instructions=instructions, context=context,
+                                    profile=profile, model=model, cancel=cancel)
+    return _extract_single(recipe, doc, name, calls=calls, scope=scope, instructions=instructions, template=template,
+                           context=context, profile=profile, model=model, cancel=cancel)
+
+
+def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, scope: Scope = Scope(),
+                    instructions: str = "", template: str | None = None, context: Mapping[str, str] | None = None,
+                    profile: str | None = None, model: str | None = None, cancel: Any = None) -> Extracted:
     text, supplied = prompt(recipe, doc, scope, instructions=instructions, template=template, context=context)
     shown_scope = effective_scope(doc, scope, exclude_backmatter=True, supplied=supplied)
     common = {"profile_name": profile, "instructions": instructions, "recipe": recipe.use(template), "schema": recipe.schema,
@@ -110,14 +263,15 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
     except ValueError as e:
         raise llm.output_invalid(call, "schema", [str(e)])
     index = doc.index()
+    resolve_tables = bool(getattr(recipe.adapter, "RESOLVE_TABLE_ROWS", False))
     if found.bundles is None:
-        return Extracted(recipe, call, answer, [_candidate(recipe.task, raw, name, index, supplied) for raw in found.items], scope=shown_scope)
+        return Extracted(recipe, call, answer, [_candidate(recipe.task, raw, name, index, supplied, resolve_tables=resolve_tables) for raw in found.items], scope=shown_scope)
     bundles = _bundles(found.bundles, name, index, supplied)
     by_key = {c.item.key: c for c in bundles if c.item is not None}
     unreadable = {c.raw["key"] for c in bundles if c.item is None and isinstance(c.raw, dict) and isinstance(c.raw.get("key"), str)}
     items = []
     for raw in found.items:
-        c = _candidate(recipe.task, raw, name, index, supplied, BundledTargetLlmItem)
+        c = _candidate(recipe.task, raw, name, index, supplied, BundledTargetLlmItem, resolve_tables=resolve_tables)
         if c.item is not None and c.item.bundle is not None:
             if c.item.bundle in unreadable - set(by_key) or (c.item.bundle in by_key and by_key[c.item.bundle].errors):
                 c.errors.append(f"bundle: bundle {c.item.bundle!r} was rejected")
@@ -127,11 +281,98 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
     return Extracted(recipe, call, answer, items, bundles, scope=shown_scope)
 
 
-def _candidate(task: Task, raw: Any, name: str, index: Mapping[str, object], supplied: set[str],
-               model: type[BaseModel] | None = None) -> Candidate:
+def _dedup_key(item: TargetLlmItem) -> tuple[Any, ...]:
+    refs = tuple(sorted(item.refs))
+    if item.type in ("table", "figure"):
+        typed = tuple(sorted(r for r in item.refs if ref_kind(r) == item.type))
+        return (item.type, typed or refs)
+    expected = " ".join(item.expected.strip().lower().split()) if isinstance(item.expected, str) else str(item.expected)
+    return (item.type, expected, item.comparator, refs)
+
+
+def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scope], *, calls: Package | Path,
+                     instructions: str = "", context: Mapping[str, str] | None = None, profile: str | None = None,
+                     model: str | None = None, cancel: Event | None = None) -> Extracted:
+    t0 = time.monotonic()
+    local_cancel = Event()
+    combined = _CombinedCancel(cancel, local_cancel)
+    results: list[Extracted | None] = [None] * len(scopes)
+    errors: dict[int, BaseException] = {}
+
+    def run_chunk(idx: int, chunk_scope: Scope) -> tuple[int, Extracted]:
+        return idx, _extract_single(recipe, doc, name, calls=calls, scope=chunk_scope, instructions=instructions,
+                                    template=None, context=context, profile=profile, model=model, cancel=combined)
+
+    with ThreadPoolExecutor(max_workers=min(CHUNK_MAX_WORKERS, len(scopes))) as pool:
+        futures = {pool.submit(copy_context().run, run_chunk, i, sc): i for i, sc in enumerate(scopes)}
+        for fut in as_completed(futures):
+            idx = futures[fut]
+            try:
+                _, res = fut.result()
+                results[idx] = res
+            except BaseException as exc:
+                errors[idx] = exc
+                local_cancel.set()
+    if errors:
+        raise errors[min(errors)]
+
+    completed = [r for r in results if r is not None]
+    doc_pos = {item_id: pos for pos, item_id in enumerate(doc.index())}
+    valid: list[tuple[tuple[int, int, int], Candidate]] = []
+    rejected: list[Candidate] = []
+    for chunk_idx, res in enumerate(completed):
+        for item_idx, c in enumerate(res.candidates):
+            if c.item is not None and not c.errors:
+                first_pos = min((doc_pos.get(r, 10**9) for r in c.item.refs), default=10**9)
+                valid.append(((first_pos, chunk_idx, item_idx), c))
+            else:
+                rejected.append(c)
+    valid.sort(key=lambda pair: pair[0])
+    seen: set[tuple[Any, ...]] = set()
+    merged: list[Candidate] = []
+    for _, c in valid:
+        assert isinstance(c.item, TargetLlmItem)
+        key = _dedup_key(c.item)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(c)
+    merged.extend(rejected)
+
+    answer = {"targets": [c.raw for c in merged]}
+    summary_call = completed[0].call.model_copy(update={
+        "duration_ms": int((time.monotonic() - t0) * 1000),
+        "output": json.dumps(answer, ensure_ascii=False),
+        "output_format": "text",
+    })
+    return Extracted(recipe, summary_call, answer, merged, chunk_calls=tuple(r.call for r in completed))
+
+
+def _resolve_table_rows(raw: Any, index: Mapping[str, tuple[str, object]]) -> Any:
+    """Populate a table target's expected rows deterministically from doc.tables when available."""
+    if not isinstance(raw, dict) or raw.get("type") != "table":
+        return raw
+    refs = raw.get("refs")
+    if not isinstance(refs, list):
+        return raw
+    tab_id = next((r for r in refs if isinstance(r, str) and r in index and index[r][0] == "table"), None)
+    if tab_id is None:
+        tab_id = next((head for r in refs if isinstance(r, str) and "." in r
+                       and (head := r.split(".")[0]) in index and index[head][0] == "table"), None)
+    if tab_id is None:
+        return raw
+    rows = getattr(index[tab_id][1], "rows", None)
+    if not rows:
+        return raw  # document lacks rows: keep model-supplied rows if present
+    return raw | {"expected": [list(row) for row in rows]}
+
+
+def _candidate(task: Task, raw: Any, name: str, index: Mapping[str, tuple[str, object]], supplied: set[str],
+               model: type[BaseModel] | None = None, *, resolve_tables: bool = False) -> Candidate:
     """``raw`` as ``model`` (default the task's item), and what is wrong with its refs."""
     try:
-        item = (model or ITEMS[task]).model_validate(_sanitize_options(raw) if task == "targets" else raw)
+        prepared = _resolve_table_rows(raw, index) if (task == "targets" and resolve_tables) else raw
+        item = (model or ITEMS[task]).model_validate(_sanitize_options(prepared) if task == "targets" else prepared)
     except ValidationError as e:
         return Candidate(raw, None, pydantic_errors(e))
     # A model can only cite what it was shown; another passage of the same extraction is a guess.
