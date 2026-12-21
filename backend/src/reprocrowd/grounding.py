@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ApiError, conflict, not_found
-from .extractions import get as get_extraction, is_backmatter
+from .extractions import backmatter_sections, float_number, get as get_extraction, mentions
 from .package import MANIFEST, Package, atomic_write
+from .schemas.document import ref_kind
 from .schemas.manifest import Resource
 
 #: Minimum normalized length for a quote fragment to count as a verbatim match (shorter parts match by chance).
@@ -126,24 +127,31 @@ def format_section_lines(ex_name: str, sec: Any) -> list[str]:
     return [line for line, _, _ in section_entries(ex_name, sec)]
 
 
-def format_extraction_outline(ex_name: str, doc: Any, *, exclude_backmatter: bool = False, keep_sections: set[str] | None = None) -> list[str]:
+def format_extraction_outline(ex_name: str, doc: Any, *, exclude_backmatter: bool = False,
+                              keep_sections: set[str] | None = None, keep_items: set[str] | None = None) -> list[str]:
     """Build the full [extraction:passage_id] outline lines for one extraction document.
-    When ``exclude_backmatter`` is True, administrative/reference sections are omitted unless named in
-    ``keep_sections`` or every section would be omitted."""
-    skip_secs: set[str] = set()
-    if exclude_backmatter:
-        keep = keep_sections or set()
-        candidates = {sec.id for sec in doc.sections if sec.id not in keep and is_backmatter(sec.title)}
-        if len(candidates) < len(doc.sections):
-            skip_secs = candidates
+    When ``exclude_backmatter`` is True, standalone administrative/reference sections are omitted unless named in
+    ``keep_sections`` or every section would be omitted; floats assigned to omitted sections are omitted unless
+    referenced in ``keep_items`` or mentioned by the kept sections."""
+    skip_secs = backmatter_sections(doc, keep_sections=keep_sections) if exclude_backmatter else set()
+    keep_floats = {pid.split(".")[0] for pid in (keep_items or set())}
+    if skip_secs:
+        kept_text = " ".join(s.text for sec in doc.sections if sec.id not in skip_secs for p in sec.paragraphs for s in p.sentences)
+        for fl in [*doc.tables, *doc.figures]:
+            if fl.section in skip_secs and (n := float_number(fl.label)) and any(n == m for m in mentions(kept_text, ref_kind(fl.id))):
+                keep_floats.add(fl.id)
     lines = [extraction_header(ex_name, doc)]
     for sec in doc.sections:
         if sec.id in skip_secs:
             continue
         lines.extend(format_section_lines(ex_name, sec))
     for tab in doc.tables:
+        if tab.section in skip_secs and tab.id not in keep_floats:
+            continue
         lines.append(format_table_line(ex_name, tab))
     for fig in doc.figures:
+        if fig.section in skip_secs and fig.id not in keep_floats:
+            continue
         lines.append(format_figure_line(ex_name, fig))
     return lines
 

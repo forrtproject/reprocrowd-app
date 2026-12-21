@@ -5,8 +5,9 @@ import json
 
 import jsonschema
 
-from reprocrowd import extractions, grounding, llm, usage
+from reprocrowd import curation, extractions, grounding, llm, usage
 from reprocrowd.config import LlmProfile, _default_profiles, isolate_argv, settings
+from reprocrowd.errors import ApiError
 from reprocrowd.package import Registry
 from reprocrowd.recipes import default as default_recipe
 from reprocrowd.recipes.extract import prompt as recipe_prompt
@@ -96,6 +97,46 @@ def test_cli_schema_adds_explicit_types_for_strict_ajv_validators():
     assert dim["allOf"][0]["then"]["properties"]["paper_evidence"]["type"] == "array"
     assert dim["allOf"][0]["then"]["properties"]["code_evidence"]["type"] == "array"
 
+    # Property/definition maps whose keys happen to match JSON Schema keywords never get a bogus "type" key.
+    raw = {
+        "type": "object",
+        "properties": {
+            "pattern": {"minLength": 1},
+            "format": {"type": "string"},
+            "items": {"minItems": 1},
+            "minimum": {"maximum": 10},
+        },
+        "$defs": {
+            "pattern": {"pattern": "^[a-z]+$"},
+        },
+    }
+    normalized = llm._normalize_cli_schema(raw)
+    assert "type" not in normalized["properties"]
+    assert "type" not in normalized["$defs"]
+    assert normalized["properties"]["pattern"] == {"minLength": 1, "type": "string"}
+    assert normalized["properties"]["items"] == {"minItems": 1, "type": "array"}
+    assert normalized["properties"]["minimum"] == {"maximum": 10, "type": "number"}
+    assert normalized["$defs"]["pattern"] == {"pattern": "^[a-z]+$", "type": "string"}
+
+
+def test_claude_safe_mode_upgrade_hint_on_old_cli(tmp_path, monkeypatch):
+    import sys
+    fake_claude = tmp_path / "claude"
+    fake_claude.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stderr.write(\"error: unknown option '--safe-mode'\\n\")\nsys.exit(2)\n",
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+    profile = LlmProfile(argv=[str(fake_claude), "-p", "--model", "{model}", "--effort", "{effort}"],
+                         model="claude-opus-5-5", effort="high", output="claude-json")
+    monkeypatch.setitem(settings().llm_profiles, "claude", profile)
+    try:
+        llm.run_outside(tmp_path, "descriptive", "hi", profile_name="claude", template="default", instructions="")
+        assert False, "expected ApiError"
+    except ApiError as exc:
+        assert exc.code == "llm_call_failed"
+        assert "2.1.169" in exc.message and "--safe-mode" in exc.message
+
 
 def _doc_with_references() -> Document:
     return Document.model_validate({
@@ -150,6 +191,104 @@ def test_backmatter_exclusion_in_listings_and_recipe_prompts():
     })
     kept, kept_ids = extractions.listing_with_ids(only_refs, exclude_backmatter=True)
     assert kept_ids == {"sec1.p1.s1"} and "Smith (2020)" in kept
+    assert extractions.effective_scope(only_refs, extractions.Scope(), exclude_backmatter=True).empty()
+
+
+def test_backmatter_heading_matching_preserves_substantive_sections():
+    for administrative in (
+        "References",
+        "5. Acknowledgments",
+        "IV. Funding and Competing Interests",
+        "Data and Code Availability Statement",
+        "Author Contributions",
+        "Declarations",
+        "Ethics approval and consent to participate",
+        "Open Practices",
+    ):
+        assert extractions.is_backmatter(administrative), f"should match backmatter: {administrative}"
+
+    for substantive in (
+        "Results: Conflict resolution by condition",
+        "Reference group comparisons",
+        "Reference-Dependent Preferences",
+        "Conflict and Violence",
+        "Funding and Investment",
+        "Ethical decision-making",
+        "3. Effects of funding on outcomes",
+        "Consent rates across experimental arms",
+    ):
+        assert not extractions.is_backmatter(substantive), f"must NOT match substantive heading: {substantive}"
+
+
+def test_backmatter_preserves_mentioned_floats_and_records_effective_scope(pkg, monkeypatch):
+    doc = Document.model_validate({
+        "title": "Floats Study",
+        "source": {"method": "parse", "fulltexts": ["ft-paper"]},
+        "sections": [
+            {"id": "sec1", "title": "Results: Conflict resolution by condition", "level": 1, "paragraphs": [
+                {"id": "sec1.p1", "sentences": [{"id": "sec1.p1.s1", "text": "See Table 1 for means."}]}]},
+            {"id": "sec2", "title": "References", "level": 1, "paragraphs": [
+                {"id": "sec2.p1", "sentences": [{"id": "sec2.p1.s1", "text": "Doe (2021)."}]}]},
+        ],
+        "figures": [
+            {"id": "fig1", "label": "Figure 1", "section": None, "caption": [{"id": "fig1.s1", "text": "Overview."}]},
+        ],
+        "tables": [
+            {"id": "tab1", "label": "Table 1", "section": "sec2", "caption": [{"id": "tab1.s1", "text": "Condition means."}], "rows": [["A", "1"]]},
+            {"id": "tab2", "label": "Table 2", "section": "sec2", "caption": [{"id": "tab2.s1", "text": "Appendix ref list."}], "rows": [["B", "2"]]},
+        ],
+    })
+
+    # Unscoped listing keeps substantive conflict heading, keeps mentioned Table 1 and unassigned Figure 1, drops References and unmentioned Table 2.
+    trimmed, supplied = extractions.listing_with_ids(doc, exclude_backmatter=True)
+    assert "sec1.p1.s1" in supplied and "tab1" in supplied and "fig1" in supplied
+    assert "sec2.p1.s1" not in supplied and "tab2" not in supplied
+    assert "Condition means." in trimmed and "Appendix ref list." not in trimmed
+
+    # Grounding outline matches the same float rule and honors explicit keep_items.
+    outline = "\n".join(grounding.format_extraction_outline("ex-paper", doc, exclude_backmatter=True))
+    assert "Condition means." in outline and "Overview." in outline and "Appendix ref list." not in outline
+    outline_kept = "\n".join(grounding.format_extraction_outline("ex-paper", doc, exclude_backmatter=True, keep_items={"tab2.s1"}))
+    assert "Appendix ref list." in outline_kept
+
+    # effective_scope reproduces the exact supplied ID set when passed back to listing_with_ids.
+    eff = extractions.effective_scope(doc, extractions.Scope(), exclude_backmatter=True, supplied=supplied)
+    assert not eff.empty()
+    assert eff.sections == ["sec1"]
+    assert set(eff.items) == {"fig1", "tab1"}
+    _, replayed = extractions.listing_with_ids(doc, eff)
+    assert replayed == supplied
+
+    # Saving a filtered run records its effective scope so frozen selection never claims whole_document=True.
+    from reprocrowd.schemas.common import LlmCall, now
+    from reprocrowd.schemas.manifest import ExtractionMeta
+    package = Registry().get(pkg)
+    extractions._store(package, "ex-paper", doc, ExtractionMeta(added_at=now(), method="parse", fulltexts=["ft-paper"]), replace=True)
+    fake_answer = json.dumps({"bundles": [], "targets": [
+        {"type": "number", "description": "Condition A mean", "expected": "1", "refs": ["tab1"]},
+    ]})
+    def fake_run(calls, task, text, **kwargs):
+        return LlmCall(id="call-1", profile="test", task=task, argv=["fake"], model="test-model", effort="high",
+                       recipe=kwargs["recipe"], prompt=text, output_format="text", output=fake_answer,
+                       exit_code=0, duration_ms=10, started_at=now())
+    monkeypatch.setattr(llm, "run", fake_run)
+    run = curation.Curation(package, "targets").generate("ex-paper", extractions.Scope(), instructions="", prompt=None, profile="test")
+    assert run.request["scope"] == {"sections": ["sec1"], "items": ["fig1", "tab1"]}
+    sel = curation.target_selection(package)
+    assert len(sel.extraction_runs) == 1
+    es = sel.extraction_runs[0]
+    assert es.whole_document is False
+    assert es.sections == ["sec1"]
+    not_shown_ids = {p.id for p in (es.not_shown or [])}
+    assert not_shown_ids == {"sec2", "tab2"}
+
+    # Historical run with empty stored scope preserves whole_document=True.
+    f = curation.Curation(package, "targets").load()
+    f.llm_runs[0].request["scope"] = {"sections": [], "items": []}
+    curation.Curation(package, "targets")._save(f)
+    legacy_sel = curation.target_selection(package)
+    assert legacy_sel.extraction_runs[0].whole_document is True
+    assert legacy_sel.extraction_runs[0].not_shown == []
 
 
 def test_claude_usage_accounting_for_json_and_stream_json(client, pkg):
@@ -211,3 +350,45 @@ def test_claude_usage_accounting_for_json_and_stream_json(client, pkg):
     # Malformed counters stay unmeasured rather than inventing numbers.
     assert usage.claude_results(['{"type":"result","modelUsage":{"m":{"inputTokens":10,"outputTokens":5,"thinkingTokens":9}}}']) == []
     assert usage.claude_results(['{"type":"result","usage":{"input_tokens":10}}']) == []
+    assert usage.claude_results(['{"type":"result","usage":{"input_tokens":10,"output_tokens":5}}']) == []
+    assert usage.claude_results(['{"type":"result","modelUsage":{"m":{"inputTokens":10,"outputTokens":5}}}']) == []
+
+    # Partial modelUsage missing cache counters falls back to complete aggregate usage instead of zeroing cache counts.
+    partial_model = json.dumps({
+        "type": "result",
+        "modelUsage": {"claude-opus-5-5": {"inputTokens": 100, "outputTokens": 32}},
+        "usage": {
+            "input_tokens": 100, "cache_read_input_tokens": 80, "cache_creation_input_tokens": 32, "output_tokens": 32,
+            "output_tokens_details": {"thinking_tokens": 12},
+        },
+    })
+    res = usage.claude_results([partial_model])
+    assert len(res) == 1
+    assert res[0].model_dump() == {
+        "input_tokens": 212, "cached_input_tokens": 80, "cache_write_input_tokens": 32,
+        "output_tokens": 32, "reasoning_output_tokens": 12, "total_tokens": 244,
+    }
+
+    # Complete modelUsage without thinkingTokens adopts validated usage.output_tokens_details.thinking_tokens.
+    with_nested_thinking = json.dumps({
+        "type": "result",
+        "modelUsage": {"claude-opus-5-5": {
+            "inputTokens": 100, "cacheReadInputTokens": 80, "cacheCreationInputTokens": 20, "outputTokens": 50,
+        }},
+        "usage": {
+            "input_tokens": 100, "cache_read_input_tokens": 80, "cache_creation_input_tokens": 20, "output_tokens": 50,
+            "output_tokens_details": {"thinking_tokens": 15},
+        },
+    })
+    res2 = usage.claude_results([with_nested_thinking])
+    assert len(res2) == 1 and res2[0].reasoning_output_tokens == 15
+
+    # Invalid nested thinking_tokens (> output_tokens) makes the envelope unmeasured.
+    bad_thinking = json.dumps({
+        "type": "result",
+        "usage": {
+            "input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 10,
+            "output_tokens_details": {"thinking_tokens": 11},
+        },
+    })
+    assert usage.claude_results([bad_thinking]) == []

@@ -249,7 +249,10 @@ def _run(root: Path, task: str, prompt: str, *, profile_name: str | None, templa
                 log.exception("could not end the LLM command's Job Object")
     call = record(out, err, proc.returncode)
     if proc.returncode != 0:
-        raise ApiError(502, "llm_call_failed", f"the LLM command exited with {proc.returncode}",
+        msg = f"the LLM command exited with {proc.returncode}"
+        if childenv.cli_name(argv) == "claude" and "--safe-mode" in argv and "--safe-mode" in err:
+            msg += " (Claude Code >= 2.1.169 is required for --safe-mode; upgrade Claude Code)"
+        raise ApiError(502, "llm_call_failed", msg,
                        {"call": call_id, "stderr": err[-2000:], "stdout": out[-2000:]})
     failure = providers.terminal_error(out, p.output)
     if failure:
@@ -262,16 +265,21 @@ _ARRAY_KEYWORDS = frozenset({"minItems", "maxItems", "uniqueItems", "items", "pr
 _STRING_KEYWORDS = frozenset({"minLength", "maxLength", "pattern", "format"})
 _NUMBER_KEYWORDS = frozenset({"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"})
 _TYPE_DEFINING_KEYWORDS = frozenset({"type", "$ref", "anyOf", "oneOf", "const", "enum"})
+# Map-valued JSON Schema keywords whose dict keys are user property/definition names, not schema keywords.
+_SCHEMA_MAP_KEYWORDS = frozenset({"properties", "$defs", "definitions", "patternProperties", "dependentSchemas"})
 
 
-def _normalize_cli_schema(node: Any) -> Any:
+def _normalize_cli_schema(node: Any, *, is_map: bool = False) -> Any:
     """Recursively ensure conditional sub-schemas carry explicit ``type`` alongside type-specific keywords so strict
-    validators such as AJV ``strictTypes`` (used by Claude Code's ``--json-schema``) do not warn or reject turn 1."""
+    validators such as AJV ``strictTypes`` (used by Claude Code's ``--json-schema``) do not warn or reject turn 1.
+    Never treats property/definition maps (whose keys may be named ``pattern``, ``format``, ``items``, …) as schema nodes."""
     if isinstance(node, list):
         return [_normalize_cli_schema(item) for item in node]
     if not isinstance(node, dict):
         return node
-    out = {k: _normalize_cli_schema(v) for k, v in node.items()}
+    if is_map:
+        return {k: _normalize_cli_schema(v) for k, v in node.items()}
+    out = {k: _normalize_cli_schema(v, is_map=(k in _SCHEMA_MAP_KEYWORDS)) for k, v in node.items()}
     if not (out.keys() & _TYPE_DEFINING_KEYWORDS):
         if out.keys() & _ARRAY_KEYWORDS:
             out["type"] = "array"

@@ -262,17 +262,61 @@ def check_scope(doc: Document, scope: Scope) -> None:
 
 _MENTION = {"figure": r"\bFig(?:ure|s?\.)?\s*(\d+)", "table": r"\bTab(?:le|\.)?\s*(\d+)"}
 
-_BACKMATTER_RE = re.compile(
-    r"\b(?:reference\w*|bibliograph\w*|acknowledg\w*|funding|author\s+contribution\w*|conflict\w*|"
-    r"competing\s+interest\w*|declaration\w*|ethic\w*|consent|data\s+availability|code\s+availability|"
-    r"open\s+practices?)\b",
+_LEADING_NUM_RE = re.compile(r"^\s*(?:(?:section|sec\.?)\s+)?(?:(?:\d+(?:\.\d+)*|[ivxlcdm]+)\s*[\.\):\-–—]\s*)+", re.I)
+_BACKMATTER_ATOM = (
+    r"(?:"
+    r"references?|bibliography|works\s+cited|literature\s+cited|"
+    r"acknowledg(?:e)?ments?|"
+    r"funding(?:\s+(?:information|statement|sources?|details?|declarations?))?|financial\s+support|sources?\s+of\s+funding|"
+    r"authors?['’]?\s+contributions?|contributions?|"
+    r"(?:declarations?\s+of\s+)?(?:potential\s+)?(?:conflicts?\s+of\s+interest|competing\s+(?:financial\s+)?interests?)|"
+    r"declarations?|disclosures?|"
+    r"ethics(?:\s+(?:statement|approval|declarations?|and\s+consent))?|ethical\s+(?:approval|considerations?|statement|standards?)|"
+    r"(?:informed\s+)?consent(?:\s+(?:to\s+participate|for\s+publication|statement))?|"
+    r"(?:data|code|materials?|data\s+and\s+(?:code|materials?)|code\s+and\s+data)\s+availability(?:\s+statement)?|"
+    r"availability\s+of\s+(?:data|code|materials?|data\s+and\s+(?:code|materials?))|"
+    r"open\s+(?:practices?|research|science)(?:\s+statement)?"
+    r")"
+)
+_BACKMATTER_HEADING_RE = re.compile(
+    rf"^{_BACKMATTER_ATOM}(?:\s*(?:and|&|/|;|,)\s*{_BACKMATTER_ATOM})*$",
     re.I,
 )
 
 
 def is_backmatter(title: str) -> bool:
-    """True for bibliography and administrative backmatter headings that never contain quantitative results or analysis steps."""
-    return bool(_BACKMATTER_RE.search(title or ""))
+    """True only for standalone bibliography and administrative backmatter headings (never substantive headings such as
+    'Results: Conflict resolution by condition' or 'Reference group comparisons')."""
+    cleaned = _LEADING_NUM_RE.sub("", title or "").strip(" \t\r\n:.-–—")
+    cleaned = " ".join(cleaned.split())
+    return bool(cleaned and _BACKMATTER_HEADING_RE.fullmatch(cleaned))
+
+
+def backmatter_sections(doc: Document, *, keep_sections: set[str] | None = None) -> set[str]:
+    """Section IDs of ``doc`` that are standalone backmatter headings, excluding ``keep_sections``.
+    Returns an empty set if skipping them would leave no sections in the document."""
+    keep = keep_sections or set()
+    candidates = {sec.id for sec in doc.sections if sec.id not in keep and is_backmatter(sec.title)}
+    return candidates if len(candidates) < len(doc.sections) else set()
+
+
+def effective_scope(doc: Document, scope: Scope, *, exclude_backmatter: bool = False,
+                    supplied: set[str] | None = None, keep_sections: set[str] | None = None) -> Scope:
+    """The scope actually shown to a model by ``listing_with_ids``: unchanged unless ``scope`` was empty and
+    ``exclude_backmatter`` omitted at least one backmatter section, in which case the kept sections (plus any shown
+    floats outside those sections, such as unassigned or cross-referenced floats) are listed explicitly so coverage
+    records reflect what the model saw."""
+    if not scope.empty() or not exclude_backmatter:
+        return scope
+    skip_secs = backmatter_sections(doc, keep_sections=keep_sections)
+    if not skip_secs:
+        return scope
+    if supplied is None:
+        _, supplied = listing_with_ids(doc, scope, exclude_backmatter=True, keep_sections=keep_sections)
+    kept_secs = [s.id for s in doc.sections if s.id not in skip_secs]
+    kept_set = set(kept_secs)
+    extra_items = [f.id for f in [*doc.figures, *doc.tables] if f.id in supplied and f.section not in kept_set]
+    return Scope(sections=kept_secs, items=extra_items)
 
 
 def float_number(label: str) -> str | None:
@@ -286,33 +330,32 @@ def mentions(text: str, kind: str | None) -> list[str]:
     return re.findall(_MENTION.get(kind or "", r"(?!x)x"), text, re.I)
 
 
-def listing(doc: Document, scope: Scope | None = None, with_tables: bool = True, *, exclude_backmatter: bool = False) -> str:
+def listing(doc: Document, scope: Scope | None = None, with_tables: bool = True, *,
+            exclude_backmatter: bool = False, keep_sections: set[str] | None = None) -> str:
     """Readable text with every referenceable id in brackets."""
-    return listing_with_ids(doc, scope, with_tables, exclude_backmatter=exclude_backmatter)[0]
+    return listing_with_ids(doc, scope, with_tables, exclude_backmatter=exclude_backmatter, keep_sections=keep_sections)[0]
 
 
-def listing_with_ids(doc: Document, scope: Scope | None = None, with_tables: bool = True, *, exclude_backmatter: bool = False) -> tuple[str, set[str]]:
+def listing_with_ids(doc: Document, scope: Scope | None = None, with_tables: bool = True, *,
+                     exclude_backmatter: bool = False, keep_sections: set[str] | None = None) -> tuple[str, set[str]]:
     """The listing and the ids it shows: the passages a model given this text can cite, including the figures and
     tables added because the scoped text mentions them, and their captions. When ``exclude_backmatter`` is True and
-    ``scope`` is empty, administrative/reference sections are omitted if other sections remain."""
+    ``scope`` is empty, standalone administrative/reference sections (except ``keep_sections``) are omitted if other
+    sections remain; any figure or table mentioned by the kept text is still retained."""
     scope = scope or Scope()
     want_sec = set(scope.sections)
     want = set(scope.items)
     whole = scope.empty()
-    skip_secs: set[str] = set()
-    if whole and exclude_backmatter:
-        candidates = {s.id for s in doc.sections if is_backmatter(s.title)}
-        if len(candidates) < len(doc.sections):
-            skip_secs = candidates
+    skip_secs = backmatter_sections(doc, keep_sections=keep_sections) if (whole and exclude_backmatter) else set()
 
     def in_scope(item_id: str) -> bool:
         if whole:
             return not skip_secs or doc.section_of(item_id) not in skip_secs
         return item_id in want or doc.section_of(item_id) in want_sec
 
-    # Figures and tables the in-scope text mentions ("Fig 3", "Table 2") are shown too, wherever they are.
+    # Figures and tables the kept text mentions ("Fig 3", "Table 2") are shown too, even if assigned to a skipped section.
     mentioned: set[str] = set()
-    if not whole:
+    if not whole or skip_secs:
         text = " ".join(s.text for sec in doc.sections for p in sec.paragraphs for s in p.sentences if in_scope(s.id))
         for f in [*doc.figures, *doc.tables]:
             if (n := float_number(f.label)) and any(n == m for m in mentions(text, ref_kind(f.id))):
@@ -335,7 +378,8 @@ def listing_with_ids(doc: Document, scope: Scope | None = None, with_tables: boo
             if ps:
                 lines.append("\n" + "\n".join(f"[{s.id}] {s.text}" for s in ps))
                 ids.update(s.id for s in ps)
-    floats = [f for f in [*doc.figures, *doc.tables] if (whole and f.section not in skip_secs) or shown(f.id) or any(shown(c.id) for c in f.caption)]
+    floats = [f for f in [*doc.figures, *doc.tables]
+              if (whole and (f.section not in skip_secs or f.id in mentioned)) or (not whole and (shown(f.id) or any(shown(c.id) for c in f.caption)))]
     if floats:
         lines.append("\n## Figures and tables")
     for f in floats:

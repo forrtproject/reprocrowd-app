@@ -21,7 +21,7 @@ from pydantic import BaseModel, ValidationError
 from .. import llm
 from ..cycles import find_cycle
 from ..errors import invalid, pydantic_errors
-from ..extractions import Scope, check_scope, listing_with_ids
+from ..extractions import Scope, check_scope, effective_scope, listing_with_ids
 from ..package import Package
 from ..schemas.common import LlmCall
 from ..schemas.curation import ActionLlmItem, BundledTargetLlmItem, BundleLlmItem, Rejected, TargetLlmItem
@@ -52,6 +52,8 @@ class Extracted:
     candidates: list[Candidate]  # in the answer's order
     #: The bundles the candidates are in (as BundleLlmItem), in the answer's order; empty when the recipe doesn't group items.
     bundles: list[Candidate] = field(default_factory=list)
+    #: The effective scope shown to the model (records kept sections/floats when unscoped backmatter exclusion omitted sections).
+    scope: Scope = field(default_factory=Scope)
 
     @property
     def items(self) -> list[BaseModel]:
@@ -91,6 +93,7 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
 
     Raises the errors of ``llm.run``, and ``llm_output_invalid`` when the answer isn't JSON or its adapter can't read it."""
     text, supplied = prompt(recipe, doc, scope, instructions=instructions, template=template, context=context)
+    shown_scope = effective_scope(doc, scope, exclude_backmatter=True, supplied=supplied)
     common = {"profile_name": profile, "instructions": instructions, "recipe": recipe.use(template), "schema": recipe.schema,
               "model": model, "cancel": cancel}
     if isinstance(calls, Package):
@@ -108,7 +111,7 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
         raise llm.output_invalid(call, "schema", [str(e)])
     index = doc.index()
     if found.bundles is None:
-        return Extracted(recipe, call, answer, [_candidate(recipe.task, raw, name, index, supplied) for raw in found.items])
+        return Extracted(recipe, call, answer, [_candidate(recipe.task, raw, name, index, supplied) for raw in found.items], scope=shown_scope)
     bundles = _bundles(found.bundles, name, index, supplied)
     by_key = {c.item.key: c for c in bundles if c.item is not None}
     unreadable = {c.raw["key"] for c in bundles if c.item is None and isinstance(c.raw, dict) and isinstance(c.raw.get("key"), str)}
@@ -121,7 +124,7 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
             elif c.item.bundle not in by_key:
                 c.errors.append(f"bundle: no bundle {c.item.bundle!r} in the answer")
         items.append(c)
-    return Extracted(recipe, call, answer, items, bundles)
+    return Extracted(recipe, call, answer, items, bundles, scope=shown_scope)
 
 
 def _candidate(task: Task, raw: Any, name: str, index: Mapping[str, object], supplied: set[str],
