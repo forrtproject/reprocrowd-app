@@ -989,7 +989,7 @@ export interface Paper {
   selected: Check[];
   packages: Record<PackageTrack, { id: string; path: string; report: string | null } | null>;
   checks: Record<Check, {
-    status: "in_progress" | "skipped" | "blocked" | "ready" | "running" | "paused" | "stale" | "completed";
+    status: "in_progress" | "skipped" | "blocked" | "ready" | "running" | "paused" | "failed" | "interrupted" | "cancelled" | "stale" | "completed";
     detail: string;
     needs_scripts: boolean;
     coverage?: string | null;

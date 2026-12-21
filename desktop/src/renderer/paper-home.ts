@@ -12,6 +12,9 @@ const checks: { key: Check; title: string; question: string; needs: string }[] =
   { key: "recreation", title: "Recreation", question: "Can an independent analysis recover the results?", needs: "Paper and study data. The authors’ implementation stays separate." },
 ];
 
+/** Statuses that ask the person to act (paused, failed and interrupted are the automated workflow's, named as its card names them). */
+const WARN = new Set(["blocked", "stale", "paused", "failed", "interrupted"]);
+
 export function choices(selected: Check[] = ["recreation"]) {
   return `<fieldset class="track-choices"><legend>What would you like to check?</legend>
     ${checks.map(({ key, title, question, needs }) => `<label class="inline"><input name="check" type="checkbox" value="${key}" aria-describedby="hint-${key}" ${selected.includes(key) ? "checked" : ""} />
@@ -37,7 +40,7 @@ function checkCard(paper: Paper, { key, title, question, needs }: typeof checks[
   const level = badge ? { earned: "Earned", partial: "Partial", not_earned: "Not earned", not_assessed: "Not assessed" }[badge.level] : "";
   return `<article class="card check-card" data-check="${key}">
     <div><h3>${title}</h3><p>${question}</p><p class="hint">${needs}</p></div>
-    <div class="check-result"><span class="badge ${status === "blocked" || status === "stale" ? "warn-badge" : status === "ready" || badge?.level === "earned" ? "ok-badge" : ""}">${status.replace("_", " ")}</span>
+    <div class="check-result"><span class="badge ${WARN.has(status) ? "warn-badge" : status === "ready" || badge?.level === "earned" ? "ok-badge" : ""}">${status === "paused" ? "needs you" : status.replace("_", " ")}</span>
       ${level ? `<span class="small"> ${level}</span>` : ""}
       ${badge?.machine ? '<span class="small muted"> · Machine assessed</span>' : ""}
       ${badge ? `<p>${esc(badge.line)}</p>` : ""}

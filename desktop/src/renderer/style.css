@@ -254,6 +254,7 @@ dialog label.inline, .form-row label.inline { flex-direction: row; align-items: 
 dialog menu { display: flex; justify-content: flex-end; align-items: center; gap: 6px; padding: 0; margin: 12px 0 0; }
 dialog menu > .muted, dialog menu > .src-status { flex: 1; }
 dialog pre { max-height: 300px; overflow: auto; white-space: pre-wrap; font-size: 12px; background: var(--surface-1); padding: 6px; }
+.auto-output { max-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono); background: var(--surface-1); padding: 6px; margin: 4px 0 0; }
 .dlg-confirm { width: 500px; }
 .dlg-error { width: min(760px, 94vw); max-height: min(70vh, 560px); }
 .dlg-error[open] { display: flex; flex-direction: column; overflow: hidden; }

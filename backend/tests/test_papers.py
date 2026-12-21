@@ -10,6 +10,8 @@ from typer.testing import CliRunner
 from reprocrowd import cli, papers, recreation, sandbox, staging
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Registry
+from reprocrowd.schemas.automation import AutomationProblem, AutomationState
+from reprocrowd.schemas.common import now
 from test_automation import FIXTURES, client, new_package, original, post, sandboxed, settle  # noqa: F401 (fixtures)
 from test_original_code_e2e import cell, py, writes
 from test_original_code_stage1 import add_inputs, spec, target
@@ -677,3 +679,21 @@ def test_read_only_paper_displays_recorded_evidence_and_preflights_fulltext(clie
     check = papers.summary(root).checks["computational"]
     assert check.evidence and check.status == "completed" and "Read-only" in check.detail
     assert _snapshot(pkg.root) == before
+
+
+@pytest.mark.parametrize(("status", "problem", "shown", "detail"), [
+    ("failed", AutomationProblem(code="llm_call_failed", detail="the LLM command exited with 1", place="settings"), "failed",
+     "The LLM command exited with 1. Open the workflow for the command’s output; change the model profile if that is the cause, then resume."),
+    ("failed", AutomationProblem(code="run_failed", detail="The analysis run job-1 ended with status failed.", place="run"), "failed",
+     "The analysis run job-1 ended with status failed. Open the workflow for the details, then resume to try again."),
+    ("paused", AutomationProblem(code="targets_review", detail="Review the extracted targets", place="targets"), "paused",
+     "Review the extracted targets. Open the workflow to continue."),
+    ("interrupted", None, "interrupted", "The app closed while it was running. Open the workflow to resume."),
+    ("cancelled", AutomationProblem(code="automation_cancelled", detail="Cancelled by request."), "cancelled",
+     "Cancelled by request. Open the workflow to resume."),
+])
+def test_a_stopped_workflow_shows_its_own_status_and_what_to_do(status, problem, shown, detail):
+    # Not "blocked", which on the overview means something must be added first.
+    t = now()
+    state = AutomationState(mode="full", status=status, stage="targets", problem=problem, started_at=t, updated_at=t)
+    assert (papers._stopped(state).status, papers._stopped(state).detail) == (shown, detail)
