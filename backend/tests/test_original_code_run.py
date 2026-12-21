@@ -468,7 +468,9 @@ def test_cancel_parallel_repeats_stops_both_children(portable, pkg_a, tmp_path):
         assert not jobs._active_procs
 
 
-def test_collect_skips_rehashing_unchanged_baseline_and_catches_immediate_overwrite(tmp_path, monkeypatch):
+def test_collect_detects_same_size_preserved_mtime_overwrite(tmp_path):
+    """P1 #6: Track A artifact collection always hashes workspace files, catching same-size preserved-mtime overwrites."""
+    import os
     from reprocrowd import original_code_run
     from reprocrowd.schemas.jobs import EntrypointRunRecord
 
@@ -481,25 +483,46 @@ def test_collect_skips_rehashing_unchanged_baseline_and_catches_immediate_overwr
     log_path = tmp_path / "step.log"
     log_path.write_text("ok\n")
 
-    baseline = original_code_run._Baseline()
-    for name in ("big.csv", "out.txt"):
-        p = workspace / name
-        baseline[name] = original_code_run._digest(p)
-        baseline.stats[name] = original_code_run._safe_stat_sig(p)
+    baseline = {
+        "big.csv": original_code_run._digest(unchanged),
+        "out.txt": original_code_run._digest(modified),
+    }
 
-    # Immediately overwrite out.txt with the exact same byte length
+    # Overwrite out.txt with the exact same byte length AND restore its original mtime_ns.
+    st = modified.lstat()
     modified.write_text("bbbb")
-    hashed: list[str] = []
-    real_digest = original_code_run._digest
+    os.utime(modified, ns=(st.st_atime_ns, st.st_mtime_ns))
 
-    def spy_digest(path):
-        hashed.append(path.name)
-        return real_digest(path)
-
-    monkeypatch.setattr(original_code_run, "_digest", spy_digest)
     step = EntrypointRunRecord(id="E01", path="inputs/a.py", staged_path="a.py", runner="python_script", status="succeeded")
     nxt = original_code_run._collect(workspace, baseline, set(baseline.values()), tmp_path / "art", log_path, step)
-    assert "big.csv" not in hashed
-    assert "out.txt" in hashed
+    assert "big.csv" not in step.artifacts
     assert "out.txt" in step.artifacts
+    assert (tmp_path / "art/out.txt").read_text() == "bbbb"
     assert nxt["big.csv"] == baseline["big.csv"] and nxt["out.txt"] != baseline["out.txt"]
+
+
+def test_parallel_track_a_repeats_propagate_contextvars(portable, pkg_a, tmp_path, monkeypatch):
+    """P2 #10: Track A parallel repeat workers receive copied ContextVars (including config.using settings)."""
+    import contextvars
+    from reprocrowd import config, original_code_run, staging
+
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "from pathlib import Path\nPath('res.csv').write_text('n\\n42\\n')\n"})
+    custom_cfg = config.settings().model_copy(deep=True)
+    marker: contextvars.ContextVar[str] = contextvars.ContextVar("test_track_a_marker", default="unset")
+    seen: list[tuple[str, bool]] = []
+    real_empty = staging.empty
+
+    def spy_empty(pkg):
+        seen.append((marker.get(), config.settings() is custom_cfg))
+        return real_empty(pkg)
+
+    monkeypatch.setattr(staging, "empty", spy_empty)
+    with config.using(custom_cfg):
+        token = marker.set("custom-track-a-context")
+        try:
+            started = original_code_run.start(pkg_a, runs=2, allow_unconfined=True)
+        finally:
+            marker.reset(token)
+    job = jobs.wait(pkg_a, started.id, timeout=60)
+    assert job.status == "succeeded", job
+    assert seen == [("custom-track-a-context", True), ("custom-track-a-context", True)]

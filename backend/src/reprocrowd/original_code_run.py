@@ -1,6 +1,7 @@
 """Copy-first execution and declarative extraction for original-code packages."""
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import os
@@ -99,14 +100,6 @@ def _digest(path: Path) -> str:
     return f"sha256:{sha256_file(path)}"
 
 
-class _Baseline(dict[str, str]):
-    """Workspace path -> sha256 digest, carrying stat signatures for unchanged baseline files."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.stats: dict[str, tuple[int, int, int]] = {}
-
-
 def _copy_hashed(source: Path, destination: Path) -> str:
     """Copy a regular file and compute its sha256 in a single read/write pass."""
     h = hashlib.sha256()
@@ -117,21 +110,9 @@ def _copy_hashed(source: Path, destination: Path) -> str:
     return f"sha256:{h.hexdigest()}"
 
 
-def _safe_stat_sig(path: Path) -> tuple[int, int, int]:
-    """Ensure a freshly staged file's mtime precedes any immediate write, preventing coarse-clock collisions."""
-    st = path.lstat()
-    if abs(time.time_ns() - st.st_mtime_ns) < 2_000_000_000:
-        try:
-            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns - 2_000_000_000))
-            st = path.lstat()
-        except OSError:
-            pass
-    return (st.st_size, st.st_mtime_ns, st.st_ino)
-
-
 def _stage(pkg: Package, workspace: Path, staged: dict[str, str], expected: dict[str, str],
-           patched: dict[str, bytes], ctx: jobs.JobContext) -> _Baseline:
-    hashes = _Baseline()
+           patched: dict[str, bytes], ctx: jobs.JobContext) -> dict[str, str]:
+    hashes: dict[str, str] = {}
     for src, name in staged.items():
         if status := ctx.stop_status():
             raise jobs.JobStopped(status)
@@ -154,7 +135,6 @@ def _stage(pkg: Package, workspace: Path, staged: dict[str, str], expected: dict
             if actual != expected[src]:
                 raise ValueError(f"{src} differs from its manifest hash.")
         hashes[name] = actual
-        hashes.stats[name] = _safe_stat_sig(destination)
     return hashes
 
 
@@ -206,19 +186,9 @@ def _collect(workspace: Path, baseline: dict[str, str], staged_hashes: set[str],
         total += len(data)
 
     copy("stdout.log", log_path)
-    prev_stats: dict[str, tuple[int, int, int]] = getattr(baseline, "stats", {})
-    now_ns = time.time_ns()
-    current = _Baseline()
+    current: dict[str, str] = {}
     for rel, path in _workspace_files(workspace):
-        st = path.lstat()
-        sig = (st.st_size, st.st_mtime_ns, st.st_ino)
-        if rel in baseline and prev_stats.get(rel) == sig:
-            digest = baseline[rel]
-            current.stats[rel] = sig
-        else:
-            digest = _digest(path)
-            if abs(now_ns - st.st_mtime_ns) >= 2_000_000_000:
-                current.stats[rel] = sig
+        digest = _digest(path)
         current[rel] = digest
         # stdout.log is reserved for the backend's per-step stream.
         if digest != baseline.get(rel) and rel.split("/", 1)[0].casefold() != "stdout.log" and _safe_artifact(rel):
@@ -349,9 +319,9 @@ print(json.dumps(result))
             return preserved, r_ver, vers, gh
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            pandoc_fut = pool.submit(drivers.check_pandoc, base)
-            py_fut = pool.submit(probe_python)
-            r_fut = pool.submit(probe_r)
+            pandoc_fut = pool.submit(contextvars.copy_context().run, drivers.check_pandoc, base)
+            py_fut = pool.submit(contextvars.copy_context().run, probe_python)
+            r_fut = pool.submit(contextvars.copy_context().run, probe_r)
             pandoc = pandoc_fut.result()
             py_preserved, python_version, py_versions = py_fut.result()
             r_preserved, r_version, r_versions, r_github = r_fut.result()
@@ -980,8 +950,8 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
 
                         try:
                             with ThreadPoolExecutor(max_workers=2) as pool:
-                                fut1 = pool.submit(run_one, repeats[0], ctx1, ctx2)
-                                fut2 = pool.submit(run_one, repeats[1], ctx2, ctx1)
+                                fut1 = pool.submit(contextvars.copy_context().run, run_one, repeats[0], ctx1, ctx2)
+                                fut2 = pool.submit(contextvars.copy_context().run, run_one, repeats[1], ctx2, ctx1)
                                 err1 = err2 = None
                                 staged1 = staged2 = None
                                 try:
