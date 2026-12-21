@@ -461,6 +461,9 @@ def console_selections(kind: str, selector: dict[str, Any]) -> list[ConsoleSelec
     return found
 
 
+_NON_SCALAR_KINDS = ("csv_table", "tsv_table", "xlsx_table", "table_cells", "categorical_predicate", "figure_file")
+
+
 class ExtractionMapping(Model):
     """How to extract a target from an entrypoint's output using selectors or a fixed predicate."""
 
@@ -486,6 +489,18 @@ class ExtractionMapping(Model):
     target_freeze_sha256: str | None = Field(default=None, description="set by the server: the frozen targets the confirmation was given for")
     mapping_fingerprint: str | None = Field(default=None, description="set by the server: hash of everything a confirmation covers")
 
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
+        schema = handler(core_schema)
+        mapping = handler.resolve_ref_schema(schema)
+        mapping["allOf"] = [
+            {"if": {"properties": {"kind": {"enum": list(_NON_SCALAR_KINDS)}}},
+             "then": {"properties": {"reversed_contrast": {"type": "null"}}}},
+            {"if": {"properties": {"kind": {"const": "table_cells"}}},
+             "then": {"properties": {"selector": handler(TableCellsSelector.__pydantic_core_schema__)}}},
+        ]
+        return schema
+
     @field_validator("artifact_relpath")
     @classmethod
     def _artifact(cls, v: str) -> str:
@@ -499,7 +514,7 @@ class ExtractionMapping(Model):
 
     @model_validator(mode="after")
     def _selector_and_specification(self):
-        if self.reversed_contrast and self.kind in {"csv_table", "tsv_table", "xlsx_table", "table_cells", "categorical_predicate", "figure_file"}:
+        if self.reversed_contrast and self.kind in _NON_SCALAR_KINDS:
             raise ValueError("reversed_contrast belongs on a numeric mapping or individual table_cells addresses")
         if self.kind in SELECTOR_MODELS:
             SELECTOR_MODELS[self.kind].model_validate(self.selector)
@@ -547,7 +562,7 @@ class Blocker(Model):
 class OriginalCodeSpec(Model):
     """original_code.json"""
 
-    schema_version: Literal["1.1"] = "1.1"
+    schema_version: Literal["1.2"] = "1.2"
     author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
     staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
     source_bundle: SourceBundle

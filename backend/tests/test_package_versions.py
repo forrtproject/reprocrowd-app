@@ -738,11 +738,12 @@ def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, vers
     assert before == _snapshot(root)
 
 
-def test_historical_mappings_open_without_a_direction_change(client, tmp_path):
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_historical_mappings_open_without_a_direction_change(client, tmp_path, version):
     root = tmp_path / "historical"
     pid = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
-    sample = VERSIONS / "original-code-1.0" / "original_code.json"
-    frozen = BACKEND / FROZEN / "original-code" / "1.0.schema.json"
+    sample = VERSIONS / f"original-code-{version}" / "original_code.json"
+    frozen = BACKEND / FROZEN / "original-code" / f"{version}.schema.json"
     Draft202012Validator(json.loads(frozen.read_bytes())).validate(json.loads(sample.read_bytes()))
     shutil.copyfile(sample, root / sample.name)
     _set(root / "datapackage.json", lambda m: m["resources"].append({
@@ -753,5 +754,5 @@ def test_historical_mappings_open_without_a_direction_change(client, tmp_path):
     before = _snapshot(root)
     assert client.get(f"/v1/packages/{pid}").json()["version"]["access"] == "read_only"
     spec = client.get(f"/v1/packages/{pid}/original-code").json()
-    assert spec["mappings"][0].get("reversed_contrast") is None
+    assert spec["mappings"][0].get("reversed_contrast") == json.loads(sample.read_bytes())["mappings"][0].get("reversed_contrast")
     assert _snapshot(root) == before

@@ -682,10 +682,7 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
         elif t.type == "number" and SIGN_NOTE in (row.note or ""):
             notes.append(SIGN_NOTE)
         if notes:
-            if d.status in ("verified", "verified_within_rounding") and reason == d.reason and not bound:
-                reason = " ".join(notes)
-            else:
-                reason = " ".join([reason, *notes])
+            reason = " ".join([reason, *notes])
     if suggestion:
         reason = f"{reason} Suggested by the assistant, not reviewed: {suggestion.code} ({public_text(c.pkg, suggestion.detail)})."
     judge: Judgement | None = None
@@ -804,6 +801,11 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
             if earlier:
                 first = {e["id"]: EntrypointRunRecord.model_validate(e) for e in runs[0]["entrypoints"]}
                 recovered = {target: first[step] for target, step in earlier.items()}
+            by_id = {t.id: t for t in targets}
+            for mapping in spec.mappings:
+                if mapping.target_id in extractions and extractions[mapping.target_id]["ok"]:
+                    if errors := original_code.contrast_errors(mapping, by_id.get(mapping.target_id)):
+                        raise ValueError(errors[0])
             reversals = original_code.reversals(spec)
             outputs = {o.id: reverse_number(o) if o.id in reversals else o for o in found_outputs}
             if pkg.path(RESULTS).is_file():  # never comparison.json, whose settings are the caller's

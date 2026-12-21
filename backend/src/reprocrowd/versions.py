@@ -55,8 +55,8 @@ def _read_vetting(name: str, *, legacy: bool) -> Reader:
 # schema name → older version → reader that shows a file of that version as the current model, in memory only
 READERS: dict[str, dict[str, Reader]] = {
     "datapackage": {"1.0": _datapackage_1_0},
-    "original-code": {"1.0": lambda data: SCHEMAS["original-code"].model.model_validate(
-        {**data, "schema_version": "1.1"}, context={"stored": True})},
+    "original-code": {v: lambda data: SCHEMAS["original-code"].model.model_validate(
+        {**data, "schema_version": "1.2"}, context={"stored": True}) for v in ("1.0", "1.1")},
     # Historical report artifacts are shown verbatim with their archived HTML. Validation uses
     # their bundled JSON Schemas. Never reinterpret an old grade under the current policy.
     "verdict": {v: RootModel[dict[str, Any]].model_validate for v in ("1.0", "2.0")},

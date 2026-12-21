@@ -283,12 +283,24 @@ def known_targets(pkg: Package, frozen: ResultsSchema | None) -> set[str]:
             {t.id for t, _ in Curation(pkg, "targets").effective()})
 
 
-def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list[str]]:
-    """The answers each categorical target chooses among, if it lists them: the frozen ones, or before freezing the curated
-    ones. The frozen results leave disabled targets out, which keep their mappings, so theirs come from the curation."""
+def mapping_targets(pkg: Package, frozen: ResultsSchema | None) -> dict[str, Target]:
+    """Frozen targets when available. Disabled targets keep their mappings, so read theirs from the curation."""
     curated = [t for t, _ in Curation(pkg, "targets").effective(include_disabled=True)]
     targets = [*frozen.results, *(t for t in curated if t.id in set(frozen.disabled_targets))] if frozen else curated
-    return {t.id: t.options for t in targets if t.options}
+    return {t.id: t for t in targets}
+
+
+def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list[str]]:
+    return {t.id: t.options for t in mapping_targets(pkg, frozen).values() if t.options}
+
+
+def contrast_errors(x: ExtractionMapping, target: Target | None) -> list[str]:
+    """Check declared statistics against the target, without returning any reported values to the assistant."""
+    if target and (x.reversed_contrast or (x.kind == "table_cells" and any(
+            cell and cell.get("reversed_contrast") for row in x.selector["cells"] for cell in row))):
+        if not extractor.compatible(target, x):
+            return [f"mapping {x.target_id}: reverse only signed estimates, t, z or interval limits with compatible labels"]
+    return []
 
 
 def option_errors(x: ExtractionMapping, options: list[str] | None) -> list[str]:
@@ -513,7 +525,10 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
         known = known_targets(pkg, frozen)
         before = load_spec(pkg)
         # before anything is written: a refused save doesn't freeze the targets either
-        errors = _reference_errors(pkg, spec, staged, known) + label_errors(spec, target_options(pkg, frozen), before)
+        by_id = mapping_targets(pkg, frozen)
+        options = {t.id: t.options for t in by_id.values() if t.options}
+        errors = _reference_errors(pkg, spec, staged, known) + label_errors(spec, options, before)
+        errors += [error for x in spec.mappings for error in contrast_errors(x, by_id.get(x.target_id))]
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
         if frozen is None and known and not within_job:

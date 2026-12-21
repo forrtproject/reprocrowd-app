@@ -1,5 +1,8 @@
 """Direction comes from labels in the mapping. Raw extraction evidence always stays in code order."""
+import json
+
 import pytest
+from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from reprocrowd import original_code
@@ -8,10 +11,11 @@ from reprocrowd.extractor import compatible
 from reprocrowd.schemas.comparison import CompareSettings
 from reprocrowd.schemas.curation import Target
 from reprocrowd.schemas.exports import OutputResult
-from reprocrowd.schemas.original_code import ExtractionMapping
+from reprocrowd.schemas.original_code import ExtractionMapping, OriginalCodeSpec
 from test_original_code_e2e import claim, confined, py, report, verdict_of, writes  # noqa: F401
 from test_original_code_run import configure, run_job
 from test_original_code_stage1 import mapping, pkg_a, target  # noqa: F401
+from test_track_a_assist import assist, ok  # noqa: F401
 
 REVERSE = {"code_label": "B − A", "paper_wording": "A compared with B", "statistic": "estimate"}
 NOTE = "The code prints this contrast the other way round (B − A)."
@@ -48,6 +52,8 @@ def test_opposite_directions_require_a_declaration(confined, pkg_a, tmp_path, de
     assert expected_note in results
     assert str(pkg_a.read_json("outputs/results.json")["results"][0]["value"]) == "-0.459"
     if declared:
+        assert "Equal to the printed value." in claim(v)["reason"]
+        assert "Equal to the printed value." not in results  # raw code column keeps the opposite sign
         assert "2.00%" not in results and "0.45%" not in results
         assert rows[0]["deviation"] == 0
         assert [c["status"] for c in v["claims"][:3]] == ["verified", "verified_within_rounding", "verified_within_rounding"]
@@ -72,6 +78,9 @@ def test_reversed_derived_value_and_table(confined, pkg_a, tmp_path):
     assert claim(v)["status"] == "verified_within_rounding" and NOTE in claim(v)["reason"]
     assert claim(v, "T002")["status"] == "failed_verification" and "Only the sign differs" in claim(v, "T002")["reason"]
     report(confined, url)
+    html = pkg_a.path("report.html").read_text()
+    assert NOTE in html and f"not produced by the code: {NOTE}" not in html
+    assert "not produced by the code: Only the sign" not in html
     derived, table = pkg_a.read_json("comparison.json")["rows"]
     assert "[0.458, 0.46]" in derived["reproduced_text"]
     assert [c["status"] for c in table["cells"][0]] == ["match", "match", "match", "deviation"]
@@ -86,8 +95,68 @@ def test_only_signed_statistics_can_be_reversed_and_the_reason_is_bound_to_revie
         with pytest.raises(ValidationError):
             ExtractionMapping.model_validate(scalar(1, "d") | {"reversed_contrast": REVERSE | invalid})
 
-    for role in ("p_value", "se", "F"):
+    for role in ("p_value", "se", "F", "F statistic", "p-value", "standard error", "Std. Error"):
         assert not compatible(Target.model_construct(type="number", role=role), signed)
+        assert not compatible(Target.model_construct(type="number", role=None, description=role), signed)
+        assert not compatible(Target.model_construct(type="number", role=None), ExtractionMapping.model_validate(scalar(1, role, "t")))
+
+
+def test_assistant_admits_only_signed_reversals_without_seeing_reported_values(confined, assist, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="d,other\n-0.459,0.01\n")}, entrypoints=[py()],
+                       mappings=[], targets=[target("0.459", description="A compared with B"), target("0.013257", description="p-value")])
+    assist()
+    prompt = confined.post(url + "/jobs:preview", json={"type": "original_code_assist", "profile": "test"}).json()["prompt"]
+    assert "reversed_contrast" in prompt and "0.459" not in prompt and "0.013257" not in prompt
+    mappings = [scalar(1, "d", "estimate"), scalar(2, "other", "estimate")]
+    edit = ("s = json.loads(Path('original_code.json').read_text())\ns['mappings'] = json.loads(" + repr(json.dumps(mappings)) + ")\n"
+            "Path('original_code.json').write_text(json.dumps(s))")
+    rejected, = ok(assist(edit))["rejected"]
+    assert "mapping T002 dropped" in rejected and "0.013257" not in rejected
+    spec = confined.get(url + "/original-code").json()
+    kept, = spec["mappings"]
+    assert kept["target_id"] == "T001" and kept["reversed_contrast"] == REVERSE
+    assert confined.put(url + "/original-code", json=spec | {"mappings": mappings}).status_code == 422
+
+
+def test_only_unsigned_statistic_labels_block_a_signed_mapping(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="d\n-0.459\n")}, mappings=[scalar(1, "d", "estimate")],
+                       targets=[target("0.459", description="Treatment estimate; standard error reported separately.")])
+    spec = confined.get(url + "/original-code").json()
+    for kind, selector in [("json_pointer", {"pointer": "/test/p_value"}), ("rds_path", {"path": [{"key": "SE"}]}),
+                           ("rds_path", {"steps": [{"key": "frame"}, {"row": "d", "col": "F"}]})]:
+        bad = mapping(kind=kind, selector=selector, reversed_contrast=REVERSE)
+        assert confined.put(url + "/original-code", json=spec | {"mappings": [bad]}).status_code == 422
+    assert confined.get(url + "/original-code").json() == spec
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
+
+
+def test_declared_table_statistic_cannot_override_unsigned_labels():
+    for source, paper in [("p", "Value"), ("Statistic", "F statistic"), ("SE", "Estimate"), ("column", "p-value")]:
+        address = {"row": 1, "col": source, "reversed_contrast": REVERSE}
+        m = ExtractionMapping.model_validate(mapping(kind="table_cells", selector={"cells": [[address]], "omit_header": True}))
+        t = Target.model_validate(target([[paper], ["0.459"]], type="table") | {"id": "T001"})
+        assert not compatible(t, m)
+        assert original_code.contrast_errors(m, t)
+
+
+def test_schema_checks_signed_mappings_and_each_table_address():
+    defs = OriginalCodeSpec.model_json_schema()["$defs"]
+    validator = Draft202012Validator({"$defs": defs, **defs["ExtractionMapping"]})
+    signed = scalar(1, "d", "estimate")
+    validator.validate(signed)
+    for kind in ("categorical_predicate", "figure_file", "csv_table", "table_cells"):
+        assert not validator.is_valid(signed | {"kind": kind})
+    for statistic in ("estimate", "upper", "F", "p", "SE", None):
+        rev = REVERSE | {"statistic": statistic}
+        if statistic is None:
+            del rev["statistic"]
+        cell = {"row": 0, "col": 1, "reversed_contrast": rev}
+        mapped = mapping(kind="table_cells", selector={"cells": [[cell]]})
+        assert validator.is_valid(mapped) == (statistic in {"estimate", "upper"})
+        if not validator.is_valid(mapped):
+            with pytest.raises(ValidationError):
+                ExtractionMapping.model_validate(mapped)
 
 
 def test_sign_diagnostic_respects_precision_and_bounds():
