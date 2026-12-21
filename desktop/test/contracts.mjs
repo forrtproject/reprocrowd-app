@@ -8,6 +8,12 @@ async function load(file) {
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
 globalThis.window = { reprocrowd: {} };
+{
+  const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
+  const panel = new AutomationPanel({ originalCode: false });
+  panel.state = { status: 'running', stage: 'correction' };
+  assert.match(panel.html(), /id="auto-show" data-step="4">Show progress/);
+}
 const { statusBadge } = await load('src/renderer/repro/jobs.ts');
 const agent = { type: 'original_code_assist', status: 'succeeded', request: { model: 'sonnet' } };
 assert.match(statusBadge({ ...agent, model_used: 'claude-sonnet-5-5' }), /claude-sonnet-5-5 \(requested sonnet\)/);

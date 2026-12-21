@@ -136,10 +136,10 @@ export class AutomationPanel {
     if (s?.status === "running") {
       const job = s.job ? ` <span class="muted small">job ${esc(s.job)}</span>` : "";
       // the installation shows in the Run step, or for the authors' code in the Original code step
-      const where = s.stage === "codegen" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
+      const where = s.stage === "codegen" || s.stage === "correction" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
       return `<div class="card auto-card" id="auto-card">${head}
         <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
-        <div class="auto-actions">${where !== undefined ? `<button id="auto-show">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
+        <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
       </div>`;
     }
     if (s && s.status !== "completed") {
@@ -188,8 +188,7 @@ export class AutomationPanel {
       this.act("Cancelling the automated workflow", async () => { await pkg.post("/automation:cancel", {}); await this.load(); }));
     body.querySelector("#auto-discard")?.addEventListener("click", () =>
       this.act("Discarding the automated workflow", async () => { await pkg.del("/automation"); await this.load(); }));
-    body.querySelector<HTMLButtonElement>("#auto-go")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLButtonElement).dataset.step)));
-    body.querySelector("#auto-show")?.addEventListener("click", () => this.w.go(this.state?.stage === "run" ? 5 : 4));
+    body.querySelector<HTMLButtonElement>("#auto-go, #auto-show")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLButtonElement).dataset.step)));
     body.querySelector("#auto-report")?.addEventListener("click", () => this.w.go(6));
   }
 }
