@@ -1412,7 +1412,7 @@ def test_measured_and_printed_bounds_are_distinguished_in_the_verdict(confined, 
 
     code = writes(report__html="<pre>\np = &lt;2.2e-16\n</pre>\n", result__csv="n\n<.01\n",
                   table__csv='p,limit\n<.0001,>10\n', combined__csv='test\n"3.0 (p < .0001)"\n')
-    targets = [target("<.001"), target("<.001"), target(">.001"), target(".01"),
+    targets = [target("<.001"), target("<.001", unit="%"), target(">.001"), target(".01"),
                target([["p", "limit"], ["<.001", "≥10"]], type="table"),
                target([["p", "limit"], ["<.001", ">11"]], type="table"),
                target([["test"], ["3.0 (p < .001)"]], type="table")]

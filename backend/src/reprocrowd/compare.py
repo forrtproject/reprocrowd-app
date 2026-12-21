@@ -339,8 +339,8 @@ def _scalar_bound(t: Target, out: OutputResult) -> bool:
     if (t.unit or "").strip().lower() in _PERCENT:
         if out.unit == "proportion":
             observed = replace(observed, value=_as_percent(observed.value))
-        elif unit_ambiguous(t, out):
-            return False
+        elif out.unit is None and 0 < observed.value.copy_abs() <= 1:
+            return False  # A bound at this scale could be in proportions or percentage points.
     expected = parse_printed(t.printed if t.printed is not None else repr(t.expected), t.comparator)
     return implies_bound(expected, observed)
 
@@ -351,12 +351,9 @@ def unit_ambiguous(t: Target, out: OutputResult) -> bool:
     if (t.unit or "").strip().lower() not in _PERCENT or out.unit is not None:
         return False
     try:
-        printed = parse_printed(out.value)
+        value = reproduced_decimal(out.value)
     except ValueError:
-        return False  # not a number at all: the comparison reports it unparsable
-    if printed.comparator == "~":
-        return False
-    value = printed.value
+        return False  # Only measured values can trigger a request to clarify a mapping.
     return 0 < value.copy_abs() <= 1 or (value == 0 and out.interval is not None and Decimal(out.interval[0]) != Decimal(out.interval[1]))
 
 
