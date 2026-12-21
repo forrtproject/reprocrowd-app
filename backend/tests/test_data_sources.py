@@ -105,13 +105,16 @@ def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
     steps = scripts.resolve_plan(package).steps
     assert [s.depends_on for s in steps if s.kind == "transform"] == [["L01"], ["L02"]]
     assert client.patch(url + "/actions/A01", json={"inputs": []}).status_code == 200
-    first, other = scripts.resolve_plan(package).steps[:2]
+    first, other, unnamed = scripts.resolve_plan(package).steps[:3]
     assert first.inputs == ["inputs/right.csv"] and other.inputs == ["inputs/left.csv"]
+    assert unnamed.depends_on == [first.id]
     assert "least processed" in other.summary
     assert client.patch(url + "/actions/A02", json={"inputs": []}).status_code == 200
-    loads = [s for s in scripts.resolve_plan(package).steps if s.kind == "load"]
+    steps = scripts.resolve_plan(package).steps
+    loads = [s for s in steps if s.kind == "load"]
     assert len(loads) == 1 and "least processed" in loads[0].summary
     assert loads[0].inputs == ["inputs/left.csv", "inputs/right.csv"]
+    assert steps[1].depends_on == [loads[0].id]
 
 
 def test_preparation_supersedes_shipped_file_in_both_repeats(confined, pkg_a, tmp_path):
