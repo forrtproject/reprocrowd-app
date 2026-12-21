@@ -641,7 +641,7 @@ def test_path_portability_names_the_input_by_its_package_path(rep):
     assert r.json()["target_input_resource"] == names["data/survey.csv"] and r.json()["status"] == "approved"
     wrong = client.post(url, json={"target_file": "inputs/proj/main.R", "category": "path_portability", "rationale": "absolute path",
                                    "edits": [edit_line(pkg, "main.R", 3, GOOD)], "target_input_resource": "inputs/proj/data/none.csv"})
-    assert wrong.status_code >= 400 and "resource name or its package path" in wrong.text
+    assert wrong.status_code == 422 and wrong.json()["code"] == "invalid_reference" and "resource name or its package path" in wrong.json()["detail"]
 
 
 @pytest.mark.parametrize("file,line,text,resource,kw", [
