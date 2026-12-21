@@ -621,7 +621,7 @@ def codegen(pkg: str, profile: Optional[str] = typer.Option(None, help="agent pr
                                        "(--no-blind is recorded as not blinded; revisions are never blinded)")):
     """Let the coding agent implement the master script's TODO(LLM): markers (a job)."""
     job = call("POST", f"/packages/{pkg}/jobs", {"type": "codegen", "profile": profile, "allow_exec": exec_, "instructions": instructions,
-                                                 "blind": blind})
+                                                 "blind": blind}, timeout=300)
     if not follow_:
         out(job)
         return
@@ -1023,6 +1023,7 @@ def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extracti
 
 
 _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
+              "Recreation may correct the generated script once and repeat both runs. "
               "Computational may apply unreviewed AI repairs and translations and install their dependencies. "
               "Without OS isolation, staged code can still access files on this computer.")
 
