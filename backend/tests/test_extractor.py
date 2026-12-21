@@ -7,7 +7,7 @@ import zipfile
 import pytest
 from PIL import Image
 
-from reprocrowd import sandbox
+from reprocrowd import extractor, sandbox
 from reprocrowd.extractor import extract
 
 
@@ -129,6 +129,24 @@ def test_log_regex_unique_line(tmp_path, lines, error):
     if not error:
         assert outcome.ok and outcome.value == 0.25 and outcome.raw_token == "0.2500"
     assert lookup(tmp_path, "result.log", "log_regex", pattern=r"R2 = ([0-9.]+)").error_code == "invalid_selector"
+
+
+def test_log_regex_deadline_allows_a_slow_start_but_stops_a_runaway(tmp_path):
+    (tmp_path / "result.log").write_text("R2 = 0.2500\n")
+    mapping = {"artifact_relpath": "result.log", "kind": "log_regex", "selector": {"pattern": r"^R2 = (?P<value>[0-9.]+)$"}}
+    deadlines = []
+
+    def slow_start(argv, **kwargs):  # a busy computer: only the deadline the child gets matters here
+        deadlines.append(kwargs["timeout"])
+        return subprocess.run(argv, capture_output=True, **kwargs)
+
+    assert extract(mapping, tmp_path, run_process=slow_start).value == 0.25
+    assert deadlines == [extractor.REGEX_DEADLINE_S] == [30]
+
+    def runaway(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    assert extract(mapping, tmp_path, run_process=runaway).error_code == "extraction_timeout"
 
 
 @pytest.fixture
