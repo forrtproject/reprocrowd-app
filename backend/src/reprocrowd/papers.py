@@ -62,7 +62,9 @@ CHECKS: dict[BadgeKind, Track] = {"computational": "original_code", "descriptive
 
 
 class CheckResult(BaseModel):
-    status: Literal["in_progress", "skipped", "blocked", "ready", "running", "paused", "stale", "completed"]
+    # paused, failed, interrupted and cancelled are the automated workflow's own statuses, as its card shows them.
+    status: Literal["in_progress", "skipped", "blocked", "ready", "running", "paused", "failed", "interrupted", "cancelled", "stale",
+                    "completed"]
     detail: str = ""
     needs_scripts: bool = False
     badge: Badge | None = None
@@ -316,16 +318,15 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         return check
     if record.report:
         reason = record.stale_reason or "Regenerate the report."
-        return CheckResult(status="stale", detail=reason[:1].upper() + reason[1:].rstrip(".") + ".")
+        return CheckResult(status="stale", detail=_sentence(reason))
     if not selected:
         return CheckResult(status="skipped")
-    if state and state.problem:
+    if state and (state.problem or state.status in ("failed", "interrupted", "cancelled")):
         # Resume is still required even when the user has since fixed the prerequisite.
-        if kind == "recreation" and state.problem.code == "inputs_missing" and any(
+        if kind == "recreation" and state.problem and state.problem.code == "inputs_missing" and any(
                 r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in pkg.load().by_kind("input")):
             return CheckResult(status="paused", detail="Study data added. Resume the workflow.")
-        return CheckResult(status="paused" if state.status == "paused" else "blocked",
-                           detail=f"Last stop: {state.problem.detail} Resume after addressing it.")
+        return _stopped(state)
     from . import evidence
 
     latest = evidence.latest_run(pkg)
@@ -345,6 +346,28 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
     if not m.by_kind("extraction"):
         return CheckResult(status="blocked", detail="Parse the article to extract results automatically.")
     return CheckResult(status="ready", detail="Review the inputs before starting. Execution requires permission.")
+
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    return text[:1].upper() + text[1:].rstrip(".") + "." if text else ""
+
+
+def _stopped(state: AutomationState) -> CheckResult:
+    """A stopped workflow as its own status, why it stopped, and what to do next (its card in the workflow has the details)."""
+    p = state.problem
+    if p and p.place == "settings" and (p.data.get("stderr") or p.data.get("stdout")):  # a model command that ran and failed
+        then = "Open the workflow for the command’s output; change the profile if that is the cause, then resume."
+    elif p and p.place == "settings":  # a profile that can't do the job, before any command ran
+        then = "Change the profile in the workflow or in ⚙ Settings, then resume."
+    elif state.status == "paused":
+        then = "Open the workflow to continue."
+    elif state.status == "failed":
+        then = "Open the workflow for the details, then resume to try again."
+    else:
+        then = "Open the workflow to resume."
+    why = _sentence(p.detail) if p else "The app closed while it was running." if state.status == "interrupted" else ""
+    return CheckResult(status=state.status, detail=f"{why} {then}".strip())
 
 
 def _status(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None) -> CheckResult:

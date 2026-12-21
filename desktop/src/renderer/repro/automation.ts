@@ -139,15 +139,18 @@ export class AutomationPanel {
       const where = s.stage === "codegen" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
       return `<div class="card auto-card" id="auto-card">${head}
         <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
-        <div class="auto-actions">${where !== undefined ? `<button id="auto-show">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
+        <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
       </div>`;
     }
     if (s && s.status !== "completed") {
       const p = s.problem;
       const step = p?.place ? STEP[p.place] : undefined;
       const consent = p?.code === "execution_consent_required";
+      // A failed model command: what it printed (a sandboxed CLI that couldn't start says why there). One that never started
+      // has no output; its detail names the cause.
+      const output = [p?.data.stderr, p?.data.stdout].filter((x): x is string => typeof x === "string" && !!x.trim()).join("\n").trim();
       return `<div class="card auto-card" id="auto-card">${head}
-        <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${p?.place === "settings" ? `<p class="hint">Change the profile in step 2 or 5, or in ⚙ Settings, then resume.</p>` : ""}</div>
+        <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the profile is the cause, change" : "Change"} the profile in step 2 or 5, or in ⚙ Settings, then resume.</p>` : ""}</div>
         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
         <div class="auto-actions">
           ${step !== undefined && step !== 0 ? `<button id="auto-go" data-step="${step}">Go to ${esc(this.w.steps[step].title)}</button>` : ""}
@@ -189,7 +192,7 @@ export class AutomationPanel {
     body.querySelector("#auto-discard")?.addEventListener("click", () =>
       this.act("Discarding the automated workflow", async () => { await pkg.del("/automation"); await this.load(); }));
     body.querySelector<HTMLButtonElement>("#auto-go")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLButtonElement).dataset.step)));
-    body.querySelector("#auto-show")?.addEventListener("click", () => this.w.go(this.state?.stage === "run" ? 5 : 4));
+    body.querySelector<HTMLElement>("#auto-show")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLElement).dataset.step)));
     body.querySelector("#auto-report")?.addEventListener("click", () => this.w.go(6));
   }
 }

@@ -37,9 +37,9 @@ def test_recreation_counts_exact_matches_without_figures(summary, level, line):
     assert (b.level, b.line, b.machine) == (level, line, True)
 
 
-def desc(statuses, *, code_only=(), complete=True):
+def desc(statuses, *, code_only=(), complete=True, omitted=0):
     return NS(reported_analyses=[NS(status=s) for s in statuses], code_only=[NS(kind=k) for k in code_only],
-              coverage=NS(complete=complete))
+              coverage=NS(complete=complete and not omitted, omitted=[NS()] * omitted))
 
 
 def test_descriptive_needs_every_analysis_consistent_nothing_unreported_and_full_coverage():
@@ -53,6 +53,20 @@ def test_descriptive_needs_every_analysis_consistent_nothing_unreported_and_full
     assert badges.descriptive(desc(["differs", "not_found_in_code"])).level == "not_earned"
     assert (badges.descriptive(desc([])).level, badges.descriptive(None).line) == ("not_assessed", "Not run.")
     assert badges.descriptive(desc(["consistent"])).line == "1 of 1 reported analysis described consistently with the code."
+
+
+def test_descriptive_does_not_hold_analyses_against_the_paper_when_scripts_were_left_out():
+    b = badges.descriptive(desc(["not_found_in_code"] * 3, omitted=2))
+    assert (b.level, b.line) == ("not_assessed", "None of the 3 reported analyses could be checked: 2 author scripts left out of the check "
+                                                 "may hold them.")
+    b = badges.descriptive(desc(["not_found_in_code"] * 3, omitted=2, code_only=["analysis"]))
+    assert (b.level, b.line) == ("not_assessed", "None of the 3 reported analyses could be checked: 2 author scripts left out of the check "
+                                                 "may hold them; the code holds 1 unreported analysis or variant.")
+    b = badges.descriptive(desc(["consistent", "not_found_in_code"], omitted=1))
+    assert (b.level, b.line) == ("partial", "1 of 2 reported analyses described consistently with the code; 1 not found, but 1 author script "
+                                            "left out of the check may hold it.")
+    assert badges.descriptive(desc(["differs", "not_found_in_code"], omitted=1)).level == "not_earned"
+    assert badges.descriptive(desc(["not_found_in_code"] * 3, complete=False)).level == "not_earned"  # only the paper was excerpted
 
 
 def test_every_level_has_artwork_without_ids():

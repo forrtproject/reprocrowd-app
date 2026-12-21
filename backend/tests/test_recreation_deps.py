@@ -70,7 +70,10 @@ def test_the_install_job_takes_a_recreation(client, pkg, fake):
     assert not any("install.R" in " ".join(argv) for argv, _ in i.calls)  # install.R itself never runs
 
 
-def test_a_run_reads_the_package_library_and_records_it(client, pkg):
+@pytest.mark.parametrize("staged", [False, True])
+def test_a_run_reads_the_package_library_and_records_it(client, pkg, monkeypatch, staged):
+    if staged:
+        monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "No sandbox"))
     root = package_with_targets(client, pkg)
     lib = python_library(Registry().get(pkg))
     (root / "analysis.py").write_text(
@@ -80,7 +83,16 @@ def test_a_run_reads_the_package_library_and_records_it(client, pkg):
         f"    pathlib.Path({str(lib / 'planted.py')!r}).write_text('x')\n"
         "    print('WROTE')\n"
         "except OSError:\n"
-        "    print('READ-ONLY')\n")
+        "    print('READ-ONLY')\n"
+        # renaming the library's parent away would leave a writable libs/ behind, for later runs to load from
+        "import os\n"
+        "try:\n"
+        f"    os.rename({str(lib.parent)!r}, {str(lib.parent.with_name('old'))!r})\n"
+        "except OSError:\n"
+        "    print('KEPT')\n"
+        "else:\n"
+        f"    os.rename({str(lib.parent.with_name('old'))!r}, {str(lib.parent)!r})\n"
+        "    print('RENAMED')\n")
     client.post(f"/v1/packages/{pkg}:sync")
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"])
     log = (root / job["stdout"]).read_text()
@@ -88,6 +100,7 @@ def test_a_run_reads_the_package_library_and_records_it(client, pkg):
     assert job["result"]["environment_snapshot"]["isolated_libraries"] == {"python": {"rcdemo": "1.2"}}
     if job["request"]["code_context"] in ("linux_bwrap", "macos_sandbox_exec"):
         assert "READ-ONLY" in log and not (lib / "planted.py").exists(), log
+        assert "KEPT" in log and (lib / "rcdemo").exists() and not lib.parent.with_name("old").exists(), log
 
 
 def test_bubblewrap_binds_the_libraries_read_only_after_the_package(tmp_path, monkeypatch):
