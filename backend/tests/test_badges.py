@@ -69,6 +69,9 @@ def test_descriptive_does_not_hold_analyses_against_the_paper_when_scripts_were_
     b = badges.descriptive(desc(["not_found_in_code"] * 3, omitted=2))
     assert (b.level, b.line) == ("not_assessed", "None of the 3 reported analyses could be checked: 2 author scripts left out of the check "
                                                  "may hold them.")
+    b = badges.descriptive(desc(["not_found_in_code"] * 3, omitted=2, code_only=["analysis"]))
+    assert (b.level, b.line) == ("not_assessed", "None of the 3 reported analyses could be checked: 2 author scripts left out of the check "
+                                                 "may hold them; the code holds 1 unreported analysis or variant.")
     b = badges.descriptive(desc(["consistent", "not_found_in_code"], omitted=1))
     assert (b.level, b.line) == ("partial", "1 of 2 reported analyses described consistently with the code; 1 not found, but 1 author script "
                                             "left out of the check may hold it.")

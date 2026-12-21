@@ -81,17 +81,18 @@ def descriptive(d: Descriptive | None) -> Badge:
                      line="No reported analyses were checked." if d is not None else "Not run.")
     unseen = sum(r.status == "not_found_in_code" for r in rows) if d.coverage.omitted else 0
     left_out = _n(len(d.coverage.omitted), "author script")
-    if unseen == len(rows):
-        return Badge(kind="descriptive", level="not_assessed", machine=True,
-                     line=f"None of the {_n(unseen, 'reported analysis', 'reported analyses')} could be checked: {left_out} left out of the "
-                          "check may hold them.")
-    consistent = sum(r.status == "consistent" for r in rows)
     unreported = sum(c.kind in ("analysis", "variant") for c in d.code_only)
+    extra = f"the code holds {_n(unreported, 'unreported analysis or variant', 'unreported analyses or variants')}"
+    if unseen == len(rows):
+        line = (f"None of the {_n(unseen, 'reported analysis', 'reported analyses')} could be checked: {left_out} left out of the check may "
+                "hold them")
+        return Badge(kind="descriptive", level="not_assessed", machine=True, line=line + (f"; {extra}." if unreported else "."))
+    consistent = sum(r.status == "consistent" for r in rows)
     level: BadgeLevel = ("earned" if consistent == len(rows) and not unreported and d.coverage.complete
                          else "partial" if consistent else "not_earned")
     parts = [f"{consistent} of {_n(len(rows), 'reported analysis', 'reported analyses')} described consistently with the code"]
     if unreported:
-        parts.append(f"the code holds {_n(unreported, 'unreported analysis or variant', 'unreported analyses or variants')}")
+        parts.append(extra)
     if unseen:
         parts.append(f"{unseen} not found, but {left_out} left out of the check may hold {'it' if unseen == 1 else 'them'}")
     elif not d.coverage.complete:
