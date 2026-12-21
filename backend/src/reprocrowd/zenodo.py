@@ -399,7 +399,8 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
     if v:
         based = "running the authors' own code."
         outcome = (f"<p><b>Computational verdict ({escape(v.policy)})</b> {escape(verdict_rules.headline(v))} "
-                   f"(<code>{escape(v.package_status)}</code>). {escape(v.reason)}</p>")
+                   f"(<code>{escape(v.package_status)}</code>). {escape(v.reason)} This check concerns computational reproducibility "
+                   "and does not establish the study's validity.</p>")
         holds = ("frozen targets, entrypoints (<code>original_code.json</code>), any disclosed repairs or translations "
                  "(<code>REPRODUCTION-NOTES.txt</code>) with a patch any reader can apply to the authors' files (<code>repairs/patch.json</code>), "
                  "outputs, <code>verdict.json</code> and <code>report.html</code>.")

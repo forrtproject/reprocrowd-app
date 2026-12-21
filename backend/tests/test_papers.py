@@ -382,7 +382,8 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     other_b = json.loads(b.path("other_track.json").read_text())
     assert (other_b["badges"][1]["level"], other_b["badges"][1]["line"]) == ("not_assessed", "Not run.")
     html_b = b.path("report.html").read_text()
-    assert 'id="descriptive" class="check-stub"' not in html_b and "Machine assessed" in html_b
+    summary = html_b.split('<section id="summary">')[1].split('</section>')[0]
+    assert 'id="descriptive" class="check-stub"' not in html_b and summary.count("Machine assessed") == 1
 
 
 def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):

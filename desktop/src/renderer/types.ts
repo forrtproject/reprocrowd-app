@@ -804,8 +804,8 @@ export type PackageStatus = "reproduced_original" | "reproduced_with_technical_a
   "blocked" | "failed_reproduction" | "inconclusive" | "stale_or_invalid";
 export type Judgement = "Judged by AI" | "Judged by a person";
 export interface ClaimVerdict {
-  judged_by: Judgement | null;
-  repeat_note: string | null;
+  judged_by?: Judgement | null;
+  repeat_note?: string | null;
   target_id: string;
   external_id: string | null;
   type: ResultType;
@@ -828,7 +828,7 @@ export interface ClaimVerdict {
 export interface PackageVerdict {
   schema_version: "2.0";
   policy: "reprocrowd-verdict/3";
-  judged_by: Judgement | null;
+  judged_by?: Judgement | null;
   run_complete: boolean;
   ai_blockers: Blocker[];
   track: "original_code";

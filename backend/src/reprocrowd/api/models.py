@@ -19,7 +19,7 @@ from ..schemas.interpretation import Interpretation
 from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
-from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
+from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, Judgement, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
 
 
 class Req(Model):
@@ -668,7 +668,7 @@ class ReportResult(BaseModel):
     verdict: str | None = Field(default=None, description="original code: path of verdict.json")
     package_status: PackageStatus | None = Field(default=None, description="Computational verdict, independent of the comparison's settings")
     claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
-    judged_by: str | None = None
+    judged_by: Judgement | None = None
     headline: str | None = None
     table_cells: TableCellCounts | None = Field(default=None, description="numeric table cells over all table targets (comparison)")
     interpretation: str | None = Field(default=None, description="path of interpretation.json if an opt-in interpretation exists and is current")
