@@ -1315,19 +1315,26 @@ def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="th
         out(v)
         return
     from .schemas.original_code import PackageVerdict
-    from .verdict import headline
+    from .verdict import STATUS_LABEL, headline
     typer.echo(headline(PackageVerdict.model_validate(v)))
     typer.echo(v["reason"])
     if v["basis"].get("attempt_job_id"):
         typer.echo(f"run {v['basis']['attempt_job_id']}")
-    typer.echo("  ".join(f"{k}: {n}/{v['total_targets']}" for k, n in v["counts"].items()))
+    typer.echo("  ".join(f"{STATUS_LABEL[k]} {n}/{v['total_targets']}" for k, n in v["counts"].items()))
     for c in v["claims"]:
         basis = f" [{c['match_basis']}]" if c.get("match_basis") else ""
-        typer.echo(" · ".join(filter(None, [f"{c['target_id']:6} {c['status']}{basis}", c.get("judged_by"), c.get("blocker_code"), c["reason"], c.get("repeat_note")])))
+        typer.echo(" · ".join(filter(None, [f"{c['target_id']:6} {STATUS_LABEL[c['status']]}{basis}", c.get("blocker_code"), c["reason"], c.get("repeat_note")])))
     for b in v["blockers"]:
         typer.echo(f"blocker {b['code']} ({b['origin']}): {b['detail']}")
     for b in v.get("suggested_blockers") or []:
         typer.echo(f"suggested, not accepted: {b['code']}: {b['detail']}")
+
+
+@app.command("endorse-verdict")
+def endorse_verdict(pkg: str, expected: Path = typer.Argument(..., help="Reviewed verdict.json or saved output of rc verdict --json"),
+                    reviewed_by: str = typer.Option(..., help="Your name, included in the report and archive")):
+    """Endorse the overall Computational assessment after reviewing the method and exceptions. Regenerate the report afterwards."""
+    out(call("PUT", f"/packages/{pkg}/verdict/review", {"expected": json.loads(read_text(expected)), "reviewed_by": reviewed_by}, timeout=300))
 
 
 @app.command("coordinates")

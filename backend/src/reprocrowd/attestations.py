@@ -1,11 +1,11 @@
-"""attestations.json: how a person judged the figures of a run against the originals.
+"""attestations.json: a person's review of a Computational verdict or comparison of individual figures.
 
-Review evidence, not launch evidence: an attestation is bound to one run and the exact two files that were compared, and adding
-one never makes the run stale, only the report.
+Reviews bind to the assessment or the individual figure files a person saw. A new review makes the report stale.
+The original run remains current.
 """
 from __future__ import annotations
 
-from . import evidence, jobs, original_code
+from . import evidence, jobs, original_code, pilot_copy, versions
 from .curation import load_frozen
 from .errors import ApiError, conflict, invalid, not_found
 from .package import Package
@@ -13,7 +13,7 @@ from .run import RESULTS
 from .schemas.common import now
 from .schemas.jobs import RunResult
 from .schemas.manifest import OtherMeta
-from .schemas.original_code import AttestationsFile, FigureAttestation
+from .schemas.original_code import AttestationsFile, FigureAttestation, PackageVerdict, VerdictReview
 
 FILE = "attestations.json"
 RESOURCE = "attestations"
@@ -24,7 +24,7 @@ def original_path(target_id: str) -> str:
 
 
 def load(pkg: Package) -> AttestationsFile:
-    return AttestationsFile.model_validate(pkg.read_json(FILE)) if pkg.path(FILE).exists() else AttestationsFile()
+    return versions.read(RESOURCE, pkg.read_json(FILE)) if pkg.path(FILE).exists() else AttestationsFile()
 
 
 def get(pkg: Package) -> AttestationsFile:
@@ -77,9 +77,43 @@ def attest(pkg: Package, target_id: str, *, verdict: str, attested_by: str, note
                               verdict=verdict, attested_by=attested_by.strip(), attested_at=now(), note=note)
         f = load(pkg)
         f.figures = sorted([x for x in f.figures if x.target_id != target_id] + [a], key=lambda x: x.target_id)
-        with pkg.edit() as m:
-            pkg.write_json(m, RESOURCE, FILE, f, schema=RESOURCE, meta=OtherMeta(kind="curation", added_at=now()))
-        from . import report  # the opt-in assessment in report.html was based on the earlier attestations
-
-        report.reconcile(pkg)
+        f.review = None
+        _save(pkg, f)
         return a
+
+
+def _save(pkg: Package, record: AttestationsFile) -> None:
+    from . import report
+
+    with pkg.edit() as m:
+        pkg.write_json(m, RESOURCE, FILE, record, schema=RESOURCE, meta=OtherMeta(kind="curation", added_at=now()))
+    report.reconcile(pkg)
+
+
+def current_review(record: AttestationsFile, v: PackageVerdict) -> VerdictReview | None:
+    if (record.review and v.run_complete and v.package_status not in {"blocked", "inconclusive", "stale_or_invalid"}
+            and record.review.verdict_sha256 == pilot_copy.review_sha256(v.model_dump(mode="json", exclude_none=True))):
+        return record.review
+    return None
+
+
+def endorse(pkg: Package, *, expected: PackageVerdict, reviewed_by: str) -> VerdictReview:
+    """Bind the review to the displayed assessment. Never turn a package review into per-result confirmations."""
+    from . import verdict
+
+    original_code.require_track(pkg)
+    if not reviewed_by.strip() or len(reviewed_by) > 200:
+        raise invalid("schema_invalid", "Name the reviewer in 1 to 200 characters.")
+    jobs.ensure_idle(pkg)
+    with pkg.locked():
+        live = verdict.evaluate(pkg)
+        if (live.judged_by != "Judged by AI" or not live.run_complete or live.package_status in {"blocked", "inconclusive", "stale_or_invalid"}
+                or not verdict.same_basis(expected.basis, live.basis)
+                or expected.model_dump(exclude={"basis"}) != live.model_dump(exclude={"basis"})):
+            raise conflict("review_stale", "Review the current Computational verdict before endorsing it.")
+        record = load(pkg)
+        review = VerdictReview(reviewed_by=reviewed_by.strip(), reviewed_at=now(),
+                               verdict_sha256=pilot_copy.review_sha256(live.model_dump(mode="json", exclude_none=True)))
+        record.review = review
+        _save(pkg, record)
+        return review

@@ -4,7 +4,7 @@ in its outputs.
 - original_code.json: the source bundle, entrypoints, declarative extraction mappings and declared blockers
 - repairs.json: proposed and approved patches to author code. Local only: it holds author source lines, so it is never a
   resource and never archived. REPRODUCTION-NOTES.txt discloses the approved patches without source lines
-- attestations.json: figure comparisons made by a person after a run
+- attestations.json: a person's review of the overall verdict and individual figure comparisons
 - verdict.json: the fail-closed verdict, written with the report
 - DiscoveryReport: what a static scan of the inputs found (an API response; not stored)
 """
@@ -873,11 +873,20 @@ class FigureAttestation(Model):
     note: str = ""
 
 
+class VerdictReview(Model):
+    """A person's endorsement of one Computational assessment. Individual mappings keep their own provenance."""
+
+    reviewed_by: str = Field(pattern=r"\S", max_length=200)
+    reviewed_at: datetime
+    verdict_sha256: str = Field(pattern=SHA256)
+
+
 class AttestationsFile(Model):
     """attestations.json"""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.1"] = "1.1"
     figures: list[FigureAttestation] = Field(default_factory=list)
+    review: VerdictReview | None = None
 
 
 # ---------- verdict ----------

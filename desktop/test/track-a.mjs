@@ -132,6 +132,9 @@ try {
   const saved = await api("GET", "/original-code");
   assert.deepEqual(saved.mappings.map(m => m.selector.row), ["01", 1]);
   await shot("mappings");
+  // Exercise an unreviewed model mapping with the same deterministic selector.
+  await api("PUT", "/original-code", { ...saved, mappings: saved.mappings.map((m, i) => i ? m :
+    { ...m, author: "llm", confirmed_by: null, confirmed_at: null, mapping_fingerprint: null }) });
   console.log("Running twice under OS isolation");
   await step(6);
   await win.waitForSelector("#rp-run:enabled");
@@ -141,7 +144,20 @@ try {
   const verdict = await api("GET", "/verdict");
   assert.equal(verdict.confined, true);
   assert.equal(verdict.package_status, "reproduced_original", JSON.stringify(verdict.claims));
+  assert.equal(verdict.judged_by, "Judged by AI");
+  const section = win.locator(".original-verdict");
+  assert.equal((await section.innerText()).match(/Judged by AI/g)?.length, 1);
+  assert.doesNotMatch(await section.locator("tbody").innerText(), /Judged by/);
   await shot("verdict");
+  await win.click("#rp-review-verdict");
+  await win.locator("dialog [name=reviewer]").fill("Example reviewer");
+  await win.getByRole("button", { name: "Endorse verdict" }).click();
+  await section.getByText("Judged by a person", { exact: true }).waitFor();
+  const endorsed = await api("GET", "/verdict");
+  assert.equal(endorsed.basis.attempt_job_id, verdict.basis.attempt_job_id);
+  assert.deepEqual(endorsed.claims, verdict.claims);
+  assert.equal((await api("GET", "/original-code")).mappings[0].confirmed_by, null);
+  await shot("endorsed");
 
   console.log("Checking report, archive and stale evidence refusal");
   await step(7);
