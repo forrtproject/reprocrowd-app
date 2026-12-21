@@ -1,0 +1,491 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/automation.schema.json",
+  "title": "AutomationState (jobs/automation.json (the automated workflow's state; local only, never archived))",
+  "$defs": {
+    "AutomationOptions": {
+      "properties": {
+        "extraction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the extraction to use for targets and actions when there are several",
+          "title": "Extraction"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "master-script template for a new script (default python)",
+          "title": "Template"
+        },
+        "llm_profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Profile"
+        },
+        "llm_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Model"
+        },
+        "agent_profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent Profile"
+        },
+        "agent_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent Model"
+        }
+      },
+      "title": "AutomationOptions",
+      "type": "object"
+    },
+    "AutomationOutcome": {
+      "properties": {
+        "report": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Report"
+        },
+        "run_job": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Job"
+        },
+        "run_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "how the analysis run ended; a failed original-code attempt still gets a report",
+          "title": "Run Status"
+        },
+        "matched": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Matched"
+        },
+        "reproduced": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reproduced"
+        },
+        "package_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "original code: the verdict's package status",
+          "title": "Package Status"
+        },
+        "judged_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Judged By"
+        },
+        "headline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Headline"
+        },
+        "claim_counts": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Counts"
+        },
+        "figures_pending": {
+          "description": "original code: figure targets awaiting a person's visual attestation",
+          "items": {
+            "type": "string"
+          },
+          "title": "Figures Pending",
+          "type": "array"
+        },
+        "unmapped": {
+          "description": "original code: targets no extraction mapping points to; add mappings (step 5), then run again",
+          "items": {
+            "type": "string"
+          },
+          "title": "Unmapped",
+          "type": "array"
+        },
+        "not_extracted": {
+          "description": "original code: mapped targets the run extracted nothing for, with the file the mapping expected",
+          "items": {
+            "$ref": "#/$defs/MissingOutput"
+          },
+          "title": "Not Extracted",
+          "type": "array"
+        },
+        "hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what to do next when the run left targets without results",
+          "title": "Hint"
+        }
+      },
+      "title": "AutomationOutcome",
+      "type": "object"
+    },
+    "AutomationProblem": {
+      "properties": {
+        "code": {
+          "description": "a problem code (see /v1/problems), e.g. targets_review or execution_consent_required",
+          "title": "Code",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
+        },
+        "place": {
+          "anyOf": [
+            {
+              "enum": [
+                "inputs",
+                "targets",
+                "actions",
+                "script",
+                "codegen",
+                "original_code",
+                "run",
+                "report",
+                "settings"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the wizard step where the person can act",
+          "title": "Place"
+        },
+        "hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what to do next, with the rc command where there is one",
+          "title": "Hint"
+        }
+      },
+      "required": [
+        "code",
+        "detail"
+      ],
+      "title": "AutomationProblem",
+      "type": "object"
+    },
+    "MissingOutput": {
+      "properties": {
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "entrypoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entrypoint"
+        },
+        "artifact_relpath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the file the mapping reads, relative to the script's working folder",
+          "title": "Artifact Relpath"
+        }
+      },
+      "required": [
+        "target_id"
+      ],
+      "title": "MissingOutput",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "3",
+      "default": "3",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "full",
+        "review_targets"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "running",
+        "paused",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "stage": {
+      "enum": [
+        "prerequisites",
+        "targets",
+        "review",
+        "actions",
+        "script",
+        "codegen",
+        "setup",
+        "mappings",
+        "consent",
+        "dependencies",
+        "run",
+        "report",
+        "done"
+      ],
+      "title": "Stage",
+      "type": "string"
+    },
+    "track": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Track"
+    },
+    "options": {
+      "$ref": "#/$defs/AutomationOptions"
+    },
+    "job": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the job this pass started and waits for (or last waited for)",
+      "title": "Job"
+    },
+    "jobs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "stage → the last job this automation started for it",
+      "title": "Jobs",
+      "type": "object"
+    },
+    "review_resumed_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "when someone explicitly resumed after the target review",
+      "title": "Review Resumed At"
+    },
+    "problem": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationProblem"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationOutcome"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "cancel_requested": {
+      "default": false,
+      "title": "Cancel Requested",
+      "type": "boolean"
+    },
+    "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "mode",
+    "status",
+    "stage",
+    "started_at",
+    "updated_at"
+  ],
+  "type": "object"
+}

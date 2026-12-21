@@ -1,5 +1,6 @@
 """The automated workflow (POST/GET/DELETE …/automation): both tracks, both modes, pauses, resume, retries and failures.
 Offline: the fake LLM and agent of the paper scenario, synthetic author code."""
+import io
 import json
 import os
 import subprocess
@@ -14,10 +15,11 @@ from unittest.mock import Mock, call
 import pytest
 from fastapi.testclient import TestClient
 
-from reprocrowd import automation, jobs, llm, recipes
+from reprocrowd import automation, deps, jobs, llm, recipes
 from reprocrowd.errors import conflict
 from test_original_code_e2e import cell, py, writes
 from test_original_code_stage1 import add_inputs, spec, target
+from test_track_a_deps import Installer
 
 HERE = Path(__file__).parent
 FIXTURES = HERE / "fixtures"
@@ -476,6 +478,56 @@ def test_run_failure_stops_without_a_report(client, tmp_path):
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
     assert (s["status"], s["problem"]["code"]) == ("failed", "run_failed") and not (root / "report.html").exists()
+
+
+def _needs_rcdemo(client, url, monkeypatch, installer) -> Path:
+    """A recreation paused for consent whose requirements.txt declares a package this computer doesn't have (a fake installer)."""
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    (root / "requirements.txt").write_text("rcdemo\n")
+    client.post(url + ":sync")
+    monkeypatch.setattr(deps, "_run", installer)
+    monkeypatch.setattr(deps, "_check", lambda argv, cwd, env: installer(SimpleNamespace(stdout=io.BytesIO()), argv, cwd, env))
+    return root
+
+
+def test_recreation_installs_what_the_scripts_need_after_consent(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    _needs_rcdemo(client, url, monkeypatch, Installer(pypi=["rcdemo"]))
+    post(client, url, action="resume")  # without consent: the request names what it will install
+    s = settle(client, url)
+    assert (s["problem"]["code"], s["problem"]["data"]["packages"]) == ("execution_consent_required", {"r": [], "python": ["rcdemo"]})
+    assert "install the package the scripts need" in s["problem"]["detail"] and "rcdemo" in s["problem"]["detail"]
+    assert job_types(client, url) == [("codegen", "succeeded")]  # nothing installed without consent
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed" and not s["warnings"], s
+    assert job_types(client, url) == [("codegen", "succeeded"), ("install_deps", "succeeded"), ("run", "succeeded")]
+    install = client.get(url + "/jobs/" + s["jobs"]["dependencies"]).json()
+    assert install["request"]["python"] == ["rcdemo"] and install["result"]["installed"]["python"] == {"rcdemo": "3.0"}
+
+
+def test_a_package_that_cant_be_installed_is_a_warning_and_the_run_goes_on(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    _needs_rcdemo(client, url, monkeypatch, Installer())  # no such package on its PyPI
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert len(s["warnings"]) == 1 and s["warnings"][0].startswith("could not install rcdemo (")
+    assert [t for t, _ in job_types(client, url)] == ["codegen", "install_deps", "run"]
+
+
+def test_an_installer_that_cant_work_stops_before_the_run(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    i = Installer(pypi=["rcdemo"])
+    i.fail = (1, "/usr/bin/python3: No module named pip")
+    _needs_rcdemo(client, url, monkeypatch, i)
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["stage"], s["problem"]["code"], s["problem"]["place"]) == ("failed", "dependencies", "dependency_install_failed", "run"), s
+    assert "no pip" in s["problem"]["detail"]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("install_deps", "failed")]
 
 
 FIRST_RUN_ONLY = """

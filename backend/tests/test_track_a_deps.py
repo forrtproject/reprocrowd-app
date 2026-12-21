@@ -59,7 +59,6 @@ def test_requests_are_checked(client, pkg, pkg_a):
     problem(client.post(url, json={"type": "install_deps"}), 422, "request_invalid")
     problem(client.post(url, json={"type": "install_deps", "r": ["car"], "scope": "system"}), 422, "request_invalid")
     problem(client.post(url, json={"type": "install_deps", "r": ["car"], "repos": "https://x"}), 422, "request_invalid")
-    problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "install_deps", "r": ["car"]}), 409, "track_mismatch")
 
 
 @pytest.mark.parametrize("body", [
@@ -496,7 +495,7 @@ def test_cli(client, pkg_a, monkeypatch):
     sent = []
     monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: sent.append((method, path, body)) or {"id": "job-x"})
     runner = CliRunner()
-    r = runner.invoke(cli.app, ["original-code", "install-deps", "p", "--r", "car@3.1-2, dplyr", "--r-forge", "carEx", "--python", "pandas", "--from-discovery", "--scope", "global", "--detach"])
+    r = runner.invoke(cli.app, ["install-deps", "p", "--r", "car@3.1-2, dplyr", "--r-forge", "carEx", "--python", "pandas", "--from-discovery", "--scope", "global", "--detach"])
     assert r.exit_code == 0, r.output
     assert sent == [("POST", "/packages/p/jobs", {"type": "install_deps", "r": ["car@3.1-2", "dplyr"], "r_forge": ["carEx"], "python": ["pandas"], "from_discovery": True, "scope": "global"})]
     sent.clear()
@@ -508,7 +507,7 @@ def test_cli(client, pkg_a, monkeypatch):
     monkeypatch.setattr(cli, "follow", lambda pkg, jid: {"id": jid, "status": "succeeded", "result": {
         "type": "install_deps", "scope": "isolated", "installed": {"r": {"car": "1"}, "python": {}}, "already_installed": {"r": [], "python": ["pandas"]},
         "unavailable": [{"language": "r", "package": "carEx", "reason": "no such package"}]}})
-    r = runner.invoke(cli.app, ["original-code", "install-deps", "p", "--r", "car"])
+    r = runner.invoke(cli.app, ["install-deps", "p", "--r", "car"])
     assert r.exit_code == 0 and "car 1" in r.output and "carEx: no such package" in r.output
 
 

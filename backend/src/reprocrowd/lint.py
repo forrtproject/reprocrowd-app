@@ -310,6 +310,11 @@ def _declared_r_packages(root: Path) -> tuple[bool, set[str]]:
     return True, declared
 
 
+def declared_libraries(root: Path) -> dict[str, set[str]]:
+    """The packages a recreation's install.R and requirements.txt declare (R names; Python distributions, normalized)."""
+    return {"r": _declared_r_packages(root)[1], "python": _declared_python_packages(root)[1]}
+
+
 def _local_py_modules(root: Path, script_paths: list[str]) -> set[str]:
     names = {Path(p).stem for p in script_paths if p.endswith(".py")}
     for p in root.rglob("__init__.py"):
