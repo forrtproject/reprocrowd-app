@@ -189,7 +189,7 @@ def test_runs_name_a_registered_recipe_for_their_task(pkg):
     for name in ("targets/no-such-recipe", "actions/mossy-lantern"):
         with pytest.raises(ApiError) as e:
             pkg.extract_targets(extraction.name, recipe=name)
-        assert e.value.code == "unknown_recipe" and e.value.details == {"recipes": [n for n, r in recipes.RECIPES.items() if r.task == "targets"]}
+        assert e.value.code == "unknown_recipe" and e.value.details == {"recipes": ["targets/linen-lantern", "targets/coastal-island", "targets/windy-russet-thicket"]}
     assert recipes.get(None, "targets") is recipes.default("targets") and recipes.get("targets/linen-lantern") is FLAT and recipes.get("targets/coastal-island") is NESTED
 
 

@@ -400,7 +400,12 @@ def update_other(pkg: Package) -> None:
         if other is None:
             return
         if other.report is not None:
-            _refresh_other_track(Registry().get(other.id))
+            try:
+                _refresh_other_track(Registry().get(other.id))
+            except ApiError as e:
+                log.info("the other track's report of %s was left as it is: %s", pkg.id, e.message)
+            except Exception:
+                log.warning("could not update the other track's report of %s", pkg.id, exc_info=True)
             # If both tracks finished concurrently, pkg's own report may have snapshotted the sibling before its report landed.
             if pkg.path(report.REPORT).is_file():
                 _refresh_other_track(pkg)

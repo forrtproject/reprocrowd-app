@@ -162,15 +162,20 @@ def _index_csv(path: Path, delimiter: str, *, include_samples: bool) -> str:
                 return "(empty)"
             samples: list[list[str]] = []
             row_count = 0
+            truncated_rows = False
             for row in reader:
                 row_count += 1
                 if include_samples and len(samples) < 5:
                     samples.append([c[:60] for c in row[:15]])
+                if row_count >= 5000:
+                    truncated_rows = True
+                    break
     except (OSError, csv.Error):
         return "(unreadable or malformed CSV)"
     cols = [c[:60] for c in header[:25]]
     more_cols = f" (+{len(header) - 25} more)" if len(header) > 25 else ""
-    out = f"{row_count} data rows × {len(header)} cols; headers={json.dumps(cols, ensure_ascii=False)}{more_cols}"
+    count_label = f"{row_count}+" if truncated_rows else str(row_count)
+    out = f"{count_label} data rows × {len(header)} cols; headers={json.dumps(cols, ensure_ascii=False)}{more_cols}"
     if include_samples and samples:
         sample_text = "; ".join(json.dumps(r, ensure_ascii=False) for r in samples)
         out += f"; first rows: {sample_text[:900]}"
