@@ -466,3 +466,40 @@ def test_cancel_parallel_repeats_stops_both_children(portable, pkg_a, tmp_path):
     assert portable.get("/v1/jobs").json() == []
     with jobs._guard:
         assert not jobs._active_procs
+
+
+def test_collect_skips_rehashing_unchanged_baseline_and_catches_immediate_overwrite(tmp_path, monkeypatch):
+    from reprocrowd import original_code_run
+    from reprocrowd.schemas.jobs import EntrypointRunRecord
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    unchanged = workspace / "big.csv"
+    unchanged.write_text("a,b\n1,2\n")
+    modified = workspace / "out.txt"
+    modified.write_text("aaaa")
+    log_path = tmp_path / "step.log"
+    log_path.write_text("ok\n")
+
+    baseline = original_code_run._Baseline()
+    for name in ("big.csv", "out.txt"):
+        p = workspace / name
+        baseline[name] = original_code_run._digest(p)
+        baseline.stats[name] = original_code_run._safe_stat_sig(p)
+
+    # Immediately overwrite out.txt with the exact same byte length
+    modified.write_text("bbbb")
+    hashed: list[str] = []
+    real_digest = original_code_run._digest
+
+    def spy_digest(path):
+        hashed.append(path.name)
+        return real_digest(path)
+
+    monkeypatch.setattr(original_code_run, "_digest", spy_digest)
+    step = EntrypointRunRecord(id="E01", path="inputs/a.py", staged_path="a.py", runner="python_script", status="succeeded")
+    nxt = original_code_run._collect(workspace, baseline, set(baseline.values()), tmp_path / "art", log_path, step)
+    assert "big.csv" not in hashed
+    assert "out.txt" in hashed
+    assert "out.txt" in step.artifacts
+    assert nxt["big.csv"] == baseline["big.csv"] and nxt["out.txt"] != baseline["out.txt"]

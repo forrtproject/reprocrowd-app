@@ -10,6 +10,7 @@ up as an integrity error in validation, not be silently accepted.
 from __future__ import annotations
 
 import mimetypes
+import os
 from pathlib import Path
 from typing import Any
 
@@ -48,8 +49,27 @@ def _local_only(pkg: Package) -> set[str]:
 def disk_files(pkg: Package) -> list[Path]:
     """Regular files only: a symlink (to ~/.ssh, say) is never registered, so never archived or deposited."""
     local = _local_only(pkg)
-    return sorted(p for p in pkg.root.rglob("*") if p.is_file() and not p.is_symlink()
-                  and (rel := p.relative_to(pkg.root).as_posix()) not in local and not _skipped(rel))
+    root = pkg.root
+    found: list[Path] = []
+    for current, dirs, names in os.walk(root, followlinks=False):
+        cur = Path(current)
+        at_root = cur == root
+        kept = []
+        for d in dirs:
+            if (at_root and d in SKIP_TOP) or d.startswith(".") or d in SKIP_ANY or unsafe_parts([d]) or not _is_text(d):
+                continue
+            if (cur / d).is_symlink():
+                continue
+            kept.append(d)
+        dirs[:] = kept
+        for name in names:
+            p = cur / name
+            if p.is_symlink() or not p.is_file():
+                continue
+            rel = p.relative_to(root).as_posix()
+            if rel not in local and not _skipped(rel):
+                found.append(p)
+    return sorted(found)
 
 
 def file_path(pkg: Package, rel: str) -> Path | None:

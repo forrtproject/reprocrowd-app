@@ -253,7 +253,15 @@ def test_a_large_unchanged_input_never_counts_against_the_limits(client, pkg, mo
     try:
         assert (stage.root / "inputs/data.csv").stat().st_size > 4
         (stage.root / "a.R").write_text("ok")
+        hashed = []
+        real_sha = staging._sha
+        monkeypatch.setattr(staging, "_sha", lambda p: (hashed.append(p.name), real_sha(p))[1])
         assert staging.copy_back(stage, package, lambda rel: not rel.startswith("inputs/")) == ["a.R"]
+        assert "data.csv" not in hashed  # unchanged staged file skips re-hashing
+        # Same-length immediate overwrite of an existing staged file is still detected and verified by SHA-256.
+        (stage.root / "a.R").write_text("no")
+        assert staging.copy_back(stage, package, lambda rel: not rel.startswith("inputs/")) == ["a.R"]
+        assert (root / "a.R").read_text() == "no"
     finally:
         staging.cleanup(stage)
 

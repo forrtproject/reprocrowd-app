@@ -42,3 +42,26 @@ def test_a_gitdir_file_is_refused(tmp_path):
     (root / ".git").write_text("gitdir: ./elsewhere\n")
     with pytest.raises(RuntimeError, match="not a plain git directory"):
         gitrepo.commit(Package("p", root), "x")
+
+
+def test_ensure_is_cached_per_repo_root(tmp_path, monkeypatch):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "a.txt").write_text("1\n")
+    pkg = Package("p", root)
+    assert gitrepo.commit(pkg, "first")
+    calls = []
+    real_git = gitrepo._git
+
+    def spy_git(p, *args, **kwargs):
+        calls.append(args)
+        return real_git(p, *args, **kwargs)
+
+    monkeypatch.setattr(gitrepo, "_git", spy_git)
+    (root / "a.txt").write_text("2\n")
+    assert gitrepo.commit(pkg, "second")
+    assert not any(a and a[0] == "config" for a in calls)
+    # Tampering with .git/info/attributes invalidates the cache and re-runs ensure().
+    (root / ".git/info/attributes").write_text("tampered\n")
+    gitrepo.ensure(pkg)
+    assert (root / ".git/info/attributes").read_text() == gitrepo.ATTRIBUTES

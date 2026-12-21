@@ -26,7 +26,7 @@ from .curation import canonical_sha256
 from .errors import conflict
 from .extractions import Passages
 from .package import Package, atomic_write, dump_json, sha256_file
-from .run import RESULTS, _prepare_clean_env, interpreter_first, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
+from .run import RESULTS, _prepare_clean_env, interpreter_first, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
 from .table_layout import shape
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
@@ -99,9 +99,39 @@ def _digest(path: Path) -> str:
     return f"sha256:{sha256_file(path)}"
 
 
+class _Baseline(dict[str, str]):
+    """Workspace path -> sha256 digest, carrying stat signatures for unchanged baseline files."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stats: dict[str, tuple[int, int, int]] = {}
+
+
+def _copy_hashed(source: Path, destination: Path) -> str:
+    """Copy a regular file and compute its sha256 in a single read/write pass."""
+    h = hashlib.sha256()
+    with source.open("rb") as src, destination.open("wb") as dst:
+        for chunk in iter(lambda: src.read(1 << 20), b""):
+            h.update(chunk)
+            dst.write(chunk)
+    return f"sha256:{h.hexdigest()}"
+
+
+def _safe_stat_sig(path: Path) -> tuple[int, int, int]:
+    """Ensure a freshly staged file's mtime precedes any immediate write, preventing coarse-clock collisions."""
+    st = path.lstat()
+    if abs(time.time_ns() - st.st_mtime_ns) < 2_000_000_000:
+        try:
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns - 2_000_000_000))
+            st = path.lstat()
+        except OSError:
+            pass
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
 def _stage(pkg: Package, workspace: Path, staged: dict[str, str], expected: dict[str, str],
-           patched: dict[str, bytes], ctx: jobs.JobContext) -> dict[str, str]:
-    hashes = {}
+           patched: dict[str, bytes], ctx: jobs.JobContext) -> _Baseline:
+    hashes = _Baseline()
     for src, name in staged.items():
         if status := ctx.stop_status():
             raise jobs.JobStopped(status)
@@ -112,14 +142,19 @@ def _stage(pkg: Package, workspace: Path, staged: dict[str, str], expected: dict
             raise ValueError(f"{src} is missing or is not a regular input file.")
         destination = workspace / name
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
-        actual = _digest(destination)
-        if actual != expected[src]:
-            raise ValueError(f"{src} differs from its manifest hash.")
         if src in patched:
-            destination.write_bytes(patched[src])
-            actual = _digest(destination)
+            actual = _digest(source)
+            if actual != expected[src]:
+                raise ValueError(f"{src} differs from its manifest hash.")
+            body = patched[src]
+            destination.write_bytes(body)
+            actual = f"sha256:{hashlib.sha256(body).hexdigest()}"
+        else:
+            actual = _copy_hashed(source, destination)
+            if actual != expected[src]:
+                raise ValueError(f"{src} differs from its manifest hash.")
         hashes[name] = actual
+        hashes.stats[name] = _safe_stat_sig(destination)
     return hashes
 
 
@@ -171,21 +206,30 @@ def _collect(workspace: Path, baseline: dict[str, str], staged_hashes: set[str],
         total += len(data)
 
     copy("stdout.log", log_path)
-    current = {}
+    prev_stats: dict[str, tuple[int, int, int]] = getattr(baseline, "stats", {})
+    now_ns = time.time_ns()
+    current = _Baseline()
     for rel, path in _workspace_files(workspace):
-        digest = current[rel] = _digest(path)
+        st = path.lstat()
+        sig = (st.st_size, st.st_mtime_ns, st.st_ino)
+        if rel in baseline and prev_stats.get(rel) == sig:
+            digest = baseline[rel]
+            current.stats[rel] = sig
+        else:
+            digest = _digest(path)
+            if abs(now_ns - st.st_mtime_ns) >= 2_000_000_000:
+                current.stats[rel] = sig
+        current[rel] = digest
         # stdout.log is reserved for the backend's per-step stream.
         if digest != baseline.get(rel) and rel.split("/", 1)[0].casefold() != "stdout.log" and _safe_artifact(rel):
             copy(rel, path)
     return current
 
 
-def _runtime_info() -> tuple[dict[str, list[str] | None], bool]:
-    env = jobs.job_env(base=childenv.for_script())
+def _runtime_info() -> dict[str, list[str] | None]:
     runtime = {name: find_program(name) for name in ("Rscript", "python3", "quarto", "jupyter")}
     runtime["stata"] = drivers.find_stata_cli()
-    pandoc = drivers.check_pandoc(env)
-    return runtime, pandoc
+    return runtime
 
 
 def _probe(ctx: jobs.JobContext, argv: list[str], cwd: Path, env: dict[str, str]) -> str | None:
@@ -214,30 +258,36 @@ def _installed_libraries(pkg: Package, staged: dict[str, str], patched: dict[str
     return {"r": sorted(r), "python": sorted(python - set(sys.stdlib_module_names))}
 
 
-def _environment(ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pandoc: bool, scratch: Path,
-                 pkg: Package, staged: dict[str, str], patched: dict[str, bytes],
-                 envs: dict[str, dict[str, str]], base: dict[str, str], attempt: Attempt) -> dict[str, Any]:
+def _prepare_environment(
+    pkg: Package, ctx: jobs.JobContext, runtime: dict[str, list[str] | None],
+    staged: dict[str, str], patched: dict[str, bytes], base: dict[str, str], attempt: Attempt,
+) -> bool:
+    """Probe pandoc, preserved user libraries, and runtime versions in one parallel wave before repeats start."""
     names = _installed_libraries(pkg, staged, patched)
-    versions: dict[str, dict[str, str]] = {"r": {}, "python": {}}
-    github: dict[str, dict[str, str]] = {"r": {}}
+    probe_env = {k: v for k, v in base.items() if k.upper() != "PYTHONPATH"}
 
-    def probe_python() -> tuple[str | None, dict[str, str]]:
-        python = runtime["python3"]
-        if not python:
-            return None, {}
-        env = base | envs["python3"]
-        raw = _probe(ctx, [*python, "-I", "-S", "-c",
-                           "import json, site, sys; print(json.dumps([sys.version.split()[0], site.getusersitepackages(), sys.base_prefix]))"],
-                     scratch, env)
-        if not raw:
-            return None, {}
-        py_ver, user_site, prefix = json.loads(raw)
-        attempt.python_paths = [Path(p) for p in [user_site, *base.get("PYTHONPATH", "").split(os.pathsep)]
-                                if Path(p).is_absolute() and Path(p).is_dir()]
-        attempt.python_prefix = Path(prefix)
-        # Discover distributions via metadata. Importing the named modules would
-        # execute code outside the author script's sandbox.
-        code = """
+    with tempfile.TemporaryDirectory(prefix="reprocrowd-env-") as env_dir:
+        scratch = Path(env_dir)
+
+        def probe_python() -> tuple[dict[str, str], str | None, dict[str, str]]:
+            python = runtime["python3"]
+            if not python:
+                return {}, None, {}
+            raw = _probe(ctx, [*python, "-I", "-S", "-c",
+                               "import json, site, sys; print(json.dumps([sys.version.split()[0], site.getusersitepackages(), sys.base_prefix, site.getuserbase()]))"],
+                         scratch, probe_env)
+            if not raw:
+                return {}, None, {}
+            py_ver, user_site, prefix, user_base = json.loads(raw)
+            preserved = {"PYTHONUSERBASE": user_base} if user_base and "PYTHONUSERBASE" not in probe_env else {}
+            attempt.python_paths = [Path(p) for p in [user_site, *base.get("PYTHONPATH", "").split(os.pathsep)]
+                                    if Path(p).is_absolute() and Path(p).is_dir()]
+            attempt.python_prefix = Path(prefix)
+            if not names["python"]:
+                return preserved, py_ver, {}
+            # Discover distributions via metadata. Importing the named modules would
+            # execute code outside the author script's sandbox.
+            code = """
 import importlib.metadata as m, json, site, sys
 names, paths, libs, aliases = json.loads(sys.argv[1])
 sys.path[:0] = libs
@@ -253,63 +303,73 @@ for name in names:
             pass
 print(json.dumps(result))
 """
-        installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([
-            names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else [],
-            {n: d for n in names["python"] if (d := lint._PY_IMPORT_TO_DIST.get(n) or lint._PY_IMPORT_TO_DIST.get(n.lower()))}])],
-                           scratch, env) if names["python"] else None
-        return py_ver, json.loads(installed) if installed else {}
+            clean_py = _prepare_clean_env(python, scratch, preserved=preserved, means="proxy")[0]
+            installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([
+                names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else [],
+                {n: d for n in names["python"] if (d := lint._PY_IMPORT_TO_DIST.get(n) or lint._PY_IMPORT_TO_DIST.get(n.lower()))}])],
+                               scratch, base | clean_py)
+            return preserved, py_ver, json.loads(installed) if installed else {}
 
-    def probe_r() -> tuple[str | None, dict[str, str], dict[str, str]]:
-        r = runtime["Rscript"]
-        if not r:
-            return None, {}, {}
-        code = ('cat(R.version.string, "\\n"); '
-                'for (p in commandArgs(TRUE)) { d <- suppressWarnings(packageDescription(p)); '
-                'if (!is.na(d[1L])) cat(p, d$Version, if (identical(d$RemoteType, "github")) '
-                'paste0(d$RemoteUsername, "/", d$RemoteRepo, "@", d$RemoteSha) else "", sep="\\t"); cat("\\n") }')
-        raw = _probe(ctx, [*r, "--vanilla", "-e", code, *names["r"]], scratch, _with_r_lib(base | envs["Rscript"], attempt.libs))
-        if not raw:
-            return None, {}, {}
-        r_ver, *installed = raw.splitlines()
-        rows = [line.split("\t") for line in installed if "\t" in line]
-        return (r_ver, {row[0]: row[1] for row in rows},
-                {row[0]: row[2] for row in rows if len(row) > 2 and deps.GITHUB_SPEC.fullmatch(row[2])})
+        def probe_r() -> tuple[dict[str, str], str | None, dict[str, str], dict[str, str]]:
+            r = runtime["Rscript"]
+            if not r:
+                return {}, None, {}, {}
+            code = (
+                'user_libs <- .libPaths(); '
+                'cat("RC-LIBS\\t", paste(user_libs, collapse = .Platform$path.sep), "\\n", sep = ""); '
+                'args <- commandArgs(TRUE); '
+                'if (length(args) >= 1L && nzchar(args[[1L]])) .libPaths(c(args[[1L]], user_libs)); '
+                'cat("RC-VER\\t", R.version.string, "\\n", sep = ""); '
+                'for (p in args[-1L]) { d <- suppressWarnings(packageDescription(p)); '
+                'if (!is.na(d[1L])) cat("RC-PKG\\t", p, "\\t", d$Version, "\\t", '
+                'if (identical(d$RemoteType, "github")) paste0(d$RemoteUsername, "/", d$RemoteRepo, "@", d$RemoteSha) else "", "\\n", sep = "") }'
+            )
+            iso_r = str(attempt.libs["r"]) if "r" in attempt.libs else ""
+            raw = _probe(ctx, [*r, "--vanilla", "-e", code, iso_r, *names["r"]], scratch, probe_env)
+            if not raw:
+                return {}, None, {}, {}
+            preserved: dict[str, str] = {}
+            r_ver: str | None = None
+            vers: dict[str, str] = {}
+            gh: dict[str, str] = {}
+            for line in raw.splitlines():
+                tag, sep, rest = line.partition("\t")
+                if not sep:
+                    continue
+                if tag == "RC-LIBS" and rest.strip():
+                    preserved["R_LIBS"] = rest.strip()
+                elif tag == "RC-VER":
+                    r_ver = rest.strip()
+                elif tag == "RC-PKG":
+                    row = rest.split("\t")
+                    if len(row) >= 2:
+                        vers[row[0]] = row[1]
+                        if len(row) >= 3 and deps.GITHUB_SPEC.fullmatch(row[2]):
+                            gh[row[0]] = row[2]
+            return preserved, r_ver, vers, gh
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        py_fut = pool.submit(probe_python)
-        r_fut = pool.submit(probe_r)
-        python_version, versions["python"] = py_fut.result()
-        r_version, versions["r"], github["r"] = r_fut.result()
-    return {
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            pandoc_fut = pool.submit(drivers.check_pandoc, base)
+            py_fut = pool.submit(probe_python)
+            r_fut = pool.submit(probe_r)
+            pandoc = pandoc_fut.result()
+            py_preserved, python_version, py_versions = py_fut.result()
+            r_preserved, r_version, r_versions, r_github = r_fut.result()
+
+    attempt.preserved = {"Rscript": r_preserved, "python3": py_preserved}
+    attempt.environment = {
         "os": platform.system(), "platform": platform.platform(),
         "python_version": python_version, "r_version": r_version,
         "pandoc_available": pandoc, "stata_cli_available": bool(runtime["stata"]),
         "renv_lock_detected": any(Path(dest).name == "renv.lock" for dest in staged.values()),
         "renv_note": "R starts with --vanilla, which skips automatic renv activation.",
-        "installed_libraries": versions,
+        "installed_libraries": {"r": r_versions, "python": py_versions},
         "dependency_install_scope": settings().run_dependency_install_scope,
         "isolated_libraries": {lang: deps.library_versions(lang, p) for lang, p in attempt.libs.items()},
         # R packages installed from GitHub: name → owner/repo@commit (a version number alone doesn't tell two commits apart)
-        "r_github_packages": github["r"] | (deps.library_github_sources(attempt.libs["r"]) if "r" in attempt.libs else {}),
+        "r_github_packages": r_github | (deps.library_github_sources(attempt.libs["r"]) if "r" in attempt.libs else {}),
     }
-
-
-def _prepare_environment(
-    pkg: Package, ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pandoc: bool,
-    staged: dict[str, str], patched: dict[str, bytes], base: dict[str, str], attempt: Attempt,
-) -> None:
-    """Probe preserved user libraries and runtime versions once before concurrent repeats start."""
-    if not attempt.preserved:
-        probe_env = {k: v for k, v in base.items() if k.upper() != "PYTHONPATH"}
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futs = {name: pool.submit(_preserve_user_libs, runtime[name] or [], probe_env) for name in ("Rscript", "python3")}
-            attempt.preserved = {name: fut.result() for name, fut in futs.items()}
-    if attempt.environment is None:
-        with tempfile.TemporaryDirectory(prefix="reprocrowd-env-") as env_dir:
-            env_scratch = Path(env_dir)
-            clean_envs = {name: _prepare_clean_env(runtime[name] or [], env_scratch, preserved=libs, means="proxy")[0]
-                          for name, libs in attempt.preserved.items()}
-            attempt.environment = _environment(ctx, runtime, pandoc, env_scratch, pkg, staged, patched, clean_envs, base, attempt)
+    return pandoc
 
 
 def _with_r_lib(env: dict[str, str], libs: dict[str, Path]) -> dict[str, str]:
@@ -877,9 +937,9 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                         if _regular(fig):
                             fig.unlink(missing_ok=True)
             if not reuse:
-                runtime, pandoc = _runtime_info()
+                runtime = _runtime_info()
                 base = jobs.job_env(base=childenv.for_script())
-                _prepare_environment(pkg, ctx, runtime, pandoc, staged, patched, base, attempt)
+                pandoc = _prepare_environment(pkg, ctx, runtime, staged, patched, base, attempt)
                 if not ctx.stop_status():
                     repeats = [Repeat(k) for k in range(1, runs + 1)]
                     attempt.repeats.extend(repeats)
@@ -888,10 +948,10 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                         try:
                             scratch = stage.root / "reprocrowd-run1-scratch"
                             scratch.mkdir()
-                            attempt.staged_sha256 = _run_repeat(
+                            attempt.staged_sha256 = dict(_run_repeat(
                                 pkg, repeats[0], run_dir, ctx, scratch, spec, staged, expected, patched, approved, ordered,
                                 runtime, pandoc, base, attempt, read_deny, enforce, allow_unconfined,
-                            )
+                            ))
                         finally:
                             staging.cleanup(stage)
                     else:
@@ -940,9 +1000,9 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                             if err2 is not None:
                                 raise err2
                             if staged1 is not None:
-                                attempt.staged_sha256 = staged1
+                                attempt.staged_sha256 = dict(staged1)
                             elif staged2 is not None:
-                                attempt.staged_sha256 = staged2
+                                attempt.staged_sha256 = dict(staged2)
                         finally:
                             buf2.close()
             if automated and not ctx.stop_status():

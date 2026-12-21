@@ -63,6 +63,8 @@ class Stage:
 
     #: path → size of the staged copy (an unchanged file is never held against the limits)
     sizes: dict[str, int] = field(default_factory=dict)
+    #: path → st_mtime_ns of the staged copy (pushed outside coarse-clock collision window when staged)
+    mtimes: dict[str, int] = field(default_factory=dict)
 
     def key(self, rel: str) -> str:
         """Windows and macOS (by default) compare names without case: so does the basis."""
@@ -213,8 +215,18 @@ def _copy_in(stage: Stage, root_dir: Path, source: Path, track: bool) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     if track:
         digest = _copy_hashed(source, target)  # a copy, never a link: the step can't reach the original through it
-        stage.basis[stage.key(rel)] = stage.staged[stage.key(rel)] = digest
-        stage.sizes[stage.key(rel)] = target.stat().st_size
+        st = target.lstat()
+        # Shift freshly written mtime 2s into the past so same-tick in-place overwrites always advance st_mtime_ns.
+        if abs(time.time_ns() - st.st_mtime_ns) < 2_000_000_000:
+            try:
+                os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns - 2_000_000_000))
+                st = target.lstat()
+            except OSError:
+                pass
+        k = stage.key(rel)
+        stage.basis[k] = stage.staged[k] = digest
+        stage.sizes[k] = st.st_size
+        stage.mtimes[k] = st.st_mtime_ns
     else:
         shutil.copyfile(source, target)
 
@@ -227,6 +239,7 @@ def clone(pkg: Package, src: Stage) -> Stage:
         dst.basis = dict(src.basis)
         dst.staged = dict(src.staged)
         dst.sizes = dict(src.sizes)
+        dst.mtimes = dict(src.mtimes)
         return dst
     except BaseException:
         cleanup(dst)
@@ -243,6 +256,7 @@ def rebase(stage: Stage, pkg: Package, prefix: str) -> None:
     for k in [k for k in stage.staged if k.startswith(start)]:
         del stage.staged[k]
         stage.sizes.pop(k, None)
+        stage.mtimes.pop(k, None)
     if _plain_path(root_dir / prefix, root_dir, folder=True):
         _record_skipped(stage, root_dir, root_dir / prefix)
 
@@ -290,7 +304,8 @@ def _scan_staged(stage: Stage, may_change: Callable[[str], bool], *, only: str |
                         rel = p.relative_to(stage.root).as_posix()
                         k = stage.key(rel)
                         if (k in stage.staged and stage.sizes.get(k) == st.st_size and stat.S_ISREG(st.st_mode)
-                                and not _is_link(p, st) and st.st_nlink == 1 and _sha(p) == stage.staged[k]):
+                                and not _is_link(p, st) and st.st_nlink == 1
+                                and (stage.mtimes.get(k) == st.st_mtime_ns or _sha(p) == stage.staged[k])):
                             continue  # unchanged: a large staged input never counts against the limits
                         if discard(rel):  # callers can report attempted changes without flagging unchanged files
                             continue
@@ -421,8 +436,10 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
         if backup is not None:
             _discard(backup)
     for rel, _, digest, size in changed:
-        stage.basis[stage.key(rel)] = stage.staged[stage.key(rel)] = digest
-        stage.sizes[stage.key(rel)] = size
+        k = stage.key(rel)
+        stage.basis[k] = stage.staged[k] = digest
+        stage.sizes[k] = size
+        stage.mtimes.pop(k, None)
     return [rel for rel, _, _, _ in changed]
 
 

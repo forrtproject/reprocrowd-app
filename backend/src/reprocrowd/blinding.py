@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation, localcontext
@@ -404,26 +405,37 @@ def _readable(pkg: Package, hidden: list[Path]) -> tuple[list[Path], list[str]]:
     from .scripts import AGENT_PROMPT
 
     root = pkg.root.resolve()
-    skip = [root / n for n in (".git", "inputs", "outputs", "jobs", "llm-calls", "archive", ".reprocrowd", "schemas")]
-    files, not_scanned = [], ["schemas/ (ReproCrowd's bundled schemas)"]
+    skip_dirs = {root / n for n in (".git", "inputs", "outputs", "jobs", "llm-calls", "archive", ".reprocrowd", "schemas")}
+    skip_files: set[Path] = set()
+    files: list[Path] = []
+    not_scanned = ["schemas/ (ReproCrowd's bundled schemas)"]
     if _prompt_as_generated(pkg):
-        skip.append(root / AGENT_PROMPT)
+        skip_files.add(root / AGENT_PROMPT)
         not_scanned.append(f"{AGENT_PROMPT} (as generated; its input paths and notes are searched with the prompt)")
-    for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.is_symlink() or any(p.is_relative_to(h) for h in hidden):
-            continue
-        if any(p.is_relative_to(s) for s in skip):
-            continue
-        rel = p.relative_to(root).as_posix()
-        if p.stat().st_size > _SCAN_LIMIT:
-            not_scanned.append(rel)
-            continue
-        try:
-            p.read_bytes().decode("utf-8")
-        except UnicodeDecodeError:
-            not_scanned.append(rel)
-            continue
-        files.append(p)
+    for current, dirs, names in os.walk(root, followlinks=False):
+        cur = Path(current)
+        kept = []
+        for d in sorted(dirs):
+            dp = cur / d
+            if dp.is_symlink() or dp in skip_dirs or any(dp.is_relative_to(h) for h in hidden):
+                continue
+            kept.append(d)
+        dirs[:] = kept
+        for name in sorted(names):
+            p = cur / name
+            if p.is_symlink() or not p.is_file() or p in skip_files or any(p.is_relative_to(h) for h in hidden):
+                continue
+            rel = p.relative_to(root).as_posix()
+            if p.stat().st_size > _SCAN_LIMIT:
+                not_scanned.append(rel)
+                continue
+            try:
+                p.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                not_scanned.append(rel)
+                continue
+            files.append(p)
+    files.sort()
     return files, not_scanned
 
 

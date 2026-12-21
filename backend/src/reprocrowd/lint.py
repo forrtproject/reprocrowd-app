@@ -314,11 +314,15 @@ def declared_libraries(root: Path) -> dict[str, set[str]]:
     return {"r": _declared_r_packages(root)[1], "python": _declared_python_packages(root)[1]}
 
 
+_SKIP_WALK_DIRS = frozenset({".git", ".reprocrowd", "jobs", "llm-calls", "archive"})
+
+
 def _local_py_modules(root: Path, script_paths: list[str]) -> set[str]:
     names = {Path(p).stem for p in script_paths if p.endswith(".py")}
-    for p in root.rglob("__init__.py"):
-        if not {".git", ".reprocrowd"} & set(p.relative_to(root).parts):
-            names.add(p.parent.name)
+    for current, dirs, filenames in os.walk(root, followlinks=False):
+        dirs[:] = [d for d in dirs if d not in _SKIP_WALK_DIRS]
+        if "__init__.py" in filenames:
+            names.add(Path(current).name)
     return names
 
 
@@ -372,11 +376,12 @@ def _has_explicit_non_none_seed(node: ast.Call, kw_names: tuple[str, ...]) -> bo
 
 
 def _check_python_file(rel: str, text: str, pkg_root: Path, non_utf8_inputs: list[str],
-                       py_imports: set[str], findings: list[CodeFinding]) -> None:
-    try:
-        tree = ast.parse(text, filename=rel)
-    except SyntaxError:
-        return
+                       py_imports: set[str], findings: list[CodeFinding], *, tree: ast.AST | None = None) -> None:
+    if tree is None:
+        try:
+            tree = ast.parse(text, filename=rel)
+        except SyntaxError:
+            return
 
     script_dir = (pkg_root / rel).parent
     aliases: dict[str, str] = {}

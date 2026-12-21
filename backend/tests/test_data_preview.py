@@ -129,7 +129,7 @@ def test_previews_share_deadline(tmp_path, monkeypatch, with_r):
 
     monkeypatch.setattr(data_preview.subprocess, "run", timeout)
     warnings = []
-    texts = data_preview.prepare(pkg, data_preview.paths(names), warnings=warnings)
+    texts = data_preview.prepare(pkg, data_preview.paths(names), warnings=warnings, max_workers=1)
     expected = [("a.sav", 20), ("b.dta", 20)]
     if with_r:
         expected += [("c.xlsx", 20), ("first.RData", 60), ("next.rds", 40)]
@@ -196,3 +196,30 @@ def test_setup_assistant_also_reads_the_preview(client, tmp_path):
     assert jobs[0]["request"]["data_previews"] == {dest: sha256_file(pkg.path(dest))}
     text = pkg.path(dest).read_text(encoding="utf-8")
     assert "[withheld]" in text and "987.654" not in text
+
+
+def test_prepare_runs_concurrently_and_preserves_order(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    pkg = Package("test", tmp_path)
+    names = ["first.xlsx", "second.xlsx", "third.xlsx"]
+    for name in names:
+        pkg.path(name).write_bytes(b"placeholder")
+    barrier = threading.Barrier(3, timeout=5)
+    windows: dict[str, tuple[float, float]] = {}
+
+    def slow_describe(path, *, timeout=60):
+        t0 = time.monotonic()
+        barrier.wait()
+        time.sleep(0.05)
+        t1 = time.monotonic()
+        windows[path.name] = (t0, t1)
+        return f"preview of {path.name}\n"
+
+    monkeypatch.setattr(data_preview, "describe", slow_describe)
+    previews = data_preview.paths(names)
+    texts = data_preview.prepare(pkg, previews)
+    assert list(texts.keys()) == list(previews.keys())
+    assert list(texts.values()) == [f"preview of {n}\n" for n in names]
+    assert max(w[0] for w in windows.values()) < min(w[1] for w in windows.values())
