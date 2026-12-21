@@ -981,11 +981,17 @@ def _regex_worker_many(selectors: list[dict], log: str) -> dict:
     return {"results": results}
 
 
+#: A runaway pattern never finishes, so the deadline need not be tight. It also covers starting Python and importing
+#: this module, which a busy computer can slow by several seconds: 5 s failed whole batches of ordinary patterns.
+REGEX_DEADLINE_S = 30
+
+
 def _run_regex(mode: str, payload: list, run_process: Callable | None) -> dict:
     # Run user-provided regexes out of process: Python's regex engine has no deadline.
     try:
         runner = run_process or (lambda argv, **kwargs: sandbox.run(argv, capture_output=True, **kwargs))
-        result = runner([sys.executable, "-I", "-m", "reprocrowd.extractor", mode], input=json.dumps(payload).encode(), timeout=5, check=True)
+        result = runner([sys.executable, "-I", "-m", "reprocrowd.extractor", mode], input=json.dumps(payload).encode(),
+                        timeout=REGEX_DEADLINE_S, check=True)
     except subprocess.TimeoutExpired as error:
         raise _ExtractionError("extraction_timeout", "The log regex exceeded its execution deadline.") from error
     return json.loads(result.stdout)
