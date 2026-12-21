@@ -598,9 +598,12 @@ export interface DescriptiveSummary {
   coverage: { dropped: string[]; dropped_questions: number; omitted_citations: number; repaired_citations: number;
     paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
-  counts: Record<DescriptiveRowStatus, number>;
+  counts: Record<DescriptiveRowStatus, number> & { shared_differences?: number };
+  shared_differences: (AssessmentCitations & {
+    id: number; dimension: string; paper_says: string; code_does: string; affected_analyses: string[];
+  })[];
   reported_analyses: (AssessmentCitations & {
-    title: string; evidence_unverified: boolean; status: DescriptiveRowStatus; summary: string;
+    id: string; shared_difference_ids: number[]; title: string; evidence_unverified: boolean; status: DescriptiveRowStatus; summary: string;
     dimensions: (AssessmentCitations & { dimension: string; status: string; note?: string; paper_says: string; code_does: string })[];
   })[];
   data_corrections: (AssessmentCitations & { description: string; question: string; paper_disclosure: string })[];

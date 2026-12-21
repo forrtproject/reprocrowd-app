@@ -46,7 +46,7 @@ A dimension that is absent from `ratings` has no rating. The harness translates 
 
 The harness never matches rows and items by itself.
 
-**Citation reviews** (`reviews.json`, optional). Each review records whether a cited passage or script range supports the judgement. It identifies the citation by paper, row, `paper`/`code`, dimension (or null for the row's own evidence) and 0-based index.
+**Citation reviews** (`reviews.json`, optional). Each review records whether a cited passage or script range supports the judgement. It identifies the citation by paper, row, `paper`/`code`, dimension (or null for the row's own evidence) and 0-based index. A shared difference has its own citations, counted once. Use row `S01` for shared difference 1 and a null dimension.
 
 The harness rejects inconsistent inputs instead of guessing. It refuses duplicate papers in the reference and pairing (ignoring case), repeated dimensions, repeated pairs, pairs that link the wrong kind of model item, `pending_review` ids that are malformed or not in the check, and citations reviewed twice. In scored papers it also refuses duplicate model row ids. It also refuses ratings for dimensions not listed in `dimensions`, and pairings or reviews for papers missing from the reference.
 

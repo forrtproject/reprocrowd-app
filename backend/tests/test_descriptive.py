@@ -154,7 +154,7 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     view = r.json()
     assert view["stale"] is False and view["stale_reason"] is None and view["in_report"] is False
     d = view["descriptive"]
-    assert d["policy"] == d["basis"]["policy"] == "reprocrowd-descriptive/4"
+    assert d["policy"] == d["basis"]["policy"] == "reprocrowd-descriptive/5"
     for legacy in ({}, {"policy": "reprocrowd-descriptive/1"}):
         raw = d.copy()
         raw.pop("policy")
@@ -614,14 +614,14 @@ def test_cli_descriptive_commands(client, tmp_path, monkeypatch):
     assert r_prev.exit_code == 0 and "inputs/analysis.R" in r_prev.output
 
     r_run = runner.invoke(cli.app, ["descriptive", "run", pkg_id, "--profile", "desc-ok"])
-    assert r_run.exit_code == 0 and "reprocrowd-descriptive/4" in r_run.output
+    assert r_run.exit_code == 0 and "reprocrowd-descriptive/5" in r_run.output
 
     r_show = runner.invoke(cli.app, ["descriptive", "show", pkg_id])
     assert r_show.exit_code == 0 and "D01 (differs [variable, inference])" in r_show.output and "C01" in r_show.output
     assert "Additional observations from the scripts (1, excluded from reported analysis counts)" in r_show.output
 
     r_json = runner.invoke(cli.app, ["descriptive", "show", pkg_id, "--json"])
-    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/4"
+    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/5"
 
     r_rm = runner.invoke(cli.app, ["descriptive", "rm", pkg_id])
     assert r_rm.exit_code == 0
@@ -1493,7 +1493,7 @@ def test_independent_dimensions_survive_failed_primary_evidence(client, tmp_path
         Descriptive.model_validate(vague)
 
 
-@pytest.mark.parametrize("policy", [f"reprocrowd-descriptive/{n}" for n in range(1, 5)])
+@pytest.mark.parametrize("policy", [f"reprocrowd-descriptive/{n}" for n in range(1, 6)])
 def test_paper_evidence_is_required_under_every_policy(client, tmp_path, monkeypatch, policy):
     from jsonschema import Draft202012Validator
     from reprocrowd.schemas import json_schema
@@ -1522,3 +1522,122 @@ def test_paper_locator_pair_required():
         assert not validator.is_valid(data)
         with pytest.raises(ValidationError):
             PaperQuoteLlm.model_validate(data)
+
+
+def _shared_example(client, tmp_path):
+    pkg_id, root, p = _create_track_a_fixture_pkg(client, tmp_path, "shared", add_script=False, add_paper=False)
+    paper = tmp_path / "paper.md"
+    scoring = "We averaged two readings for each session."
+    stats = "We reported the mean and variance of the scores and fitted a linear model by group."
+    paper.write_text(f"# Methods\n\n{scoring} {stats}\n")
+    assert client.post(p + "/fulltexts", json={"path": str(paper)}).status_code == 201
+    script = tmp_path / "analysis.R"
+    lines = ["score <- pmax(first, second)", "mean(score)", "lm(score ~ group)", "sd(score)"]
+    script.write_text("\n".join(lines) + "\n")
+    assert client.post(p + "/inputs", json={"path": str(script), "role": "code"}).status_code == 201
+
+    def evidence(n):
+        return {"paper_evidence": [{"quote": scoring if n == 1 else stats}],
+                "code_evidence": [{"path": "inputs/analysis.R", "line_start": n, "line_end": n, "quote": lines[n - 1]}]}
+
+    rule = {"id": 1, "dimension": "transformation", "paper_says": "Each session gets the average of its two readings.",
+            "code_does": "Each session gets the higher reading.", **evidence(1)}
+    analyses = []
+    for n, (title, method, implementation) in enumerate([
+        ("Mean score", "Mean", "Mean"), ("Group comparison", "Linear regression", "Linear regression"),
+        ("Score variability", "Variance", "Standard deviation"),
+    ], 2):
+        check = {"dimension": "test", "paper_says": method, "code_does": implementation, "status": "consistent"}
+        if method != implementation:
+            check.update(status="differs", **evidence(n))
+        analyses.append({"title": title, "paper_description": method, "summary": f"The code uses {implementation.lower()}.",
+                         "found_in_code": True, "shared_difference_ids": [1], "dimensions": [check], **evidence(n)})
+    return pkg_id, root, p, {"summary": "All three analyses use the same session scores. The measure of variability also differs.",
+                             "reported_analyses": analyses, "shared_differences": [rule]}
+
+
+def _shared_result(client, monkeypatch, p, output):
+    _custom_profile(monkeypatch, "shared", output)
+    response = client.put(p + "/descriptive", json={"profile": "shared"})
+    assert response.status_code == 201, response.text
+    return Descriptive.model_validate(response.json()["descriptive"])
+
+
+def test_shared_difference_links_once_and_preserves_a_local_disagreement(client, tmp_path, monkeypatch):
+    from reprocrowd import badges, descriptive_eval
+
+    pkg_id, root, p, output = _shared_example(client, tmp_path)
+    d = _shared_result(client, monkeypatch, p, output)
+    assert d.coverage.complete and d.counts == {
+        "consistent": 2, "differs": 1, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
+    [rule] = d.shared_differences
+    assert rule.affected_analyses == ["D01", "D02", "D03"]
+    assert [a.shared_difference_ids for a in d.reported_analyses] == [[1], [1], [1]]
+    assert [a.differing_dimensions for a in d.reported_analyses] == [[], [], ["test"]]
+    assert rule.paper_evidence[0].quote and rule.code_evidence[0].quote is None
+    assert descriptive.for_export(d).shared_differences[0].paper_evidence[0].quote is None
+    assert "1 shared difference affecting 3 analyses" in badges.descriptive(d).line
+    citations = descriptive_eval._citations(d)
+    assert [key for key in citations if key[0] == "S01"] == [("S01", "paper", None, 0), ("S01", "code", None, 0)]
+    with pytest.raises(ValidationError, match="differs count"):
+        Descriptive.model_validate(d.model_dump() | {"counts": {**d.counts, "differs": 3}})
+    for change in ({"counts": {**d.counts, "shared_differences": 3}},
+                   {"shared_differences": [rule.model_dump() | {"affected_analyses": ["D01", "D02"]}]}):
+        with pytest.raises(ValidationError, match="shared difference"):
+            Descriptive.model_validate(d.model_dump() | change)
+
+    monkeypatch.setattr(cli, "call", lambda *_args, **_kw: client.get(p + "/descriptive").json())
+    shown = CliRunner().invoke(cli.app, ["descriptive", "show", pkg_id])
+    assert shown.exit_code == 0 and "consistent apart from shared difference 1" in shown.output
+    assert "D01, D02, D03" in shown.output and "differs [test]" in shown.output
+
+    target = {"type": "number", "description": "Mean score", "expected": "4.2", "unreferenced": True, "note": "Synthetic"}
+    assert client.post(p + "/targets", json=target).status_code == 201
+    spec = {"source_bundle": {"license_info": {"redistribution_allowed": "unknown"}},
+            "entrypoints": [{"id": "E01", "path": "inputs/analysis.R", "runner": "r_script"}], "mappings": [],
+            "blockers": [{"code": "private_data", "detail": "Readings unavailable", "target_ids": ["T001"]}]}
+    assert client.put(p + "/original-code", json=spec).status_code in (200, 201)
+    response = client.put(p + "/report", json={})
+    assert response.status_code == 201, response.text
+    html = (root / "report.html").read_text()
+    assert html.count('id="desc-shared-1"') == 1 and html.count('href="#desc-shared-1"') == 6
+    assert all(f'href="#desc-{a.id}">{a.id} · {a.title}' in html for a in d.reported_analyses)
+
+
+@pytest.mark.parametrize("problem", [None, "bad_code", "bad_paper", "one_analysis", "duplicate", "dangling"])
+def test_shared_difference_never_earns_a_clean_badge(client, tmp_path, monkeypatch, problem):
+    from reprocrowd import badges
+
+    _, _, p, output = _shared_example(client, tmp_path)
+    rows = output["reported_analyses"]
+    rows.pop()
+    [rule] = output["shared_differences"]
+    if problem == "bad_code":
+        rule["code_evidence"][0]["quote"] = "missing <- 123"
+    elif problem == "bad_paper":
+        rule["paper_evidence"][0]["quote"] = "A sentence that does not occur in the paper."
+    elif problem == "one_analysis":
+        rows[1]["shared_difference_ids"] = []
+    elif problem == "duplicate":
+        output["shared_differences"].append(rule)
+    elif problem == "dangling":
+        output["shared_differences"] = []
+    d = _shared_result(client, monkeypatch, p, output)
+    assert badges.descriptive(d).level == "partial" and d.counts["consistent"] == 2
+    if problem:
+        assert not d.coverage.complete and any("Shared difference 1" in warning for warning in d.coverage.dropped)
+        assert not d.shared_differences and not any(a.shared_difference_ids for a in d.reported_analyses)
+    else:
+        assert d.coverage.complete and d.counts["shared_differences"] == 1
+
+
+def test_identical_citations_do_not_create_a_shared_difference(client, tmp_path, monkeypatch):
+    _, _, p, output = _shared_example(client, tmp_path)
+    rule, = output.pop("shared_differences")
+    rule.pop("id")
+    for row in output["reported_analyses"][:2]:
+        row["shared_difference_ids"] = []
+        row["dimensions"].append({**rule, "status": "differs"})
+    output["reported_analyses"].pop()
+    d = _shared_result(client, monkeypatch, p, output)
+    assert d.coverage.complete and d.counts["differs"] == 2 and not d.shared_differences

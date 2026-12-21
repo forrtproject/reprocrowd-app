@@ -1496,11 +1496,22 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         f"{c['consistent']} consistent in the material inspected, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear"
     )
     typer.echo(d["summary"])
+    if shared := d.get("shared_differences"):
+        typer.echo(f"Shared differences ({len(shared)})")
+        for rule in shared:
+            typer.echo(f"  Shared difference {rule['id']} · {rule['dimension']} · affects {', '.join(rule['affected_analyses'])}")
+            typer.echo(f"    Paper · {rule['paper_says']}")
+            typer.echo(f"    Code · {rule['code_does']}")
+            for ev in rule["code_evidence"]:
+                cell = f" (cell {ev['cell']})" if ev.get("cell") else ""
+                typer.echo(f"    {ev['path']}{cell}:L{ev['line_start']}–L{ev['line_end']}")
     if d["reported_analyses"]:
         typer.echo("\nReported analyses:")
         for a in d["reported_analyses"]:
             dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
-            typer.echo(f"  - {a['id']} ({a['status']}{dims}): {a['title']}")
+            links = ", ".join(f"shared difference {k}" for k in a.get("shared_difference_ids", []))
+            suffix = (" apart from " if a["status"] == "consistent" else " · also affected by ") + links if links else ""
+            typer.echo(f"  - {a['id']} ({a['status']}{dims}{suffix}) · {a['title']}")
             if a.get("evidence_unverified"):
                 typer.echo("    Analysis-level evidence unverified.")
             for dim in a["dimensions"]:

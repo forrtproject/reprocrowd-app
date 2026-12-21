@@ -67,9 +67,14 @@ def descriptive(d: Descriptive | None) -> Badge:
                 "hold them")
         return Badge(kind="descriptive", level="not_assessed", machine=True, line=line + (f"; {extra}." if unreported else "."))
     consistent = sum(r.status == "consistent" for r in rows)
-    level: BadgeLevel = ("earned" if consistent == len(rows) and not unreported and d.coverage.complete
+    shared = len(d.shared_differences)
+    level: BadgeLevel = ("earned" if consistent == len(rows) and not shared and not unreported and d.coverage.complete
                          else "partial" if consistent else "not_earned")
     parts = [f"{consistent} of {_n(len(rows), 'reported analysis', 'reported analyses')} described consistently with the code"]
+    if shared:
+        affected = len({a for rule in d.shared_differences for a in rule.affected_analyses})
+        parts = [f"{consistent} of {len(rows)} analyses consistent on their own steps",
+                 f"{_n(shared, 'shared difference')} affecting {_n(affected, 'analysis', 'analyses')}"]
     if unreported:
         parts.append(extra)
     if unseen:

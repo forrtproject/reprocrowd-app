@@ -26,13 +26,13 @@ Comparability with Jamie Cummins's CodeBot (github.com/JamieCummins/codebot):
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 
 from pydantic import ConfigDict, Field, ValidationInfo, model_validator
 
 from .common import Model, Vetting
 
-DescriptivePolicy = Literal["reprocrowd-descriptive/4", "reprocrowd-descriptive/3", "reprocrowd-descriptive/2", "reprocrowd-descriptive/1"]
+DescriptivePolicy = Literal["reprocrowd-descriptive/5", "reprocrowd-descriptive/4", "reprocrowd-descriptive/3", "reprocrowd-descriptive/2", "reprocrowd-descriptive/1"]
 DescriptiveTaxonomy = Literal["cummins-elson-devito-2026"]
 
 MAX_CITED_LINES = 200
@@ -106,6 +106,7 @@ DIMENSION_LABEL: dict[str, str] = {k: v[0] for k, v in DIMENSIONS.items()}
 DIMENSION_SHORT_LABEL: dict[str, str] = {k: v[1] for k, v in DIMENSIONS.items()}
 
 RowStatus = Literal["consistent", "differs", "not_found_in_code", "unclear"]
+DifferenceId = Annotated[int, Field(strict=True, ge=1, le=40)]
 DimStatus = Literal["consistent", "differs", "unclear"]
 CodeOnlyKind = Literal["analysis", "variant", "step"]
 CodeQuotesPolicy = Literal["included", "withheld"]
@@ -253,6 +254,19 @@ def _check_matched_dimensions(dimensions: list[DimensionCheckLlm] | list[Dimensi
                 raise ValueError("an unclear dimension must explain the unresolved fact in note")
 
 
+class _SharedRule(Model):
+    id: DifferenceId
+    dimension: DescriptiveDimension
+    paper_says: str = Field(min_length=1, max_length=400)
+    code_does: str = Field(min_length=1, max_length=400)
+
+
+class SharedDifferenceLlm(_SharedRule):
+    """One upstream contradiction. Reference its id from every affected analysis."""
+    paper_evidence: list[PaperQuoteLlm] = Field(min_length=1)
+    code_evidence: list[CodeCitationLlm] = Field(min_length=1)
+
+
 class ReportedAnalysisLlm(Model):
     """One statistical analysis (or homogeneous group of analyses) reported in the paper."""
 
@@ -271,6 +285,7 @@ class ReportedAnalysisLlm(Model):
         max_length=1000,
         description="plain-language synthesis of correspondence or discrepancies (do not paste raw lines of code)",
     )
+    shared_difference_ids: list[DifferenceId] = Field(default_factory=list, max_length=40)
     dimensions: list[DimensionCheckLlm] = Field(
         default_factory=list,
         max_length=7,
@@ -322,6 +337,7 @@ class DescriptiveLlmOutput(Model):
     """Structured JSON returned by the descriptive-reproducibility prompt."""
 
     summary: str = Field(min_length=1, max_length=2000, description="concise plain-text synthesis of overall paper-to-code alignment and key discrepancies")
+    shared_differences: list[SharedDifferenceLlm] = Field(default_factory=list, max_length=40)
     reported_analyses: list[ReportedAnalysisLlm] = Field(default_factory=list, max_length=40)
     data_corrections: list[DataCorrectionLlm] = Field(default_factory=list, max_length=10)
     code_only: list[CodeOnlyItemLlm] = Field(default_factory=list, max_length=20)
@@ -405,6 +421,13 @@ def derive_row_status(found_in_code: bool, dims: list[DimensionCheck], *, eviden
     return "consistent", []
 
 
+class SharedDifference(_SharedRule):
+    """A verified difference in a common step, with links to the analyses that use it."""
+    affected_analyses: list[str] = Field(min_length=2)
+    paper_evidence: list[PaperQuote] = Field(min_length=1)
+    code_evidence: list[CodeCitation] = Field(min_length=1)
+
+
 class ReportedAnalysis(Model):
     """Stored row for one paper-reported analysis; id, status, and differing_dimensions are derived by the backend."""
 
@@ -419,6 +442,7 @@ class ReportedAnalysis(Model):
     status: RowStatus = Field(description="backend-derived from found_in_code and dimension statuses")
     differing_dimensions: list[DescriptiveDimension] = Field(default_factory=list, description="backend-derived list of dimensions judged 'differs'")
     summary: str
+    shared_difference_ids: list[DifferenceId] = Field(default_factory=list)
     dimensions: list[DimensionCheck] = Field(default_factory=list)
     evidence_unverified: bool = Field(default=False, description="A primary citation side failed, but a dimension remains supported")
     paper_evidence: list[PaperQuote]
@@ -547,7 +571,7 @@ class Descriptive(Model):
     """descriptive.json: opt-in Descriptive reproducibility check (paper narrative vs authors' scripts)."""
 
     model_config = ConfigDict(json_schema_extra={
-        "if": {"required": ["policy"], "properties": {"policy": {"enum": ["reprocrowd-descriptive/3", "reprocrowd-descriptive/4"]}}},
+        "if": {"required": ["policy"], "properties": {"policy": {"enum": ["reprocrowd-descriptive/3", "reprocrowd-descriptive/4", "reprocrowd-descriptive/5"]}}},
         "then": {"properties": {"reported_analyses": {"items": {
             "if": {"properties": {"status": {"const": "not_found_in_code"}}},
             "then": {"properties": {"dimensions": {"maxItems": 0}, "code_evidence": {"maxItems": 0},
@@ -561,7 +585,7 @@ class Descriptive(Model):
         }}}},
     })
 
-    schema_version: Literal["1.4"] = "1.4"
+    schema_version: Literal["1.5"] = "1.5"
     policy: DescriptivePolicy = "reprocrowd-descriptive/1"  # older files could omit this field
     taxonomy: DescriptiveTaxonomy = "cummins-elson-devito-2026"
     advisory_notice: str = ADVISORY_NOTICE
@@ -569,7 +593,8 @@ class Descriptive(Model):
     provenance: DescriptiveProvenance
     coverage: DescriptiveCoverage
     summary: str
-    counts: dict[RowStatus, int]
+    counts: dict[RowStatus | Literal["shared_differences"], int]
+    shared_differences: list[SharedDifference] = Field(default_factory=list, max_length=40)
     reported_analyses: list[ReportedAnalysis] = Field(default_factory=list)
     data_corrections: list[DataCorrection] = Field(default_factory=list, max_length=10)
     code_only: list[CodeOnlyItem] = Field(default_factory=list)
@@ -578,14 +603,31 @@ class Descriptive(Model):
     def _check_policies(self):
         if self.policy != self.basis.policy:
             raise ValueError("policy must match basis.policy")
-        if self.policy in ("reprocrowd-descriptive/3", "reprocrowd-descriptive/4"):
+        if self.policy in ("reprocrowd-descriptive/3", "reprocrowd-descriptive/4", "reprocrowd-descriptive/5"):
             for row in self.reported_analyses:
                 if row.code_evidence or row.evidence_unverified:
                     _check_matched_dimensions(row.dimensions)
         dimensions = [dim for row in self.reported_analyses for dim in row.dimensions]
-        claims = [*self.reported_analyses, *dimensions]
+        shared = {item.id: item for item in self.shared_differences}
+        if len(shared) != len(self.shared_differences) or len(shared) != self.counts.get("shared_differences", 0):
+            raise ValueError("shared differences must have unique ids and be counted once")
+        if shared and self.policy != "reprocrowd-descriptive/5":
+            raise ValueError("shared differences require Descriptive policy 5")
+        if self.policy == "reprocrowd-descriptive/5":
+            for status in get_args(RowStatus):
+                if self.counts.get(status, 0) != sum(r.status == status for r in self.reported_analyses):
+                    raise ValueError(f"{status} count must reflect the analyses' own steps")
+        for row in self.reported_analyses:
+            refs = row.shared_difference_ids
+            if len(set(refs)) != len(refs) or set(refs) - shared.keys() or (refs and row.status == "not_found_in_code"):
+                raise ValueError("invalid shared difference reference")
+        for key, finding in shared.items():
+            affected = [row.id for row in self.reported_analyses if key in row.shared_difference_ids]
+            if len(set(affected)) != len(affected) or affected != finding.affected_analyses:
+                raise ValueError("shared difference must list exactly the analyses that reference it")
+        claims = [*self.reported_analyses, *dimensions, *self.shared_differences]
         citations = [ev for item in [*claims, *self.code_only, *self.data_corrections] for ev in item.code_evidence]
-        if self.policy == "reprocrowd-descriptive/4":
+        if self.policy in ("reprocrowd-descriptive/4", "reprocrowd-descriptive/5"):
             if not self.coverage.dropped and (any(dim.status == "unverified" for dim in dimensions) or any(r.evidence_unverified for r in self.reported_analyses)):
                 raise ValueError("coverage must identify unverified dimensions")
             if any(not ev.verbatim for ev in citations) or any(

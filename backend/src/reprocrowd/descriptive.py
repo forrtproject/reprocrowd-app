@@ -75,7 +75,7 @@ from .schemas.descriptive import (
     PaperQuote,
     PaperQuoteLlm,
     ReportedAnalysis,
-    RowStatus,
+    SharedDifference,
     derive_row_status,
 )
 from .schemas.manifest import OtherMeta
@@ -537,7 +537,7 @@ def basis(
         detail = f" ({len(omitted)} script(s) omitted: {'; '.join(f'{o.path}: {o.reason}' for o in omitted[:3])})" if omitted else ""
         raise conflict("descriptive_inputs_missing", f"no readable author scripts found among used inputs{detail}")
     return DescriptiveBasis(
-        policy="reprocrowd-descriptive/4",
+        policy="reprocrowd-descriptive/5",
         paper_sha256=paper_sha,
         code_sha256=_code_digest(included, omitted),
         code_quotes=code_quotes_policy(pkg),
@@ -556,7 +556,7 @@ def for_export(d: Descriptive) -> Descriptive:
     def rows(items):
         return [row.model_copy(update={"paper_evidence": [q.model_copy(update={"quote": None}) for q in row.paper_evidence],
                                        **({"dimensions": rows(row.dimensions)} if hasattr(row, "dimensions") else {})}) for row in items]
-    return d.model_copy(update={"reported_analyses": rows(d.reported_analyses)})
+    return d.model_copy(update={"reported_analyses": rows(d.reported_analyses), "shared_differences": rows(d.shared_differences)})
 
 
 def load(pkg: Package) -> Descriptive | None:
@@ -565,7 +565,7 @@ def load(pkg: Package) -> Descriptive | None:
     if not p.is_file():
         return None
     saved = versions.read("descriptive", pkg.read_json(FILE))
-    rows = [*saved.reported_analyses, *(dc for a in saved.reported_analyses for dc in a.dimensions)]
+    rows = [*saved.reported_analyses, *saved.shared_differences, *(dc for a in saved.reported_analyses for dc in a.dimensions)]
     if any(q.quote is None for row in rows for q in row.paper_evidence):
         raise ValueError("a paper citation has no quote; only the shareable ZIP's copy leaves quotes out")
     return saved
@@ -791,7 +791,7 @@ def _parse_output(raw: Any, coverage: DescriptiveCoverage) -> DescriptiveLlmOutp
             if loc == ("summary",):
                 clean["summary"] = "The model supplied no usable summary."
                 continue
-            if not loc or loc[0] not in ("reported_analyses", "code_only", "data_corrections"):
+            if not loc or loc[0] not in ("reported_analyses", "shared_differences", "code_only", "data_corrections"):
                 raise
             if len(loc) == 1:  # malformed list or more items than the prompt permits
                 items = raw[loc[0]]
@@ -807,7 +807,7 @@ def _parse_output(raw: Any, coverage: DescriptiveCoverage) -> DescriptiveLlmOutp
             if field == "data_corrections":
                 coverage.dropped_questions += len(indices)
             else:
-                label = "analyses" if field == "reported_analyses" else "additional observations"
+                label = {"reported_analyses": "analyses", "shared_differences": "shared differences"}.get(field, "additional observations")
                 coverage.dropped.append(f"Malformed {label} omitted · {len(indices)}")
         if not any(clean.get(k) for k in ("reported_analyses", "code_only", "data_corrections")):
             raise
@@ -974,7 +974,7 @@ def _ground_findings(pkg: Package, parsed: DescriptiveLlmOutput, ctx: _BuiltCont
         return _clean_prose(pkg, text, redactor)
 
     reported: list[ReportedAnalysis] = []
-    counts: dict[RowStatus, int] = {"consistent": 0, "differs": 0, "not_found_in_code": 0, "unclear": 0}
+    counts = {"consistent": 0, "differs": 0, "not_found_in_code": 0, "unclear": 0}
     for idx, item in enumerate(parsed.reported_analyses, 1):
         paper = _paper_evidence(pkg, item.paper_evidence, ctx, redactor)
         code, error, repairs = _code_evidence(pkg, item.code_evidence, ctx)
@@ -1014,8 +1014,37 @@ def _ground_findings(pkg: Package, parsed: DescriptiveLlmOutput, ctx: _BuiltCont
         reported.append(ReportedAnalysis(
             id=f"D{idx:02d}", title=clean(item.title), paper_description=clean(item.paper_description),
             status=row_status, differing_dimensions=differing, summary=summary, dimensions=stored_dims,
+            shared_difference_ids=sorted(set(item.shared_difference_ids)),
             paper_evidence=paper, code_evidence=code, evidence_unverified=bool(error),
         ))
+
+    # Resolve explicit links only after grounding the analyses. A common line or
+    # paper passage can support several distinct claims and never groups them.
+    shared = []
+    for key in sorted({s.id for s in parsed.shared_differences} | {k for a in reported for k in a.shared_difference_ids}):
+        rows = [a for a in reported if key in a.shared_difference_ids]
+        rules = [s for s in parsed.shared_differences if s.id == key]
+        reason = None
+        if len(rules) != 1 or len(rows) < 2 or any(a.status == "not_found_in_code" for a in rows):
+            reason = "Expected one rule linked to at least two analyses found in the code."
+        else:
+            rule = rules[0]
+            paper = _paper_evidence(pkg, rule.paper_evidence, ctx, redactor)
+            code, reason, repairs = _code_evidence(pkg, rule.code_evidence, ctx)
+            if not paper:
+                reason = "No paper citation could be verified."
+        if reason:
+            affected = ", ".join(a.id for a in rows) or "no linked analyses"
+            coverage.dropped.append(f"Shared difference {key} ({affected}) unverified. {reason}")
+            for row in rows:
+                row.shared_difference_ids.remove(key)
+            continue
+        coverage.repaired_citations += repairs
+        shared.append(SharedDifference(id=key, dimension=rule.dimension, affected_analyses=[a.id for a in rows],
+                                       paper_says=clean(rule.paper_says), code_does=clean(rule.code_does),
+                                       paper_evidence=paper, code_evidence=code))
+    if shared:
+        counts["shared_differences"] = len(shared)
 
     code_only = []
     for idx, extra in enumerate(parsed.code_only, 1):
@@ -1041,7 +1070,7 @@ def _ground_findings(pkg: Package, parsed: DescriptiveLlmOutput, ctx: _BuiltCont
         ))
     if coverage.dropped:
         coverage.complete = False
-    return reported, counts, code_only, corrections
+    return reported, counts, code_only, corrections, shared
 
 
 # ---------- generate / delete ----------
@@ -1094,7 +1123,7 @@ def generate(
 
     redactor = None if ctx.basis.code_quotes == "included" else _build_redactor(ctx)
 
-    reported, counts, code_only, corrections = _ground_findings(pkg, parsed, ctx, redactor)
+    reported, counts, code_only, corrections, shared = _ground_findings(pkg, parsed, ctx, redactor)
     if not (reported or code_only or corrections):
         raise llm.output_invalid(call, "references", coverage.dropped or ["No verified items remain."])
 
@@ -1120,6 +1149,7 @@ def generate(
         data_corrections=corrections,
         counts=counts,
         reported_analyses=reported,
+        shared_differences=shared,
         code_only=code_only,
     )
 

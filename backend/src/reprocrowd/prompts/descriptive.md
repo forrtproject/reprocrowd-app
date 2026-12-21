@@ -35,6 +35,14 @@ For each dimension record what the paper claims and what the code does, then app
 
 Assign each discrepancy once. Use `variable` for which covariates enter, `parameter_model` for how terms combine (including missing interactions), `sample` for who enters, `coding` for category mappings, `transformation` for imputation and derivation, and `inference` for decision criteria. A difference takes priority over uncertainty within a dimension and across the row.
 
+### Differences in a shared step
+
+When one upstream rule contradicts the paper and feeds several analyses, describe it once in `shared_differences`. Give it a unique integer `id` starting at 1, the affected `dimension`, `paper_says`, `code_does`, and the paper and code evidence for that rule. Confirm that each affected analysis actually uses the result of the step. Citing the same lines alone does not establish a shared difference.
+
+- Add that id to `shared_difference_ids` on each affected analysis found in the code. For example, if two models use a composite score computed differently from the published formula, list the rule once and give both models `"shared_difference_ids": [1]`. Leave independent models out.
+- Assess each analysis's own dimensions and summarize its own findings separately. Omit the shared discrepancy from those dimensions and summaries. Keep a separate local discrepancy even in the same dimension. Supply at least one assessment of the analysis itself.
+- A difference affecting only one analysis stays on its own row. Never group distinct decisions just because they concern the same sample, file or dimension. Keep questions about undocumented data corrections separate.
+
 Two common matching traps:
 
 - A larger model does not implement every nested model. If the paper describes adding a control and **separately** testing interactions with it, look for both fits. Only finding the interaction fit on a fully visible path means `differs` on `parameter_model`, even though it contains the main effect. Do not infer a separate fit from a single description of an interaction model.
