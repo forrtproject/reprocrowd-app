@@ -12,7 +12,7 @@ from reprocrowd.schemas.comparison import CompareSettings
 from reprocrowd.schemas.curation import Target
 from reprocrowd.schemas.exports import OutputResult
 from reprocrowd.schemas.original_code import ExtractionMapping, TableCellsSelector
-from reprocrowd.table_layout import blinded_grid, compound
+from reprocrowd.table_layout import blinded_grid, combined_tokens
 from test_original_code_e2e import claim, confined, py, report, verdict_of, writes  # noqa: F401
 from test_original_code_run import configure, run_job
 from test_original_code_stage1 import mapping, pkg_a, target  # noqa: F401
@@ -61,7 +61,7 @@ def test_printed_grid_and_rejections_are_blind(confined, assist, pkg_a, tmp_path
 def test_grouping_and_exponents_do_not_reveal_precision_or_permit_skipping_a_number():
     cells = ["−21\u2009412.68***", "2.44 × 10⁻⁷", "3,105.012", "+.000002", "9.56e-125", "≥.015†"]
     assert blinded_grid([cells]) == [[f"# [column {i}]" for i in range(1, len(cells) + 1)]]
-    assert not any(compound(value) for value in cells)
+    assert not any(combined_tokens(value) for value in cells)
 
 
 @pytest.mark.parametrize("token", ["2.44 × 10⁻⁷", "2.44 × 10^{-7}", "2.44 x 10^−7", "2.44e-7", "0.000000244"])
@@ -208,14 +208,14 @@ def test_combined_cell_and_undirected_wording(confined, pkg_a, tmp_path):
     assert "Compared magnitudes" in html and "-3.2" in html
 
 
-def test_not_checked_requires_a_combined_null_slot_and_a_reason():
+def test_not_checked_requires_a_numeric_null_slot_and_a_reason():
     skipped = {"row": 0, "col": 1, "reason": "Two sources."}
     raw = {"cells": [[SCORE, None]], "not_checked": [skipped]}
     for bad in [{"not_produced": [skipped]}, {"not_checked": [skipped | {"reason": ""}]}, {"cells": [[SCORE, SCORE]]}]:
         with pytest.raises(ValidationError):
             TableCellsSelector.model_validate(raw | bad)
     m = ExtractionMapping.model_validate(mapping(kind="table_cells", selector=raw))
-    t = Target.model_validate(target([["Reading", "0.124"]], type="table") | {"id": "T001"})
+    t = Target.model_validate(target([["Reading", ""]], type="table") | {"id": "T001"})
     assert not extractor.compatible(t, m)
     t = t.model_copy(update={"expected": [["Reading", "0.124 (p = 0.225)"]]})
     assert extractor.compatible(t, m)
@@ -343,3 +343,47 @@ def test_combined_estimate_and_label_mismatch_reach_the_report(confined, pkg_a, 
     assert html.split('id="targets"')[1].split("</section>")[0].count("1 text cell differs (row 2, column 1)") == 1
     v = verdict_of(confined, url)
     assert claim(v)["match_basis"] == "rounded" and "1 text cell differs" in claim(v, "T002")["reason"]
+
+
+def test_ordered_source_parts_and_ambiguous_df_are_handled_without_guessing(confined, assist, pkg_a, tmp_path):
+    rows = [["Task", "Mean (SE)", "Effect [CI]", "df pair", "df"], ["Reading", "572 (22)", ".53 [.33, .68]", "2, 18", "18"]]
+    code = writes(scores__csv="Task,mean,SE,estimate,low,high,DFn,DFd\nreading,571.92,(22.1),0.5291,0.3310,0.6826,2,18\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, mappings=[],
+                       targets=[target(rows, type="table", description="Reading task")])
+
+    def parts(*columns):
+        return {"parts": [{"row": "reading", "col": col} for col in columns]}
+
+    why = "The paper's df column could be DFn or DFd."
+    cells = [parts("mean", "SE"), parts("estimate", "low"), parts("DFn", "DFd"), None]
+    selector = {"omit_header": True, "omit_row_labels": True, "cells": [cells],
+                "not_checked": [{"row": 0, "col": 3, "reason": why}]}
+
+    def propose():
+        proposal = mapping(kind="table_cells", artifact_relpath="scores.csv", selector=selector)
+        edited = ("s = json.loads(Path('original_code.json').read_text())\ns['mappings'] = json.loads(" + repr(json.dumps([proposal])) + ")\n"
+                  "Path('original_code.json').write_text(json.dumps(s))")
+        return ok(assist(edited))["rejected"]
+
+    rejected = propose()
+    assert len(rejected) == 1 and "row 2, column 3 needs 3 parts, received 2" in rejected[0]
+    prompt = original_code_agent.agent_prompt(pkg_a, allow_install=False, feedback=original_code_agent.RunFeedback(rejected=rejected))
+    assert '"parts": [' in prompt and "DFn or DFd" in prompt and "do not guess" in prompt
+    assert '"# (#)", "# [#, #]", "#, #", "#"' in prompt
+    assert all(value not in prompt.split("## Targets")[1].split("## Current")[0] for value in ("572", ".53", ".33", ".68"))
+    assert all(value not in rejected[0] for value in ("572", ".53", ".33", ".68"))
+    assert not original_code.get_spec(pkg_a).mappings
+    cells[1] = parts("estimate", "low", "high")
+    assert not propose()
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    assert report(confined, url)["reproduced"] == "1/1"
+    result, = pkg_a.read_json("outputs/results.json")["results"]
+    assert result["table"] == [["571.92, 22.1", "0.5291, 0.3310, 0.6826", "2, 18", None]]
+    row, = pkg_a.read_json("comparison.json")["rows"]
+    assert (row["status"], row["matched"], row["total"], row["not_produced"]) == ("match", 3, 3, 0)
+    assert [len(c["parts"]) for c in row["cells"][1][1:4]] == [2, 3, 2]
+    assert row["cells"][1][-1]["status"] == "not_checked" and row["cells"][1][-1]["reason"] == why
+    c = claim(verdict_of(confined, url))
+    assert c["match_basis"] == "rounded" and "1 cell not checked" in c["reason"]
+    html = pkg_a.path("report.html").read_text()
+    assert "DFn or DFd" in html and "1 combined cell not checked" not in html

@@ -32,7 +32,7 @@ from .drivers import driver_path
 from .schemas.curation import Target
 from .numbers import Printed, parse_printed, printed_interval
 from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
-                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellsSelector,
+                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellParts, TableCellsSelector,
                                     anchored_line_regex, console_selections, predicate_number)
 
 if TYPE_CHECKING:
@@ -276,10 +276,16 @@ def mapping_problem(target: Target, mapping: ExtractionMapping, passages: Passag
             if not expected[x.row][x.col].strip():
                 return f"Blank slot ({x.row}, {x.col}) cannot be listed in not_produced."
         for x in selector.not_checked:
-            if not table_layout.compound(expected[x.row][x.col]):
-                return f"Only a cell combining multiple numbers can be not_checked. Check slot ({x.row}, {x.col})."
+            if not any(table_layout.numbers_in(expected[x.row][x.col])):
+                return f"Only printed numeric results with missing parts or ambiguous sources can be not_checked. Check slot ({x.row}, {x.col})."
         for i, row in enumerate(selector.cells, int(selector.omit_header)):
             for j, address in enumerate(row, int(selector.omit_row_labels)):
+                if isinstance(address, TableCellParts):
+                    count = len(table_layout.combined_tokens(target.expected[i][j]))
+                    if len(address.parts) != count:
+                        return (f"Paper row {i + 1}, column {j + 1} needs {count} parts, received {len(address.parts)}."
+                                if count else f"Paper row {i + 1}, column {j + 1} is not a combined numeric cell. Use a single address.")
+                    continue
                 if address and (rev := address.reversed_contrast):
                     header = target.expected[0][j] if i and j < len(target.expected[0]) else None
                     label = target.expected[i][0] if j else None
@@ -542,7 +548,23 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
         return _cell_token(grid, cell.row, cell.col, keys, selector.header)
 
     if isinstance(selector, TableCellsSelector):
-        return {"table": [[_number(read(cell)) if cell is not None else None for cell in row] for row in selector.cells]}
+        def result(cell: CellAddress | TableCellParts | None) -> Cell:
+            if not isinstance(cell, TableCellParts):
+                return _number(read(cell)) if cell is not None else None
+            # Keep full decimal precision and unambiguous boundaries in the ordinary string output cell.
+            tokens = []
+            for index, part in enumerate(cell.parts, 1):
+                token = read(part).strip()
+                if token.startswith("(") and token.endswith(")"):
+                    token = token[1:-1]
+                try:
+                    number = parse_printed(token)
+                except ValueError as exc:
+                    raise _ExtractionError("invalid_extracted_value", f"Part {index} must supply one numeric value.") from exc
+                tokens.append((number.comparator or "") + number.token)
+            return ", ".join(tokens)
+
+        return {"table": [[result(cell) for cell in row] for row in selector.cells]}
 
     derived = isinstance(selector, DerivedValueSelector)
 

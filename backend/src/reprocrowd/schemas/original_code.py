@@ -229,6 +229,11 @@ class TableCellAddress(CellAddress):
     parenthesized: StrictBool = False
 
 
+class TableCellParts(Model):
+    """Source cells in the order of the numbers printed together in one manuscript cell."""
+    parts: list[CellAddress] = Field(min_length=2)
+
+
 class DelimitedSelector(Model):
     format: Literal["csv", "tsv"] = "csv"
     header: StrictBool = True
@@ -248,10 +253,10 @@ class TableCellsSelector(DelimitedSelector):
     omit_header: StrictBool = False
     omit_row_labels: StrictBool = False
     model_header_columns: list[Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=list)
-    cells: list[list[TableCellAddress | None]] = Field(min_length=1)
+    cells: list[list[TableCellAddress | TableCellParts | None]] = Field(min_length=1)
     not_produced: list[OmittedCell] = Field(default_factory=list, description="manuscript cells the code doesn't produce, each a "
                                                 "null slot of cells with a reason; they are left out of the count and disclosed")
-    not_checked: list[OmittedCell] = Field(default_factory=list, description="cells combining numbers from separate sources")
+    not_checked: list[OmittedCell] = Field(default_factory=list, description="cells with missing parts or ambiguous sources")
 
     @model_validator(mode="after")
     def _layout(self):
@@ -273,7 +278,9 @@ class TableCellsSelector(DelimitedSelector):
 
     def address(self, row: int, col: int) -> TableCellAddress | None:
         if 0 <= row < len(self.cells) and 0 <= col < len(self.cells[row]):
-            return self.cells[row][col]
+            slot = self.cells[row][col]
+            if isinstance(slot, TableCellAddress):
+                return slot
         return None
 
     def excluded(self) -> dict[tuple[int, int], tuple[str, str]]:

@@ -114,6 +114,41 @@
       "title": "Blocker",
       "type": "object"
     },
+    "CellAddress": {
+      "additionalProperties": false,
+      "properties": {
+        "row": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Row"
+        },
+        "col": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Col"
+        }
+      },
+      "required": [
+        "row",
+        "col"
+      ],
+      "title": "CellAddress",
+      "type": "object"
+    },
     "EntrypointSpec": {
       "additionalProperties": false,
       "description": "An author script or its translation under ports/. The server records manual review or unreviewed AI application\nand retains the decision only while the translation, original and rationale are unchanged.",
@@ -868,6 +903,25 @@
       "title": "TableCellAddress",
       "type": "object"
     },
+    "TableCellParts": {
+      "additionalProperties": false,
+      "description": "Source cells in the order of the numbers printed together in one manuscript cell.",
+      "properties": {
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/CellAddress"
+          },
+          "minItems": 2,
+          "title": "Parts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "title": "TableCellParts",
+      "type": "object"
+    },
     "TableCellsSelector": {
       "additionalProperties": false,
       "properties": {
@@ -916,6 +970,9 @@
                   "$ref": "#/$defs/TableCellAddress"
                 },
                 {
+                  "$ref": "#/$defs/TableCellParts"
+                },
+                {
                   "type": "null"
                 }
               ]
@@ -935,7 +992,7 @@
           "type": "array"
         },
         "not_checked": {
-          "description": "cells combining numbers from separate sources",
+          "description": "cells with missing parts or ambiguous sources",
           "items": {
             "$ref": "#/$defs/OmittedCell"
           },

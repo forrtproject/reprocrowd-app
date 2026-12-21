@@ -25,11 +25,6 @@ _CONFIDENCE = re.compile(r"\s*%\s*(?:CI\b|confidence|credible|prediction interva
 _CUES = re.compile(r"[*†‡⁎]+|(?:[~≈=<>≤≥±+−–—-]\s*)+(?=#)")
 
 
-def compound(text: str) -> bool:
-    """Multiple printed numbers, not a significance annotation or a single scientific notation token."""
-    return len(_NUMBER.findall(unicodedata.normalize("NFKC", text))) > 1
-
-
 def _token(text: str) -> str:
     """Canonical spelling of one printed number, including a superscript power of ten."""
     s = unicodedata.normalize("NFKC", text).replace("−", "-")
