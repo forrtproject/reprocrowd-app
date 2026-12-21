@@ -1659,6 +1659,9 @@ def test_shared_links_agree_in_schema_and_python(client, tmp_path, monkeypatch):
         assert not validator.is_valid(record)
 
     [rule] = saved["shared_differences"]
+    reordered = saved | {"shared_differences": [rule | {"affected_analyses": rule["affected_analyses"][::-1]}]}
+    Descriptive.model_validate(reordered)
+    validator.validate(reordered)
     for ids in (["D01", "D01"], ["D01", "X02"], ["D01", "D2"], [f"D{i:02}" for i in range(1, 42)]):
         rejected(saved | {"shared_differences": [rule | {"affected_analyses": ids}]})
     for version in range(1, 5):

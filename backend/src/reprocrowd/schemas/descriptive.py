@@ -641,7 +641,7 @@ class Descriptive(Model):
                 raise ValueError("invalid shared difference reference")
         for key, finding in shared.items():
             affected = [row.id for row in self.reported_analyses if key in row.shared_difference_ids]
-            if affected != finding.affected_analyses:
+            if sorted(affected) != sorted(finding.affected_analyses):  # the schema requires distinct ids, not an order
                 raise ValueError("shared difference must list exactly the analyses that reference it")
         claims = [*self.reported_analyses, *dimensions, *self.shared_differences]
         citations = [ev for item in [*claims, *self.code_only, *self.data_corrections] for ev in item.code_evidence]
