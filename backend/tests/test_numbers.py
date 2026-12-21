@@ -493,9 +493,9 @@ def test_absent_tables_and_missing_combined_cells_count_each_result_once():
     assert "1 text cell differs (row 2, column 1)" in partial.reproduced_text
 
 
-def test_compact_intervals_are_numeric_and_numbered_labels_still_need_to_match():
+def test_compact_intervals_are_numeric_and_numbered_label_differences_are_disclosed():
     _, row = _table([["Group 1 vs Group 2", ".53 [.33,.68]***"]], [["Arm 1 vs Arm 2", "0.5291 [0.3310,0.6826]"]])
-    assert (row.status, row.matched, row.total) == ("deviation", 1, 1)
+    assert (row.status, row.matched, row.total) == ("match", 1, 1) and "label differs" in row.note
     assert row.cells[0][0].status == "deviation" and "parts" not in row.cells[0][0].model_dump(mode="json")
     assert len(row.cells[0][1].parts) == 3
 
@@ -503,7 +503,7 @@ def test_compact_intervals_are_numeric_and_numbered_labels_still_need_to_match()
 def test_all_numbers_can_match_when_a_label_is_wrong_or_missing():
     for label in ("Other", None):
         _, row = _table([["Label", "Mean"], ["Reading", "5.4"]], [["Label", "Mean"], [label, "5.412"]])
-        assert row.status == "deviation" and "1/1 numeric cells match" in row.reproduced_text
+        assert row.status == ("match" if label else "deviation") and "1/1 numeric cells match" in row.reproduced_text
         assert "text cell" in row.reproduced_text and "row 2, column 1" in row.reproduced_text
 
 

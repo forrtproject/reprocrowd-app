@@ -31,7 +31,7 @@ from pydantic import ValidationError
 
 from .errors import pydantic_errors
 from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, NumericPart, Status, TableCellCounts
-from .table_layout import combined_tokens, numbers_in
+from .table_layout import combined_tokens, label_positions
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.original_code import Direction, ReversedContrast, TableCellsSelector, UndirectedDifference
@@ -54,6 +54,12 @@ def decimals_of(s: Any) -> int:
 
 def _norm(s: Any) -> str:
     return re.sub(r"\s+", " ", str("" if s is None else s).lower()).strip()
+
+
+def _label_key(s: str) -> str:
+    if re.fullmatch(r"[+−–—-]?\d+(?:[.,]\d+)?", s.strip()):
+        return s.strip()
+    return re.sub(r"[\s_\-‐‑‒–—―.,:’'\"()]+", "", s.casefold())
 
 
 def _fmt(x: Any) -> str:
@@ -193,6 +199,8 @@ def _combined_cell(expected: str, actual: Any, st: CompareSettings, threshold: f
 def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col_off: int,
                    st: CompareSettings, *, description: str = "", layout: TableCellsSelector | None = None) -> tuple[list[list[Cell]], int, int]:
     excluded = layout.excluded() if layout else {}
+    labels = label_positions(exp)
+    differing_labels = []
     matched = total = 0
     cells: list[list[Cell]] = []
     for i, row in enumerate(exp):
@@ -203,8 +211,16 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                 out_row.append(Cell(expected=e, reproduced="Not checked" if kind == "not_checked" else "—", status=kind, reason=why))
                 continue
             given = i < row_off or j < col_off  # omitted header / label cells are taken as given, numbers are missing
-            if layout and layout.empty_slot(i - row_off, j - col_off) and not any(numbers_in(e)) and not prints_number(e):
-                given = True  # a section label or subheader within the grid
+            if (i, j) in labels:
+                omitted = given or (layout and layout.empty_slot(i - row_off, j - col_off))
+                r, c = i - row_off, j - col_off
+                raw = e if omitted else rep[r][c] if r < len(rep) and c < len(rep[r]) else None
+                status = "missing" if not _norm(raw) else "match" if _label_key(e) == _label_key(str(raw)) else "deviation"
+                label = Cell(expected=e, reproduced=_fmt(raw), status=status)
+                if status == "deviation":
+                    differing_labels.append(label)
+                out_row.append(label)
+                continue
             token = e.strip()
             address = layout.address(i - row_off, j - col_off) if layout else None
             if layout and (given or (address and address.parenthesized)) and token.startswith("(") and token.endswith(")"):
@@ -263,6 +279,9 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                                  printed=printed.token if printed else None, comparator=printed.comparator if printed else None,
                                  quantum=exponent, reason=reason))
         cells.append(out_row)
+    if matched and matched == total:
+        for label in differing_labels:
+            label.reason = LABEL_NOTE
     return cells, matched, total
 
 
@@ -399,11 +418,20 @@ def prints_number(text: str) -> bool:
     return True
 
 
+def not_produced_numbers(cells: list[list[Cell]]) -> list[Cell]:
+    candidates = [(i, j, c) for i, row in enumerate(cells) for j, c in enumerate(row)
+                  if c.status == "not_produced" and prints_number(c.expected)]
+    if not candidates:
+        return []
+    labels = label_positions([[c.expected for c in row] for row in cells])
+    return [c for i, j, c in candidates if (i, j) not in labels]
+
+
 def nothing_compared(cells: list[list[Cell]]) -> bool:
     """Matching labels alone cannot verify a table whose numbers were all left out."""
     flat = [c for row in cells for c in row]
     return (not any(c.printed is not None or c.parts for c in flat)
-            and any(c.status == "not_checked" or (c.status == "not_produced" and prints_number(c.expected)) for c in flat))
+            and (any(c.status == "not_checked" for c in flat) or bool(not_produced_numbers(cells))))
 
 
 def unchecked_text(cells: list[list[Cell]]) -> str:
@@ -447,14 +475,19 @@ def _absent_table(t: Target, base: dict, st: CompareSettings, table_layout: Tabl
     raise the cell match rate. A combined result counts once. A separately printed standard error also counts once.
     Declared omissions stay out of the total even when the file is absent."""
     cells, _, _ = _compare_table(t.expected, [], st, table_layout, t.description)
-    total = sum(c.status not in {"not_produced", "not_checked"} and prints_number(c.expected) for row in cells for c in row)
-    absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)
+    labels = label_positions(t.expected)
+    total = sum((i, j) not in labels and c.status not in {"not_produced", "not_checked"} and prints_number(c.expected)
+                for i, row in enumerate(cells) for j, c in enumerate(row))
+    absent = len(not_produced_numbers(cells))
     text = f"Not in the output: 0/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
     unchecked = unchecked_text(cells)
     if unchecked:
         text += f"; {unchecked}"
     return CompareRow(**base, status="missing", reproduced_text=text, matched=0, total=total, cells=cells if unchecked else None,
                       not_produced=absent if table_layout is not None else None)
+
+
+LABEL_NOTE = "The numeric results match, but a row or column label differs."
 
 
 def table_direction_notes(cells: list[list[Cell]] | None) -> list[str]:
@@ -484,12 +517,12 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         if out is None or out.table is None:
             return _absent_table(t, base, st, table_layout)
         cells, matched, total = _compare_table(t.expected, out.table, st, table_layout, t.description)
-        flat = [c.status for row in cells for c in row]
+        flat = [c.status for row in cells for c in row if c.reason != LABEL_NOTE]
         if st.rounding == "reported" and any(c.printed is not None and c.quantum != parse_printed(c.printed, c.comparator).quantum
                                              for row in cells for c in row):
             base["note"] = f"{base['note']}; {_APPROX_NOTE}" if base["note"] else _APPROX_NOTE
         # only cells that print a number, as only those count towards the total: a left-out label is neither
-        absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)
+        absent = len(not_produced_numbers(cells))
         if nothing_compared(cells):
             status = "missing"
         elif "unparsable" in flat:

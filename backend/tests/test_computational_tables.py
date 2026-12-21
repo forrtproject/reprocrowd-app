@@ -349,7 +349,7 @@ def test_combined_estimate_and_label_mismatch_reach_the_report(confined, pkg_a, 
                target([rows[0], ["Writing", rows[1][1]]], type="table", description="Writing task")]
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, mappings=mappings, targets=targets)
     assert run_job(confined, pkg_a, url)["status"] == "succeeded"
-    assert report(confined, url)["reproduced"] == "1/2"
+    assert report(confined, url)["reproduced"] == "2/2"
     first, second = pkg_a.read_json("comparison.json")["rows"]
     assert first["status"] == "match" and len(first["cells"][1][1]["parts"]) == 3
     assert second["reproduced_text"] == "1/1 numeric cells match; 1 text cell differs (row 2, column 1)"

@@ -7,6 +7,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject
 
 from reprocrowd import original_code, original_code_run
+from reprocrowd.table_layout import blinded_grid
 from test_original_code_e2e import claim, confined, report, verdict_of, writes  # noqa: F401
 from test_original_code_run import configure, run_job
 from test_original_code_stage1 import mapping, pkg_a, target  # noqa: F401
@@ -33,9 +34,46 @@ def test_null_subheaders_are_labels_only_when_no_result_is_printed(confined, pkg
     assert rows[-1]["cells"][2][2]["status"] == "missing"
     v = verdict_of(confined, url)
     assert claim(v)["status"] == "verified"
-    assert claim(v, "T003")["status"] == "failed_verification"
+    assert claim(v, "T003")["status"] == "verified" and "label differs" in claim(v, "T003")["reason"]
     for tid in ("T002", "T004"):
         assert claim(v, tid)["blocker_code"] == "incomplete_table_extraction"
+
+
+def test_design_levels_and_wave_subheader_share_the_blinded_layout(confined, pkg_a, tmp_path):
+    rows = [["Repeated items", "Mean"], ["", "Wave 1"], ["2", "6.2"], ["4", "5.1"]]
+    ambiguous = [["Rate", "Mean"], *rows[1:]]
+    assert blinded_grid(rows)[1:] == [[None, "Wave 1"], ["2", "#"], ["4", "#"]]
+    assert blinded_grid(ambiguous)[2][0].startswith("#")
+    selector = {"omit_header": True, "omit_row_labels": True, "cells": [[None], [{"row": 1, "col": "m"}], [{"row": 2, "col": "m"}]]}
+    mappings = [mapping(tid, artifact_relpath="res.csv", kind="table_cells", selector=selector) for tid in ("T001", "T002")]
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="m\n6.2\n5.1\n")}, mappings=mappings,
+                       targets=[target(grid, type="table") for grid in (rows, ambiguous)])
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+    report(confined, url)
+    first, second = pkg_a.read_json("comparison.json")["rows"]
+    assert (first["status"], first["matched"], first["total"]) == ("match", 2, 2)
+    assert (second["status"], second["matched"], second["total"]) == ("deviation", 2, 4)
+    v = verdict_of(confined, url)
+    assert claim(v)["status"] == "verified"
+    assert claim(v, "T002")["blocker_code"] == "incomplete_table_extraction"
+
+
+def test_axis_punctuation_is_immaterial_but_a_text_finding_can_fail(confined, pkg_a, tmp_path):
+    grid = [["Phase", "Cue", "Mean", "Finding"], ["Learning", "Blue-card choice", "5.2", "significant"]]
+    outputs = ["BLUE–CARD-CHOICE,5.2,significant", "Other,5.2,significant", "Blue-card choice,5.2,not significant"]
+    code = writes(**{f"s{i}__csv": f"Phase,Cue,Mean,Finding\nLearning,{line}\n" for i, line in enumerate(outputs)})
+    mappings = [mapping(f"T{i+1:03}", artifact_relpath=f"s{i}.csv", kind="csv_table", selector={}) for i in range(len(outputs))]
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, mappings=mappings,
+                       targets=[target(grid, type="table", description=f"Reading {i}") for i in range(len(outputs))])
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+    assert report(confined, url)["reproduced"] == "2/3"
+    first, second, third = pkg_a.read_json("comparison.json")["rows"]
+    assert first["cells"][1][1]["status"] == "match" and not first.get("note")
+    assert second["status"] == "match" and "label differs" in second["note"]
+    assert third["status"] == "deviation" and third["cells"][1][3]["status"] == "deviation"
+    v = verdict_of(confined, url)
+    assert claim(v, "T002")["status"] == "verified" and "label differs" in claim(v, "T002")["reason"]
+    assert claim(v, "T003")["status"] == "failed_verification"
 
 
 def citations(client, pkg, tmp_path, paragraphs):

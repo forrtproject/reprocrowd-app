@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from . import attestations, evidence, extractor, original_code, repairs
-from .compare import (SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
+from .compare import (LABEL_NOTE, SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
                       comparison_number, table_direction_notes, target_exponent, cell_differences, unbracket, unchecked_text, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
@@ -287,7 +287,7 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
             if cell.status in {"not_produced", "not_checked"}:  # declared in the mapping and disclosed separately
                 continue
             missing |= cell.status in ("missing", "unparsable")
-            wrong |= cell.status in ("deviation", "within")
+            wrong |= cell.status in ("deviation", "within") and cell.reason != LABEL_NOTE
             if cell.parts:
                 if cell.status == "match":
                     numeric.extend(numeric_basis(parse_printed(p.printed).value, reproduced_decimal(p.reproduced),
