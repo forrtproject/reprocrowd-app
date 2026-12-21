@@ -607,7 +607,8 @@ class _Pass:
                 feedback.rejected = assistant.result.rejected
                 self.state.warnings.extend(feedback.rejected)
                 spec = original_code.get_spec(self.pkg)
-                if not any(e.enabled and e.path not in translate for e in spec.entrypoints):
+                staged = original_code.staging_map(self.pkg, spec)
+                if not any(e.enabled and original_code.resolve_script(staged, e) not in translate for e in spec.entrypoints):
                     reason = next((b.detail for b in spec.suggested_blockers if b.code == "unsupported_language" and b.detail.strip()), None)
                     if not reason and assists < MAX_ASSISTS:
                         feedback.failures.append("No enabled entrypoint. Translate the script or explain why translation failed.")
@@ -634,6 +635,7 @@ class _Pass:
                     self.state.warnings.append(f"Reached the limit of {MAX_ASSISTS} setup calls. Some scripts or extractions still failed.")
                 return job
             current.rejected = feedback.rejected
+            current.ai_ports = feedback.ai_ports
             feedback = current
 
 

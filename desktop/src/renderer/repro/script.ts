@@ -437,12 +437,13 @@ export class OriginalCodeStep implements Step {
   private portHtml(e: EntrypointSpec, disabled: string) {
     const approved = e.port_approved_by && e.port_approved_at && e.port_sha256 && e.port_source_sha256
       && this.portDigests.get(e.path) === e.port_sha256 && this.portDigests.get(e.ported_from!) === e.port_source_sha256;
+    const reviewed = approved && e.port_approved_by !== "Applied by AI (unreviewed)";
     return `<div class="original-repair">
       <p><b>${esc(e.id)}</b> <code>${esc(e.path)}</code> from <code>${esc(e.ported_from)}</code>
-        <span class="badge ${approved ? "ok-badge" : "warn-badge"}">${approved ? e.port_approved_by === "Applied by AI (unreviewed)" ? esc(e.port_approved_by) : `Approved by ${esc(e.port_approved_by)}` : "Needs review"}</span></p>
+        <span class="badge ${reviewed ? "ok-badge" : "warn-badge"}">${reviewed ? `Approved by ${esc(e.port_approved_by)}` : approved ? esc(e.port_approved_by) : "Needs review"}</span></p>
       <p>${esc(e.port_rationale)}</p>
       ${!approved && e.port_approved_by ? `<p class="hint">A file changed or is missing since the previous approval.</p>` : ""}
-      ${approved ? "" : `<button data-port="${esc(e.id)}" ${disabled}>Approve translation…</button>`}
+      ${reviewed ? "" : `<button data-port="${esc(e.id)}" ${disabled}>Approve translation…</button>`}
     </div>`;
   }
 

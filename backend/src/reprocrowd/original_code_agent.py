@@ -52,6 +52,7 @@ class RunFeedback:
     unavailable: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
     rejected: list[str] = field(default_factory=list)
+    ai_ports: dict[str, str] = field(default_factory=dict)  # normalized path -> staged digest, for this pass only
 
 
 def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
@@ -91,11 +92,11 @@ def agent_prompt(pkg: Package, *, allow_install: bool, instructions: str = "", f
         feedback=feedback, translate=discovery.translation_candidates(report),
         report=report, unavailable=[r.name for r in report.runtimes if not r.available], run=run,
         run_error=verdict.public_text(pkg, run.error) if run else "", records=[e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None}) for e in records],
-        targets=[curation.blinded(t) for t in targets], allow_install=allow_install, scope=scope, repository=deps.R_REPOSITORY,
-        r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=instructions.strip(),
+        targets=[curation.blinded(t) | {"description": redact(t.description)} for t in targets], allow_install=allow_install, scope=scope, repository=deps.R_REPOSITORY,
+        r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=redact(instructions.strip()),
         spec=_clip(spec.read_text(encoding="utf-8")) if spec.is_file() else "(none yet)",
         repairs=_clip(stored.read_text(encoding="utf-8")) if stored.is_file() else "(none yet)")
-    return redact(prompt)
+    return prompt
 
 
 class Plan(NamedTuple):
@@ -348,7 +349,11 @@ def _admit_repairs(pkg: Package, b: Before, data: bytes | None, *, automated: bo
             else:
                 b.rejected.append(f"{repairs.FILE}: the server's fields of {label} were changed")
             continue
-        if approved:
+        # Editing an earlier AI entry in place can leave the old server fields
+        # attached. Only its proposal fields go through validation as a new patch.
+        carried = (automated and old and old.status == "approved" and old.attested_by == repairs.AI_ATTESTER
+                   and all(raw.get(k) == v for k, v in old.model_dump(mode="json").items() if k not in _PROPOSAL))
+        if approved and not carried:
             b.violations.append(f"{repairs.FILE}: the agent approved {label}; only a person can. It was recorded as a proposal")
         try:
             changing = raw.get("output_changing")
@@ -500,6 +505,9 @@ def _admit_spec(pkg: Package, b: Before) -> None:
     if data is not None and data != b.spec and not linked:
         new = _parse_spec(pkg, data, old, b)
         if new is not None:
+            for name in ("author_root", "staged_paths"):
+                if old and getattr(new, name) != getattr(old, name):
+                    b.rejected.append(f"{original_code.FILE}: the assistant cannot change {name}. The stored layout was kept.")
             stored = {e.id: e for e in old.entrypoints} if old else {}
             confirmed = {x.target_id: x for x in old.mappings} if old else {}
             for e in new.entrypoints:
@@ -541,7 +549,7 @@ def _applied_diff(pkg: Package, b: Before, ports: list[EntrypointSpec]) -> None:
         diffs.extend(difflib.unified_diff(before.splitlines(), after.splitlines(), src, dest, lineterm=""))
 
     for p in repairs.load(pkg).patches if b.proposed else []:
-        if p.id in b.proposed and p.attested_by == repairs.AI_ATTESTER:
+        if p.id in b.proposed and p.status == "approved" and p.attested_by == repairs.AI_ATTESTER:
             add(p.target_file, f"{p.id}/{p.target_file}", repairs.apply_edits(pkg.path(p.target_file).read_bytes(), p.edits))
     for e in ports:
         if e.ported_from:
@@ -550,7 +558,8 @@ def _applied_diff(pkg: Package, b: Before, ports: list[EntrypointSpec]) -> None:
         atomic_write(pkg.path(f"jobs/{b.jid}/applied.diff"), ("\n".join(diffs) + "\n").encode())
 
 
-def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage | None = None) -> None:
+def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage | None = None,
+          ai_ports: dict[str, str] | None = None) -> None:
     """Undo, then admit. The order matters: nothing is admitted on top of a file the agent may not change."""
     with pkg.locked():
         if not (pkg.root / ".git" / "objects").is_dir():
@@ -564,10 +573,21 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
             _undo_libraries(pkg, b)
         if _used(m) == _used(b.manifest) and original_code.bundle_fingerprint(pkg) != b.fingerprint:
             b.violations.append("the authors' bundle is not the one the agent started from")
-        changed = []
+        if ai_ports is None:
+            ai_ports = {}
         if stage and not b.violations:
+            # A corrected spec can refer to a translation from an earlier round. Trust
+            # only the exact bytes staged then, or a still-valid AI approval.
+            existing = {stage.key(path) for path in b.ports}
+            for e in original_code.get_spec(pkg).entrypoints:
+                if e.ported_from and e.port_approved_by == repairs.AI_ATTESTER and e.port_sha256 and not original_code.port_problem(pkg, e):
+                    ai_ports[stage.key(e.path)] = e.port_sha256.removeprefix("sha256:")
             changed = staging.copy_back(stage, pkg, lambda rel: rel in (original_code.FILE, repairs.FILE)
                                         or (rel.startswith(PORTS) and rel.lower().endswith((".r", ".py"))))
+            for path in changed:
+                key = stage.key(path)
+                if path.startswith(PORTS) and (key not in existing or key in ai_ports):
+                    ai_ports[key] = stage.staged[key]
         # Saving a spec reads the repair plan. Restore the validated plan first, then check new
         # repairs against the working directories in the admitted spec.
         proposals = _read(pkg.path(repairs.FILE))
@@ -579,10 +599,11 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
         if proposals and len(b.rejected) > rejected:
             atomic_write(pkg.path(f"jobs/{b.jid}/rejected/{repairs.FILE}"), proposals)
         if stage and not b.violations:
+            b.rejected.extend(repairs.retire_moved_folders(pkg))
             ports = []
-            # Only translations this job actually wrote, never a pending manual proposal.
             for e in original_code.get_spec(pkg).entrypoints:
-                if e.enabled and e.ported_from and e.path in changed:
+                key = stage.key(e.path)
+                if e.enabled and e.ported_from and not e.port_approved_by and key in ai_ports and ai_ports[key] == stage.staged.get(key):
                     source = stage.staged.get(stage.key(e.ported_from))
                     if source is None:
                         b.rejected.append(f"Translation {e.path}: {e.ported_from} was not staged for this job")
@@ -630,11 +651,12 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
         before = _snapshot(pkg, jid, commit)
         if feedback:
             cap = sandbox.probe_sandbox()
-            hidden = [pkg.root, *recreation._paper_siblings(pkg.root), *(q.root for q in Registry().list() if q.root != pkg.root)]
+            root = pkg.root.resolve()
+            hidden = [root, *recreation._paper_siblings(root), *(q.root.resolve() for q in Registry().list() if q.root != pkg.root)]
             boundary = recreation.Access(cap.backend if cap.available else "staged", [], hidden if cap.platform == "darwin" else [])
             boundary.require_login(argv, p.env)
             allowed = [*original_code.staging_map(pkg, original_code.get_spec(pkg)), *before.ports, original_code.FILE, *feedback.paths]
-            if before.repairs:
+            if before.repairs is not None:
                 allowed.append(repairs.FILE)
             stage = staging.prepare(pkg, [], [pkg.path(rel) for rel in allowed], only_allowed=True)
             try:
@@ -656,7 +678,8 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
             if failure:
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
         try:
-            check(pkg, before, allow_install=allow_install, stage=stage if job.status == "succeeded" else None)
+            check(pkg, before, allow_install=allow_install, stage=stage if job.status == "succeeded" else None,
+                  ai_ports=feedback.ai_ports if feedback else None)
         except Exception as e:  # the result still says what was found until then
             before.violations.append(f"the package could not be checked completely: {type(e).__name__}: {_problem(e)}")
         if before.violations:

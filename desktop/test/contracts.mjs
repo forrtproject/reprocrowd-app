@@ -595,3 +595,17 @@ for (const sandbox of [true, false]) {
   assert.equal(describe('', loop), '[object Object]');
 }
 console.log('Activity log, problem reports and banner texts passed.');
+
+{
+  const { OriginalCodeStep } = await load('src/renderer/repro/script.ts');
+  const step = new OriginalCodeStep({});
+  const port = { id: 'E01', path: 'ports/model.py', ported_from: 'inputs/model.sps', port_rationale: 'Equivalent calculation',
+    port_approved_by: 'Applied by AI (unreviewed)', port_approved_at: 'today', port_sha256: 'translation', port_source_sha256: 'source' };
+  step.portDigests = new Map([[port.path, port.port_sha256], [port.ported_from, port.port_source_sha256]]);
+  const ai = step.portHtml(port, '');
+  assert.match(ai, /warn-badge.*Applied by AI \(unreviewed\)/);
+  assert.match(ai, /Approve translation/);
+  const reviewed = step.portHtml({ ...port, port_approved_by: 'Reviewer' }, '');
+  assert.match(reviewed, /ok-badge.*Approved by Reviewer/);
+  assert.doesNotMatch(reviewed, /Approve translation/);
+}

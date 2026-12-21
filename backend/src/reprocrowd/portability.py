@@ -389,6 +389,8 @@ def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffi
                 if m is None:
                     raise NotMechanical(f"line is not a recognised safe directory-creation call: {line.strip()!r}")
                 folder = next(g for g in m.groups() if g)
+                if ".." in folder.split("/") and any(_ANY_DIR_CALL.search(x) and not _is_comment(x, lang) for x in _lines(old_text)):
+                    raise NotMechanical("cannot verify a parent folder when the script changes the working directory")
                 if not _safe_folder(folder, working_dir):
                     raise NotMechanical(f"directory path is not a safe relative folder: {folder!r}")
                 added_any = True

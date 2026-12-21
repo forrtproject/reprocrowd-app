@@ -519,10 +519,11 @@ def missing_for_run(pkg: Package, spec: OriginalCodeSpec) -> dict[str, list[str]
     """Inspect enabled scripts as they will run, including validated translations and in-memory repairs."""
     from .deps import isolated_libs
 
-    original_code.require_ports(pkg, spec)
     patched = repairs.apply_approved(pkg)
     staged = original_code.staging_map(pkg, spec) | {p: p for p in original_code.ported_paths(spec, enabled_only=True)}
-    enabled = {original_code.resolve_script(staged, e) for e in spec.entrypoints if e.enabled}
+    # Pending manual translations must neither trigger installs nor block the consent preview.
+    enabled = {original_code.resolve_script(staged, e) for e in spec.entrypoints
+               if e.enabled and not (e.ported_from and original_code.port_problem(pkg, e))}
     scripts = []
     for path, dest in staged.items():
         if path not in enabled or posixpath.splitext(path)[1].lower() not in RUNNERS:

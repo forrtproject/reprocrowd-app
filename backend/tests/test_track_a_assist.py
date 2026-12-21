@@ -226,7 +226,8 @@ def test_the_users_settings_stay_the_users(confined, assist, study, pkg_a):
     res = ok(assist("s = json.loads(Path('original_code.json').read_text())\ns['allow_localhost'] = True\ns['author_root'] = 'inputs'\n"
                     "s['source_bundle']['license_info'] = {'redistribution_allowed': 'yes'}\nPath('original_code.json').write_text(json.dumps(s))"))
     s = confined.get(url + "/original-code").json()
-    assert (s["allow_localhost"], s["author_root"], s["source_bundle"]["license_info"]["redistribution_allowed"]) == (False, "inputs/proj", "unknown") and res["rejected"] == []
+    assert (s["allow_localhost"], s["author_root"], s["source_bundle"]["license_info"]["redistribution_allowed"]) == (False, "inputs/proj", "unknown")
+    assert len(res["rejected"]) == 1 and "author_root" in res["rejected"][0]
 
 
 def test_an_older_saved_disclosure_doesnt_reject_the_assistant_or_the_package(confined, assist, study, pkg_a):

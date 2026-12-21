@@ -76,3 +76,16 @@ def test_parent_directory_must_resolve_inside_the_author_workspace():
             verify_mechanical("output_dir_creation", "x <- 1\n", edits, ".R", ".")
     with pytest.raises(NotMechanical):
         verify_mechanical("output_dir_creation", "x <- 1\n", edits, ".R", "code")
+
+
+@pytest.mark.parametrize("suffix,change,create", [
+    (".R", 'setwd("..")', 'dir.create("../plots")'),
+    (".py", 'os.chdir("..")', 'os.mkdir("../plots")'),
+    (".do", "cd ..", 'mkdir "../plots"'),
+])
+def test_parent_directory_is_not_safe_after_changing_directory(suffix, change, create):
+    edits = ed(["x"], [create, "x"], start=2)
+    with pytest.raises(NotMechanical):
+        verify_mechanical("output_dir_creation", change + "\nx\n", edits, suffix, "code")
+    comment = "*" if suffix == ".do" else "#"
+    verify_mechanical("output_dir_creation", comment + change + "\nx\n", edits, suffix, "code")

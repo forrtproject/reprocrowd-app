@@ -366,6 +366,29 @@ def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category:
     return old, new, file_digest(pkg, target.path) if target else None
 
 
+def retire_moved_folders(pkg: Package) -> list[str]:
+    """An automated setup may change where a previously approved mkdir would run."""
+    f = load(pkg)
+    messages = []
+    for p in f.patches:
+        if (p.status == "approved" and p.attested_by == AI_ATTESTER and p.category == "output_dir_creation"
+                and not p.output_changing and p.working_dir != "." and _working_dirs(pkg, p.target_file) != {p.working_dir}):
+            # A later AI edit on another line was attested in combination with this
+            # one. Bind it to the reduced plan only if that earlier hash still holds.
+            approved = _approved(f, p.target_file)
+            _replace(f, p.model_copy(update={"status": "superseded"}))
+            remaining = _approved(f, p.target_file)
+            if remaining and remaining[-1].attested_by == AI_ATTESTER:
+                data = pkg.path(p.target_file).read_bytes()
+                if composed_fingerprint(data, approved) == remaining[-1].composed_plan_fingerprint:
+                    _replace(f, remaining[-1].model_copy(update={"composed_plan_fingerprint": composed_fingerprint(data, remaining)}))
+            messages.append(f"Repair {p.id} superseded because the working directory changed. Propose it again if needed.")
+    if messages:
+        _save(pkg, f)
+        write_reproduction_notes(pkg)
+    return messages
+
+
 def propose_repair(pkg: Package, data: dict[str, Any], *, automated: bool = False) -> RepairPatch:
     """``data``: target_file, edits, category, rationale, and optionally working_dir, target_input_resource and
     output_changing (default: whether the category can change results). Verified technical adaptations
@@ -394,14 +417,19 @@ def propose_repair(pkg: Package, data: dict[str, Any], *, automated: bool = Fals
         p = p.model_copy(update={"file_sha256": _sha(old), "bundle_fingerprint": bundle_fingerprint(pkg), "resulting_sha256": _sha(new),
                                  "target_input_sha256": input_sha})
         p = p.model_copy(update={"plan_fingerprint": plan_fingerprint(p)})
+        # Exclude replaced edits from the composed hash. Nothing is saved if the new
+        # proposal conflicts with any remaining approval, including a person's.
+        for q in f.patches:
+            if q.target_file != p.target_file:
+                continue
+            overlaps = any(x.start_line <= y.end_line and y.start_line <= x.end_line for x in q.edits for y in p.edits)
+            if ((q.status == "proposed" and (overlaps or q.file_sha256 != p.file_sha256))
+                    or (automated and overlaps and q.status == "approved" and q.attested_by == AI_ATTESTER)):
+                _replace(f, q.model_copy(update={"status": "superseded"}))
         composed = composed_fingerprint(old, [*_approved(f, p.target_file), p])
         p = p.model_copy(update={"composed_plan_fingerprint": composed})
         if not p.output_changing:
             p = p.model_copy(update={"status": "approved", "attested_by": AI_ATTESTER if automated else AUTO_ATTESTER, "attested_at": now()})
-        for q in f.patches:  # an open proposal for the same lines, or for an older version of the file, is replaced by this one
-            overlaps = any(x.start_line <= y.end_line and y.start_line <= x.end_line for x in q.edits for y in p.edits)
-            if q.status == "proposed" and q.target_file == p.target_file and (overlaps or q.file_sha256 != p.file_sha256):
-                _replace(f, q.model_copy(update={"status": "superseded"}))
         f.patches.append(p)
         f.last_patch += 1
         _save(pkg, f)

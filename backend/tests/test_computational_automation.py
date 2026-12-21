@@ -65,6 +65,10 @@ def test_translation_and_staged_fallback(client, tmp_path, monkeypatch, suffix):
     jobs = complete(client, url, pkg)
     assert [j["request"]["code_context"] for j in jobs] == ["staged", "staged"]
     assert jobs[-1]["result"]["isolation"]["confined"] is False
+    saved = pkg.read_json("evidence/execution.json")
+    assert saved["run"]["assistants"] == [{"id": jobs[0]["id"], "code_context": "staged"}]
+    html = pkg.path("report.html").read_text()
+    assert "staged copy" in html and "other files" in html and "Assistant workspace" in html
     assert client.get(url + "/evidence").json()["run"]["code_context"] == "staged"
     assert jobs[-1]["result"]["entrypoints"][0]["provenance"] == "translated"
     assert any("staged" in w for w in client.get(url + "/automation").json()["warnings"])
@@ -175,7 +179,6 @@ def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch, av
     jobs = client.get(url + "/jobs").json()
     assert state["status"] == "completed", state
     assert all(j["request"]["exec_restriction"] == "tool_allowlist" for j in jobs if j["type"] == "original_code_assist")
-    assert state["schema_version"] == "3"
     if available:
         assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run"]
         assert state["installed_packages"]["python"] == {"rcdemo": "3.0"}
@@ -185,6 +188,7 @@ def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch, av
         assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run", "original_code_assist"]
         assert any("rcdemo" in warning for warning in state["warnings"])
         assert "could not install rcdemo" in pkg.path(f"jobs/{jobs[-1]['id']}/stdin.txt").read_text()
+    assert state["schema_version"] == "3"
 
 
 def test_stopped_setup_needs_explicit_resume_and_renewed_consent(client, tmp_path):
