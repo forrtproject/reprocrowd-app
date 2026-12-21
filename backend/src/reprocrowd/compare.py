@@ -33,7 +33,7 @@ from .errors import pydantic_errors
 from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, Status, TableCellCounts
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
-from .schemas.original_code import Direction, ReversedContrast, TableCellsSelector
+from .schemas.original_code import Direction, ReversedContrast, TableCellsSelector, UndirectedDifference
 
 
 def parse_num(s: Any) -> float | None:
@@ -382,12 +382,15 @@ def not_produced_text(absent: int, cells: int) -> str:
 def _absent_table(t: Target, base: dict, st: CompareSettings, table_layout: TableCellsSelector | None) -> CompareRow:
     """A table the output doesn't give: its numeric cells count as missing, as in an empty table, so leaving a table out can't
     raise the cell match rate. Every printed number counts, a standard error "(0.07)" included, as it would if the output gave it
-    in parentheses; cells the mapping declares not produced stay out of the total, as for a table that is there."""
+    in parentheses. Declared omissions stay out of the total even when the file is absent."""
     cells, _, _ = _compare_table(t.expected, [], st, table_layout, t.description)
-    total = sum(c.status != "not_produced" and prints_number(c.expected) for row in cells for c in row)
+    total = sum(c.status not in {"not_produced", "not_checked"} and prints_number(c.expected) for row in cells for c in row)
     absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)
     text = f"Not in the output: 0/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
-    return CompareRow(**base, status="missing", reproduced_text=text, matched=0, total=total,
+    unchecked = unchecked_text(cells)
+    if unchecked:
+        text += f"; {unchecked}"
+    return CompareRow(**base, status="missing", reproduced_text=text, matched=0, total=total, cells=cells if unchecked else None,
                       not_produced=absent if table_layout is not None else None)
 
 
@@ -444,17 +447,19 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         return CompareRow(**base, status="missing", reproduced_text="—")
     if t.type == "categorical":
         return CompareRow(**base, status="match" if _norm(out.value) == _norm(t.expected) else "deviation", reproduced_text=_fmt(out.value))
+    raw = out
     if direction:
-        out = comparison_number(t, out, direction)
+        out = comparison_number(t, raw, direction)
         base["note"] = " ".join(filter(None, [base["note"], direction.note]))
+    observed_output = raw if isinstance(direction, UndirectedDifference) else out
     try:
         value = reproduced_decimal(out.value)
     except ValueError:
         if parse_num(out.value) is not None:
             base["note"] = f"{out.note} {_BOUND_NOTE}" if out.note else _BOUND_NOTE
-        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value))
     if parse_num(t.expected) is None:
-        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+        return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value))
     printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
     exponent = target_exponent(t)
     if t.printed is not None and t.comparator == "~" and exponent != printed.quantum and st.rounding == "reported":
@@ -468,7 +473,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         elif unit_ambiguous(t, out):
             problem = 'could be a percentage or a proportion; set "unit" in the output'
             base["note"] = f"{out.note}; {problem}" if out.note else problem
-            return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value))
+            return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value))
     threshold = _threshold(t.description, st)
     comparator = t.comparator or "="
     status, dev = compare_num(printed.value, value, comparator, used_exponent, threshold)
@@ -485,11 +490,11 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
                 status = "within"
             elif outcome and outcome[0] == "undecided":
                 base["note"] = f"{base['note']}; {outcome[1]}" if base["note"] else outcome[1]
-                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
+                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value), precision=precision, quantum=exponent)
             elif within == "some":
                 problem = "The output's range lies partly within the tolerance and partly outside it: not comparable at the printed precision."
                 base["note"] = f"{base['note']}; {problem}" if base["note"] else problem
-                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(out.value), precision=precision, quantum=exponent)
+                return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value), precision=precision, quantum=exponent)
             else:
                 status = "deviation"
     if not direction and status != "match" and _only_sign(printed.value, value, comparator, used_exponent):
@@ -498,6 +503,10 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         if (not opposite_range or decide_interval(printed.value, comparator, used_exponent, *opposite_range)
                 or ((outcome := coarse_outcome(t, opposite, used_exponent)) and outcome[0] == "within_rounding")):
             base["note"] = " ".join(filter(None, [base["note"], SIGN_NOTE]))
+    # Magnitudes decide agreement only. Display the signed observation and its original uncertainty.
+    if isinstance(direction, UndirectedDifference):
+        out = observed_output
+        value = value.copy_sign(reproduced_decimal(out.value))
     if t.comparator in ("<", ">"):
         # A rounded display can appear to violate a bound that the raw result satisfies.
         observed = f"{_fmt(out.value)} (unrounded)"

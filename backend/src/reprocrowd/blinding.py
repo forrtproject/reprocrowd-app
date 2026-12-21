@@ -25,7 +25,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import recreation
+from . import recreation, table_layout
 from .curation import Curation
 from .errors import ApiError, conflict
 from .extractions import Passages
@@ -103,14 +103,14 @@ def _number_value(raw: Any, target: str, comparator: str | None = None) -> Value
     return Value(target, p.token, abs(p.value), _distinctive(p.value, p.comparator))
 
 
-def withheld_values(targets: Iterable[Target]) -> list[Value]:
+def withheld_values(targets: Iterable[Target], *, mapping: bool = False) -> list[Value]:
     out: dict[tuple[str, Decimal], Value] = {}
     for t in targets:
         found: list[Value | None] = []
         if t.type == "number" and t.expected is not None:
             found.append(_number_value(t.printed or repr(t.expected), t.id, t.comparator))
         elif t.type == "table" and isinstance(t.expected, list):
-            cells = [c for row in t.expected for c in row if str(c).strip()]  # header row and labels too: they can hold numbers
+            cells = table_layout.reported_cells(t.expected) if mapping else (c for row in t.expected for c in row if str(c).strip())
             for c in cells:
                 v = _number_value(c, t.id)
                 # A compound cell ("512.4 (12.3)", "[0.12, 0.45]") is not one value: each number in it is.
@@ -128,12 +128,30 @@ def numbers_in(text: str) -> Iterable[tuple[int, int, Decimal]]:
             yield m.start(), m.end(), d
 
 
+_IDENTIFIER = re.compile(r"\b(?:fig(?:ure)?|table|study|experiment|model|wave|time|group|condition|level|phase|arm|visit|panel)\.?\s*$", re.I)
+_ANSWER = re.compile(r"(?:[=<>≤≥≈~]|\b(?:mean|median|estimate|effect|difference of|differ by|was|were|n|p|sd|se))\s*[+−-]?\s*$", re.I)
+
+
+def mapping_text(text: str, values: Redactor) -> str:
+    """Hide matching numbers in setup text while retaining references, calendar years and design levels."""
+    out, last = [], 0
+    for start, end, number in numbers_in(text):
+        before, token = text[:start], text[start:end]
+        answer = _ANSWER.search(before) or "." in token or text[end:].lstrip().startswith("%")
+        if not answer and (_IDENTIFIER.search(before) or re.fullmatch(r"(?:18|19|20)\d{2}", token)):
+            continue
+        if number in values.distinct or (answer and number in values.short):
+            out.extend((text[last:start], WITHHELD))
+            last = end
+    return "".join(out) + text[last:]
+
+
 class Redactor:
-    def __init__(self, values: list[Value], *, include_short: bool = False):
+    def __init__(self, values: list[Value]):
         self.values = values
         self.distinct: dict[Decimal, list[Value]] = {}
         for v in values:  # targets can share a value: a leak names them all
-            if v.distinctive or include_short:
+            if v.distinctive:
                 self.distinct.setdefault(v.value, []).append(v)
         self.short = {v.value: v for v in values if not v.distinctive}
         self.redacted: set[str] = set()

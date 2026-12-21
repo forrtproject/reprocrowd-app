@@ -84,23 +84,23 @@ def agent_prompt(pkg: Package, *, allow_install: bool, instructions: str = "", f
     frozen = curation.load_frozen(pkg)
     targets = frozen.results if frozen else [t for t, _ in curation.Curation(pkg, "targets").effective()]
     run = feedback.job if feedback else evidence.latest_run(pkg)
-    redact = blinding.Redactor(blinding.withheld_values(targets), include_short=True)
+    withheld = blinding.Redactor(blinding.withheld_values(targets, mapping=True))
     records = run.result.entrypoints if run and isinstance(run.result, RunResult) else []
     spec, stored = pkg.path(original_code.FILE), pkg.path(repairs.FILE)
     scope = settings().run_dependency_install_scope
     root = pkg.root.resolve()
     blinded = []
     for t in targets:
-        item = curation.blinded(t) | {"description": redact(t.description)}
+        item = curation.blinded(t) | {"description": blinding.mapping_text(t.description, withheld)}
         if t.type == "table":
-            item["layout"] = blinded_grid(t.expected)
+            item["layout"] = blinded_grid(t.expected, withheld.distinct)
         blinded.append(item)
     prompt = _env().get_template("_ORIGINAL_CODE_AGENT.md.j2").render(
         feedback=feedback, translate=discovery.translation_candidates(report),
         report=report, unavailable=[r.name for r in report.runtimes if not r.available], run=run,
         run_error=verdict.public_text(pkg, run.error) if run else "", records=[e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None}) for e in records],
         targets=blinded, shape=shape, allow_install=allow_install, scope=scope, repository=deps.R_REPOSITORY,
-        r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=redact(instructions.strip()),
+        r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=blinding.mapping_text(instructions.strip(), withheld),
         spec=_clip(spec.read_text(encoding="utf-8")) if spec.is_file() else "(none yet)",
         repairs=_clip(stored.read_text(encoding="utf-8")) if stored.is_file() else "(none yet)")
     return prompt

@@ -1,5 +1,6 @@
 """Computational mappings use the paper's layout and wording, never its results."""
 import json
+import re
 
 import pytest
 from pydantic import ValidationError
@@ -57,8 +58,59 @@ def test_printed_grid_and_rejections_are_blind(confined, assist, pkg_a, tmp_path
 
 def test_grouping_and_exponents_do_not_reveal_precision_or_permit_skipping_a_number():
     cells = ["−21\u2009412.68***", "2.44 × 10⁻⁷", "3,105.012", "+.000002", "9.56e-125", "≥.015†"]
-    assert blinded_grid([cells]) == [["#"] * len(cells)]
+    assert blinded_grid([cells]) == [[f"# [column {i}]" for i in range(1, len(cells) + 1)]]
     assert not any(compound(value) for value in cells)
+
+
+def test_mapping_prompt_keeps_design_levels_and_one_target_per_line(confined, pkg_a, tmp_path):
+    waves = [["", "Method X T1", "Method X T2"], ["Label", "Outcome 1", "Outcome 2"],
+             ["T1-A", "3561", "89.145"], ["T2-A", "211.7", "3631"], ["T1-B", "≤.0075", "4618"], ["T2-B", "195.9", "8.714"]]
+    levels = [["Angle", "Mean", "SE"], ["45", "7781", "3.45"], ["90", "7654", "4.67"], ["135", "6581", "2.89"]]
+    design = "Figure 1, Table 2, Study 2, Experiment 2, Model 2, Wave 2, Time 2, T1 in 2018 at 45, 90 and 135 degrees"
+    configure(confined, pkg_a, tmp_path, {"a.py": "pass"}, mappings=[],
+              targets=[target(1, description="Table 1, mean = 1"), target(2, description=design),
+                       target(waves, type="table", description="Method by wave"),
+                       target(levels, type="table", description="Results by angle"),
+                       target("yes", type="categorical", options=["yes", "no"]), target(None, type="figure")])
+    prompt = original_code_agent.agent_prompt(pkg_a, allow_install=False, instructions="Experiment 2, use 2 cores")
+    assert "Experiment 2, use 2 cores" in prompt
+    section = prompt.split("## Targets")[1].split("## Current")[0]
+    assert re.findall(r"^- (T\d+) ", section, re.M) == [f"T{i:03}" for i in range(1, 7)]
+    assert "Table 1, mean = [withheld]" in section and design in section
+    assert "Method by wave\n  Printed layout" in section and "Results by angle\n  Printed layout" in section
+    assert '[null, "Method X T1", "Method X T2"]' in section
+    assert '["Label", "Outcome 1", "Outcome 2"]' in section
+    for table, first in [(waves, 2), (levels, 1)]:
+        for label, *values in table[first:]:
+            assert f'["{label}", "#", "#"]' in section
+            for value in values:
+                assert value.lstrip("≤") not in section
+
+
+def test_results_in_labels_stay_hidden_and_masked_axes_are_distinct(confined, pkg_a, tmp_path):
+    rows = [["Condition", "Test (n = 3681)", "Test (n = 5792)", "95% CI"],
+            ["Group 1 (n=4732)", "9952", "8642", "8031"], ["Group 1 (n=7582)", "4112", "6179", "2018"],
+            ["Group 2, 15.65%", "8442", "2961", "3871"], ["Group 9952", "7223", "3487", "2495"]]
+    configure(confined, pkg_a, tmp_path, {"a.py": "pass"}, mappings=[],
+              targets=[target(rows, type="table", description="Trial in 2018, n = 2018")])
+    prompt = original_code_agent.agent_prompt(pkg_a, allow_install=False)
+    section = prompt.split("## Targets")[1].split("## Current")[0]
+    assert "Trial in 2018, n = [withheld]" in section
+    assert '"Test (n #) [column 2]", "Test (n #) [column 3]", "95% CI"' in section
+    assert '"Group 1 (n#) [row 2]"' in section and '"Group 1 (n#) [row 3]"' in section
+    assert '"Group 2, #%"' in section and '"Group #"' in section
+    assert all(value not in section for value in ("3681", "5792", "4732", "7582", "15.65", "9952", "8642", "3487"))
+
+
+def test_side_by_side_measurements_have_no_label_column():
+    rows = [["Method X T1", "Method X T2"], ["5542", "6431"], ["9748", "8712"]]
+    assert blinded_grid(rows) == [rows[0], ["# [row 2]", "#"], ["# [row 3]", "#"]]
+    assert blinded_grid([["Age", "38", "40"], ["BMI", "23.5", "21.5"]])[0] == ["Age", "# [column 2]", "# [column 3]"]
+    assert blinded_grid([["Variable", "Time", "Score"], ["Reading", "512", "53"]])[1] == ["Reading", "#", "#"]
+    assert blinded_grid([["Estimate", "Condition"], ["123", "Treatment"]])[1][0] == "#"
+    assert blinded_grid([["Variable", "Angle", "Mean"], ["A", "135", "9876"]])[1] == ["A", "135", "#"]
+    assert blinded_grid([["", "45", "90", "135"], ["Score", "743", "894", "951"]]) == [
+        [None, "45", "90", "135"], ["Score", "#", "#", "#"]]
 
 
 def test_dynamic_type_mismatch_only_reports_structure():
@@ -94,6 +146,7 @@ def test_combined_cell_and_undirected_wording(confined, pkg_a, tmp_path):
     assert (row["matched"], row["total"], row["not_produced"]) == (1, 1, 0)
     assert row["cells"][1][2]["status"] == "not_checked" and row["cells"][1][2]["reason"] == why
     assert number["status"] == "match" and number["deviation"] == 0
+    assert number["reproduced_text"] == "-3.2  (-3.2)"
     assert pkg_a.read_json("outputs/results.json")["results"][1]["value"] == -3.2
     html = pkg_a.path("report.html").read_text()
     assert why in html and "1 combined cell not checked" in html and "not produced by the code" not in html
@@ -126,6 +179,8 @@ def test_magnitude_requires_a_signed_estimate_and_the_actual_undirected_phrase()
         assert not extractor.compatible(t.model_copy(update={"description": description}), m)
     for word in ("higher", "lower", "A minus B", "A − B", "decrease", "increase", "positive", "p-value", "F statistic", "95% CI", "standard error"):
         assert not extractor.compatible(t.model_copy(update={"description": f"{DIFFERENCE}, {word}"}), m)
+    for phrase in ("change from baseline", "from start to end", "baseline to follow-up", "T1 to T2", "changes over time"):
+        assert not extractor.compatible(t.model_copy(update={"description": f"{DIFFERENCE}, {phrase}"}), m)
     for role in ("interval_upper", "interval_lower", "statistic", "se", "p_value", "df"):
         assert not extractor.compatible(t.model_copy(update={"role": role}), m)
     for col in ("p", "F", "t", "z", "SE", "lower", "upper", "ci_low", "odds ratio"):
@@ -146,5 +201,26 @@ def test_magnitude_transforms_output_uncertainty_as_a_pair():
     raw = OutputResult(id=t.id, value="-3.2", interval=("-3.25", "-3.15"))
     assert comparison_number(t, raw, direction).interval == ("3.15", "3.25")
     assert raw.interval == ("-3.25", "-3.15")
+    row = compare_target(t, raw, CompareSettings(), direction=direction)
+    assert row.status == "match" and row.reproduced_text == "-3.2  (-3.2); known to lie in [-3.25, -3.15]"
     zero = OutputResult(id=t.id, value="0", interval=("-0.3", "0.1"))
     assert comparison_number(t, zero, direction).interval == ("0", "0.3")
+
+
+def test_missing_table_keeps_combined_cell_reasons_separate(confined, pkg_a, tmp_path):
+    reasons = ["F and p are separate", "Mean and SE are separate"]
+    grid = [["Measure", "Score", "F (p)", "Mean (SE)"], ["Reading", "15.8", "4.21 (.03)", "12.5 (0.25)"]]
+    selector = {"omit_header": True, "omit_row_labels": True, "cells": [[SCORE, None, None]],
+                "not_checked": [{"row": 0, "col": i, "reason": r} for i, r in enumerate(reasons, 1)]}
+    m = mapping(kind="table_cells", artifact_relpath="gone.csv", selector=selector)
+    ok = mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "score"})
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="score\n2\n")}, entrypoints=[py()], mappings=[m, ok],
+                       targets=[target(grid, type="table", description="Reading by group"), target("2")])
+    run_job(confined, pkg_a, url, runs=2)
+    report(confined, url)
+    row = pkg_a.read_json("comparison.json")["rows"][0]
+    assert (row["status"], row["total"], row["not_produced"]) == ("missing", 1, 0)
+    assert "2 combined cells not checked" in row["reproduced_text"]
+    assert [c["reason"] for c in row["cells"][1] if c["status"] == "not_checked"] == reasons
+    html = pkg_a.path("report.html").read_text()
+    assert "; ".join(reasons) in html and "2 combined cells not checked" in html

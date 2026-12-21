@@ -5,7 +5,7 @@
   "summary": {"match": 1},
   "rows": [{
     "target": "T001", "type": "number", "description": "Mean",
-    "status": "match", "expected_text": "8.9", "reproduced_text": "8.9"
+    "status": "match", "expected_text": "8.9", "reproduced_text": "8.9  (8.94)"
   }],
   "output_errors": [],
   "output_warnings": []

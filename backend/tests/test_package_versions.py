@@ -754,7 +754,10 @@ def test_old_comparisons_open_read_only_and_keep_the_recorded_result(tmp_path):
     before = _snapshot(root)
     assert versions.check(root).access == "read_only"
     shown = versions.read("comparison", json.loads((root / sample.name).read_bytes()))
-    assert shown.schema_version == "1.1" and shown.rows[0].status == "match"
+    assert shown.schema_version == "1.1"
+    recorded, = json.loads(sample.read_bytes())["rows"]
+    row, = shown.rows
+    assert row.model_dump(mode="json", include=set(recorded)) == recorded
     assert _snapshot(root) == before
 
 

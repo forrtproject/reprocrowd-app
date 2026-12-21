@@ -173,6 +173,7 @@ def _unsigned_selector(mapping: ExtractionMapping, check: Callable[..., bool] = 
 _UNDIRECTED = re.compile(r"\b(?:differ(?:s|ed)? by|difference (?:of|between)|gap (?:of|between)|absolute difference)\b", re.I)
 _DIRECTION = re.compile(r"\b(?:high(?:er|est)|low(?:er|est)|greater|less|more|fewer|larger|smaller|better|worse|minus|"
                         r"above|below|positive|negative|increase\w*|decrease\w*|exceed\w*|declin\w*|reduc\w*|rise|fell|"
+                        r"chang(?:e[ds]?|ing)|from|(?:pre|before|baseline|start|initial|time \w+|T\d+) to|"
                         r"subtract\w*|relative to|versus|vs|gain\w*|loss\w*|drop\w*|rose|fall\w*)\b|[<>≤≥−]|\w\s+[-–]\s+\w|\b\w[-–]\w\b", re.I)
 _NOT_ESTIMATE = re.compile(r"\b(?:p|F|t|z|SE|SD|df|CI|interval|bound\w*|upper|lower|low|high|LL|UL|lcl|ucl|lwr|upr|limit\w*|statistic|"
                            r"ratio|variance|standard (?:error|deviation)|std err|percentile|quantile)\b", re.I)
