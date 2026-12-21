@@ -31,7 +31,7 @@ from pydantic import ValidationError
 
 from .errors import pydantic_errors
 from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, NumericPart, Status, TableCellCounts
-from .table_layout import combined_tokens
+from .table_layout import combined_tokens, numbers_in
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.original_code import Direction, ReversedContrast, TableCellsSelector, UndirectedDifference
@@ -203,6 +203,8 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                 out_row.append(Cell(expected=e, reproduced="Not checked" if kind == "not_checked" else "—", status=kind, reason=why))
                 continue
             given = i < row_off or j < col_off  # omitted header / label cells are taken as given, numbers are missing
+            if layout and layout.empty_slot(i - row_off, j - col_off) and not any(numbers_in(e)) and not prints_number(e):
+                given = True  # a section label or subheader within the grid
             token = e.strip()
             address = layout.address(i - row_off, j - col_off) if layout else None
             if layout and (given or (address and address.parenthesized)) and token.startswith("(") and token.endswith(")"):
@@ -442,8 +444,8 @@ def not_produced_text(absent: int, cells: int) -> str:
 
 def _absent_table(t: Target, base: dict, st: CompareSettings, table_layout: TableCellsSelector | None) -> CompareRow:
     """A table the output doesn't give: its numeric cells count as missing, as in an empty table, so leaving a table out can't
-    raise the cell match rate. Every printed number counts, a standard error "(0.07)" included, as it would if the output gave it
-    in parentheses. Declared omissions stay out of the total even when the file is absent."""
+    raise the cell match rate. A combined result counts once. A separately printed standard error also counts once.
+    Declared omissions stay out of the total even when the file is absent."""
     cells, _, _ = _compare_table(t.expected, [], st, table_layout, t.description)
     total = sum(c.status not in {"not_produced", "not_checked"} and prints_number(c.expected) for row in cells for c in row)
     absent = sum(c.status == "not_produced" and prints_number(c.expected) for row in cells for c in row)

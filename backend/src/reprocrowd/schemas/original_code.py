@@ -283,6 +283,10 @@ class TableCellsSelector(DelimitedSelector):
                 seen.add((x.row, x.col))
         return self
 
+    def empty_slot(self, row: int, col: int) -> bool:
+        """Only explicit nulls, never a parts mapping or a position outside the grid."""
+        return 0 <= row < len(self.cells) and 0 <= col < len(self.cells[row]) and self.cells[row][col] is None
+
     def address(self, row: int, col: int) -> TableCellAddress | None:
         if 0 <= row < len(self.cells) and 0 <= col < len(self.cells[row]):
             slot = self.cells[row][col]

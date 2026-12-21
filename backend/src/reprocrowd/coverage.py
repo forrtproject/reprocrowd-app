@@ -42,6 +42,7 @@ WHY_NOT = {
     "unsupported_language": "The code's language is not supported",
     "unverified_extraction": "Could not be read from the code's output",
     "incomplete_table_extraction": "Some table cells could not be read",
+    "contrast_direction_unclear": "Unclear contrast direction",
     "artifact_missing": "An expected output file was not produced",
     "unparsable": "The output could not be read as a value",
     "missing": "No value found in the code's output",
@@ -55,7 +56,7 @@ WHY_NOT = {
     "copied_from_workspace": "Copied from the authors' files, not recomputed",
 }
 
-AWAITING_PERSON = {"figure_pending_visual", "figure"}
+AWAITING_PERSON = {"figure_pending_visual", "figure", "contrast_direction_unclear"}
 
 
 @dataclass

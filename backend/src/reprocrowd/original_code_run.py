@@ -794,7 +794,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
         def finish(job: Job) -> RunResult:
             repeats = attempt.repeats
             latest = repeats[-1] if repeats else Repeat(0)
-            det = original_code.claim_determinism([r.extractions for r in repeats], runs)
+            det = original_code.claim_determinism([r.extractions for r in repeats], runs, run_dir / "artifacts")
             isolations = [r.isolation for r in repeats if r.isolation is not None]
             isolation = next((i for i in isolations if not i.confined), isolations[-1] if isolations else None)
             extraction_file, attempt_file = f"jobs/{jid}/extraction.json", f"jobs/{jid}/attempt.json"
@@ -836,6 +836,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
 
         return jobs.start_custom(pkg, jid=jid, type="run", argv=[], stdin="", timeout_s=cfg.run_timeout_s, events_format="text",
                                  profile=None, request={"track": "original_code", "command": command, "runs": runs,
+                                                        "ignore_pdf_dates": True,
                                                         "execution_sha256": execution, "reextracted_from": reuse.id if reuse else None,
                                                         "allow_unconfined": allow_unconfined, "code_context": context},
                                  prepare=prepare, worker=worker, finish=finish)
