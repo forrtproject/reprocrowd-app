@@ -16,7 +16,7 @@ from reprocrowd.config import LlmProfile, settings
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package
 from reprocrowd.schemas import schema_path
-from reprocrowd.schemas.descriptive import Descriptive
+from reprocrowd.schemas.descriptive import Descriptive, DescriptiveCoverage
 from test_api import problem
 from test_jobs import wait
 from test_original_code_e2e import confined, one, pkg_a  # noqa: F401
@@ -1325,6 +1325,37 @@ def test_partial_descriptive_evidence(client, tmp_path, monkeypatch):
     assert d["coverage"]["repaired_citations"] == 1
     assert not d["coverage"]["complete"] and len(d["coverage"]["dropped"]) == 2
     assert "Unsupported claim" not in (root / "descriptive.json").read_text()
+
+
+def test_repeated_dimension_keeps_the_analysis(client, tmp_path, monkeypatch):
+    root, p, row, code = _correction_example(client, tmp_path)
+    differs = {"dimension": "sample", "status": "differs", "paper_says": "Age 18 or older",
+               "code_does": "Also keeps 17-year-olds", "paper_evidence": row["paper_evidence"], "code_evidence": [code]}
+    later = {"dimension": "sample", "status": "consistent", "paper_says": "Adults", "code_does": "Selects adults"}
+    _custom_profile(monkeypatch, "repeated", {
+        "summary": "One sample difference", "reported_analyses": [
+            row | {"dimensions": [*row["dimensions"], differs, later, differs | {"code_does": "Keeps everyone"}],
+                   "summary": "The age threshold differs."},
+        ],
+    })
+    response = client.put(p + "/descriptive", json={"profile": "repeated"})
+    assert response.status_code == 201, response.text
+    d = response.json()["descriptive"]
+    analysis, = d["reported_analyses"]
+    assert analysis["status"] == "differs" and analysis["differing_dimensions"] == ["sample"]
+    dim, = analysis["dimensions"]
+    assert dim["code_does"] == "Also keeps 17-year-olds"
+    assert d["coverage"]["dropped"] == ["Repeated dimension checks omitted · 3"] and not d["coverage"]["complete"]
+
+
+def test_repeated_dimension_with_unknown_status_never_wins():
+    coverage = DescriptiveCoverage(paper_complete=True, complete=True)
+    good = {"dimension": "sample", "status": "consistent"}
+    for dims in ([{"dimension": "sample", "status": "bogus"}, good], [good, {"dimension": "sample"}],
+                 [{"dimension": "sample", "status": ["differs"]}, good]):
+        merged = descriptive._merge_repeated_dimensions({"reported_analyses": [{"dimensions": dims}]}, coverage)
+        assert merged["reported_analyses"][0]["dimensions"] == [good]
+    assert coverage.dropped == ["Repeated dimension checks omitted · 1"] * 3
 
 
 def test_data_corrections_are_separate_questions(client, tmp_path, monkeypatch):
