@@ -101,7 +101,7 @@ def test_check_fails_on_a_missing_frozen_copy(root, capsys):
     assert main(["export", str(root)]) == 0  # the current schemas themselves are written too
     frozen_path(root, "comparison").unlink()
     assert main(["check", str(root)]) == 1
-    assert "comparison 1.0: no frozen copy yet; run export" in capsys.readouterr().err
+    assert "comparison 1.1: no frozen copy yet; run export" in capsys.readouterr().err
 
 
 def test_json_values_python_counts_as_equal_are_different_shapes():

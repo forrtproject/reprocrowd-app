@@ -27,7 +27,7 @@ from typing import Any
 from lxml import etree, html
 from pydantic import ValidationError
 
-from . import sandbox
+from . import sandbox, table_layout
 from .drivers import driver_path
 from .schemas.curation import Target
 from .numbers import Printed, parse_printed, printed_interval
@@ -158,62 +158,95 @@ def _unsigned(*labels: object) -> bool:
     return False
 
 
-def _unsigned_selector(mapping: ExtractionMapping) -> bool:
+def _unsigned_selector(mapping: ExtractionMapping, check: Callable[..., bool] = _unsigned) -> bool:
     selector = mapping.selector
     if mapping.kind == "json_pointer":
         pointer = selector.get("pointer")
-        return isinstance(pointer, str) and _unsigned(*pointer.split("/"))
+        return isinstance(pointer, str) and check(*pointer.split("/"))
     if mapping.kind == "rds_path":
         steps = selector.get("path", selector.get("steps"))
-        return isinstance(steps, list) and any(_unsigned(step, step.get("row"), step.get("col"))
+        return isinstance(steps, list) and any(check(step, step.get("row"), step.get("col"))
                                                for step in steps if isinstance(step, Mapping))
-    return _unsigned(_selector_axis(selector, "col"), _selector_axis(selector, "row"))
+    return check(_selector_axis(selector, "col"), _selector_axis(selector, "row"))
+
+
+_UNDIRECTED = re.compile(r"\b(?:differ(?:s|ed)? by|difference (?:of|between)|gap (?:of|between)|absolute difference)\b", re.I)
+_DIRECTION = re.compile(r"\b(?:high(?:er|est)|low(?:er|est)|greater|less|more|fewer|larger|smaller|better|worse|minus|"
+                        r"above|below|positive|negative|increase\w*|decrease\w*|exceed\w*|declin\w*|reduc\w*|rise|fell|"
+                        r"subtract\w*|relative to|versus|vs|gain\w*|loss\w*|drop\w*|rose|fall\w*)\b|[<>≤≥−]|\w\s+[-–]\s+\w|\b\w[-–]\w\b", re.I)
+_NOT_ESTIMATE = re.compile(r"\b(?:p|F|t|z|SE|SD|df|CI|interval|bound\w*|upper|lower|low|high|LL|UL|lcl|ucl|lwr|upr|limit\w*|statistic|"
+                           r"ratio|variance|standard (?:error|deviation)|std err|percentile|quantile)\b", re.I)
+
+
+def _not_estimate(*labels: object) -> bool:
+    names = (label.get("key", label.get("label")) if isinstance(label, Mapping) else label for label in labels)
+    return _unsigned(*labels) or any(_NOT_ESTIMATE.search(name.replace("_", " ")) for name in names if isinstance(name, str))
+
+
+def _undirected(target: Target, mapping: ExtractionMapping) -> bool:
+    """Require a quote from the target and inspect its whole context, not just the selected words."""
+    words = " ".join(mapping.undirected_difference.paper_wording.casefold().split())
+    description = " ".join(target.description.casefold().split())
+    return (target.type == "number" and target.comparator in (None, "=", "~")
+            and (target.role or "point").casefold() in {"point", "estimate", "difference", "mean_difference", "coefficient"}
+            and words in description and bool(_UNDIRECTED.search(words)) and not re.search(r"\d", words)
+            and not _DIRECTION.search(description) and not _not_estimate(description, target.unit)
+            and not _unsigned_selector(mapping, _not_estimate))
 
 
 def compatible(target: Target, mapping: ExtractionMapping) -> bool:
-    """Can this selector produce the frozen target's shape? Actual values still need a run."""
+    return mapping_problem(target, mapping) is None
+
+
+def mapping_problem(target: Target, mapping: ExtractionMapping) -> str | None:
+    """Admission and run diagnostics can reach the assistant. Report structure, never the printed answers."""
     kind = mapping.kind
-    if rev := mapping.reversed_contrast:
-        if target.type != "number" or _unsigned(target.role, getattr(target, "description", ""), rev.code_label, rev.paper_wording):
-            return False
-        try:
-            if _unsigned_selector(mapping):
-                return False
-        except _ExtractionError:
-            return False
-    if kind == "figure_file":
-        return target.type == "figure"
-    if kind == "categorical_predicate":
-        return target.type == "categorical"
-    if kind == "derived_value":
-        return target.type == "number"
+    mismatch = f"A {target.type} target cannot use {kind}." + (" Use figure_file." if target.type == "figure" else "")
+    try:
+        if mapping.undirected_difference and not _undirected(target, mapping):
+            return "Use undirected_difference only for a signed point estimate. Quote the target's direction-free wording. No interval bounds."
+        if rev := mapping.reversed_contrast:
+            if (target.type != "number" or _unsigned(target.role, getattr(target, "description", ""), rev.code_label, rev.paper_wording)
+                    or _unsigned_selector(mapping)):
+                return "Reverse only signed estimates, t, z or interval limits with compatible labels."
+        if kind == "html_table" and not _html_cell(mapping.selector):
+            return None if target.type == "table" else mismatch
+    except _ExtractionError:
+        return f"Invalid row or column selection for {kind}."
     if kind == "table_cells":
         if target.type != "table":
-            return False
+            return mismatch
         selector = TableCellsSelector.model_validate(mapping.selector)
         expected = [row[int(selector.omit_row_labels):] for row in target.expected[int(selector.omit_header):]]
-        # a cell the code doesn't produce must be one the manuscript prints: leaving out a blank cell hides nothing and says nothing
-        if (not any(cell.strip() for row in expected for cell in row) or list(map(len, selector.cells)) != list(map(len, expected))
-                or not all(expected[x.row][x.col].strip() for x in selector.not_produced)):
-            return False
+        if list(map(len, selector.cells)) != list(map(len, expected)):
+            first = next((f" Grid row {i} needs {len(e)} slots, received {len(c)}."
+                          for i, (e, c) in enumerate(zip(expected, selector.cells), 1) if len(e) != len(c)), "")
+            return (f"Expected {table_layout.shape(expected)} after header and row label omissions. "
+                    f"The cells grid has {table_layout.shape(selector.cells)}.{first} Include blank slots.")
+        if not any(cell.strip() for row in expected for cell in row):
+            return "The selected grid is blank. Check omit_header and omit_row_labels."
+        for x in selector.not_produced:
+            if not expected[x.row][x.col].strip():
+                return f"Blank slot ({x.row}, {x.col}) cannot be listed in not_produced."
+        for x in selector.not_checked:
+            if not table_layout.compound(expected[x.row][x.col]):
+                return f"Only a cell combining multiple numbers can be not_checked. Check slot ({x.row}, {x.col})."
         for i, row in enumerate(selector.cells, int(selector.omit_header)):
             for j, address in enumerate(row, int(selector.omit_row_labels)):
                 if address and (rev := address.reversed_contrast):
                     header = target.expected[0][j] if i and j < len(target.expected[0]) else None
                     label = target.expected[i][0] if j else None
                     if _unsigned(address.col, address.row, header, label, rev.code_label, rev.paper_wording):
-                        return False
-        return True
-    if kind in {"csv_table", "tsv_table", "xlsx_table"}:
-        return target.type == "table"
-    if kind == "html_table":
-        try:
-            if not _html_cell(mapping.selector):
-                return target.type == "table"
-        except _ExtractionError:
-            return False
+                        return f"Cannot reverse an unsigned statistic at paper row {i + 1}, column {j + 1}."
+        return None
+    required = {"figure_file": "figure", "categorical_predicate": "categorical", "derived_value": "number",
+                "csv_table": "table", "tsv_table": "table", "xlsx_table": "table"}.get(kind)
+    if required:
+        return None if target.type == required else mismatch
     # An RDS path can resolve to a scalar or a table. JSON pointers only publish scalar values.
-    return target.type in {"number", "categorical"} or (kind == "rds_path" and target.type == "table")
+    if target.type in {"number", "categorical"} or (kind == "rds_path" and target.type == "table"):
+        return None
+    return mismatch
 
 
 def _index(selection: Any, keys: Sequence, *, axis: str, skip_label: bool = False) -> int:

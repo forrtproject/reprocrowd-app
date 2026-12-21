@@ -850,7 +850,7 @@ def comparison(pkg: Package, st: CompareSettings, reveal: Literal["comparison_re
         # predicates were refused): compared as missing, never as the answer they name
         raw = raw | {"results": [r for r in raw["results"] if not (isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"] in unsupported)]}
     plan = None if track_a else load_plan(pkg)
-    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan, trusted_intervals=track_a, reversals=original_code.reversals(spec))
+    result = compare(targets, raw, st, root=pkg.root, table_layouts=layouts, plan=plan, trusted_intervals=track_a, directions=original_code.directions(spec))
     result.basis = ComparisonBasis(policy=CURRENT_POLICY, results_sha256=evidence.digest(pkg, RESULTS), results_schema_sha256=evidence.digest(pkg, "results_schema.json"), created_at=now())
     if not plan and not track_a:
         result.output_warnings.append(NO_PLAN)

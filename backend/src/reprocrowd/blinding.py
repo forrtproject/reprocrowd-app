@@ -129,11 +129,11 @@ def numbers_in(text: str) -> Iterable[tuple[int, int, Decimal]]:
 
 
 class Redactor:
-    def __init__(self, values: list[Value]):
+    def __init__(self, values: list[Value], *, include_short: bool = False):
         self.values = values
         self.distinct: dict[Decimal, list[Value]] = {}
         for v in values:  # targets can share a value: a leak names them all
-            if v.distinctive:
+            if v.distinctive or include_short:
                 self.distinct.setdefault(v.value, []).append(v)
         self.short = {v.value: v for v in values if not v.distinctive}
         self.redacted: set[str] = set()

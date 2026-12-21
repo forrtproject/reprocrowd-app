@@ -212,6 +212,18 @@ class ReversedContrast(Model):
         return f"The code prints this contrast the other way round ({self.code_label})."
 
 
+class UndirectedDifference(Model):
+    """The paper describes a difference without giving the subtraction order."""
+    paper_wording: str = Field(pattern=r"\S", max_length=500)
+
+    @property
+    def note(self) -> str:
+        return "The paper gives no direction for the difference. Compared magnitudes."
+
+
+Direction = ReversedContrast | UndirectedDifference
+
+
 class TableCellAddress(CellAddress):
     reversed_contrast: ReversedContrast | None = None
     parenthesized: StrictBool = False
@@ -223,13 +235,13 @@ class DelimitedSelector(Model):
     row_labels: StrictBool = True
 
 
-class NotProducedCell(Model):
-    """A manuscript cell the authors' code doesn't produce (the sample size of a regression table the script never writes): a
+class OmittedCell(Model):
+    """A manuscript cell excluded from comparison with a reason. It must be a
     null slot of ``cells``, by its zero-based position in that grid."""
 
     row: Annotated[int, Field(strict=True, ge=0)]
     col: Annotated[int, Field(strict=True, ge=0)]
-    reason: str = Field(min_length=1, pattern=r"\S", description="why the code doesn't produce this cell")
+    reason: str = Field(min_length=1, pattern=r"\S", description="why this cell was left out")
 
 
 class TableCellsSelector(DelimitedSelector):
@@ -237,8 +249,9 @@ class TableCellsSelector(DelimitedSelector):
     omit_row_labels: StrictBool = False
     model_header_columns: list[Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=list)
     cells: list[list[TableCellAddress | None]] = Field(min_length=1)
-    not_produced: list[NotProducedCell] = Field(default_factory=list, description="manuscript cells the code doesn't produce, each a "
+    not_produced: list[OmittedCell] = Field(default_factory=list, description="manuscript cells the code doesn't produce, each a "
                                                 "null slot of cells with a reason; they are left out of the count and disclosed")
+    not_checked: list[OmittedCell] = Field(default_factory=list, description="cells combining numbers from separate sources")
 
     @model_validator(mode="after")
     def _layout(self):
@@ -247,15 +260,15 @@ class TableCellsSelector(DelimitedSelector):
         if self.model_header_columns and not self.omit_header:
             raise ValueError("model_header_columns requires omit_header")
         seen = set()
-        for x in self.not_produced:
-            if x.row >= len(self.cells) or x.col >= len(self.cells[x.row]):
-                raise ValueError(f"not_produced cell ({x.row}, {x.col}) is outside the cells grid")
-            if self.cells[x.row][x.col] is not None:
-                raise ValueError(f"not_produced cell ({x.row}, {x.col}) is mapped to a source cell; only a cell the code doesn't produce "
-                                 "(a null slot) can be left out")
-            if (x.row, x.col) in seen:
-                raise ValueError(f"not_produced cell ({x.row}, {x.col}) is listed twice")
-            seen.add((x.row, x.col))
+        for kind in ("not_produced", "not_checked"):
+            for x in getattr(self, kind):
+                if x.row >= len(self.cells) or x.col >= len(self.cells[x.row]):
+                    raise ValueError(f"{kind} cell ({x.row}, {x.col}) is outside the cells grid")
+                if self.cells[x.row][x.col] is not None:
+                    raise ValueError(f"{kind} cell ({x.row}, {x.col}) is mapped to a source cell; only a null slot can be left out")
+                if (x.row, x.col) in seen:
+                    raise ValueError(f"{kind} cell ({x.row}, {x.col}) is listed twice")
+                seen.add((x.row, x.col))
         return self
 
     def address(self, row: int, col: int) -> TableCellAddress | None:
@@ -263,10 +276,10 @@ class TableCellsSelector(DelimitedSelector):
             return self.cells[row][col]
         return None
 
-    def excluded(self) -> dict[tuple[int, int], str]:
-        """Manuscript position (header row and label column included) → reason, for every cell the code doesn't produce."""
+    def excluded(self) -> dict[tuple[int, int], tuple[str, str]]:
+        """Printed position, including the header row and label column, to exclusion and reason."""
         r, c = int(self.omit_header), int(self.omit_row_labels)
-        return {(x.row + r, x.col + c): x.reason for x in self.not_produced}
+        return {(x.row + r, x.col + c): (kind, x.reason) for kind in ("not_produced", "not_checked") for x in getattr(self, kind)}
 
 
 def predicate_number(token: str) -> Decimal:
@@ -477,6 +490,7 @@ class ExtractionMapping(Model):
     kind: ExtractionKind
     selector: dict[str, Any]
     reversed_contrast: ReversedContrast | None = None
+    undirected_difference: UndirectedDifference | None = None
     unit: Literal["%", "proportion"] | None = None
     specification_status: Literal["same", "different"] = "same"
     specification_note: str | None = Field(default=None, description="required when the specification differs from the article's")
@@ -488,13 +502,19 @@ class ExtractionMapping(Model):
     target_freeze_sha256: str | None = Field(default=None, description="set by the server: the frozen targets the confirmation was given for")
     mapping_fingerprint: str | None = Field(default=None, description="set by the server: hash of everything a confirmation covers")
 
+    @property
+    def direction(self) -> Direction | None:
+        return self.reversed_contrast or self.undirected_difference
+
     @classmethod
     def __get_pydantic_json_schema__(cls, core_schema, handler):
         schema = handler(core_schema)
         mapping = handler.resolve_ref_schema(schema)
         mapping["allOf"] = [
             {"if": {"properties": {"kind": {"enum": list(_NON_SCALAR_KINDS)}}},
-             "then": {"properties": {"reversed_contrast": {"type": "null"}}}},
+             "then": {"properties": {"reversed_contrast": {"type": "null"}, "undirected_difference": {"type": "null"}}}},
+            {"if": {"required": ["reversed_contrast"], "properties": {"reversed_contrast": {"type": "object"}}},
+             "then": {"properties": {"undirected_difference": {"type": "null"}}}},
             {"if": {"properties": {"kind": {"const": "table_cells"}}},
              "then": {"properties": {"selector": handler(TableCellsSelector.__pydantic_core_schema__)}}},
         ]
@@ -513,6 +533,8 @@ class ExtractionMapping(Model):
 
     @model_validator(mode="after")
     def _selector_and_specification(self):
+        if self.undirected_difference and (self.reversed_contrast or self.kind in _NON_SCALAR_KINDS):
+            raise ValueError("undirected_difference requires a signed estimate without reversed_contrast")
         if self.reversed_contrast and self.kind in _NON_SCALAR_KINDS:
             raise ValueError("reversed_contrast belongs on a numeric mapping or individual table_cells addresses")
         if self.kind in SELECTOR_MODELS:
@@ -561,7 +583,7 @@ class Blocker(Model):
 class OriginalCodeSpec(Model):
     """original_code.json"""
 
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.3"] = "1.3"
     author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
     staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
     source_bundle: SourceBundle

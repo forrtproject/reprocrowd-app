@@ -817,6 +817,6 @@ def test_comparison_digest_leaves_out_the_file_version():
 
     old = {"settings": CompareSettings().model_dump(mode="json"), "summary": {"match": 1}, "rows": [], "output_errors": [], "output_warnings": []}
     cmp = Comparison.model_validate(old)
-    assert cmp.schema_version == "1.0"
+    assert cmp.schema_version == "1.1"
     before_the_field = {k: v for k, v in cmp.model_dump(mode="json").items() if k not in ("basis", "schema_version")}  # what was hashed then
     assert _comparison_digest(cmp) == canonical_sha256(before_the_field)

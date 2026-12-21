@@ -98,7 +98,7 @@ def _recorded_inputs(pkg: Package, cmp: Comparison | None, v: PackageVerdict | N
     m = pkg.load()
     if cmp is None and pkg.path("comparison.json").is_file():
         try:
-            cmp = Comparison.model_validate(pkg.read_json("comparison.json"))
+            cmp = versions.read("comparison", pkg.read_json("comparison.json"))
         except ValueError:
             cmp = None
     if v is None and m.reprocrowd.track == "original_code":

@@ -429,7 +429,7 @@ table.cells td { font-size: 11px; text-align: right; border: 1px solid var(--bor
 table.cells td.st-match { background: var(--ok-soft); } table.cells td.st-within { background: var(--caution-soft); }
 table.cells td.st-deviation, table.cells td.st-missing, table.cells td.st-unparsable { background: var(--warn-soft); }
 table.cells td small { color: var(--muted); }
-table.cells td.st-not_produced { color: var(--muted); background: var(--line-soft); }
+table.cells td.st-not_checked, table.cells td.st-not_produced { color: var(--muted); background: var(--line-soft); }
 .tbl-compare { table-layout: fixed; overflow-wrap: break-word; } /* long values and notes wrap instead of widening the table */
 .tbl-compare .c-id { width: 4em; }
 .tbl-compare .c-reported { width: 14%; }

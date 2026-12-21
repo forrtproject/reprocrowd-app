@@ -16,7 +16,7 @@ from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
 from .compare import (SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
-                      reverse_number, table_direction_notes, target_exponent, unbracket, undecided, unit_ambiguous)
+                      comparison_number, table_direction_notes, target_exponent, unbracket, unchecked_text, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
@@ -267,7 +267,7 @@ def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     return numeric_basis(printed.value, value, t.comparator or "=", exponent)
 
 
-NOTHING_COMPARED = "Every number the table prints is marked as not produced by the code, so none was compared."
+NOTHING_COMPARED = "The mapping leaves out every printed number, so none was compared."
 
 
 def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None = None) -> tuple[str | None, str, MatchBasis | None, bool]:
@@ -279,7 +279,7 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
     missing = wrong = False
     for i, row in enumerate(cells):
         for j, cell in enumerate(row):
-            if cell.status == "not_produced":  # declared in the mapping and disclosed separately
+            if cell.status in {"not_produced", "not_checked"}:  # declared in the mapping and disclosed separately
                 continue
             missing |= cell.status in ("missing", "unparsable")
             wrong |= cell.status in ("deviation", "within")
@@ -681,12 +681,16 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
         reason = note if outcome[0] == "within_rounding" else f"{reason} {note}"
     if t.type == "table" and row is not None and row.cells is not None and row.not_produced and d.tier > 2:  # not for a table the output lacks
         reason = f"{reason} {not_produced_text(row.not_produced, (row.total or 0) + row.not_produced).capitalize()}."
+    if row and row.cells and (unchecked := unchecked_text(row.cells)):
+        if d.status in {"verified", "verified_within_rounding"}:
+            reason = "The checked cells match at the printed precision."
+        reason = f"{reason} {unchecked.capitalize()}."
     if derivation and d.status != "unverifiable_blocked":
         reason = f"{reason} Derived from the authors' output: {derivation}."
     if row and d.tier >= 7:
         notes = table_direction_notes(row.cells)
-        if m and m.reversed_contrast:
-            notes.append(m.reversed_contrast.note)
+        if m and m.direction:
+            notes.append(m.direction.note)
         elif t.type == "number" and SIGN_NOTE in (row.note or ""):
             notes.append(SIGN_NOTE)
         if notes:
@@ -817,13 +821,13 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
             by_id = {t.id: t for t in targets}
             for mapping in spec.mappings:
                 if mapping.target_id in extractions and extractions[mapping.target_id]["ok"]:
-                    if errors := original_code.contrast_errors(mapping, by_id.get(mapping.target_id)):
+                    if errors := original_code.declaration_errors(mapping, by_id.get(mapping.target_id)):
                         raise ValueError(errors[0])
-            reversals = original_code.reversals(spec)
-            outputs = {o.id: reverse_number(o) if o.id in reversals else o for o in found_outputs}
+            directions = original_code.directions(spec)
+            outputs = {o.id: comparison_number(by_id[o.id], o, directions[o.id]) if o.id in directions else o for o in found_outputs}
             if pkg.path(RESULTS).is_file():  # never comparison.json, whose settings are the caller's
                 comparison = compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=layouts,
-                                     trusted_intervals=True, reversals=reversals)
+                                     trusted_intervals=True, directions=directions)
                 rows = {r.target: r for r in comparison.rows}
             confined = bool(runs) and all((r["isolation"] or {}).get("confined") is True for r in runs) and bool(result.isolation and result.isolation.confined)
         except (ApiError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:

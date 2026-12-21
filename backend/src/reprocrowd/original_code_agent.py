@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
-from . import blinding, childenv, curation, deps, discovery, evidence, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
+from . import blinding, childenv, curation, deps, discovery, evidence, extractor, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
 from .codegen import agent_profile, command
 from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
 from .errors import ApiError, conflict
@@ -29,6 +29,7 @@ from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
 from .schemas.manifest import Manifest
 from .schemas.original_code import PORTS, Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch
 from .scripts import _env
+from .table_layout import blinded_grid, shape
 
 #: Folders whose every file is checked, hidden and unregistered ones too, and which git holds completely.
 _TREES = ("inputs", "outputs")
@@ -83,16 +84,22 @@ def agent_prompt(pkg: Package, *, allow_install: bool, instructions: str = "", f
     frozen = curation.load_frozen(pkg)
     targets = frozen.results if frozen else [t for t, _ in curation.Curation(pkg, "targets").effective()]
     run = feedback.job if feedback else evidence.latest_run(pkg)
-    redact = blinding.Redactor(blinding.withheld_values(targets))
+    redact = blinding.Redactor(blinding.withheld_values(targets), include_short=True)
     records = run.result.entrypoints if run and isinstance(run.result, RunResult) else []
     spec, stored = pkg.path(original_code.FILE), pkg.path(repairs.FILE)
     scope = settings().run_dependency_install_scope
     root = pkg.root.resolve()
+    blinded = []
+    for t in targets:
+        item = curation.blinded(t) | {"description": redact(t.description)}
+        if t.type == "table":
+            item["layout"] = blinded_grid(t.expected)
+        blinded.append(item)
     prompt = _env().get_template("_ORIGINAL_CODE_AGENT.md.j2").render(
         feedback=feedback, translate=discovery.translation_candidates(report),
         report=report, unavailable=[r.name for r in report.runtimes if not r.available], run=run,
         run_error=verdict.public_text(pkg, run.error) if run else "", records=[e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None}) for e in records],
-        targets=[curation.blinded(t) | {"description": redact(t.description)} for t in targets], allow_install=allow_install, scope=scope, repository=deps.R_REPOSITORY,
+        targets=blinded, shape=shape, allow_install=allow_install, scope=scope, repository=deps.R_REPOSITORY,
         r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=redact(instructions.strip()),
         spec=_clip(spec.read_text(encoding="utf-8")) if spec.is_file() else "(none yet)",
         repairs=_clip(stored.read_text(encoding="utf-8")) if stored.is_file() else "(none yet)")
@@ -453,7 +460,8 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             x = ExtractionMapping.model_validate(entry)
             problems = original_code.mapping_reference_errors(x, ids, targets)
             target = by_id.get(x.target_id)
-            problems += original_code.contrast_errors(x, target)
+            if target and (problem := extractor.mapping_problem(target, x)):
+                problems.append(problem)
             before = stored.get(x.target_id)
             if not (before and before.kind == x.kind and before.selector == x.selector):  # a stored predicate stays as it is
                 problems += original_code.option_errors(x, target.options if target else None)

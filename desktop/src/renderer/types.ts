@@ -370,7 +370,7 @@ export interface JobEvent { seq: number; kind: "start" | "text" | "tool_use" | "
 
 export type Status = "match" | "within" | "deviation" | "missing" | "figure" | "unparsable";
 /** A table cell may also be one the Track A mapping declares the authors' code doesn't produce: not counted, disclosed. */
-export type CellStatus = Status | "not_produced";
+export type CellStatus = Status | "not_produced" | "not_checked";
 export interface Cell { expected: string; reproduced: string; status: CellStatus; deviation?: number | null; reason?: string | null }
 export interface TableCellCounts { tables: number; matched: number; total: number; not_produced: number }
 export interface CompareRow {
@@ -665,6 +665,7 @@ export interface ReversedContrast {
 }
 export interface ExtractionMapping {
   reversed_contrast?: ReversedContrast | null;
+  undirected_difference?: { paper_wording: string } | null;
   target_id: string;
   entrypoint: string;
   artifact_relpath: string;
@@ -691,7 +692,7 @@ export interface Blocker {
   accepted_at?: string | null;
 }
 export interface OriginalCodeSpec {
-  schema_version: "1.2";
+  schema_version: "1.3";
   author_root: string;
   staged_paths: Record<string, string>;
   source_bundle: SourceBundle;

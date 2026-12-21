@@ -26,6 +26,7 @@ STATUS_LABEL: dict[str, str] = {
     "figure": "🖼 compare visually",
     "unparsable": "? not comparable",
     "not_produced": "— not produced by the code",
+    "not_checked": "Not checked",
 }
 
 
@@ -34,8 +35,8 @@ class CompareSettings(Model):
     threshold: float = Field(default=5, ge=0, allow_inf_nan=False, strict=True, description="deviation in % up to which a numeric result counts as within tolerance")
 
 
-#: A table cell may also be one the mapping declares the authors' code doesn't produce (Track A): not counted, disclosed.
-CellStatus = Literal["match", "within", "deviation", "missing", "figure", "unparsable", "not_produced"]
+#: Computational mappings can disclose why individual cells are left out.
+CellStatus = Literal["match", "within", "deviation", "missing", "figure", "unparsable", "not_produced", "not_checked"]
 
 
 class Cell(Model):
@@ -46,7 +47,7 @@ class Cell(Model):
     reproduced: str
     status: CellStatus
     deviation: float | None = Field(default=None, description="% deviation of a numeric cell")
-    reason: str | None = Field(default=None, description="Why a cell was not produced, or a note about the direction of a contrast")
+    reason: str | None = Field(default=None, description="Why a cell was left out, or a note about the direction of a contrast")
 
 
 class CompareRow(Model):
@@ -86,7 +87,7 @@ class ComparisonBasis(Model):
 class Comparison(Model):
     """GET …/comparison, and comparison.json written with the report."""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.1"] = "1.1"
     policy: Policy | None = Field(default=None, description="null: an older comparison.json that recorded no policy")
     rounding_mode: RoundingMode | None = None
     basis: ComparisonBasis | None = None

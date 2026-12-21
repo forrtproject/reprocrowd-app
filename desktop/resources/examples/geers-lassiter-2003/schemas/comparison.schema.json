@@ -58,7 +58,8 @@
             "missing",
             "figure",
             "unparsable",
-            "not_produced"
+            "not_produced",
+            "not_checked"
           ],
           "title": "Status",
           "type": "string"
@@ -86,7 +87,7 @@
             }
           ],
           "default": null,
-          "description": "not_produced cells: why the code doesn't produce it, from the mapping",
+          "description": "Why a cell was left out, or a note about the direction of a contrast",
           "title": "Reason"
         }
       },
@@ -408,8 +409,8 @@
   "description": "GET …/comparison, and comparison.json written with the report.",
   "properties": {
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "1.1",
+      "default": "1.1",
       "title": "Schema Version",
       "type": "string"
     },

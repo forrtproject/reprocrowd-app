@@ -23,6 +23,7 @@ from .curation import canonical_sha256
 from .errors import conflict
 from .package import Package, atomic_write, dump_json, sha256_file
 from .run import RESULTS, _prepare_clean_env, interpreter_first, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
+from .table_layout import shape
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
@@ -403,8 +404,8 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         if not outcome.ok:
             continue
         target = targets[mapping.target_id]
-        if not _matches_type(target, outcome, mapping):
-            row.update(ok=False, error_code="invalid_extracted_value", error_detail="The extraction does not match the frozen target type.")
+        if problem := _extraction_problem(target, outcome, mapping):
+            row.update(ok=False, error_code="invalid_extracted_value", error_detail=problem)
         elif target.type == "categorical" and outcome.raw_token is not None:
             row["value"] = outcome.raw_token  # e.g. a category code "01" is distinct from "1"
         elif outcome.figure_path is not None and outcome.figure_suffix is not None:
@@ -412,16 +413,25 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
             repeat.figures[mapping.target_id] = (outcome.figure_path, outcome.figure_suffix)
 
 
-def _matches_type(target: Target, outcome: extractor.ExtractionOutcome, mapping: ExtractionMapping) -> bool:
-    if not extractor.compatible(target, mapping):
-        return False
-    if target.type == "figure":
-        return outcome.figure_path is not None
-    if target.type == "table":
-        return outcome.table is not None
-    # A numeric extractor may return a string token (e.g., '<.05'), which the
-    # established comparison layer parses according to the target.
-    return isinstance(outcome.value, (str, int, float)) and not isinstance(outcome.value, bool)
+def _extraction_problem(target: Target, outcome: extractor.ExtractionOutcome, mapping: ExtractionMapping) -> str | None:
+    if problem := extractor.mapping_problem(target, mapping):
+        return problem
+    if outcome.table is not None:
+        actual = f"a table with {shape(outcome.table)}"
+        if target.type == "table":
+            return None
+    elif outcome.figure_path is not None:
+        actual = "a figure"
+        if target.type == "figure":
+            return None
+    elif isinstance(outcome.value, (str, int, float)) and not isinstance(outcome.value, bool):
+        actual = "a scalar"
+        if target.type in ("number", "categorical"):
+            return None
+    else:
+        actual = "no usable value"
+    expected = f"a table with {shape(target.expected)}" if target.type == "table" else f"a {target.type} target"
+    return f"Expected {expected}. {mapping.kind} extracted {actual}."
 
 
 def _publish(pkg: Package, entries: list[dict], repeats: list[Repeat]) -> None:
