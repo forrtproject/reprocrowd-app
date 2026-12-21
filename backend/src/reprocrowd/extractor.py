@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lxml import etree, html
 from pydantic import ValidationError
@@ -34,6 +34,9 @@ from .numbers import Printed, parse_printed, printed_interval
 from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
                                     DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellsSelector,
                                     anchored_line_regex, console_selections, predicate_number)
+
+if TYPE_CHECKING:
+    from .extractions import Passages
 
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_CELLS = 1_000_000
@@ -170,7 +173,9 @@ def _unsigned_selector(mapping: ExtractionMapping, check: Callable[..., bool] = 
     return check(_selector_axis(selector, "col"), _selector_axis(selector, "row"))
 
 
-_UNDIRECTED = re.compile(r"\b(?:differ(?:s|ed)? by|difference (?:of|between)|gap (?:of|between)|absolute difference)\b", re.I)
+_UNDIRECTED = re.compile(r"\b(?:differ(?:s|ed)? by|(?:difference|gap) (?:of|between|in|was|is)|absolute difference)\b", re.I)
+_CLAUSE = re.compile(r";|,\s+|\b(?:whereas|while|but|yet)\b", re.I)
+_AND = re.compile(r"\band\b", re.I)
 _DIRECTION = re.compile(r"\b(?:high(?:er|est)|low(?:er|est)|greater|less|more|fewer|larger|smaller|better|worse|minus|"
                         r"above|below|positive|negative|increase\w*|decrease\w*|exceed\w*|declin\w*|reduc\w*|rise|fell|"
                         r"chang(?:e[ds]?|ing)|from|(?:pre|before|baseline|start|initial|time \w+|T\d+) to|"
@@ -184,28 +189,69 @@ def _not_estimate(*labels: object) -> bool:
     return _unsigned(*labels) or any(_NOT_ESTIMATE.search(name.replace("_", " ")) for name in names if isinstance(name, str))
 
 
-def _undirected(target: Target, mapping: ExtractionMapping) -> bool:
-    """Require a quote from the target and inspect its whole context, not just the selected words."""
-    words = " ".join(mapping.undirected_difference.paper_wording.casefold().split())
-    description = " ".join(target.description.casefold().split())
-    return (target.type == "number" and target.comparator in (None, "=", "~")
-            and (target.role or "point").casefold() in {"point", "estimate", "difference", "mean_difference", "coefficient"}
-            and words in description and bool(_UNDIRECTED.search(words)) and not re.search(r"\d", words)
-            and not _DIRECTION.search(description) and not _not_estimate(description, target.unit)
-            and not _unsigned_selector(mapping, _not_estimate))
+def _value_clauses(text: str, value: Decimal) -> list[str]:
+    """Locate the claim by its printed number alone, without consulting the code's output.
+
+    Split only between numbers. Keep qualifiers like 'A was higher, corresponding to a difference of ...'.
+    """
+    clauses = []
+    start = end = 0
+    found = False
+    for left, right, number in table_layout.numbers_in(text):
+        if end and (boundary := _CLAUSE.search(text, end, left) or _AND.search(text, end, left)):
+            if found:
+                clauses.append(text[start:boundary.start()])
+            start, found = boundary.end(), False
+        found |= number == value
+        end = right
+    if found:
+        clauses.append(text[start:])
+    return clauses
 
 
-def compatible(target: Target, mapping: ExtractionMapping) -> bool:
-    return mapping_problem(target, mapping) is None
+def undirected_wording(target: Target, mapping: ExtractionMapping, passages: Passages | None) -> str | None:
+    """Return only a fixed, number-free cue. Neither the passage nor a reason based on its contents goes to the agent."""
+    if (target.type != "number" or target.comparator not in (None, "=", "~") or mapping.reversed_contrast
+            or (target.role or "point").casefold() not in {"point", "estimate", "difference", "mean_difference", "coefficient"}
+            or _not_estimate(target.description, target.unit)):
+        return None
+    try:
+        if _unsigned_selector(mapping, _not_estimate):
+            return None
+        sources = [s for ref in target.refs if (s := passages.text(ref).strip())] if passages else []
+    except (_ExtractionError, OSError, ValueError):
+        return None
+    if sources:
+        value = Decimal(target.printed or str(target.expected)).copy_abs()
+        clauses = [c for text in sources for c in _value_clauses(text, value)]
+    else:
+        # A parenthetical list of the two groups in a description does not specify a subtraction order.
+        clauses = [re.sub(r"\([^()]*\)", lambda m: re.sub(r"\b(?:vs|versus)\b", "", m[0], flags=re.I), target.description)]
+    wording = None
+    for clause in clauses:
+        clause = " ".join(clause.split())
+        cue = _UNDIRECTED.search(clause)
+        if not cue or _DIRECTION.search(clause) or _not_estimate(clause):
+            return None  # including conflicting uses of the same printed number
+        if cue[0].casefold().endswith(" in") and not re.search(r"\b(?:between|among|of)\b", clause[cue.end():], re.I):
+            return None
+        wording = cue[0]
+    return wording
 
 
-def mapping_problem(target: Target, mapping: ExtractionMapping) -> str | None:
+def compatible(target: Target, mapping: ExtractionMapping, passages: Passages | None = None) -> bool:
+    return mapping_problem(target, mapping, passages) is None
+
+
+def mapping_problem(target: Target, mapping: ExtractionMapping, passages: Passages | None = None) -> str | None:
     """Admission and run diagnostics can reach the assistant. Report structure, never the printed answers."""
     kind = mapping.kind
     mismatch = f"A {target.type} target cannot use {kind}." + (" Use figure_file." if target.type == "figure" else "")
     try:
-        if mapping.undirected_difference and not _undirected(target, mapping):
-            return "Use undirected_difference only for a signed point estimate. Quote the target's direction-free wording. No interval bounds."
+        if direction := mapping.undirected_difference:
+            wording = undirected_wording(target, mapping, passages)
+            if not wording or wording.casefold() != direction.paper_wording.casefold():
+                return "The wording and labels must establish a difference without direction for a signed point estimate."
         if rev := mapping.reversed_contrast:
             if (target.type != "number" or _unsigned(target.role, getattr(target, "description", ""), rev.code_label, rev.paper_wording)
                     or _unsigned_selector(mapping)):

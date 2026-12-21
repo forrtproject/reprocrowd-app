@@ -19,6 +19,7 @@ from .compare import (SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outc
                       comparison_number, table_direction_notes, target_exponent, unbracket, unchecked_text, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
+from .extractions import Passages
 from .inputs import guess_role
 from .numbers import parse_printed, reproduced_decimal, rounded_both
 from .package import Package
@@ -819,9 +820,10 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
                 first = {e["id"]: EntrypointRunRecord.model_validate(e) for e in runs[0]["entrypoints"]}
                 recovered = {target: first[step] for target, step in earlier.items()}
             by_id = {t.id: t for t in targets}
+            passages = Passages(pkg)
             for mapping in spec.mappings:
                 if mapping.target_id in extractions and extractions[mapping.target_id]["ok"]:
-                    if errors := original_code.declaration_errors(mapping, by_id.get(mapping.target_id)):
+                    if errors := original_code.declaration_errors(mapping, by_id.get(mapping.target_id), passages):
                         raise ValueError(errors[0])
             directions = original_code.directions(spec)
             outputs = {o.id: comparison_number(by_id[o.id], o, directions[o.id]) if o.id in directions else o for o in found_outputs}

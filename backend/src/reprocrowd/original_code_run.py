@@ -21,6 +21,7 @@ from .compare import check_output
 from .config import private_folders, settings
 from .curation import canonical_sha256
 from .errors import conflict
+from .extractions import Passages
 from .package import Package, atomic_write, dump_json, sha256_file
 from .run import RESULTS, _prepare_clean_env, interpreter_first, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
 from .table_layout import shape
@@ -352,7 +353,7 @@ def _provenance(record: EntrypointRunRecord, ep: EntrypointSpec, prior: dict[str
         record.provenance = "technical_adaptation" if ids else "unmodified_author_code"
 
 
-def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict[str, Target],
+def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict[str, Target], passages: Passages,
              isolation_by_step: dict[str, RunIsolation], ctx: jobs.JobContext, read_deny: list[Path]) -> None:
     for mapping in spec.mappings:
         if mapping.target_id not in targets:  # disabled targets keep their mappings but do not participate
@@ -404,7 +405,7 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         if not outcome.ok:
             continue
         target = targets[mapping.target_id]
-        if problem := _extraction_problem(target, outcome, mapping):
+        if problem := _extraction_problem(target, outcome, mapping, passages):
             row.update(ok=False, error_code="invalid_extracted_value", error_detail=problem)
         elif target.type == "categorical" and outcome.raw_token is not None:
             row["value"] = outcome.raw_token  # e.g. a category code "01" is distinct from "1"
@@ -413,8 +414,9 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
             repeat.figures[mapping.target_id] = (outcome.figure_path, outcome.figure_suffix)
 
 
-def _extraction_problem(target: Target, outcome: extractor.ExtractionOutcome, mapping: ExtractionMapping) -> str | None:
-    if problem := extractor.mapping_problem(target, mapping):
+def _extraction_problem(target: Target, outcome: extractor.ExtractionOutcome, mapping: ExtractionMapping,
+                        passages: Passages | None = None) -> str | None:
+    if problem := extractor.mapping_problem(target, mapping, passages):
         return problem
     if outcome.table is not None:
         actual = f"a table with {shape(outcome.table)}"
@@ -596,7 +598,7 @@ def _run_repeat(
                 raise
         finally:
             record.duration_ms = int((time.monotonic() - started) * 1000)
-    _extract(art_dir, repeat, spec, targets, isolation_by_step, ctx, read_deny)
+    _extract(art_dir, repeat, spec, targets, Passages(pkg), isolation_by_step, ctx, read_deny)
 
 
 def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated: bool = False) -> Job:

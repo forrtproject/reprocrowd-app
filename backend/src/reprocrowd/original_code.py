@@ -13,6 +13,7 @@ from . import extractor, versions
 from .cycles import find_cycle
 from .curation import Curation, canonical_sha256, freeze_targets, load_frozen, target_set_sha256
 from .errors import conflict, invalid, not_found
+from .extractions import Passages
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
 from .schemas.curation import Target, answer_key
@@ -298,9 +299,9 @@ def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list
     return {t.id: t.options for t in mapping_targets(pkg, frozen).values() if t.options}
 
 
-def declaration_errors(x: ExtractionMapping, target: Target | None) -> list[str]:
+def declaration_errors(x: ExtractionMapping, target: Target | None, passages: Passages | None = None) -> list[str]:
     """Revalidate declarations when saving a configuration or verifying a recorded extraction."""
-    if target and (x.direction or x.kind == "table_cells") and (problem := extractor.mapping_problem(target, x)):
+    if target and (x.direction or x.kind == "table_cells") and (problem := extractor.mapping_problem(target, x, passages)):
         return [f"mapping {x.target_id}: {problem}"]
     return []
 
@@ -322,7 +323,7 @@ def option_errors(x: ExtractionMapping, options: list[str] | None) -> list[str]:
     return errors
 
 
-def _mapping_errors(spec: OriginalCodeSpec, targets: dict[str, Target], before: OriginalCodeSpec | None) -> list[str]:
+def _mapping_errors(spec: OriginalCodeSpec, targets: dict[str, Target], before: OriginalCodeSpec | None, passages: Passages) -> list[str]:
     """Check new, changed or confirmed mappings. An unrelated edit can leave a stale mapping for later review."""
     stored = {x.target_id: x for x in before.mappings} if before else {}
     errors: list[str] = []
@@ -333,7 +334,7 @@ def _mapping_errors(spec: OriginalCodeSpec, targets: dict[str, Target], before: 
             continue
         target = targets.get(x.target_id)
         errors += option_errors(x, target.options if target else None)
-        errors += declaration_errors(x, target)
+        errors += declaration_errors(x, target, passages)
     return errors
 
 
@@ -455,7 +456,7 @@ def save_mapping(pkg: Package, target: str, mapping: ExtractionMapping | str | N
         result = next((t for t in frozen.results if t.id == target), None)
         if result is None or (mapping and mapping.target_id != target):
             raise invalid("invalid_reference", "The mapping must refer to this frozen target.")
-        if mapping and (problem := extractor.mapping_problem(result, mapping)):
+        if mapping and (problem := extractor.mapping_problem(result, mapping, Passages(pkg))):
             raise invalid("invalid_reference", problem)
         if mapping and not any(e.id == mapping.entrypoint and e.enabled for e in spec.entrypoints):
             raise invalid("invalid_reference", "Select an enabled entrypoint.")
@@ -529,7 +530,7 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
         before = load_spec(pkg)
         # before anything is written: a refused save doesn't freeze the targets either
         by_id = mapping_targets(pkg, frozen)
-        errors = _reference_errors(pkg, spec, staged, known) + _mapping_errors(spec, by_id, before)
+        errors = _reference_errors(pkg, spec, staged, known) + _mapping_errors(spec, by_id, before, Passages(pkg))
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
         if frozen is None and known and not within_job:

@@ -23,11 +23,12 @@ from . import blinding, childenv, curation, deps, discovery, evidence, extractor
 from .codegen import agent_profile, command
 from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
 from .errors import ApiError, conflict
+from .extractions import Passages
 from .package import MANIFEST, Package, Registry, atomic_write, sha256_file
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
 from .schemas.manifest import Manifest
-from .schemas.original_code import PORTS, Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch
+from .schemas.original_code import PORTS, Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, UndirectedDifference
 from .scripts import _env
 from .table_layout import blinded_grid, shape
 
@@ -452,11 +453,15 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
     frozen = curation.load_frozen(pkg)
     targets, by_id = original_code.known_targets(pkg, frozen), original_code.mapping_targets(pkg, frozen)
     stored = {x.target_id: x for x in old.mappings} if old else {}
+    passages = Passages(pkg)
 
     mappings: dict[str, ExtractionMapping] = {}
     for i, entry in enumerate(items["mappings"]):
         label = str((entry.get("target_id") if isinstance(entry, dict) else None) or f"#{i + 1}")[:100]
         try:
+            # Validate the selector independently. The agent can request a magnitude comparison,
+            # but only the server can supply the number-free evidence for that request.
+            request = entry.pop("undirected_difference", None) if isinstance(entry, dict) else None
             x = ExtractionMapping.model_validate(entry)
             problems = original_code.mapping_reference_errors(x, ids, targets)
             target = by_id.get(x.target_id)
@@ -475,6 +480,13 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             kept = " (the stored mapping is kept)" if label in stored and label not in mappings else ""
             b.rejected.append(f"{F}: mapping {label} dropped: {'; '.join(problems)}{kept}")
             continue
+        if target and request is not None and request is not False:
+            wording = extractor.undirected_wording(target, x, passages) if request is True or isinstance(request, dict) else None
+            if wording:
+                x = x.model_copy(update={"undirected_difference": UndirectedDifference(paper_wording=wording)})
+            else:
+                b.rejected.append(f"{F}: {label} undirected_difference needs a signed estimate with no direction stated. "
+                                  "Ordinary comparison applies (mapping kept).")
         mappings[x.target_id] = x
     # Only a person removes a mapping: one the agent left out, or replaced with an invalid one, stays as stored, in its place.
     # A stored mapping whose target a person deleted goes, as saving it would be refused.

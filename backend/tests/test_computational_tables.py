@@ -223,6 +223,52 @@ def test_not_checked_requires_a_combined_null_slot_and_a_reason():
     assert row.status == "missing"  # matching labels cannot carry a table
 
 
+def test_agent_requests_magnitude_from_the_cited_clause_or_description(confined, assist, pkg_a, tmp_path):
+    p = f"/v1/packages/{pkg_a.id}"
+    paper = tmp_path / "synthetic.jats.xml"
+    paper.write_text("""<article><body><sec><title>Results</title>
+        <p>These estimates correspond to a difference of 4.9 percentage points between the two contrasts.</p>
+        <p>The two samples differ by 11.5 percentage points, whereas group B is 8.7 points higher than A.</p>
+        <p>Group A was lower, corresponding to a difference of 6.8 percentage points.</p>
+        </sec></body></article>""")
+    ft = confined.post(p + "/fulltexts", json={"path": str(paper)})
+    ex = confined.post(p + "/extractions", json={"method": "parse", "fulltext": ft.json()["name"]})
+    assert ex.status_code == 201, ex.text
+
+    def cited(n, value, description):
+        return target(value, description=description, unreferenced=False, refs=[{"extraction": ex.json()["name"], "id": f"sec1.p{n}.s1"}])
+
+    probability = "Difference in response probability between the two samples for group A (text)"
+    contrast = "Difference between the two sample-specific contrasts (omitted vs selected sample)"
+    targets = [cited(1, "4.9", "Contrast estimate (text)"), cited(2, "11.5", contrast),
+               cited(2, "8.7", probability), cited(3, "6.8", DIFFERENCE),
+               target("5.3", description=probability), target("7.2", description=contrast)]
+    code = writes(res__csv="estimate\n-4.9\n-11.5\n-8.7\n-6.8\n-5.3\n-7.2\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, mappings=[], targets=targets)
+    mappings = [mapping(f"T{i:03}", artifact_relpath="res.csv", selector={"row": i, "col": "estimate"},
+                        undirected_difference=True) for i in range(1, 7)]
+    edited = ("s = json.loads(Path('original_code.json').read_text())\ns['mappings'] = json.loads(" + repr(json.dumps(mappings)) + ")\n"
+              "Path('original_code.json').write_text(json.dumps(s))")
+    rejected = ok(assist(edited))["rejected"]
+    stored = original_code.get_spec(pkg_a).mappings
+    assert len(stored) == 6 and len(rejected) == 2, rejected
+    assert [m.undirected_difference.paper_wording.casefold() if m.undirected_difference else None for m in stored] == [
+        "difference of", "differ by", None, None, "difference in", "difference between"]
+    assert all("mapping kept" in r and "undirected_difference" in r for r in rejected)
+    assert rejected[0].replace("T003", "T004") == rejected[1]
+    preview = original_code_agent.agent_prompt(pkg_a, allow_install=False, feedback=original_code_agent.RunFeedback(rejected=rejected))
+    assert '"undirected_difference": true' in preview
+    assert not any(t["expected"] in preview for t in targets)
+    assert "points higher" not in preview and "Group A was lower" not in preview
+    assert not any(t["incompatible"] for t in confined.get(url + "/original-code/mappings").json()["targets"])
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+    assert report(confined, url)["reproduced"] == "4/6"
+    rows = pkg_a.read_json("comparison.json")["rows"]
+    assert [row["status"] for row in rows] == ["match", "match", "deviation", "deviation", "match", "match"]
+    assert all("Only the sign differs" in row["note"] for row in rows[2:4])
+    assert claim(verdict_of(confined, url))["status"] == "verified"
+
+
 def test_magnitude_requires_a_signed_estimate_and_the_actual_undirected_phrase():
     t = Target.model_validate(target("3.2", description=DIFFERENCE) | {"id": "T001"})
     raw = mapping(selector={"row": 1, "col": "estimate"}, undirected_difference=WORDS)
