@@ -1,6 +1,7 @@
 import json
-import pytest
 from pathlib import Path
+
+import pytest
 
 from conftest import FIXTURES
 from test_api import problem
@@ -206,6 +207,53 @@ def test_a_missing_program_changes_nothing(client, pkg, monkeypatch):
     assert not (root / "jobs").exists() or not [p for p in (root / "jobs").iterdir() if p.name != "blind"]
     if gitrepo.available():
         assert gitrepo.head(run.Package(pkg, root)) == head
+
+
+def _results_script(t001: str) -> str:
+    return SCRIPT.replace('{"id": "T001", "value": 2.3149, "step": "A01"}', t001)
+
+
+def test_an_error_instead_of_a_value_fails_the_run_after_run_1(client, pkg):
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    # the noma case: the script catches each step's exception, writes null with the reason, and exits 0
+    (root / "analysis.py").write_text(_results_script('{"id": "T001", "value": None, "step": "A01", '
+                                                      '"note": "not computed: step A01 failed (KeyError: \'d\')"}'))
+    job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert (job["status"], job["exit_code"]) == ("failed", 0), job
+    assert job["error"] == "1 result has an error instead of a value (not marked DATA_UNAVAILABLE): T001"
+    det = job["result"]["determinism"]
+    assert det["status"] == "failed" and det["summary"] == "Run 1 gave errors instead of values, so run 2 did not start."
+    assert json.loads((root / "jobs" / job["id"] / "problems.json").read_text()) == [{"missing": ["T001"], "table": ["T003"], "omitted": ["T004"]}]
+    assert client.get(P + "/attempts").json()["record"]["attempts"][0]["runs"][0]["status"] == "run_failed"
+
+
+@pytest.mark.parametrize("t001,status", [
+    ('{"id": "T001", "value": None, "note": "value could not be computed from the data"}', "failed"),
+    ('{"id": "T001", "value": 2.3, "note": "STEP_ERROR: A01 fell back to a default"}', "failed"),
+    ('{"id": "T001", "value": 2.3, "note": "ValueError: could not convert"}', "failed"),
+    ('{"id": "T001", "value": None, "note": "DATA_UNAVAILABLE: the item-level scores are not in the shared data"}', "succeeded"),
+], ids=["null", "step-error", "exception", "data-unavailable"])
+def test_only_confirmed_absence_may_stand_in_for_a_value(client, pkg, t001, status):
+    root = package_with_targets(client, pkg)
+    (root / "analysis.py").write_text(_results_script(t001))
+    job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"])
+    assert job["status"] == status, job
+    # a target left out (T004) or a table in another layout (T003, no header row) is coverage, not an error
+    assert job.get("error") == ("1 result has an error instead of a value (not marked DATA_UNAVAILABLE): T001" if status == "failed" else None)
+
+
+def test_a_second_run_without_a_value_keeps_its_determinism_detail(client, pkg):
+    root = package_with_targets(client, pkg)
+    script = SCRIPT.replace('json.dump(', 'import pathlib\nsecond = pathlib.Path("scratch-second").exists()\n'
+                                         'pathlib.Path("scratch-second").write_text("1")\njson.dump(', 1)
+    script = script.replace('"value": 2.3149', '"value": None if second else 2.3149')
+    (root / "analysis.py").write_text(script)
+    job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert job["status"] == "failed" and "T001" in job["error"], job
+    det = job["result"]["determinism"]
+    assert det["status"] != "failed" or det["invalid_runs"], det  # compared or named, never "failed before determinism"
+    assert "before determinism could be verified" not in det["summary"], det
 
 
 def test_two_run_determinism_check(client, pkg):

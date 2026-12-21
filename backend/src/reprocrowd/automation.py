@@ -481,7 +481,8 @@ class _Pass:
                 job = self.recreation_run(tpl)
         if job.status != "succeeded":
             hints = [h.model_dump() for h in (job.result.failure_hints if job.result and job.result.type == "run" else [])]
-            raise _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}.", status="failed", place="run",
+            raise _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}" + (f": {job.error}" if job.error else "") + ".",
+                         status="failed", place="run",
                          hint="Look at the run log and the hints. Fix the script and run it yourself (step 6): the automated workflow doesn't run code edited by hand.", job=job.id, failure_hints=hints)
         res = job.result
         det = res.determinism if res and res.type == "run" else None
@@ -508,7 +509,7 @@ class _Pass:
                     raise _pause("script_stale", "The targets or analysis plan changed during code generation, or template files are missing. "
                                  "Review the script before running.", place="script", missing=missing,
                                  targets_changed=targets_changed, plan_changed=plan_changed)
-                return run.start(self.pkg, runs=2, diagnostics="correction" not in self.state.jobs)
+                return run.start(self.pkg, runs=2)
 
         return self.start_job("run", launch)
 

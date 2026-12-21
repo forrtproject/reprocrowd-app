@@ -59,7 +59,8 @@ def test_the_shareable_zip_carries_origins_but_no_prompt(client, pkg):
     root, ids = curated_package(client, pkg)
     P = f"/v1/packages/{pkg}"
     targets = [o["id"] for o in json.loads((root / "results_schema.json").read_text())["origins"]]
-    out = [{"id": t, "value": 2.31} for t in targets]
+    types = {r["id"]: r["type"] for r in json.loads((root / "results_schema.json").read_text())["results"]}
+    out = [{"id": t, "table": [["A", 2.31]]} if types[t] == "table" else {"id": t, "value": 2.31} for t in targets if types[t] != "figure"]
     (root / "analysis.py").write_text(f"import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({{'results': {out!r}}}, open('outputs/results.json', 'w'))\n")
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
