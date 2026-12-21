@@ -325,3 +325,21 @@ def test_missing_table_keeps_combined_cell_reasons_separate(confined, pkg_a, tmp
     assert [c["reason"] for c in row["cells"][1] if c["status"] == "not_checked"] == reasons
     html = pkg_a.path("report.html").read_text()
     assert "; ".join(reasons) in html and "2 combined cells not checked" in html
+
+
+def test_combined_estimate_and_label_mismatch_reach_the_report(confined, pkg_a, tmp_path):
+    rows = [["Task", "Effect [CI]"], ["Reading", ".53 [.33, .68]"]]
+    code = writes(scores__csv='Task,Effect [CI]\nReading,"0.5291 [0.3310, 0.6826]"\n')
+    mappings = [mapping(f"T{i:03}", artifact_relpath="scores.csv", kind="csv_table", selector={}) for i in (1, 2)]
+    targets = [target(rows, type="table", description="Reading task"),
+               target([rows[0], ["Writing", rows[1][1]]], type="table", description="Writing task")]
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, mappings=mappings, targets=targets)
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+    assert report(confined, url)["reproduced"] == "1/2"
+    first, second = pkg_a.read_json("comparison.json")["rows"]
+    assert first["status"] == "match" and len(first["cells"][1][1]["parts"]) == 3
+    assert second["reproduced_text"] == "1/1 numeric cells match; 1 text cell differs (row 2, column 1)"
+    html = pkg_a.path("report.html").read_text()
+    assert html.split('id="targets"')[1].split("</section>")[0].count("1 text cell differs (row 2, column 1)") == 1
+    v = verdict_of(confined, url)
+    assert claim(v)["match_basis"] == "rounded" and "1 text cell differs" in claim(v, "T002")["reason"]

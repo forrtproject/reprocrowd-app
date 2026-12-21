@@ -371,7 +371,8 @@ export interface JobEvent { seq: number; kind: "start" | "text" | "tool_use" | "
 export type Status = "match" | "within" | "deviation" | "missing" | "figure" | "unparsable";
 /** A table cell may also be one the Track A mapping declares the authors' code doesn't produce: not counted, disclosed. */
 export type CellStatus = Status | "not_produced" | "not_checked";
-export interface Cell { expected: string; reproduced: string; status: CellStatus; deviation?: number | null; reason?: string | null }
+export interface NumericPart { printed: string; comparator?: string | null; quantum: number; reproduced: string; status: Status }
+export interface Cell { parts?: NumericPart[] | null; expected: string; reproduced: string; status: CellStatus; deviation?: number | null; reason?: string | null }
 export interface TableCellCounts { tables: number; matched: number; total: number; not_produced: number }
 export interface CompareRow {
   target: string;
@@ -392,7 +393,7 @@ export interface CompareRow {
 }
 export interface CompareSettings { rounding: "reported" | number; threshold: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
-export type ComparePolicy = "reprocrowd-compare/9" | "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
+export type ComparePolicy = "reprocrowd-compare/10" | "reprocrowd-compare/9" | "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
 export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }

@@ -10,13 +10,14 @@ from pydantic import Field
 from .common import Model
 
 Status = Literal["match", "within", "deviation", "missing", "figure", "unparsable"]
+# /10: compare the numbers in a combined cell in order, at their individual printed precisions.
 # /5: numeric outputs must be values, not bounds or approximations.
 # /4: omitted numbers in tables are missing; undeclared fractions for % targets are not comparable;
 # no relative tolerance for bounds and likelihood-based criteria.
 # /3: decimal reading of reproduced values; a tie matches either neighbour.
 # /2 (recorded by earlier reports): exact binary value, half-even rounding.
-Policy = Literal["reprocrowd-compare/9", "reprocrowd-compare/8", "reprocrowd-compare/7", "reprocrowd-compare/6", "reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
-CURRENT_POLICY: Policy = "reprocrowd-compare/9"
+Policy = Literal["reprocrowd-compare/10", "reprocrowd-compare/9", "reprocrowd-compare/8", "reprocrowd-compare/7", "reprocrowd-compare/6", "reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
+CURRENT_POLICY: Policy = "reprocrowd-compare/10"
 RoundingMode = Literal["either_direction_at_ties", "half_even_exact_binary"]
 STATUS_LABEL: dict[str, str] = {
     "match": "✓ match",
@@ -39,7 +40,18 @@ class CompareSettings(Model):
 CellStatus = Literal["match", "within", "deviation", "missing", "figure", "unparsable", "not_produced", "not_checked"]
 
 
+class NumericPart(Model):
+    """One number in a combined cell, in print order."""
+    printed: str
+    comparator: str | None = None
+    quantum: int
+    reproduced: str
+    status: Status
+
+
 class Cell(Model):
+    # Omit absent parts so existing table interpretations retain their comparison digest.
+    parts: list[NumericPart] | None = Field(default=None, exclude_if=lambda value: value is None)
     printed: str | None = None
     comparator: str | None = None
     quantum: int | None = None
@@ -87,7 +99,7 @@ class ComparisonBasis(Model):
 class Comparison(Model):
     """GET …/comparison, and comparison.json written with the report."""
 
-    schema_version: Literal["1.1"] = "1.1"
+    schema_version: Literal["1.2"] = "1.2"
     policy: Policy | None = Field(default=None, description="null: an older comparison.json that recorded no policy")
     rounding_mode: RoundingMode | None = None
     basis: ComparisonBasis | None = None

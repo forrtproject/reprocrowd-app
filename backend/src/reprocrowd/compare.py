@@ -30,7 +30,8 @@ from typing import Any, Sequence
 from pydantic import ValidationError
 
 from .errors import pydantic_errors
-from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, Status, TableCellCounts
+from .schemas.comparison import CURRENT_POLICY, Cell, Comparison, CompareRow, CompareSettings, NumericPart, Status, TableCellCounts
+from .table_layout import combined_tokens
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.original_code import Direction, ReversedContrast, TableCellsSelector, UndirectedDifference
@@ -131,7 +132,7 @@ def align_table(exp: list[list[str]], rep: list[list[Any]], st: CompareSettings,
 
 def _text_matches(cells: list[list[Cell]], row_off: int, col_off: int) -> int:
     """Non-blank text cells the output reproduces; omitted header and label cells, taken as given, don't count."""
-    return sum(c.printed is None and c.status == "match" and bool(_norm(c.expected))
+    return sum(c.printed is None and not c.parts and c.status == "match" and bool(_norm(c.expected))
                for i, row in enumerate(cells) if i >= row_off for j, c in enumerate(row) if j >= col_off)
 
 
@@ -162,6 +163,31 @@ def _bracketed_number(token: str) -> bool:
     except (ValueError, InvalidOperation):
         return False
     return True
+
+
+def _combined_cell(expected: str, actual: Any, st: CompareSettings, threshold: float) -> Cell | None:
+    if not isinstance(actual, str) or not (left := combined_tokens(expected)):
+        return None
+    right = combined_tokens(actual)
+    if len(left) != len(right):
+        return None
+    parts = []
+    for token, output in zip(left, right):
+        try:
+            p = parse_printed(token)
+            observed = parse_printed(output)
+        except ValueError:
+            return None
+        exponent = approximate_quantum(p.token, p.comparator, p.quantum)
+        precision = exponent if st.rounding == "reported" else -st.rounding
+        if observed.comparator not in (None, "="):
+            status = "unparsable"
+        else:
+            status, _ = compare_num(p.value, observed.value, p.comparator or "=", precision, threshold)
+        parts.append(NumericPart(printed=p.token, comparator=p.comparator, quantum=exponent, reproduced=output, status=status))
+    statuses = {part.status for part in parts}
+    status = next(s for s in ("unparsable", "deviation", "within", "match") if s in statuses)
+    return Cell(expected=expected, reproduced=actual, status=status, parts=parts)
 
 
 def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col_off: int,
@@ -196,6 +222,13 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                 printed = parse_printed(token)
             except (ValueError, InvalidOperation):
                 printed = None
+            threshold = _threshold(f"{description} {row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st)
+            if not printed and not given and not (address and address.reversed_contrast):
+                if combined := _combined_cell(e, rv, st, threshold):
+                    total += 1
+                    matched += combined.status == "match"
+                    out_row.append(combined)
+                    continue
             if given:
                 rv = e if printed is None else None
             reason = None
@@ -213,8 +246,7 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                         value = value.copy_negate()
                         reason = reversal.note
                     precision = exponent if st.rounding == "reported" else -st.rounding
-                    status, deviation = compare_num(printed.value, value, printed.comparator or "=", precision,
-                                                    _threshold(f"{description} {row[0]} {exp[0][j] if j < len(exp[0]) else ''}", st))
+                    status, deviation = compare_num(printed.value, value, printed.comparator or "=", precision, threshold)
                     if not reversal and status != "match" and _only_sign(printed.value, value, printed.comparator or "=", precision):
                         reason = SIGN_NOTE
                 if status == "match":
@@ -365,13 +397,31 @@ def prints_number(text: str) -> bool:
 def nothing_compared(cells: list[list[Cell]]) -> bool:
     """Matching labels alone cannot verify a table whose numbers were all left out."""
     flat = [c for row in cells for c in row]
-    return (not any(c.printed is not None for c in flat)
+    return (not any(c.printed is not None or c.parts for c in flat)
             and any(c.status == "not_checked" or (c.status == "not_produced" and prints_number(c.expected)) for c in flat))
 
 
 def unchecked_text(cells: list[list[Cell]]) -> str:
-    n = sum(c.status == "not_checked" for row in cells for c in row)
-    return f"{n} combined cell{'' if n == 1 else 's'} not checked" if n else ""
+    skipped = [c for row in cells for c in row if c.status == "not_checked"]
+    if not skipped:
+        return ""
+    kind = "combined cell" if all(combined_tokens(c.expected) for c in skipped) else "cell"
+    return f"{len(skipped)} {kind}{'' if len(skipped) == 1 else 's'} not checked"
+
+
+def text_differences(cells: list[list[Cell]]) -> str:
+    """Explain a table deviation even when all its numeric cells match."""
+    issues = [(i, j, c) for i, row in enumerate(cells, 1) for j, c in enumerate(row, 1)
+              if not c.parts and c.printed is None and c.status in ("deviation", "missing")]
+    if not issues:
+        return ""
+    i, j, first = issues[0]
+    if len(issues) == 1:
+        detail = "is missing" if first.status == "missing" else "differs"
+        return f"1 text cell {detail} (row {i}, column {j})"
+    missing = sum(c.status == "missing" for _, _, c in issues)
+    detail = "are missing" if missing == len(issues) else "differ" if not missing else "are missing or different"
+    return f"{len(issues)} text cells {detail} (first at row {i}, column {j})"
 
 
 def not_produced_text(absent: int, cells: int) -> str:
@@ -436,7 +486,11 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             status = "deviation" if any(s in ("deviation", "missing") for s in flat) else "within" if "within" in flat else "match"
         if notes := table_direction_notes(cells):
             base["note"] = " ".join(filter(None, [base["note"], *notes]))
-        text = f"{matched}/{total} numeric cells match" + (f"; {not_produced_text(absent, total + absent)}" if absent else "")
+        text = f"{matched}/{total} numeric cells match" if total or absent else "No numeric cells compared"
+        if differences := text_differences(cells):
+            text += f"; {differences}"
+        if absent:
+            text += f"; {not_produced_text(absent, total + absent)}"
         if unchecked := unchecked_text(cells):
             text += f"; {unchecked}"
         return CompareRow(**base, status=status, reproduced_text=text, cells=cells, matched=matched, total=total,

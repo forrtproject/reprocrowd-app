@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "policy": "reprocrowd-compare/9",
   "rounding_mode": "either_direction_at_ties",
   "basis": {
