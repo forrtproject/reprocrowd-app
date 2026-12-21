@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .base import Format, Graphic
+from .. import identifiers
+from .base import Format, Graphic, Header
 from .tables import jats_grid
 from .xmlmap import FloatRule, Region, XmlMapping, check_with_mapping, load, parse_with_mapping, root_name, text_of
 
@@ -48,6 +49,22 @@ def pmcid(path: Path) -> str | None:
     return f"PMC{digits}" if digits else None
 
 
+def header(path: Path) -> Header:
+    """Article DOIs and author names from this article's own front matter (not sub-articles or references)."""
+    root = load(path)
+    dois = [d for el in root.xpath("./front/article-meta/article-id")
+            if (el.get("pub-id-type") or "").lower() == "doi" and (d := identifiers.extract_doi_from_text(text_of(el)))]
+    authors: list[str] = []
+    for el in root.xpath("./front/article-meta/contrib-group//contrib"):
+        if (el.get("contrib-type") or "author").lower() != "author":
+            continue
+        names = [t for s in el.xpath(".//surname") if (t := text_of(s))]
+        if not names:
+            names = [t for s in el.xpath(".//string-name | .//collab") if (t := text_of(s))]
+        authors.extend(names)
+    return Header(dois=dois, authors=authors)
+
+
 FORMAT = Format(
     name="jats",
     description="JATS XML (PubMed Central / Europe PMC full text)",
@@ -60,4 +77,5 @@ FORMAT = Format(
     parse=lambda path: parse_with_mapping(path, MAPPING),
     graphics=graphics,
     pmcid=pmcid,
+    header=header,
 )

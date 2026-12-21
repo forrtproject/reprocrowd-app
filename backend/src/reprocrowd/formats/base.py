@@ -39,6 +39,14 @@ class Graphic:
 
 
 @dataclass(frozen=True)
+class Header:
+    """Article DOIs and author names carried in a format's own front matter (outside the body text)."""
+
+    dois: list[str] = field(default_factory=list)
+    authors: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class Format:
     name: str  # also the "flavor" stored in the manifest
     description: str
@@ -53,3 +61,4 @@ class Format:
     made_from: Callable[[Path, Path], bool | None] | None = None  # (full text, PDF): its recorded hash matches? None: no hash
     graphics: Callable[[Path], list[Graphic]] | None = None  # None: the format doesn't name image files
     pmcid: Callable[[Path], str | None] | None = None  # None: the format doesn't record it
+    header: Callable[[Path], Header] | None = None  # None: front matter isn't stored outside the body text

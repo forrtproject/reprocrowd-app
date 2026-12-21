@@ -66,15 +66,22 @@ def _words(text: str) -> list[str]:
 
 
 def _opening(pkg: Package, r: Resource) -> str:
-    """The title and opening words of a full text, as its format parses it ("" when it can't be read)."""
+    """The title, front-matter author names and opening words of a full text, as its format parses it ("" when it can't be read)."""
     fmt = formats.BY_NAME.get(r.reprocrowd.flavor or "")
-    if fmt is None:
+    if fmt is None or fmt.parse is None:
         return ""
+    path = pkg.path(r.path)
     try:
-        doc = fmt.parse(pkg.path(r.path))
+        doc = fmt.parse(path)
     except Exception:  # noqa: BLE001 — an unreadable file is reported as such, not as a mismatch
         return ""
-    parts, n = [doc.title or ""], 0
+    authors: list[str] = []
+    if fmt.header is not None:
+        try:
+            authors = fmt.header(path).authors
+        except Exception:  # noqa: BLE001 — unreadable front matter shouldn't hide the body text
+            authors = []
+    parts, n = [doc.title or "", *authors], 0
     for section in doc.sections:
         for p in [section.title, *(" ".join(s.text for s in para.sentences) for para in section.paragraphs)]:
             parts.append(p)
@@ -85,18 +92,27 @@ def _opening(pkg: Package, r: Resource) -> str:
 
 
 def _dois_in(pkg: Package, r: Resource, opening: str) -> set[str]:
-    found = set()
+    found: set[str] = set()
     fts = {x.name: x for x in pkg.load().by_kind("fulltext")}
     seen: set[str] = set()
-    while r is not None and r.name not in seen:  # a conversion: the file it was converted from (its PDF metadata)
-        seen.add(r.name)
-        o = r.reprocrowd.origin
-        if o.type in LOCAL_ORIGINS:  # the file itself: PDF metadata, opening pages
-            doi, _ = identifiers.detect_doi(pkg.path(r.path))
-            if doi:
-                found.add(doi.lower())
+    cur: Resource | None = r
+    while cur is not None and cur.name not in seen:  # a conversion: the file it was converted from (its PDF metadata)
+        seen.add(cur.name)
+        fmt = formats.BY_NAME.get(cur.reprocrowd.flavor or "")
+        path = pkg.path(cur.path)
+        if fmt is not None and fmt.header is not None:
+            try:
+                found |= {d.lower() for d in fmt.header(path).dois}
+            except Exception:  # noqa: BLE001 — unreadable front matter shouldn't fail the check
+                pass
+        o = cur.reprocrowd.origin
+        if o.type in (*LOCAL_ORIGINS, "url"):  # the file itself: PDF metadata, opening pages (XML headers are read above)
+            if fmt is None or fmt.header is None:
+                doi, _ = identifiers.detect_doi(path)
+                if doi:
+                    found.add(doi.lower())
             break
-        r = fts.get(o.source) if o.type == "conversion" else None
+        cur = fts.get(o.source) if o.type == "conversion" else None
     found |= {doi.lower() for doi in identifiers.explicit_dois(opening)}  # all of them: a data or preprint DOI may come first
     return found
 
@@ -108,16 +124,23 @@ def _work(pkg: Package) -> dict[str, Any] | None:
 
 
 def _checked(pkg: Package, names: list[str]) -> list[str]:
-    """The local full texts the DOI check reads (#234), as a supplement or codebook may name another DOI (a dataset's): those
-    marked as the article; else those with no role; else all of them."""
-    m = pkg.load()
-    role = {n: m.get(n).reprocrowd.document_role for n in names}
-    return [n for n in names if role[n] == "article"] or [n for n in names if role[n] is None] or names
+    """The full texts the DOI check reads (#234, #237), as a supplement or codebook may name another DOI (a dataset's): local
+    full texts marked as the article; else unmarked local full texts; else, when every local full text has another role,
+    retrieved full texts marked as the article; else unmarked retrieved full texts; else all local full texts."""
+    if not names:
+        return []
+    all_fts = pkg.load().by_kind("fulltext")
+    role = {r.name: r.reprocrowd.document_role for r in all_fts}
+    if local := [n for n in names if role[n] == "article"] or [n for n in names if role[n] is None]:
+        return local
+    local_set = set(names)
+    retrieved = [r.name for r in all_fts if r.name not in local_set]
+    return [n for n in retrieved if role[n] == "article"] or [n for n in retrieved if role[n] is None] or names
 
 
 def check(pkg: Package) -> DoiCheck | None:
-    """Compare the local full texts with the OpenAlex record of the package's DOI (None: no DOI or no record yet). Which of
-    them are read: :func:`_checked`; the declaration still covers every local full text."""
+    """Compare the paper's full text with the OpenAlex record of the package's DOI (None: no DOI, no record yet, or no local
+    full texts). Which full texts are read: :func:`_checked`; the declaration still covers every local full text."""
     doi, work = package_doi(pkg), _work(pkg)
     names = _checked(pkg, local_fulltexts(pkg))
     if not doi or not work or not names:
