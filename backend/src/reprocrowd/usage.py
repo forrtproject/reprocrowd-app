@@ -123,10 +123,74 @@ def agy_results(lines: Iterable[str]) -> list[Tokens]:
     return measured
 
 
+def _claude_result_tokens(event: dict) -> Tokens | None:
+    """Parse token totals from a Claude Code ``result`` envelope (``claude-json`` or ``claude-stream-json``).
+    Anthropic reports input, cache read, and cache creation separately (disjoint), while thinking tokens are
+    counted inside output_tokens."""
+    model_usage = event.get("modelUsage")
+    if isinstance(model_usage, dict) and model_usage:
+        inp = out = cr = cw = 0
+        thinking: int | None = 0
+        valid = False
+        for counts in model_usage.values():
+            if not isinstance(counts, dict):
+                return None
+            i = counts.get("inputTokens")
+            o = counts.get("outputTokens")
+            c = counts.get("cacheReadInputTokens", 0)
+            w = counts.get("cacheCreationInputTokens", 0)
+            r = counts.get("thinkingTokens")
+            if any(type(v) is not int or v < 0 for v in (i, o, c, w)):
+                return None
+            if r is not None and (type(r) is not int or r < 0 or r > o):
+                return None
+            inp += i
+            out += o
+            cr += c
+            cw += w
+            if r is None:
+                thinking = None
+            elif thinking is not None:
+                thinking += r
+            valid = True
+        if valid:
+            total_in = inp + cr + cw
+            return Tokens(input_tokens=total_in, cached_input_tokens=cr, cache_write_input_tokens=cw,
+                          output_tokens=out, reasoning_output_tokens=thinking, total_tokens=total_in + out)
+    u = event.get("usage")
+    if not isinstance(u, dict):
+        return None
+    i, o = u.get("input_tokens"), u.get("output_tokens")
+    c = u.get("cache_read_input_tokens", 0)
+    w = u.get("cache_creation_input_tokens", 0)
+    if any(type(v) is not int or v < 0 for v in (i, o, c, w)):
+        return None
+    total_in = i + c + w
+    return Tokens(input_tokens=total_in, cached_input_tokens=c, cache_write_input_tokens=w,
+                  output_tokens=o, reasoning_output_tokens=None, total_tokens=total_in + o)
+
+
+def claude_results(lines: Iterable[str]) -> list[Tokens]:
+    """Claude Code ``claude-json`` and ``claude-stream-json`` result envelopes."""
+    measured = []
+    for event in _events(lines, "result"):
+        toks = _claude_result_tokens(event)
+        if toks is None:
+            return []
+        measured.append(toks)
+    return measured
+
+
 def _measure(row: Invocation, protocol: object, path: Path) -> Invocation:
     if not isinstance(protocol, str):
         return row
-    parser = {"codex-json": codex_turns, "opencode-json": opencode_steps, "agy-stream-json": agy_results}.get(protocol)
+    parser = {
+        "codex-json": codex_turns,
+        "opencode-json": opencode_steps,
+        "agy-stream-json": agy_results,
+        "claude-json": claude_results,
+        "claude-stream-json": claude_results,
+    }.get(protocol)
     if parser and path.is_file() and path.resolve() == path:
         try:
             with path.open(encoding="utf-8", errors="replace") as log:
