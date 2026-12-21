@@ -443,6 +443,11 @@ def _finish(key: str, job: Job, started: float, finish: Callable[[Job], BaseMode
 
 
 def _settle(pkg: Package, key: str, job: Job) -> None:
+    from . import report
+
+    # A run (or any job) can leave the opt-in assessment in report.html out of date. Take it out once the job's work is done
+    # but before its record says finished: whoever sees finished_at must find report.html already reconciled.
+    report.reconcile(pkg)
     job.finished_at = now()
     try:
         save(pkg, job)
@@ -453,9 +458,6 @@ def _settle(pkg: Package, key: str, job: Job) -> None:
             _cancelled.discard(key)
             _interrupted.discard(key)
             _finishing.discard(key)
-    from . import report  # a run (or any job) can leave the opt-in assessment in report.html out of date; after the job is done
-
-    report.reconcile(pkg)
 
 
 class JobStopped(Exception):
