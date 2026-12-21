@@ -65,8 +65,8 @@ READERS: dict[str, dict[str, Reader]] = {
        for name in ("llm-call", "targets", "actions")},
     **{name: {"1.0": _read_vetting(name, legacy=True), "1.1": _read_vetting(name, legacy=False)}
        for name in ("job", "interpretation")},
-    # 1.3 adds the coverage consistency check to JSON Schema. Python already enforced it.
-    "descriptive": {v: _read_vetting("descriptive", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2")},
+    # Before 1.4, no data questions or citation recovery counts were recorded.
+    "descriptive": {v: _read_vetting("descriptive", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2", "1.3")},
 }
 
 Access = Literal["writable", "read_only", "unsupported", "newer"]

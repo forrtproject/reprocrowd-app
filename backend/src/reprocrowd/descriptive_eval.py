@@ -200,7 +200,9 @@ def _rows(d: Descriptive) -> dict[str, dict]:
     ids = [r.id for r in d.reported_analyses] + [c.id for c in d.code_only]
     if dup := sorted({i for i in ids if ids.count(i) > 1}):
         raise ValueError(f"descriptive.json repeats row ids {dup}")
-    return {r.id: {"status": r.status, "dims": {c.dimension: c.status for c in r.dimensions}} for r in d.reported_analyses}
+    # An unverified citation leaves no judgement to compare with the human rating.
+    return {r.id: {"status": r.status, "dims": {c.dimension: c.status for c in r.dimensions if c.status != "unverified"}}
+            for r in d.reported_analyses}
 
 
 def _citations(d: Descriptive) -> dict[tuple, bool]:

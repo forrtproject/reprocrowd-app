@@ -593,13 +593,15 @@ export interface AssessmentCitations {
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; vetting?: ModelVetting | null; generated_at: string };
-  coverage: { paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
+  coverage: { dropped: string[]; dropped_questions: number; omitted_citations: number; repaired_citations: number;
+    paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
   reported_analyses: (AssessmentCitations & {
-    title: string; status: DescriptiveRowStatus; summary: string;
+    title: string; evidence_unverified: boolean; status: DescriptiveRowStatus; summary: string;
     dimensions: (AssessmentCitations & { dimension: string; status: string; note?: string; paper_says: string; code_does: string })[];
   })[];
+  data_corrections: (AssessmentCitations & { description: string; question: string; paper_disclosure: string })[];
   code_only: (AssessmentCitations & { id: string; title: string; description: string })[];
 }
 /** Character budgets of the descriptive prompt (GET /v1/descriptive-budgets gives the configured defaults). */
@@ -982,7 +984,7 @@ export interface Paper {
   selected: Check[];
   packages: Record<PackageTrack, { id: string; path: string; report: string | null } | null>;
   checks: Record<Check, {
-    status: "in_progress" | "skipped" | "blocked" | "ready" | "running" | "paused" | "stale" | "completed";
+    status: "in_progress" | "skipped" | "blocked" | "ready" | "running" | "paused" | "failed" | "interrupted" | "cancelled" | "stale" | "completed";
     detail: string;
     needs_scripts: boolean;
     coverage?: string | null;

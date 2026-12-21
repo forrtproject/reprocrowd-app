@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from .errors import ApiError
+from .pdfium import open_pdf
 from .schemas.common import Identifier
 
 _DOI_PREFIXES = ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "http://dx.doi.org/", "doi:")
@@ -171,23 +172,18 @@ def _pdf_metadata_dois(path: Path) -> tuple[str | None, str | None]:
 
 
 def _pdf_opening_pages(path: Path, max_pages: int = 2) -> list[str]:
-    import pypdfium2 as pdfium
-
     try:
-        pdf = pdfium.PdfDocument(str(path))
+        with open_pdf(path) as pdf:
+            out: list[str] = []
+            for idx in range(min(len(pdf), max_pages)):
+                page = pdf[idx]
+                tp = page.get_textpage()
+                out.append(tp.get_text_bounded().replace("\r\n", "\n"))
+                tp.close()
+                page.close()
+            return out
     except Exception:  # noqa: BLE001
         return []
-    try:
-        out: list[str] = []
-        for idx in range(min(len(pdf), max_pages)):
-            page = pdf[idx]
-            tp = page.get_textpage()
-            out.append(tp.get_text_bounded().replace("\r\n", "\n"))
-            tp.close()
-            page.close()
-        return out
-    finally:
-        pdf.close()
 
 
 def _docx_opening_text(path: Path) -> str:
