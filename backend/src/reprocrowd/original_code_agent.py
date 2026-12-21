@@ -508,7 +508,7 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             kept = " (the stored mapping is kept)" if label in stored and label not in mappings else ""
             b.rejected.append(f"{F}: mapping {label} dropped: {'; '.join(problems)}{kept}")
             continue
-        if target and request is not None and request is not False:
+        if target and request is not None and request is not False and not extractor.absolute_column(x):
             wording = extractor.undirected_wording(target, x, passages) if request is True or isinstance(request, dict) else None
             if wording:
                 x = x.model_copy(update={"undirected_difference": UndirectedDifference(paper_wording=wording)})

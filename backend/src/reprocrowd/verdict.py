@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
-from . import attestations, evidence, original_code, repairs
+from . import attestations, evidence, extractor, original_code, repairs
 from .compare import (SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
                       comparison_number, table_direction_notes, target_exponent, cell_differences, unbracket, unchecked_text, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
@@ -85,6 +85,7 @@ class ClaimFacts:
     figure: str | None = None  # figure targets: pending, match, mismatch
     row: str | None = "match"  # the strict comparison's status; tables: without missing cells
     basis: MatchBasis | None = "exact"
+    unclear_direction: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,9 @@ def decide_claim(f: ClaimFacts) -> Decision:
             return Decision("verified", 8, "A reviewer attested that the reproduced figure matches.", basis="figure_attested")
         return blocked(6, "figure_pending_visual", "Awaiting a visual comparison with the original figure.")
     if f.row in ("deviation", "within"):  # tolerance never verifies
+        if f.unclear_direction:
+            return Decision("unverifiable_blocked", 6, "Same size, opposite sign. The paper doesn't state the direction, "
+                            "so check how the contrast is coded.", "contrast_direction_unclear")
         return Decision("failed_verification", 7, "Did not reproduce in this environment.")
     if f.row == "match" and f.basis in ("rounded", "tie"):
         return Decision("verified_within_rounding", 8, "Equal at the printed precision.", basis=f.basis)
@@ -290,7 +294,8 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
                                                  p.comparator or "=", p.quantum) for p in cell.parts)
                 continue
             if cell.printed is None:
-                texts += bool(str(exp[i][j]).strip())
+                if not layout or (i >= row_off and j >= col_off and not layout.empty_slot(i - row_off, j - col_off)):
+                    texts += bool(str(exp[i][j]).strip())
                 continue
             if cell.status in ("missing", "unparsable"):
                 continue
@@ -357,7 +362,9 @@ def checked_attempt(pkg: Package, job: Job) -> tuple[dict[str, Any], list[dict],
         if pkg.read_json(path) != {"run": number, "entries": entries, "entrypoints_sha256": canonical_sha256(repeat["entrypoints"])}:
             raise ValueError(f"the extraction record differs from run {number}")
         _check_artifacts(pkg, base, repeat)
-    det = original_code.claim_determinism([r["extractions"] for r in runs], result.runs)
+    # Older jobs compared every figure byte, including document timestamps.
+    artifacts = pkg.path(f"{base}/artifacts") if job.request.get("ignore_pdf_dates") is True else None
+    det = original_code.claim_determinism([r["extractions"] for r in runs], result.runs, artifacts)
     if det != result.claim_determinism or attempt["claim_determinism"] != (det.model_dump(mode="json", exclude_none=True) if det else None):
         raise ValueError("the reported repeat check differs from the recorded extractions")
     entries = original_code.comparison_entries([r["extractions"] for r in runs], result.entrypoints)
@@ -530,6 +537,7 @@ def _upstream(spec: OriginalCodeSpec, entrypoints: set[str]) -> set[str]:
 @dataclass
 class _Context:
     pkg: Package
+    passages: Passages
     spec: OriginalCodeSpec | None
     frozen_sha: str | None
     run: Job | None
@@ -669,6 +677,8 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
         elif t.type == "table":
             missing, status, found, bound = table_facts(t, out, c.table_layouts.get(t.id))
             facts = replace(facts, row=status, basis=found, unverified=("incomplete_table_extraction", missing) if missing else None)
+        elif t.type == "number" and m and SIGN_NOTE in (row.note or ""):
+            facts = replace(facts, unclear_direction=extractor.unclear_sign(t, m, c.passages))
         elif row.status == "match":
             if t.type == "number":
                 found = number_basis(t, out)
@@ -795,6 +805,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
     recovered = {}
     ai_translations, ai_changes = set(), set()
     layouts = original_code.table_layouts(spec)
+    passages = Passages(pkg)
     if ev is None and not bad and not problem:
         ev = _read(lambda: evidence.collect(pkg), bad)
     if bad and problem is None:
@@ -827,7 +838,6 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
                 first = {e["id"]: EntrypointRunRecord.model_validate(e) for e in runs[0]["entrypoints"]}
                 recovered = {target: first[step] for target, step in earlier.items()}
             by_id = {t.id: t for t in targets}
-            passages = Passages(pkg)
             for mapping in spec.mappings:
                 if mapping.target_id in extractions and extractions[mapping.target_id]["ok"]:
                     if errors := original_code.declaration_errors(mapping, by_id.get(mapping.target_id), passages):
@@ -853,7 +863,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
             no_code_reason = f"None of the authors' code can be run ({no_code[0]}): {no_code[1]}"
     if problem is None and run is not None and spec is not None:
         blockers += _run_blockers(pkg, spec, records, set(recovered))
-    c = _Context(pkg, spec, target_set_sha256(targets) if frozen else None, run, no_code, records, extractions, rows, outputs,
+    c = _Context(pkg, passages, spec, target_set_sha256(targets) if frozen else None, run, no_code, records, extractions, rows, outputs,
                  attested.figures if attested else [], spec_changing_patch_ids, output_changing_patch_ids, layouts, recovered, ai_translations, ai_changes)
     decided = [_claim(c, t, problem) for t in targets]
     claims = [v for v, _, _ in decided]

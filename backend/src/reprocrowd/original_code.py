@@ -8,6 +8,7 @@ import json
 import unicodedata
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
 
 from . import extractor, versions
 from .cycles import find_cycle
@@ -36,30 +37,37 @@ def comparison_entries(extractions: list[list[dict]], latest: list[EntrypointRun
     return [earlier[x["target_id"]] | {"source_run": 1} if x["target_id"] in earlier else x for x in extractions[1]]
 
 
-def claim_determinism(extractions: list[list[dict]], runs: int) -> DeterminismCheck | None:
+def claim_determinism(extractions: list[list[dict]], runs: int, artifacts: Path | None = None) -> DeterminismCheck | None:
     if runs < 2:
         return None
-    claims = []
-    for entries in extractions:
-        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "interval", "unit", "figure_sha256", "operand_values", "copied_from_workspace")}
-                       for e in entries if e["ok"]})
+    claims = [{e["target_id"]: e for e in entries if e["ok"]} for entries in extractions]
     if len(claims) < 2 or not (claims[0] or claims[1]):
         return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")
     a, b = claims[:2]
     differences = []
+    ignored_dates = False
     for target in sorted(a.keys() | b.keys()):
         if target not in a or target not in b:
             differences.append(DeterminismDiff(target=target, kind="missing_in_run", detail="Extraction succeeded in only one run."))
             continue
-        for key in a[target]:
+        for key in ("value", "table", "raw_token", "interval", "unit", "figure_sha256", "operand_values", "copied_from_workspace"):
             # JSON distinguishes 1 from 1.0 and preserves signed zero.
-            if json.dumps(a[target][key]) != json.dumps(b[target][key]):
+            if json.dumps(a[target].get(key)) != json.dumps(b[target].get(key)):
+                if key == "figure_sha256" and artifacts:
+                    first = extractor.pdf_repeat_digest(artifacts, 1, a[target])
+                    if first and first == extractor.pdf_repeat_digest(artifacts, 2, b[target]):
+                        ignored_dates = True
+                        continue
                 kind = {"table": "table_changed", "figure_sha256": "file_changed"}.get(key, "value_changed")
                 differences.append(DeterminismDiff(target=target, kind=kind, detail=f"Extracted {key} changed."))
     status = ("different" if any(d.kind != "missing_in_run" for d in differences)
               else "failed" if differences else "identical")
+    match = f"{len(a)} extracted claims match exactly."
+    if ignored_dates:
+        count = "1 extracted claim matches" if len(a) == 1 else f"{len(a)} extracted claims match"
+        match = f"{count} apart from PDF creation or modification dates."
     return DeterminismCheck(runs=runs, status=status, differences=differences,
-                            summary={"identical": f"{len(a)} extracted claims match exactly.", "different": "Extracted claims differ.",
+                            summary={"identical": match, "different": "Extracted claims differ.",
                                      "failed": "Some claims were extracted in only one run."}[status])
 
 

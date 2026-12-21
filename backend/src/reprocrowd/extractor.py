@@ -29,6 +29,7 @@ from pydantic import ValidationError
 
 from . import sandbox, table_layout
 from .drivers import driver_path
+from .errors import ApiError
 from .schemas.curation import Target
 from .numbers import Printed, parse_printed, printed_interval
 from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
@@ -173,13 +174,29 @@ def _unsigned_selector(mapping: ExtractionMapping, check: Callable[..., bool] = 
     return check(_selector_axis(selector, "col"), _selector_axis(selector, "row"))
 
 
+def absolute_column(mapping: ExtractionMapping) -> bool:
+    """A magnitude already selected from the output needs no sign transformation."""
+    if mapping.kind not in {"csv_cell", "tsv_cell", "xlsx_cell", "html_table"}:
+        return False
+    try:
+        col = _selector_axis(mapping.selector, "col")
+    except _ExtractionError:
+        return False
+    if isinstance(col, Mapping):
+        col = col.get("key", col.get("label"))
+    return isinstance(col, str) and bool(re.match(r"^(?:abs|absolute)[_ .-]", col.strip(), re.I))
+
+
 _UNDIRECTED = re.compile(r"\b(?:differ(?:s|ed)? by|(?:difference|gap) (?:of|between|in|was|is)|absolute difference)\b", re.I)
 _CLAUSE = re.compile(r";|,\s+|\b(?:whereas|while|but|yet)\b", re.I)
 _AND = re.compile(r"\band\b", re.I)
+_LIST_GAP = re.compile(r"\s*(?:%|(?:percentage )?points?)?\s*(?:,|,?\s*\band\b)\s*", re.I)
+_P_NOTE = re.compile(r"\(\s*(?:(?:both|all)\s+)?ps?\s*[<=>≤≥]+\s*\d*\.?\d+\s*\)", re.I)
 _DIRECTION = re.compile(r"\b(?:high(?:er|est)|low(?:er|est)|greater|less|more|fewer|larger|smaller|better|worse|minus|"
                         r"above|below|positive|negative|increase\w*|decrease\w*|exceed\w*|declin\w*|reduc\w*|rise|fell|"
                         r"chang(?:e[ds]?|ing)|from|(?:pre|before|baseline|start|initial|time \w+|T\d+) to|"
-                        r"subtract\w*|relative to|versus|vs|gain\w*|loss\w*|drop\w*|rose|fall\w*)\b|[<>≤≥−]|\w\s+[-–]\s+\w|\b\w[-–]\w\b", re.I)
+                        r"subtract\w*|relative to|versus|vs|gain\w*|loss\w*|drop\w*|rose|fall\w*)\b|[<>≤≥−]|\w\s+[-–]\s+\w|\b\w[-–]\w\b"
+                        r"|(?<!\w)[+–—-]\s*\.?\d", re.I)
 _NOT_ESTIMATE = re.compile(r"\b(?:p|F|t|z|SE|SD|df|CI|interval|bound\w*|upper|lower|low|high|LL|UL|lcl|ucl|lwr|upr|limit\w*|statistic|"
                            r"ratio|variance|standard (?:error|deviation)|std err|percentile|quantile)\b", re.I)
 
@@ -187,6 +204,34 @@ _NOT_ESTIMATE = re.compile(r"\b(?:p|F|t|z|SE|SD|df|CI|interval|bound\w*|upper|lo
 def _not_estimate(*labels: object) -> bool:
     names = (label.get("key", label.get("label")) if isinstance(label, Mapping) else label for label in labels)
     return _unsigned(*labels) or any(_NOT_ESTIMATE.search(name.replace("_", " ")) for name in names if isinstance(name, str))
+
+
+def _cited_text(target: Target, passages: Passages) -> str:
+    """Read refs in order. A journal footer and running title can interrupt a list at a page break."""
+    parts = []
+    for ref in target.refs:
+        part = " ".join(passages.text(ref).split())
+        if parts and "|" in parts[-1]:
+            # Require a publication identifier and page marker before removing anything.
+            footer = re.search(r"(?<=\d)\s+([^\d]{1,100}\(.{1,15}?\).{0,100}?)\b10\.\d{4,9}/\S+\s*\|\s*\d+$", parts[-1])
+            title = re.match(r"^(?:[^\d]{1,100}?\s+)?(?=and\s+\.?\d)", part, re.I)
+            if footer and title and not _DIRECTION.search(footer[1] + " " + title[0]):
+                parts[-1], part = parts[-1][:footer.start()], part[title.end():]
+        parts.append(part)
+    return " ".join(parts).strip()
+
+
+def unclear_sign(target: Target, mapping: ExtractionMapping, passages: Passages) -> bool:
+    """A sign-only mismatch can be unresolved, never verified, on this evidence."""
+    if mapping.direction or not target.printed or target.printed.startswith(("+", "-")):
+        return False
+    try:
+        if _unsigned(target.role, target.description, target.unit) or _unsigned_selector(mapping):
+            return False
+        text = _P_NOTE.sub("", _cited_text(target, passages)).strip()
+    except (ApiError, OSError, ValueError):
+        return False
+    return bool(text) and not _DIRECTION.search(text)
 
 
 def _value_clauses(text: str, value: Decimal) -> list[str]:
@@ -197,8 +242,13 @@ def _value_clauses(text: str, value: Decimal) -> list[str]:
     clauses = []
     start = end = 0
     found = False
+    directional = _DIRECTION.search(text)
     for left, right, number in table_layout.numbers_in(text):
-        if end and (boundary := _CLAUSE.search(text, end, left) or _AND.search(text, end, left)):
+        if end and _LIST_GAP.fullmatch(text, end, left):
+            # A bare coordinated number shares both the cue and any directional qualification.
+            if directional and (found or number == value):
+                return [text]
+        elif end and (boundary := _CLAUSE.search(text, end, left) or _AND.search(text, end, left)):
             if found:
                 clauses.append(text[start:boundary.start()])
             start, found = boundary.end(), False
@@ -218,12 +268,13 @@ def undirected_wording(target: Target, mapping: ExtractionMapping, passages: Pas
     try:
         if _unsigned_selector(mapping, _not_estimate):
             return None
-        sources = [s for ref in target.refs if (s := passages.text(ref).strip())] if passages else []
-    except (_ExtractionError, OSError, ValueError):
+        text = _cited_text(target, passages) if passages else ""
+    except (ApiError, OSError, ValueError):
         return None
-    if sources:
+    if text:
         value = Decimal(target.printed or str(target.expected)).copy_abs()
-        clauses = [c for text in sources for c in _value_clauses(text, value)]
+        sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z])", _P_NOTE.sub("", text))
+        clauses = [clause for sentence in sentences for clause in _value_clauses(sentence, value)]
     else:
         # A parenthetical list of the two groups in a description does not specify a subtraction order.
         clauses = [re.sub(r"\([^()]*\)", lambda m: re.sub(r"\b(?:vs|versus)\b", "", m[0], flags=re.I), target.description)]
@@ -1016,6 +1067,46 @@ def _rds(data: bytes, steps: Any, run_process: Callable | None, read_deny: Seque
         if "error_code" in result:
             raise _ExtractionError(result["error_code"], result["error_detail"])
         return result
+
+
+def pdf_repeat_digest(artifacts: Path, run: int, entry: dict) -> bytes | None:
+    """Ignore only literal dates in a plain PDF document information dictionary.
+
+    Never rewrite a PDF or search page content for matching strings. Unfamiliar layouts
+    (including compressed objects) fall back to the existing byte-for-byte comparison.
+    """
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+
+    try:
+        rel = f"run{run}/{entry['entrypoint']}/{entry['artifact_relpath']}"
+        _, data = _artifact(artifacts, rel, MAX_ARTIFACT_BYTES)
+        if not data.startswith(b"%PDF-") or "sha256:" + hashlib.sha256(data).hexdigest() != entry["figure_sha256"]:
+            return None
+        reader = PdfReader(io.BytesIO(data), strict=True)
+        ref = reader.trailer.raw_get("/Info")
+        offset = reader.xref[ref.generation][ref.idnum]
+        info = data[offset:offset + 65536]
+        header = re.match(rb"%d\s+%d\s+obj\s*<<" % (ref.idnum, ref.generation), info)
+        if not header:
+            return None
+        pos = header.end()
+        masked = bytearray(info)
+        field = re.compile(rb"\s*/(\w+)\s*\(((?:\\.|[^\\()])*)\)")
+        while item := field.match(info, pos):
+            pos = item.end()
+            if item[1] in (b"CreationDate", b"ModDate"):
+                date = re.sub(rb"\\([0-3][0-7]{2})", lambda m: bytes([int(m[1], 8)]), item[2])
+                if re.fullmatch(rb"D:\d{14}(?:Z|[+-]\d\d'?\d\d'?)?", date):
+                    masked[item.start(2):item.end(2)] = b"0" * len(item[2])
+        if not re.match(rb"\s*>>\s*endobj\b", info[pos:]) or masked == info:
+            return None
+        digest = hashlib.sha256(data[:offset])
+        digest.update(masked)
+        digest.update(data[offset + len(info):])
+        return digest.digest()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, PdfReadError):
+        return None
 
 
 def _figure(data: bytes) -> str:
