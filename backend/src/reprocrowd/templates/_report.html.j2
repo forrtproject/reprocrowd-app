@@ -163,7 +163,7 @@ if (dag) dag.querySelectorAll(".node").forEach((g) => g.addEventListener("click"
 {% for j in assistants %}<tr><td>{{ j.id }}</td><td>{{ j.profile }} · {{ j.request.get("model")|model_label(j.model_used) }} · {{ j.vetting|vetting_label }}</td><td>{{ j.status }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
 {% if has_benchmark %}
-<p class="src-note">ReproCrowd’s provisional benchmark compares general capability with GPT-6.2 Sol at medium effort using the <a href="https://artificialanalysis.ai/">Artificial Analysis</a> Intelligence Index. Accuracy and repeatability on these tasks are unknown. Recommendations have no effect on the verdict and imply neither independent review nor endorsement by Artificial Analysis.</p>
+<p class="src-note">ReproCrowd’s provisional benchmark compares general capability with GPT-6.2 Sol at medium effort. The recommendations draw on the <a href="https://artificialanalysis.ai/">Artificial Analysis</a> Intelligence Index and reviewed provider model and effort mappings. Accuracy and repeatability on these tasks are unknown. Recommendations have no effect on the verdict and imply neither independent review nor endorsement by Artificial Analysis.</p>
 {% endif %}
 <h3>Package files</h3>
 <p class="prose src-note" style="margin:0 0 .4rem">Every file of the package is listed with its SHA-256 in <code>datapackage.json</code> (a Frictionless Data Package).</p>

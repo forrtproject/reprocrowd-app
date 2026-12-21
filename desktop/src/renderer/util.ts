@@ -25,7 +25,7 @@ export function vettingHtml(v?: ModelVetting | null): string {
   const text = esc(vettingLabel(v));
   if (!v || !("status" in v)) return text;
   const b = v.benchmark;
-  const source = b ? `${b.source} v${b.index_version} (${b.extract_date}), compared with ${b.reference} at ${b.reference_effort} effort.` : "No benchmark list is available.";
+  const source = b ? `ReproCrowd uses reviewed model and effort mappings and the ${b.source} v${b.index_version} (${b.extract_date}). Reference model ${b.reference} at ${b.reference_effort} effort.` : "No benchmark list is available.";
   return `<span class="model-benchmark" title="${esc(source)} All models remain usable. This recommendation has no effect on the verdict. Accuracy and repeatability on these tasks are unknown. Artificial Analysis has not endorsed this recommendation.">${text}</span>`;
 }
 export const trackBadge = (track: PackageTrack | null) => track === "original_code"

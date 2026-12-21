@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, model_validator
@@ -65,6 +66,11 @@ def _spelling(model: str) -> str:
     return name
 
 
+# Antigravity names this release without a version number. Only its reviewed
+# model/effort pairs are eligible, never an unqualified family or alias.
+_NAMED_RELEASES = {("gemini-helium-high", "high"), ("gemini-helium-xhigh", "xhigh")}
+
+
 class RecommendationList(Model):
     list_version: ListVersion
     benchmark: BenchmarkSource
@@ -77,8 +83,9 @@ class RecommendationList(Model):
         for row in self.decisions:
             for name in [row.model, *row.aliases]:
                 key = (name, row.effort)
+                named_release = name == row.model and key in _NAMED_RELEASES
                 if (key in identities or not re.fullmatch(r"[a-z0-9][a-z0-9./_-]*", name)
-                        or not any(c.isdigit() for c in name.rsplit("/", 1)[-1])):
+                        or not (named_release or any(c.isdigit() for c in name.rsplit("/", 1)[-1]))):
                     raise ValueError("ambiguous or unversioned configuration")
                 identities.add(key)
                 if releases.setdefault(name, row.model) != row.model:
@@ -96,7 +103,73 @@ class RecommendationList(Model):
 
 
 # Append reviewed lists in release order. Never fall back to family membership.
-PUBLISHED: tuple[RecommendationList, ...] = ()
+PUBLISHED: tuple[RecommendationList, ...] = (
+    RecommendationList(
+        list_version="2026-12-20",
+        benchmark=BenchmarkSource(
+            source="Artificial Analysis Intelligence Index",
+            index_version="5.1",
+            extract_date=date(2026, 12, 20),
+            reference="gpt-6.2-sol",
+            reference_effort="medium",
+        ),
+        decisions=[
+            Decision(model="claude-fable-5-2", effort="low", status="meets"),
+            Decision(model="claude-fable-5-2", effort="medium", status="meets"),
+            Decision(model="claude-fable-5-2", effort="high", status="meets"),
+            Decision(model="claude-fable-5-2", effort="xhigh", status="meets"),
+            Decision(model="claude-fable-5-2", effort="max", status="meets"),
+            Decision(model="claude-haiku-5-5", effort="low", status="below"),
+            Decision(model="claude-haiku-5-5", effort="medium", status="below"),
+            Decision(model="claude-haiku-5-5", effort="high", status="below"),
+            Decision(model="claude-haiku-5-5", effort="xhigh", status="below"),
+            Decision(model="claude-haiku-5-5", effort="max", status="below"),
+            Decision(model="claude-opus-5-5", effort="low", status="below"),
+            Decision(model="claude-opus-5-5", effort="medium", status="below"),
+            Decision(model="claude-opus-5-5", effort="high", status="meets"),
+            Decision(model="claude-opus-5-5", effort="xhigh", status="meets"),
+            Decision(model="claude-opus-5-5", effort="max", status="meets"),
+            Decision(model="claude-sonnet-5-5", effort="low", status="below"),
+            Decision(model="claude-sonnet-5-5", effort="medium", status="below"),
+            Decision(model="claude-sonnet-5-5", effort="high", status="below"),
+            Decision(model="claude-sonnet-5-5", effort="xhigh", status="below"),
+            Decision(model="claude-sonnet-5-5", effort="max", status="meets"),
+            Decision(model="gemini-4-carbon-high", effort="high", status="meets"),
+            Decision(model="gemini-4-carbon-low", effort="low", status="meets"),
+            Decision(model="gemini-4-carbon-medium", effort="medium", status="meets"),
+            Decision(model="gemini-4-hydrogen-high", effort="high", status="below"),
+            Decision(model="gemini-4-hydrogen-low", effort="low", status="below"),
+            Decision(model="gemini-4-hydrogen-medium", effort="medium", status="below"),
+            Decision(model="gemini-4-hydrogen-xhigh", effort="xhigh", status="meets"),
+            Decision(model="gemini-4-neon-high", effort="high", status="meets"),
+            Decision(model="gemini-4-neon-low", effort="low", status="below"),
+            Decision(model="gemini-4-neon-medium", effort="medium", status="meets"),
+            Decision(model="gemini-4-neon-xhigh", effort="xhigh", status="meets"),
+            Decision(model="gemini-helium-high", effort="high", status="meets"),
+            Decision(model="gemini-helium-xhigh", effort="xhigh", status="meets"),
+            Decision(model="gpt-6-luna", effort="low", status="below"),
+            Decision(model="gpt-6-luna", effort="medium", status="below"),
+            Decision(model="gpt-6-luna", effort="high", status="below"),
+            Decision(model="gpt-6-luna", effort="xhigh", status="below"),
+            Decision(model="gpt-6-luna", effort="max", status="below"),
+            Decision(model="gpt-6.1-terra", effort="low", status="below"),
+            Decision(model="gpt-6.1-terra", effort="medium", status="below"),
+            Decision(model="gpt-6.1-terra", effort="high", status="below"),
+            Decision(model="gpt-6.1-terra", effort="xhigh", status="below"),
+            Decision(model="gpt-6.1-terra", effort="max", status="below"),
+            Decision(model="gpt-6.2-sol", effort="low", status="below"),
+            Decision(model="gpt-6.2-sol", effort="medium", status="meets"),
+            Decision(model="gpt-6.2-sol", effort="high", status="meets"),
+            Decision(model="gpt-6.2-sol", effort="xhigh", status="meets"),
+            Decision(model="gpt-6.2-sol", effort="max", status="meets"),
+            Decision(model="gpt-6.3-astra", effort="low", status="below"),
+            Decision(model="gpt-6.3-astra", effort="medium", status="meets"),
+            Decision(model="gpt-6.3-astra", effort="high", status="meets"),
+            Decision(model="gpt-6.3-astra", effort="xhigh", status="meets"),
+            Decision(model="gpt-6.3-astra", effort="max", status="meets"),
+        ],
+    ),
+)
 
 
 def _identity(name: str, current: RecommendationList | None) -> str:

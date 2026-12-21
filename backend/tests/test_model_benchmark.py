@@ -1,4 +1,4 @@
-"""Synthetic configurations and index values only."""
+"""Offline recommendation tests. All numeric benchmark scores are synthetic."""
 import hashlib
 import json
 
@@ -225,4 +225,31 @@ def test_report_and_usage_keep_the_reported_configuration(client, pkg, monkeypat
     html = (root / "report.html").read_text()
     assert "below benchmark (list fixture, Artificial Analysis Intelligence Index v1.1, 2026-01-02)" in html
     assert "ReproCrowd’s provisional benchmark" in html
+    assert '<a href="https://artificialanalysis.ai/">Artificial Analysis</a> Intelligence Index' in html
     assert (root / "comparison.json").read_bytes() == before
+
+
+def test_first_reviewed_list(monkeypatch):
+    first = vm.PUBLISHED[0]
+    monkeypatch.setattr(vm, "PUBLISHED", (first,))
+    assert first.list_version == "2026-12-20"
+    assert first.benchmark.index_version == "5.1"
+    assert first.benchmark.extract_date.isoformat() == first.list_version
+    assert len(first.decisions) == 53
+    assert sum(d.status == "meets" for d in first.decisions) == 26
+    for model in ("gpt-6.2-sol", "claude-opus-5-5", "gemini-4-neon-high", "gemini-helium-high"):
+        assert vm.check(model, None, "high").status == "meets"
+    assert vm.check("gemini-helium-xhigh", None, "xhigh").status == "meets"
+    assert vm.check("gpt-6.2-sol", None, "medium").status == "meets"
+    assert vm.check("gpt-6.2-sol", None, "low").status == "below"
+    assert vm.check("claude-opus-5-5", None, "medium").status == "below"
+    for model in ("gemini-helium", "gemini-helium-xhigh", "agy/gemini-helium-high", "opus"):
+        assert vm.check(model, None, "high").status == "unknown"
+
+
+@pytest.mark.parametrize("model,effort", [("gemini-helium", "high"), ("gemini-helium-high", "medium"), ("opus", "max")])
+def test_unversioned_names_still_require_a_reviewed_pair(model, effort):
+    data, mapping = fixture()
+    mapping[1].update(model=model, effort=effort)
+    with pytest.raises(ValidationError, match="unversioned"):
+        build(data, mapping)

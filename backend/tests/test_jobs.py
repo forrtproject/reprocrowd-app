@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from conftest import FIXTURES
-from reprocrowd import jobs
+from reprocrowd import jobs, vetted_models
 from test_api import problem
 
 
@@ -47,6 +47,7 @@ def test_service_shutdown_ends_running_jobs(client, pkg):
 
 
 def test_an_agent_job_that_cannot_start_is_still_vetted(client, pkg, monkeypatch):
+    monkeypatch.setattr(vetted_models, "PUBLISHED", (vetted_models.PUBLISHED[0],))
     ready_package(client, pkg)
     P = f"/v1/packages/{pkg}"
 
@@ -57,7 +58,7 @@ def test_an_agent_job_that_cannot_start_is_still_vetted(client, pkg, monkeypatch
     problem(client.post(P + "/jobs", json={"type": "codegen", "model": "claude-opus-5-5"}), 502, "job_start_failed")
     job, = client.get(P + "/jobs").json()
     assert job["status"] == "failed" and {k: job["vetting"][k] for k in ("requested", "reported", "mismatch", "effort", "status")} == {
-        "requested": "claude-opus-5-5", "reported": None, "mismatch": None, "effort": "low", "status": "unknown"}
+        "requested": "claude-opus-5-5", "reported": None, "mismatch": None, "effort": "low", "status": "below"}
 
 
 def test_todo_count_skips_header(client, pkg):
