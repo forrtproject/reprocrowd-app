@@ -855,3 +855,16 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     assert r.exit_code == 0 and json.loads(r.stdout)["status"] == "completed"
     r = runner.invoke(cli.app, ["automation", "discard", pid])
     assert r.exit_code == 0 and client.get(url + "/automation").json() is None
+
+
+@pytest.mark.parametrize("version", automation._OLDER)
+def test_older_state_records_still_read_as_stopped(tmp_path, version):
+    # A record written before the last bump must keep its status: read as absent, a failed workflow looked "in progress".
+    (tmp_path / "jobs").mkdir()
+    (tmp_path / "jobs" / "automation.json").write_text(json.dumps({
+        "schema_version": version, "mode": "full", "status": "failed", "stage": "dependencies", "track": "recreation",
+        "problem": {"code": "dependency_install_failed", "detail": "this Python has no pip.", "place": "run"},
+        "started_at": "2026-12-21T20:10:00Z", "updated_at": "2026-12-21T20:17:03Z"}))
+    pkg = SimpleNamespace(path=lambda rel: tmp_path / rel, read_json=lambda rel: json.loads((tmp_path / rel).read_text()))
+    state = automation.status(pkg)
+    assert state is not None and (state.status, state.stage, state.problem.code) == ("failed", "dependencies", "dependency_install_failed")
