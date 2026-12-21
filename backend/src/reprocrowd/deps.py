@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,7 +43,8 @@ _FILE_SUFFIXES = (".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz",
 TIMEOUT_S = 3600
 #: What an installer prints when it can't reach its index: nothing then follows about whether a package exists.
 _NETWORK = re.compile(r"NewConnectionError|Failed to establish a new connection|Temporary failure in name resolution|nodename nor servname|"
-                      r"NameResolutionError|ConnectTimeoutError|Could not fetch URL|ProxyError|Network is unreachable")
+                      r"NameResolutionError|ConnectTimeoutError|Could not fetch URL|ProxyError|Network is unreachable|"
+                      r"error sending request|dns error")  # the last two: uv
 
 
 # ---------- the libraries ----------
@@ -464,6 +466,26 @@ def drop_replaced(lib: Path) -> None:
             shutil.rmtree(p)
 
 
+def python_installer(program: list[str], lib: Path | None, env: dict[str, str], run: Runner) -> list[str]:
+    """The command, up to its package arguments, that installs packages for ``program``: its own pip. A Python without one (such
+    as a Linux distribution's, whose pip is a separate package) gets one lent: ReproCrowd's own Python's pip, which installs for
+    another interpreter (``pip --python``), or else, for the isolated library, uv's. Either picks the packages for ``program``."""
+    if not run([*program, "-m", "pip", "--version"], env)[0]:
+        return [*program, "-m", "pip", "install", "--no-input", "--disable-pip-version-check"]
+    code, out = run([*program, "-c", "print('\\nRC-EXE\\t' + __import__('sys').executable)"], env)
+    exe = next((x[0] for x in _lines(out, "RC-EXE") if x and x[0]), None)
+    if code or not exe:
+        raise InstallerFailed("Python can't be started")
+    lent = [sys.executable, "-m", "pip"]
+    if not run([*lent, "--version"], env)[0]:
+        return [*lent, "--python", exe, "install", "--no-input", "--disable-pip-version-check"]
+    uv = shutil.which("uv")
+    if lib and uv:
+        return [uv, "pip", "install", "--python", exe]
+    # uv can lend one only to the isolated library (it has no --user); without uv, no scope helps
+    raise InstallerFailed("this Python has no pip, and ReproCrowd has none to lend it" + ("; use the isolated scope" if uv else ""))
+
+
 def install_python(program: list[str], specs: list[str], lib: Path | None, env: dict[str, str], run: Runner, report: Report) -> None:
     by_name = {python_name(s): s for s in specs}
 
@@ -483,10 +505,11 @@ def install_python(program: list[str], specs: list[str], lib: Path | None, env: 
     if not wanted:
         return
     where = ["--target", str(lib)] if lib else ["--user"]
+    installer = python_installer(program, lib, env, run)
 
     def pip(todo: dict[str, str]) -> tuple[int, str]:
         upgrade = ["--upgrade"] if lib and pinned & set(todo) else []  # --target keeps an older version otherwise
-        code, out = run([*program, "-m", "pip", "install", "--no-input", "--disable-pip-version-check", *where, *upgrade, "--", *todo.values()], env)
+        code, out = run([*installer, *where, *upgrade, "--", *todo.values()], env)
         if code and "externally-managed-environment" in out:
             raise InstallerFailed("this Python is managed by the system and refuses user installs (PEP 668); use the isolated scope")
         if code and "No module named pip" in out:
