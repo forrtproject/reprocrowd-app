@@ -30,7 +30,7 @@ from .schemas.automation import (DEFAULT_TEMPLATE, AutomationOptions, Automation
                                  Mode, Place, Stage, Status)
 from .schemas.comparison import CompareSettings
 from .schemas.common import now
-from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
+from .schemas.jobs import InstallDepsResult, Job, OriginalCodeAssistResult, RunResult
 from .schemas.original_code import COMPOUND_KINDS, OriginalCodeSpec
 
 log = logging.getLogger("reprocrowd.automation")
@@ -544,6 +544,31 @@ class _Pass:
             raise _pause(e.code, f"The run {job.id} ended ({job.status}), but its report could not be written: {e.message}", status="failed",
                          place=PLACES.get(e.code, "run"), run_job=job.id, run_status=job.status)
 
+    def dependencies(self, missing: dict[str, list[str]], attempted: set[tuple[str, str]]) -> None:
+        """Handle each package once per pass, even when installation failed or consent was withheld."""
+        wanted: dict[str, list[str]] = {"r": [], "python": []}
+        for lang, imports in missing.items():
+            for module in imports:
+                try:
+                    name = deps.distribution(lang, module)
+                except ValueError as exc:
+                    self.state.warnings.append(str(exc))
+                    continue
+                if (lang, name) not in attempted:
+                    attempted.add((lang, name))
+                    wanted[lang].append(name)
+        if not any(wanted.values()):
+            return
+        names = ", ".join([*wanted["r"], *wanted["python"]])
+        if not self.allow_install:
+            self.state.warnings.append(f"Missing packages include {names}. Installation was not authorised.")
+            return
+        job = self.start_job("setup", lambda: deps.start(self.pkg, r=wanted["r"], python=wanted["python"]))
+        if job.status != "succeeded":
+            self.state.warnings.append(f"Installation of {names} {job.status}. See {job.id} for details.")
+        if isinstance(job.result, InstallDepsResult):
+            self.state.warnings.extend(f"{d.package}: {d.reason}" for d in job.result.unavailable)
+
     def computational_run(self, spec: OriginalCodeSpec | None, targets: set[str]) -> Job:
         self.stage("setup")
         scan = discovery.discover(self.pkg)
@@ -556,10 +581,8 @@ class _Pass:
             spec = original_code.save_spec(self.pkg, OriginalCodeSpec(
                 source_bundle={}, author_root=scan.author_root_candidates[0], entrypoints=native,
                 quarantine_preexisting=scan.preexisting_outputs))
-        if self.allow_install and any(scan.missing_libraries.values()):
-            install = self.start_job("setup", lambda: deps.start(self.pkg, r=[], python=[], from_discovery=True))
-            if install.status != "succeeded":
-                self.state.warnings.append(f"Dependency installation {install.status}. See {install.id} for details.")
+        attempted: set[tuple[str, str]] = set()
+        self.dependencies(scan.missing_libraries, attempted)
         enabled = [e for e in spec.entrypoints if e.enabled]
         unmapped = targets - {m.target_id for m in spec.mappings}
         untranslated = translate - {e.ported_from for e in enabled}
@@ -592,6 +615,7 @@ class _Pass:
                         continue
                     self.state.warnings.append("The setup assistant made no further changes. Some scripts or extractions remain unresolved.")
                     return feedback.job
+            self.dependencies(discovery.missing_for_run(self.pkg, spec), attempted)
             job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True))
             if job.status in ("cancelled", "interrupted"):
                 raise _pause("run_stopped", f"The run {job.id} was {job.status}. No report was written.",

@@ -115,11 +115,11 @@ rc automation discard phacking                       # forget a stopped pass and
 `--allow-execution` or a yes to the `rc` prompt in a terminal. Each resume needs its own consent. The workflow
 remembers the source, template and profiles, and accepts new choices on resume.
 
-Computational starts with the paper, code and data. It freezes the targets, scans the inputs and invokes the
+Computational starts with the paper and the authors' inputs. Self-contained scripts need no separate data file. It freezes the targets, scans the inputs and invokes the
 editing-only assistant up to three times to configure scripts, repair or translate them, and fix mappings against
 fresh outputs. The app runs each attempt twice and records automatic changes as applied by AI without human
 review. Use `--allow-install` alongside `--allow-execution` to install discovered R and Python dependencies
-outside the sandbox. Without that flag the assistant can only use installed packages. Use manual setup for
+outside the sandbox, including those introduced by repairs or translations. Without that flag the workflow names missing packages in its warnings. Use manual setup for
 review before execution. Interpretation, archives and deposits stay manual.
 
 To use the same commands from an agent, copy or link the

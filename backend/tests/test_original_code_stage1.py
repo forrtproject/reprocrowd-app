@@ -521,6 +521,17 @@ def test_discover_no_author_code(client, pkg_a, tmp_path):
     assert codes(r) == {"no_author_code"} and r.executable_entrypoints == [] and r.unsupported_language_files == []
 
 
+def test_only_standalone_sql_and_stan_are_promoted_from_support_files(client, pkg_a, tmp_path):
+    support = ["lib.ado", "helper.h", "helper.cpp", "config.mk", "analysis.Rproj", "Makefile"]
+    add_inputs(client, pkg_a, tmp_path, {name: "" for name in support})
+    report = discovery.discover(pkg_a, FakeProbe())
+    assert codes(report) == {"no_author_code"} and not discovery.translation_candidates(report)
+    add_inputs(client, pkg_a, tmp_path, {"analysis.SQL": "SELECT 1", "model.stan": "model {}"}, name="more")
+    report = discovery.discover(pkg_a, FakeProbe())
+    assert discovery.translation_candidates(report) == ["inputs/more/analysis.SQL", "inputs/more/model.stan"]
+    assert sorted(report.metadata_code_files) == sorted("inputs/proj/" + name for name in support)
+
+
 def test_discover_unsupported_languages(client, pkg_a, tmp_path):
     add_inputs(client, pkg_a, tmp_path, {"main.sas": "data a;", "syntax.SPS": "x", "fit.m": "x", "sim.jl": "x", "data.csv": "a\n"})
     r = discovery.discover(pkg_a, FakeProbe())
@@ -846,3 +857,20 @@ def test_recreation_packages_keep_a_file_called_repairs_json(client, pkg):
     package = Registry().get(pkg)
     (package.root / "repairs.json").write_text("{}")
     assert files.sync(package)["added"] == ["repairs.json"]
+
+
+def test_run_libraries_follow_enabled_scripts_and_approved_repairs(client, pkg_a, tmp_path, monkeypatch):
+    from reprocrowd import original_code
+
+    monkeypatch.setattr(discovery, "LocalProbe", lambda libs: FakeProbe())
+    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(oldlib)", "main.py": "import helper, sklearn",
+                                        "helper.py": "", "other.R": "library(disabledlib)"})
+    url = f"/v1/packages/{pkg_a.id}"
+    eps = [entry(), entry(id="E02", path="main.py", runner="python_script"), entry(id="E03", path="other.R", enabled=False)]
+    assert client.put(url + "/original-code", json=spec(entrypoints=eps)).status_code == 201
+    approved = original_code.get_spec(pkg_a)
+    proposal = repairs.propose_repair(pkg_a, {"target_file": "inputs/proj/a.R", "category": "dependency_substitution",
+                                              "edits": [edit_line(pkg_a, "a.R", 1, "library(newlib)")], "rationale": "Use a maintained library."})
+    assert discovery.missing_for_run(pkg_a, approved) == {"r": ["oldlib"], "python": ["sklearn"]}
+    repairs.approve_repair(pkg_a, proposal.id, **approval(proposal.model_dump()))
+    assert discovery.missing_for_run(pkg_a, approved) == {"r": ["newlib"], "python": ["sklearn"]}

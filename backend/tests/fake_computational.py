@@ -42,6 +42,8 @@ def assist(prompt):
         assert any(Path("jobs").glob("*/artifacts/run1/E01/result.csv"))
         spec["mappings"] = [cell("E01")]
     elif source := next(Path("inputs").rglob("syntax.*"), None):
+        if spec["entrypoints"] and "rcdemo" in source.read_text():
+            return  # the previous translation still needs its library
         assert not spec["entrypoints"]
         assert source.as_posix() in prompt.split("Translate these scripts into R or Python", 1)[1].splitlines()[0]
         if source.suffix == ".sps":
@@ -54,6 +56,9 @@ def assist(prompt):
             Path("ports/model.py").write_text(
                 "import csv\nwith open('data.csv') as f: values = [float(r['x']) for r in csv.DictReader(f)]\n"
                 "with open('result.csv', 'w') as f: f.write('n\\n' + str(sum(values)/len(values)) + '\\n')\n")
+            if "rcdemo" in source.read_text():
+                port = Path("ports/model.py")
+                port.write_text("from rcdemo import mean\n" + port.read_text().replace("sum(values)/len(values)", "mean(values)"))
             spec["entrypoints"] = [{"id": "E02", "path": "ports/model.py", "runner": "python_script",
                                     "ported_from": source.as_posix(), "port_rationale": "Compute the same arithmetic mean in Python."}]
             spec["mappings"] = [cell("E02")]

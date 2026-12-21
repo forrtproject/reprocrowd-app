@@ -145,3 +145,50 @@ def test_install_opt_in_uses_validated_installer_and_keeps_agent_editing_only(cl
     assert jobs[0]["type"] == "install_deps" and jobs[0]["result"]["installed"]["python"] == {"scikit-learn": "3.0"}
     assert jobs[1]["type"] == "original_code_assist" and jobs[1]["request"]["exec_restriction"] == "tool_allowlist"
     assert [j["type"] for j in jobs[2:]] == ["run", "original_code_assist"]  # no change to the launch basis
+
+
+@pytest.mark.parametrize("consent", [False, True])
+def test_translation_dependency_requires_separate_install_consent(client, tmp_path, monkeypatch, consent):
+    from pathlib import Path
+
+    from reprocrowd import deps
+    from test_track_a_deps import Installer
+
+    installer = Installer(pypi=["rcdemo"])
+
+    def offline_install(ctx, argv, cwd, env):
+        result = installer(ctx, argv, cwd, env)
+        if "pip" in argv and not result[0]:
+            library = Path(argv[argv.index("--target") + 1])
+            (library / "rcdemo.py").write_text("def mean(values): return sum(values) / len(values)\n")
+        return result
+
+    monkeypatch.setattr(deps, "_run", offline_install)
+    url, pkg = package(client, tmp_path, {"syntax.sps": "* rcdemo.\nDESCRIPTIVES VARIABLES=x.", "data.csv": "x\n987.653\n987.655\n"})
+    post(client, url, action="start", allow_execution=True, allow_install=consent)
+    state = settle(client, url)
+    jobs = client.get(url + "/jobs").json()
+    assert state["status"] == "completed", state
+    assert all(j["request"]["exec_restriction"] == "tool_allowlist" for j in jobs if j["type"] == "original_code_assist")
+    if consent:
+        assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run"]
+        assert jobs[1]["result"]["installed"]["python"] == {"rcdemo": "3.0"}
+        assert state["outcome"]["matched"] == 1
+    else:
+        assert not installer.calls and not pkg.path(".reprocrowd/libs/python/rcdemo.py").exists()
+        assert any("rcdemo" in warning for warning in state["warnings"])
+
+
+def test_stopped_setup_needs_explicit_resume_and_renewed_consent(client, tmp_path):
+    url, pkg = package(client, tmp_path, {"unconfigured.sps": "DESCRIPTIVES VARIABLES=x."})
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["problem"]["code"] == "original_code_blocked"
+    assert client.get(url + "/automation").json()["status"] == "paused"
+    assert job_types(client, url) == [("original_code_assist", "succeeded")] * 3
+    post(client, url, action="resume")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    assert len(job_types(client, url)) == 3
+    post(client, url, action="resume", allow_execution=True)
+    assert settle(client, url)["problem"]["code"] == "original_code_blocked"
+    assert job_types(client, url) == [("original_code_assist", "succeeded")] * 6

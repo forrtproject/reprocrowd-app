@@ -20,12 +20,12 @@ from typing import Mapping, Protocol
 
 from pydantic import ValidationError
 
-from . import childenv, jobs, lint, sandbox
+from . import childenv, jobs, lint, original_code, repairs, sandbox
 from .inputs import guess_role
 from .original_code import bundle_fingerprint, used_inputs
 from .package import Package
 from .portability import R_READS, NotPathOnly, Token, r_calls, code_chunks, r_tokens
-from .schemas.original_code import Blocker, DiscoveryEdge, DiscoveryHazard, DiscoveryReport, EntrypointSpec, RuntimeProbe
+from .schemas.original_code import Blocker, DiscoveryEdge, DiscoveryHazard, DiscoveryReport, EntrypointSpec, OriginalCodeSpec, RuntimeProbe
 
 RUNNERS = {".r": "r_script", ".rmd": "r_markdown", ".qmd": "quarto", ".py": "python_script", ".ipynb": "jupyter", ".do": "stata_do"}
 RUNTIMES = {"r_script": ["Rscript"], "r_markdown": ["Rscript", "pandoc"], "quarto": ["quarto"], "python_script": ["python3"],
@@ -138,7 +138,7 @@ class Script:
 
 
 def _read(p: Path) -> str | None:
-    if p.is_symlink() or p.stat().st_size > MAX_SCRIPT:
+    if p.is_symlink() or not p.is_file() or p.stat().st_size > MAX_SCRIPT:
         return None
     return p.read_text(encoding="utf-8-sig", errors="replace")
 
@@ -443,7 +443,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
                 metadata.append(rel)  # package managers' own code
                 continue
             p = pkg.path(rel)
-            text = _read(p) if p.is_file() else None
+            text = _read(p)
             if text is None:
                 hazards.append(DiscoveryHazard(rule="unreadable_script", file=rel, message="missing or too large to scan"))
                 text = ""
@@ -460,7 +460,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
 
     if not executable:
         # A standalone SQL query or Stan model can itself be the analysis.
-        unsupported.extend(p for p in metadata if posixpath.splitext(p)[1].lower() in SUPPORT and guess_role(p) == "code")
+        unsupported.extend(p for p in metadata if posixpath.splitext(p)[1].lower() in (".sql", ".stan"))
         metadata = [p for p in metadata if p not in unsupported]
     libraries = _scan(pkg, scripts, hazards, roots)
     if any(p.lower().endswith((".rmd", ".qmd")) for p in executable):
@@ -481,15 +481,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
                     missing_inputs.append((s.path, ref.path))
 
     runtimes = probe.runtimes()
-    available = {r.name: r.path for r in runtimes if r.available}
-    installed: dict[str, list[str]] = {"r": [], "python": []}
-    missing: dict[str, list[str]] = {"r": [], "python": []}
-    for lang, program in (("r", "Rscript"), ("python", "python3")):
-        if libraries[lang] and (exe := available.get(program)):
-            have = probe.installed(lang, libraries[lang], exe)
-            if have is not None:
-                installed[lang] = [x for x in libraries[lang] if x in have]
-                missing[lang] = [x for x in libraries[lang] if x not in have]
+    installed, missing = _probe_libraries(probe, runtimes, libraries)
 
     called = {e.resolved_path for e in edges if e.kind == "script" and e.resolved_path and e.resolved_path != e.source_file}
     entrypoints: list[EntrypointSpec] = []
@@ -510,11 +502,48 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
         bundle_fingerprint=fingerprint)
 
 
-def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], roots: list[str]) -> dict[str, list[str]]:
+def _probe_libraries(probe: Probe, runtimes: list[RuntimeProbe], libraries: dict[str, list[str]]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    available = {r.name: r.path for r in runtimes if r.available}
+    installed: dict[str, list[str]] = {"r": [], "python": []}
+    missing: dict[str, list[str]] = {"r": [], "python": []}
+    for lang, program in (("r", "Rscript"), ("python", "python3")):
+        if libraries[lang] and (exe := available.get(program)):
+            have = probe.installed(lang, libraries[lang], exe)
+            if have is not None:
+                installed[lang] = [x for x in libraries[lang] if x in have]
+                missing[lang] = [x for x in libraries[lang] if x not in have]
+    return installed, missing
+
+
+def missing_for_run(pkg: Package, spec: OriginalCodeSpec) -> dict[str, list[str]]:
+    """Inspect enabled scripts as they will run, including validated translations and in-memory repairs."""
+    from .deps import isolated_libs
+
+    original_code.require_ports(pkg, spec)
+    patched = repairs.apply_approved(pkg)
+    staged = original_code.staging_map(pkg, spec) | {p: p for p in original_code.ported_paths(spec, enabled_only=True)}
+    enabled = {original_code.resolve_script(staged, e) for e in spec.entrypoints if e.enabled}
+    scripts = []
+    for path, dest in staged.items():
+        if path not in enabled or posixpath.splitext(path)[1].lower() not in RUNNERS:
+            continue
+        text = repairs.decode(patched[path])[0] if path in patched else _read(pkg.path(path))
+        if text:
+            for script in _scripts(path, text):
+                script.path = "workspace/" + dest  # resolve imports relative to the staged location
+                scripts.append(script)
+    # A local import can refer to an author module that is not itself an entrypoint.
+    libraries = _scan(pkg, scripts, [], ["workspace"], module_paths=["workspace/" + p for p in staged.values()])
+    probe = LocalProbe(isolated_libs(pkg))
+    return _probe_libraries(probe, probe.runtimes(), libraries)[1]
+
+
+def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], roots: list[str],
+          module_paths: list[str] | None = None) -> dict[str, list[str]]:
     """References, hazards (lint's checks, which know nothing of who wrote the code) and packages of every script."""
     r_libs: set[str] = set()
     py_libs: set[str] = set()
-    modules = {s.path.removesuffix(".py") for s in scripts if s.path.endswith(".py")}
+    modules = {p.removesuffix(".py") for p in (module_paths or [s.path for s in scripts]) if p.endswith(".py")}
     directories = {parent.as_posix() for p in modules for parent in Path(p).parents}
     root = pkg.root.resolve()
     non_utf8 = lint._non_utf8_text_inputs(pkg)

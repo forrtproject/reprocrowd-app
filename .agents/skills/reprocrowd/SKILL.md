@@ -27,12 +27,12 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 
 1. `rc automation status PKG`: see whether a pass exists (prints `null` if none; exit 0 completed, 3 paused, 4 running, 1 otherwise or none).
 2. Start: `rc automation start PKG --mode full` (or `--mode review-targets` when the user wants to check targets first). Add `--extraction NAME` when the package has several, `--llm-profile`/`--agent-profile` when the user named them.
-3. Read the final JSON on stdout. On a pause, act on `problem.code` with `problem.hint`, then `rc automation resume PKG` (with `--allow-execution` once consented). Repeat until `completed` or a blocker the user must resolve.
+3. Read the final JSON on stdout. On a pause, act on `problem.code` with `problem.hint`, then `rc automation resume PKG` (with `--allow-execution` once consented). An explicit resume gives Computational up to three more assistant calls. Never loop on an unresolved setup problem.
 4. Done when `status` is `completed`: report `outcome.report` (in the package folder), the reproduced count or, for original code, `outcome.package_status`, `outcome.run_status`, any `figures_pending` (they need a person's visual attestation in step 6) and `warnings`.
 
 ### Checks for one paper
 
-When the user wants a combination of checks for a paper, or a batch of papers, use a paper folder: `rc paper create PATH --id DOI`, then `rc paper fulltext`, `rc paper input` (`--role code` for Computational and Descriptive only), and `rc paper run PATH...` with a `--check` for each requested check (`computational`, `descriptive`, `recreation`). Only include `--check descriptive` when asked. It can run alone without study data or execution permission. Read each requested check's `status` and `problem` under `computational`, `descriptive` or `recreation` in each paper's JSON entry. Use `rc paper show PATH` for package IDs. Computational and Descriptive share `original_code`. Recreation uses `recreation`. Without a working OS sandbox, including on Windows, the execution workflows use staged copies that exclude other projects. Report blinding as unverified because other files remain readable on the host. Contract: `docs/contracts.md#one-paper-both-tracks-paper-folders`.
+When the user wants a combination of checks for a paper, or a batch of papers, use a paper folder: `rc paper create PATH --id DOI`, then `rc paper fulltext`, `rc paper input` (`--role code` for Computational and Descriptive only), and `rc paper run PATH...` with a `--check` for each requested check (`computational`, `descriptive`, `recreation`). Only include `--check descriptive` when asked. It can run alone without study data or execution permission. Read each requested check's `status` and `problem` under `computational`, `descriptive` or `recreation` in each paper's JSON entry. Use `rc paper show PATH` for package IDs. Computational and Descriptive share `original_code`. Recreation uses `recreation`. Without a working OS sandbox, including on Windows, the execution workflows use staged copies that exclude other projects. For Recreation, report that blinding is unverified. For Computational, report the staged-workspace warning that the code could still read other files on this computer. Contract: `docs/contracts.md#one-paper-both-tracks-paper-folders`.
 
 ## Statuses
 
@@ -45,7 +45,8 @@ When the user wants a combination of checks for a paper, or a batch of papers, u
 | `exec_restriction_unsupported` | the agent profile cannot run editing-only; the user picks another profile |
 | `codegen_failed`, `todo_remaining`, `run_failed`, `outputs_invalid` | a stage failed; show the job id and hints; resume retries |
 | `execution_consent_required` | ask for consent, then resume with `--allow-execution` |
-| `original_code_setup_required`, `original_code_blocked` | check for missing scripts or a failed translation, then report the recorded reason |
+| `original_code_setup_required` | supply the authors’ scripts or syntax |
+| `original_code_blocked` | inspect `problem.detail` and the referenced job log. Address the reported cause, such as a failed assistant, invalid configuration, disabled entrypoints or a failed translation |
 | `mapping_review_required` | review confirmations invalidated by edits to targets |
 | `isolation_unavailable` | report the specific workspace or provider restriction without changing settings |
 | `automation_interrupted`, `automation_cancelled`, `run_stopped` | stopped; resume when the user wants |

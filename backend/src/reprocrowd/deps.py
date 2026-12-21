@@ -502,6 +502,13 @@ def install_python(program: list[str], specs: list[str], lib: Path | None, env: 
 # ---------- the job ----------
 
 
+def distribution(language: str, name: str) -> str:
+    """Map a statically discovered import to an ordinary CRAN or PyPI name."""
+    if language == "python":
+        name = lint._PY_IMPORT_TO_DIST.get(name, lint._PY_IMPORT_TO_DIST.get(name.lower(), name))
+    return check_names(language, [name])[0]
+
+
 def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
     """The missing packages a scan of the inputs names. Their names come from the authors' code, so they are checked as well.
     Without the language's runtime nothing can say which are missing: each is listed as unavailable, with the reason."""
@@ -512,19 +519,18 @@ def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
     for lang, program in (("r", "Rscript"), ("python", "python3")):
         absent = program not in available
         for n in found.detected_libraries.get(lang, []) if absent else missing.get(lang, []):
-            n = lint._PY_IMPORT_TO_DIST.get(n, lint._PY_IMPORT_TO_DIST.get(n.lower(), n)) if lang == "python" else n
             try:
-                names = check_names(lang, [n])
+                name = distribution(lang, n)
             except ValueError:
                 report.missing(lang, n, "not a valid package name")
                 continue
             if absent:
-                name = python_name(names[0]) if lang == "python" else names[0]
+                name = python_name(name) if lang == "python" else name
                 if name not in out[lang]:  # two imports of one distribution are listed once
                     report.missing(lang, name, f"{program} isn't installed, or ReproCrowd can't find it")
                     out[lang].append(name)
             else:
-                out[lang] += names
+                out[lang].append(name)
         if absent:
             out[lang] = []  # nothing to install without the runtime
     return out
