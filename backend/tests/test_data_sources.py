@@ -237,6 +237,21 @@ def test_unavailable_preparation_uses_supplied_data_and_counts_failure(confined,
     assert ("preparation script was missing" if reason == "missing" else "The preparation script failed.") in html
 
 
+def test_retry_with_partial_supplied_files_skips_consumer(confined, pkg_a, tmp_path, monkeypatch):
+    prepare = PREP + 'Path("extra.csv").write_text("x")\nraise RuntimeError("incomplete")\n'
+    analysis = ANALYSIS + 'Path("extra.csv").read_text()\n'
+    url, _ = configure(confined, pkg_a, tmp_path, {
+        "a.py": analysis, "z.py": prepare, "raw.csv": RAW, "clean.csv": SWAPPED,
+    }, entrypoints=[py(), py("z.py", id="E02")], mappings=[cell()])
+    state = automate(confined, url, monkeypatch, "")
+    assert any("only if they include every file it needs" in w for w in state["warnings"]), state
+    assert not pkg_a.read_json("original_code.json")["preparation"]["E02"]["supplied_to"]
+    jobs = [j for j in confined.get(url + "/jobs").json() if j["type"] == "run"]
+    assert len(jobs) == 2
+    consumer = jobs[-1]["result"]["entrypoints"][-1]
+    assert (consumer["id"], consumer["status"], consumer["blocker_code"]) == ("E01", "skipped", "entrypoint_failed")
+
+
 def test_disabling_preparation_restores_only_inferred_exclusions(client, pkg_a, tmp_path):
     manual = "inputs/proj/other.csv"
     url, _ = configure(client, pkg_a, tmp_path, {"a.py": ANALYSIS.replace("clean.csv", "x.csv"),

@@ -689,7 +689,9 @@ class _Pass:
                 fallback = dict.fromkeys(feedback.failed_preparation, prior.id)
                 if not fallback:
                     break
-                self.state.warnings.append("Preparation failed. Retrying the analysis with the authors’ supplied data.")
+                self.state.warnings.append(
+                    "Preparation failed. Retrying in fresh workspaces. An analysis can use the authors’ supplied copies "
+                    "only if they include every file it needs from the failed script.")
             elif need_setup or feedback.job:
                 feedback.unavailable = self.install_warnings
                 opts = self.state.options
