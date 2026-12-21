@@ -756,8 +756,37 @@ def preview(
 # ---------- reference validation, verbatim checking & quote withholding ----------
 
 
+_DIM_SEVERITY = {"differs": 2, "unclear": 1}
+
+
+def _merge_repeated_dimensions(raw: Any, coverage: DescriptiveCoverage) -> Any:
+    """Keep the most serious check of a dimension the model assessed twice, instead of dropping the analysis."""
+    rows = raw.get("reported_analyses") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return raw
+    repeated, merged = 0, []
+    for row in rows:
+        dims = row.get("dimensions") if isinstance(row, dict) else None
+        if isinstance(dims, list) and all(isinstance(d, dict) and isinstance(d.get("dimension"), str) for d in dims):
+            kept: dict[str, dict] = {}
+            for d in dims:
+                if (first := kept.get(d["dimension"])) is not None:
+                    repeated += 1
+                    if _DIM_SEVERITY.get(d.get("status"), 0) <= _DIM_SEVERITY.get(first.get("status"), 0):
+                        continue
+                kept[d["dimension"]] = d
+            if len(kept) < len(dims):
+                row = row | {"dimensions": list(kept.values())}
+        merged.append(row)
+    if not repeated:
+        return raw
+    coverage.dropped.append(f"Repeated dimension checks omitted · {repeated}")
+    return raw | {"reported_analyses": merged}
+
+
 def _parse_output(raw: Any, coverage: DescriptiveCoverage) -> DescriptiveLlmOutput:
     """Keep the provider schema strict, but isolate malformed list entries in free-text responses."""
+    raw = _merge_repeated_dimensions(raw, coverage)
     context = {"ground_citations": True}
     try:
         return DescriptiveLlmOutput.model_validate(raw, context=context)
