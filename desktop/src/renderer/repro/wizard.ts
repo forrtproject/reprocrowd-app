@@ -39,6 +39,7 @@ export interface Step {
   draw(body: HTMLElement): void;
   /** Called every pollMs while the step is shown, if defined. */
   poll?(): Promise<void>;
+  /** Polling interval in ms (defaults to 3000); returning <= 0 disables polling. */
   pollMs?(): number;
 }
 
