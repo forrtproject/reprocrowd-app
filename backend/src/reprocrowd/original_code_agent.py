@@ -554,6 +554,9 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             kept = " (the stored mapping is kept)" if label in stored and label not in mappings else ""
             b.rejected.append(f"{F}: mapping {label} dropped: {'; '.join(problems)}{kept}")
             continue
+        if (request is None and before and before.undirected_difference and not x.reversed_contrast
+                and all(getattr(before, k) == getattr(x, k) for k in ("entrypoint", "artifact_relpath", "kind", "selector"))):
+            request = True  # left out of an unchanged mapping: only an explicit false withdraws it
         if target and request is not None and request is not False and not extractor.absolute_column(x):
             wording = extractor.undirected_wording(target, x, passages) if request is True or isinstance(request, dict) else None
             if wording:
