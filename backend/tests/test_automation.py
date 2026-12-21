@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from reprocrowd import automation, deps, jobs, llm, recipes
 from reprocrowd.errors import conflict
+from reprocrowd.schemas.jobs import UnavailableDependency
 from test_original_code_e2e import cell, py, writes
 from test_original_code_stage1 import add_inputs, spec, target
 from test_track_a_deps import Installer
@@ -516,6 +517,18 @@ def test_a_package_that_cant_be_installed_is_a_warning_and_the_run_goes_on(clien
     assert s["status"] == "completed", s
     assert len(s["warnings"]) == 1 and s["warnings"][0].startswith("could not install rcdemo (")
     assert [t for t, _ in job_types(client, url)] == ["codegen", "install_deps", "run"]
+
+
+def test_a_package_without_its_runtime_is_a_warning_even_with_nothing_to_install(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    _needs_rcdemo(client, url, monkeypatch, Installer(pypi=["rcdemo"]))
+    no_r = UnavailableDependency(language="r", package="effectsize", reason="Rscript isn't installed, or ReproCrowd can't find it")
+    monkeypatch.setattr(deps, "missing", lambda pkg: deps.Missing({"r": [], "python": []}, [no_r]))
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert s["warnings"] == ["could not install effectsize (Rscript isn't installed, or ReproCrowd can't find it)"]
+    assert "install_deps" not in [t for t, _ in job_types(client, url)]
 
 
 def test_an_installer_that_cant_work_stops_before_the_run(client, tmp_path, monkeypatch):

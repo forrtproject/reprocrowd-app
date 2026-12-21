@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Literal, Mapping
+from typing import Callable, Literal, Mapping, NamedTuple
 
 from . import childenv, discovery, jobs, lint, sandbox
 from .config import settings
@@ -609,10 +609,15 @@ def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
     return out
 
 
-def missing(pkg: Package) -> dict[str, list[str]]:
-    """What an install job with ``from_discovery`` would install now (language → names): the packages the scripts need that
-    aren't installed where runs look. Starts no job and needs no network."""
-    return _discovered(pkg, Report(settings().run_dependency_install_scope))
+class Missing(NamedTuple):
+    install: dict[str, list[str]]  # language → names: what an install job with ``from_discovery`` would install now
+    unavailable: list[UnavailableDependency]  # what it couldn't, and why (no runtime, not a valid name)
+
+
+def missing(pkg: Package) -> Missing:
+    """The packages the scripts need that aren't installed where runs look. Starts no job and needs no network."""
+    report = Report(settings().run_dependency_install_scope)
+    return Missing(_discovered(pkg, report), report.unavailable)
 
 
 def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] | None = None,
