@@ -11,6 +11,7 @@ import contextlib
 import difflib
 import json
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -19,16 +20,21 @@ from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
-from . import blinding, childenv, curation, deps, discovery, evidence, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
+from . import blinding, childenv, curation, deps, discovery, evidence, extractor, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
 from .codegen import agent_profile, command
+from .compare import unit_ambiguous
 from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
 from .errors import ApiError, conflict
+from .extractions import Passages
 from .package import MANIFEST, Package, Registry, atomic_write, sha256_file
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
+from .schemas.curation import Target
+from .schemas.exports import OutputResult
 from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
 from .schemas.manifest import Manifest
-from .schemas.original_code import PORTS, Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch
+from .schemas.original_code import PORTS, Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, UndirectedDifference
 from .scripts import _env
+from .table_layout import blinded_grid, label_positions, shape
 
 #: Folders whose every file is checked, hidden and unregistered ones too, and which git holds completely.
 _TREES = ("inputs", "outputs")
@@ -48,6 +54,8 @@ def _clip(text: str) -> str:
 class RunFeedback:
     """Only execution and extraction diagnostics. Never feed comparison results back to the assistant."""
     job: Job | None = None
+    mapping_only: bool = False
+    unread: set[str] = field(default_factory=set)
     failures: list[str] = field(default_factory=list)
     unavailable: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
@@ -55,8 +63,9 @@ class RunFeedback:
     ai_ports: dict[str, str] = field(default_factory=dict)  # normalized path -> staged digest, for this pass only
 
 
-def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
-    feedback = RunFeedback(job)
+def run_feedback(pkg: Package, job: Job, targets: dict[str, Target]) -> RunFeedback:
+    feedback = RunFeedback(job, mapping_only=job.status == "succeeded")
+    failed = set()
     # Check both repeats, including failures hidden by a successful second run.
     attempt = pkg.read_json(f"jobs/{job.id}/attempt.json")
     for repeat in attempt["runs"]:
@@ -64,17 +73,41 @@ def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
         for step in repeat["entrypoints"]:
             eid = step["id"]
             if step["status"] != "succeeded":
+                failed.add(eid)
                 feedback.failures.append(f"Run {number}, {eid}: {step['status']} ({step.get('blocker_code') or 'see log'})")
             if step.get("log_path"):
                 feedback.paths.append(f"jobs/{job.id}/logs/run{number}_{eid}.log")
             feedback.paths.extend(f"jobs/{job.id}/artifacts/run{number}/{eid}/{name}" for name in step.get("artifacts", {}))
-        missing = targets.copy()
+        missing = set(targets)
         for row in repeat["extractions"]:
             missing.discard(row["target_id"])
             if not row["ok"]:
                 feedback.failures.append(f"Run {number}, {row['target_id']}: {row['error_code']} ({row.get('error_detail') or 'see log'})")
+                feedback.unread.add(row["target_id"])
+            elif row["copied_from_workspace"]:
+                feedback.failures.append(f"Run {number}, {row['target_id']}: identical to a staged input. Find a computed output.")
+                feedback.unread.add(row["target_id"])
+            elif (target := targets.get(row["target_id"])) and target.type == "number" and target.unit:
+                out = OutputResult(id=target.id, value=row["value"], interval=row.get("interval"), unit=row.get("unit"))
+                if unit_ambiguous(target, out) and target.id not in feedback.unread:
+                    feedback.unread.add(target.id)
+                    feedback.failures.append(f"{target.id}: ambiguous percentage scale. Check the code and set the mapping's unit "
+                                             'to "%" for a percentage or "proportion" for a fraction.')
         if missing:
             feedback.failures.append(f"Run {number}, unmapped: {', '.join(sorted(missing))}")
+            feedback.unread.update(missing)
+    # A selector can read a non-numeric string for a number. Only relay the affected id.
+    if isinstance(job.result, RunResult):
+        for error in job.result.output_errors:
+            if match := re.match(r"(?:results\[\d+\] \()?(T\d+)\)?:", error):
+                feedback.unread.add(match[1])
+                feedback.failures.append(f"{match[1]}: the extracted field does not supply a usable value.")
+    if feedback.mapping_only and failed and feedback.unread:
+        # A failed optional script need not block the job, but it can block a selected target.
+        spec = original_code.get_spec(pkg)
+        if (any(m.entrypoint in failed and m.target_id in feedback.unread for m in spec.mappings)
+                or any(e.id in failed and feedback.unread.intersection(e.produces_targets) for e in spec.entrypoints)):
+            feedback.mapping_only = False
     return feedback
 
 
@@ -83,17 +116,23 @@ def agent_prompt(pkg: Package, *, allow_install: bool, instructions: str = "", f
     frozen = curation.load_frozen(pkg)
     targets = frozen.results if frozen else [t for t, _ in curation.Curation(pkg, "targets").effective()]
     run = feedback.job if feedback else evidence.latest_run(pkg)
-    redact = blinding.Redactor(blinding.withheld_values(targets))
+    withheld = blinding.Redactor(blinding.withheld_values(targets, mapping=True))
     records = run.result.entrypoints if run and isinstance(run.result, RunResult) else []
     spec, stored = pkg.path(original_code.FILE), pkg.path(repairs.FILE)
     scope = settings().run_dependency_install_scope
     root = pkg.root.resolve()
+    blinded = []
+    for t in targets:
+        item = curation.blinded(t) | {"description": blinding.mapping_text(t.description, withheld)}
+        if t.type == "table":
+            item["layout"] = blinded_grid(t.expected, withheld.distinct)
+        blinded.append(item)
     prompt = _env().get_template("_ORIGINAL_CODE_AGENT.md.j2").render(
         feedback=feedback, translate=discovery.translation_candidates(report),
         report=report, unavailable=[r.name for r in report.runtimes if not r.available], run=run,
         run_error=verdict.public_text(pkg, run.error) if run else "", records=[e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None}) for e in records],
-        targets=[curation.blinded(t) | {"description": redact(t.description)} for t in targets], allow_install=allow_install, scope=scope, repository=deps.R_REPOSITORY,
-        r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=redact(instructions.strip()),
+        targets=blinded, shape=shape, allow_install=allow_install, scope=scope, repository=deps.R_REPOSITORY,
+        r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=blinding.mapping_text(instructions.strip(), withheld),
         spec=_clip(spec.read_text(encoding="utf-8")) if spec.is_file() else "(none yet)",
         repairs=_clip(stored.read_text(encoding="utf-8")) if stored.is_file() else "(none yet)")
     return prompt
@@ -117,7 +156,8 @@ def plan(pkg: Package, *, profile: str | None = None, model: str | None = None, 
     prompt = agent_prompt(pkg, allow_install=allow_install, instructions=instructions, feedback=feedback)
     if feedback and childenv.cli_name(argv) == "codex" and CODEX_FILES_ARGS in argv and f"mcp_servers.rc_files.command='{sys.executable}'" in argv:
         argv[argv.index(CODEX_FILES_ARGS)] = CODEX_FILES_ARGS[:-1] + ', "--edit-master", "original_code.json"]'
-        prompt += "\nUse rc_files.write_script for original_code.json, repairs.json and ports/<name>.R or .py. Supply complete contents.\n"
+        files = "original_code.json" if feedback.mapping_only else "original_code.json, repairs.json and ports/<name>.R or .py"
+        prompt += f"\nUse rc_files.write_script for {files}. Supply complete contents.\n"
     return Plan(name, prof, tools, argv, prompt, env)
 
 
@@ -312,6 +352,21 @@ def _put_back(pkg: Package, rel: str, data: bytes | None) -> None:
 
 
 def _problem(e: Exception) -> str:
+    if isinstance(e, ValidationError):
+        # A union produces errors for every alternative, for every slot. Give the
+        # first useful location and distinct causes, without echoing the input.
+        errors = e.errors(include_input=False, include_url=False, include_context=False)
+        grid = [error for error in errors if error["loc"][:1] == ("cells",)]
+        if grid:
+            position = grid[0]["loc"][1:3]
+            where = f" at zero-based slot {tuple(position)}" if len(position) == 2 else ""
+            hint = (f"Invalid table source{where}. Use row and col (optional artifact_relpath and HTML table_index), "
+                    "console with an anchored pattern, parts with at least two distinct sources, or null.")
+            causes = dict.fromkeys(error["msg"].removeprefix("Value error, ") for error in grid if error["type"] == "value_error")
+            return " ".join([hint, *list(causes)[:2]])[:500]
+        problems = dict.fromkeys(f"{'.'.join(map(str, error['loc'])) or 'Mapping'}: {error['msg'].removeprefix('Value error, ')}"
+                                 for error in errors)
+        return ". ".join(list(problems)[:3])[:500]
     text = getattr(e, "message", None) or str(e) or type(e).__name__
     details = getattr(e, "details", None)
     errors = details.get("errors") if isinstance(details, dict) else None
@@ -421,7 +476,20 @@ def _kept_entrypoints(new: list[EntrypointSpec], old: OriginalCodeSpec | None, m
     return [*(out.pop(e.id) for e in new), *out.values()], unconfirmed
 
 
-def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Before) -> OriginalCodeSpec | None:
+def _omit_layout_notes(mapping: ExtractionMapping, target: Target) -> ExtractionMapping:
+    """A null subheader needs no explanation. Keep every note that could refer to a result."""
+    selector = mapping.selector
+    if mapping.kind != "table_cells" or target.type != "table" or not selector.get("not_checked"):
+        return mapping
+    labels = label_positions(target.expected)
+    r, c = int(selector.get("omit_header", False)), int(selector.get("omit_row_labels", False))
+    remaining = [note for note in selector["not_checked"] if (note["row"] + r, note["col"] + c) not in labels]
+    if len(remaining) == len(selector["not_checked"]):
+        return mapping
+    return mapping.model_copy(update={"selector": {**selector, "not_checked": remaining}})
+
+
+def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Before, *, mapping_only: bool = False) -> OriginalCodeSpec | None:
     """The agent's original_code.json, item by item: an invalid mapping or blocker, one naming a target or entrypoint that
     doesn't exist, or a categorical predicate whose labels aren't among its target's options, is dropped (and listed in
     ``rejected`` with its reason) and the others are admitted. A stored mapping the agent left out, or replaced with one
@@ -437,7 +505,12 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             if not isinstance(v, list):
                 raise ValueError(f"{k} is not a list")
         raw["source_bundle"] = {}  # the user's, never the agent's (see _admit_spec): an older saved bundle doesn't count against it
-        base = OriginalCodeSpec.model_validate(raw)
+        if mapping_only and old:
+            if raw.get("entrypoints") != json.loads(b.spec).get("entrypoints"):
+                b.rejected.append("Mapping rounds cannot change entrypoints. The scripts and working folders were kept.")
+            base = old
+        else:
+            base = OriginalCodeSpec.model_validate(raw)
     except (ValueError, ValidationError) as e:
         b.rejected.append(f"{F}: {_problem(e)}")
         return None
@@ -445,15 +518,22 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
     frozen = curation.load_frozen(pkg)
     targets, by_id = original_code.known_targets(pkg, frozen), original_code.mapping_targets(pkg, frozen)
     stored = {x.target_id: x for x in old.mappings} if old else {}
+    passages = Passages(pkg)
 
     mappings: dict[str, ExtractionMapping] = {}
     for i, entry in enumerate(items["mappings"]):
         label = str((entry.get("target_id") if isinstance(entry, dict) else None) or f"#{i + 1}")[:100]
         try:
+            # Validate the selector independently. The agent can request a magnitude comparison,
+            # but only the server can supply the number-free evidence for that request.
+            request = entry.pop("undirected_difference", None) if isinstance(entry, dict) else None
             x = ExtractionMapping.model_validate(entry)
             problems = original_code.mapping_reference_errors(x, ids, targets)
             target = by_id.get(x.target_id)
-            problems += original_code.contrast_errors(x, target)
+            if target:
+                x = _omit_layout_notes(x, target)
+                if problem := extractor.mapping_problem(target, x):
+                    problems.append(problem)
             before = stored.get(x.target_id)
             if not (before and before.kind == x.kind and before.selector == x.selector):  # a stored predicate stays as it is
                 problems += original_code.option_errors(x, target.options if target else None)
@@ -467,6 +547,16 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             kept = " (the stored mapping is kept)" if label in stored and label not in mappings else ""
             b.rejected.append(f"{F}: mapping {label} dropped: {'; '.join(problems)}{kept}")
             continue
+        if (request is None and before and before.undirected_difference and not x.reversed_contrast
+                and all(getattr(before, k) == getattr(x, k) for k in ("entrypoint", "artifact_relpath", "kind", "selector"))):
+            request = True  # left out of an unchanged mapping: only an explicit false withdraws it
+        if target and request is not None and request is not False and not extractor.absolute_column(x):
+            wording = extractor.undirected_wording(target, x, passages) if request is True or isinstance(request, dict) else None
+            if wording:
+                x = x.model_copy(update={"undirected_difference": UndirectedDifference(paper_wording=wording)})
+            else:
+                b.rejected.append(f"{F}: {label} undirected_difference needs a signed estimate with no direction stated. "
+                                  "Ordinary comparison applies (mapping kept).")
         mappings[x.target_id] = x
     # Only a person removes a mapping: one the agent left out, or replaced with an invalid one, stays as stored, in its place.
     # A stored mapping whose target a person deleted goes, as saving it would be refused.
@@ -477,6 +567,8 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
         if t not in proposed:
             b.rejected.append(f"{F}: mapping {t} left out (the stored mapping is kept; only a person can remove one)")
 
+    if mapping_only:
+        return base.model_copy(update={"mappings": merged})
     blockers: dict[str, list[Blocker]] = {"blockers": [], "suggested_blockers": []}
     for key in blockers:
         for i, entry in enumerate(items[key]):
@@ -495,7 +587,7 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
     return base.model_copy(update={"mappings": merged, **blockers})
 
 
-def _admit_spec(pkg: Package, b: Before) -> None:
+def _admit_spec(pkg: Package, b: Before, *, mapping_only: bool = False) -> None:
     """The agent's entrypoints and mappings (and, in a package without settings, where the code is), saved through the server's
     checks: they keep the stored approvals and confirmations that still hold, and accept no new ones."""
     p = pkg.path(original_code.FILE)
@@ -505,7 +597,7 @@ def _admit_spec(pkg: Package, b: Before) -> None:
     old = original_code.load_spec(pkg)
     merged = old
     if data is not None and data != b.spec and not linked:
-        new = _parse_spec(pkg, data, old, b)
+        new = _parse_spec(pkg, data, old, b, mapping_only=mapping_only)
         if new is not None:
             for name in ("author_root", "staged_paths"):
                 if old and getattr(new, name) != getattr(old, name):
@@ -561,7 +653,7 @@ def _applied_diff(pkg: Package, b: Before, ports: list[EntrypointSpec]) -> None:
 
 
 def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage | None = None,
-          ai_ports: dict[str, str] | None = None) -> None:
+          ai_ports: dict[str, str] | None = None, mapping_only: bool = False) -> None:
     """Undo, then admit. The order matters: nothing is admitted on top of a file the agent may not change."""
     with pkg.locked():
         if not (pkg.root / ".git" / "objects").is_dir():
@@ -595,6 +687,9 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
                 ai_ports.pop(key, None)
 
             def discard(rel: str) -> bool:
+                if mapping_only and (rel == repairs.FILE or rel.startswith(PORTS)):
+                    b.rejected.append(f"Mapping rounds cannot change {rel}. The file was left unchanged.")
+                    return True
                 if stage.key(rel) not in protected:
                     return False
                 b.rejected.append(f"Translation {rel} was left unchanged. Create a new file instead of overwriting an existing translation.")
@@ -611,7 +706,9 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
         proposals = _read(pkg.path(repairs.FILE))
         if proposals != b.repairs or pkg.path(repairs.FILE).is_symlink():
             _put_back(pkg, repairs.FILE, b.repairs)
-        _admit_spec(pkg, b)
+        _admit_spec(pkg, b, mapping_only=mapping_only)
+        if mapping_only:
+            return
         rejected = len(b.rejected)
         _admit_repairs(pkg, b, proposals, automated=stage is not None and not b.violations)
         if proposals and len(b.rejected) > rejected:
@@ -682,7 +779,8 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
             except BaseException:
                 staging.cleanup(stage)
                 raise
-            request.update(automated=True, code_context=boundary.backend, run=feedback.job.id if feedback.job else None)
+            request.update(automated=True, code_context=boundary.backend, run=feedback.job.id if feedback.job else None,
+                           mapping_only=feedback.mapping_only)
         held = held.pop_all()  # kept past this block, released below once the job has started (or failed to); nothing in between can raise
 
     def finish(job: Job) -> OriginalCodeAssistResult:
@@ -697,7 +795,7 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
         try:
             check(pkg, before, allow_install=allow_install, stage=stage if job.status == "succeeded" else None,
-                  ai_ports=feedback.ai_ports if feedback else None)
+                  ai_ports=feedback.ai_ports if feedback else None, mapping_only=bool(feedback and feedback.mapping_only))
         except Exception as e:  # the result still says what was found until then
             before.violations.append(f"the package could not be checked completely: {type(e).__name__}: {_problem(e)}")
         if before.violations:

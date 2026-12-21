@@ -186,7 +186,8 @@ def test_versions_compare_as_numbers_and_trailing_zeros_dont_count():
 
 
 def test_a_file_without_a_version_is_at_the_first_one():
-    assert versions.file_version("comparison", "comparison.json", {"rows": []}) is None
+    old = versions.file_version("comparison", "comparison.json", {"rows": []})
+    assert old is not None and (old.version, old.state) == ("1.0", "readable")
     old = versions.file_version("datapackage", "datapackage.json", {"reprocrowd": {}})
     assert old is not None and old.version == "1.0" and old.state == "readable"
 
@@ -750,6 +751,29 @@ def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, vers
 
 
 @pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_old_comparisons_open_read_only_and_keep_the_recorded_result(tmp_path, version):
+    root = _with_current_curation(shutil.copytree(VERSIONS / "datapackage-1.0", tmp_path / "old"))
+    _set(root / "datapackage.json", lambda d: d["reprocrowd"].update(version="1.1"))
+    sample = VERSIONS / f"comparison-{version}" / "comparison.json"
+    frozen = BACKEND / FROZEN / "comparison" / f"{version}.schema.json"
+    Draft202012Validator(json.loads(frozen.read_bytes())).validate(json.loads(sample.read_bytes()))
+    shutil.copyfile(sample, root / sample.name)
+    _set(root / "datapackage.json", lambda m: m["resources"].append({
+        "name": "comparison", "path": sample.name, "jsonSchema": "schemas/comparison.schema.json",
+        "type": "json", "format": "json", "mediatype": "application/json",
+        "bytes": sample.stat().st_size, "hash": f"sha256:{sha256_file(sample)}",
+        "reprocrowd": {"kind": "report", "added_at": "2026-01-01T00:00:00Z"}}))
+    before = _snapshot(root)
+    assert versions.check(root).access == "read_only"
+    shown = versions.read("comparison", json.loads((root / sample.name).read_bytes()))
+    assert shown.schema_version == "1.2"
+    recorded, = json.loads(sample.read_bytes())["rows"]
+    row, = shown.rows
+    assert row.model_dump(mode="json", include=set(recorded)) == recorded
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3"])
 def test_historical_mappings_open_without_a_direction_change(client, tmp_path, version):
     root = tmp_path / "historical"
     pid = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]

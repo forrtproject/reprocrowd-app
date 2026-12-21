@@ -212,68 +212,16 @@ class ReversedContrast(Model):
         return f"The code prints this contrast the other way round ({self.code_label})."
 
 
-class TableCellAddress(CellAddress):
-    reversed_contrast: ReversedContrast | None = None
-    parenthesized: StrictBool = False
+class UndirectedDifference(Model):
+    """The paper describes a difference without giving the subtraction order."""
+    paper_wording: str = Field(pattern=r"\S", max_length=500)
+
+    @property
+    def note(self) -> str:
+        return "The paper gives no direction for the difference. Compared magnitudes."
 
 
-class DelimitedSelector(Model):
-    format: Literal["csv", "tsv"] = "csv"
-    header: StrictBool = True
-    row_labels: StrictBool = True
-
-
-class NotProducedCell(Model):
-    """A manuscript cell the authors' code doesn't produce (the sample size of a regression table the script never writes): a
-    null slot of ``cells``, by its zero-based position in that grid."""
-
-    row: Annotated[int, Field(strict=True, ge=0)]
-    col: Annotated[int, Field(strict=True, ge=0)]
-    reason: str = Field(min_length=1, pattern=r"\S", description="why the code doesn't produce this cell")
-
-
-class TableCellsSelector(DelimitedSelector):
-    omit_header: StrictBool = False
-    omit_row_labels: StrictBool = False
-    model_header_columns: list[Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=list)
-    cells: list[list[TableCellAddress | None]] = Field(min_length=1)
-    not_produced: list[NotProducedCell] = Field(default_factory=list, description="manuscript cells the code doesn't produce, each a "
-                                                "null slot of cells with a reason; they are left out of the count and disclosed")
-
-    @model_validator(mode="after")
-    def _layout(self):
-        if not any(cell is not None for row in self.cells for cell in row):
-            raise ValueError("map at least one source cell")
-        if self.model_header_columns and not self.omit_header:
-            raise ValueError("model_header_columns requires omit_header")
-        seen = set()
-        for x in self.not_produced:
-            if x.row >= len(self.cells) or x.col >= len(self.cells[x.row]):
-                raise ValueError(f"not_produced cell ({x.row}, {x.col}) is outside the cells grid")
-            if self.cells[x.row][x.col] is not None:
-                raise ValueError(f"not_produced cell ({x.row}, {x.col}) is mapped to a source cell; only a cell the code doesn't produce "
-                                 "(a null slot) can be left out")
-            if (x.row, x.col) in seen:
-                raise ValueError(f"not_produced cell ({x.row}, {x.col}) is listed twice")
-            seen.add((x.row, x.col))
-        return self
-
-    def address(self, row: int, col: int) -> TableCellAddress | None:
-        if 0 <= row < len(self.cells) and 0 <= col < len(self.cells[row]):
-            return self.cells[row][col]
-        return None
-
-    def excluded(self) -> dict[tuple[int, int], str]:
-        """Manuscript position (header row and label column included) → reason, for every cell the code doesn't produce."""
-        r, c = int(self.omit_header), int(self.omit_row_labels)
-        return {(x.row + r, x.col + c): x.reason for x in self.not_produced}
-
-
-def predicate_number(token: str) -> Decimal:
-    text = token.strip()
-    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?)(?:[eE][+-]?[0-9]+)?", text):
-        raise ValueError("a predicate operand must be a plain finite number")
-    return parse_printed(text).value
+Direction = ReversedContrast | UndirectedDifference
 
 
 def anchored_line_regex(pattern: str) -> str:
@@ -341,6 +289,114 @@ class ConsoleSelection(LogRegexSelector):
         return safe_relative(v)
 
 
+class ConsoleOperand(Model):
+    """A value printed to a console or log: ``{"console": {"pattern": …, "after": …}}``."""
+
+    console: ConsoleSelection
+
+
+class TableSource(CellAddress):
+    artifact_relpath: str | None = Field(default=None, description="A table written by the same entrypoint. Defaults to the mapping’s file.")
+    table_index: Annotated[int, Field(strict=True, ge=0)] | None = Field(default=None, description="Zero-based index of an HTML table.")
+
+    @field_validator("artifact_relpath")
+    @classmethod
+    def _file(cls, v: str | None) -> str | None:
+        return safe_relative(v) if v is not None else None
+
+
+class TableCellAddress(TableSource):
+    reversed_contrast: ReversedContrast | None = None
+    parenthesized: StrictBool = False
+
+
+class TableConsoleAddress(ConsoleOperand):
+    reversed_contrast: ReversedContrast | None = None
+    parenthesized: StrictBool = False
+
+
+class TableCellParts(Model):
+    """Source cells in the order of the numbers printed together in one manuscript cell."""
+    parts: list[TableSource | ConsoleOperand] = Field(min_length=2)
+
+    @field_validator("parts")
+    @classmethod
+    def _distinct_addresses(cls, parts: list[TableSource | ConsoleOperand]) -> list[TableSource | ConsoleOperand]:
+        if len({p.model_dump_json() for p in parts}) != len(parts):
+            raise ValueError("Each part must read a different source cell.")
+        return parts
+
+
+class DelimitedSelector(Model):
+    format: Literal["csv", "tsv"] = "csv"
+    header: StrictBool = True
+    row_labels: StrictBool = True
+
+
+class OmittedCell(Model):
+    """A manuscript cell excluded from comparison with a reason. It must be a
+    null slot of ``cells``, by its zero-based position in that grid."""
+
+    row: Annotated[int, Field(strict=True, ge=0)]
+    col: Annotated[int, Field(strict=True, ge=0)]
+    reason: str = Field(min_length=1, pattern=r"\S", description="why this cell was left out")
+
+
+class TableCellsSelector(DelimitedSelector):
+    omit_header: StrictBool = False
+    omit_row_labels: StrictBool = False
+    model_header_columns: list[Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=list)
+    cells: list[list[TableCellAddress | TableConsoleAddress | TableCellParts | None]] = Field(min_length=1)
+    not_produced: list[OmittedCell] = Field(default_factory=list, description="manuscript cells the code doesn't produce, each a "
+                                                "null slot of cells with a reason; they are left out of the count and disclosed")
+    not_checked: list[OmittedCell] = Field(default_factory=list, description="cells with missing parts or ambiguous sources")
+
+    @model_validator(mode="after")
+    def _layout(self):
+        if not any(cell is not None for row in self.cells for cell in row):
+            raise ValueError("map at least one source cell")
+        if self.model_header_columns and not self.omit_header:
+            raise ValueError("model_header_columns requires omit_header")
+        seen = set()
+        for kind in ("not_produced", "not_checked"):
+            for x in getattr(self, kind):
+                if x.row >= len(self.cells) or x.col >= len(self.cells[x.row]):
+                    raise ValueError(f"{kind} cell ({x.row}, {x.col}) is outside the cells grid")
+                if self.cells[x.row][x.col] is not None:
+                    raise ValueError(f"{kind} cell ({x.row}, {x.col}) is mapped to a source cell; only a null slot can be left out")
+                if (x.row, x.col) in seen:
+                    raise ValueError(f"{kind} cell ({x.row}, {x.col}) is listed twice")
+                seen.add((x.row, x.col))
+        return self
+
+    def empty_slot(self, row: int, col: int) -> bool:
+        """Only explicit nulls, never a parts mapping or a position outside the grid."""
+        return 0 <= row < len(self.cells) and 0 <= col < len(self.cells[row]) and self.cells[row][col] is None
+
+    def sources(self) -> list[TableSource | ConsoleSelection]:
+        return [source.console if isinstance(source, ConsoleOperand) else source for row in self.cells for cell in row if cell
+                for source in (cell.parts if isinstance(cell, TableCellParts) else [cell])]
+
+    def address(self, row: int, col: int) -> TableCellAddress | TableConsoleAddress | None:
+        if 0 <= row < len(self.cells) and 0 <= col < len(self.cells[row]):
+            slot = self.cells[row][col]
+            if isinstance(slot, (TableCellAddress, TableConsoleAddress)):
+                return slot
+        return None
+
+    def excluded(self) -> dict[tuple[int, int], tuple[str, str]]:
+        """Printed position, including the header row and label column, to exclusion and reason."""
+        r, c = int(self.omit_header), int(self.omit_row_labels)
+        return {(x.row + r, x.col + c): (kind, x.reason) for kind in ("not_produced", "not_checked") for x in getattr(self, kind)}
+
+
+def predicate_number(token: str) -> Decimal:
+    text = token.strip()
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?)(?:[eE][+-]?[0-9]+)?", text):
+        raise ValueError("a predicate operand must be a plain finite number")
+    return parse_printed(text).value
+
+
 class CombinationTerm(Model):
     """One operand of a linear combination: ``weight`` × a cell of the mapping's table or a console value, or × its absolute
     value."""
@@ -370,12 +426,6 @@ class LinearCombination(Model):
 
     terms: list[CombinationTerm] = Field(min_length=1, max_length=8)
     abs: StrictBool = False
-
-
-class ConsoleOperand(Model):
-    """A predicate operand printed to a console or log: ``{"console": {"pattern": …, "after": …}}``."""
-
-    console: ConsoleSelection
 
 
 Operand = CellAddress | LinearCombination | ConsoleOperand
@@ -446,6 +496,8 @@ class DerivedValueSelector(DelimitedSelector):
 
 def console_selections(kind: str, selector: dict[str, Any]) -> list[ConsoleSelection]:
     """Every console value a compound mapping reads, in order. Raises ValueError for an invalid selector."""
+    if kind == "table_cells":
+        return [s for s in TableCellsSelector.model_validate(selector).sources() if isinstance(s, ConsoleSelection)]
     if kind == "derived_value":
         return [t.console for t in DerivedValueSelector.model_validate(selector).terms if t.console is not None]
     if kind != "categorical_predicate":
@@ -477,6 +529,7 @@ class ExtractionMapping(Model):
     kind: ExtractionKind
     selector: dict[str, Any]
     reversed_contrast: ReversedContrast | None = None
+    undirected_difference: UndirectedDifference | None = None
     unit: Literal["%", "proportion"] | None = None
     specification_status: Literal["same", "different"] = "same"
     specification_note: str | None = Field(default=None, description="required when the specification differs from the article's")
@@ -488,13 +541,19 @@ class ExtractionMapping(Model):
     target_freeze_sha256: str | None = Field(default=None, description="set by the server: the frozen targets the confirmation was given for")
     mapping_fingerprint: str | None = Field(default=None, description="set by the server: hash of everything a confirmation covers")
 
+    @property
+    def direction(self) -> Direction | None:
+        return self.reversed_contrast or self.undirected_difference
+
     @classmethod
     def __get_pydantic_json_schema__(cls, core_schema, handler):
         schema = handler(core_schema)
         mapping = handler.resolve_ref_schema(schema)
         mapping["allOf"] = [
             {"if": {"properties": {"kind": {"enum": list(_NON_SCALAR_KINDS)}}},
-             "then": {"properties": {"reversed_contrast": {"type": "null"}}}},
+             "then": {"properties": {"reversed_contrast": {"type": "null"}, "undirected_difference": {"type": "null"}}}},
+            {"if": {"required": ["reversed_contrast"], "properties": {"reversed_contrast": {"type": "object"}}},
+             "then": {"properties": {"undirected_difference": {"type": "null"}}}},
             {"if": {"properties": {"kind": {"const": "table_cells"}}},
              "then": {"properties": {"selector": handler(TableCellsSelector.__pydantic_core_schema__)}}},
         ]
@@ -513,6 +572,8 @@ class ExtractionMapping(Model):
 
     @model_validator(mode="after")
     def _selector_and_specification(self):
+        if self.undirected_difference and (self.reversed_contrast or self.kind in _NON_SCALAR_KINDS):
+            raise ValueError("undirected_difference requires a signed estimate without reversed_contrast")
         if self.reversed_contrast and self.kind in _NON_SCALAR_KINDS:
             raise ValueError("reversed_contrast belongs on a numeric mapping or individual table_cells addresses")
         if self.kind in SELECTOR_MODELS:
@@ -520,6 +581,14 @@ class ExtractionMapping(Model):
         if self.specification_status == "different" and not (self.specification_note or "").strip():
             raise ValueError(f"{self.target_id}: a different specification needs a specification_note")
         return self
+
+
+def table_artifacts(mapping: ExtractionMapping) -> list[str]:
+    """Extra files from the same script, in addition to the mapping's primary artifact."""
+    if mapping.kind != "table_cells":
+        return []
+    sources = TableCellsSelector.model_validate(mapping.selector).sources()
+    return sorted({s.artifact_relpath for s in sources if s.artifact_relpath and s.artifact_relpath != mapping.artifact_relpath})
 
 
 def console_artifacts(mapping: ExtractionMapping) -> list[str]:
@@ -561,7 +630,7 @@ class Blocker(Model):
 class OriginalCodeSpec(Model):
     """original_code.json"""
 
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.4"] = "1.4"
     author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
     staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
     source_bundle: SourceBundle

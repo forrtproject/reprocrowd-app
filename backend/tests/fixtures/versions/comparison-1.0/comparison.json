@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "policy": "reprocrowd-compare/9",
+  "settings": {"rounding": "reported", "threshold": 0},
+  "summary": {"match": 1},
+  "rows": [{
+    "target": "T001", "type": "number", "description": "Mean",
+    "status": "match", "expected_text": "8.9", "reproduced_text": "8.9  (8.94)"
+  }],
+  "output_errors": [],
+  "output_warnings": []
+}

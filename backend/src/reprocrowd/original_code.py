@@ -8,18 +8,20 @@ import json
 import unicodedata
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
 
 from . import extractor, versions
 from .cycles import find_cycle
 from .curation import Curation, canonical_sha256, freeze_targets, load_frozen, target_set_sha256
 from .errors import conflict, invalid, not_found
+from .extractions import Passages
 from .package import Package, dump_json, sha256_file
 from .schemas.common import now
 from .schemas.curation import Target, answer_key
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import DeterminismCheck, DeterminismDiff, EntrypointRunRecord
 from .schemas.manifest import Manifest, OtherMeta, Resource
-from .schemas.original_code import (Blocker, CategoricalPredicateSelector, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, ReversedContrast, SourceBundle,
+from .schemas.original_code import (Blocker, CategoricalPredicateSelector, Direction, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle,
                                     TableCellsSelector, safe_relative)
 
 FILE = "original_code.json"
@@ -35,30 +37,37 @@ def comparison_entries(extractions: list[list[dict]], latest: list[EntrypointRun
     return [earlier[x["target_id"]] | {"source_run": 1} if x["target_id"] in earlier else x for x in extractions[1]]
 
 
-def claim_determinism(extractions: list[list[dict]], runs: int) -> DeterminismCheck | None:
+def claim_determinism(extractions: list[list[dict]], runs: int, artifacts: Path | None = None) -> DeterminismCheck | None:
     if runs < 2:
         return None
-    claims = []
-    for entries in extractions:
-        claims.append({e["target_id"]: {key: e.get(key) for key in ("value", "table", "raw_token", "interval", "unit", "figure_sha256", "operand_values", "copied_from_workspace")}
-                       for e in entries if e["ok"]})
+    claims = [{e["target_id"]: e for e in entries if e["ok"]} for entries in extractions]
     if len(claims) < 2 or not (claims[0] or claims[1]):
         return DeterminismCheck(runs=runs, status="failed", summary="No extracted claims could be compared across two runs.")
     a, b = claims[:2]
     differences = []
+    ignored_dates = False
     for target in sorted(a.keys() | b.keys()):
         if target not in a or target not in b:
             differences.append(DeterminismDiff(target=target, kind="missing_in_run", detail="Extraction succeeded in only one run."))
             continue
-        for key in a[target]:
+        for key in ("value", "table", "raw_token", "interval", "unit", "figure_sha256", "operand_values", "copied_from_workspace"):
             # JSON distinguishes 1 from 1.0 and preserves signed zero.
-            if json.dumps(a[target][key]) != json.dumps(b[target][key]):
+            if json.dumps(a[target].get(key)) != json.dumps(b[target].get(key)):
+                if key == "figure_sha256" and artifacts:
+                    first = extractor.pdf_repeat_digest(artifacts, 1, a[target])
+                    if first and first == extractor.pdf_repeat_digest(artifacts, 2, b[target]):
+                        ignored_dates = True
+                        continue
                 kind = {"table": "table_changed", "figure_sha256": "file_changed"}.get(key, "value_changed")
                 differences.append(DeterminismDiff(target=target, kind=kind, detail=f"Extracted {key} changed."))
     status = ("different" if any(d.kind != "missing_in_run" for d in differences)
               else "failed" if differences else "identical")
+    match = f"{len(a)} extracted claims match exactly."
+    if ignored_dates:
+        count = "1 extracted claim matches" if len(a) == 1 else f"{len(a)} extracted claims match"
+        match = f"{count} apart from PDF creation or modification dates."
     return DeterminismCheck(runs=runs, status=status, differences=differences,
-                            summary={"identical": f"{len(a)} extracted claims match exactly.", "different": "Extracted claims differ.",
+                            summary={"identical": match, "different": "Extracted claims differ.",
                                      "failed": "Some claims were extracted in only one run."}[status])
 
 
@@ -91,6 +100,8 @@ def mapping_fingerprint(x: ExtractionMapping) -> str:
                "uses_shipped_intermediate", "target_freeze_sha256"}
     if x.reversed_contrast:
         covered.add("reversed_contrast")
+    if x.undirected_difference:
+        covered.add("undirected_difference")
     return canonical_sha256(x.model_dump(mode="json", include=covered))
 
 
@@ -256,8 +267,8 @@ def load_spec(pkg: Package) -> OriginalCodeSpec | None:
     return versions.read(RESOURCE, pkg.read_json(FILE)) if pkg.path(FILE).exists() else None
 
 
-def reversals(spec: OriginalCodeSpec | None) -> dict[str, ReversedContrast]:
-    return {m.target_id: m.reversed_contrast for m in spec.mappings if m.reversed_contrast} if spec else {}
+def directions(spec: OriginalCodeSpec | None) -> dict[str, Direction]:
+    return {m.target_id: m.direction for m in spec.mappings if m.direction} if spec else {}
 
 
 def table_layouts(spec: OriginalCodeSpec | None) -> dict[str, TableCellsSelector]:
@@ -296,12 +307,10 @@ def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list
     return {t.id: t.options for t in mapping_targets(pkg, frozen).values() if t.options}
 
 
-def contrast_errors(x: ExtractionMapping, target: Target | None) -> list[str]:
-    """Check declared statistics against the target, without returning any reported values to the assistant."""
-    if target and (x.reversed_contrast or (x.kind == "table_cells" and any(
-            cell and cell.get("reversed_contrast") for row in x.selector["cells"] for cell in row))):
-        if not extractor.compatible(target, x):
-            return [f"mapping {x.target_id}: reverse only signed estimates, t, z or interval limits with compatible labels"]
+def declaration_errors(x: ExtractionMapping, target: Target | None, passages: Passages | None = None) -> list[str]:
+    """Revalidate declarations when saving a configuration or verifying a recorded extraction."""
+    if target and (x.direction or x.kind == "table_cells") and (problem := extractor.mapping_problem(target, x, passages)):
+        return [f"mapping {x.target_id}: {problem}"]
     return []
 
 
@@ -322,17 +331,18 @@ def option_errors(x: ExtractionMapping, options: list[str] | None) -> list[str]:
     return errors
 
 
-def label_errors(spec: OriginalCodeSpec, options: dict[str, list[str]], before: OriginalCodeSpec | None = None) -> list[str]:
-    """Predicate labels that aren't among their target's answers. With ``before`` (a save), only for the mappings the save
-    adds, changes or confirms: a stored predicate saved unchanged is kept, as the assistant's admission keeps it, so other
-    edits aren't refused for it; package validation reports it."""
+def _mapping_errors(spec: OriginalCodeSpec, targets: dict[str, Target], before: OriginalCodeSpec | None, passages: Passages) -> list[str]:
+    """Check new, changed or confirmed mappings. An unrelated edit can leave a stale mapping for later review."""
     stored = {x.target_id: x for x in before.mappings} if before else {}
     errors: list[str] = []
     for x in spec.mappings:
         old = stored.get(x.target_id)
-        if old and (old.kind, old.selector) == (x.kind, x.selector) and (not x.confirmed_by or _same_confirmation(x, old)):
+        if (old and (old.kind, old.selector, old.direction) == (x.kind, x.selector, x.direction)
+                and (not x.confirmed_by or _same_confirmation(x, old))):
             continue
-        errors += option_errors(x, options.get(x.target_id))
+        target = targets.get(x.target_id)
+        errors += option_errors(x, target.options if target else None)
+        errors += declaration_errors(x, target, passages)
     return errors
 
 
@@ -454,8 +464,8 @@ def save_mapping(pkg: Package, target: str, mapping: ExtractionMapping | str | N
         result = next((t for t in frozen.results if t.id == target), None)
         if result is None or (mapping and mapping.target_id != target):
             raise invalid("invalid_reference", "The mapping must refer to this frozen target.")
-        if mapping and not extractor.compatible(result, mapping):
-            raise invalid("invalid_reference", f"{mapping.kind} cannot extract this {result.type} target. Choose another selector.")
+        if mapping and (problem := extractor.mapping_problem(result, mapping, Passages(pkg))):
+            raise invalid("invalid_reference", problem)
         if mapping and not any(e.id == mapping.entrypoint and e.enabled for e in spec.entrypoints):
             raise invalid("invalid_reference", "Select an enabled entrypoint.")
         mappings = list(spec.mappings)
@@ -528,9 +538,7 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
         before = load_spec(pkg)
         # before anything is written: a refused save doesn't freeze the targets either
         by_id = mapping_targets(pkg, frozen)
-        options = {t.id: t.options for t in by_id.values() if t.options}
-        errors = _reference_errors(pkg, spec, staged, known) + label_errors(spec, options, before)
-        errors += [error for x in spec.mappings for error in contrast_errors(x, by_id.get(x.target_id))]
+        errors = _reference_errors(pkg, spec, staged, known) + _mapping_errors(spec, by_id, before, Passages(pkg))
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
         if frozen is None and known and not within_job:

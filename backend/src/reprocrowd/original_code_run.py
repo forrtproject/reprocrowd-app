@@ -21,12 +21,14 @@ from .compare import check_output
 from .config import private_folders, settings
 from .curation import canonical_sha256
 from .errors import conflict
+from .extractions import Passages
 from .package import Package, atomic_write, dump_json, sha256_file
 from .run import RESULTS, _prepare_clean_env, interpreter_first, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
+from .table_layout import shape
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
-from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, console_artifacts, safe_relative
+from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, TableCellsSelector, console_artifacts, safe_relative
 
 _COMMAND = "Original code"
 _MAX_ARTIFACTS = 1000
@@ -60,6 +62,7 @@ class Attempt:
     python_prefix: Path | None = None
     libs: dict[str, Path] = field(default_factory=dict)  # the package's isolated libraries, by language
     repeats: list[Repeat] = field(default_factory=list)
+    resolved_paths: list[dict[str, str]] = field(default_factory=list)
 
 
 def _entrypoints(spec: OriginalCodeSpec, staged: dict[str, str]) -> list[tuple[EntrypointSpec, str]]:
@@ -351,8 +354,93 @@ def _provenance(record: EntrypointRunRecord, ep: EntrypointSpec, prior: dict[str
         record.provenance = "technical_adaptation" if ids else "unmodified_author_code"
 
 
-def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict[str, Target],
-             isolation_by_step: dict[str, RunIsolation], ctx: jobs.JobContext, read_deny: list[Path]) -> None:
+def _resolve_paths(pkg: Package, spec: OriginalCodeSpec, attempt: Attempt, targets: dict[str, Target]) -> OriginalCodeSpec:
+    """Choose one path for both repeats, based only on fresh filenames from the mapped entrypoint."""
+    outputs = {e.id: set() for e in spec.entrypoints}
+    workdirs = {e.id: e.working_dir for e in spec.entrypoints}
+    for repeat in attempt.repeats:
+        for step in repeat.entrypoints.values():
+            if step.status == "succeeded":
+                outputs[step.id].update(step.artifacts)
+    mappings = []
+    changes = []
+    for m in spec.mappings:
+        paths = outputs[m.entrypoint]
+        layout = TableCellsSelector.model_validate(m.selector) if m.kind == "table_cells" else None
+        sources = layout.sources() if layout else []
+        names = [m.artifact_relpath, *(s.artifact_relpath for s in sources if s.artifact_relpath)]
+        corrections = {}
+        for name in dict.fromkeys(names):
+            if m.target_id not in targets or name in paths:
+                continue
+            relative = f"{workdirs[m.entrypoint]}/{name}"
+            candidates = [p for p in paths if p.endswith("/" + name)]
+            resolved = relative if relative in paths else candidates[0] if len(candidates) == 1 else None
+            # Use the union to detect ambiguity, but require every repeat to support the same correction.
+            if resolved and all((step := r.entrypoints.get(m.entrypoint)) is not None and step.status == "succeeded"
+                                and resolved in step.artifacts for r in attempt.repeats):
+                corrections[name] = resolved
+        if corrections:
+            for source in sources:
+                if source.artifact_relpath in corrections:
+                    source.artifact_relpath = corrections[source.artifact_relpath]
+            updated = m.model_copy(update={"artifact_relpath": corrections.get(m.artifact_relpath, m.artifact_relpath),
+                                           "selector": layout.model_dump(exclude_unset=True) if layout else m.selector,
+                                           "outputs_seen": True, "confirmed_by": None, "confirmed_at": None})
+            try:
+                m = ExtractionMapping.model_validate(updated.model_dump())
+            except ValueError:
+                pass  # two parts resolved to the same address. Keep the original paths for correction.
+            else:
+                for name, resolved in corrections.items():
+                    changes.append({"target_id": m.target_id, "entrypoint": m.entrypoint, "from": name, "to": resolved,
+                                    "reason": "working_dir" if resolved == f"{workdirs[m.entrypoint]}/{name}" else "unique_suffix"})
+        mappings.append(m)
+    if not changes:
+        return spec
+    with pkg.locked():
+        if attempt.snapshot != evidence.snapshot(pkg) or original_code.get_spec(pkg) != spec:
+            raise RuntimeError("The configuration changed before the mapped paths could be resolved.")
+        saved = original_code.save_spec(pkg, spec.model_copy(update={"mappings": mappings}), within_job=True)
+        attempt.snapshot[original_code.FILE] = evidence.launch_digest(pkg, original_code.FILE)
+        attempt.resolved_paths = changes
+        return saved
+
+
+def _reuse_outputs(pkg: Package, job: Job, run_dir: Path, attempt: Attempt, records: dict, ctx: jobs.JobContext) -> None:
+    """Keep the original job intact. A new extraction has its own verified evidence and mapping fingerprints."""
+    attempt.environment = job.result.environment_snapshot
+    attempt.staged_sha256 = job.result.staged_sha256
+    ctx.stdout.write(f"Extracting again from {job.id}. No author scripts were run.\n".encode())
+    for record in records["runs"]:
+        repeat = Repeat(record["run"], RunIsolation.model_validate(record["isolation"]))
+        for raw in record["entrypoints"]:
+            step = EntrypointRunRecord.model_validate(raw)
+            rel = f"artifacts/run{repeat.number}/{step.id}"
+            for name, digest in step.artifacts.items():
+                if status := ctx.stop_status():
+                    raise jobs.JobStopped(status)
+                source = pkg.path(f"jobs/{job.id}/{rel}/{name}")
+                if (not _safe_artifact(name) or not _within(pkg.root, source) or not _regular(source)
+                        or source.stat().st_size > extractor.MAX_ARTIFACT_BYTES or _digest(source) != digest):
+                    raise ValueError(f"{job.id}: the recorded artifact {name} is missing or changed.")
+                dest = run_dir / rel / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, dest)
+                if _digest(dest) != digest:
+                    raise ValueError(f"{job.id}: the artifact {name} changed during copying.")
+            step.log_path = None
+            if "stdout.log" in step.artifacts:
+                log = run_dir / "logs" / f"run{repeat.number}_{step.id}.log"
+                log.parent.mkdir(exist_ok=True)
+                shutil.copyfile(run_dir / rel / "stdout.log", log)
+                step.log_path = log.relative_to(pkg.root).as_posix()
+            repeat.entrypoints[step.id] = step
+        attempt.repeats.append(repeat)
+
+
+def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict[str, Target], passages: Passages,
+             ctx: jobs.JobContext, read_deny: list[Path]) -> None:
     for mapping in spec.mappings:
         if mapping.target_id not in targets:  # disabled targets keep their mappings but do not participate
             continue
@@ -367,7 +455,7 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
             row.update(error_code=(entry.blocker_code if entry else None) or "entrypoint_failed",
                        error_detail=entry.error if entry else "The mapped entrypoint did not run.")
             continue
-        confined = isolation_by_step[entry.id].confined is True
+        confined = repeat.isolation is not None and repeat.isolation.confined is True
         digest = entry.artifacts.get(relative)
         row.update(artifact_sha256=digest, copied_from_workspace=relative in entry.copied_from_workspace)
         status = ctx.stop_status()
@@ -397,14 +485,14 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         if outcome.operand_values is not None:
             row["operand_values"] = outcome.operand_values
         if outcome.operand_artifacts:
-            # the other logs console operands read: checked like the mapped file, and copied from the workspace if any was
+            # Additional tables and console logs count as evidence just like the mapped file.
             row["operand_artifacts"] = {k: entry.artifacts[k] for k in sorted(outcome.operand_artifacts)}
             row["copied_from_workspace"] = row["copied_from_workspace"] or any(k in entry.copied_from_workspace for k in outcome.operand_artifacts)
         if not outcome.ok:
             continue
         target = targets[mapping.target_id]
-        if not _matches_type(target, outcome, mapping):
-            row.update(ok=False, error_code="invalid_extracted_value", error_detail="The extraction does not match the frozen target type.")
+        if problem := _extraction_problem(target, outcome, mapping, passages):
+            row.update(ok=False, error_code="invalid_extracted_value", error_detail=problem)
         elif target.type == "categorical" and outcome.raw_token is not None:
             row["value"] = outcome.raw_token  # e.g. a category code "01" is distinct from "1"
         elif outcome.figure_path is not None and outcome.figure_suffix is not None:
@@ -412,16 +500,26 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
             repeat.figures[mapping.target_id] = (outcome.figure_path, outcome.figure_suffix)
 
 
-def _matches_type(target: Target, outcome: extractor.ExtractionOutcome, mapping: ExtractionMapping) -> bool:
-    if not extractor.compatible(target, mapping):
-        return False
-    if target.type == "figure":
-        return outcome.figure_path is not None
-    if target.type == "table":
-        return outcome.table is not None
-    # A numeric extractor may return a string token (e.g., '<.05'), which the
-    # established comparison layer parses according to the target.
-    return isinstance(outcome.value, (str, int, float)) and not isinstance(outcome.value, bool)
+def _extraction_problem(target: Target, outcome: extractor.ExtractionOutcome, mapping: ExtractionMapping,
+                        passages: Passages | None = None) -> str | None:
+    if problem := extractor.mapping_problem(target, mapping, passages):
+        return problem
+    if outcome.table is not None:
+        actual = f"a table with {shape(outcome.table)}"
+        if target.type == "table":
+            return None
+    elif outcome.figure_path is not None:
+        actual = "a figure"
+        if target.type == "figure":
+            return None
+    elif isinstance(outcome.value, (str, int, float)) and not isinstance(outcome.value, bool):
+        actual = "a scalar"
+        if target.type in ("number", "categorical"):
+            return None
+    else:
+        actual = "no usable value"
+    expected = f"a table with {shape(target.expected)}" if target.type == "table" else f"a {target.type} target"
+    return f"Expected {expected}. {mapping.kind} extracted {actual}."
 
 
 def _publish(pkg: Package, entries: list[dict], repeats: list[Repeat]) -> None:
@@ -452,7 +550,7 @@ def _run_repeat(
     pkg: Package, repeat: Repeat, run_dir: Path, ctx: jobs.JobContext, scratch: Path,
     spec: OriginalCodeSpec, staged: dict[str, str], expected: dict[str, str],
     patched: dict[str, bytes], patches: dict[str, RepairPatch], ordered: list[tuple[EntrypointSpec, str]],
-    targets: dict[str, Target], runtime: dict[str, list[str] | None], pandoc: bool,
+    runtime: dict[str, list[str] | None], pandoc: bool,
     attempt: Attempt, read_deny: list[Path], enforce: bool, allow_unconfined: bool,
 ) -> None:
     workspace = scratch / "workspace"
@@ -490,7 +588,6 @@ def _run_repeat(
     # separate entrypoint. Treat approved edits to those files as upstream.
     shared_patches = {p.id for p in patches.values() if p.target_file not in script_paths}
     _, repeat.isolation = wrap([], [])
-    isolation_by_step = {}
     art_dir = run_dir / "artifacts" / f"run{repeat.number}"
     for ep, source in ordered:
         dest = staged[source]
@@ -544,7 +641,6 @@ def _run_repeat(
                 runtime_paths.append(attempt.python_prefix)
             log_path = run_dir / "logs" / f"run{repeat.number}_{ep.id}.log"
             argv, isolation = wrap(cmd.argv, [*cmd.read_allow, *runtime_paths, *r_libs, *py_lib, *python_paths], log_path)
-            isolation_by_step[ep.id] = isolation
             if repeat.isolation.confined or not isolation.confined:
                 repeat.isolation = isolation
 
@@ -586,10 +682,9 @@ def _run_repeat(
                 raise
         finally:
             record.duration_ms = int((time.monotonic() - started) * 1000)
-    _extract(art_dir, repeat, spec, targets, isolation_by_step, ctx, read_deny)
 
 
-def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated: bool = False) -> Job:
+def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated: bool = False, reuse: Job | None = None) -> Job:
     if runs not in (1, 2):
         raise ValueError("Original-code runs support one run or two independent repeats.")
     with pkg.locked():
@@ -627,6 +722,26 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
         run_dir = pkg.path(f"jobs/{jid}")
         attempt = Attempt(libs=deps.isolated_libs(pkg))
         applied = [p.model_dump(mode="json", exclude={"edits"}, exclude_none=True) for p in approved.values()]
+        execution = canonical_sha256(spec.model_dump(mode="json", exclude={"mappings", "blockers", "suggested_blockers"}))
+        command = _COMMAND
+        if reuse:
+            from .verdict import checked_attempt
+
+            snapshot = evidence.snapshot(pkg)
+            if (not automated or reuse.status != "succeeded" or not isinstance(reuse.result, RunResult)
+                    or reuse.result.runs != runs or reuse.request.get("execution_sha256") != execution
+                    or reuse.result.snapshot is None or reuse.result.snapshot | {original_code.FILE: snapshot[original_code.FILE]} != snapshot
+                    or reuse.result.results_sha256 != evidence.digest(pkg, RESULTS) or reuse.result.applied_patches != applied):
+                raise conflict("mapping_stale", "The code, inputs or outputs changed before extraction. Run the scripts again.")
+            try:
+                prior, _, _ = checked_attempt(pkg, reuse)
+            except (OSError, ValueError, KeyError, TypeError) as err:
+                raise conflict("mapping_stale", "The earlier run's evidence could not be verified. Run the scripts again.") from err
+            enabled = {e.id for e, _ in ordered}
+            if any({e["id"] for e in r["entrypoints"]} != enabled for r in prior["runs"]):
+                raise conflict("mapping_stale", "The recorded entrypoints changed before extraction.")
+            context = reuse.request["code_context"]
+            command = f"Re-extract from {reuse.id}"
 
         def basis() -> tuple[dict[str, str | None], dict[str, str]]:
             """What the checks above read: the run must use the configuration they approved."""
@@ -646,6 +761,9 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                 attempt.commit_before = gitrepo.commit(pkg, f"Before original-code run ({jid})") or gitrepo.head(pkg)
 
         def worker(ctx: jobs.JobContext) -> tuple[JobStatus, int | None]:
+            nonlocal spec
+            if reuse:
+                _reuse_outputs(pkg, reuse, run_dir, attempt, prior, ctx)
             # Only once the run goes ahead (finish then syncs the manifest): a run cancelled while preparing keeps the last outputs.
             with pkg.locked():
                 pkg.path(RESULTS).unlink(missing_ok=True)
@@ -654,23 +772,29 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                     for fig in figs.iterdir():
                         if _regular(fig):
                             fig.unlink(missing_ok=True)
-            runtime, pandoc = _runtime_info()
-            for k in range(1, runs + 1):
-                if ctx.stop_status():
-                    break
-                repeat = Repeat(k)
-                attempt.repeats.append(repeat)
-                stage = staging.empty(pkg)
-                try:
-                    scratch = stage.root / f"reprocrowd-run{k}-scratch"
-                    scratch.mkdir()
-                    _run_repeat(pkg, repeat, run_dir, ctx, scratch, spec, staged, expected, patched, approved, ordered,
-                                targets, runtime, pandoc, attempt, read_deny, enforce, allow_unconfined)
-                finally:
+            if not reuse:
+                runtime, pandoc = _runtime_info()
+                for k in range(1, runs + 1):
+                    if ctx.stop_status():
+                        break
+                    repeat = Repeat(k)
+                    attempt.repeats.append(repeat)
+                    stage = staging.empty(pkg)
                     try:
-                        atomic_write(run_dir / f"extraction_run{k}.json", dump_json(repeat.extraction()))
+                        scratch = stage.root / f"reprocrowd-run{k}-scratch"
+                        scratch.mkdir()
+                        _run_repeat(pkg, repeat, run_dir, ctx, scratch, spec, staged, expected, patched, approved, ordered,
+                                    runtime, pandoc, attempt, read_deny, enforce, allow_unconfined)
                     finally:
                         staging.cleanup(stage)
+            if automated and not ctx.stop_status():
+                spec = _resolve_paths(pkg, spec, attempt, targets)
+            passages = Passages(pkg)
+            for repeat in attempt.repeats:
+                try:
+                    _extract(run_dir / "artifacts" / f"run{repeat.number}", repeat, spec, targets, passages, ctx, read_deny)
+                finally:
+                    atomic_write(run_dir / f"extraction_run{repeat.number}.json", dump_json(repeat.extraction()))
             required = {ep.id for ep, _ in ordered if ep.required}
             records = [r for repeat in attempt.repeats for r in repeat.entrypoints.values()]
             success = any(r.status == "succeeded" for r in records)
@@ -687,7 +811,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
         def finish(job: Job) -> RunResult:
             repeats = attempt.repeats
             latest = repeats[-1] if repeats else Repeat(0)
-            det = original_code.claim_determinism([r.extractions for r in repeats], runs)
+            det = original_code.claim_determinism([r.extractions for r in repeats], runs, run_dir / "artifacts")
             isolations = [r.isolation for r in repeats if r.isolation is not None]
             isolation = next((i for i in isolations if not i.confined), isolations[-1] if isolations else None)
             extraction_file, attempt_file = f"jobs/{jid}/extraction.json", f"jobs/{jid}/attempt.json"
@@ -708,6 +832,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
             finally:
                 results_sha256 = evidence.digest(pkg, RESULTS)
                 atomic_write(pkg.path(attempt_file), dump_json({
+                    "resolved_paths": attempt.resolved_paths, "reextracted_from": reuse.id if reuse else None,
                     "job_id": jid, "status": job.status, "exit_code": job.exit_code, "snapshot": attempt.snapshot,
                     "isolation": isolation.model_dump(mode="json", exclude_none=True) if isolation else None,
                     "environment_snapshot": attempt.environment, "quarantined_preexisting": quarantined, "applied_patches": applied,
@@ -719,7 +844,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                     "results_sha256": results_sha256,
                 }))
             return RunResult(commit_before=attempt.commit_before, commit_after=after, snapshot=attempt.snapshot,
-                             results_file=results_sha256 is not None, results_sha256=results_sha256, command=_COMMAND,
+                             results_file=results_sha256 is not None, results_sha256=results_sha256, command=command,
                              log=job.stdout, log_sha256=evidence.digest(pkg, job.stdout), runs=runs, isolation=isolation,
                              attempt_file=attempt_file, extraction_file=extraction_file, claim_determinism=det,
                              entrypoints=list(latest.entrypoints.values()), quarantined_preexisting=quarantined,
@@ -727,6 +852,8 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                              output_errors=output_errors, output_warnings=output_warnings)
 
         return jobs.start_custom(pkg, jid=jid, type="run", argv=[], stdin="", timeout_s=cfg.run_timeout_s, events_format="text",
-                                 profile=None, request={"track": "original_code", "command": _COMMAND, "runs": runs,
+                                 profile=None, request={"track": "original_code", "command": command, "runs": runs,
+                                                        "ignore_pdf_dates": True,
+                                                        "execution_sha256": execution, "reextracted_from": reuse.id if reuse else None,
                                                         "allow_unconfined": allow_unconfined, "code_context": context},
                                  prepare=prepare, worker=worker, finish=finish)

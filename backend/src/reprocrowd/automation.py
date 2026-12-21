@@ -28,8 +28,9 @@ from .extractions import Scope
 from .package import Package, atomic_write, dump_json
 from .schemas.automation import (DEFAULT_TEMPLATE, AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput,
                                  Mode, Place, Stage, Status)
-from .schemas.comparison import CompareSettings
 from .schemas.common import now
+from .schemas.comparison import CompareSettings
+from .schemas.curation import Target
 from .schemas.jobs import InstallDepsResult, Job, OriginalCodeAssistResult, RunResult, UnavailableDependency
 from .schemas.original_code import COMPOUND_KINDS, OriginalCodeSpec
 
@@ -37,6 +38,7 @@ log = logging.getLogger("reprocrowd.automation")
 
 FILE = "jobs/automation.json"
 MAX_ASSISTS = 3
+MAX_MAPPING_ROUNDS = 2
 
 
 class AutomationRequest(AutomationOptions):
@@ -557,7 +559,7 @@ class _Pass:
         except ValueError as e:
             raise _pause("package_invalid", f"{original_code.FILE} can't be read: {e}", place="original_code")
         confirmed = {x.target_id for x in spec.mappings if x.confirmed_by} if spec else set()
-        targets = {t.id for t in curation.freeze_targets(self.pkg).results}
+        targets = {t.id: t for t in curation.freeze_targets(self.pkg).results}
         self.stage("mappings")
         spec = original_code.load_spec(self.pkg)
         lost = sorted(x.target_id for x in spec.mappings if x.target_id in confirmed and not x.confirmed_by) if spec else []
@@ -582,7 +584,7 @@ class _Pass:
             raise _pause(e.code, f"The run {job.id} ended ({job.status}), but its report could not be written: {e.message}", status="failed",
                          place=PLACES.get(e.code, "run"), run_job=job.id, run_status=job.status)
 
-    def computational_run(self, spec: OriginalCodeSpec | None, targets: set[str]) -> Job:
+    def computational_run(self, spec: OriginalCodeSpec | None, targets: dict[str, Target]) -> Job:
         self.stage("setup")
         scan = discovery.discover(self.pkg)
         if not (scan.executable_entrypoints or scan.unsupported_language_files or (spec and spec.entrypoints)):
@@ -595,20 +597,27 @@ class _Pass:
                 source_bundle={}, author_root=scan.author_root_candidates[0], entrypoints=native,
                 quarantine_preexisting=scan.preexisting_outputs))
         enabled = [e for e in spec.entrypoints if e.enabled]
-        unmapped = targets - {m.target_id for m in spec.mappings}
+        unmapped = targets.keys() - {m.target_id for m in spec.mappings}
         untranslated = translate - {e.ported_from for e in enabled}
         need_setup = not enabled or bool(unmapped or untranslated)
         feedback = original_code_agent.RunFeedback()
-        assists = 0
+        setup_rounds = mapping_rounds = 0
         while True:
+            reuse = feedback.job if feedback.mapping_only else None
             if need_setup or feedback.job:
                 feedback.unavailable = self.install_warnings
                 opts = self.state.options
-                assistant = self.start_job("setup", lambda: original_code_agent.start(
+                assistant = self.start_job("mappings" if reuse else "setup", lambda: original_code_agent.start(
                     self.pkg, profile=opts.agent_profile, model=opts.agent_model, feedback=feedback))
-                assists += 1
+                if reuse:
+                    mapping_rounds += 1
+                else:
+                    setup_rounds += 1
                 self.check_cancel()
                 if assistant.status != "succeeded" or not isinstance(assistant.result, OriginalCodeAssistResult):
+                    if reuse and assistant.status != "interrupted" and reuse.result.snapshot == evidence.snapshot(self.pkg):
+                        self.state.warnings.append(f"Mapping assistant {assistant.id} failed. The last successful run was kept.")
+                        break
                     raise _pause("original_code_blocked", f"Setup assistant {assistant.id} {assistant.status}: {assistant.error or 'see its log'}",
                                  place="original_code", status="failed", job=assistant.id)
                 feedback.rejected = assistant.result.rejected
@@ -617,33 +626,52 @@ class _Pass:
                 staged = original_code.staging_map(self.pkg, spec)
                 if not any(e.enabled and original_code.resolve_script(staged, e) not in translate for e in spec.entrypoints):
                     reason = next((b.detail for b in spec.suggested_blockers if b.code == "unsupported_language" and b.detail.strip()), None)
-                    if not reason and assists < MAX_ASSISTS:
+                    if not reuse and not reason and setup_rounds < MAX_ASSISTS:
                         feedback.failures.append("No enabled entrypoint. Translate the script or explain why translation failed.")
                         continue
                     raise _pause("original_code_blocked", reason or "The assistant could not configure a runnable script.",
                                  place="original_code", job=assistant.id)
                 # A suggestion alone does not change the launch basis. Keep the existing evidence.
                 if feedback.job and isinstance(feedback.job.result, RunResult) and feedback.job.result.snapshot == evidence.snapshot(self.pkg):
-                    if feedback.rejected and assists < MAX_ASSISTS:
+                    if feedback.rejected and (mapping_rounds < MAX_MAPPING_ROUNDS if reuse else setup_rounds < MAX_ASSISTS):
                         continue
                     self.state.warnings.append("The setup assistant made no further changes. Some scripts or extractions remain unresolved.")
-                    return feedback.job
-            self.dependencies(deps.missing(self.pkg))
-            job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True))
+                    break
+            if not reuse:
+                self.dependencies(self.consent())
+            job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True, reuse=reuse))
             if job.status in ("cancelled", "interrupted"):
                 raise _pause("run_stopped", f"The run {job.id} was {job.status}. No report was written.",
                              status="cancelled" if job.status == "cancelled" else "failed", place="run", job=job.id)
+            if reuse and job.status != "succeeded":
+                raise _pause("run_failed", f"Could not extract again from {reuse.id}. {job.error or 'See the job log.'}",
+                             status="failed", place="run", job=job.id, error=job.error)
             if not isinstance(job.result, RunResult) or not job.result.entrypoints:
                 raise _pause("run_failed", f"The run {job.id} ended ({job.status}) before any author scripts ran. {job.error or ''}",
                              status="failed", place="run", job=job.id, error=job.error)
             current = original_code_agent.run_feedback(self.pkg, job, targets)
-            if not current.failures or assists >= MAX_ASSISTS:
-                if current.failures:
-                    self.state.warnings.append(f"Reached the limit of {MAX_ASSISTS} setup calls. Some scripts or extractions still failed.")
-                return job
             current.rejected = feedback.rejected
             current.ai_ports = feedback.ai_ports
             feedback = current
+            if not current.mapping_only and job.status == "succeeded" and setup_rounds >= MAX_ASSISTS:
+                # Optional scripts may still have failed. Give the surviving outputs their own mapping budget.
+                if not reuse:
+                    self.state.warnings.append("A script still failed after the setup assistant reached its limit.")
+                current.mapping_only = True
+            if current.mapping_only:
+                if not current.unread:
+                    return job
+                if mapping_rounds >= MAX_MAPPING_ROUNDS:
+                    self.state.warnings.append(f"Reached the limit of {MAX_MAPPING_ROUNDS} mapping rounds.")
+                    break
+            elif not current.failures or setup_rounds >= MAX_ASSISTS:
+                if current.failures:
+                    self.state.warnings.append(f"Reached the limit of {MAX_ASSISTS} setup assistant calls. Some scripts still failed.")
+                return job
+        if feedback.job.status == "succeeded" and feedback.unread:
+            n = len(feedback.unread)
+            self.state.warnings.append(f"The code ran, but {n} result{'' if n == 1 else 's'} could not be read from its output.")
+        return feedback.job
 
 
 PLACES: dict[str, Place] = {

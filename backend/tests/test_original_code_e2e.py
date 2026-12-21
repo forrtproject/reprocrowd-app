@@ -224,15 +224,18 @@ def test_wide_table_maps_to_stacked_estimates_and_standard_errors(confined, pkg_
                 confirmed_by="LW"),
         mapping("T003", artifact_relpath="res.csv", kind="table_cells",
                 selector=selector | {"cells": selector["cells"][:-1] + [[{"row": "treatment", "col": "se"}]]}, confirmed_by="LW"),
-        mapping("T004", artifact_relpath="res.csv", kind="table_cells", selector=selector, confirmed_by="LW"),
         mapping("T005", artifact_relpath="res.csv", kind="table_cells", selector=selector, confirmed_by="LW"),
         mapping("T006", artifact_relpath="res.csv", kind="table_cells", selector=selector | {"model_header_columns": []}, confirmed_by="LW"),
     ])
+    draft = confined.get(url + "/original-code").json()
+    draft["mappings"].append(mapping("T004", artifact_relpath="res.csv", kind="table_cells", selector=selector))
+    refused = confined.put(url + "/original-code", json=draft)
+    assert refused.status_code == 422 and "selected grid is blank" in refused.text
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
     assert [(c["status"], c["blocker_code"]) for c in v["claims"]] == [
         ("verified_within_rounding", None), ("unverifiable_blocked", "incomplete_table_extraction"),
-        ("failed_verification", None), ("unverifiable_blocked", "invalid_extracted_value"),
+        ("failed_verification", None), ("unverifiable_blocked", "no_mapping"),
         ("unverifiable_blocked", "incomplete_table_extraction"),
         ("unverifiable_blocked", "incomplete_table_extraction"),
     ]

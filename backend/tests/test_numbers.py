@@ -353,7 +353,7 @@ def test_output_thresholds_are_not_measurements(observed):
         {"id": "T002", "table": [[observed, "=.05"]]},
         {"id": "T003", "value": observed},
     ]}, CompareSettings())
-    assert result.policy == "reprocrowd-compare/9"
+    assert result.policy == "reprocrowd-compare/10"
     assert result.summary == {"unparsable": 2, "match": 1}
     assert len(result.output_errors) == 2
     assert all("bound or approximation" in error for error in result.output_errors)
@@ -445,6 +445,68 @@ def _table(expected, table, st=None, layout=None):
     return t, compare_target(t, OutputResult(id="T001", table=table), st or CompareSettings(), table_layout=layout)
 
 
+def test_combined_cells_compare_in_order_at_each_printed_precision():
+    from reprocrowd.verdict import table_facts
+
+    expected = [["Term", "Estimate", "Test"], ["A", ".53 [.33, .68]***", "−3.0 (p < .05)"]]
+    output = [["Term", "Estimate", "Test"], ["A", "0.5291 (0.3310, 0.6826)", "-3.01 [0.049]"]]
+    t, row = _table(expected, output)
+    assert (row.status, row.matched, row.total) == ("match", 2, 2)
+    assert [p.quantum for p in row.cells[1][1].parts] == [-2, -2, -2]
+    assert table_facts(t, OutputResult(id=t.id, table=output)) == (None, "match", "rounded", True)
+    output[1][1] = "0.5291 [0.6826, 0.3310]"
+    _, row = _table(expected, output)
+    assert (row.status, row.matched, row.total) == ("deviation", 1, 2)
+    assert [p.status for p in row.cells[1][1].parts] == ["match", "deviation", "deviation"]
+    output[1][1] = "0.5291 [0.3310]"
+    _, row = _table(expected, output)
+    assert (row.status, row.matched, row.total) == ("deviation", 1, 2)
+    assert "1 combined cell differs (row 2, column 2)" in row.reproduced_text and "text cell" not in row.reproduced_text
+    output[1][2] = "-3.01 (p < .05)"
+    assert _table(expected, output)[1].status == "unparsable"
+
+
+@pytest.mark.parametrize(("actual", "status"), [
+    (None, "missing"), ("", "missing"), ("0.5291 [0.3310]", "deviation"),
+    ("unreadable", "deviation"), (0.5291, "deviation"), ("0.5291 [0.3310, 0.87]", "deviation"),
+])
+def test_failed_combined_result_counts_once_but_unchecked_cell_stays_out(actual, status):
+    from reprocrowd.schemas.original_code import TableCellsSelector
+
+    layout = TableCellsSelector(cells=[[{"row": 0, "col": 0}, {"row": 0, "col": 1}, None]],
+                                not_checked=[{"row": 0, "col": 2, "reason": "SE missing"}])
+    _, row = _table([["3.1", ".53 [.33, .68]", "572 (22)"]], [[3.1, actual, None]], layout=layout)
+    assert [c.status for c in row.cells[0]] == ["match", status, "not_checked"]
+    assert (row.status, row.matched, row.total) == ("deviation", 1, 2)
+    assert "1/2 numeric cells match" in row.reproduced_text
+
+
+def test_absent_tables_and_missing_combined_cells_count_each_result_once():
+    expected = [["Term", "Mean (SE)", "Estimate [CI]"], ["Reading", "572 (22)", ".53 [.33, .68]"]]
+    target, complete = _table(expected, expected)
+    absent = compare_target(target, None, CompareSettings())
+    assert complete.total == absent.total == 2 and absent.matched == 0
+    assert "0/2 numeric cells match" in absent.reproduced_text
+    _, partial = _table(expected, [expected[0], ["Writing", None, ".53 [.33, .68]"]])
+    assert (partial.matched, partial.total) == (1, 2)
+    assert "1 combined cell is missing (row 2, column 2)" in partial.reproduced_text
+    assert "1 text cell differs (row 2, column 1)" in partial.reproduced_text
+
+
+def test_compact_intervals_are_numeric_and_numbered_label_differences_are_disclosed():
+    _, row = _table([["Group 1 vs Group 2", ".53 [.33,.68]***"]], [["Arm 1 vs Arm 2", "0.5291 [0.3310,0.6826]"]])
+    assert (row.status, row.matched, row.total) == ("match", 1, 1) and "label differs" in row.note
+    assert row.cells[0][0].status == "deviation" and "parts" not in row.cells[0][0].model_dump(mode="json")
+    assert len(row.cells[0][1].parts) == 3
+
+
+def test_all_numbers_can_match_when_a_label_is_wrong_or_missing():
+    for label in ("Other", None):
+        _, row = _table([["Label", "Mean"], ["Reading", "5.4"]], [["Label", "Mean"], [label, "5.412"]])
+        assert row.status == ("match" if label else "deviation") and "1/1 numeric cells match" in row.reproduced_text
+        assert "text cell" in row.reproduced_text and "row 2, column 1" in row.reproduced_text
+
+
 def test_the_verdict_reads_parenthesized_cells_and_approximate_values_like_the_comparison():
     from reprocrowd.verdict import number_basis, table_facts
     t, row = _table([["Term", "SE"], ["A", "(0.07)"]], [["Term", "SE"], ["A", "(0.067962)"]])
@@ -466,11 +528,11 @@ def test_parenthesized_numbers_in_an_omitted_row_or_column_are_missing():
     assert row.status == "deviation" and (row.matched, row.total) == (2, 4)
 
 
-def test_parenthesized_pairs_and_integer_labels_stay_text():
+def test_parenthesized_pairs_count_as_combined_results_but_integer_labels_stay_text():
     with pytest.raises(ValueError):
         parse_printed("1, 234")
     _, row = _table([["Term", "df", "CI"], ["A", "(1, 234)", "(-2, 100)"]], [["Term", "df", "CI"], ["A", "(1234)", "(-2100)"]])
-    assert row.status == "deviation" and row.total == 0
+    assert (row.status, row.matched, row.total) == ("deviation", 0, 2)
     _, row = _table([["", "DV: Y", "DV: Y"], ["", "(1)", "(2)"], ["X", "0.42", "0.40"], ["", "(0.07)", "(0.10)"]],
                     [["", "DV: Y", "DV: Y"], ["", "(1.4)", "(2)"], ["X", "0.42", "0.40"], ["", "(0.07)", "(0.10)"]])
     assert (row.matched, row.total) == (4, 4) and row.cells[1][1].status == "deviation"

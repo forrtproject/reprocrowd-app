@@ -21,19 +21,24 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from functools import lru_cache
+from html import unescape
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lxml import etree, html
 from pydantic import ValidationError
 
-from . import sandbox
+from . import sandbox, table_layout
 from .drivers import driver_path
+from .errors import ApiError
 from .schemas.curation import Target
 from .numbers import Printed, parse_printed, printed_interval
 from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
-                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellsSelector,
+                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellParts, TableCellsSelector, TableSource,
                                     anchored_line_regex, console_selections, predicate_number)
+
+if TYPE_CHECKING:
+    from .extractions import Passages
 
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_CELLS = 1_000_000
@@ -53,7 +58,7 @@ class ExtractionOutcome:
     figure_suffix: str | None = None
     raw_token: str | None = None
     operand_values: list[tuple[str, str]] | None = None
-    #: other artifacts of the step that console operands read: relative path → sha256 hex
+    #: other artifacts of the step read by the selector: relative path → sha256 hex
     operand_artifacts: dict[str, str] | None = None
     #: [low, high] as decimal strings: the value is known only to its printed precision (a console print or a derived value)
     interval: list[str] | None = None
@@ -158,62 +163,196 @@ def _unsigned(*labels: object) -> bool:
     return False
 
 
-def _unsigned_selector(mapping: ExtractionMapping) -> bool:
+def _unsigned_selector(mapping: ExtractionMapping, check: Callable[..., bool] = _unsigned) -> bool:
     selector = mapping.selector
     if mapping.kind == "json_pointer":
         pointer = selector.get("pointer")
-        return isinstance(pointer, str) and _unsigned(*pointer.split("/"))
+        return isinstance(pointer, str) and check(*pointer.split("/"))
     if mapping.kind == "rds_path":
         steps = selector.get("path", selector.get("steps"))
-        return isinstance(steps, list) and any(_unsigned(step, step.get("row"), step.get("col"))
+        return isinstance(steps, list) and any(check(step, step.get("row"), step.get("col"))
                                                for step in steps if isinstance(step, Mapping))
-    return _unsigned(_selector_axis(selector, "col"), _selector_axis(selector, "row"))
+    return check(_selector_axis(selector, "col"), _selector_axis(selector, "row"))
 
 
-def compatible(target: Target, mapping: ExtractionMapping) -> bool:
-    """Can this selector produce the frozen target's shape? Actual values still need a run."""
+def absolute_column(mapping: ExtractionMapping) -> bool:
+    """A magnitude already selected from the output needs no sign transformation."""
+    if mapping.kind not in {"csv_cell", "tsv_cell", "xlsx_cell", "html_table"}:
+        return False
+    try:
+        col = _selector_axis(mapping.selector, "col")
+    except _ExtractionError:
+        return False
+    if isinstance(col, Mapping):
+        col = col.get("key", col.get("label"))
+    return isinstance(col, str) and bool(re.match(r"^(?:abs|absolute)[_ .-]", col.strip(), re.I))
+
+
+_UNDIRECTED = re.compile(r"\b(?:differ(?:s|ed)? by|(?:difference|gap) (?:of|between|in|was|is)|absolute difference)\b", re.I)
+_CLAUSE = re.compile(r";|,\s+|\b(?:whereas|while|but|yet)\b", re.I)
+_AND = re.compile(r"\band\b", re.I)
+_LIST_GAP = re.compile(r"\s*(?:%|(?:percentage )?points?)?\s*(?:,|,?\s*\band\b)\s*", re.I)
+_P_NOTE = re.compile(r"\(\s*(?:(?:both|all)\s+)?ps?\s*[<=>≤≥]+\s*\d*\.?\d+\s*\)", re.I)
+_DIRECTION = re.compile(r"\b(?:high(?:er|est)|low(?:er|est)|greater|less|more|fewer|larger|smaller|better|worse|minus|"
+                        r"above|below|positive|negative|increase\w*|decrease\w*|exceed\w*|declin\w*|reduc\w*|rise|fell|"
+                        r"chang(?:e[ds]?|ing)|from|(?:pre|before|baseline|start|initial|time \w+|T\d+) to|"
+                        r"subtract\w*|relative to|versus|vs|gain\w*|loss\w*|drop\w*|rose|fall\w*)\b|[<>≤≥−]|\w\s+[-–]\s+\w|\b\w[-–]\w\b"
+                        r"|(?<!\w)[+–—-]\s*\.?\d", re.I)
+_NOT_ESTIMATE = re.compile(r"\b(?:p|F|t|z|SE|SD|df|CI|interval|bound\w*|upper|lower|low|high|LL|UL|lcl|ucl|lwr|upr|limit\w*|statistic|"
+                           r"ratio|variance|standard (?:error|deviation)|std err|percentile|quantile)\b", re.I)
+
+
+def _not_estimate(*labels: object) -> bool:
+    names = (label.get("key", label.get("label")) if isinstance(label, Mapping) else label for label in labels)
+    return _unsigned(*labels) or any(_NOT_ESTIMATE.search(name.replace("_", " ")) for name in names if isinstance(name, str))
+
+
+def _cited_text(target: Target, passages: Passages) -> str:
+    """Read refs in order. A journal footer and running title can interrupt a list at a page break."""
+    parts = []
+    for ref in target.refs:
+        part = " ".join(passages.text(ref).split())
+        if parts and "|" in parts[-1]:
+            # Require a publication identifier and page marker before removing anything.
+            footer = re.search(r"(?<=\d)\s+([^\d]{1,100}\(.{1,15}?\).{0,100}?)\b10\.\d{4,9}/\S+\s*\|\s*\d+$", parts[-1])
+            title = re.match(r"^(?:[^\d]{1,100}?\s+)?(?=and\s+\.?\d)", part, re.I)
+            if footer and title and not _DIRECTION.search(footer[1] + " " + title[0]):
+                parts[-1], part = parts[-1][:footer.start()], part[title.end():]
+        parts.append(part)
+    return " ".join(parts).strip()
+
+
+def unclear_sign(target: Target, mapping: ExtractionMapping, passages: Passages) -> bool:
+    """A sign-only mismatch can be unresolved, never verified, on this evidence."""
+    if mapping.direction or not target.printed or target.printed.startswith(("+", "-")):
+        return False
+    try:
+        if _unsigned(target.role, target.description, target.unit) or _unsigned_selector(mapping):
+            return False
+        text = _P_NOTE.sub("", _cited_text(target, passages)).strip()
+    except (ApiError, OSError, ValueError):
+        return False
+    return bool(text) and not _DIRECTION.search(text)
+
+
+def _value_clauses(text: str, value: Decimal) -> list[str]:
+    """Locate the claim by its printed number alone, without consulting the code's output.
+
+    Split only between numbers. Keep qualifiers like 'A was higher, corresponding to a difference of ...'.
+    """
+    clauses = []
+    start = end = 0
+    found = False
+    directional = _DIRECTION.search(text)
+    for left, right, number in table_layout.numbers_in(text):
+        if end and _LIST_GAP.fullmatch(text, end, left):
+            # A bare coordinated number shares both the cue and any directional qualification.
+            if directional and (found or number == value):
+                return [text]
+        elif end and (boundary := _CLAUSE.search(text, end, left) or _AND.search(text, end, left)):
+            if found:
+                clauses.append(text[start:boundary.start()])
+            start, found = boundary.end(), False
+        found |= number == value
+        end = right
+    if found:
+        clauses.append(text[start:])
+    return clauses
+
+
+def undirected_wording(target: Target, mapping: ExtractionMapping, passages: Passages | None) -> str | None:
+    """Return only a fixed, number-free cue. Neither the passage nor a reason based on its contents goes to the agent."""
+    if (target.type != "number" or target.comparator not in (None, "=", "~") or mapping.reversed_contrast
+            or (target.role or "point").casefold() not in {"point", "estimate", "difference", "mean_difference", "coefficient"}
+            or _not_estimate(target.description, target.unit)):
+        return None
+    try:
+        if _unsigned_selector(mapping, _not_estimate):
+            return None
+        text = _cited_text(target, passages) if passages else ""
+    except (ApiError, OSError, ValueError):
+        return None
+    if text:
+        value = Decimal(target.printed or str(target.expected)).copy_abs()
+        sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z])", _P_NOTE.sub("", text))
+        clauses = [clause for sentence in sentences for clause in _value_clauses(sentence, value)]
+    else:
+        # A parenthetical list of the two groups in a description does not specify a subtraction order.
+        clauses = [re.sub(r"\([^()]*\)", lambda m: re.sub(r"\b(?:vs|versus)\b", "", m[0], flags=re.I), target.description)]
+    wording = None
+    for clause in clauses:
+        clause = " ".join(clause.split())
+        cue = _UNDIRECTED.search(clause)
+        if not cue or _DIRECTION.search(clause) or _not_estimate(clause):
+            return None  # including conflicting uses of the same printed number
+        if cue[0].casefold().endswith(" in") and not re.search(r"\b(?:between|among|of)\b", clause[cue.end():], re.I):
+            return None
+        wording = cue[0]
+    return wording
+
+
+def compatible(target: Target, mapping: ExtractionMapping, passages: Passages | None = None) -> bool:
+    return mapping_problem(target, mapping, passages) is None
+
+
+def mapping_problem(target: Target, mapping: ExtractionMapping, passages: Passages | None = None) -> str | None:
+    """Admission and run diagnostics can reach the assistant. Report structure, never the printed answers."""
     kind = mapping.kind
-    if rev := mapping.reversed_contrast:
-        if target.type != "number" or _unsigned(target.role, getattr(target, "description", ""), rev.code_label, rev.paper_wording):
-            return False
-        try:
-            if _unsigned_selector(mapping):
-                return False
-        except _ExtractionError:
-            return False
-    if kind == "figure_file":
-        return target.type == "figure"
-    if kind == "categorical_predicate":
-        return target.type == "categorical"
-    if kind == "derived_value":
-        return target.type == "number"
+    mismatch = f"A {target.type} target cannot use {kind}." + (" Use figure_file." if target.type == "figure" else "")
+    try:
+        if direction := mapping.undirected_difference:
+            wording = undirected_wording(target, mapping, passages)
+            if not wording or wording.casefold() != direction.paper_wording.casefold():
+                return "The wording and labels must establish a difference without direction for a signed point estimate."
+        if rev := mapping.reversed_contrast:
+            if (target.type != "number" or _unsigned(target.role, getattr(target, "description", ""), rev.code_label, rev.paper_wording)
+                    or _unsigned_selector(mapping)):
+                return "Reverse only signed estimates, t, z or interval limits with compatible labels."
+        if kind == "html_table" and not _html_cell(mapping.selector):
+            return None if target.type == "table" else mismatch
+    except _ExtractionError:
+        return f"Invalid row or column selection for {kind}."
     if kind == "table_cells":
         if target.type != "table":
-            return False
+            return mismatch
         selector = TableCellsSelector.model_validate(mapping.selector)
         expected = [row[int(selector.omit_row_labels):] for row in target.expected[int(selector.omit_header):]]
-        # a cell the code doesn't produce must be one the manuscript prints: leaving out a blank cell hides nothing and says nothing
-        if (not any(cell.strip() for row in expected for cell in row) or list(map(len, selector.cells)) != list(map(len, expected))
-                or not all(expected[x.row][x.col].strip() for x in selector.not_produced)):
-            return False
+        if list(map(len, selector.cells)) != list(map(len, expected)):
+            first = next((f" Grid row {i} needs {len(e)} slots, received {len(c)}."
+                          for i, (e, c) in enumerate(zip(expected, selector.cells), 1) if len(e) != len(c)), "")
+            return (f"Expected {table_layout.shape(expected)} after header and row label omissions. "
+                    f"The cells grid has {table_layout.shape(selector.cells)}.{first} Include blank slots.")
+        if not any(cell.strip() for row in expected for cell in row):
+            return "The selected grid is blank. Check omit_header and omit_row_labels."
+        for x in selector.not_produced:
+            if not expected[x.row][x.col].strip():
+                return f"Blank slot ({x.row}, {x.col}) cannot be listed in not_produced."
+        for x in selector.not_checked:
+            if not any(table_layout.numbers_in(expected[x.row][x.col])):
+                return f"Only printed numeric results with missing parts or ambiguous sources can be not_checked. Check slot ({x.row}, {x.col})."
         for i, row in enumerate(selector.cells, int(selector.omit_header)):
             for j, address in enumerate(row, int(selector.omit_row_labels)):
+                if isinstance(address, TableCellParts):
+                    count = len(table_layout.combined_tokens(target.expected[i][j]))
+                    if len(address.parts) != count:
+                        return (f"Paper row {i + 1}, column {j + 1} needs {count} parts, received {len(address.parts)}."
+                                if count else f"Paper row {i + 1}, column {j + 1} is not a combined numeric cell. Use a single address.")
+                    continue
                 if address and (rev := address.reversed_contrast):
                     header = target.expected[0][j] if i and j < len(target.expected[0]) else None
                     label = target.expected[i][0] if j else None
-                    if _unsigned(address.col, address.row, header, label, rev.code_label, rev.paper_wording):
-                        return False
-        return True
-    if kind in {"csv_table", "tsv_table", "xlsx_table"}:
-        return target.type == "table"
-    if kind == "html_table":
-        try:
-            if not _html_cell(mapping.selector):
-                return target.type == "table"
-        except _ExtractionError:
-            return False
+                    axes = (address.col, address.row) if isinstance(address, CellAddress) else ()
+                    if _unsigned(*axes, header, label, rev.code_label, rev.paper_wording):
+                        return f"Cannot reverse an unsigned statistic at paper row {i + 1}, column {j + 1}."
+        return None
+    required = {"figure_file": "figure", "categorical_predicate": "categorical", "derived_value": "number",
+                "csv_table": "table", "tsv_table": "table", "xlsx_table": "table"}.get(kind)
+    if required:
+        return None if target.type == required else mismatch
     # An RDS path can resolve to a scalar or a table. JSON pointers only publish scalar values.
-    return target.type in {"number", "categorical"} or (kind == "rds_path" and target.type == "table")
+    if target.type in {"number", "categorical"} or (kind == "rds_path" and target.type == "table"):
+        return None
+    return mismatch
 
 
 def _index(selection: Any, keys: Sequence, *, axis: str, skip_label: bool = False) -> int:
@@ -261,9 +400,15 @@ def _table_keys(grid: list[list[str | None]], header: bool, row_labels: bool) ->
     return row_keys, col_keys
 
 
-def _cell_token(grid: list[list[str | None]], row: Any, col: Any, keys: tuple[list, list], header: bool) -> str:
+def _cell_token(grid: list[list[str | None]], row: Any, col: Any, keys: tuple[list, list], header: bool,
+                seen: set[tuple[int, int]] | None = None) -> str:
     r = _index(row, keys[0], axis="row", skip_label=header)
     c = _index(col, keys[1], axis="column")
+    if seen is not None:
+        # A label and an index can address the same cell despite passing static validation.
+        if (r, c) in seen:
+            raise _ExtractionError("invalid_selector", "Each part must read a different source cell.")
+        seen.add((r, c))
     token = grid[r][c] if c < len(grid[r]) else None
     if token is None:
         raise _ExtractionError("missing_match", "The selected table cell has no cached value.")
@@ -450,19 +595,52 @@ def _show(o: _Operand) -> str:
 
 
 def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredicateSelector | DerivedValueSelector,
-                    console: Callable[[ConsoleSelection], str] | None = None) -> dict[str, Any]:
-    """Cells of the mapping's CSV/TSV (parsed only if a cell is read) and, for predicates and derived values, console values."""
-    parsed: list = []
+                    console: Callable[[ConsoleSelection], str] | None = None, *, primary: str = "",
+                    read_artifact: Callable[[str], bytes] | None = None) -> dict[str, Any]:
+    """Each table is identified by its file and, for HTML, its zero-based index."""
+    parsed = {}
 
-    def read(cell: CellAddress) -> str:
-        if not parsed:
-            grid = _delimited(data, selector.format)
-            parsed.append((grid, _table_keys(grid, selector.header, selector.row_labels)))
-        grid, keys = parsed[0]
-        return _cell_token(grid, cell.row, cell.col, keys, selector.header)
+    def read(cell: CellAddress | ConsoleOperand, seen: dict | None = None) -> str:
+        if isinstance(cell, ConsoleOperand):
+            if console is None:
+                raise _ExtractionError("invalid_selector", "A console source needs the step's logs.")
+            return console(cell.console)
+        path = (cell.artifact_relpath if isinstance(cell, TableSource) else None) or primary
+        index = cell.table_index if isinstance(cell, TableSource) else None
+        if isinstance(cell, TableSource) and index is None and _is_html(path):
+            index = 0
+        key = path, index
+        if key not in parsed:
+            if path != primary and not read_artifact:
+                raise _ExtractionError("artifact_missing", "No source for the additional table.")
+            content = data if path == primary else read_artifact(path)
+            fmt = selector.format
+            if path != primary and Path(path).suffix.lower() in {".tsv", ".csv"}:
+                fmt = Path(path).suffix.lower()[1:]
+            grid = _html_grid(content, {"table_index": index}) if index is not None else _delimited(content, fmt)
+            parsed[key] = grid, _table_keys(grid, selector.header, selector.row_labels)
+        grid, keys = parsed[key]
+        return _cell_token(grid, cell.row, cell.col, keys, selector.header, seen.setdefault(key, set()) if seen is not None else None)
 
     if isinstance(selector, TableCellsSelector):
-        return {"table": [[_number(read(cell)) if cell is not None else None for cell in row] for row in selector.cells]}
+        def result(cell: CellAddress | ConsoleOperand | TableCellParts | None) -> Cell:
+            if not isinstance(cell, TableCellParts):
+                return _number(read(cell)) if cell is not None else None
+            # Keep full decimal precision and unambiguous boundaries in the ordinary string output cell.
+            tokens = []
+            seen = {}
+            for index, part in enumerate(cell.parts, 1):
+                token = read(part, seen).strip()
+                if token.startswith("(") and token.endswith(")"):
+                    token = token[1:-1]
+                try:
+                    number = parse_printed(token)
+                except ValueError as exc:
+                    raise _ExtractionError("invalid_extracted_value", f"Part {index} must supply one numeric value.") from exc
+                tokens.append((number.comparator or "") + number.token)
+            return ", ".join(tokens)
+
+        return {"table": [[result(cell) for cell in row] for row in selector.cells]}
 
     derived = isinstance(selector, DerivedValueSelector)
 
@@ -772,6 +950,10 @@ def _regex_worker(selector: dict, log: str) -> dict:
     if token is _MISSING or token is None:
         raise _ExtractionError("missing_match", "The log regex did not capture a value." if spec.after is None
                                else "No line after the anchor matched the log regex.")
+    return _printed_result(token)
+
+
+def _printed_result(token: str) -> dict:
     result = {"value": _number(token), "raw_token": token}
     if (printed := _measured(token)) is not None:  # a printed number stands for every value that rounds to it
         result["interval"] = _interval(*_rounded(printed))
@@ -801,11 +983,16 @@ def _run_regex(mode: str, payload: list, run_process: Callable | None) -> dict:
     return json.loads(result.stdout)
 
 
-def _log(data: bytes, selector: Mapping, run_process: Callable | None) -> dict[str, Any]:
+def _is_html(path: str) -> bool:
+    return Path(path).suffix.lower() in {".htm", ".html"}
+
+
+def _log(data: bytes, selector: Mapping, run_process: Callable | None, relative: str) -> dict[str, Any]:
     payload = _run_regex("--regex", [dict(selector), data.decode("utf-8-sig")], run_process)
     if "error_code" in payload:
         raise _ExtractionError(payload["error_code"], payload["error_detail"])
-    return payload
+    # Match the actual source line, then decode only the captured text.
+    return _printed_result(unescape(payload["raw_token"])) if _is_html(relative) else payload
 
 
 def _console_values(selections: Sequence[ConsoleSelection], read: Callable[[str], bytes], run_process: Callable | None) -> dict[str, str]:
@@ -821,7 +1008,7 @@ def _console_values(selections: Sequence[ConsoleSelection], read: Callable[[str]
         for selection, result in zip(unique, payload["results"], strict=True):
             if "error_code" in result:
                 raise _ExtractionError(result["error_code"], f"{relative}: {result['error_detail']}")
-            tokens[_console_key(selection)] = result["raw_token"]
+            tokens[_console_key(selection)] = unescape(result["raw_token"]) if _is_html(relative) else result["raw_token"]
     return tokens
 
 
@@ -909,6 +1096,46 @@ def _rds(data: bytes, steps: Any, run_process: Callable | None, read_deny: Seque
         return result
 
 
+def pdf_repeat_digest(artifacts: Path, run: int, entry: dict) -> bytes | None:
+    """Ignore only literal dates in a plain PDF document information dictionary.
+
+    Never rewrite a PDF or search page content for matching strings. Unfamiliar layouts
+    (including compressed objects) fall back to the existing byte-for-byte comparison.
+    """
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+
+    try:
+        rel = f"run{run}/{entry['entrypoint']}/{entry['artifact_relpath']}"
+        _, data = _artifact(artifacts, rel, MAX_ARTIFACT_BYTES)
+        if not data.startswith(b"%PDF-") or "sha256:" + hashlib.sha256(data).hexdigest() != entry["figure_sha256"]:
+            return None
+        reader = PdfReader(io.BytesIO(data), strict=True)
+        ref = reader.trailer.raw_get("/Info")
+        offset = reader.xref[ref.generation][ref.idnum]
+        info = data[offset:offset + 65536]
+        header = re.match(rb"%d\s+%d\s+obj\s*<<" % (ref.idnum, ref.generation), info)
+        if not header:
+            return None
+        pos = header.end()
+        masked = bytearray(info)
+        field = re.compile(rb"\s*/(\w+)\s*\(((?:\\.|[^\\()])*)\)")
+        while item := field.match(info, pos):
+            pos = item.end()
+            if item[1] in (b"CreationDate", b"ModDate"):
+                date = re.sub(rb"\\([0-3][0-7]{2})", lambda m: bytes([int(m[1], 8)]), item[2])
+                if re.fullmatch(rb"D:\d{14}(?:Z|[+-]\d\d'?\d\d'?)?", date):
+                    masked[item.start(2):item.end(2)] = b"0" * len(item[2])
+        if not re.match(rb"\s*>>\s*endobj\b", info[pos:]) or masked == info:
+            return None
+        digest = hashlib.sha256(data[:offset])
+        digest.update(masked)
+        digest.update(data[offset + len(info):])
+        return digest.digest()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, PdfReadError):
+        return None
+
+
 def _figure(data: bytes) -> str:
     if data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) or (
         len(data) >= 16 and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
@@ -952,8 +1179,8 @@ def extract(
 
     The mapping declares artifact_relpath, kind and a selector object. Table
     indices are zero-based physical positions, including any label row and column.
-    RDS steps follow R's one-based indexing. Log regexes match whole lines. Console operands of a compound mapping may read
-    other logs of the same step; ``artifact_hashes`` (relative path → sha256 hex) then holds their verified hashes.
+    RDS steps follow R's one-based indexing. Log regexes match whole lines. Compound mappings can read other tables
+    and logs from the same step. ``artifact_hashes`` maps each relative path to its verified sha256 hex digest.
     """
     digest = None
     try:
@@ -982,20 +1209,21 @@ def extract(
                 raise _ExtractionError("invalid_selector", str(error)) from error
             others: dict[str, str] = {}
 
-            def read_log(log_relative: str) -> bytes:
-                if log_relative == relative:
+            def read_artifact(name: str) -> bytes:
+                if name == relative:
                     return data
-                expected = None if artifact_hashes is None else artifact_hashes.get(log_relative)
+                expected = None if artifact_hashes is None else artifact_hashes.get(name)
+                what = "table" if kind == "table_cells" else "log"
                 if artifact_hashes is not None and expected is None:
-                    raise _ExtractionError("artifact_missing", f"No fresh log {log_relative!r} was copied for this step.")
-                _, log_data = _artifact(Path(artifacts_dir), log_relative, max_file_size)
-                others[log_relative] = hashlib.sha256(log_data).hexdigest()
-                if expected is not None and others[log_relative] != expected:
-                    raise _ExtractionError("artifact_hash_mismatch", f"The log {log_relative!r} differs from its verified inventory hash.")
-                return log_data
+                    raise _ExtractionError("artifact_missing", f"No fresh {what} {name!r} was copied for this step.")
+                _, content = _artifact(Path(artifacts_dir), name, max_file_size)
+                others[name] = hashlib.sha256(content).hexdigest()
+                if expected is not None and others[name] != expected:
+                    raise _ExtractionError("artifact_hash_mismatch", f"The {what} {name!r} differs from its verified inventory hash.")
+                return content
 
-            tokens = _console_values(selections, read_log, run_process) if selections else {}
-            result = _compound_table(data, validated, lambda x: tokens[_console_key(x)])
+            tokens = _console_values(selections, read_artifact, run_process) if selections else {}
+            result = _compound_table(data, validated, lambda x: tokens[_console_key(x)], primary=relative, read_artifact=read_artifact)
             if others:
                 result["operand_artifacts"] = others
         elif kind == "json_pointer":
@@ -1005,7 +1233,7 @@ def extract(
         elif kind == "html_table":
             result = _table_result(_html_grid(data, selector), selector, cell=_html_cell(selector))
         elif kind == "log_regex":
-            result = _log(data, selector, run_process)
+            result = _log(data, selector, run_process, relative)
         elif kind == "rds_path":
             result = _rds(data, selector.get("path", selector.get("steps")), run_process, read_deny)
         elif kind == "figure_file":

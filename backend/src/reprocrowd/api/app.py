@@ -909,11 +909,12 @@ def get_mappings(pkg: Pkg):
     with pkg.locked():
         spec, frozen = original_code.load_spec(pkg), curation.load_frozen(pkg)
         mappings = {m.target_id: m for m in spec.mappings} if spec else {}
+        passages = extractions.Passages(pkg)
         return M.MappingReview(
             spec=spec, spec_sha256=original_code.file_digest(pkg, original_code.FILE),
             target_set_sha256=curation.target_set_sha256(frozen.results) if frozen else None,
             targets=[M.MappingTarget(id=t.id, type=t.type, description=t.description,
-                                     incompatible=t.id in mappings and (not extractor.compatible(t, mappings[t.id]) or
+                                     incompatible=t.id in mappings and (not extractor.compatible(t, mappings[t.id], passages) or
                                                                         bool(original_code.option_errors(mappings[t.id], t.options))))
                      for t in frozen.results] if frozen else [])
 

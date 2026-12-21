@@ -22,7 +22,7 @@ const choices = (t: Target): Format[] => t.type === "figure" ? ["figure_file"] :
   t.type === "table" ? ["csv_table", "tsv_table"] : ["csv_cell", "tsv_cell", "json_pointer"];
 
 function simple(t: Target, m: ExtractionMapping) {
-  if (m.reversed_contrast || !choices(t).includes(m.kind as Format)) return false;
+  if (m.reversed_contrast || m.undirected_difference || !choices(t).includes(m.kind as Format)) return false;
   const s = m.selector;
   if (m.kind.endsWith("_cell")) return Object.keys(s).length === 2 &&
     [s.row, s.col].every(v => typeof v === "string" || Number.isSafeInteger(v));
@@ -42,13 +42,26 @@ function location(m: ExtractionMapping) {
   const direction = (rev: ReversedContrast) =>
     `Reversed ${esc(rev.statistic)} · Code “${esc(rev.code_label)}”, paper “${esc(rev.paper_wording)}”`;
   const notes = m.reversed_contrast ? [direction(m.reversed_contrast)] : [];
+  if (m.undirected_difference) notes.push(`Compare magnitudes · Paper “${esc(m.undirected_difference.paper_wording)}”`);
   if (m.kind === "table_cells") {
-    const cells = m.selector.cells as ({ reversed_contrast?: ReversedContrast } | null)[][];
+    const unchecked = m.selector.not_checked as { row: number; col: number; reason: string }[] | undefined;
+    unchecked?.forEach(({ row, col, reason }) => {
+      const r = row + (m.selector.omit_header ? 2 : 1), c = col + (m.selector.omit_row_labels ? 2 : 1);
+      notes.push(`Paper row ${r}, column ${c} · Not checked · ${esc(reason)}`);
+    });
+    type Source = { artifact_relpath?: string; console?: { artifact_relpath?: string } };
+    const cells = m.selector.cells as (Source & { reversed_contrast?: ReversedContrast; parts?: Source[] } | null)[][];
+    const files = new Set<string>();
     cells.forEach((line, i) => line.forEach((cell, j) => {
+      for (const source of cell?.parts ?? [cell]) {
+        const path = source?.console ? source.console.artifact_relpath ?? "stdout.log" : source?.artifact_relpath;
+        if (path && path !== m.artifact_relpath) files.add(path);
+      }
       if (!cell?.reversed_contrast) return;
       const r = i + (m.selector.omit_header ? 2 : 1), c = j + (m.selector.omit_row_labels ? 2 : 1);
       notes.push(`Paper row ${r}, column ${c} · ${direction(cell.reversed_contrast)}`);
     }));
+    if (files.size) notes.push(`Also reads ${[...files].map(esc).join(", ")}`);
   }
   const at = row !== undefined && col !== undefined ? ` · row ${JSON.stringify(row)}, column ${JSON.stringify(col)}` :
     pointer !== undefined ? ` · ${pointer || "(root)"}` : "";

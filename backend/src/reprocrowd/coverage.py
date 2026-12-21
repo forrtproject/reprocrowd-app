@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .compare import prints_number
+from .compare import not_produced_numbers, unchecked_text
 from .schemas.comparison import Comparison
 from .schemas.exports import ResultsSchema, TargetSelection
 from .schemas.original_code import PackageVerdict
@@ -42,6 +42,7 @@ WHY_NOT = {
     "unsupported_language": "The code's language is not supported",
     "unverified_extraction": "Could not be read from the code's output",
     "incomplete_table_extraction": "Some table cells could not be read",
+    "contrast_direction_unclear": "Unclear contrast direction",
     "artifact_missing": "An expected output file was not produced",
     "unparsable": "The output could not be read as a value",
     "missing": "No value found in the code's output",
@@ -55,7 +56,7 @@ WHY_NOT = {
     "copied_from_workspace": "Copied from the authors' files, not recomputed",
 }
 
-AWAITING_PERSON = {"figure_pending_visual", "figure"}
+AWAITING_PERSON = {"figure_pending_visual", "figure", "contrast_direction_unclear"}
 
 
 @dataclass
@@ -113,11 +114,13 @@ def _cells(cmp: Comparison | None) -> list[dict[str, Any]]:
         flat = [c for line in row.cells for c in line]
         missing = sum(c.status == "missing" for c in flat)
         # as the comparison counts them: printed numbers only (a label declared not produced is not a result left out)
-        numbers = [c for c in flat if c.status == "not_produced" and prints_number(c.expected)]
+        numbers = not_produced_numbers(row.cells)
         not_produced = row.not_produced if row.not_produced is not None else len(numbers)
         reasons = sorted({c.reason for c in numbers if c.reason}) if not_produced else []
-        if row.status != "missing" and (missing or not_produced):
-            out.append({"id": row.target, "description": row.description, "missing": missing, "not_produced": not_produced, "reasons": reasons})
+        unchecked = [c.reason for c in flat if c.status == "not_checked"]
+        if unchecked or (row.status != "missing" and (missing or not_produced)):
+            out.append({"id": row.target, "description": row.description, "missing": missing, "not_produced": not_produced,
+                        "reasons": reasons, "unchecked": unchecked, "unchecked_text": unchecked_text(row.cells)})
     return out
 
 

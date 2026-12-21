@@ -145,7 +145,8 @@ def test_a_table_left_out_of_the_output_counts_its_cells_as_missing(second):
     if second is None or "table" not in second:  # left out: missing, with what it leaves uncompared; an empty table deviates
         assert (row.status, row.reproduced_text, row.cells) == ("missing", "Not in the output: 0/4 numeric cells match", None)
     else:
-        assert (row.status, row.reproduced_text) == ("deviation", "0/4 numeric cells match")
+        assert (row.status, row.reproduced_text) == (
+            "deviation", "0/4 numeric cells match; 4 text cells are missing (first at row 1, column 2)")
     assert cmp.summary == {"match": 1, row.status: 1}  # per-target counts unchanged
 
 
@@ -301,7 +302,7 @@ def test_a_blocker_the_backend_found_is_nobodys_confirmation():
     t = Target.model_validate({"id": "T001", **target()})
     for s, records, who in ((OriginalCodeSpec.model_validate(spec(mappings=[mapping(author="llm")])), {"E01": blocked}, None),
                             (declared, {"E01": blocked.model_copy(update={"status": "succeeded", "blocker_code": None})}, "Judged by a person")):
-        c = verdict._Context(None, s, None, object(), None, records, {}, {}, {}, [], set(), set(), {}, {},
+        c = verdict._Context(None, None, s, None, object(), None, records, {}, {}, {}, [], set(), set(), {}, {},
                              ai_translations=set(), ai_changes=set())
         v, d, counted = verdict._claim(c, t, None)
         assert (v.blocker_code, d.tier, v.judged_by, counted) == ("missing_input", 2, who, None)

@@ -207,7 +207,8 @@ def snapshot(pkg: Package) -> OtherTrack | None:
             if not other.current or not path:
                 return badges.not_assessed(kind, missing or stale)
             try:
-                return parse(model.model_validate_json(Path(path).read_bytes()))
+                raw = Path(path).read_bytes()
+                return parse(versions.read("comparison", json.loads(raw)) if model is Comparison else model.model_validate_json(raw))
             except (OSError, ValueError):
                 log.warning("%s of %s unreadable", path, other.id, exc_info=True)
                 return badges.not_assessed(kind, "Its recorded result can't be read.")
@@ -302,7 +303,7 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         from . import coverage
 
         frozen = ResultsSchema.model_validate(pkg.read_json("results_schema.json"))
-        cmp = Comparison.model_validate(pkg.read_json(report.COMPARISON)) if record.comparison else None
+        cmp = versions.read("comparison", pkg.read_json(report.COMPARISON)) if record.comparison else None
         shown = None
         if kind == "computational":
             shown = PackageVerdict.model_validate(pkg.read_json(verdict.FILE))

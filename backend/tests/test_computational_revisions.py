@@ -3,13 +3,13 @@ import sys
 
 import pytest
 
-from reprocrowd import discovery, original_code, original_code_agent, repairs, sandbox
+from reprocrowd import discovery, evidence, original_code, original_code_agent, original_code_run, repairs, sandbox
 from reprocrowd.config import AgentProfile, settings
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package, Registry
 from test_automation import client, job_types, post, settle
 from test_computational_automation import package
-from test_original_code_stage1 import FakeProbe, entry, spec
+from test_original_code_stage1 import FakeProbe, entry, mapping, spec, target
 
 SCRIPT = "from pathlib import Path\nPath('result.csv').write_text(Path('data.csv').read_text() + '\\n')\n"
 DATA = "n\n987.654\n"
@@ -31,6 +31,160 @@ def automate(client, url, monkeypatch, code):
     monkeypatch.setitem(settings().agent_profiles, "offline", profile)
     post(client, url, action="start", allow_execution=True, agent_profile="offline")
     return settle(client, url)
+
+
+def test_preconfigured_run_leaves_three_assistant_calls_for_a_failed_optional_producer(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": "print('ready')", "extra.py": SCRIPT,
+                                         "one/file.csv": "a", "two/file.csv": "b", "data/data.csv": DATA})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script"),
+             entry(id="E02", path="inputs/proj/extra.py", runner="python_script", required=False)]
+    source = mapping(entrypoint="E02", artifact_relpath="result.csv", selector={"row": 1, "col": "unknown"})
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[source])).status_code == 201
+    state = automate(client, url, monkeypatch, """
+ep = s["entrypoints"][1]
+assert "without human review" in prompt
+if "Mapping round" in prompt:
+    assert ep["working_dir"] == "data"
+    s["mappings"][0]["selector"]["col"] = "n"
+else:
+    assert "scripts to fix" in prompt and "E02: failed" in prompt
+    ep["working_dir"] = {".": "one", "one": "two", "two": "data"}[ep["working_dir"]]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
+    jobs = client.get(url + "/jobs").json()
+    assert jobs[0]["type"] == "run" and all(j["status"] == "succeeded" for j in jobs)
+    assert [j["request"]["mapping_only"] for j in jobs if j["type"] == "original_code_assist"] == [False] * 3 + [True]
+    assert jobs[-1]["request"]["reextracted_from"] == jobs[-3]["id"]
+
+
+def test_unrelated_optional_failure_keeps_mapping_round_on_saved_outputs(client, tmp_path, monkeypatch):
+    url, _ = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": DATA, "extra.py": "raise SystemExit(1)"})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script"),
+             entry(id="E02", path="inputs/proj/extra.py", runner="python_script", required=False)]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[mapping()])).status_code == 201
+    state = automate(client, url, monkeypatch, """
+assert "Mapping round" in prompt and "without human review" in prompt
+assert "E02: failed" in prompt and "scripts to fix" not in prompt
+assert "Correct only the mappings" in prompt
+s["mappings"] = [mapping]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
+    first, assistant, last = client.get(url + "/jobs").json()
+    assert assistant["request"]["mapping_only"] and last["request"]["reextracted_from"] == first["id"]
+
+
+def test_one_repeat_cannot_supply_a_path_for_both(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"code/main.py": SCRIPT, "code/data.csv": DATA, "guide.txt": "Run in code/"})
+    collect = original_code_run._collect
+
+    def omit_second(workspace, baseline, staged_hashes, folder, log_path, step):
+        if folder.parent.name == "run2":
+            (workspace / "code/result.csv").unlink()
+        return collect(workspace, baseline, staged_hashes, folder, log_path, step)
+
+    monkeypatch.setattr(original_code_run, "_collect", omit_second)
+    state = automate(client, url, monkeypatch, """
+s["entrypoints"][0]["working_dir"] = "code"
+s["mappings"] = [mapping]
+""")
+    assert state["status"] == "completed" and state["outcome"]["run_status"] == "succeeded", state
+    assert state["outcome"]["matched"] == 0
+    recorded = pkg.read_json(evidence.latest_run(pkg).result.attempt_file)
+    assert ["code/result.csv" in r["entrypoints"][0]["artifacts"] for r in recorded["runs"]] == [True, False]
+    assert not recorded["resolved_paths"] and original_code.get_spec(pkg).mappings[0].artifact_relpath == "result.csv"
+
+
+def test_three_setup_rounds_leave_two_mapping_rounds_without_rerunning(client, tmp_path, monkeypatch):
+    source = """from pathlib import Path
+data = Path('input.csv').read_text()
+Path('tables').mkdir()
+Path('tables/result.csv').write_text(data + '\\n')
+"""
+    url, pkg = package(client, tmp_path, {"code/main.py": source, "data/input.csv": "n,score\n987.654,125.6\n"})
+    assert client.post(url + "/targets", json=target("125.6")).status_code == 201
+    launches = []
+    run_step = original_code_run._run_step
+
+    def count(*args, **kwargs):
+        launches.append(1)
+        return run_step(*args, **kwargs)
+
+    monkeypatch.setattr(original_code_run, "_run_step", count)
+    state = automate(client, url, monkeypatch, """
+assert "987.654" not in prompt and "125.6" not in prompt
+ep = s["entrypoints"][0]
+if "Mapping round" in prompt:
+    assert "T002" in prompt.split("Extraction failures")[-1].split("##")[0]
+    assert all(m["artifact_relpath"] == "data/tables/result.csv" for m in s["mappings"])
+    m = s["mappings"][1]
+    m["selector"]["col"] = "attempt" if m["selector"]["col"] == "missing" else "score"
+    ep["working_dir"] = "."  # ignored in mapping rounds
+    p.write_text(json.dumps({"patches": []}))
+else:
+    log = next(Path("jobs").glob("*/logs/run1_E01.log"), None)
+    ep["working_dir"] = "." if not log else ("code" if ep["working_dir"] == "." else "data")
+    mapping["artifact_relpath"] = "tables/result.csv"
+    s["mappings"] = [mapping, dict(mapping, target_id="T002", selector={"row": 1, "col": "missing"})]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
+    jobs = client.get(url + "/jobs").json()
+    runs = [j for j in jobs if j["type"] == "run"]
+    assert len(launches) == 6 and len(runs) == 5
+    assert [r["status"] for r in runs] == ["failed", "failed", "succeeded", "succeeded", "succeeded"]
+    assert [r["request"]["reextracted_from"] for r in runs[3:]] == [r["id"] for r in runs[2:4]]
+    attempt = pkg.read_json(runs[2]["result"]["attempt_file"])
+    assert [r["reason"] for r in attempt["resolved_paths"]] == ["working_dir", "working_dir"]
+    assert [x["ok"] for x in attempt["runs"][0]["extractions"]] == [True, False]
+    assert original_code.get_spec(pkg).entrypoints[0].working_dir == "data" and not pkg.path("repairs.json").exists()
+    assert all(m.artifact_relpath == "data/tables/result.csv" for m in original_code.get_spec(pkg).mappings)
+    assert evidence.get(pkg).results_match_run and not evidence.get(pkg).stale
+    assert pkg.read_json("verdict.json")["package_status"] == "reproduced_original"
+
+
+def test_mapping_retries_copies_and_nonnumeric_fields_then_verifies_the_stored_output(client, tmp_path, monkeypatch):
+    source = SCRIPT + "Path('copy.csv').write_text(Path('data.csv').read_text())"
+    url, pkg = package(client, tmp_path, {"main.py": source, "data.csv": "n,label\n987.654,example\n"})
+    assert client.post(url + "/targets", json=target("987.654")).status_code == 201
+    state = automate(client, url, monkeypatch, """
+if "Mapping round" in prompt:
+    assert "identical to a staged input" in prompt and "usable value" in prompt
+    assert "987.654" not in prompt
+    s["mappings"] = [mapping, dict(mapping, target_id="T002")]
+else:
+    s["mappings"] = [dict(mapping, artifact_relpath="copy.csv"),
+                     dict(mapping, target_id="T002", selector={"row": 1, "col": 1})]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
+    job = evidence.latest_run(pkg)
+    assert job.request["reextracted_from"]
+    pkg.path(f"jobs/{job.id}/artifacts/run1/E01/result.csv").write_text("different")
+    with pytest.raises(ApiError) as error:
+        original_code_run.start(pkg, runs=2, automated=True, reuse=job)
+    assert error.value.code == "mapping_stale"
+
+
+def test_output_resolution_prefers_a_working_folder_then_a_unique_path(client, tmp_path, monkeypatch):
+    source = """from pathlib import Path
+for folder in ['.', '../other', 'nested', 'extra']:
+    Path(folder).mkdir(exist_ok=True)
+    Path(folder, 'result.csv').write_text('n\\n987.654\\n')
+    if folder in ('nested', 'extra'):
+        Path(folder, 'ambiguous.csv').write_text('n\\n987.654\\n')
+Path('nested/unique.csv').write_text('n\\n987.654\\n')
+"""
+    url, pkg = package(client, tmp_path, {"code/main.py": source, "other/input.csv": "z\n42\n"})
+    for _ in range(2):
+        assert client.post(url + "/targets", json=target("987.654")).status_code == 201
+    state = automate(client, url, monkeypatch, """
+if "Mapping round" not in prompt:
+    s["entrypoints"][0]["working_dir"] = "code"
+    s["mappings"] = [mapping, dict(mapping, target_id="T002", artifact_relpath="unique.csv"),
+                     dict(mapping, target_id="T003", artifact_relpath="ambiguous.csv")]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
+    assert [m.artifact_relpath for m in original_code.get_spec(pkg).mappings] == [
+        "code/result.csv", "code/nested/unique.csv", "ambiguous.csv"]
+    assert "The code ran, but 1 result could not be read from its output." in state["warnings"]
 
 
 @pytest.mark.parametrize("mode", ["rejected-spec", "rationale", "case", "pending", "rewrite"])
@@ -64,7 +218,8 @@ elif not (mode == "rationale" and first):
         return
     assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
     assert ep.port_approved_by == repairs.AI_ATTESTER
-    assert (ep.port_rationale == "clarified rationale") == (mode in ("rejected-spec", "rationale", "rewrite"))
+    # The mapping-only round keeps the rationale of the translation already executed.
+    assert (ep.port_rationale == "clarified rationale") == (mode in ("rejected-spec", "rewrite"))
 
 
 @pytest.mark.parametrize("in_place", [False, True])
