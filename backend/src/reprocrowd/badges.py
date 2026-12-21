@@ -5,7 +5,8 @@ failed_reproduction is not earned; blocked, inconclusive and stale_or_invalid ar
 recreation (from comparison.json, figures left out): every result matches earns it; at least half match is partial; fewer is
 not earned; nothing to compare is not assessed. Within a tolerance is not a match.
 descriptive (from a current descriptive.json): every reported analysis consistent, no unreported analysis or variant in the
-code and complete coverage earn it; at least one consistent is partial; none is not earned.
+code and complete coverage earn it; at least one consistent is partial; none is not earned. An analysis not found while author
+scripts were left out may be in one of them, so it counts neither way; if that is every analysis, the check is not assessed.
 """
 from __future__ import annotations
 
@@ -78,6 +79,12 @@ def descriptive(d: Descriptive | None) -> Badge:
     if not rows:
         return Badge(kind="descriptive", level="not_assessed", machine=d is not None,
                      line="No reported analyses were checked." if d is not None else "Not run.")
+    unseen = sum(r.status == "not_found_in_code" for r in rows) if d.coverage.omitted else 0
+    left_out = _n(len(d.coverage.omitted), "author script")
+    if unseen == len(rows):
+        return Badge(kind="descriptive", level="not_assessed", machine=True,
+                     line=f"None of the {_n(unseen, 'reported analysis', 'reported analyses')} could be checked: {left_out} left out of the "
+                          "check may hold them.")
     consistent = sum(r.status == "consistent" for r in rows)
     unreported = sum(c.kind in ("analysis", "variant") for c in d.code_only)
     level: BadgeLevel = ("earned" if consistent == len(rows) and not unreported and d.coverage.complete
@@ -85,7 +92,9 @@ def descriptive(d: Descriptive | None) -> Badge:
     parts = [f"{consistent} of {_n(len(rows), 'reported analysis', 'reported analyses')} described consistently with the code"]
     if unreported:
         parts.append(f"the code holds {_n(unreported, 'unreported analysis or variant', 'unreported analyses or variants')}")
-    if not d.coverage.complete:
+    if unseen:
+        parts.append(f"{unseen} not found, but {left_out} left out of the check may hold {'it' if unseen == 1 else 'them'}")
+    elif not d.coverage.complete:
         parts.append("not all of the paper or the code was checked")
     return Badge(kind="descriptive", level=level, line="; ".join(parts) + ".", machine=True)
 

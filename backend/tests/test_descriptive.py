@@ -558,9 +558,9 @@ def test_notebook_cell_mapping_budget_omission_and_plain_fulltext(client, tmp_pa
     sas_path.write_text("proc logistic data=cohort; model hospitalised = vaccinated age; run;\n")
     assert client.post(p + "/inputs", json={"path": str(sas_path), "role": "code"}).status_code == 201
 
-    # Add an oversized R script (> 80,000 chars) -> omitted cleanly, setting coverage.complete = False
+    # Add an oversized R script (> 250,000 chars) -> omitted cleanly, setting coverage.complete = False
     huge_path = tmp_path / "huge.R"
-    huge_path.write_text("# big generated script\n" + ("x <- 1234567890\n" * 6000))
+    huge_path.write_text("# big generated script\n" + ("x <- 1234567890\n" * 15_000))
     assert client.post(p + "/inputs", json={"path": str(huge_path), "role": "code"}).status_code == 201
 
     # Add a CSV data file -> MUST NOT be sent
@@ -682,7 +682,7 @@ def test_section_prioritization_under_paper_budget(client, tmp_path, monkeypatch
     assert r.status_code == 201, r.text
     d = r.json()["descriptive"]
     assert d["coverage"]["paper_complete"] is False and d["coverage"]["omitted"] == [] and d["coverage"]["complete"] is False
-    assert d["coverage"]["budgets"] == {"paper": 1_600, "code": 200_000, "script": 80_000}
+    assert d["coverage"]["budgets"] == {"paper": 1_600, "code": 250_000, "script": 250_000}
     assert client.get(p + "/descriptive").json()["stale"] is False  # recomputed with the budgets it was made with
     html = (root / "report.html").read_text()
     assert "the paper text was excerpted to fit the prompt budget (1,600 characters)" in html
@@ -1216,7 +1216,7 @@ def test_code_budget_override_is_recorded_and_staleness_uses_it(client, tmp_path
     r = client.put(p + "/descriptive", json={"profile": "desc-ok", "code_budget": 2_500})
     assert r.status_code == 201, r.text
     cov = r.json()["descriptive"]["coverage"]
-    assert cov["budgets"] == {"paper": 400_000, "code": 2_500, "script": 80_000}
+    assert cov["budgets"] == {"paper": 400_000, "code": 2_500, "script": 250_000}
     assert [o["path"] for o in cov["omitted"]] == ["inputs/zz_extra.R"] and cov["complete"] is False
     assert client.get(p + "/descriptive").json()["stale"] is False
     monkeypatch.setattr(settings(), "descriptive_code_budget", 1_000)
@@ -1237,8 +1237,8 @@ def test_descriptive_budget_settings(client, tmp_path):
     s = load_settings(cfg)
     assert (s.descriptive_paper_budget, s.descriptive_code_budget, s.descriptive_script_budget) == (250_000, 150_000, 50_000)
     d = load_settings(tmp_path / "missing.toml")
-    assert (d.descriptive_paper_budget, d.descriptive_code_budget, d.descriptive_script_budget) == (400_000, 200_000, 80_000)
-    assert client.get("/v1/descriptive-budgets").json() == {"paper": 400_000, "code": 200_000, "script": 80_000}
+    assert (d.descriptive_paper_budget, d.descriptive_code_budget, d.descriptive_script_budget) == (400_000, 250_000, 250_000)
+    assert client.get("/v1/descriptive-budgets").json() == {"paper": 400_000, "code": 250_000, "script": 250_000}
     _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "budget-limits")
     assert client.post(p + "/descriptive:preview", json={"paper_budget": 10}).status_code == 422
     too_big = tmp_path / "too-big.toml"
