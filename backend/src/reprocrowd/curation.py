@@ -12,11 +12,11 @@ import re
 from dataclasses import dataclass
 from functools import cached_property
 from threading import Event
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ValidationError
 
-from . import providers, recipes, recreation, versions
+from . import llm, providers, recipes, recreation, versions
 from .cycles import find_cycle
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
@@ -402,15 +402,23 @@ class Curation:
         """What a prompt of this kind shows from the package besides the document (extract.CONTEXT)."""
         return {"inputs": self._inputs_listing(), "targets": self._targets_listing()} if self.spec.kind == "actions" else {}
 
+    def extract_only(self, extraction: str, scope: Scope, *, instructions: str = "", prompt: str | None = None,
+                     profile: str | None = None, model: str | None = None, cancel: Event | None = None,
+                     recipe: str | None = None, context: Mapping[str, str] | None = None) -> tuple[extract.Extracted, str]:
+        """Run the extraction model call without saving yet; returns ``(extracted, source_hash)``."""
+        chosen = self.recipe(recipe)
+        resource, doc = self._extraction(extraction)
+        result = extract.extract(chosen, doc, extraction, calls=self.pkg, scope=scope, instructions=instructions, template=prompt,
+                                 context=self._context() if context is None else context, profile=profile, model=model, cancel=cancel)
+        return result, resource.hash
+
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
                  model: str | None = None, cancel: Event | None = None, recipe: str | None = None) -> LlmRun:
         """Ask a model for items in an extraction (recipes.extract) and save them, with the run's record, to the package. ``recipe``:
         the name of a registered recipe for these items; default the default."""
-        chosen = self.recipe(recipe)
-        resource, doc = self._extraction(extraction)
-        result = extract.extract(chosen, doc, extraction, calls=self.pkg, scope=scope, instructions=instructions, template=prompt,
-                                 context=self._context(), profile=profile, model=model, cancel=cancel)
-        return self._save_run(result, extraction, result.scope, resource.hash, cancel)
+        result, source_hash = self.extract_only(extraction, scope, instructions=instructions, prompt=prompt, profile=profile,
+                                                model=model, cancel=cancel, recipe=recipe)
+        return self._save_run(result, extraction, result.scope, source_hash, cancel)
 
     def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None) -> LlmRun:
         """The items of ``result`` that the package accepts, with IDs, and the rest as rejected, saved as a new run. Its bundles are
@@ -525,6 +533,134 @@ class Curation:
     def _targets_listing(self) -> str:
         rows = [f"- {t.id} ({t.type}): {t.description}" for t, _ in Curation(self.pkg, "targets").effective()]
         return "\n".join(rows) or "(no targets defined yet)"
+
+
+_LINK_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "into", "each", "between", "using", "across", "based",
+    "compute", "calculate", "report", "reported", "results", "result", "value", "values", "model", "data",
+})
+
+
+def _tokens(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]{3,}", text.lower()) if w not in _LINK_STOPWORDS}
+
+
+def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extract.Extracted, targets: Sequence[Target],
+                            *, profile: str | None = None, model: str | None = None, cancel: Event | None = None) -> extract.Extracted:
+    """Bind target IDs to extracted actions' ``produces`` after concurrent targets+actions extraction.
+
+    Fast path: if there is a single valid analysis action, assign all unassigned targets deterministically (zero LLM calls).
+    Multi-action path: issue a compact LLM linking call sending only target IDs/descriptions and action summaries,
+    falling back deterministically on ref/section/token overlap for any remaining unassigned targets."""
+    if not targets:
+        return actions_result
+    # Identify valid actions using the same sequential depends_on rule as Curation._save_run.
+    seen_keys: set[str] = set()
+    valid_indices: list[int] = []
+    for idx, c in enumerate(actions_result.candidates):
+        if c.errors or not isinstance(c.item, ActionLlmItem):
+            continue
+        if any(d not in seen_keys for d in c.item.depends_on):
+            continue
+        seen_keys.add(c.item.key)
+        valid_indices.append(idx)
+    if not valid_indices:
+        return actions_result
+
+    by_id = {t.id: t for t in targets}
+    already: set[str] = set()
+    for idx in valid_indices:
+        item = actions_result.candidates[idx].item
+        assert isinstance(item, ActionLlmItem)
+        already.update(tid for tid in item.produces if tid in by_id)
+    unassigned = [t for t in targets if t.id not in already]
+    if not unassigned:
+        return actions_result
+
+    producers = [idx for idx in valid_indices if isinstance(actions_result.candidates[idx].item, ActionLlmItem)
+                 and actions_result.candidates[idx].item.kind == "analysis"] or valid_indices
+    added: dict[str, list[str]] = {}
+
+    if len(producers) == 1:
+        only_item = actions_result.candidates[producers[0]].item
+        assert isinstance(only_item, ActionLlmItem)
+        added[only_item.key] = [t.id for t in unassigned]
+    else:
+        producer_items = [actions_result.candidates[idx].item for idx in producers]
+        producer_keys = {a.key for a in producer_items if isinstance(a, ActionLlmItem)}
+        target_lines = "\n".join(
+            f"- {t.id} ({t.type}): {t.description}" + (f" [refs: {', '.join(r.id for r in t.refs)}]" if t.refs else "")
+            for t in unassigned
+        )
+        action_lines = "\n".join(
+            f"- {a.key} ({a.kind}): {a.summary} [refs: {', '.join(a.refs)}]"
+            for a in producer_items if isinstance(a, ActionLlmItem)
+        )
+        link_prompt = (
+            "Match each reproduction target below to the analysis action(s) that compute it.\n\n"
+            f"Targets:\n{target_lines}\n\n"
+            f"Actions:\n{action_lines}\n\n"
+            'Output ONLY one JSON object mapping action keys to arrays of target IDs, e.g. '
+            '{"links": {"A2": ["T001", "T002"]}}. Include every target at least once where an action computes it.'
+        )
+        assigned: set[str] = set()
+        try:
+            call = llm.run(pkg, "actions", link_prompt, profile_name=profile, instructions="",
+                           recipe=actions_result.recipe.use(link_prompt), read_files=False, model=model, cancel=cancel)
+            raw_out = llm.output_json(call)
+            links = raw_out.get("links") if isinstance(raw_out, dict) else None
+            if isinstance(links, dict):
+                for key, tids in links.items():
+                    if key in producer_keys and isinstance(tids, list):
+                        valid_tids = [tid for tid in tids if isinstance(tid, str) and tid in by_id]
+                        if valid_tids:
+                            added.setdefault(key, []).extend(valid_tids)
+                            assigned.update(valid_tids)
+        except ApiError as exc:
+            if exc.code == "llm_call_cancelled":
+                raise
+        except ValueError:
+            pass
+
+        # Deterministic ref/section/token-overlap fallback for any target not yet assigned.
+        remaining = [t for t in unassigned if t.id not in assigned]
+        if remaining:
+            try:
+                _, doc = get_extraction(pkg, extraction)
+            except (ApiError, ValueError, OSError):
+                doc = None
+            action_info = []
+            for a in producer_items:
+                assert isinstance(a, ActionLlmItem)
+                a_refs = set(a.refs)
+                a_secs = {doc.section_of(r) for r in a_refs} - {None} if doc else set()
+                action_info.append((a.key, a_refs, a_secs, _tokens(a.summary)))
+            for t in remaining:
+                t_refs = {r.id for r in t.refs if r.extraction == extraction}
+                t_secs = {doc.section_of(r) for r in t_refs} - {None} if doc else set()
+                t_toks = _tokens(t.description)
+                best_key = action_info[-1][0]
+                best_score = -1
+                for key, a_refs, a_secs, a_toks in action_info:
+                    score = 10 * len(t_refs & a_refs) + 3 * len(t_secs & a_secs) + len(t_toks & a_toks)
+                    if score > best_score:
+                        best_score = score
+                        best_key = key
+                added.setdefault(best_key, []).append(t.id)
+
+    if not added:
+        return actions_result
+    updated: list[extract.Candidate] = []
+    for c in actions_result.candidates:
+        if isinstance(c.item, ActionLlmItem) and c.item.key in added:
+            produces = list(dict.fromkeys([*c.item.produces, *added[c.item.key]]))
+            new_item = c.item.model_copy(update={"produces": produces})
+            new_raw = {**c.raw, "produces": produces} if isinstance(c.raw, dict) else c.raw
+            updated.append(extract.Candidate(new_raw, new_item, list(c.errors)))
+        else:
+            updated.append(c)
+    return extract.Extracted(actions_result.recipe, actions_result.call, actions_result.answer, updated,
+                             actions_result.bundles, actions_result.chunk_calls)
 
 
 def left_out_reason(run, entry) -> str | None:

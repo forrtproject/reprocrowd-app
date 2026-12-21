@@ -6,12 +6,14 @@ token: --token / $REPROCROWD_TOKEN.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import math
 import os
 import sys
+import threading
 import time
-from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Optional
@@ -991,13 +993,17 @@ def _auto_report(state: dict | None) -> None:
     raise typer.Exit(AUTO_EXIT.get(state["status"], 1) if state else 1)
 
 
+_consent_lock = threading.Lock()
+
+
 def _consent_asked(state: dict) -> bool:
     """In a terminal, a pause for consent asks; a yes is consent for this pass only (never stored)."""
     p = (state or {}).get("problem") or {}
     if not state or state["status"] != "paused" or p.get("code") != "execution_consent_required" or not (sys.stdin.isatty() and sys.stderr.isatty()):
         return False
-    typer.echo(p["detail"], err=True)
-    return typer.confirm("Run it now?", default=False, err=True)
+    with _consent_lock:
+        typer.echo(p["detail"], err=True)
+        return typer.confirm("Run it now?", default=False, err=True)
 
 
 def _auto_drive(pkg: str, body: dict, state: dict | None = None) -> dict | None:
@@ -1201,12 +1207,41 @@ def _paper_run(path: str, body: dict, tracks: tuple[str, ...] | None, descriptiv
         return out_ | {"error": {"code": "choose_checks", "detail": "No checks chosen yet. Use paper select or pass --check."}}
     if not tracks and not descriptive:
         return out_ | {"error": {"code": "choose_checks", "detail": "Use --check descriptive to opt in to the model call."}}
+    track_a = [t for t in tracks if t == "original_code"]
+    track_b = [t for t in tracks if t == "recreation"]
+
+    def run_track_a() -> dict[str, dict]:
+        lane: dict[str, dict] = {}
+        if track_a:
+            current = paper["packages"].get("original_code")
+            lane["computational"] = _paper_track(current["id"], current, body) if current else {"status": "missing", "detail": "no registered original_code package"}
+        if descriptive:
+            a = paper["packages"].get("original_code")
+            lane["descriptive"] = _paper_descriptive(a["id"], a, profile, model) if a else {"status": "missing", "detail": "no registered original_code package"}
+        return lane
+
+    def run_track_b() -> dict[str, dict]:
+        if not track_b:
+            return {}
+        current = paper["packages"].get("recreation")
+        return {"recreation": _paper_track(current["id"], current, body) if current else {"status": "missing", "detail": "no registered recreation package"}}
+
+    has_a = bool(track_a or descriptive)
+    has_b = bool(track_b)
+    if has_a and has_b:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fa = pool.submit(run_track_a)
+            fb = pool.submit(run_track_b)
+            res_a, res_b = fa.result(), fb.result()
+    else:
+        res_a = run_track_a() if has_a else {}
+        res_b = run_track_b() if has_b else {}
+
     for track in tracks:
-        current = paper["packages"].get(track)
-        out_["computational" if track == "original_code" else track] = _paper_track(current["id"], current, body) if current else {"status": "missing", "detail": f"no registered {track} package"}
+        key = "computational" if track == "original_code" else track
+        out_[key] = res_a[key] if key in res_a else res_b[key]
     if descriptive:
-        a = paper["packages"].get("original_code")
-        out_["descriptive"] = _paper_descriptive(a["id"], a, profile, model) if a else {"status": "missing", "detail": "no registered original_code package"}
+        out_["descriptive"] = res_a["descriptive"]
     return out_
 
 

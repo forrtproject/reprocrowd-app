@@ -180,6 +180,147 @@ def _sibling(pkg: Package) -> Package | None:
     return _track_package(paper, paper_root, OTHER[track])
 
 
+def sibling_package(pkg: Package) -> Package | None:
+    """The other track's registered package for the same paper, or None."""
+    return _sibling(pkg)
+
+
+def copy_matching_targets(pkg: Package, extraction: str) -> bool:
+    """Copy curated targets from the sibling track when its referenced extraction has the exact same content SHA-256
+    as ``extraction`` in ``pkg``. Runs at curation time before Track B blinding/codegen/run. Returns True when copied."""
+    from .curation import Curation
+    from .schemas.curation import Ref, TargetsFile, with_ancestors
+
+    cur = Curation(pkg, "targets")
+    with pkg.locked():
+        f = cur.load()
+        if f.manual or f.llm_runs or f.last_item or f.last_run:
+            return False
+        my_ex = pkg.load().get(extraction)
+        if my_ex is None or my_ex.reprocrowd.kind != "extraction" or not pkg.path(my_ex.path).is_file():
+            return False
+        my_hash = f"sha256:{sha256_file(pkg.path(my_ex.path))}"
+
+    sibling = _sibling(pkg)
+    if sibling is None:
+        return False
+
+    with sibling.locked():
+        try:
+            sib_m = sibling.load()
+            sib_track = sib_m.reprocrowd.track
+            sib_hashes = {
+                r.name: f"sha256:{sha256_file(sibling.path(r.path))}"
+                for r in sib_m.by_kind("extraction")
+                if sibling.path(r.path).is_file()
+            }
+            matching = {name for name, digest in sib_hashes.items() if digest == my_hash}
+            if not matching:
+                return False
+            sib_cur = Curation(sibling, "targets")
+            sib_f = sib_cur.load()
+        except (ApiError, OSError, ValueError):
+            return False
+
+        effective = sib_cur._effective_of(sib_f, include_disabled=False)
+        if not effective:
+            return False
+        # Require every enabled target to cite an extraction whose content SHA-256 matches this package's extraction.
+        # Unreferenced manual targets (e.g. hand-added test targets with no extraction ref) are never copied.
+        for item, _ in effective:
+            if not item.refs or any(ref.extraction not in matching for ref in item.refs):
+                return False
+        active_bundle_ids = {item.bundle for item, _ in effective if item.bundle is not None}
+        active_bundles = with_ancestors(sib_f.bundles, active_bundle_ids)
+        if any(ref.extraction not in matching for b in active_bundles for ref in b.refs):
+            return False
+
+        def rebind_refs(refs: list[Ref]) -> list[Ref]:
+            return [r.model_copy(update={"extraction": extraction}) for r in refs]
+
+        def rebind_edit(edit: dict | None) -> dict | None:
+            if not edit or "refs" not in edit or not isinstance(edit["refs"], list):
+                return dict(edit) if edit else None
+            rebound = [
+                (r | {"extraction": extraction}) if isinstance(r, dict) else r
+                for r in edit["refs"]
+            ]
+            return {**edit, "refs": rebound}
+
+        copied_runs = []
+        copied_run_ids: set[str] = set()
+        for r in sib_f.llm_runs:
+            orig_ex = r.request.get("extraction")
+            if orig_ex not in matching:
+                continue
+            refs_ok = all(
+                all(ref.extraction in matching for ref in e.base.refs)
+                and all(
+                    isinstance(er, dict) and er.get("extraction") in matching
+                    for er in ((e.edit or {}).get("refs") or ())
+                )
+                for e in r.entries
+            )
+            if not refs_ok:
+                continue
+            entries = [
+                e.model_copy(update={
+                    "base": e.base.model_copy(update={"refs": rebind_refs(e.base.refs)}),
+                    "edit": rebind_edit(e.edit),
+                })
+                for e in r.entries
+            ]
+            req = {
+                **r.request,
+                "extraction": extraction,
+                "copied_from": {"package": sibling.id, "track": sib_track, "extraction": orig_ex, "sha256": my_hash},
+            }
+            copied_runs.append(r.model_copy(update={"request": req, "entries": entries}))
+            copied_run_ids.add(r.id)
+
+        note_tag = f"Copied from sibling track ({sib_track})"
+        copied_manual = []
+        for item in sib_f.manual:
+            if not item.refs or any(ref.extraction not in matching for ref in item.refs):
+                continue
+            note = f"{item.note}; {note_tag}" if (item.note or "").strip() else note_tag
+            copied_manual.append(item.model_copy(update={"refs": rebind_refs(item.refs), "note": note}))
+
+        used_bundles = {item.bundle for item in copied_manual if item.bundle}
+        for r in copied_runs:
+            for e in r.entries:
+                if e.base.bundle:
+                    used_bundles.add(e.base.bundle)
+                if e.edit and isinstance(e.edit.get("bundle"), str):
+                    used_bundles.add(e.edit["bundle"])
+        copied_bundles = [
+            b.model_copy(update={
+                "refs": rebind_refs(b.refs),
+                "run": b.run if b.run in copied_run_ids else None,
+            })
+            for b in with_ancestors(sib_f.bundles, used_bundles)
+            if all(ref.extraction in matching for ref in b.refs)
+        ]
+
+        copied = TargetsFile(manual=copied_manual, llm_runs=copied_runs, bundles=copied_bundles)
+        cur._mark_issued(copied)
+        if not cur._effective_of(copied, include_disabled=False):
+            return False
+
+    with pkg.locked():
+        f_now = cur.load()
+        if f_now.manual or f_now.llm_runs or f_now.last_item or f_now.last_run:
+            return False
+        ex_now = pkg.load().get(extraction)
+        if ex_now is None or not pkg.path(ex_now.path).is_file():
+            return False
+        if f"sha256:{sha256_file(pkg.path(ex_now.path))}" != my_hash:
+            return False
+        cur._save(copied)
+        log.info("copied targets for %s from sibling %s (%s)", pkg.id, sibling.id, my_hash)
+        return True
+
+
 def other_track(pkg: Package) -> TrackResult | None:
     """The other track's package for the same paper, with its current result; None when the package isn't in a reproduction folder
     (``paper.json`` in its parent folder, listing it for its own track), the paper lists no other track, or that folder holds
@@ -229,30 +370,37 @@ def snapshot(pkg: Package) -> OtherTrack | None:
                       has_report=other.report is not None, badges=bs)
 
 
+def _refresh_other_track(target: Package) -> None:
+    if versions.check(target.root).access != "writable":
+        return
+    fresh = snapshot(target)  # reads the sibling; outside target's lock, as write_report takes it
+    if fresh is None:
+        return
+    with target.locked():
+        jobs.ensure_idle(target)
+        stored = report.stored_other_track(target)
+        if stored is not None and (stored.taken_at > fresh.taken_at  # a later update got there first
+                                   or stored.model_dump(exclude={"taken_at"}) == fresh.model_dump(exclude={"taken_at"})):
+            return
+        html = report.render_html(target, other=fresh)
+        with target.edit() as m:
+            report._put_report(target, m, html)
+            report._put_other_track(target, m, fresh)
+
+
 def update_other(pkg: Package) -> None:
     """After this package's result changed (its report, its descriptive check): if the other track's report shows other badges
     for it than it now has, record and show the new ones there. Call it without holding this package's lock. Never raises: a
     report that can't be re-rendered (out of date itself) is left as it is."""
     try:
         other = other_track(pkg)
-        if other is None or other.report is None:
+        if other is None:
             return
-        sibling = Registry().get(other.id)
-        if versions.check(sibling.root).access != "writable":
-            return
-        fresh = snapshot(sibling)  # reads this package; outside the sibling's lock, as write_report takes it
-        if fresh is None:
-            return
-        with sibling.locked():
-            jobs.ensure_idle(sibling)
-            stored = report.stored_other_track(sibling)
-            if stored is not None and (stored.taken_at > fresh.taken_at  # a later update got there first
-                                       or stored.model_dump(exclude={"taken_at"}) == fresh.model_dump(exclude={"taken_at"})):
-                return
-            html = report.render_html(sibling, other=fresh)
-            with sibling.edit() as m:
-                report._put_report(sibling, m, html)
-                report._put_other_track(sibling, m, fresh)
+        if other.report is not None:
+            _refresh_other_track(Registry().get(other.id))
+            # If both tracks finished concurrently, pkg's own report may have snapshotted the sibling before its report landed.
+            if pkg.path(report.REPORT).is_file():
+                _refresh_other_track(pkg)
     except ApiError as e:
         log.info("the other track's report of %s was left as it is: %s", pkg.id, e.message)
     except Exception:

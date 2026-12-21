@@ -217,7 +217,7 @@ def prompt(recipe: Recipe, doc: Document, scope: Scope = Scope(), *, instruction
     missing = [k for k in CONTEXT[recipe.task] if k not in context]
     if missing:
         raise invalid("request_invalid", f"a {recipe.task} prompt needs {', '.join(missing)}", {"missing": missing})
-    document, supplied = listing_with_ids(doc, scope, exclude_backmatter=True)
+    document, supplied = listing_with_ids(doc, scope, with_tables=recipe.task != "actions", exclude_backmatter=True)
     values = {
         "document": document,
         "schema": recipe.schema_text,
