@@ -21,11 +21,12 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
+from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, files, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
 from .package import Package, atomic_write, dump_json
+from .schemas.attempts import AgentJob
 from .schemas.automation import (DEFAULT_TEMPLATE, AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput,
                                  Mode, Place, Stage, Status)
 from .schemas.common import now
@@ -481,7 +482,7 @@ class _Pass:
         if job.status != "succeeded":
             hints = [h.model_dump() for h in (job.result.failure_hints if job.result and job.result.type == "run" else [])]
             raise _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}.", status="failed", place="run",
-                         hint="Look at the run log and the hints, fix the script (step 5 or by hand), then resume.", job=job.id, failure_hints=hints)
+                         hint="Look at the run log and the hints. Fix the script and run it yourself (step 6): the automated workflow doesn't run code edited by hand.", job=job.id, failure_hints=hints)
         res = job.result
         det = res.determinism if res and res.type == "run" else None
         if det and det.invalid_runs:
@@ -566,21 +567,25 @@ class _Pass:
         return self.missing_template_files(tpl), stale_targets, plan is None or plan.steps != scripts.resolve_plan(self.pkg).steps
 
     def code(self, tpl: scripts.Template, *, correction: str | None = None) -> None:
-        if correction is None:
-            if jid := self.state.jobs.get("correction"):
-                # The original script was already free of TODOs. A failed editor can also leave partial edits.
-                previous = jobs.load(self.pkg, jid)
-                if previous.status != "succeeded":
-                    history = attempts.load(self.pkg)
-                    agent = next((j for a in history.attempts for j in a.agent_jobs if j.job == jid), None) if history else None
-                    if not agent or not agent.scripts_after or agent.scripts_after == attempts.scripts(evidence.snapshot(self.pkg)):
-                        self.stage("correction", jid)
-                        raise self.correction_failed(previous)
-            if not scripts.todo_status(self.pkg, tpl).remaining:
+        if correction is None and (author := self.script_author()) is not None:
+            # Agent work, possibly from an earlier pass: this pass continues from that job, so its correction rules apply.
+            with _lock:
+                if attempts.is_correction(author):
+                    self.state.jobs["correction"] = author.job
+                else:
+                    self.state.jobs["codegen"] = author.job
+                    self.state.jobs.pop("correction", None)  # one before this job corrected other code
+            if attempts.is_correction(author):
+                if author.status != "succeeded":
+                    self.stage("correction", author.job)
+                    raise self.correction_failed(jobs.load(self.pkg, author.job))
+                if scripts.todo_status(self.pkg, tpl).remaining:
+                    raise _pause("todo_remaining", "The correction left unimplemented steps.", status="failed", place="codegen",
+                                 hint="Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
                 return
-            if "correction" in self.state.jobs:
-                raise _pause("todo_remaining", "The correction left unimplemented steps. Finish them before resuming.",
-                             status="failed", place="codegen")
+            if author.status == "succeeded" and not scripts.todo_status(self.pkg, tpl).remaining:
+                return
+            # a failed or unfinished job: the agent goes on from its own work
         stage = "correction" if correction is not None else "codegen"
         self.stage(stage)
 
@@ -611,15 +616,32 @@ class _Pass:
                          place="script", job=job.id, missing=missing)
         if left:
             raise _pause("todo_remaining", f"The coding agent left {left} TODO(LLM): marker(s); the analysis is not run with unimplemented steps.",
-                         status="failed", place="codegen", hint="Finish them before resuming." if correction else
-                         "Implement them (step 5 or by hand), or resume to let the agent try again.",
+                         status="failed", place="codegen", hint="The agent will not retry. Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand." if correction else
+                         "Resume to let the agent try again, or implement them yourself and run the analysis in step 6.",
                          job=job.id, remaining=left)
+
+    def script_author(self) -> AgentJob | None:
+        """Who wrote the analysis code: None while the template is as rendered, else the coding agent job whose output it is,
+        byte for byte. The workflow is automatic only as long as nobody else wrote any of it, so code that matches neither
+        (edited by hand or by an agent following someone's own instructions) is neither run nor overwritten."""
+        files.sync(self.pkg)  # a file nobody registered yet is code too: the run's own sync would add it
+        code = attempts.scripts(evidence.snapshot(self.pkg))
+        if scripts.as_rendered(self.pkg, code):
+            return None
+        history = attempts.load(self.pkg)
+        ended = [j for a in history.attempts for j in a.agent_jobs if j.status not in (None, "not_started")] if history else []
+        if ended and ended[-1].scripts_after == code and not jobs.load(self.pkg, ended[-1].job).request.get("instructions"):
+            return ended[-1]
+        raise _pause("script_modified", "The analysis code is neither the generated template nor what a coding agent of this workflow "
+                     "wrote: it was edited since. The automated workflow runs only code it produced, so it neither runs nor overwrites it.",
+                     place="script", hint="Run the edited code yourself (step 6), or undo the edits (or regenerate the script in step 5) "
+                     "and resume.")
 
     @staticmethod
     def correction_failed(job: Job) -> _Pause:
         return _pause("codegen_failed", f"The correction job {job.id} ended with status {job.status}.",
                       status="failed", place="codegen", job=job.id,
-                      hint="Review the job log and finish editing the script before resuming. The agent will not retry.")
+                      hint="Review the job log. The agent will not retry. Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
 
     # ----- Computational check -----
 

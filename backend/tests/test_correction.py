@@ -184,7 +184,7 @@ def test_complete_table_requires_measured_values(tmp_path, cell, invalid):
     assert correction.problems(pkg, {"T001": "table"}, {"T001": layout}) == ({"bound": ["T001"]} if invalid else {})
 
 
-def test_failed_correction_needs_manual_repair_before_resume(client, tmp_path):
+def test_failed_correction_is_not_retried_and_a_manual_repair_is_not_automatic(client, tmp_path):
     url = setup(client, tmp_path, "editor_failed")
     for action in ("start", "resume"):
         post(client, url, action=action, allow_execution=True)
@@ -192,10 +192,29 @@ def test_failed_correction_needs_manual_repair_before_resume(client, tmp_path):
         assert state["stage"] == "correction" and state["problem"]["code"] == "codegen_failed", state
         assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded"), ("codegen", "failed")]
         assert not (tmp_path / "pkg/report.html").exists()
-    (tmp_path / "pkg/analysis.py").write_text(Path(__file__).with_name("scenario_analysis.py").read_text())
+    repaired = Path(__file__).with_name("scenario_analysis.py").read_text()
+    (tmp_path / "pkg/analysis.py").write_text(repaired)
     post(client, url, action="resume", allow_execution=True)
-    assert settle(client, url)["outcome"]["matched"] == 3
-    assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
+    state = settle(client, url)
+    assert (state["stage"], state["problem"]["code"], state["problem"]["place"]) == ("script", "script_modified", "script"), state
+    assert (tmp_path / "pkg/analysis.py").read_text() == repaired and not (tmp_path / "pkg/report.html").exists()
+    assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
+
+
+def test_a_new_pass_continues_from_an_earlier_pass_s_code_and_corrects_it(client, tmp_path, monkeypatch):
+    """A pass that stopped after code generation (here: discarded at the consent pause) leaves the agent's code. A new start
+    reuses it as this pass's code generation, so the one correction before the reveal still applies."""
+    unconfined(monkeypatch)
+    url = setup(client, tmp_path, "null")
+    post(client, url, action="start")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    assert client.delete(url + "/automation").status_code == 204
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+    jobs = client.get(url + "/jobs").json()
+    assert [j["type"] for j in jobs] == ["codegen", "run"] * 2
+    assert (state["jobs"]["codegen"], state["jobs"]["correction"]) == (jobs[0]["id"], jobs[2]["id"])
 
 
 def test_one_turn_even_if_run_still_fails_after_resume(client, tmp_path):
