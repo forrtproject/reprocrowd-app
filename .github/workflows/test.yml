@@ -23,7 +23,8 @@ jobs:
         if: github.event_name == 'pull_request'
         id: filter
         with:
-          # backend: its tests also read docs/contracts.md and the app's example packages.
+          predicate-quantifier: 'some-with-excludes'
+          # backend: its tests also read docs/contracts.md and the app's example packages; pure docs under backend/ are excluded.
           # desktop: the app is built with the backend's shipped configuration and profile schema, and its tests check the API version.
           filters: |
             shared: &shared
@@ -32,12 +33,15 @@ jobs:
             backend:
               - *shared
               - 'backend/**'
-              - 'docs/**'
+              - '!backend/README.md'
+              - '!backend/docs/**'
+              - 'docs/contracts.md'
               - 'desktop/resources/examples/**'
             desktop:
               - *shared
               - 'desktop/**'
-              - 'backend/**'
+              - 'backend/src/**'
+              - 'backend/schemas/**'
   desktop:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
