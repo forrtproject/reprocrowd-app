@@ -37,6 +37,9 @@ from .schemas.original_code import COMPOUND_KINDS, OriginalCodeSpec
 log = logging.getLogger("reprocrowd.automation")
 
 FILE = "jobs/automation.json"
+#: Every bump so far only added values, so an older record reads as the current version. A bump that doesn't must change this.
+_CURRENT: str = AutomationState.model_fields["schema_version"].default
+_OLDER = tuple(str(n) for n in range(1, int(_CURRENT)))
 MAX_ASSISTS = 3
 MAX_MAPPING_ROUNDS = 2
 
@@ -80,8 +83,8 @@ def _load(pkg: Package) -> AutomationState | None:
         return None
     try:
         record = pkg.read_json(FILE)
-        if isinstance(record, dict) and record.get("schema_version") in ("1", "2", "3"):
-            record["schema_version"] = "4"
+        if isinstance(record, dict) and record.get("schema_version") in _OLDER:
+            record["schema_version"] = _CURRENT
         return AutomationState.model_validate(record)
     except (ValueError, ApiError):
         return None
