@@ -10,6 +10,18 @@ HERE = Path(__file__).parent
 FIXTURES = HERE / "fixtures"
 
 
+@pytest.fixture
+def benchmark_provenance(monkeypatch):
+    """Pin these API checks to the first review, including when a later list ships."""
+    from reprocrowd import vetted_models
+
+    monkeypatch.setattr(vetted_models, "PUBLISHED", (vetted_models.PUBLISHED[0],))
+    return {"list_version": "2026-12-20", "benchmark": {
+        "source": "Artificial Analysis Intelligence Index", "index_version": "5.1",
+        "extract_date": "2026-12-20", "reference": "gpt-6.2-sol", "reference_effort": "medium",
+    }}
+
+
 def _toml_path(p: Path) -> str:
     # Windows paths have backslashes, which TOML reads as escapes; use forward slashes instead.
     return str(p).replace("\\", "/")

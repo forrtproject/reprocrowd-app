@@ -1,6 +1,6 @@
 # Monthly model benchmark review
 
-ReproCrowd uses [Artificial Analysis (artificialanalysis.ai)](https://artificialanalysis.ai/models/) as one source for its model recommendations. Its Intelligence Index supplies the general capability comparison. Provider documentation and CLI catalogues identify the specific releases and reasoning settings. ReproCrowd reviewers choose the reference and approve the mappings. The [alpha decision](https://github.com/forrtproject/reprocrowd-app/issues/80) sets an inclusive reference of GPT-6.2 Sol at medium reasoning effort. No internal evaluations or custom weights enter this comparison. The [contract](contracts.md#schema-kinds-and-versions) explains how readers preserve historical decisions.
+ReproCrowd uses [Artificial Analysis (artificialanalysis.ai)](https://artificialanalysis.ai/models/) as one source for its model recommendations. Its Intelligence Index supplies the general capability comparison. Provider documentation and CLI catalogues identify the specific releases and reasoning settings. ReproCrowd reviewers choose the reference and approve the mappings. The [alpha decision](https://github.com/forrtproject/reprocrowd-app/issues/80) sets an inclusive reference of GPT-6.2 Sol at medium reasoning effort. No internal evaluations or custom weights enter this comparison. The [contract](contracts.md#providers-small-profiles-one-process-contract) explains how readers preserve historical decisions.
 
 ## First reviewed list · 2026-12-20
 
@@ -13,14 +13,20 @@ We checked the IDs against `codex debug models`, `agy models` and the [Claude Co
 
 ## Prepare a private candidate
 
-Use a private directory outside Git with restricted permissions. Keep the key, dated responses, mapping review and candidate there. The maintainer tool runs separately from the app. It uses only the paginated [free language models endpoint](https://artificialanalysis.ai/data-api/docs/reference). The key file contains just the key. Run from the repository root with a fresh destination each month.
+Use a private directory outside Git with restricted permissions. Keep the key, dated responses, mapping review and candidate there. The maintainer tool runs separately from the app. It uses only the paginated [free language models endpoint](https://artificialanalysis.ai/data-api/docs/reference). On first use, save just the API key in the file named `key` after securing the directory. Run from the repository root with a fresh destination each month.
 
 ```sh
 umask 077
 private="$HOME/.local/share/reprocrowd-benchmark"
-mkdir -p "$private"
+mkdir -p "$private" && chmod 700 "$private"
+```
+
+With the key in place, run the refresh in the same shell.
+
+```sh
 extract="$private/$(date -u +%F).json"
-uv run --project backend python backend/tests/refresh_benchmark.py "$extract" --key-file "$private/key"
+chmod 700 "$private" && chmod 600 "$private/key" &&
+  uv run --project backend python backend/tests/refresh_benchmark.py "$extract" --key-file "$private/key"
 ```
 
 For an existing authorised extract, run the same command without `--key-file`. The JSON object contains `source` (the exact free endpoint URL), `extract_date` (UTC date in `YYYY-MM-DD` format) and `pages` (the original ordered response objects, preserving decimal precision). Never join pages from different captures. Use the endpoint’s numeric index version. It identifies the major and minor version only. If the endpoint changes the version format, pause for review. Check the capture date, final page, row count and any changes in coverage against the original source. Pagination alone cannot establish that the last page contains every row.

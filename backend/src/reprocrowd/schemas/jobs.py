@@ -212,7 +212,7 @@ class JobOwner(Model):
 class Job(Model):
     """jobs/<id>.json"""
 
-    schema_version: Literal["1.1"] = "1.1"
+    schema_version: Literal["1.2"] = "1.2"
     id: str = Field(pattern=r"^job-[0-9a-z-]+$")
     type: JobType
     status: JobStatus

@@ -186,7 +186,7 @@ def _mismatch(requested: str, reported: str, current: RecommendationList | None)
     if asked == ran:
         return False
     if asked in CLAUDE_TIERS:
-        return re.fullmatch(rf"claude-{asked}(-[0-9]+)+", ran) is None
+        return re.fullmatch(rf"claude-{asked}(-[0-9]+)*", ran) is None
     # An undated Claude request may resolve to a dated snapshot. This does
     # not let that snapshot inherit the undated release's benchmark score.
     return not (asked.startswith("claude-") and re.sub(r"-[0-9]{8}$", "", ran) == asked)

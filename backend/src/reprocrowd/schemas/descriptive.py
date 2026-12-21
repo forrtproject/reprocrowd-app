@@ -483,7 +483,7 @@ class Descriptive(Model):
         }}}},
     })
 
-    schema_version: Literal["1.1"] = "1.1"
+    schema_version: Literal["1.2"] = "1.2"
     policy: DescriptivePolicy = "reprocrowd-descriptive/1"  # older files could omit this field
     taxonomy: DescriptiveTaxonomy = "cummins-elson-devito-2026"
     advisory_notice: str = ADVISORY_NOTICE

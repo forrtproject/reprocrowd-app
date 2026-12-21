@@ -271,7 +271,7 @@ class InterpretationProvenance(Model):
 class Interpretation(Model):
     """interpretation.json: opt-in LLM-assisted interpretive assessment layered on top of deterministic results."""
 
-    schema_version: Literal["1.1"] = "1.1"
+    schema_version: Literal["1.2"] = "1.2"
     policy: InterpretationPolicy = "reprocrowd-interpretation/1"  # older files could omit this field
     advisory_notice: str = ADVISORY_NOTICE
     basis: InterpretationBasis

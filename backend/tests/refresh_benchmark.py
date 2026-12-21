@@ -14,7 +14,8 @@ import httpx
 from pydantic import Field
 
 from reprocrowd.schemas.common import BenchmarkSource, Model
-from reprocrowd.vetted_models import Decision, LEGACY, ListVersion, PUBLISHED, RecommendationList
+from reprocrowd import vetted_models
+from reprocrowd.vetted_models import Decision, LEGACY, ListVersion, RecommendationList
 
 URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 INDEX = "artificial_analysis_intelligence_index"
@@ -97,7 +98,7 @@ def candidate(raw: bytes, review: Review) -> RecommendationList:
     source, rows = extract(raw)
     require(hashlib.sha256(raw).hexdigest() == review.extract_sha256 and len(rows) == review.row_count,
             "review does not cover this extract")
-    require(review.list_version not in {LEGACY, *(x.list_version for x in PUBLISHED)}, "list version already used")
+    require(review.list_version not in {LEGACY, *(x.list_version for x in vetted_models.PUBLISHED)}, "list version already used")
     require(all(reason.strip() for reason in review.unresolved.values()), "missing reason for unresolved row")
     mapped = {}
     reference = None

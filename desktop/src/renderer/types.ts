@@ -541,7 +541,7 @@ export interface ScopeNote {
   evidence: EvidenceExcerpt[];
 }
 export interface Interpretation {
-  schema_version: "1.1";
+  schema_version: "1.2";
   policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
   advisory_notice: string;
   basis: {

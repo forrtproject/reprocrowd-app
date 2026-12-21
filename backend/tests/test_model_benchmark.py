@@ -3,12 +3,14 @@ import hashlib
 import json
 
 import pytest
+from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from refresh_benchmark import INDEX, URL, Review, candidate, fetch
 from reprocrowd import vetted_models as vm
 from reprocrowd.package import dump_json
-from reprocrowd.schemas.common import ModelBenchmark
+from reprocrowd.schemas import json_schema
+from reprocrowd.schemas.common import ModelBenchmark, ModelVetting
 
 
 def fixture():
@@ -47,6 +49,9 @@ def test_precise_inclusive_reference_and_exact_identities(monkeypatch):
     assert vm.check("vendor/fixture-1", "FIXTURE-1", "high").mismatch is False
     assert vm.check("fixture-1-20260101", "fixture-1-20260102", "high").mismatch
     assert vm.check("vendor/fixture-1", "other/fixture-1", "high").mismatch
+    tier = vm.check("opus", "claude-opus", "high")
+    assert tier.mismatch is False and tier.status == "unknown"
+    assert vm.check("opus", "claude-sonnet", "high").mismatch
     assert not vm.check("opus[1m]", "claude-opus-5-5", "high").mismatch
     assert vm.check("vendor/fixture-1", None, "high").status == "meets"
     assert vm.check("claude-example-3[1m]", None, "high").status == "meets"
@@ -98,6 +103,13 @@ def test_zero_is_a_score_even_for_the_reference():
 def test_list_version_must_be_new_and_unambiguous(version):
     with pytest.raises(ValueError):
         build(*fixture(), version=version)
+
+
+def test_refresh_checks_the_active_list_version(monkeypatch):
+    previous = build(*fixture(), version="earlier")
+    monkeypatch.setattr(vm, "PUBLISHED", (previous,))
+    with pytest.raises(ValueError, match="list version already used"):
+        build(*fixture(), version=previous.list_version)
 
 
 def test_no_list_is_distinct_from_legacy(monkeypatch):
@@ -253,3 +265,38 @@ def test_unversioned_names_still_require_a_reviewed_pair(model, effort):
     mapping[1].update(model=model, effort=effort)
     with pytest.raises(ValidationError, match="unversioned"):
         build(data, mapping)
+
+
+@pytest.mark.parametrize("name", ["job", "llm-call", "actions", "targets", "interpretation", "descriptive"])
+def test_exported_snapshot_invariants_match_python(name, benchmark_provenance):
+    defs = json_schema(name)["$defs"]
+
+    def verify(model, snapshot, valid):
+        validator = Draft202012Validator({"$defs": defs, "$ref": f"#/$defs/{model.__name__}"})
+        assert validator.is_valid(snapshot) == valid, snapshot
+        if valid:
+            model.model_validate(snapshot)
+        else:
+            with pytest.raises(ValidationError):
+                model.model_validate(snapshot)
+
+    single = {"requested": "fixture-1", "status": "unknown"}
+    verify(ModelBenchmark, single, True)
+    verify(ModelBenchmark, {"reported": "fixture-1", "status": "unknown", "mismatch": None}, True)
+    verify(ModelBenchmark, {"status": "unknown"}, False)
+    verify(ModelBenchmark, single | {"mismatch": False}, False)
+    verify(ModelBenchmark, single | {"reported": "fixture-1"}, False)
+    complete = {**single, **benchmark_provenance, "reported": "fixture-1", "mismatch": False, "effort": "high"}
+    for status in ("meets", "below"):
+        record = complete | {"status": status}
+        verify(ModelBenchmark, record, True)
+        for key in ("requested", "reported", "mismatch", "effort", "benchmark", "list_version"):
+            verify(ModelBenchmark, record | {key: None}, False)
+            verify(ModelBenchmark, {k: v for k, v in record.items() if k != key}, False)
+    for key in ("benchmark", "list_version"):
+        verify(ModelBenchmark, complete | {key: None}, False)
+    legacy = {"requested": "opus", "list_version": vm.LEGACY, "vetted": True, "entry": "opus"}
+    verify(ModelVetting, legacy, True)
+    verify(ModelVetting, legacy | {"entry": None}, False)
+    verify(ModelVetting, legacy | {"vetted": False}, False)
+    verify(ModelVetting, legacy | {"vetted": False, "entry": None}, True)

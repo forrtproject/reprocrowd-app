@@ -384,6 +384,152 @@
     },
     "ModelBenchmark": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "list_version": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "list_version"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "benchmark"
+            ]
+          },
+          "then": {
+            "properties": {
+              "list_version": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "list_version"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "meets",
+                  "below"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "effort": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "effort",
+              "benchmark"
+            ]
+          }
+        }
+      ],
       "description": "Snapshot for a release at the effort passed to the CLI. Never recomputed on read.",
       "properties": {
         "requested": {
@@ -479,6 +625,117 @@
     },
     "ModelVetting": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "entry": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "entry"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "vetted": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "entry"
+            ]
+          }
+        }
+      ],
       "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
       "properties": {
         "list_version": {
@@ -987,8 +1244,8 @@
   "description": "targets.json",
   "properties": {
     "schema_version": {
-      "const": "1.2",
-      "default": "1.2",
+      "const": "1.3",
+      "default": "1.3",
       "title": "Schema Version",
       "type": "string"
     },

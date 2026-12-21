@@ -232,7 +232,7 @@ class LlmRun(Model, Generic[T]):
 class TargetsFile(Model):
     """targets.json"""
 
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.3"] = "1.3"
     kind: Literal["targets"] = "targets"
     manual: list[Target] = Field(default_factory=list)
     llm_runs: list[LlmRun[Target]] = Field(default_factory=list)
@@ -245,7 +245,7 @@ class TargetsFile(Model):
 class ActionsFile(Model):
     """actions.json"""
 
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.3"] = "1.3"
     kind: Literal["actions"] = "actions"
     manual: list[Action] = Field(default_factory=list)
     llm_runs: list[LlmRun[Action]] = Field(default_factory=list)

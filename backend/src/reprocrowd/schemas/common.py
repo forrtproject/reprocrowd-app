@@ -52,9 +52,26 @@ class Identifier(Model):
     value: str = Field(min_length=1, description="normalized: DOI lower-case without resolver prefix, OpenAlex id like W123, PMID digits, PMCID like PMC123")
 
 
+def _present(*names: str) -> dict:
+    """Optional fields may be absent or null. Require an actual value in both cases."""
+    return {"required": list(names), "properties": {name: {"not": {"type": "null"}} for name in names}}
+
+
+# Keep the exported JSON constraints in step with both snapshot validators.
+_IDENTITY_RULES = [
+    {"anyOf": [_present("requested"), _present("reported")]},
+    {"if": _present("requested", "reported"), "then": _present("mismatch"), "else": {"not": _present("mismatch")}},
+]
+
+
 class ModelVetting(Model):
     """Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The
     reported model is the one checked when the CLI output identifies one; otherwise the requested model is."""
+
+    model_config = ConfigDict(json_schema_extra={"allOf": [
+        *_IDENTITY_RULES,
+        {"if": {"properties": {"vetted": {"const": True}}}, "then": _present("entry"), "else": {"not": _present("entry")}},
+    ]})
 
     list_version: str = Field(description="version of the vetted-model list checked against (docs/contracts.md lists every version)")
     requested: str | None = Field(default=None, min_length=1, description="the model passed to the CLI")
@@ -90,6 +107,12 @@ class BenchmarkSource(Model):
 
 class ModelBenchmark(Model):
     """Snapshot for a release at the effort passed to the CLI. Never recomputed on read."""
+
+    model_config = ConfigDict(json_schema_extra={"allOf": [
+        *_IDENTITY_RULES,
+        {"if": _present("benchmark"), "then": _present("list_version"), "else": {"not": _present("list_version")}},
+        {"if": {"properties": {"status": {"enum": ["meets", "below"]}}}, "then": _present("effort", "benchmark")},
+    ]})
 
     requested: str | None = Field(default=None, min_length=1)
     reported: str | None = Field(default=None, min_length=1)
@@ -173,4 +196,4 @@ class LlmCallRecord(LlmCall):
     """llm-calls/<id>/call.json: the call as recorded on its own (copies inside targets.json and actions.json carry no version
     of their own: their file's version covers them)."""
 
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.3"] = "1.3"

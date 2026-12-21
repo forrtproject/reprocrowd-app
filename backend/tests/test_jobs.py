@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from conftest import FIXTURES
-from reprocrowd import jobs, vetted_models
+from reprocrowd import jobs
 from test_api import problem
 
 
@@ -46,8 +46,7 @@ def test_service_shutdown_ends_running_jobs(client, pkg):
     assert client.get("/v1/jobs").json() == []
 
 
-def test_an_agent_job_that_cannot_start_is_still_vetted(client, pkg, monkeypatch):
-    monkeypatch.setattr(vetted_models, "PUBLISHED", (vetted_models.PUBLISHED[0],))
+def test_an_agent_job_that_cannot_start_is_still_vetted(client, pkg, monkeypatch, benchmark_provenance):
     ready_package(client, pkg)
     P = f"/v1/packages/{pkg}"
 
@@ -57,7 +56,8 @@ def test_an_agent_job_that_cannot_start_is_still_vetted(client, pkg, monkeypatch
     monkeypatch.setattr(jobs, "_spawn", no_such_cli)
     problem(client.post(P + "/jobs", json={"type": "codegen", "model": "claude-opus-5-5"}), 502, "job_start_failed")
     job, = client.get(P + "/jobs").json()
-    assert job["status"] == "failed" and {k: job["vetting"][k] for k in ("requested", "reported", "mismatch", "effort", "status")} == {
+    assert job["status"] == "failed" and job["vetting"] == {
+        **benchmark_provenance,
         "requested": "claude-opus-5-5", "reported": None, "mismatch": None, "effort": "low", "status": "below"}
 
 
@@ -75,7 +75,7 @@ def test_todo_count_skips_header(client, pkg):
     assert "inputs/data.csv: reaction times" in prompt and "Implement each step section of analysis.R" in prompt
 
 
-def test_codegen_job(client, pkg):
+def test_codegen_job(client, pkg, benchmark_provenance):
     root = ready_package(client, pkg)
     P = f"/v1/packages/{pkg}"
     problem(client.post(P + "/jobs", json={"type": "codegen", "argv": ["sh"]}), 422, "request_invalid")
@@ -88,7 +88,8 @@ def test_codegen_job(client, pkg):
     job = wait(client, pkg, job["id"])
     assert job["status"] == "succeeded" and job["exit_code"] == 0, job
     assert (job["request"]["model"], job["model_used"]) == ("fake-alias", "fake-agent-1")  # asked for; what the CLI's session-start event says ran
-    assert {k: job["vetting"][k] for k in ("requested", "reported", "mismatch", "effort", "status")} == {
+    assert job["vetting"] == {
+        **benchmark_provenance,
         "requested": "fake-alias", "reported": "fake-agent-1", "mismatch": True, "effort": "low", "status": "unknown"}  # the reported model is checked, and differs from the request
     assert client.get(P + "/evidence").json().get("codegen") is None  # no run yet: no code ran, so no job it rests on
     record = root / "jobs" / f"{job['id']}.json"
@@ -189,11 +190,11 @@ def test_codegen_live_stream_cancel_and_timeout(client, pkg):
     assert [j["status"] for j in client.get(P + "/jobs").json()] == ["cancelled", "timeout", "failed"]
 
 
-def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path, monkeypatch):
+def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path, monkeypatch, benchmark_provenance):
     problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen"}), 409, "script_missing")
     root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
     (root / "jobs").mkdir()
-    rec = {"schema_version": "1.1", "id": "job-old-1", "type": "codegen", "status": "running", "argv": ["x"], "created_at": "2026-01-01T00:00:00Z",
+    rec = {"schema_version": "1.2", "id": "job-old-1", "type": "codegen", "status": "running", "argv": ["x"], "created_at": "2026-01-01T00:00:00Z",
            "stdout": "jobs/job-old-1/stdout.log", "stderr": "jobs/job-old-1/stderr.log", "events_format": "text"}
     (root / "jobs" / "job-old-1.json").write_text(json.dumps(rec))
     assert client.get(f"/v1/packages/{pkg}/jobs/job-old-1").json()["status"] == "interrupted"
@@ -204,8 +205,10 @@ def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path, monkey
     (root / "jobs" / "job-old-2.json").write_text(json.dumps(agent))
     job = client.get(f"/v1/packages/{pkg}/jobs/job-old-2").json()  # an agent job the service died under is vetted from its log when closed
     assert job["status"] == "interrupted" and job["model_used"] == "claude-sonnet-5-5"
-    assert (job["vetting"]["requested"], job["vetting"]["reported"], job["vetting"]["mismatch"], job["vetting"]["status"]) == (
-        "claude-opus-5-5", "claude-sonnet-5-5", True, "unknown")
+    assert job["vetting"] == {
+        **benchmark_provenance, "requested": "claude-opus-5-5", "reported": "claude-sonnet-5-5",
+        "mismatch": True, "effort": None, "status": "unknown",
+    }
     (root / "jobs" / "job-old-4.json").write_text(json.dumps({**agent, "id": "job-old-4"}))
     saved = []
     real_save = jobs.save
