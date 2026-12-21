@@ -179,8 +179,8 @@ _BACKMATTER_TERM = (
     r"|consent(?:\s+(?:to\s+participate|for\s+publication|statement))?"
     r"|data\s+availability(?:\s+statement)?"
     r"|code\s+availability(?:\s+statement)?"
-    r"|data\s+(?:and|&|/)\s+code\s+availability(?:\s+statement)?"
-    r"|code\s+(?:and|&|/)\s+data\s+availability(?:\s+statement)?"
+    r"|data(?:\s+(?:and|&)\s+|\s*/\s*)code\s+availability(?:\s+statement)?"
+    r"|code(?:\s+(?:and|&)\s+|\s*/\s*)data\s+availability(?:\s+statement)?"
     r"|availability\s+of\s+data\s+(?:and|&)\s+(?:materials?|code)"
     r"|open\s+(?:practices?|research(?:\s+statement)?)"
     r")"
@@ -1464,16 +1464,6 @@ def _paper_citations_match(a: PaperQuote, b: PaperQuote) -> bool:
     if a.extraction != b.extraction or a.passage != b.passage:
         return False
     qa, qb = norm(a.quote or ""), norm(b.quote or "")
-    if a.extraction is not None and a.passage is not None:
-        if not qa or not qb:
-            return True
-        if qa in qb or qb in qa:
-            return True
-        toks_a = {t for t in re.findall(r"\w+", qa) if len(t) >= 3}
-        toks_b = {t for t in re.findall(r"\w+", qb) if len(t) >= 3}
-        if toks_a and toks_b:
-            return (len(toks_a & toks_b) / min(len(toks_a), len(toks_b))) >= 0.5
-        return qa == qb
     if not qa or not qb:
         return False
     return qa in qb or qb in qa
@@ -1575,8 +1565,9 @@ def _ground_map_reduce(
                     seen_ids.add(row.id)
             affected = ", ".join(r.id for r in matched_rows) or "no linked analyses"
             if len(matched_rows) < 2:
+                extra = f" Unverified link(s): {', '.join(rejected_links)}." if rejected_links else ""
                 coverage.dropped.append(
-                    f"Shared difference {key} ({affected}) unverified. Expected one rule linked to at least two analyses found in the code."
+                    f"Shared difference {key} ({affected}) unverified. Expected one rule linked to at least two analyses found in the code.{extra}"
                 )
                 continue
             paper = _paper_evidence(pkg, rule.paper_evidence, ctx, redactor)
