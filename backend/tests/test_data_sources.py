@@ -135,6 +135,27 @@ def test_preparation_supersedes_shipped_file_in_both_repeats(confined, pkg_a, tm
     assert "Starts from the raw data." in pkg_a.path("report.html").read_text(encoding="utf-8")
 
 
+def test_in_place_preparation_runs_first_and_keeps_its_input(confined, pkg_a, tmp_path):
+    prepare = """from pathlib import Path
+data = Path("raw.csv")
+rows = data.read_text()
+assert "red,9" in rows
+data.write_text(rows.replace("red,9", "red,6"))
+"""
+    url, _ = configure(confined, pkg_a, tmp_path, {
+        "a.py": ANALYSIS.replace("clean.csv", "raw.csv"), "z.py": prepare, "raw.csv": SWAPPED,
+    }, targets=[target("6")], entrypoints=[py(), py("z.py", id="E02")], mappings=[cell()])
+    spec = pkg_a.read_json("original_code.json")
+    assert [e["depends_on"] for e in spec["entrypoints"]] == [["E02"], []]
+    assert not spec["quarantine_preexisting"]
+    job = run_job(confined, pkg_a, url, runs=2)
+    assert job["status"] == "succeeded", job
+    assert [e["id"] for e in job["result"]["entrypoints"]] == ["E02", "E01"]
+    assert job["result"]["claim_determinism"]["status"] == "identical"
+    assert verdict_of(confined, url)["claims"][0]["status"] == "verified"
+    assert pkg_a.path("inputs/proj/raw.csv").read_text() == SWAPPED
+
+
 @pytest.mark.parametrize("both", [True, False])
 def test_shipped_file_disclosed_with_or_without_raw_data(confined, pkg_a, tmp_path, both):
     tree = {"a.py": ANALYSIS, "clean.csv": SWAPPED}

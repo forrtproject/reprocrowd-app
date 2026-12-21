@@ -480,6 +480,14 @@ def test_discover_python(client, pkg_a, tmp_path):
     assert [h.file for h in r.hazards if h.rule == "unparsed_script"] == [I + "broken.py"]
 
 
+def test_discovery_keeps_an_input_updated_in_place(client, pkg_a, tmp_path):
+    add_inputs(client, pkg_a, tmp_path, {
+        "prepare.py": 'from pathlib import Path\np = Path("raw.csv")\np.write_text(p.read_text().strip())',
+        "raw.csv": "x\n1\n",
+    })
+    assert not discovery.discover(pkg_a, FakeProbe()).preexisting_outputs
+
+
 def test_discover_python_package_imports(client, pkg_a, tmp_path):
     add_inputs(client, pkg_a, tmp_path, {
         "main.py": "import pkg.nested.tools as tools\nfrom pkg import stats, CONSTANT\nfrom pkg.stats import mean\n",

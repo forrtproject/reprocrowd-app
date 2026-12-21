@@ -651,14 +651,13 @@ def _preexisting(paths: list[str], executable: list[str], edges: list[DiscoveryE
         if edge.kind == "output" and edge.resolved_path:
             written.setdefault(edge.resolved_path, set()).add(edge.source_file)
     read = {e.resolved_path for e in edges if e.kind == "data" and e.resolved_path}
-    intermediates = {e.resolved_path for e in edges if e.kind == "data" and e.resolved_path in written
-                     and len(written[e.resolved_path]) == 1 and e.source_file not in written[e.resolved_path]}
+    intermediates = {path for path in read if len(written.get(path, ())) == 1}
     out = []
     for rel in paths:
         if rel in executable:
             continue
         if rel in intermediates and guess_role(rel) == "data":
-            # The setup links data producers to consumers and manages those copies separately.
+            # Setup manages these copies separately. An in-place writer needs its own input.
             continue
         folders, name = rel.split("/")[1:-1], posixpath.basename(rel)
         stem, suffix = posixpath.splitext(name)

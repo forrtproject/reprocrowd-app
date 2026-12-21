@@ -37,8 +37,8 @@ def _paths(pkg: Package, steps: list[EntrypointSpec], staged: dict[str, str]):
         if not e.enabled or not src:
             continue
         reads[e.id], writes = discovery.data_paths(pkg, src, e.working_dir, patched.get(src))
-        available.update(writes)
-        for dest in writes - reads[e.id]:  # never remove the input of an in-place transformation
+        available.update(writes - reads[e.id])  # an in-place edit still needs its input
+        for dest in writes:
             writers[dest].add(e.id)
     missing = {eid for eid, paths in reads.items() if not paths <= available}
     return reads, writers, missing
@@ -104,6 +104,7 @@ def configure(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str],
     quarantine = list(spec.quarantine_preexisting)
     graph = {e.id: list(e.depends_on) for e in entries.values()}
     preparation = {}
+    consumers = set()
     steps = {e.id: e for e in spec.entrypoints}
     pending = sorted(active)
     while pending:
@@ -111,7 +112,7 @@ def configure(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str],
         deps = graph[e.id]
         inputs = defaultdict(list)
         for path in sorted(reads.get(e.id, ())):
-            if len(writers.get(path, ())) == 1:
+            if len(writers.get(path, ())) == 1 and e.id not in writers[path]:
                 producer, = writers[path]
                 inputs[producer].append(path)
         for producer, paths in inputs.items():
@@ -122,6 +123,7 @@ def configure(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str],
                     deps.pop()
                     continue
             step = preparation.setdefault(producer, PreparationStep())
+            consumers.add(e.id)
             if added:
                 step.added_dependencies.append(e.id)
             if producer not in active:
@@ -134,7 +136,7 @@ def configure(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str],
                     step.failed_run = failed.get(producer)
                 continue
             for path in paths:
-                if path in files and files[path] not in quarantine:
+                if path not in reads[producer] and path in files and files[path] not in quarantine:
                     quarantine.append(files[path])
                     step.quarantined.append(files[path])
         steps[e.id] = e.model_copy(update={"depends_on": deps})
@@ -146,7 +148,7 @@ def configure(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str],
         kinds = sources.get(m.entrypoint, set())
         if "processed" in kinds:
             m = m.model_copy(update={"uses_shipped_intermediate": True})
-        elif kinds == {"raw"} and any(len(writers.get(p, ())) == 1 for p in reads.get(m.entrypoint, ())):
+        elif kinds == {"raw"} and m.entrypoint in consumers:
             m = m.model_copy(update={"uses_shipped_intermediate": False})
         mappings.append(m)
     return updated.model_copy(update={"mappings": mappings})
