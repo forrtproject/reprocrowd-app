@@ -132,7 +132,7 @@ A recreation keeps two answers in one package: whether the article's description
 
 A run's existing `jobs/<id>.json` now includes a hash snapshot of the scripts/code, used inputs, frozen plan and targets before launch, plus result/log hashes and before/after commits. No parallel job store is introduced. Jobs are local audit records, not signed attestations.
 
-`GET …/evidence` and `rc evidence ID --json` expose the latest run, process status, codegen metadata, source references and target-to-step links. `stale` lists changed/missing snapshot files; `added_since_run` lists new files separately. `results_match_run` checks the result bytes. Older jobs without snapshots report uncertainty explicitly.
+`GET …/evidence` and `rc evidence ID --json` expose the latest run, process status, codegen metadata, source references and target-to-step links. `stale` lists changed/missing snapshot files; `added_since_run` lists new files separately; files a recreation run writes outside `outputs/` (such as `Rplots.pdf`) are registered as outputs, not code, so they appear in neither list. `results_match_run` checks the result bytes. Older jobs without snapshots report uncertainty explicitly.
 
 **Agreed rule ([#116](https://github.com/forrtproject/reprocrowd-app/issues/116), enforcement pending).** After changing executable code or analysis inputs, rerun the analysis before archiving or publishing. Then regenerate the report and ZIP. Documentation-only edits are exempt under this rule. A text file used as data counts as an input.
 

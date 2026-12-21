@@ -93,10 +93,12 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     job = run(client, pkg)
     assert job["status"] == "succeeded"
     ev = client.get(p + "/evidence").json()
+    # What the analysis wrote is its product, not new code: discarded with a staged copy, registered as an output otherwise.
+    assert ev["stale"] == [] and ev["added_since_run"] == [] and ev["results_match_run"]
     if job["request"]["code_context"] == "staged":
-        assert ev["stale"] == [] and ev["added_since_run"] == [] and not (root / "Rplots.pdf").exists() and ev["results_match_run"]
+        assert not (root / "Rplots.pdf").exists()
     else:
-        assert ev["stale"] == [] and "Rplots.pdf" in ev["added_since_run"] and ev["results_match_run"]
+        assert {r["path"]: r["reprocrowd"]["kind"] for r in client.get(p + "/manifest").json()["resources"]}["Rplots.pdf"] == "output"
     assert ev["targets"][0]["step_evidence"] == "declared_matches_plan"
     result = client.put(p + "/report", json={"threshold": 10})
     assert result.status_code == 201, result.text

@@ -607,7 +607,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
                 bring_outputs()
             if refused:
                 job.status, job.error = "failed", f"the run's outputs were not copied into the project: {staging.StagingRefused(refused)}"
-            files.sync(pkg)
+            files.sync(pkg, made_by_run=True)  # scratch files the analysis wrote (Rplots.pdf …) are products, not code
             errors: list[str] = []
             warnings: list[str] = []
             exists = pkg.path(RESULTS).exists()
