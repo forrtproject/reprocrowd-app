@@ -595,3 +595,25 @@ def test_a_cli_installed_as_a_link_starts_in_the_sandbox(tmp_path, monkeypatch):
         pytest.skip("needs bubblewrap")
     r = subprocess.run(argv, capture_output=True, text=True, timeout=30, env=os.environ)
     assert (r.returncode, r.stdout.strip()) == (0, "started"), r.stderr
+
+
+def test_a_cli_linked_inside_a_system_folder_keeps_its_own_link(tmp_path, monkeypatch):
+    """An npm global install's /usr/bin/claude links into /usr/lib/node_modules. /usr is mounted whole, so making the link
+    again would put it over the existing one, which bubblewrap refuses."""
+    from reprocrowd.recreation import Access
+
+    system, root = tmp_path / "system", tmp_path / "pkg"
+    for d in (system / "bin", system / "lib", root / "inputs"):
+        d.mkdir(parents=True)
+    (system / "lib/fakecli").write_text("#!/bin/sh\necho started\n")
+    (system / "lib/fakecli").chmod(0o755)
+    (system / "bin/fakecli").symlink_to("../lib/fakecli")
+    mounts = sandbox.linux_runtime_mounts
+    monkeypatch.setattr(sandbox, "linux_runtime_mounts", lambda: [*mounts(), "--ro-bind", str(system), str(system)])
+    monkeypatch.setenv("PATH", f"{system / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    argv = Access("linux_bwrap", [], [root / "inputs"]).wrap(["fakecli"])
+    assert "--symlink" not in argv
+    if sys.platform != "linux" or sandbox.probe_sandbox().backend != "linux_bwrap":
+        pytest.skip("needs bubblewrap")
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=30, env=os.environ)
+    assert (r.returncode, r.stdout.strip()) == (0, "started"), r.stderr
