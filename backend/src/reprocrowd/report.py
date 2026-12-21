@@ -13,7 +13,7 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
 from . import attempts, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict
-from .errors import conflict
+from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write, dump_json
 from .providers import model_label
@@ -848,8 +848,17 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
         else:
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
-        return publication_archive.build(pkg, m, targets, plan,
-                                         lambda paper, exported: render_html(pkg, paper=paper, exported=exported), patch=patch)
+        try:
+            return publication_archive.build(pkg, m, targets, plan,
+                                             lambda paper, exported: render_html(pkg, paper=paper, exported=exported), patch=patch)
+        except ApiError as error:
+            # A refusal (a verbatim passage, a copy of a local-only file, a file that can't be checked) would refuse the
+            # earlier ZIP too, for instance after an update made a check stricter: withdraw its record so it can't be shared.
+            # A failure of the build itself (500) leaves the earlier ZIPs as they were.
+            if error.status == 409:
+                with pkg.edit() as current:
+                    current.reprocrowd.archive = None
+            raise
 
 
 def require_archive_matches(pkg: Package) -> Path:

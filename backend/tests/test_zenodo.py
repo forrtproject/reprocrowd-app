@@ -741,10 +741,10 @@ def test_a_failed_build_leaves_both_zips_as_they_were(client, pkg, tmp_path, mon
         return real(z, path, r)
     monkeypatch.setattr(publication_archive, "_write_verified", fail_on_the_full_zip)
     problem(client.put(P + "/archive"), 409, "package_invalid")
-    archive_dir = Registry().get(pkg).path("archive")
-    assert not list(archive_dir.glob("*.part"))
-    after = local_state(pkg)
-    assert {k: v for k, v in after.items() if k.endswith(".zip")} == {k: v for k, v in before.items() if k.endswith(".zip")}
+    p = Registry().get(pkg)
+    assert not list(p.path("archive").glob("*.part"))
+    assert {rel: p.path(rel).read_bytes() for rel in before if rel.endswith(".zip")} == {k: v for k, v in before.items() if k.endswith(".zip")}
+    assert p.load().reprocrowd.archive is None  # a refusal withdraws the earlier ZIPs (test_a_refused_rebuild_withdraws_the_last_zips)
 
 
 def test_orcid_check_digit():
@@ -989,6 +989,36 @@ def test_a_failed_rebuild_of_an_unchanged_package_keeps_the_last_zips_current(cl
     for rel in (rebuilt.path, rebuilt.without_inputs.path):
         result = CliRunner().invoke(app, ["check-zip", str(p.path(rel))])
         assert result.exit_code == 0, result.output
+
+
+@respx.mock
+def test_a_refused_rebuild_withdraws_the_last_zips(client, pkg, tmp_path, monkeypatch):
+    """A refusal during the build (here as after an update that made the verbatim check stricter) would refuse the earlier
+    ZIPs too: their record goes, so neither can be downloaded or uploaded. The files stay until a build replaces them."""
+    from reprocrowd import publication_archive, report
+    from reprocrowd.errors import ApiError, conflict
+    from reprocrowd.package import Registry
+
+    mock_openalex()
+    P, _ = with_input(client, pkg, tmp_path)
+    p = Registry().get(pkg)
+    info = p.load().reprocrowd.archive
+    later_clock(monkeypatch)
+
+    def refuse(check, rel, text):
+        raise conflict("verbatim_overlap", f"{rel} repeats a passage of the paper.")
+    monkeypatch.setattr(publication_archive, "_check_file", refuse)
+    problem(client.put(P + "/archive"), 409, "verbatim_overlap")
+    assert p.load().reprocrowd.archive is None and not list(p.path("archive").glob("*.part"))
+    assert p.path(info.path).is_file() and p.path(info.without_inputs.path).is_file()
+    with pytest.raises(ApiError) as missing:
+        report.require_archive_matches(p)
+    assert missing.value.code == "archive_missing"
+    problem(client.get(P + "/archive"), 409, "archive_missing")
+
+    monkeypatch.undo()
+    assert client.put(P + "/archive").status_code == 201  # created again: there was none
+    shareable(p)
 
 
 @respx.mock
