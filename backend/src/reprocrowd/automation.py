@@ -28,8 +28,9 @@ from .extractions import Scope
 from .package import Package, atomic_write, dump_json
 from .schemas.automation import (DEFAULT_TEMPLATE, AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput,
                                  Mode, Place, Stage, Status)
-from .schemas.comparison import CompareSettings
 from .schemas.common import now
+from .schemas.comparison import CompareSettings
+from .schemas.curation import Target
 from .schemas.jobs import InstallDepsResult, Job, OriginalCodeAssistResult, RunResult, UnavailableDependency
 from .schemas.original_code import COMPOUND_KINDS, OriginalCodeSpec
 
@@ -558,7 +559,7 @@ class _Pass:
         except ValueError as e:
             raise _pause("package_invalid", f"{original_code.FILE} can't be read: {e}", place="original_code")
         confirmed = {x.target_id for x in spec.mappings if x.confirmed_by} if spec else set()
-        targets = {t.id for t in curation.freeze_targets(self.pkg).results}
+        targets = {t.id: t for t in curation.freeze_targets(self.pkg).results}
         self.stage("mappings")
         spec = original_code.load_spec(self.pkg)
         lost = sorted(x.target_id for x in spec.mappings if x.target_id in confirmed and not x.confirmed_by) if spec else []
@@ -583,7 +584,7 @@ class _Pass:
             raise _pause(e.code, f"The run {job.id} ended ({job.status}), but its report could not be written: {e.message}", status="failed",
                          place=PLACES.get(e.code, "run"), run_job=job.id, run_status=job.status)
 
-    def computational_run(self, spec: OriginalCodeSpec | None, targets: set[str]) -> Job:
+    def computational_run(self, spec: OriginalCodeSpec | None, targets: dict[str, Target]) -> Job:
         self.stage("setup")
         scan = discovery.discover(self.pkg)
         if not (scan.executable_entrypoints or scan.unsupported_language_files or (spec and spec.entrypoints)):
@@ -596,7 +597,7 @@ class _Pass:
                 source_bundle={}, author_root=scan.author_root_candidates[0], entrypoints=native,
                 quarantine_preexisting=scan.preexisting_outputs))
         enabled = [e for e in spec.entrypoints if e.enabled]
-        unmapped = targets - {m.target_id for m in spec.mappings}
+        unmapped = targets.keys() - {m.target_id for m in spec.mappings}
         untranslated = translate - {e.ported_from for e in enabled}
         need_setup = not enabled or bool(unmapped or untranslated)
         feedback = original_code_agent.RunFeedback()

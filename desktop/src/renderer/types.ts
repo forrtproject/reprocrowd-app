@@ -695,7 +695,7 @@ export interface Blocker {
   accepted_at?: string | null;
 }
 export interface OriginalCodeSpec {
-  schema_version: "1.3";
+  schema_version: "1.4";
   author_root: string;
   staged_paths: Record<string, string>;
   source_bundle: SourceBundle;

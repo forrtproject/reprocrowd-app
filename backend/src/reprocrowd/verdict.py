@@ -32,7 +32,7 @@ from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
 from .schemas.original_code import (Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
                                     Judgement, FigureAttestation, MatchBasis, OriginalCodeSpec, PackageStatus, PackageVerdict,
-                                    TableCellsSelector, VerdictBasis, console_artifacts)
+                                    TableCellsSelector, VerdictBasis, console_artifacts, table_artifacts)
 from .validation import Issue, validate_package
 
 FILE = "verdict.json"
@@ -389,9 +389,10 @@ def _check_copies(pkg: Package, spec: OriginalCodeSpec, attempt: dict[str, Any])
             if (x["entrypoint"], x["artifact_relpath"], x["mapping_fingerprint"]) != (
                     m.entrypoint, m.artifact_relpath, original_code.mapping_fingerprint(m)):
                 raise ValueError(f"the extraction of {m.target_id} disagrees with its mapping")
-            # every other log the console operands read is evidence, checked like the mapped file
-            if x["ok"] and set(x.get("operand_artifacts") or {}) != set(console_artifacts(m)) - {m.artifact_relpath}:
-                raise ValueError(f"the extraction of {m.target_id} doesn't record every log its console operands read")
+            sources = table_artifacts(m) if m.kind == "table_cells" else console_artifacts(m)
+            if x["ok"] and set(x.get("operand_artifacts") or {}) != set(sources) - {m.artifact_relpath}:
+                what = "table its cells read" if m.kind == "table_cells" else "log its console operands read"
+                raise ValueError(f"the extraction of {m.target_id} doesn't record every {what}")
             copied = x["artifact_sha256"] in hashes or any(d in hashes for d in (x.get("operand_artifacts") or {}).values())
             if x["ok"] and x["copied_from_workspace"] is not copied:
                 raise ValueError(f"the recorded copy status of {x['target_id']} disagrees with the staged files")
@@ -424,12 +425,12 @@ def _check_artifacts(pkg: Package, base: str, repeat: dict[str, Any]) -> None:
             raise ValueError(f"the recorded output file of {x['target_id']} is missing or changed")
         if x["figure_sha256"] is not None and (x["figure_sha256"] != digest or x["figure_source_relpath"] != path):
             raise ValueError(f"the figure of {x['target_id']} differs from the extracted artifact")
-        for log, recorded_digest in (x.get("operand_artifacts") or {}).items():  # logs that console operands read
-            rel = f"{base}/artifacts/run{repeat['run']}/{step}/{log}"
+        for source, recorded_digest in (x.get("operand_artifacts") or {}).items():
+            rel = f"{base}/artifacts/run{repeat['run']}/{step}/{source}"
             if rel not in hashes:
                 hashes[rel] = evidence.digest(pkg, rel)
-            if not hashes[rel] or hashes[rel] != recorded_digest or hashes[rel] != recorded[step]["artifacts"].get(log):
-                raise ValueError(f"the recorded log of {x['target_id']} is missing or changed")
+            if not hashes[rel] or hashes[rel] != recorded_digest or hashes[rel] != recorded[step]["artifacts"].get(source):
+                raise ValueError(f"a recorded source of {x['target_id']} is missing or changed")
 
 
 def _check_outputs(pkg: Package, entries: list[dict[str, Any]]) -> list[OutputResult]:

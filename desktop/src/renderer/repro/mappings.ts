@@ -49,12 +49,19 @@ function location(m: ExtractionMapping) {
       const r = row + (m.selector.omit_header ? 2 : 1), c = col + (m.selector.omit_row_labels ? 2 : 1);
       notes.push(`Paper row ${r}, column ${c} · Not checked · ${esc(reason)}`);
     });
-    const cells = m.selector.cells as ({ reversed_contrast?: ReversedContrast } | null)[][];
+    type Source = { artifact_relpath?: string; console?: { artifact_relpath?: string } };
+    const cells = m.selector.cells as (Source & { reversed_contrast?: ReversedContrast; parts?: Source[] } | null)[][];
+    const files = new Set<string>();
     cells.forEach((line, i) => line.forEach((cell, j) => {
+      for (const source of cell?.parts ?? [cell]) {
+        const path = source?.console ? source.console.artifact_relpath ?? "stdout.log" : source?.artifact_relpath;
+        if (path && path !== m.artifact_relpath) files.add(path);
+      }
       if (!cell?.reversed_contrast) return;
       const r = i + (m.selector.omit_header ? 2 : 1), c = j + (m.selector.omit_row_labels ? 2 : 1);
       notes.push(`Paper row ${r}, column ${c} · ${direction(cell.reversed_contrast)}`);
     }));
+    if (files.size) notes.push(`Also reads ${[...files].map(esc).join(", ")}`);
   }
   const at = row !== undefined && col !== undefined ? ` · row ${JSON.stringify(row)}, column ${JSON.stringify(col)}` :
     pointer !== undefined ? ` · ${pointer || "(root)"}` : "";

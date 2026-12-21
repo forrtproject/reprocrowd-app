@@ -22,16 +22,19 @@ from pydantic import ValidationError
 
 from . import blinding, childenv, curation, deps, discovery, evidence, extractor, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
 from .codegen import agent_profile, command
+from .compare import unit_ambiguous
 from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
 from .errors import ApiError, conflict
 from .extractions import Passages
 from .package import MANIFEST, Package, Registry, atomic_write, sha256_file
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
+from .schemas.curation import Target
+from .schemas.exports import OutputResult
 from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
 from .schemas.manifest import Manifest
 from .schemas.original_code import PORTS, Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, UndirectedDifference
 from .scripts import _env
-from .table_layout import blinded_grid, shape
+from .table_layout import blinded_grid, label_positions, shape
 
 #: Folders whose every file is checked, hidden and unregistered ones too, and which git holds completely.
 _TREES = ("inputs", "outputs")
@@ -60,7 +63,7 @@ class RunFeedback:
     ai_ports: dict[str, str] = field(default_factory=dict)  # normalized path -> staged digest, for this pass only
 
 
-def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
+def run_feedback(pkg: Package, job: Job, targets: dict[str, Target]) -> RunFeedback:
     feedback = RunFeedback(job, mapping_only=job.status == "succeeded")
     failed = set()
     # Check both repeats, including failures hidden by a successful second run.
@@ -75,7 +78,7 @@ def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
             if step.get("log_path"):
                 feedback.paths.append(f"jobs/{job.id}/logs/run{number}_{eid}.log")
             feedback.paths.extend(f"jobs/{job.id}/artifacts/run{number}/{eid}/{name}" for name in step.get("artifacts", {}))
-        missing = targets.copy()
+        missing = set(targets)
         for row in repeat["extractions"]:
             missing.discard(row["target_id"])
             if not row["ok"]:
@@ -84,6 +87,12 @@ def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
             elif row["copied_from_workspace"]:
                 feedback.failures.append(f"Run {number}, {row['target_id']}: identical to a staged input. Find a computed output.")
                 feedback.unread.add(row["target_id"])
+            elif (target := targets.get(row["target_id"])) and target.type == "number" and target.unit:
+                out = OutputResult(id=target.id, value=row["value"], interval=row.get("interval"), unit=row.get("unit"))
+                if unit_ambiguous(target, out) and target.id not in feedback.unread:
+                    feedback.unread.add(target.id)
+                    feedback.failures.append(f"{target.id}: ambiguous percentage scale. Check the code and set the mapping's unit "
+                                             'to "%" for a percentage or "proportion" for a fraction.')
         if missing:
             feedback.failures.append(f"Run {number}, unmapped: {', '.join(sorted(missing))}")
             feedback.unread.update(missing)
@@ -343,6 +352,21 @@ def _put_back(pkg: Package, rel: str, data: bytes | None) -> None:
 
 
 def _problem(e: Exception) -> str:
+    if isinstance(e, ValidationError):
+        # A union produces errors for every alternative, for every slot. Give the
+        # first useful location and distinct causes, without echoing the input.
+        errors = e.errors(include_input=False, include_url=False, include_context=False)
+        grid = [error for error in errors if error["loc"][:1] == ("cells",)]
+        if grid:
+            position = grid[0]["loc"][1:3]
+            where = f" at zero-based slot {tuple(position)}" if len(position) == 2 else ""
+            hint = (f"Invalid table source{where}. Use row and col (optional artifact_relpath and HTML table_index), "
+                    "console with an anchored pattern, parts with at least two distinct sources, or null.")
+            causes = dict.fromkeys(error["msg"].removeprefix("Value error, ") for error in grid if error["type"] == "value_error")
+            return " ".join([hint, *list(causes)[:2]])[:500]
+        problems = dict.fromkeys(f"{'.'.join(map(str, error['loc'])) or 'Mapping'}: {error['msg'].removeprefix('Value error, ')}"
+                                 for error in errors)
+        return ". ".join(list(problems)[:3])[:500]
     text = getattr(e, "message", None) or str(e) or type(e).__name__
     details = getattr(e, "details", None)
     errors = details.get("errors") if isinstance(details, dict) else None
@@ -452,6 +476,19 @@ def _kept_entrypoints(new: list[EntrypointSpec], old: OriginalCodeSpec | None, m
     return [*(out.pop(e.id) for e in new), *out.values()], unconfirmed
 
 
+def _omit_layout_notes(mapping: ExtractionMapping, target: Target) -> ExtractionMapping:
+    """A null subheader needs no explanation. Keep every note that could refer to a result."""
+    selector = mapping.selector
+    if mapping.kind != "table_cells" or target.type != "table" or not selector.get("not_checked"):
+        return mapping
+    labels = label_positions(target.expected)
+    r, c = int(selector.get("omit_header", False)), int(selector.get("omit_row_labels", False))
+    remaining = [note for note in selector["not_checked"] if (note["row"] + r, note["col"] + c) not in labels]
+    if len(remaining) == len(selector["not_checked"]):
+        return mapping
+    return mapping.model_copy(update={"selector": {**selector, "not_checked": remaining}})
+
+
 def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Before, *, mapping_only: bool = False) -> OriginalCodeSpec | None:
     """The agent's original_code.json, item by item: an invalid mapping or blocker, one naming a target or entrypoint that
     doesn't exist, or a categorical predicate whose labels aren't among its target's options, is dropped (and listed in
@@ -493,8 +530,10 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             x = ExtractionMapping.model_validate(entry)
             problems = original_code.mapping_reference_errors(x, ids, targets)
             target = by_id.get(x.target_id)
-            if target and (problem := extractor.mapping_problem(target, x)):
-                problems.append(problem)
+            if target:
+                x = _omit_layout_notes(x, target)
+                if problem := extractor.mapping_problem(target, x):
+                    problems.append(problem)
             before = stored.get(x.target_id)
             if not (before and before.kind == x.kind and before.selector == x.selector):  # a stored predicate stays as it is
                 problems += original_code.option_errors(x, target.options if target else None)

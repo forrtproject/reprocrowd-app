@@ -28,7 +28,7 @@ from .table_layout import shape
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
-from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, console_artifacts, safe_relative
+from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, TableCellsSelector, console_artifacts, safe_relative
 
 _COMMAND = "Original code"
 _MAX_ARTIFACTS = 1000
@@ -366,18 +366,35 @@ def _resolve_paths(pkg: Package, spec: OriginalCodeSpec, attempt: Attempt, targe
     changes = []
     for m in spec.mappings:
         paths = outputs[m.entrypoint]
-        name = m.artifact_relpath
-        if m.target_id in targets and name not in paths:
+        layout = TableCellsSelector.model_validate(m.selector) if m.kind == "table_cells" else None
+        sources = layout.sources() if layout else []
+        names = [m.artifact_relpath, *(s.artifact_relpath for s in sources if s.artifact_relpath)]
+        corrections = {}
+        for name in dict.fromkeys(names):
+            if m.target_id not in targets or name in paths:
+                continue
             relative = f"{workdirs[m.entrypoint]}/{name}"
             candidates = [p for p in paths if p.endswith("/" + name)]
             resolved = relative if relative in paths else candidates[0] if len(candidates) == 1 else None
             # Use the union to detect ambiguity, but require every repeat to support the same correction.
             if resolved and all((step := r.entrypoints.get(m.entrypoint)) is not None and step.status == "succeeded"
                                 and resolved in step.artifacts for r in attempt.repeats):
-                changes.append({"target_id": m.target_id, "entrypoint": m.entrypoint, "from": name, "to": resolved,
-                                "reason": "working_dir" if resolved == relative else "unique_suffix"})
-                m = m.model_copy(update={"artifact_relpath": resolved, "outputs_seen": True,
-                                         "confirmed_by": None, "confirmed_at": None})
+                corrections[name] = resolved
+        if corrections:
+            for source in sources:
+                if source.artifact_relpath in corrections:
+                    source.artifact_relpath = corrections[source.artifact_relpath]
+            updated = m.model_copy(update={"artifact_relpath": corrections.get(m.artifact_relpath, m.artifact_relpath),
+                                           "selector": layout.model_dump(exclude_unset=True) if layout else m.selector,
+                                           "outputs_seen": True, "confirmed_by": None, "confirmed_at": None})
+            try:
+                m = ExtractionMapping.model_validate(updated.model_dump())
+            except ValueError:
+                pass  # two parts resolved to the same address. Keep the original paths for correction.
+            else:
+                for name, resolved in corrections.items():
+                    changes.append({"target_id": m.target_id, "entrypoint": m.entrypoint, "from": name, "to": resolved,
+                                    "reason": "working_dir" if resolved == f"{workdirs[m.entrypoint]}/{name}" else "unique_suffix"})
         mappings.append(m)
     if not changes:
         return spec
@@ -468,7 +485,7 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         if outcome.operand_values is not None:
             row["operand_values"] = outcome.operand_values
         if outcome.operand_artifacts:
-            # the other logs console operands read: checked like the mapped file, and copied from the workspace if any was
+            # Additional tables and console logs count as evidence just like the mapped file.
             row["operand_artifacts"] = {k: entry.artifacts[k] for k in sorted(outcome.operand_artifacts)}
             row["copied_from_workspace"] = row["copied_from_workspace"] or any(k in entry.copied_from_workspace for k in outcome.operand_artifacts)
         if not outcome.ok:

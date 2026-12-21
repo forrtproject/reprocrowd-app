@@ -21,6 +21,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from functools import lru_cache
+from html import unescape
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
@@ -33,7 +34,7 @@ from .errors import ApiError
 from .schemas.curation import Target
 from .numbers import Printed, parse_printed, printed_interval
 from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
-                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellParts, TableCellsSelector,
+                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellParts, TableCellsSelector, TableSource,
                                     anchored_line_regex, console_selections, predicate_number)
 
 if TYPE_CHECKING:
@@ -57,7 +58,7 @@ class ExtractionOutcome:
     figure_suffix: str | None = None
     raw_token: str | None = None
     operand_values: list[tuple[str, str]] | None = None
-    #: other artifacts of the step that console operands read: relative path → sha256 hex
+    #: other artifacts of the step read by the selector: relative path → sha256 hex
     operand_artifacts: dict[str, str] | None = None
     #: [low, high] as decimal strings: the value is known only to its printed precision (a console print or a derived value)
     interval: list[str] | None = None
@@ -340,7 +341,8 @@ def mapping_problem(target: Target, mapping: ExtractionMapping, passages: Passag
                 if address and (rev := address.reversed_contrast):
                     header = target.expected[0][j] if i and j < len(target.expected[0]) else None
                     label = target.expected[i][0] if j else None
-                    if _unsigned(address.col, address.row, header, label, rev.code_label, rev.paper_wording):
+                    axes = (address.col, address.row) if isinstance(address, CellAddress) else ()
+                    if _unsigned(*axes, header, label, rev.code_label, rev.paper_wording):
                         return f"Cannot reverse an unsigned statistic at paper row {i + 1}, column {j + 1}."
         return None
     required = {"figure_file": "figure", "categorical_predicate": "categorical", "derived_value": "number",
@@ -593,24 +595,40 @@ def _show(o: _Operand) -> str:
 
 
 def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredicateSelector | DerivedValueSelector,
-                    console: Callable[[ConsoleSelection], str] | None = None) -> dict[str, Any]:
-    """Cells of the mapping's CSV/TSV (parsed only if a cell is read) and, for predicates and derived values, console values."""
-    parsed: list = []
+                    console: Callable[[ConsoleSelection], str] | None = None, *, primary: str = "",
+                    read_artifact: Callable[[str], bytes] | None = None) -> dict[str, Any]:
+    """Each table is identified by its file and, for HTML, its zero-based index."""
+    parsed = {}
 
-    def read(cell: CellAddress, seen: set[tuple[int, int]] | None = None) -> str:
-        if not parsed:
-            grid = _delimited(data, selector.format)
-            parsed.append((grid, _table_keys(grid, selector.header, selector.row_labels)))
-        grid, keys = parsed[0]
-        return _cell_token(grid, cell.row, cell.col, keys, selector.header, seen)
+    def read(cell: CellAddress | ConsoleOperand, seen: dict | None = None) -> str:
+        if isinstance(cell, ConsoleOperand):
+            if console is None:
+                raise _ExtractionError("invalid_selector", "A console source needs the step's logs.")
+            return console(cell.console)
+        path = (cell.artifact_relpath if isinstance(cell, TableSource) else None) or primary
+        index = cell.table_index if isinstance(cell, TableSource) else None
+        if isinstance(cell, TableSource) and index is None and _is_html(path):
+            index = 0
+        key = path, index
+        if key not in parsed:
+            if path != primary and not read_artifact:
+                raise _ExtractionError("artifact_missing", "No source for the additional table.")
+            content = data if path == primary else read_artifact(path)
+            fmt = selector.format
+            if path != primary and Path(path).suffix.lower() in {".tsv", ".csv"}:
+                fmt = Path(path).suffix.lower()[1:]
+            grid = _html_grid(content, {"table_index": index}) if index is not None else _delimited(content, fmt)
+            parsed[key] = grid, _table_keys(grid, selector.header, selector.row_labels)
+        grid, keys = parsed[key]
+        return _cell_token(grid, cell.row, cell.col, keys, selector.header, seen.setdefault(key, set()) if seen is not None else None)
 
     if isinstance(selector, TableCellsSelector):
-        def result(cell: CellAddress | TableCellParts | None) -> Cell:
+        def result(cell: CellAddress | ConsoleOperand | TableCellParts | None) -> Cell:
             if not isinstance(cell, TableCellParts):
                 return _number(read(cell)) if cell is not None else None
             # Keep full decimal precision and unambiguous boundaries in the ordinary string output cell.
             tokens = []
-            seen = set()
+            seen = {}
             for index, part in enumerate(cell.parts, 1):
                 token = read(part, seen).strip()
                 if token.startswith("(") and token.endswith(")"):
@@ -932,6 +950,10 @@ def _regex_worker(selector: dict, log: str) -> dict:
     if token is _MISSING or token is None:
         raise _ExtractionError("missing_match", "The log regex did not capture a value." if spec.after is None
                                else "No line after the anchor matched the log regex.")
+    return _printed_result(token)
+
+
+def _printed_result(token: str) -> dict:
     result = {"value": _number(token), "raw_token": token}
     if (printed := _measured(token)) is not None:  # a printed number stands for every value that rounds to it
         result["interval"] = _interval(*_rounded(printed))
@@ -961,11 +983,16 @@ def _run_regex(mode: str, payload: list, run_process: Callable | None) -> dict:
     return json.loads(result.stdout)
 
 
-def _log(data: bytes, selector: Mapping, run_process: Callable | None) -> dict[str, Any]:
+def _is_html(path: str) -> bool:
+    return Path(path).suffix.lower() in {".htm", ".html"}
+
+
+def _log(data: bytes, selector: Mapping, run_process: Callable | None, relative: str) -> dict[str, Any]:
     payload = _run_regex("--regex", [dict(selector), data.decode("utf-8-sig")], run_process)
     if "error_code" in payload:
         raise _ExtractionError(payload["error_code"], payload["error_detail"])
-    return payload
+    # Match the actual source line, then decode only the captured text.
+    return _printed_result(unescape(payload["raw_token"])) if _is_html(relative) else payload
 
 
 def _console_values(selections: Sequence[ConsoleSelection], read: Callable[[str], bytes], run_process: Callable | None) -> dict[str, str]:
@@ -981,7 +1008,7 @@ def _console_values(selections: Sequence[ConsoleSelection], read: Callable[[str]
         for selection, result in zip(unique, payload["results"], strict=True):
             if "error_code" in result:
                 raise _ExtractionError(result["error_code"], f"{relative}: {result['error_detail']}")
-            tokens[_console_key(selection)] = result["raw_token"]
+            tokens[_console_key(selection)] = unescape(result["raw_token"]) if _is_html(relative) else result["raw_token"]
     return tokens
 
 
@@ -1152,8 +1179,8 @@ def extract(
 
     The mapping declares artifact_relpath, kind and a selector object. Table
     indices are zero-based physical positions, including any label row and column.
-    RDS steps follow R's one-based indexing. Log regexes match whole lines. Console operands of a compound mapping may read
-    other logs of the same step; ``artifact_hashes`` (relative path → sha256 hex) then holds their verified hashes.
+    RDS steps follow R's one-based indexing. Log regexes match whole lines. Compound mappings can read other tables
+    and logs from the same step. ``artifact_hashes`` maps each relative path to its verified sha256 hex digest.
     """
     digest = None
     try:
@@ -1182,20 +1209,21 @@ def extract(
                 raise _ExtractionError("invalid_selector", str(error)) from error
             others: dict[str, str] = {}
 
-            def read_log(log_relative: str) -> bytes:
-                if log_relative == relative:
+            def read_artifact(name: str) -> bytes:
+                if name == relative:
                     return data
-                expected = None if artifact_hashes is None else artifact_hashes.get(log_relative)
+                expected = None if artifact_hashes is None else artifact_hashes.get(name)
+                what = "table" if kind == "table_cells" else "log"
                 if artifact_hashes is not None and expected is None:
-                    raise _ExtractionError("artifact_missing", f"No fresh log {log_relative!r} was copied for this step.")
-                _, log_data = _artifact(Path(artifacts_dir), log_relative, max_file_size)
-                others[log_relative] = hashlib.sha256(log_data).hexdigest()
-                if expected is not None and others[log_relative] != expected:
-                    raise _ExtractionError("artifact_hash_mismatch", f"The log {log_relative!r} differs from its verified inventory hash.")
-                return log_data
+                    raise _ExtractionError("artifact_missing", f"No fresh {what} {name!r} was copied for this step.")
+                _, content = _artifact(Path(artifacts_dir), name, max_file_size)
+                others[name] = hashlib.sha256(content).hexdigest()
+                if expected is not None and others[name] != expected:
+                    raise _ExtractionError("artifact_hash_mismatch", f"The {what} {name!r} differs from its verified inventory hash.")
+                return content
 
-            tokens = _console_values(selections, read_log, run_process) if selections else {}
-            result = _compound_table(data, validated, lambda x: tokens[_console_key(x)])
+            tokens = _console_values(selections, read_artifact, run_process) if selections else {}
+            result = _compound_table(data, validated, lambda x: tokens[_console_key(x)], primary=relative, read_artifact=read_artifact)
             if others:
                 result["operand_artifacts"] = others
         elif kind == "json_pointer":
@@ -1205,7 +1233,7 @@ def extract(
         elif kind == "html_table":
             result = _table_result(_html_grid(data, selector), selector, cell=_html_cell(selector))
         elif kind == "log_regex":
-            result = _log(data, selector, run_process)
+            result = _log(data, selector, run_process, relative)
         elif kind == "rds_path":
             result = _rds(data, selector.get("path", selector.get("steps")), run_process, read_deny)
         elif kind == "figure_file":
