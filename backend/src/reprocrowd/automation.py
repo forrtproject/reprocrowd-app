@@ -78,8 +78,8 @@ def _load(pkg: Package) -> AutomationState | None:
         return None
     try:
         record = pkg.read_json(FILE)
-        if isinstance(record, dict) and record.get("schema_version") in ("1", "2"):
-            record["schema_version"] = "3"
+        if isinstance(record, dict) and record.get("schema_version") in ("1", "2", "3"):
+            record["schema_version"] = "4"
         return AutomationState.model_validate(record)
     except (ValueError, ApiError):
         return None
@@ -227,7 +227,7 @@ class _Pass:
     def __init__(self, pkg: Package, state: AutomationState, allow_execution: bool, key: str, slot: locks.Held):
         self.pkg, self.state, self.allow_execution = pkg, state, allow_execution
         self.attempted: set[tuple[str, str]] = set()
-        self.unavailable: list[str] = []
+        self.install_warnings: list[str] = []
         self.retry_report = state.stage == "report"
         self.key, self.slot = key, slot  # kept, not looked up again: the folder may be renamed meanwhile
         self.cancelled = threading.Event()
@@ -351,33 +351,25 @@ class _Pass:
                          "the edited targets are used from here on.", place="targets",
                          hint=f"Review: rc target list {self.pkg.id}; then rc automation resume {self.pkg.id}")
 
-    def consent(self) -> dict[str, list[str]]:
+    def consent(self) -> deps.Missing:
         """Asks for consent to run (and to install what the scripts need first); returns what is to be installed."""
-        unavailable = []
-        need = deps.missing(self.pkg, unavailable=unavailable)
-        self.warn_unavailable(unavailable)
+        need = deps.missing(self.pkg)
         if not self.allow_execution:
             what = ("the authors' code twice per attempt, including AI repairs and translations without human review. "
                     "This may install further dependencies outside the sandbox. Without OS isolation, staged code can read other files"
                     if self.state.track == "original_code" else "the generated analysis (twice)")
-            names = [*need["r"], *need["python"]]
+            names = [*need.install["r"], *need.install["python"]]
             install = (f"install the {'package' if len(names) == 1 else 'packages'} the scripts need and this computer doesn't have "
                        f"({', '.join(names)}; downloaded, outside the sandbox), then " if names else "")
             raise _pause("execution_consent_required", f"Ready to {install}run {what} on this computer. Starting it needs your explicit consent.",
-                         place="run", hint=f"Resume with consent: rc automation resume {self.pkg.id} --allow-execution", packages=need)
+                         place="run", hint=f"Resume with consent: rc automation resume {self.pkg.id} --allow-execution", packages=need.install)
         return need
 
-    def warn_unavailable(self, packages: list[UnavailableDependency]) -> None:
-        for item in packages:
-            warning = f"could not install {item.package} ({item.reason})"
-            if warning not in self.unavailable:
-                self.state.warnings.append(warning)
-                self.unavailable.append(warning)
-
-    def dependencies(self, need: dict[str, list[str]]) -> None:
+    def dependencies(self, scan: deps.Missing) -> None:
         """Install what the scripts need and this computer doesn't have, where the setting says (by default the package's own
         library). A package that can't be installed is a warning, not a stop: the run shows whether it was needed."""
-        need = {lang: [n for n in names if (lang, n) not in self.attempted] for lang, names in need.items()}
+        self.unavailable(scan.unavailable)  # also when nothing can be installed: a language without its runtime
+        need = {lang: [n for n in names if (lang, n) not in self.attempted] for lang, names in scan.install.items()}
         if not any(need.values()):
             return
         self.attempted.update((lang, n) for lang, names in need.items() for n in names)
@@ -392,7 +384,14 @@ class _Pass:
         if isinstance(res, InstallDepsResult):
             for lang, packages in res.installed.items():
                 self.state.installed_packages.setdefault(lang, {}).update(packages)
-            self.warn_unavailable(res.unavailable)
+            self.unavailable(res.unavailable)
+
+    def unavailable(self, packages: list[UnavailableDependency]) -> None:
+        if packages:
+            warning = "could not install " + "; ".join(f"{u.package} ({u.reason})" for u in packages)
+            if warning not in self.install_warnings:
+                self.state.warnings.append(warning)
+                self.install_warnings.append(warning)
 
     def finished_run(self) -> Job | None:
         """Reuse a completed attempt on report retry only while its inputs and outputs still match."""
@@ -603,7 +602,7 @@ class _Pass:
         assists = 0
         while True:
             if need_setup or feedback.job:
-                feedback.unavailable = self.unavailable
+                feedback.unavailable = self.install_warnings
                 opts = self.state.options
                 assistant = self.start_job("setup", lambda: original_code_agent.start(
                     self.pkg, profile=opts.agent_profile, model=opts.agent_model, feedback=feedback))
@@ -629,7 +628,7 @@ class _Pass:
                         continue
                     self.state.warnings.append("The setup assistant made no further changes. Some scripts or extractions remain unresolved.")
                     return feedback.job
-            self.dependencies(self.consent())
+            self.dependencies(deps.missing(self.pkg))
             job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True))
             if job.status in ("cancelled", "interrupted"):
                 raise _pause("run_stopped", f"The run {job.id} was {job.status}. No report was written.",

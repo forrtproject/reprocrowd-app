@@ -346,17 +346,6 @@
       "title": "Schema Version",
       "type": "string"
     },
-    "installed_packages": {
-      "additionalProperties": {
-        "additionalProperties": {
-          "type": "string"
-        },
-        "type": "object"
-      },
-      "description": "R and Python package versions installed by this workflow, including after setup",
-      "title": "Installed Packages",
-      "type": "object"
-    },
     "mode": {
       "enum": [
         "full",

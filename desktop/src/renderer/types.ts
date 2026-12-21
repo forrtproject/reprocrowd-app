@@ -950,7 +950,7 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "3";
+  schema_version: "4";
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;

@@ -426,7 +426,7 @@ function isolationHtml(iso: RunIsolation): string {
   return `<p class="small muted">Clean-room run: ${net} · <code>TZ=${esc(iso.tz)}</code> · locale <code>${esc(iso.locale)}</code>${iso.clean_home ? " · private <code>HOME</code>/<code>TMPDIR</code>" : ""}${caches}</p>`;
 }
 
-function failureHintsHtml(hints: FailureHint[]): string {
+export function failureHintsHtml(hints: FailureHint[]): string {
   const items = hints.map((h) => `<li><code>${esc(h.kind)}</code> ${esc(h.detail)}<div class="muted small">${esc(h.suggestion)}</div></li>`).join("");
   return `<div class="warn"><b>Likely cause${hints.length > 1 ? "s" : ""}:</b><ul>${items}</ul></div>`;
 }

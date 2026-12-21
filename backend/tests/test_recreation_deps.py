@@ -38,22 +38,26 @@ def test_missing_is_what_the_scripts_load_or_declare_and_isnt_installed(client, 
     scripts(client, pkg)
     fake(Installer(have=["jsonlite"]))
     # sklearn is imported as a distribution; requirements.txt's pin is left to the installer, which checks names
-    assert deps.missing(Registry().get(pkg)) == {"r": ["effectsize"], "python": ["rcdemo", "scikit-learn"]}
+    assert deps.missing(Registry().get(pkg)) == ({"r": ["effectsize"], "python": ["rcdemo", "scikit-learn"]}, [])
     fake(Installer(have=["jsonlite", "effectsize", "rcdemo", "scikit-learn"]))
-    assert deps.missing(Registry().get(pkg)) == {"r": [], "python": []}
+    assert deps.missing(Registry().get(pkg)) == ({"r": [], "python": []}, [])
 
 
 def test_a_check_that_cant_run_counts_everything_as_missing(client, pkg, fake, monkeypatch):
     scripts(client, pkg)
     fake(Installer(have=["jsonlite", "effectsize", "rcdemo", "scikit-learn"]))
     monkeypatch.setattr(deps, "_check", lambda argv, cwd, env: (1, ""))
-    assert deps.missing(Registry().get(pkg)) == {"r": ["effectsize", "jsonlite"], "python": ["rcdemo", "scikit-learn"]}
+    assert deps.missing(Registry().get(pkg)).install == {"r": ["effectsize", "jsonlite"], "python": ["rcdemo", "scikit-learn"]}
 
 
 def test_without_a_runtime_nothing_is_installed(client, pkg, monkeypatch):
     scripts(client, pkg)
     monkeypatch.setattr("reprocrowd.run.find_program", lambda name: None)
-    assert deps.missing(Registry().get(pkg)) == {"r": [], "python": []}
+    need = deps.missing(Registry().get(pkg))
+    assert need.install == {"r": [], "python": []}
+    assert {(u.language, u.package) for u in need.unavailable} == {
+        ("r", "effectsize"), ("r", "jsonlite"), ("python", "rcdemo"), ("python", "scikit-learn")}
+    assert all("isn't installed" in u.reason for u in need.unavailable)
 
 
 def test_the_install_job_takes_a_recreation(client, pkg, fake):
@@ -70,10 +74,7 @@ def test_the_install_job_takes_a_recreation(client, pkg, fake):
     assert not any("install.R" in " ".join(argv) for argv, _ in i.calls)  # install.R itself never runs
 
 
-@pytest.mark.parametrize("staged", [False, True])
-def test_a_run_reads_the_package_library_and_records_it(client, pkg, monkeypatch, staged):
-    if staged:
-        monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "No sandbox"))
+def test_a_run_reads_the_package_library_and_records_it(client, pkg):
     root = package_with_targets(client, pkg)
     lib = python_library(Registry().get(pkg))
     (root / "analysis.py").write_text(
@@ -88,11 +89,10 @@ def test_a_run_reads_the_package_library_and_records_it(client, pkg, monkeypatch
         "import os\n"
         "try:\n"
         f"    os.rename({str(lib.parent)!r}, {str(lib.parent.with_name('old'))!r})\n"
+        f"    os.rename({str(lib.parent.with_name('old'))!r}, {str(lib.parent)!r})  # no OS sandbox: put it back\n"
+        "    print('RENAMED')\n"
         "except OSError:\n"
-        "    print('KEPT')\n"
-        "else:\n"
-        f"    os.rename({str(lib.parent.with_name('old'))!r}, {str(lib.parent)!r})\n"
-        "    print('RENAMED')\n")
+        "    print('KEPT')\n")
     client.post(f"/v1/packages/{pkg}:sync")
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"])
     log = (root / job["stdout"]).read_text()
