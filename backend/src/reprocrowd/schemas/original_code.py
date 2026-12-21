@@ -986,8 +986,6 @@ class PackageVerdict(Model):
 class OriginalCodeMappingLlmOutput(Model):
     """Output format of a batched Computational target-mapping prompt."""
 
-    model_config = ConfigDict(extra="ignore")
-
     mappings: list[dict[str, Any]] = Field(
         default_factory=list,
         description="Extraction mappings for targets in this batch (same shape as original_code.json mappings, without confirmation or hash fields)",

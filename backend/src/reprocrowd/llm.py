@@ -158,24 +158,43 @@ def _communicate(proc: subprocess.Popen[str], prompt: str, timeout: float, cance
     raise _CallCancelled
 
 
+def _no_tools(argv: list[str]) -> tuple[list[str], dict[str, str]]:
+    """CLI flags and environment that disable tool/command invocation for pure-text structured calls."""
+    cli = childenv.cli_name(argv)
+    if cli == "claude":
+        return ([*argv, "--tools", ""], {})
+    if cli == "codex":
+        return ([*argv, "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent"], {})
+    if cli == "opencode":
+        return (argv, {"OPENCODE_PERMISSION": '{"*":"deny"}'})
+    if cli == "agy":
+        return ([*argv, "--settings",
+                 '{"permissions":{"deny":["*","mcp(*)","read_url(*)","execute_url(*)","command(*)","write_file(*)","read_file(*)","list_dir(*)","grep_search(*)","find_by_name(*)"]}}'], {})
+    return (argv, {})
+
+
 def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, instructions: str, template: str | None = None, recipe: RecipeUse | None = None,
-        read_files: bool = False, schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None) -> LlmCall:
+        read_files: bool = False, schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None,
+        boundary: recreation.Access | None = None, no_tools: bool = False) -> LlmCall:
     """``recipe``: for targets and actions; the other tasks say whether their ``template`` was the default or a custom one.
     ``cwd``: where the CLI starts; default the package folder, or, where no OS sandbox can mask a Track B project, a
     staged copy of its permitted files and selected inputs (removed afterwards; nothing is copied back)."""
-    boundary = recreation.access(pkg)  # once: the staging decision and the enforced boundary are the same
-    if cwd is None and boundary.backend == "staged":
-        _, _, argv, _ = command(profile_name, read_files=read_files, schema=schema, model=model)
-        boundary.require_login(argv)  # an unusable profile fails before anything is copied
-        stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, track=False)  # nothing comes back: no hashes
+    effective_boundary = boundary if boundary is not None else recreation.access(pkg)  # once: the staging decision and the enforced boundary are the same
+    if cwd is None and effective_boundary.backend == "staged":
+        _, _, argv, _ = command(profile_name, read_files=False if no_tools else read_files, schema=schema, model=model)
+        extra_env: dict[str, str] = {}
+        if no_tools:
+            argv, extra_env = _no_tools(argv)
+        effective_boundary.require_login(argv, extra_env)  # an unusable profile fails before anything is copied
+        stage = staging.prepare(pkg, effective_boundary.hidden, effective_boundary.allowed, track=False)  # nothing comes back: no hashes
         try:
             return _run(pkg.root, task, prompt, profile_name=profile_name, template=template, recipe=recipe, instructions=instructions,
                         read_files=read_files, schema=schema, model=model, cwd=stage.root, cancel=cancel, workspace="staged",
-                        boundary=boundary)
+                        boundary=effective_boundary, no_tools=no_tools)
         finally:
             staging.cleanup(stage)
     return _run(pkg.root, task, prompt, profile_name=profile_name, template=template, recipe=recipe, instructions=instructions, read_files=read_files,
-                schema=schema, model=model, cwd=cwd or pkg.root, cancel=cancel, boundary=boundary)
+                schema=schema, model=model, cwd=cwd or pkg.root, cancel=cancel, boundary=effective_boundary, no_tools=no_tools)
 
 
 def run_outside(root: Path, task: str, prompt: str, *, profile_name: str | None, instructions: str, template: str | None = None,
@@ -190,12 +209,15 @@ def run_outside(root: Path, task: str, prompt: str, *, profile_name: str | None,
 
 def _run(root: Path, task: str, prompt: str, *, profile_name: str | None, template: str | None, recipe: RecipeUse | None, instructions: str, read_files: bool,
          schema: str | None, model: str | None, cwd: Path, cancel: Event | None, workspace: str | None = None,
-         boundary: recreation.Access) -> LlmCall:
+         boundary: recreation.Access, no_tools: bool = False) -> LlmCall:
     """``root``: the folder whose llm-calls/ gets the record; ``cwd``: where the CLI starts."""
-    name, p, argv, structured = command(profile_name, read_files=read_files, schema=schema, model=model)
+    name, p, argv, structured = command(profile_name, read_files=False if no_tools else read_files, schema=schema, model=model)
+    extra_env: dict[str, str] = {}
+    if no_tools:
+        argv, extra_env = _no_tools(argv)
     requested_model = resolve_model(name, p, model)
     effort = resolve_effort(name, p)
-    boundary.require_login(argv)
+    boundary.require_login(argv, extra_env)
     call_id, folder = _new_call_folder(root, task)
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8", newline="")
     started, t0 = now(), time.monotonic()
@@ -213,7 +235,9 @@ def _run(root: Path, task: str, prompt: str, *, profile_name: str | None, templa
 
     try:
         # PWD follows cwd: some CLIs (OpenCode) resolve relative paths from $PWD, which would otherwise be the service's folder.
-        proc = sandbox.popen(boundary.wrap(resolve_argv(argv)), cwd=cwd, env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, "PWD": str(cwd)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        proc = sandbox.popen(boundary.wrap(resolve_argv(argv), root=cwd.resolve()), cwd=cwd,
+                             env={**childenv.for_cli(argv, p.env_pass), **ISOLATION_ENV, **extra_env, "PWD": str(cwd)},
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, encoding="utf-8", errors="replace")
     except OSError as e:
         record("", str(e), None)

@@ -19,6 +19,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -41,7 +42,8 @@ from .schemas.curation import Target
 from .schemas.exports import OutputResult
 from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
 from .schemas.manifest import Manifest
-from .schemas.original_code import PORTS, Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, UndirectedDifference
+from .schemas.original_code import (PORTS, Blocker, EntrypointSpec, ExtractionMapping, OriginalCodeMappingLlmOutput,
+                                    OriginalCodeSpec, RepairPatch, UndirectedDifference, safe_relative)
 from .scripts import _env
 from .table_layout import blinded_grid, label_positions, shape
 
@@ -109,6 +111,48 @@ class _HtmlTablePreview(HTMLParser):
             self._cell.append(data)
 
 
+def _link(path: Path) -> bool:
+    return path.is_symlink() or os.path.isjunction(path)
+
+
+def _within(root: Path, path: Path) -> bool:
+    """Verify ``path`` stays inside ``root`` without traversing any symlink or junction."""
+    return path.is_relative_to(root) and all(not _link(p) for p in (path, *path.parents) if p.is_relative_to(root))
+
+
+def _regular_unlinked(path: Path) -> bool:
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return not _link(path) and stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+
+
+def _safe_artifact(rel: str) -> bool:
+    try:
+        rel.encode("utf-8")
+        return safe_relative(rel) == rel and not re.search(r'[<>:"|?*]', rel)
+    except ValueError:
+        return False
+
+
+def _verified_file(root: Path, rel: str, expected_digest: str | None) -> Path | None:
+    """Return ``root / rel`` only if safe, within ``root`` without links, regular with st_nlink == 1,
+    and matching its recorded SHA-256 digest."""
+    if not isinstance(expected_digest, str) or not expected_digest.startswith("sha256:"):
+        return None
+    if not _safe_artifact(rel):
+        return None
+    p = root / rel
+    if not _within(root, p) or not _regular_unlinked(p):
+        return None
+    try:
+        actual = f"sha256:{sha256_file(p)}"
+    except OSError:
+        return None
+    return p if actual == expected_digest else None
+
+
 def _index_csv(path: Path, delimiter: str, *, include_samples: bool) -> str:
     try:
         with path.open(encoding="utf-8", errors="replace", newline="") as f:
@@ -122,8 +166,8 @@ def _index_csv(path: Path, delimiter: str, *, include_samples: bool) -> str:
                 row_count += 1
                 if include_samples and len(samples) < 5:
                     samples.append([c[:60] for c in row[:15]])
-    except OSError:
-        return "(unreadable)"
+    except (OSError, csv.Error):
+        return "(unreadable or malformed CSV)"
     cols = [c[:60] for c in header[:25]]
     more_cols = f" (+{len(header) - 25} more)" if len(header) > 25 else ""
     out = f"{row_count} data rows × {len(header)} cols; headers={json.dumps(cols, ensure_ascii=False)}{more_cols}"
@@ -190,24 +234,36 @@ def _index_log(path: Path, *, max_lines: int = 80) -> str:
 
 def build_artifact_index(pkg: Package, job: Job | None, *, max_chars: int = _INDEX_MAX_CHARS,
                          redact: Callable[[str], str] | None = None, include_samples: bool = True) -> str:
-    """Compact summary of produced artifacts (CSV/TSV headers & sample rows, HTML tables, figures) and
+    """Compact summary of verified produced artifacts (CSV/TSV headers & sample rows, HTML tables, figures) and
     line-numbered stdout.log anchors for a run job. Bounded to ``max_chars``."""
     if job is None or not isinstance(job.result, RunResult):
         return ""
     attempt_path = pkg.path(f"jobs/{job.id}/attempt.json")
-    if not attempt_path.is_file():
+    if not _within(pkg.root, attempt_path) or not _regular_unlinked(attempt_path):
         return ""
     try:
         attempt = json.loads(attempt_path.read_bytes())
     except (OSError, ValueError):
         return ""
+    if not isinstance(attempt, dict):
+        return ""
+    runs_list = attempt.get("runs") or []
+    if not isinstance(runs_list, list):
+        return ""
+    latest_ep_map = {e.id: e for e in job.result.entrypoints}
     # Pick the first successful repeat per entrypoint (fallback to run 1).
     chosen_steps: dict[str, tuple[int, dict]] = {}
-    for repeat in attempt.get("runs") or []:
+    for repeat in runs_list:
+        if not isinstance(repeat, dict):
+            continue
         number = repeat.get("run", 1)
+        if not isinstance(number, int) or number < 1:
+            continue
         for step in repeat.get("entrypoints") or []:
+            if not isinstance(step, dict):
+                continue
             eid = step.get("id")
-            if not eid:
+            if not isinstance(eid, str) or not eid or "/" in eid or not _safe_artifact(eid):
                 continue
             if eid not in chosen_steps or (chosen_steps[eid][1].get("status") != "succeeded" and step.get("status") == "succeeded"):
                 chosen_steps[eid] = (number, step)
@@ -216,15 +272,22 @@ def build_artifact_index(pkg: Package, job: Job | None, *, max_chars: int = _IND
 
     sections: list[str] = []
     for eid, (number, step) in chosen_steps.items():
-        lines = [f"### Entrypoint {eid} ({step.get('path', '')}, status={step.get('status', '')})"]
         art_dir = pkg.path(f"jobs/{job.id}/artifacts/run{number}/{eid}")
-        artifacts = sorted(name for name in (step.get("artifacts") or {}) if name != "stdout.log")
+        if not _within(pkg.root, art_dir):
+            continue
+        artifacts_map = step.get("artifacts")
+        if not isinstance(artifacts_map, dict):
+            artifacts_map = {}
+        # Cross-check latest repeat's artifact digests against the job record so tampered attempt.json cannot forge hashes.
+        if number == len(runs_list) and eid in latest_ep_map and artifacts_map != latest_ep_map[eid].artifacts:
+            continue
+        lines = [f"### Entrypoint {eid} ({step.get('path', '')}, status={step.get('status', '')})"]
+        artifacts = sorted(name for name in artifacts_map if isinstance(name, str) and name != "stdout.log")
         shown_tables = 0
         for rel in artifacts[:40]:
-            p = art_dir / rel
-            if not p.is_file():
-                lines.append(f"- {rel}")
-                continue
+            p = _verified_file(art_dir, rel, artifacts_map.get(rel))
+            if p is None:
+                continue  # skip tampered, unverified, traversal, symlinked, or hardlinked files
             ext = p.suffix.lower()
             if ext in (".csv", ".tsv") and shown_tables < 15:
                 shown_tables += 1
@@ -249,10 +312,13 @@ def build_artifact_index(pkg: Package, job: Job | None, *, max_chars: int = _IND
                 lines.append(f"- {rel} ({p.stat().st_size:,} bytes)")
         if len(artifacts) > 40:
             lines.append(f"- … and {len(artifacts) - 40} more artifacts")
-        log_file = pkg.path(f"jobs/{job.id}/logs/run{number}_{eid}.log")
-        if not log_file.is_file():
-            log_file = art_dir / "stdout.log"
-        if log_file.is_file():
+        expected_log = artifacts_map.get("stdout.log")
+        log_file = _verified_file(art_dir, "stdout.log", expected_log)
+        if log_file is None and expected_log:
+            logs_dir = pkg.path(f"jobs/{job.id}/logs")
+            if _within(pkg.root, logs_dir):
+                log_file = _verified_file(logs_dir, f"run{number}_{eid}.log", expected_log)
+        if log_file is not None:
             lines.append(_index_log(log_file))
         sections.append("\n".join(lines))
 
@@ -1025,6 +1091,22 @@ class ParallelMappingResult:
     calls: list[str] = field(default_factory=list)
 
 
+def _automated_boundary(pkg: Package) -> recreation.Access:
+    """Filesystem boundary of automated Computational LLM/agent calls: masks the package, paper siblings,
+    and other registered packages via OS sandbox when available, else falls back to staged empty/temp dirs."""
+    cap = sandbox.probe_sandbox()
+    root = pkg.root.resolve()
+    hidden = [root, *recreation._paper_siblings(root), *(q.root.resolve() for q in Registry().list() if q.root != pkg.root)]
+    return recreation.Access(cap.backend if cap.available else "staged", [], hidden if cap.platform == "darwin" else [])
+
+
+def _current_target_set_sha256(pkg: Package) -> str:
+    frozen = curation.load_frozen(pkg)
+    if frozen is not None:
+        return frozen.target_set_sha256
+    return curation.target_set_sha256([t for t, _ in curation.Curation(pkg, "targets").effective()])
+
+
 def _author_scripts_index(pkg: Package, spec: OriginalCodeSpec, *, max_chars: int = _SCRIPT_INDEX_MAX_CHARS) -> str:
     """Compact line-numbered excerpts of enabled author/ported scripts for the parallel mapper."""
     staged = original_code.staging_map(pkg, spec)
@@ -1037,7 +1119,7 @@ def _author_scripts_index(pkg: Package, spec: OriginalCodeSpec, *, max_chars: in
         if not src:
             continue
         p = pkg.path(src)
-        if not p.is_file():
+        if not _within(pkg.root, p) or not _regular_unlinked(p):
             continue
         try:
             lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -1059,14 +1141,15 @@ def _author_scripts_index(pkg: Package, spec: OriginalCodeSpec, *, max_chars: in
     return "\n\n".join(parts)
 
 
-def _mapping_batch_prefix(pkg: Package, spec: OriginalCodeSpec, job: Job) -> str:
+def _mapping_batch_prefix(pkg: Package, spec: OriginalCodeSpec, job: Job, withheld: blinding.Redactor) -> str:
     """Exact static prefix shared across all parallel mapping batches so provider prompt caching hits."""
     ep_summary = json.dumps(
         [{"id": e.id, "path": e.path, "runner": e.runner, "working_dir": e.working_dir} for e in spec.entrypoints if e.enabled],
         indent=1, ensure_ascii=False,
     )
-    scripts_index = _author_scripts_index(pkg, spec)
-    artifact_index = build_artifact_index(pkg, job, max_chars=_INDEX_MAX_CHARS, include_samples=True)
+    redactor = lambda s: blinding.mapping_text(s, withheld)
+    scripts_index = redactor(_author_scripts_index(pkg, spec))
+    artifact_index = build_artifact_index(pkg, job, max_chars=_INDEX_MAX_CHARS, redact=redactor, include_samples=True)
     schema_text = json.dumps(json_schema("original-code-mapping-llm-output"), indent=1)
     return (
         "Map computational reproduction targets to the outputs produced by the authors' executed code below.\n"
@@ -1111,20 +1194,32 @@ def _format_blinded_batch(batch_targets: list[Target], withheld: blinding.Redact
         if t.type == "table":
             layout = blinded_grid(t.expected, withheld.distinct)
             lines.append(f"  Printed layout ({shape(layout)}): {json.dumps(layout, ensure_ascii=False)}")
-    batch_failures = [f for f in failures if any(re.search(rf"\b{re.escape(tid)}\b", f) for tid in batch_ids)]
+    batch_failures = [blinding.mapping_text(f, withheld) for f in failures if any(re.search(rf"\b{re.escape(tid)}\b", f) for tid in batch_ids)]
     if batch_failures:
         lines.append("\nPrior diagnostics for targets in this batch:")
         lines.extend(f"- {f}" for f in batch_failures[:30])
     return "\n".join(lines) + "\n"
 
 
-def _admit_parallel_proposals(pkg: Package, raw_mappings: list[dict[str, Any]], raw_blockers: list[dict[str, Any]],
-                              unread_ids: set[str]) -> tuple[list[str], int, list[str]]:
-    """Validate and save parallel mapping proposals through the exact same server admission rules as _parse_spec/_admit_spec."""
+def _admit_parallel_proposals(
+    pkg: Package,
+    raw_mappings: list[dict[str, Any]],
+    raw_blockers: list[dict[str, Any]],
+    unread_ids: set[str],
+    *,
+    expected_spec_sha256: str | None = None,
+    expected_target_set_sha256: str | None = None,
+) -> tuple[list[str], int, list[str]]:
+    """Validate and save parallel mapping proposals through the exact same server admission rules as _parse_spec/_admit_spec.
+    Refuses with 409 ``mapping_stale`` if original_code.json or targets changed while parallel mapping ran."""
     admitted_ids: list[str] = []
     blockers_added = 0
     rejected: list[str] = []
     with pkg.locked():
+        if expected_spec_sha256 is not None and evidence.digest(pkg, original_code.FILE) != expected_spec_sha256:
+            raise conflict("mapping_stale", f"{original_code.FILE} changed while parallel mapping ran; proposals were not applied.")
+        if expected_target_set_sha256 is not None and _current_target_set_sha256(pkg) != expected_target_set_sha256:
+            raise conflict("mapping_stale", "Targets changed while parallel mapping ran; proposals were not applied.")
         old = original_code.load_spec(pkg)
         if old is None:
             return [], 0, ["original_code.json does not exist"]
@@ -1167,8 +1262,9 @@ def _admit_parallel_proposals(pkg: Package, raw_mappings: list[dict[str, Any]], 
                 if wording:
                     x = x.model_copy(update={"undirected_difference": UndirectedDifference(paper_wording=wording)})
                 else:
-                    rejected.append(f"original_code.json: {tid} undirected_difference needs a signed estimate with no direction stated. "
-                                      "Ordinary comparison applies (mapping kept).")
+                    rejected.append(f"original_code.json: {tid} {DIRECTION_REJECTED}. Ordinary comparison applies (mapping kept). "
+                                      "If the paper states a direction and the code's labels give the opposite order, "
+                                      "add reversed_contrast instead.")
             # Always enforce server-owned provenance: author="llm", outputs_seen=True, never confirmed.
             admitted = _mapping(x, stored.get(x.target_id))
             if admitted is not stored.get(x.target_id):
@@ -1224,14 +1320,18 @@ def map_targets_parallel(
     max_workers: int = PARALLEL_MAPPING_MAX_WORKERS,
 ) -> ParallelMappingResult:
     """Partition unmapped/unread targets into balanced batches and map them concurrently via structured LLM calls
-    with a shared static artifact/log/script prefix (cache-friendly) and read_files=False in isolated empty temp dirs."""
-    spec = original_code.load_spec(pkg)
-    ordered_ids = sorted(tid for tid in unread if tid in targets)
-    if spec is None or not ordered_ids:
-        return ParallelMappingResult()
+    with a shared static redacted artifact/log/script prefix (cache-friendly), OS sandbox boundary, and no-tool invocation."""
+    with pkg.locked():
+        spec = original_code.load_spec(pkg)
+        ordered_ids = sorted(tid for tid in unread if tid in targets)
+        if spec is None or not ordered_ids:
+            return ParallelMappingResult()
+        expected_spec_sha256 = evidence.digest(pkg, original_code.FILE)
+        expected_target_set_sha256 = _current_target_set_sha256(pkg)
 
     withheld = blinding.Redactor(blinding.withheld_values(targets.values(), mapping=True))
-    prefix = _mapping_batch_prefix(pkg, spec, job)
+    prefix = _mapping_batch_prefix(pkg, spec, job, withheld)
+    boundary = _automated_boundary(pkg)
     n_batches = max(1, math.ceil(len(ordered_ids) / max(1, batch_size)))
     # Balanced batch sizes (differ by at most 1).
     base, rem = divmod(len(ordered_ids), n_batches)
@@ -1251,16 +1351,15 @@ def map_targets_parallel(
                 profile_name=profile, instructions="", template="default",
                 read_files=False, schema="original-code-mapping-llm-output",
                 model=model, cwd=Path(empty_dir), cancel=cancel,
+                boundary=boundary, no_tools=True,
             )
         try:
-            data = llm.output_json(call)
-        except ValueError as e:
-            return batch_ids, [], [], [f"parallel mapping batch ({batch_ids[0]}..{batch_ids[-1]}): invalid JSON ({e})"], call.id
-        if not isinstance(data, dict):
-            return batch_ids, [], [], [f"parallel mapping batch ({batch_ids[0]}..{batch_ids[-1]}): expected JSON object"], call.id
+            parsed = OriginalCodeMappingLlmOutput.model_validate(llm.output_json(call))
+        except (ValueError, ValidationError) as e:
+            return batch_ids, [], [], [f"parallel mapping batch ({batch_ids[0]}..{batch_ids[-1]}): invalid output ({_problem(e)})"], call.id
         batch_set = set(batch_ids)
-        raw_m = [m for m in (data.get("mappings") or []) if isinstance(m, dict) and m.get("target_id") in batch_set]
-        raw_b = [b for b in (data.get("suggested_blockers") or []) if isinstance(b, dict)]
+        raw_m = [m for m in parsed.mappings if m.get("target_id") in batch_set]
+        raw_b = list(parsed.suggested_blockers)
         return batch_ids, raw_m, raw_b, [], call.id
 
     all_mappings: list[dict[str, Any]] = []
@@ -1277,7 +1376,7 @@ def map_targets_parallel(
                 _, raw_m, raw_b, errs, cid = fut.result()
                 ordered_out[idx] = (raw_m, raw_b, errs, cid)
             except ApiError as exc:
-                if exc.code == "llm_call_cancelled":
+                if exc.code in ("llm_call_cancelled", "isolation_unavailable"):
                     raise
                 batch_errors.append(f"parallel mapping batch {idx + 1}: {exc.message}")
             except Exception as exc:
@@ -1291,7 +1390,11 @@ def map_targets_parallel(
         if cid:
             call_ids.append(cid)
 
-    admitted, blockers_added, admit_rejected = _admit_parallel_proposals(pkg, all_mappings, all_blockers, set(ordered_ids))
+    admitted, blockers_added, admit_rejected = _admit_parallel_proposals(
+        pkg, all_mappings, all_blockers, set(ordered_ids),
+        expected_spec_sha256=expected_spec_sha256,
+        expected_target_set_sha256=expected_target_set_sha256,
+    )
     return ParallelMappingResult(
         admitted=admitted,
         blockers_added=blockers_added,
@@ -1339,10 +1442,7 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
                 atomic_write(pkg.path(dest), redact(text).encode())
             request["data_previews"] = {dest: sha256_file(pkg.path(dest)) for dest in previews}
         if feedback:
-            cap = sandbox.probe_sandbox()
-            root = pkg.root.resolve()
-            hidden = [root, *recreation._paper_siblings(root), *(q.root.resolve() for q in Registry().list() if q.root != pkg.root)]
-            boundary = recreation.Access(cap.backend if cap.available else "staged", [], hidden if cap.platform == "darwin" else [])
+            boundary = _automated_boundary(pkg)
             boundary.require_login(argv, p.env)
             allowed = [*inputs, *previews, *before.ports, original_code.FILE, *feedback.paths]
             if before.repairs is not None:

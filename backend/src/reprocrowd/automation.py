@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from typing import Callable, Literal
 
@@ -413,16 +413,26 @@ class _Pass:
                 fa = pool.submit(copy_context().run, run_actions)
                 t_res = a_res = None
                 t_err = a_err = None
-                try:
-                    t_res = ft.result()
-                except BaseException as exc:
-                    t_err = exc
-                    local_cancel.set()
-                try:
-                    a_res = fa.result()
-                except BaseException as exc:
-                    a_err = exc
-                    local_cancel.set()
+                for fut in as_completed((ft, fa)):
+                    try:
+                        res = fut.result()
+                        if fut is ft:
+                            t_res = res
+                        else:
+                            a_res = res
+                    except BaseException as exc:
+                        if fut is ft:
+                            t_err = exc
+                        else:
+                            a_err = exc
+                        local_cancel.set()
+            if t_err is not None and a_err is not None:
+                t_cancel = isinstance(t_err, ApiError) and t_err.code == "llm_call_cancelled"
+                a_cancel = isinstance(a_err, ApiError) and a_err.code == "llm_call_cancelled"
+                if t_cancel and not a_cancel:
+                    self.stage("actions")
+                    raise a_err
+                raise t_err
             if t_err is not None:
                 raise t_err
             assert t_res is not None
@@ -941,7 +951,8 @@ class _Pass:
                         updated.rejected = current.rejected
                         updated.ai_ports = current.ai_ports
                         feedback = current = updated
-                        if not current.unread:
+                        if not current.unread and not (original_code_agent.direction_rejected(current.rejected)
+                                                       and mapping_rounds < MAX_MAPPING_ROUNDS):
                             return job
                 if mapping_rounds >= MAX_MAPPING_ROUNDS:
                     self.state.warnings.append(f"Reached the limit of {MAX_MAPPING_ROUNDS} mapping rounds.")
@@ -960,7 +971,7 @@ class _Pass:
 PLACES: dict[str, Place] = {
     "exec_restriction_unsupported": "settings", "unknown_profile": "settings", "model_missing": "settings", "model_not_passed": "settings", "effort_missing": "settings", "effort_not_passed": "settings", "script_missing": "script", "nothing_to_script": "actions",
     "unknown_template": "script", "program_not_found": "run", "original_code_blocked": "original_code", "port_unapproved": "original_code",
-    "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "isolation_unavailable": "run",
+    "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "mapping_stale": "original_code", "isolation_unavailable": "run",
     "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
     "blinding_leak": "codegen", "run_required": "run",
 }
