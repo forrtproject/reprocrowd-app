@@ -245,8 +245,7 @@ def test_only_confirmed_absence_may_stand_in_for_a_value(client, pkg, t001, stat
 
 def test_a_second_run_without_a_value_keeps_its_determinism_detail(client, pkg):
     root = package_with_targets(client, pkg)
-    script = SCRIPT.replace('json.dump(', 'import pathlib\nsecond = pathlib.Path("scratch-second").exists()\n'
-                                         'pathlib.Path("scratch-second").write_text("1")\njson.dump(', 1)
+    script = SCRIPT.replace('json.dump(', 'import os as _os\nsecond = "reprocrowd-run-2-" in _os.environ.get("HOME", "")\njson.dump(', 1)
     script = script.replace('"value": 2.3149', '"value": None if second else 2.3149')
     (root / "analysis.py").write_text(script)
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run", "runs": 2}).json()["id"])

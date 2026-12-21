@@ -474,10 +474,8 @@ def test_files_the_analysis_writes_are_products_not_edits_of_the_code(client, tm
     s = settle(client, url)
     assert s["status"] == "completed"
     kinds = {r["path"]: r["reprocrowd"]["kind"] for r in client.get(url + "/manifest").json()["resources"]}
-    if client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()["request"]["code_context"] == "staged":
-        assert not (root / "Rplots.pdf").exists() and "Rplots.pdf" not in kinds  # discarded with the staged copy
-    else:
-        assert kinds["Rplots.pdf"] == "output"
+    # Parallel repeats run in staged copies so stray files outside outputs/ are discarded rather than polluting code.
+    assert not (root / "Rplots.pdf").exists() and "Rplots.pdf" not in kinds
     assert client.delete(url + "/automation").status_code == 204
     post(client, url, action="start", allow_execution=True)  # still the agent's code: reused and run again
     assert settle(client, url)["status"] == "completed"

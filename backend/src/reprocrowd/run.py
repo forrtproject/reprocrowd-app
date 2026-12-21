@@ -552,7 +552,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     if runs >= 2:
         return _start_parallel_runs(
             pkg, tpl=tpl, argv=argv, jid=jid, runs=runs, boundary=boundary, targets=targets,
-            layouts=layouts, diagnostics=diagnostics, before_snapshot=before_snapshot,
+            layouts=layouts, before_snapshot=before_snapshot,
             before=before, use_git=use_git,
         )
 
@@ -706,7 +706,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
 def _start_parallel_runs(
     pkg: Package, *, tpl: Any, argv: list[str], jid: str, runs: int,
     boundary: recreation.Access, targets: list[Target], layouts: dict[str, list[list[str | None]]],
-    diagnostics: bool, before_snapshot: dict[str, str], before: str | None, use_git: bool,
+    before_snapshot: dict[str, str], before: str | None, use_git: bool,
 ) -> Job:
     """Run Repeat 1 and Repeat 2 concurrently in independent staged workspaces with fast-fail cancellation."""
     base_script = childenv.for_script()
@@ -851,12 +851,19 @@ def _start_parallel_runs(
             refused2: list[str] = []
             problems: list[dict[str, list[str]]] = []
             run1_captured = False
+            stopped_after_run1 = False
             r1_bytes: bytes | None = None
             r1_outputs: dict[str, str] = {}
             r1_errors: list[str] = []
 
+            def copy_stage(st: staging.Stage, bucket: list[str]) -> None:
+                try:
+                    staging.copy_back(st, pkg, lambda rel: True, only="outputs")
+                except staging.StagingRefused as e:
+                    bucket.extend(e.problems)
+
             def capture_run1() -> bool:
-                nonlocal run1_captured, r1_bytes, r1_outputs, r1_errors
+                nonlocal run1_captured, stopped_after_run1, r1_bytes, r1_outputs, r1_errors
                 try:
                     staging.check_staged(stage1, lambda rel: True, only="outputs")
                 except staging.StagingRefused as e:
@@ -864,8 +871,11 @@ def _start_parallel_runs(
                     return False
                 res_path = stage1.root / RESULTS
                 r1_bytes = res_path.read_bytes() if res_path.is_file() else None
-                if diagnostics:
-                    problems.append(correction.problems(Package(pkg.id, stage1.root), {t.id: t.type for t in targets}, layouts))
+                problems.append(correction.problems(Package(pkg.id, stage1.root), {t.id: t.type for t in targets}, layouts))
+                if no_value(problems):  # an error instead of a value: keep run 1's outputs and skip comparing run 2
+                    stopped_after_run1 = True
+                    copy_stage(stage1, refused1)
+                    return False
                 try:
                     r1_errors = check_results_at(stage1.root, pkg, targets)[0] if res_path.is_file() else [NO_RESULTS]
                 except Exception as e:  # noqa: BLE001 - a failed check must not strand the job; it marks run 1 invalid
@@ -873,12 +883,6 @@ def _start_parallel_runs(
                 r1_outputs = _snapshot_outputs(stage1.root)
                 run1_captured = True
                 return True
-
-            def copy_stage(st: staging.Stage, bucket: list[str]) -> None:
-                try:
-                    staging.copy_back(st, pkg, lambda rel: True, only="outputs")
-                except staging.StagingRefused as e:
-                    bucket.extend(e.problems)
 
             if job.status not in ("cancelled", "interrupted"):
                 if r1_status == "succeeded":
@@ -894,12 +898,19 @@ def _start_parallel_runs(
                 job.status = "failed"
                 job.error = f"the run's outputs were not copied into the project: {staging.StagingRefused(refused)}"
 
-            files.sync(pkg)
+            files.sync(pkg, made_by_run=True)  # scratch files the analysis wrote (Rplots.pdf …) are products, not code
             errors: list[str] = []
             warnings: list[str] = []
             exists = pkg.path(RESULTS).exists()
             if exists:
                 errors, warnings = check_results(pkg, targets)
+            if job.status in ("succeeded", "failed", "timeout") and not refused and not stopped_after_run1:
+                problems.append(correction.problems(pkg, {t.id: t.type for t in targets}, layouts))
+            exited = job.status  # the processes' own outcome, for the determinism check
+            if (job.status == "succeeded" or stopped_after_run1) and (missing := no_value(problems)):
+                job.status = "failed"
+                job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
+                             f"(not marked DATA_UNAVAILABLE): {', '.join(missing)}")
             new_caches = sorted((set(_runtime_caches(stage1.root)) | set(_runtime_caches(stage2.root))) - pre_caches)
             final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
             if new_caches:
@@ -916,7 +927,8 @@ def _start_parallel_runs(
 
             if not run1_captured:
                 summary = ("Run 1's outputs could not be copied into the project, so run 2 did not start."
-                           if refused1 else "Run 2 failed before determinism could be verified."
+                           if refused1 else "Run 1 gave errors instead of values, so run 2 did not start."
+                           if stopped_after_run1 else "Run 2 failed before determinism could be verified."
                            if r1_aborted and r2_status == "failed"
                            else "Run 1 failed before the second run could start.")
                 det = DeterminismCheck(runs=runs, status="failed", summary=summary)
@@ -925,11 +937,11 @@ def _start_parallel_runs(
                 r2_outputs = _snapshot_outputs(pkg.root)
                 elapsed = abs(r2_end - r1_end)
                 invalid = [n for n, errs in ((1, r1_errors), (2, errors if exists else [NO_RESULTS])) if errs]
-                if job.status == "succeeded" and invalid:
+                if exited == "succeeded" and invalid:
                     det = _invalid_runs(invalid, r1_errors, r1_bytes, r2_bytes)
                 else:
                     det = _compare_runs(r1_bytes, r1_outputs, r2_bytes, r2_outputs,
-                                        elapsed, job.status == "succeeded").model_copy(
+                                        elapsed, exited == "succeeded").model_copy(
                         update={"invalid_runs": [], "run1_output_errors": r1_errors}
                     )
 
@@ -942,8 +954,6 @@ def _start_parallel_runs(
                                       "isolated_libraries": {lang: deps.library_versions(lang, p) for lang, p in libs.items()}},
             )
             if job.status in ("succeeded", "failed", "timeout"):
-                if diagnostics and not refused:
-                    problems.append(correction.problems(pkg, {t.id: t.type for t in targets}, layouts))
                 if any(problems):
                     atomic_write(pkg.path(f"jobs/{jid}/problems.json"), dump_json(problems))
                 attempts.record_run(pkg, job, result)
