@@ -257,6 +257,21 @@ def test_literal_directory_changes_and_path_variables(client, pkg_a, tmp_path):
     assert spec["entrypoints"][0]["depends_on"] == ["E02"]
 
 
+@pytest.mark.parametrize("body", [
+    "def write(dst):\n    dst.write_text('x')",
+    "def write():\n    dst: Path = Path('elsewhere.csv')\n    dst.write_text('x')",
+    "for dst in files:\n    dst.write_text('x')",
+    "dst.write_text('x')\ndst = other",
+])
+def test_ambiguous_path_bindings_leave_supplied_data_available(client, pkg_a, tmp_path, body):
+    prepare = "from pathlib import Path\ndst = Path('clean.csv')\n" + body
+    configure(client, pkg_a, tmp_path, {"a.py": ANALYSIS, "z.py": prepare, "clean.csv": SWAPPED},
+              entrypoints=[py(), py("z.py", id="E02")])
+    spec = pkg_a.read_json("original_code.json")
+    assert not spec["entrypoints"][0]["depends_on"]
+    assert not spec["quarantine_preexisting"]
+
+
 def test_ambiguous_notes_do_not_determine_origin():
     assert data_sources.source_kind("Raw, not processed") == "unknown"
     assert data_sources.source_kind("Raw observations before cleaning") == "unknown"
