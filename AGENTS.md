@@ -64,7 +64,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 
 Follow these in new desktop UI, and bring existing UI in line when you touch it.
 
-- **Never grey out a button because something is missing.** Keep it pressable. Pressing it too early shows a notice next to it that says why it can't go ahead and what to do, and the notice goes once that reason no longer applies. `createGate()` in `desktop/src/renderer/library.ts` (the New dialogs' Create) is the pattern. While an operation is running, its dialog may lock its fields if it shows progress and Cancel still works.
+- **A button that can't go ahead yet looks greyed out but stays pressable.** Mark it `aria-disabled="true"` (styled like a disabled button), not `disabled`. Pressing it shows a notice next to it that says why it can't go ahead and what to do, and the notice goes once that reason no longer applies. `createGate()` in `desktop/src/renderer/library.ts` (the New dialogs' Create) is the pattern. While an operation is running, its dialog may lock its fields if it shows progress and Cancel still works.
 - **Show that a wait is a wait.** A status line for something that takes time, such as a network lookup or a check, carries a spinner while it runs (`busyLine()` and `.spinner`).
 - **Grow downwards.** Dialogs and panels keep their top edge fixed (`dialog[open] { margin: 6vh auto auto; }` in `style.css`; never centre them vertically). Expanding, loading or changing content may move only what is below the element the person clicked.
 - **Unexpected errors go in the banner** under the header (`showError()` in `desktop/src/renderer/errors.ts`), never in a pop-up or as raw text in the page.

@@ -507,16 +507,20 @@ const startOverHint = (e: EarlierReproduction) =>
 const busyLine = (text: string, cls = "muted") => `<span class="${cls} busy-line"><span class="spinner" aria-hidden="true"></span> ${text}</span>`;
 
 /**
- * Create stays pressable (never greyed out): pressing it too early shows why in the dialog's notice line, which goes again
- * once that reason no longer applies. Returns whether Create may go ahead.
+ * Create looks greyed out while it can't go ahead (aria-disabled), but stays pressable: pressing it then shows why in the
+ * dialog's notice line, which goes again once that reason no longer applies. Call `recheck` after any change the dialog's
+ * own input and change events don't cover (a lookup finishing, a folder filled in by code).
  */
-function createGate(dlg: HTMLDialogElement, err: (msg: string) => void, blocker: () => string) {
+function createGate(dlg: HTMLDialogElement, button: HTMLButtonElement, err: (msg: string) => void, blocker: () => string) {
   let shown = "";
   const recheck = () => {
-    if (shown && blocker() !== shown) err((shown = ""));
+    const reason = blocker();
+    button.setAttribute("aria-disabled", String(!!reason));
+    if (shown && reason !== shown) err((shown = ""));
   };
   dlg.addEventListener("input", recheck);
   dlg.addEventListener("change", recheck);
+  recheck();
   return {
     recheck,
     /** The reason Create can't go ahead now, shown; "" when it can. */
@@ -557,8 +561,9 @@ function newDialog(earlier?: EarlierReproduction) {
     q<HTMLElement>(".nd-error").hidden = !msg;
     if (msg) q(".nd-error").scrollIntoView({ block: "nearest" });
   };
-  const gate = createGate(dlg, err, () => {
+  const gate = createGate(dlg, create, err, () => {
     const raw = doiIn.value.trim();
+    if (busy) return "Already creating this reproduction. Cancel stops it.";
     if (!raw) return "Enter the paper’s DOI first.";
     if (raw !== lookedUp) return "Look up this DOI first (Look up, or Enter).";
     if (looking) return "Still looking up this DOI. Create works once its JATS XML is found.";
@@ -570,6 +575,7 @@ function newDialog(earlier?: EarlierReproduction) {
   });
   const suggest = async () => {
     if (!folderTouched) folderIn.value = await host.suggestFolder(work?.doi || doiIn.value.trim() || "paper", earlier?.id).catch(() => folderIn.value);
+    gate.recheck();
   };
   if (earlier) {
     doiIn.value = earlier.doi;
@@ -595,6 +601,8 @@ function newDialog(earlier?: EarlierReproduction) {
     lookedUp = raw;
     const n = ++seq;
     looking = true;
+    work = jats = undefined;
+    gate.recheck();
     try {
       await find(raw, n);
     } finally {
@@ -690,9 +698,9 @@ function newDialog(earlier?: EarlierReproduction) {
   q<HTMLFormElement>("form").addEventListener("submit", async (e) => {
     if ((e.submitter as HTMLButtonElement | null)?.value !== "create") return;
     e.preventDefault();
-    if (busy) return err("Already creating this reproduction. Cancel stops it.");
     if (gate.stop()) return;
     busy = true;
+    gate.recheck();
     create.textContent = "Creating…";
     err("");
     try {
@@ -705,6 +713,7 @@ function newDialog(earlier?: EarlierReproduction) {
     } finally {
       busy = false;
       create.textContent = "Create";
+      gate.recheck();
     }
   });
   if (earlier) void lookup();
@@ -807,8 +816,9 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
     q<HTMLElement>(".nd-error").hidden = !msg;
     if (msg) q(".nd-error").scrollIntoView({ block: "nearest" });
   };
-  const gate = createGate(dlg, err, () =>
-    !fileIn.value.trim() ? "Choose the paper file first." : !folderIn.value.trim() ? "Choose a folder for the reproduction." : "");
+  const gate = createGate(dlg, create, err, () =>
+    busy ? "Already creating this reproduction. Cancel stops it."
+      : !fileIn.value.trim() ? "Choose the paper file first." : !folderIn.value.trim() ? "Choose a folder for the reproduction." : "");
   const setDoiNote = (msg: string, working = false) => {
     doiNote.innerHTML = working ? busyLine(esc(msg), "") : esc(msg);
     doiNote.hidden = !msg;
@@ -959,9 +969,9 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
   q<HTMLFormElement>("form").addEventListener("submit", async (e) => {
     if ((e.submitter as HTMLButtonElement | null)?.value !== "create") return;
     e.preventDefault();
-    if (busy) return err("Already creating this reproduction. Cancel stops it.");
     if (gate.stop()) return;
     busy = true;
+    gate.recheck();
     create.textContent = "Creating…";
     err("");
     try {
@@ -977,6 +987,7 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
     } finally {
       busy = false;
       create.textContent = "Create";
+      gate.recheck();
     }
   });
 }

@@ -165,7 +165,7 @@ try {
   await win.click("#nd-lookup");
   await win.waitForSelector("#nd-jats .refusal", { timeout: 60_000 });
   assert.match(await win.locator("#nd-jats").innerText(), /Starting from a DOI requires JATS XML/);
-  await win.click("#nd-create"); // never greyed out: says why instead
+  await win.click("#nd-create", { force: true }); // greyed out but pressable: says why
   assert.match(await win.locator(".dlg-new .nd-error").innerText(), /No JATS XML is available for this DOI/);
   await shot("02a-refused");
 
