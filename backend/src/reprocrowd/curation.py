@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass
 from functools import cached_property
@@ -15,6 +16,8 @@ from threading import Event
 from typing import Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ValidationError
+
+log = logging.getLogger(__name__)
 
 from . import llm, providers, recipes, recreation, versions
 from .cycles import find_cycle
@@ -422,66 +425,73 @@ class Curation:
 
     def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None) -> LlmRun:
         """The items of ``result`` that the package accepts, with IDs, and the rest as rejected, saved as a new run. Its bundles are
-        added to the file's, with IDs too; a bundle in which (and below which) no item was accepted is rejected."""
-        call = result.call
-        request = {"extraction": extraction, "scope": {"sections": scope.sections, "items": scope.items}}
+        added to the file's, with IDs too; a bundle in which (and below which) no item was accepted is rejected.
+        When parallel section chunking produced multiple chunks, each chunk is recorded as its own LlmRun with its exact scope and call
+        in one atomic save, returning the first saved run."""
+        parts = result.chunks or (extract.ChunkExtracted(scope=scope, call=result.call, candidates=result.candidates, bundles=result.bundles),)
 
         with self.pkg.locked():
             if cancel is not None and cancel.is_set():
-                raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": call.id})
+                raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.", {"call": result.call.id})
             now_there = self.pkg.load().get(extraction)
             if (now_there is None or now_there.reprocrowd.kind != "extraction"
                     or not self.pkg.path(now_there.path).is_file() or now_there.hash != source_hash):
                 # The model cited passage ids of the text it was shown; under other text they would point at other words.
                 raise conflict("extraction_changed", f"{extraction} changed while the model read it; nothing was added. Generate "
-                               "again to use its current text", {"call": call.id, "extraction": extraction})
+                               "again to use its current text", {"call": result.call.id, "extraction": extraction})
             f = self.load()
-            ids = iter(self._next_ids(f, len(result.candidates)))  # consumed by accepted items only: no gaps
+            ids = iter(self._next_ids(f, sum(len(part.candidates) for part in parts)))  # consumed by accepted items only: no gaps
             new_id = next(ids, None)
             ctx = Context(self.pkg)
             existing_actions = [a for a, _ in self._effective_of(f, True)] if self.spec.kind == "actions" else []
             external = {t.external_id for t, _ in self._effective_of(f, True) if t.external_id} if self.spec.kind == "targets" else set()
-            key_to_id: dict[str, str] = {}
-            run_id = f"run{self._mark_issued(f).last_run + 1}"  # numbers of deleted runs are not reused either
-            bundles = self._new_bundles(f, result.bundles, extraction, run_id)  # by key in the answer
-            entries, rejected = [], []
-            for c in result.candidates:
-                errors = list(c.errors)
-                # An item in a bundle that won't be saved was rejected in recipes.extract; it can't be made an item of the package.
-                if c.item is not None and getattr(c.item, "bundle", None) in (None, *bundles):
-                    try:
-                        item = self._from_llm(c.item, new_id, extraction, key_to_id, ctx, {k: b.id for k, b in bundles.items()})
-                        accepted = existing_actions + [e.base for e in entries]
-                        # Its refs were checked against the text the model was shown (recipes.extract).
-                        errors += ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None,
-                                                  self._bundles(f) + list(bundles.values()), refs=False)
-                        if self.spec.kind == "targets" and item.external_id in external:
-                            errors.append(f"external_id: {item.external_id!r} is already used by another target")
-                    except ValidationError as e:
-                        errors += pydantic_errors(e)
-                    except ValueError as e:
-                        errors.append(str(e))
-                if errors:
-                    rejected.append(Rejected(item=c.raw, errors=errors))
-                else:
-                    entries.append(LlmEntry[self.spec.item](base=item))
-                    if self.spec.kind == "actions":
-                        # Rejected actions never get an ID, even if a later entry reuses the candidate ID.
-                        key_to_id[c.item.key] = new_id
-                    elif item.external_id:
-                        external.add(item.external_id)
-                    new_id = next(ids, None)
-            if result.bundles:
-                entries, kept_bundles, unused = self._keep_bundles(f, bundles, entries)
-                f.bundles.extend(kept_bundles)
-                rejected = [Rejected(item=c.raw, errors=c.errors or ["no accepted target is in this bundle or below it"])
-                            for c in result.bundles if c.errors or c.item.key in unused] + rejected
-            # The run record travels with the package (archive, deposit): keep the answer, not the CLI's tool outputs.
-            kept = call.model_copy(update={"output": providers.recorded_output(call.output, call.output_format)})
-            run = LlmRun[self.spec.item](id=run_id, request=request, call=kept, entries=entries, rejected=rejected)
-            f.llm_runs.append(run)
+            saved_runs: list[LlmRun] = []
+            for part in parts:
+                request = {"extraction": extraction, "scope": {"sections": part.scope.sections, "items": part.scope.items}}
+                key_to_id: dict[str, str] = {}
+                run_id = f"run{self._mark_issued(f).last_run + 1}"  # numbers of deleted runs are not reused either
+                bundles = self._new_bundles(f, part.bundles, extraction, run_id)  # by key in the answer
+                entries, rejected = [], []
+                for c in part.candidates:
+                    errors = list(c.errors)
+                    # An item in a bundle that won't be saved was rejected in recipes.extract; it can't be made an item of the package.
+                    if c.item is not None and getattr(c.item, "bundle", None) in (None, *bundles):
+                        try:
+                            item = self._from_llm(c.item, new_id, extraction, key_to_id, ctx, {k: b.id for k, b in bundles.items()})
+                            accepted = existing_actions + [e.base for e in entries]
+                            # Its refs were checked against the text the model was shown (recipes.extract).
+                            errors += ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None,
+                                                      self._bundles(f) + list(bundles.values()), refs=False)
+                            if self.spec.kind == "targets" and item.external_id in external:
+                                errors.append(f"external_id: {item.external_id!r} is already used by another target")
+                        except ValidationError as e:
+                            errors += pydantic_errors(e)
+                        except ValueError as e:
+                            errors.append(str(e))
+                    if errors:
+                        rejected.append(Rejected(item=c.raw, errors=errors))
+                    else:
+                        entries.append(LlmEntry[self.spec.item](base=item))
+                        if self.spec.kind == "actions":
+                            # Rejected actions never get an ID, even if a later entry reuses the candidate ID.
+                            key_to_id[c.item.key] = new_id
+                        elif item.external_id:
+                            external.add(item.external_id)
+                        new_id = next(ids, None)
+                if part.bundles:
+                    entries, kept_bundles, unused = self._keep_bundles(f, bundles, entries)
+                    f.bundles.extend(kept_bundles)
+                    rejected = [Rejected(item=c.raw, errors=c.errors or ["no accepted target is in this bundle or below it"])
+                                for c in part.bundles if c.errors or c.item.key in unused] + rejected
+                # The run record travels with the package (archive, deposit): keep the answer, not the CLI's tool outputs.
+                kept = part.call.model_copy(update={"output": providers.recorded_output(part.call.output, part.call.output_format)})
+                run = LlmRun[self.spec.item](id=run_id, request=request, call=kept, entries=entries, rejected=rejected)
+                f.llm_runs.append(run)
+                if self.spec.kind == "actions":
+                    existing_actions.extend(e.base for e in entries)
+                saved_runs.append(run)
             self._save(f)
-            return run
+            return saved_runs[0]
 
     def _new_bundles(self, f, found: list[extract.Candidate], extraction: str, run_id: str) -> dict[str, TargetBundle]:
         """The accepted bundles of an answer, by their key in it, with the next free IDs."""
@@ -574,14 +584,14 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
         assert isinstance(item, ActionLlmItem)
         already.update(tid for tid in item.produces if tid in by_id)
     unassigned = [t for t in targets if t.id not in already]
-    if not unassigned:
-        return actions_result
 
     producers = [idx for idx in valid_indices if isinstance(actions_result.candidates[idx].item, ActionLlmItem)
                  and actions_result.candidates[idx].item.kind == "analysis"] or valid_indices
     added: dict[str, list[str]] = {}
 
-    if len(producers) == 1:
+    if not unassigned:
+        pass
+    elif len(producers) == 1:
         only_item = actions_result.candidates[producers[0]].item
         assert isinstance(only_item, ActionLlmItem)
         added[only_item.key] = [t.id for t in unassigned]
@@ -619,8 +629,9 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
         except ApiError as exc:
             if exc.code == "llm_call_cancelled":
                 raise
-        except ValueError:
-            pass
+            log.warning("target-to-action linking LLM call failed (%s: %s); falling back to deterministic matching", exc.code, exc.message)
+        except ValueError as exc:
+            log.warning("target-to-action linking LLM returned unreadable JSON (%s); falling back to deterministic matching", exc)
 
         # Deterministic ref/section/token-overlap fallback for any target not yet assigned.
         remaining = [t for t in unassigned if t.id not in assigned]
@@ -648,19 +659,24 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
                         best_key = key
                 added.setdefault(best_key, []).append(t.id)
 
-    if not added:
-        return actions_result
     updated: list[extract.Candidate] = []
+    changed = False
     for c in actions_result.candidates:
-        if isinstance(c.item, ActionLlmItem) and c.item.key in added:
-            produces = list(dict.fromkeys([*c.item.produces, *added[c.item.key]]))
-            new_item = c.item.model_copy(update={"produces": produces})
-            new_raw = {**c.raw, "produces": produces} if isinstance(c.raw, dict) else c.raw
-            updated.append(extract.Candidate(new_raw, new_item, list(c.errors)))
-        else:
-            updated.append(c)
+        if isinstance(c.item, ActionLlmItem):
+            existing_valid = [tid for tid in c.item.produces if tid in by_id]
+            extra_valid = [tid for tid in added.get(c.item.key, ()) if tid in by_id]
+            produces = list(dict.fromkeys([*existing_valid, *extra_valid]))
+            if produces != c.item.produces:
+                changed = True
+                new_item = c.item.model_copy(update={"produces": produces})
+                new_raw = {**c.raw, "produces": produces} if isinstance(c.raw, dict) else c.raw
+                updated.append(extract.Candidate(new_raw, new_item, list(c.errors)))
+                continue
+        updated.append(c)
+    if not changed:
+        return actions_result
     return extract.Extracted(actions_result.recipe, actions_result.call, actions_result.answer, updated,
-                             actions_result.bundles, actions_result.chunk_calls)
+                             actions_result.bundles, actions_result.chunks)
 
 
 def left_out_reason(run, entry) -> str | None:

@@ -29,7 +29,7 @@ from typing import Literal
 from ..errors import ApiError
 from ..schemas import json_schema
 from ..schemas.common import RecipeUse
-from .adapters import Adapter, compact_targets, flat_actions, flat_targets, nested_targets
+from .adapters import Adapter, compact_actions, compact_targets, flat_actions, flat_targets, nested_targets
 
 Task = Literal["targets", "actions"]
 
@@ -82,14 +82,17 @@ _ALL = (
     Recipe("targets", "coastal-island", "nested: findings as bundles holding their numbers, tables and figures apart; one call",
            _prompt("targets-nested"), "target-nested-llm-output", nested_targets.convert, derived_from="targets/linen-lantern"),
     Recipe("targets", "windy-russet-thicket",
-           "flat list, cache-friendly document prefix, deterministic table rows from the parsed document",
+           "flat list, cache-friendly document prefix, deterministic table rows from the parsed document, parallel section chunking on large papers",
            _prompt("targets-compact"), "target-llm-output", compact_targets.convert, derived_from="targets/linen-lantern"),
     Recipe("actions", "mossy-lantern", "ordered list of steps, one call", _prompt("actions-mossy-lantern"), "action-llm-output", flat_actions.convert),
     Recipe("actions", "foggy-linen-hare", "rebuild preparation from the least processed data, one call",
            _prompt("actions"), "action-llm-output", flat_actions.convert, derived_from="actions/mossy-lantern"),
+    Recipe("actions", "starry-copper-plover",
+           "rebuild preparation from the least processed data, cache-friendly document prefix, omits numeric table grids, one call",
+           _prompt("actions-compact"), "action-llm-output", compact_actions.convert, derived_from="actions/foggy-linen-hare"),
 )
 RECIPES: dict[str, Recipe] = {r.name: r for r in _ALL}
-DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/foggy-linen-hare"}
+DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/starry-copper-plover"}
 
 #: Where the records of published recipes are, from the backend's root.
 PUBLISHED = Path("src") / "reprocrowd" / "recipes" / "published"

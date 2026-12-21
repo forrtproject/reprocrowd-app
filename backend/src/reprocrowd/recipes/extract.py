@@ -25,7 +25,7 @@ from pydantic import BaseModel, ValidationError
 
 from .. import llm
 from ..cycles import find_cycle
-from ..errors import invalid, pydantic_errors
+from ..errors import ApiError, invalid, pydantic_errors
 from ..extractions import Scope, check_scope, effective_scope, float_number, listing_with_ids, mentions
 from ..package import Package
 from ..schemas.common import LlmCall
@@ -61,6 +61,16 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class ChunkExtracted:
+    """One chunk of a parallel section-chunked extraction, with its exact scope and unmodified LLM call."""
+
+    scope: Scope
+    call: LlmCall
+    candidates: list[Candidate]
+    bundles: list[Candidate] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class Extracted:
     recipe: Recipe
     call: LlmCall  # the model's answer is in call.output; the call's files are in llm-calls/<call.id>/
@@ -70,8 +80,12 @@ class Extracted:
     bundles: list[Candidate] = field(default_factory=list)
     #: The effective scope shown to the model (records kept sections/floats when unscoped backmatter exclusion omitted sections).
     scope: Scope = field(default_factory=Scope)
-    #: Individual chunk calls when parallel section chunking ran (empty for single-call extractions).
-    chunk_calls: tuple[LlmCall, ...] = ()
+    #: Individual chunk results when parallel section chunking ran (empty for single-call extractions).
+    chunks: tuple[ChunkExtracted, ...] = ()
+
+    @property
+    def chunk_calls(self) -> tuple[LlmCall, ...]:
+        return tuple(ch.call for ch in self.chunks)
 
     @property
     def items(self) -> list[BaseModel]:
@@ -217,7 +231,8 @@ def prompt(recipe: Recipe, doc: Document, scope: Scope = Scope(), *, instruction
     missing = [k for k in CONTEXT[recipe.task] if k not in context]
     if missing:
         raise invalid("request_invalid", f"a {recipe.task} prompt needs {', '.join(missing)}", {"missing": missing})
-    document, supplied = listing_with_ids(doc, scope, with_tables=recipe.task != "actions", exclude_backmatter=True)
+    with_tables = bool(getattr(recipe.adapter, "WITH_TABLES", True))
+    document, supplied = listing_with_ids(doc, scope, with_tables=with_tables, exclude_backmatter=True)
     values = {
         "document": document,
         "schema": recipe.schema_text,
@@ -234,7 +249,7 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
     the folder whose llm-calls/ gets its record (``llm.run_outside``). The other arguments are as for ``prompt``.
 
     Raises the errors of ``llm.run``, and ``llm_output_invalid`` when the answer isn't JSON or its adapter can't read it."""
-    if recipe.task == "targets" and scope.empty() and template is None and recipe.schema == "target-llm-output":
+    if getattr(recipe.adapter, "CHUNKED", False) and scope.empty() and template is None:
         if scopes := chunk_scopes(doc):
             return _extract_chunked(recipe, doc, name, scopes, calls=calls, instructions=instructions, context=context,
                                     profile=profile, model=model, cancel=cancel)
@@ -281,19 +296,26 @@ def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package 
     return Extracted(recipe, call, answer, items, bundles, scope=shown_scope)
 
 
+def _norm_text(text: str | None) -> str:
+    return " ".join((text or "").strip().lower().split())
+
+
 def _dedup_key(item: TargetLlmItem) -> tuple[Any, ...]:
     refs = tuple(sorted(item.refs))
     if item.type in ("table", "figure"):
         typed = tuple(sorted(r for r in item.refs if ref_kind(r) == item.type))
         return (item.type, typed or refs)
-    expected = " ".join(item.expected.strip().lower().split()) if isinstance(item.expected, str) else str(item.expected)
-    return (item.type, expected, item.comparator, refs)
+    expected = _norm_text(item.expected) if isinstance(item.expected, str) else str(item.expected)
+    return (item.type, _norm_text(item.description), _norm_text(item.unit), expected, item.comparator, refs)
+
+
+def _is_cancel_error(exc: BaseException) -> bool:
+    return isinstance(exc, ApiError) and exc.code == "llm_call_cancelled"
 
 
 def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scope], *, calls: Package | Path,
                      instructions: str = "", context: Mapping[str, str] | None = None, profile: str | None = None,
                      model: str | None = None, cancel: Event | None = None) -> Extracted:
-    t0 = time.monotonic()
     local_cancel = Event()
     combined = _CombinedCancel(cancel, local_cancel)
     results: list[Extracted | None] = [None] * len(scopes)
@@ -314,38 +336,50 @@ def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scop
                 errors[idx] = exc
                 local_cancel.set()
     if errors:
+        non_cancel = [(idx, exc) for idx, exc in errors.items() if not _is_cancel_error(exc)]
+        if non_cancel:
+            raise min(non_cancel, key=lambda pair: pair[0])[1]
         raise errors[min(errors)]
 
     completed = [r for r in results if r is not None]
     doc_pos = {item_id: pos for pos, item_id in enumerate(doc.index())}
-    valid: list[tuple[tuple[int, int, int], Candidate]] = []
-    rejected: list[Candidate] = []
+    valid: list[tuple[tuple[int, int, int], int, Candidate]] = []
+    rejected_by_chunk: list[list[Candidate]] = [[] for _ in completed]
     for chunk_idx, res in enumerate(completed):
         for item_idx, c in enumerate(res.candidates):
             if c.item is not None and not c.errors:
                 first_pos = min((doc_pos.get(r, 10**9) for r in c.item.refs), default=10**9)
-                valid.append(((first_pos, chunk_idx, item_idx), c))
+                valid.append(((first_pos, chunk_idx, item_idx), chunk_idx, c))
             else:
-                rejected.append(c)
+                rejected_by_chunk[chunk_idx].append(c)
     valid.sort(key=lambda pair: pair[0])
-    seen: set[tuple[Any, ...]] = set()
+    # Deduplicate only across different chunks; never collapse distinct items extracted within the same chunk.
+    seen_chunk: dict[tuple[Any, ...], int] = {}
     merged: list[Candidate] = []
-    for _, c in valid:
+    kept_by_chunk: list[list[Candidate]] = [[] for _ in completed]
+    for _, chunk_idx, c in valid:
         assert isinstance(c.item, TargetLlmItem)
         key = _dedup_key(c.item)
-        if key in seen:
+        first_chunk = seen_chunk.get(key)
+        if first_chunk is not None and first_chunk != chunk_idx:
             continue
-        seen.add(key)
+        seen_chunk.setdefault(key, chunk_idx)
         merged.append(c)
-    merged.extend(rejected)
+        kept_by_chunk[chunk_idx].append(c)
+    for rej in rejected_by_chunk:
+        merged.extend(rej)
 
+    chunks = tuple(
+        ChunkExtracted(
+            scope=scopes[chunk_idx],
+            call=res.call,
+            candidates=kept_by_chunk[chunk_idx] + rejected_by_chunk[chunk_idx],
+            bundles=res.bundles,
+        )
+        for chunk_idx, res in enumerate(completed)
+    )
     answer = {"targets": [c.raw for c in merged]}
-    summary_call = completed[0].call.model_copy(update={
-        "duration_ms": int((time.monotonic() - t0) * 1000),
-        "output": json.dumps(answer, ensure_ascii=False),
-        "output_format": "text",
-    })
-    return Extracted(recipe, summary_call, answer, merged, chunk_calls=tuple(r.call for r in completed))
+    return Extracted(recipe, completed[0].call, answer, merged, chunks=chunks)
 
 
 def _resolve_table_rows(raw: Any, index: Mapping[str, tuple[str, object]]) -> Any:
