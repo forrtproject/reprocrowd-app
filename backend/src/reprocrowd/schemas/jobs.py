@@ -191,8 +191,8 @@ class OriginalCodeAssistResult(Model):
     commit_before: str | None = Field(default=None, description="package git commit before the agent ran")
     commit_after: str | None = Field(default=None, description="commit of the agent's admitted changes (null: nothing changed)")
     changed_files: list[str] = Field(default_factory=list)
-    ports_created: list[str] = Field(default_factory=list, description="new files under ports/; each needs a person's approval before it can run")
-    repairs_proposed: list[str] = Field(default_factory=list, description="ids of the repairs the agent proposed; none is approved")
+    ports_created: list[str] = Field(default_factory=list, description="new files under ports/. Manual setup requires approval. Automated setup marks applied translations as unreviewed.")
+    repairs_proposed: list[str] = Field(default_factory=list, description="IDs of proposed repairs. See repairs.json for decisions and attribution.")
     rejected: list[str] = Field(default_factory=list, description="proposals and settings that weren't admitted, and why: those that failed the server's checks, removals only a person may make (a stored mapping left out, or the entrypoint it reads), which keep the stored version, and confirmations cleared because the agent changed the script a mapping reads")
     violations: list[str] = Field(default_factory=list, description="changes the agent may not make, undone by the server; any makes the job fail")
     allow_install: bool

@@ -1,31 +1,29 @@
-"""The assistant of an original-code package: a coding agent that looks for what stops the authors' code from running, and prepares
-what a person then reviews: repairs, translations of scripts whose runtime is missing (ports/), settings.
+"""Computational setup, translation, repair and mapping by an editing agent.
 
-The agent works in the package folder, so it could write anything there. Nothing depends on it behaving: when it has ended, the server
-undoes every change to what it may not change (inputs, outputs, records, frozen targets, the manifest …) and fails the job, and
-admits the rest only through the server's own checks, as proposals. An agent approves nothing: not a repair, not a translation,
-not a mapping. What was undone is kept in jobs/<id>/rejected/.
-
-Without ``allow_install`` the agent can only read and edit. With it, it gets the profile's command-running tools to install packages;
-that is not a sandbox, which is why it is asked for explicitly.
+Manual jobs work in the package and propose changes for review. Automation uses a temporary copy with selected
+inputs and run artifacts. The server validates the proposals, records the AI decisions and applies the same hash
+checks as on the manual route. Neither mode can confirm a mapping. The server checks protected files after every
+job, restores unauthorized changes, and retains rejected proposals locally under jobs/<id>/rejected/.
 """
 from __future__ import annotations
 
 import contextlib
+import difflib
 import json
 import os
 import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
-from . import curation, deps, discovery, evidence, files, gitrepo, jobs, original_code, repairs, verdict
+from . import blinding, childenv, curation, deps, discovery, evidence, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
 from .codegen import agent_profile, command
-from .config import AgentProfile, resolve_effort, resolve_model, settings
+from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
 from .errors import ApiError, conflict
-from .package import MANIFEST, Package, atomic_write, sha256_file
+from .package import MANIFEST, Package, Registry, atomic_write, sha256_file
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
 from .schemas.manifest import Manifest
@@ -46,22 +44,57 @@ def _clip(text: str) -> str:
     return text if len(text) <= _MAX_JSON else text[:_MAX_JSON] + "\n… (cut; read the file)"
 
 
-def agent_prompt(pkg: Package, *, allow_install: bool, instructions: str = "") -> str:
+@dataclass
+class RunFeedback:
+    """Only execution and extraction diagnostics. Never feed comparison results back to the assistant."""
+    job: Job | None = None
+    failures: list[str] = field(default_factory=list)
+    paths: list[str] = field(default_factory=list)
+    rejected: list[str] = field(default_factory=list)
+
+
+def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
+    feedback = RunFeedback(job)
+    # Check both repeats, including failures hidden by a successful second run.
+    attempt = pkg.read_json(f"jobs/{job.id}/attempt.json")
+    for repeat in attempt["runs"]:
+        number = repeat["run"]
+        for step in repeat["entrypoints"]:
+            eid = step["id"]
+            if step["status"] != "succeeded":
+                feedback.failures.append(f"Run {number}, {eid}: {step['status']} ({step.get('blocker_code') or 'see log'})")
+            if step.get("log_path"):
+                feedback.paths.append(f"jobs/{job.id}/logs/run{number}_{eid}.log")
+            feedback.paths.extend(f"jobs/{job.id}/artifacts/run{number}/{eid}/{name}" for name in step.get("artifacts", {}))
+        missing = targets.copy()
+        for row in repeat["extractions"]:
+            missing.discard(row["target_id"])
+            if not row["ok"]:
+                feedback.failures.append(f"Run {number}, {row['target_id']}: {row['error_code']} ({row.get('error_detail') or 'see log'})")
+        if missing:
+            feedback.failures.append(f"Run {number}, unmapped: {', '.join(sorted(missing))}")
+    return feedback
+
+
+def agent_prompt(pkg: Package, *, allow_install: bool, instructions: str = "", feedback: RunFeedback | None = None) -> str:
     report = discovery.discover(pkg)
     frozen = curation.load_frozen(pkg)
     targets = frozen.results if frozen else [t for t, _ in curation.Curation(pkg, "targets").effective()]
-    run = evidence.latest_run(pkg)
+    run = feedback.job if feedback else evidence.latest_run(pkg)
+    redact = blinding.Redactor(blinding.withheld_values(targets))
     records = run.result.entrypoints if run and isinstance(run.result, RunResult) else []
     spec, stored = pkg.path(original_code.FILE), pkg.path(repairs.FILE)
     scope = settings().run_dependency_install_scope
     root = pkg.root.resolve()
-    return _env().get_template("_ORIGINAL_CODE_AGENT.md.j2").render(
+    prompt = _env().get_template("_ORIGINAL_CODE_AGENT.md.j2").render(
+        feedback=feedback, translate=discovery.translation_candidates(report),
         report=report, unavailable=[r.name for r in report.runtimes if not r.available], run=run,
         run_error=verdict.public_text(pkg, run.error) if run else "", records=[e.model_copy(update={"error": verdict.public_text(pkg, e.error) if e.error else None}) for e in records],
         targets=[curation.blinded(t) for t in targets], allow_install=allow_install, scope=scope, repository=deps.R_REPOSITORY,
         r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=instructions.strip(),
         spec=_clip(spec.read_text(encoding="utf-8")) if spec.is_file() else "(none yet)",
         repairs=_clip(stored.read_text(encoding="utf-8")) if stored.is_file() else "(none yet)")
+    return redact(prompt)
 
 
 class Plan(NamedTuple):
@@ -73,12 +106,17 @@ class Plan(NamedTuple):
     env: dict[str, str]
 
 
-def plan(pkg: Package, *, profile: str | None = None, model: str | None = None, allow_install: bool = False, instructions: str = "") -> Plan:
+def plan(pkg: Package, *, profile: str | None = None, model: str | None = None, allow_install: bool = False, instructions: str = "",
+         feedback: RunFeedback | None = None) -> Plan:
     """What the job would run; nothing is written."""
     original_code.require_track(pkg)
     name, prof = agent_profile(profile)
     tools, argv, env = command(name, prof, allow_exec=allow_install, model=model)
-    return Plan(name, prof, tools, argv, agent_prompt(pkg, allow_install=allow_install, instructions=instructions), env)
+    prompt = agent_prompt(pkg, allow_install=allow_install, instructions=instructions, feedback=feedback)
+    if feedback and childenv.cli_name(argv) == "codex" and CODEX_FILES_ARGS in argv and f"mcp_servers.rc_files.command='{sys.executable}'" in argv:
+        argv[argv.index(CODEX_FILES_ARGS)] = CODEX_FILES_ARGS[:-1] + ', "--edit-master", "original_code.json"]'
+        prompt += "\nUse rc_files.write_script for original_code.json, repairs.json and ports/<name>.R or .py. Supply complete contents.\n"
+    return Plan(name, prof, tools, argv, prompt, env)
 
 
 # ---------- the state before the agent ----------
@@ -278,12 +316,10 @@ def _problem(e: Exception) -> str:
     return " ".join(f"{text}{': ' + '; '.join(map(str, errors[:5])) if errors else ''}".split())[:500]
 
 
-def _admit_repairs(pkg: Package, b: Before) -> None:
-    """The agent's entries of repairs.json, proposed again through the server's checks. The stored ones stay as they were."""
-    data = _read(pkg.path(repairs.FILE))
-    if data == b.repairs and not pkg.path(repairs.FILE).is_symlink():
+def _admit_repairs(pkg: Package, b: Before, data: bytes | None, *, automated: bool) -> None:
+    """Propose new entries through the server's checks. The stored ones stay as they were."""
+    if data == b.repairs:
         return
-    _put_back(pkg, repairs.FILE, b.repairs)
     stored = {p.id: p for p in repairs.load(pkg).patches}
     try:
         entries = json.loads(data or b"{}").get("patches", [])
@@ -317,8 +353,12 @@ def _admit_repairs(pkg: Package, b: Before) -> None:
             changing = raw.get("output_changing")
             if changing is not None and not isinstance(changing, bool):
                 raise ValueError("output_changing must be true or false")
-            p = repairs.propose_repair(pkg, {k: raw[k] for k in _PROPOSAL if k in raw} | {"category": str(raw.get("category"))})
+            p = repairs.propose_repair(pkg, {k: raw[k] for k in _PROPOSAL if k in raw} | {"category": str(raw.get("category"))}, automated=automated and not b.violations)
             b.proposed.append(p.id)
+            if automated and not b.violations and p.status == "proposed":
+                repairs.approve_repair(pkg, p.id, expected_plan_fingerprint=p.plan_fingerprint,
+                                       expected_composed_plan_fingerprint=p.composed_plan_fingerprint,
+                                       attested_by=repairs.AI_ATTESTER, within_job=True)
         except (ApiError, ValueError, TypeError, KeyError) as e:
             b.rejected.append(f"repair of {label}: {_problem(e)}")
 
@@ -451,6 +491,7 @@ def _admit_spec(pkg: Package, b: Before) -> None:
     """The agent's entrypoints and mappings (and, in a package without settings, where the code is), saved through the server's
     checks: they keep the stored approvals and confirmations that still hold, and accept no new ones."""
     p = pkg.path(original_code.FILE)
+    rejected = len(b.rejected)
     data, linked = _read(p), p.is_symlink()
     _put_back(pkg, original_code.FILE, b.spec)
     old = original_code.load_spec(pkg)
@@ -485,9 +526,30 @@ def _admit_spec(pkg: Package, b: Before) -> None:
             original_code.save_spec(pkg, merged, within_job=True)
         except ApiError as e:
             b.rejected.append(f"{original_code.FILE}: {_problem(e)}")
+    if data and not linked and len(b.rejected) > rejected:
+        atomic_write(pkg.path(f"jobs/{b.jid}/rejected/{original_code.FILE}"), data)
 
 
-def check(pkg: Package, b: Before, *, allow_install: bool) -> None:
+def _applied_diff(pkg: Package, b: Before, ports: list[EntrypointSpec]) -> None:
+    """Keep author lines and translated code local. Only hashes and rationale go into the notes."""
+    diffs = []
+
+    def add(src: str, dest: str, data: bytes) -> None:
+        before = repairs.decode(pkg.path(src).read_bytes())[0]
+        after = repairs.decode(data)[0]
+        diffs.extend(difflib.unified_diff(before.splitlines(), after.splitlines(), src, dest, lineterm=""))
+
+    for p in repairs.load(pkg).patches if b.proposed else []:
+        if p.id in b.proposed and p.attested_by == repairs.AI_ATTESTER:
+            add(p.target_file, f"{p.id}/{p.target_file}", repairs.apply_edits(pkg.path(p.target_file).read_bytes(), p.edits))
+    for e in ports:
+        if e.ported_from:
+            add(e.ported_from, e.path, pkg.path(e.path).read_bytes())
+    if diffs:
+        atomic_write(pkg.path(f"jobs/{b.jid}/applied.diff"), ("\n".join(diffs) + "\n").encode())
+
+
+def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage | None = None) -> None:
     """Undo, then admit. The order matters: nothing is admitted on top of a file the agent may not change."""
     with pkg.locked():
         if not (pkg.root / ".git" / "objects").is_dir():
@@ -501,15 +563,47 @@ def check(pkg: Package, b: Before, *, allow_install: bool) -> None:
             _undo_libraries(pkg, b)
         if _used(m) == _used(b.manifest) and original_code.bundle_fingerprint(pkg) != b.fingerprint:
             b.violations.append("the authors' bundle is not the one the agent started from")
-        _admit_repairs(pkg, b)
+        changed = []
+        if stage and not b.violations:
+            changed = staging.copy_back(stage, pkg, lambda rel: rel in (original_code.FILE, repairs.FILE)
+                                        or (rel.startswith(PORTS) and rel.lower().endswith((".r", ".py"))))
+        # Saving a spec reads the repair plan. Restore the validated plan first, then check new
+        # repairs against the working directories in the admitted spec.
+        proposals = _read(pkg.path(repairs.FILE))
+        if proposals != b.repairs or pkg.path(repairs.FILE).is_symlink():
+            _put_back(pkg, repairs.FILE, b.repairs)
         _admit_spec(pkg, b)
+        rejected = len(b.rejected)
+        _admit_repairs(pkg, b, proposals, automated=stage is not None and not b.violations)
+        if proposals and len(b.rejected) > rejected:
+            atomic_write(pkg.path(f"jobs/{b.jid}/rejected/{repairs.FILE}"), proposals)
+        if stage and not b.violations:
+            ports = []
+            # Only translations this job actually wrote, never a pending manual proposal.
+            for e in original_code.get_spec(pkg).entrypoints:
+                if e.enabled and e.ported_from and e.path in changed:
+                    source = stage.staged.get(stage.key(e.ported_from))
+                    if source is None:
+                        b.rejected.append(f"Translation {e.path}: {e.ported_from} was not staged for this job")
+                        continue
+                    try:
+                        original_code.approve_port(pkg, e.id, expected_port_sha256="sha256:" + stage.staged[stage.key(e.path)],
+                                                   expected_source_sha256="sha256:" + source, attested_by=repairs.AI_ATTESTER, within_job=True)
+                        ports.append(e)
+                    except ApiError as exc:
+                        b.rejected.append(f"Translation {e.path}: {_problem(exc)}")
+            _applied_diff(pkg, b, ports)
 
 
 # ---------- the job ----------
 
 
-def start(pkg: Package, *, profile: str | None = None, model: str | None = None, allow_install: bool = False, instructions: str = "") -> Job:
-    p = plan(pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions)
+def start(pkg: Package, *, profile: str | None = None, model: str | None = None, allow_install: bool = False, instructions: str = "",
+          feedback: RunFeedback | None = None) -> Job:
+    """Only the automation coordinator passes feedback. The public job route always creates proposals for review."""
+    p = plan(pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions, feedback=feedback)
+    stage = None
+    argv = p.argv
     jobs.ensure_idle(pkg)
     if not gitrepo.available():
         raise conflict("program_not_found", "git isn't installed or can't be found; without it, changes an agent may not make couldn't be undone", {"program": "git"})
@@ -533,6 +627,21 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
         if commit is None:
             raise conflict("package_invalid", "the package's git repository has no commit to return to")
         before = _snapshot(pkg, jid, commit)
+        if feedback:
+            cap = sandbox.probe_sandbox()
+            hidden = [pkg.root, *recreation._paper_siblings(pkg.root), *(q.root for q in Registry().list() if q.root != pkg.root)]
+            boundary = recreation.Access(cap.backend if cap.available else "staged", [], hidden if cap.platform == "darwin" else [])
+            boundary.require_login(argv, p.env)
+            allowed = [*original_code.staging_map(pkg, original_code.get_spec(pkg)), *before.ports, original_code.FILE, *feedback.paths]
+            if before.repairs:
+                allowed.append(repairs.FILE)
+            stage = staging.prepare(pkg, [], [pkg.path(rel) for rel in allowed], only_allowed=True)
+            try:
+                argv = boundary.wrap(argv, root=stage.root)
+            except BaseException:
+                staging.cleanup(stage)
+                raise
+            request.update(automated=True, code_context=boundary.backend, run=feedback.job.id if feedback.job else None)
         held = held.pop_all()  # kept past this block, released below once the job has started (or failed to); nothing in between can raise
 
     def finish(job: Job) -> OriginalCodeAssistResult:
@@ -546,7 +655,7 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
             if failure:
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
         try:
-            check(pkg, before, allow_install=allow_install)
+            check(pkg, before, allow_install=allow_install, stage=stage if job.status == "succeeded" else None)
         except Exception as e:  # the result still says what was found until then
             before.violations.append(f"the package could not be checked completely: {type(e).__name__}: {_problem(e)}")
         if before.violations:
@@ -564,5 +673,12 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
                                         allow_install=allow_install, git_note=note)
 
     with held:
-        return jobs.start(pkg, jid=jid, type="original_code_assist", argv=p.argv, stdin=cli_stdin(p.prompt, p.profile.events), timeout_s=p.profile.timeout_s,
-                          events_format=p.profile.events, profile=p.name, request=request, finish=finish, env=p.env, env_pass=p.profile.env_pass)
+        try:
+            return jobs.start(pkg, jid=jid, type="original_code_assist", argv=p.argv, stdin=cli_stdin(p.prompt, p.profile.events),
+                              timeout_s=p.profile.timeout_s, events_format=p.profile.events, profile=p.name, request=request, finish=finish,
+                              env=p.env, env_pass=p.profile.env_pass, exec_argv=argv, cwd=stage.root if stage else None,
+                              cleanup=(lambda: staging.cleanup(stage)) if stage else None)
+        except BaseException:
+            if stage:
+                staging.cleanup(stage)
+            raise

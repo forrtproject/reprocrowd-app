@@ -425,7 +425,7 @@ def test_discover_r_project_with_shipped_results(client, pkg_a, tmp_path):
     assert r.preexisting_outputs == [I + "results/fig1.png", I + "results/table1.csv"]
     assert r.detected_libraries["r"] == ["dplyr", "here", "lme4"] and r.missing_libraries["r"] == []  # unknown without R
     assert {"external_path", "unseeded_stochastic"} <= {h.rule for h in r.hazards}
-    assert codes(r) == {"missing_runtime", "missing_input"}
+    assert codes(r) == {"missing_input"} and I + "01_clean.R" in discovery.translation_candidates(r)
     assert "gone.csv" in next(b.detail for b in r.suggested_blockers if b.code == "missing_input")  # clean.rds is made by step 1
     assert all(b.origin == "backend" for b in r.suggested_blockers)
     r = discovery.discover(pkg_a, FakeProbe(installed={"dplyr"}))
@@ -455,8 +455,8 @@ def test_discover_mixed_rmd_and_stata(client, pkg_a, tmp_path):
     assert I + "prep/helper.ado" in r.metadata_code_files
     assert r.detected_libraries["r"] == ["readxl", "rmarkdown"]
     assert {"runtime_install"} <= {h.rule for h in r.hazards}
-    details = [b.detail for b in r.suggested_blockers if b.code == "missing_runtime"]
-    assert len(details) == 2 and any("stata" in d for d in details) and any("pandoc" in d for d in details)
+    assert discovery.translation_candidates(r) == [I + p for p in ("analysis.Rmd", "prep/prep.do", "prep/sub.do")]
+    assert "missing_runtime" not in codes(r)
 
 
 def test_discover_python(client, pkg_a, tmp_path):
@@ -524,10 +524,10 @@ def test_discover_no_author_code(client, pkg_a, tmp_path):
 def test_discover_unsupported_languages(client, pkg_a, tmp_path):
     add_inputs(client, pkg_a, tmp_path, {"main.sas": "data a;", "syntax.SPS": "x", "fit.m": "x", "sim.jl": "x", "data.csv": "a\n"})
     r = discovery.discover(pkg_a, FakeProbe())
-    assert codes(r) == {"unsupported_language"} and len(r.unsupported_language_files) == 4
+    assert not codes(r) and len(discovery.translation_candidates(r)) == 4
     add_inputs(client, pkg_a, tmp_path, {"extra.R": "x <- 1\n"}, name="more")
     r = discovery.discover(pkg_a, FakeProbe())  # some of it can run; the rest is still disclosed
-    assert codes(r) == {"unsupported_language"} and len(r.executable_entrypoints) == 1
+    assert not codes(r) and len(r.executable_entrypoints) == 1 and len(discovery.translation_candidates(r)) == 4
 
 
 def test_discover_ignores_unused_inputs_and_runs_no_author_code(client, pkg_a, tmp_path):

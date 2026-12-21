@@ -32,6 +32,7 @@ FILE = "repairs.json"
 NOTES = "REPRODUCTION-NOTES.txt"
 PATCH = "repairs/patch.json"
 APPLIER = "repairs/apply_patch.py"
+AI_ATTESTER = "Applied by AI (unreviewed)"
 AUTO_ATTESTER = "auto:technical_adaptation"
 _BOM = b"\xef\xbb\xbf"
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
@@ -320,6 +321,15 @@ def _composed_now(pkg: Package, f: RepairsFile, p: RepairPatch) -> str | None:
         return None
 
 
+def _working_dirs(pkg: Package, target_file: str) -> set[str]:
+    """The actual launch directories, independent of what a repair claims."""
+    spec = load_spec(pkg)
+    if not spec:
+        return set()
+    staged = staging_map(pkg, spec)
+    return {e.working_dir for e in spec.entrypoints if e.enabled and resolve_script(staged, e) == target_file}
+
+
 def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category: str, output_changing: bool, working_dir: str,
              target_input: str | None) -> tuple[bytes, bytes, str | None]:
     """The file, the patched file, and the hash of the input the new path names; refused unless the patch may be recorded as asked."""
@@ -348,17 +358,19 @@ def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category:
         try:
             if encoding != now_in:
                 raise NotMechanical("the encoding of the file itself changed")
-            verify_mechanical(category, a, edits, posixpath.splitext(target_file)[1])
+            if category == "output_dir_creation" and working_dir != "." and _working_dirs(pkg, target_file) != {working_dir}:
+                raise NotMechanical("the working directory does not match the enabled entrypoint")
+            verify_mechanical(category, a, edits, posixpath.splitext(target_file)[1], working_dir)
         except NotMechanical as e:
             raise _requires(str(e))
     return old, new, file_digest(pkg, target.path) if target else None
 
 
-def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
+def propose_repair(pkg: Package, data: dict[str, Any], *, automated: bool = False) -> RepairPatch:
     """``data``: target_file, edits, category, rationale, and optionally working_dir, target_input_resource and
     output_changing (default: whether the category can change results). Verified technical adaptations
     (``output_changing = False``) are auto-approved and disclosed in REPRODUCTION-NOTES.txt; changes that may affect results
-    remain ``proposed`` until a person approves them."""
+    remain ``proposed`` until explicitly approved by a person or by the automation coordinator."""
     require_track(pkg)
     category = data["category"]
     output_changing = data.get("output_changing")
@@ -373,6 +385,10 @@ def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
                 "created_at": now(), "file_sha256": zero, "bundle_fingerprint": zero, "resulting_sha256": zero, "plan_fingerprint": zero})
         except ValidationError as e:
             raise invalid("schema_invalid", "invalid repair", {"errors": pydantic_errors(e)})
+        if category == "output_dir_creation" and p.working_dir == "." and not output_changing:
+            dirs = _working_dirs(pkg, p.target_file)
+            if len(dirs) == 1:
+                p = p.model_copy(update={"working_dir": next(iter(dirs))})
         old, new, input_sha = _checked(pkg, target_file=p.target_file, edits=p.edits, category=category, output_changing=output_changing,
                                        working_dir=p.working_dir, target_input=p.target_input_resource)
         p = p.model_copy(update={"file_sha256": _sha(old), "bundle_fingerprint": bundle_fingerprint(pkg), "resulting_sha256": _sha(new),
@@ -381,7 +397,7 @@ def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
         composed = composed_fingerprint(old, [*_approved(f, p.target_file), p])
         p = p.model_copy(update={"composed_plan_fingerprint": composed})
         if not p.output_changing:
-            p = p.model_copy(update={"status": "approved", "attested_by": AUTO_ATTESTER, "attested_at": now()})
+            p = p.model_copy(update={"status": "approved", "attested_by": AI_ATTESTER if automated else AUTO_ATTESTER, "attested_at": now()})
         for q in f.patches:  # an open proposal for the same lines, or for an older version of the file, is replaced by this one
             overlaps = any(x.start_line <= y.end_line and y.start_line <= x.end_line for x in q.edits for y in p.edits)
             if q.status == "proposed" and q.target_file == p.target_file and (overlaps or q.file_sha256 != p.file_sha256):
@@ -395,9 +411,10 @@ def propose_repair(pkg: Package, data: dict[str, Any]) -> RepairPatch:
 
 
 def approve_repair(pkg: Package, patch_id: str, *, expected_plan_fingerprint: str, expected_composed_plan_fingerprint: str,
-                   attested_by: str) -> RepairPatch:
+                   attested_by: str, within_job: bool = False) -> RepairPatch:
     require_track(pkg)
-    jobs.ensure_idle(pkg)
+    if not within_job:
+        jobs.ensure_idle(pkg)
     with pkg.locked():
         f = load(pkg)
         p = _find(f, patch_id)
@@ -463,8 +480,7 @@ def _port_notes(pkg: Package, spec: OriginalCodeSpec | None) -> list[str]:
     ports = [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []
     if not ports:
         return []
-    out = ["PORTED SCRIPTS", "", "Translations that were run instead of an author script whose runtime wasn't available. Each was reviewed and approved",
-           "by a person; the translations are in ports/, the originals in inputs/ are unchanged.", ""]
+    out = ["PORTED SCRIPTS", "", "Translations in ports/ stand in for the unchanged originals in inputs/. Each entry records who applied it.", ""]
     for e in ports:
         rationale, approved_by = _port_text(pkg, e)
         out += [f"{e.id}  {e.path}", f"  original: {e.ported_from} {e.port_source_sha256}", f"  translation: {e.path} {e.port_sha256}",

@@ -28,7 +28,7 @@ from .schemas.curation import Target
 from .schemas.evidence import ExecutionEvidence
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
-from .schemas.original_code import (COMPOUND_KINDS, RUNNER_SUFFIXES, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
+from .schemas.original_code import (COMPOUND_KINDS, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
                                     Confirmation, ExtractionMapping, FigureAttestation, MatchBasis, OriginalCodeSpec, PackageStatus, PackageVerdict,
                                     ProvisionalClaim, ProvisionalVerdict, TableCellsSelector, VerdictBasis, console_artifacts)
 from .validation import Issue, validate_package
@@ -469,16 +469,13 @@ def _run_problem(ev, run: Job) -> str | None:
 
 
 def _code_blockers(pkg: Package, spec: OriginalCodeSpec | None) -> tuple[bool, list[Blocker]]:
-    """(are there scripts some runner could start, what follows if not)"""
-    inputs = [r.path for r in original_code.used_inputs(pkg.load())]
-    if any(p.lower().endswith(s) for p in inputs for suffixes in RUNNER_SUFFIXES.values() for s in suffixes):
-        return True, []
-    declared = {b.code for b in spec.blockers} if spec else set()
-    code = "unsupported_language" if any(guess_role(p) == "code" for p in inputs) else "no_author_code"
-    if declared & {"no_author_code", "unsupported_language"}:
+    """A missing native runner alone says nothing about whether the code can be translated."""
+    inputs = original_code.used_inputs(pkg.load())
+    if spec and any(b.code in ("no_author_code", "unsupported_language") for b in spec.blockers):
         return False, []
-    return False, [Blocker(code=code, origin="backend", detail="The inputs hold no code in a supported language." if code == "unsupported_language"
-                           else "The inputs hold no author code.")]
+    if any(not r.path.lower().endswith(".spv") and ("code" in (guess_role(r.path), r.reprocrowd.role)) for r in inputs):
+        return True, []
+    return False, [Blocker(code="no_author_code", origin="backend", detail="The inputs hold no author code.")]
 
 
 def _run_blockers(pkg: Package, spec: OriginalCodeSpec, records: dict[str, EntrypointRunRecord]) -> list[Blocker]:

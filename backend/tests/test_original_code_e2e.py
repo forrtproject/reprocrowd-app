@@ -758,7 +758,7 @@ def blocked_package(client, pkg, tree=None, tmp_path=None, **options):
 
 
 @pytest.mark.parametrize("tree,blockers,code", [
-    (None, [], "no_author_code"), ({"d.csv": "x\n1\n"}, [], "no_author_code"), ({"a.sas": "run;\n", "d.csv": "x\n"}, [], "unsupported_language"),
+    (None, [], "no_author_code"), ({"d.csv": "x\n1\n"}, [], "no_author_code"), ({"a.sas": "run;\n", "d.csv": "x\n"}, [], "no_enabled_entrypoint"),
     (None, [{"code": "no_author_code", "detail": "Not shared by the authors."}], "no_author_code"), ({"a.py": "x\n"}, [], "no_enabled_entrypoint"),
 ])
 def test_blocked_package_without_code(client, pkg_a, tmp_path, tree, blockers, code):

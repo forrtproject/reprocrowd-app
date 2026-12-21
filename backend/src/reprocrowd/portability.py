@@ -14,6 +14,7 @@ as an approved change that may affect results (``output_changing = True``).
 """
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import Literal
@@ -263,8 +264,9 @@ def _unquote(lit: str) -> str:
     return body.replace("\\\\", "\\") if "\\" in body else body
 
 
-def _safe_folder(path: str) -> bool:
-    return bool(_SAFE_REL.fullmatch(path)) and ".." not in path.split("/")
+def _safe_folder(path: str, working_dir: str) -> bool:
+    resolved = posixpath.normpath(posixpath.join(working_dir, path))
+    return bool(_SAFE_REL.fullmatch(path)) and resolved != ".." and not resolved.startswith("../")
 
 
 def _edit_languages(old_text: str, edits: list[LineEdit], suffix: str, exc_cls: type[NotMechanical] = NotMechanical) -> list[str]:
@@ -356,7 +358,7 @@ def _is_comment(line: str, lang: str) -> bool:
     return s.startswith(("*", "//")) if lang == "stata" else s.startswith("#")
 
 
-def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffix: str) -> None:
+def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffix: str, working_dir: str = ".") -> None:
     """Verify ``output_dir_creation``, ``non_interactive``, or ``encoding`` edits using strict line-level rules."""
     suffix = suffix.lower()
     if suffix not in _SUPPORTED_SUFFIXES:
@@ -387,7 +389,7 @@ def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffi
                 if m is None:
                     raise NotMechanical(f"line is not a recognised safe directory-creation call: {line.strip()!r}")
                 folder = next(g for g in m.groups() if g)
-                if not _safe_folder(folder):
+                if not _safe_folder(folder, working_dir):
                     raise NotMechanical(f"directory path is not a safe relative folder: {folder!r}")
                 added_any = True
         if not added_any:

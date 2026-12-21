@@ -66,3 +66,13 @@ def test_path_changes_r_python_stata():
         path_changes('f = open("out.txt", "w")\n', ed(['f = open("out.txt", "w")'], ['f = open("other.txt", "w")']), ".py")
     with pytest.raises(NotMechanical):
         verify_mechanical("output_dir_creation", "```{bash}\necho hi\n```\n", ed(["echo hi"], ['dir.create("out")', "echo hi"], start=2), ".Rmd")
+
+
+def test_parent_directory_must_resolve_inside_the_author_workspace():
+    for path in ("../plots", "../../plots"):
+        edits = ed(["x <- 1"], [f'dir.create("{path}")', "x <- 1"])
+        verify_mechanical("output_dir_creation", "x <- 1\n", edits, ".R", "src/code")
+        with pytest.raises(NotMechanical):
+            verify_mechanical("output_dir_creation", "x <- 1\n", edits, ".R", ".")
+    with pytest.raises(NotMechanical):
+        verify_mechanical("output_dir_creation", "x <- 1\n", edits, ".R", "code")
