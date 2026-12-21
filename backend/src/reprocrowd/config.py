@@ -56,23 +56,32 @@ class AgentProfile(BaseModel):
 
 # The coding CLIs run in the package folder, where a package from someone else can carry their project settings:
 # Claude Code's .claude/settings.json (hooks run commands), .mcp.json (MCP servers start without asking in -p mode)
-# and CLAUDE.md; Codex's AGENTS.md; OpenCode's AGENTS.md and CLAUDE.md (#91). These keep the user's own settings
-# and logins and skip the package's. They are added when a command is built, so configurations written before
-# them get them too. Checked with Claude Code 2.1 and codex-cli 0.152. OpenCode documents no switch for a project
-# opencode.json; adopting a folder that has one warns about it.
-_ISOLATION_ARGS = {"claude": ["--setting-sources", "user", "--strict-mcp-config"], "codex": ["-c", "project_doc_max_bytes=0"]}
+# and CLAUDE.md; Codex's AGENTS.md; OpenCode's AGENTS.md and CLAUDE.md (#91). For Claude Code, `--safe-mode`,
+# `--disable-slash-commands`, and `--no-session-persistence` (in print mode) also stop personal user customizations
+# (plugins, skills, hooks, CLAUDE.md, advisor models) from bloating context or adding extra model calls while keeping
+# OAuth sign-in, model selection, built-in tools, and permissions intact. They are added when a command is built, so
+# configurations written before them get them too. Checked with Claude Code 2.1 and codex-cli 0.152. OpenCode
+# documents no switch for a project opencode.json; adopting a folder that has one warns about it.
+_ISOLATION_ARGS = {
+    "claude": ["--setting-sources", "user", "--strict-mcp-config", "--safe-mode", "--disable-slash-commands"],
+    "codex": ["-c", "project_doc_max_bytes=0"],
+}
 ISOLATION_ENV = {"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"}
 
 
 def isolate_argv(argv: list[str]) -> list[str]:
-    """``argv`` with the flags that keep its CLI from reading the package folder's own settings (see above). A flag
-    the command already sets is left as it is."""
+    """``argv`` with the flags that keep its CLI from reading the package folder's own settings or personal
+    customizations (see above). A flag the command already sets is left as it is."""
     if not argv:
         return argv
     name = cli_name(argv)
     if name == "claude":
         extra = [] if "--setting-sources" in argv else ["--setting-sources", "user"]
         extra += [] if "--strict-mcp-config" in argv else ["--strict-mcp-config"]
+        extra += [] if "--safe-mode" in argv else ["--safe-mode"]
+        extra += [] if "--disable-slash-commands" in argv else ["--disable-slash-commands"]
+        if ("-p" in argv or "--print" in argv) and "--no-session-persistence" not in argv:
+            extra.append("--no-session-persistence")
         return [argv[0], *extra, *argv[1:]]
     if name == "codex" and not any(a.startswith("project_doc_max_bytes") for a in argv):
         return [*argv, *_ISOLATION_ARGS["codex"]]

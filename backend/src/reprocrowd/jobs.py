@@ -363,6 +363,13 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
 
         out.close(), err.close()
         job.status, job.exit_code = status, code
+        if status == "failed" and code and not job.error and childenv.cli_name(job.argv) == "claude" and "--safe-mode" in job.argv:
+            try:
+                stderr_tail = pkg.path(job.stderr).read_text(encoding="utf-8", errors="replace")[-2000:]
+            except OSError:
+                stderr_tail = ""
+            if "--safe-mode" in stderr_tail:
+                job.error = "Claude Code >= 2.1.169 is required for --safe-mode; upgrade Claude Code"
         _finish(key, job, t0, finish)
         _vet(pkg, job)
     except Exception as e:  # never leave a record that says "running" for a job that ended

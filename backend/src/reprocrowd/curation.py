@@ -410,7 +410,7 @@ class Curation:
         resource, doc = self._extraction(extraction)
         result = extract.extract(chosen, doc, extraction, calls=self.pkg, scope=scope, instructions=instructions, template=prompt,
                                  context=self._context(), profile=profile, model=model, cancel=cancel)
-        return self._save_run(result, extraction, scope, resource.hash, cancel)
+        return self._save_run(result, extraction, result.scope, resource.hash, cancel)
 
     def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None) -> LlmRun:
         """The items of ``result`` that the package accepts, with IDs, and the rest as rejected, saved as a new run. Its bundles are

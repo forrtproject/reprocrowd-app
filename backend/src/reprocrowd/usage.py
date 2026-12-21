@@ -123,10 +123,103 @@ def agy_results(lines: Iterable[str]) -> list[Tokens]:
     return measured
 
 
+def _nonneg_int(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _aggregate_claude_usage(event: dict) -> Tokens | None:
+    """Parse complete aggregate ``usage`` counters from a Claude Code ``result`` envelope."""
+    u = event.get("usage")
+    if not isinstance(u, dict):
+        return None
+    i, o = u.get("input_tokens"), u.get("output_tokens")
+    c, w = u.get("cache_read_input_tokens"), u.get("cache_creation_input_tokens")
+    if not all(_nonneg_int(v) for v in (i, o, c, w)):
+        return None
+    thinking: int | None = None
+    details = u.get("output_tokens_details")
+    if details is not None:
+        if not isinstance(details, dict):
+            return None
+        if "thinking_tokens" in details and details["thinking_tokens"] is not None:
+            t = details["thinking_tokens"]
+            if not _nonneg_int(t) or t > o:
+                return None
+            thinking = t
+    total_in = i + c + w
+    return Tokens(input_tokens=total_in, cached_input_tokens=c, cache_write_input_tokens=w,
+                  output_tokens=o, reasoning_output_tokens=thinking, total_tokens=total_in + o)
+
+
+def _claude_result_tokens(event: dict) -> Tokens | None:
+    """Parse token totals from a Claude Code ``result`` envelope (``claude-json`` or ``claude-stream-json``).
+    Anthropic reports input, cache read, and cache creation separately (disjoint), while thinking tokens (when
+    reported) are counted inside output_tokens. Incomplete cache counters fall back to complete aggregate ``usage``
+    or stay unmeasured."""
+    agg = _aggregate_claude_usage(event)
+    model_usage = event.get("modelUsage")
+    if isinstance(model_usage, dict) and model_usage:
+        inp = out = cr = cw = 0
+        complete_cache = True
+        thinking: int | None = 0
+        for counts in model_usage.values():
+            if not isinstance(counts, dict):
+                return None
+            i = counts.get("inputTokens")
+            o = counts.get("outputTokens")
+            c = counts.get("cacheReadInputTokens")
+            w = counts.get("cacheCreationInputTokens")
+            r = counts.get("thinkingTokens")
+            if not (_nonneg_int(i) and _nonneg_int(o)):
+                return None
+            if c is None or w is None:
+                complete_cache = False
+            if c is not None and not _nonneg_int(c):
+                return None
+            if w is not None and not _nonneg_int(w):
+                return None
+            if r is not None and (not _nonneg_int(r) or r > o):
+                return None
+            inp += i
+            out += o
+            if complete_cache:
+                cr += c
+                cw += w
+            if r is None:
+                thinking = None
+            elif thinking is not None:
+                thinking += r
+        if not complete_cache:
+            return agg
+        if thinking is None and agg is not None and agg.reasoning_output_tokens is not None and agg.reasoning_output_tokens <= out:
+            thinking = agg.reasoning_output_tokens
+        total_in = inp + cr + cw
+        return Tokens(input_tokens=total_in, cached_input_tokens=cr, cache_write_input_tokens=cw,
+                      output_tokens=out, reasoning_output_tokens=thinking, total_tokens=total_in + out)
+    return agg
+
+
+def claude_results(lines: Iterable[str]) -> list[Tokens]:
+    """Claude Code ``claude-json`` and ``claude-stream-json`` result envelopes."""
+    measured = []
+    for event in _events(lines, "result"):
+        toks = _claude_result_tokens(event)
+        if toks is None:
+            return []
+        measured.append(toks)
+    return measured
+
+
 def _measure(row: Invocation, protocol: object, path: Path) -> Invocation:
     if not isinstance(protocol, str):
         return row
-    parser = {"codex-json": codex_turns, "opencode-json": opencode_steps, "agy-stream-json": agy_results}.get(protocol)
+    parser = {
+        "codex-json": codex_turns,
+        "opencode-json": opencode_steps,
+        "agy-stream-json": agy_results,
+        "claude-json": claude_results,
+        "claude-stream-json": claude_results,
+    }.get(protocol)
     if parser and path.is_file() and path.resolve() == path:
         try:
             with path.open(encoding="utf-8", errors="replace") as log:
