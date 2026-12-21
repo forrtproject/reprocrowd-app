@@ -831,9 +831,12 @@ class _Pass:
         enabled = [e for e in spec.entrypoints if e.enabled]
         unmapped = targets.keys() - {m.target_id for m in spec.mappings}
         untranslated = translate - {e.ported_from for e in enabled}
-        need_setup = not enabled or bool(unmapped or untranslated)
+        # When runnable native scripts exist and >= PARALLEL_MAPPING_MIN_TARGETS targets are unmapped, run the
+        # scripts first so the parallel batched mapper can inspect real artifacts instead of guessing blindly.
+        need_setup = not enabled or bool(untranslated) or (bool(unmapped) and len(unmapped) < original_code_agent.PARALLEL_MAPPING_MIN_TARGETS)
         feedback = original_code_agent.RunFeedback()
         setup_rounds = mapping_rounds = 0
+        parallel_mapped = False
         fallback = {}
         while True:
             reuse = feedback.job if feedback.mapping_only else None
@@ -885,6 +888,7 @@ class _Pass:
                         continue
                     break
             if not reuse:
+                parallel_mapped = False
                 spec = original_code.save_spec(self.pkg, spec, available=native, failed=fallback)
                 self.dependencies(self.consent())
             job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True, reuse=reuse))
@@ -910,6 +914,35 @@ class _Pass:
                 if not current.unread and not (original_code_agent.direction_rejected(current.rejected)
                                                and mapping_rounds < MAX_MAPPING_ROUNDS):
                     return job
+                if len(current.unread) >= original_code_agent.PARALLEL_MAPPING_MIN_TARGETS and not parallel_mapped:
+                    parallel_mapped = True
+                    self.stage("mappings")
+                    opts = self.state.options
+                    with self.phase_lock:
+                        self.check_cancel()
+                        pm = original_code_agent.map_targets_parallel(
+                            self.pkg, job, targets, unread=current.unread, failures=current.failures,
+                            profile=opts.llm_profile, model=opts.llm_model, cancel=self.cancelled,
+                        )
+                    self.check_cancel()
+                    if pm.rejected:
+                        current.rejected = [*current.rejected, *pm.rejected]
+                        self.state.warnings.extend(pm.rejected)
+                    if pm.admitted:
+                        reextracted = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True, reuse=job))
+                        if reextracted.status in ("cancelled", "interrupted"):
+                            raise _pause("run_stopped", f"The run {reextracted.id} was {reextracted.status}. No report was written.",
+                                         status="cancelled" if reextracted.status == "cancelled" else "failed", place="run", job=reextracted.id)
+                        if reextracted.status != "succeeded":
+                            raise _pause("run_failed", f"Could not extract again from {job.id}. {reextracted.error or 'See the job log.'}",
+                                         status="failed", place="run", job=reextracted.id, error=reextracted.error)
+                        job = reextracted
+                        updated = original_code_agent.run_feedback(self.pkg, job, targets)
+                        updated.rejected = current.rejected
+                        updated.ai_ports = current.ai_ports
+                        feedback = current = updated
+                        if not current.unread:
+                            return job
                 if mapping_rounds >= MAX_MAPPING_ROUNDS:
                     self.state.warnings.append(f"Reached the limit of {MAX_MAPPING_ROUNDS} mapping rounds.")
                     break

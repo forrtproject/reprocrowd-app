@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/original-code-mapping-llm-output.schema.json",
+  "title": "OriginalCodeMappingLlmOutput (output of a batched Computational target-mapping prompt; prompt format 1)",
+  "description": "Output format of a batched Computational target-mapping prompt.",
+  "properties": {
+    "mappings": {
+      "description": "Extraction mappings for targets in this batch (same shape as original_code.json mappings, without confirmation or hash fields)",
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Mappings",
+      "type": "array"
+    },
+    "suggested_blockers": {
+      "description": "Unaccepted blocker suggestions for targets in this batch that the authors' code does not compute (e.g. code 'not_computed_by_code')",
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Suggested Blockers",
+      "type": "array"
+    }
+  },
+  "type": "object"
+}
