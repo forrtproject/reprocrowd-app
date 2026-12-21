@@ -227,10 +227,9 @@ td.n{white-space:normal;max-width:11rem}
 .muted{color:var(--faint)}
 @media print{.desc-counts .dc{border-color:#999}.desc-detail tbody tr td:nth-child(2){width:32%}}
 
-/* machine-generated verdict (Track A) and who confirmed a claim */
-.machine-caveat{font:.86rem/1.45 var(--sans);color:#6f5212;background:#fdf9ef;border-left:3px solid #b98a2e;padding:.45rem .7rem;margin:.7rem 0 0}
+/* Attribution in the results table */
 .who{display:inline-block;font:500 .7rem/1.2 var(--sans);padding:.1em .45em;border-radius:3px;border:1px solid currentColor;margin-left:.3em;vertical-align:.1em;white-space:nowrap}
-.who-machine{color:#8a6413;border-style:dashed}.who-person{color:#3f6a35}
+.who-machine{color:var(--muted);border-style:dashed}
 .cells td.st-not_produced{background:#f1f1f1;color:var(--muted)}
 
 /* scope of the check under the headline, and what it did not check */
@@ -253,4 +252,4 @@ td.n{white-space:normal;max-width:11rem}
 .check-stub .check-line{margin:.2rem 0 0}
 .check .scope-line{font-size:.8rem;color:var(--muted);margin:.2rem 0 0}
 @media print{.badge svg,.check-head .badge svg{width:3.2rem}}
-#summary .machine-caveat{margin:0 0 .8rem}#summary .src-note{margin:0}
+#summary .src-note{margin:0}

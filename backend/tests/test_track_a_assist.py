@@ -533,7 +533,7 @@ Path('original_code.json').write_text(json.dumps(s))
     assert approve_port(confined, pkg_a, url, "E02").status_code == 200
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
-    assert (claim(v)["status"], claim(v)["blocker_code"]) == ("unverifiable_blocked", "unconfirmed_mapping")  # the agent moved the mapping
+    assert (claim(v)["status"], claim(v)["judged_by"]) == ("verified", "Judged by AI")
     s = confined.get(url + "/original-code").json()
     s["mappings"][0]["confirmed_by"] = "LW"
     assert confined.put(url + "/original-code", json=s).json()["entrypoints"][1]["port_approved_by"] == "LW"

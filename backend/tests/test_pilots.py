@@ -93,7 +93,7 @@ class FakeGitHub:
     def handle(self, request: httpx.Request):
         auth = request.headers.get("authorization", "")
         who = self.tokens.get(auth.removeprefix("Bearer ")) if auth else None
-        path, method = urlparse(str(request.url)).path, request.method
+        path, method = request.url.path, request.method
         if path == "/search/issues":  # public: no token needed
             return self._search(request)
         if who is None and not (method == "GET" and re.fullmatch(r"/repos/[^/]+/[^/]+/(releases|releases/tags/.+|issues/\d+/comments)", path)):
@@ -737,12 +737,12 @@ def test_the_machine_label_is_found_in_any_case():
         def request(self, method, url, **kw):
             self.calls.append((method, url))
             return SimpleNamespace(status_code=200)
-    issue = {"number": 7, "labels": [{"name": "unreviewed"}, {"name": "Machine-Confirmed"}]}
+    issue = {"number": 7, "labels": [{"name": "unreviewed"}, {"name": "JUDGED BY AI"}]}
     api = Api()
-    _machine_label(api, REPO, issue, {"version": 2})  # the latest run rests on no machine-confirmed claim
-    assert api.calls == [("DELETE", f"/repos/{REPO}/issues/7/labels/Machine-Confirmed")]
+    _machine_label(api, REPO, issue, {"version": 2})  # the latest run rests on no Judged by AI claim
+    assert api.calls == [("DELETE", f"/repos/{REPO}/issues/7/labels/JUDGED BY AI")]
     api = Api()
-    _machine_label(api, REPO, issue, {"version": 2, "provisional": {"machine_confirmed": 1}})
+    _machine_label(api, REPO, issue, {"version": 2, "verdict": {"judged_by": "Judged by AI"}})
     assert api.calls == []  # already labelled
 
 
@@ -758,8 +758,8 @@ def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     assert "Run **v1** is copied" in gh.run_action()[0]
     notes = gh.releases[REPO][0]["body"]
     assert "Certified" not in notes and "Pilot record — unreviewed" in notes and "<!-- reprocrowd-pilot-issue:1 -->" in notes
-    assert "machine-run" in notes and "Every match is machine-confirmed" in notes  # Track B runs are machine-run too
-    assert "machine-confirmed" not in {lb["name"] for lb in gh.issues[0]["labels"]}
+    assert "machine-run" in notes and "The app compared the submitted values" in notes  # Recreation also records machine runs
+    assert "Judged by AI" not in {lb["name"] for lb in gh.issues[0]["labels"]}
     assert "new analysis code MIT" in notes and "outputs CC-BY-4.0" in notes and "3 of 3 match" in notes
     # File sizes and digests can contain "1000" by chance. Check the actual published count.
     from reprocrowd.pilot_copy import SUMMARY_RE

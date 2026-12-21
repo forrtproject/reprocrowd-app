@@ -35,7 +35,7 @@ from .jobs import Job
 from .manifest import Manifest, PackageMeta
 from .paper import PaperEvidence
 from .paper_folder import PaperChecks, PaperFile
-from .original_code import AttestationsFile, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatchRecord, RepairsFile
+from .original_code import AttestationsFile, OriginalCodeSpec, PackageVerdict, RepairPatchRecord, RepairsFile
 
 Kind = Literal["package", "paper", "state", "prompt"]
 
@@ -91,7 +91,6 @@ SCHEMAS: dict[str, Schema] = {
     "repair-patch": Schema(RepairPatchRecord, "repairs/patch.json (archived with original-code packages: the approved repairs as a replayable patch)"),
     "attestations": Schema(AttestationsFile, "attestations.json"),
     "verdict": Schema(PackageVerdict, "verdict.json (written with the report; also GET …/verdict)"),
-    "provisional": Schema(ProvisionalVerdict, "provisional.json (written with the report of an original-code package; archived and submitted, labelled as machine-confirmed; also GET …/verdict/provisional)"),
     "interpretation": Schema(Interpretation, "interpretation.json (opt-in LLM-assisted interpretive assessment)"),
     "interpretation-llm-output": Schema(InterpretationLlmOutput, "output of the interpretive-reporting prompt", "prompt", "1"),
     "descriptive": Schema(Descriptive, "descriptive.json (opt-in Descriptive reproducibility check for Computational packages)"),

@@ -151,7 +151,7 @@ export class AutomationPanel {
       </div>`;
     }
     const o = s?.outcome;
-    const done = s && o ? `<p class="ok" role="status">✓ Local report written${o.package_status ? ` · verdict: ${esc(o.package_status.replaceAll("_", " "))}` : o.reproduced ? ` · ${esc(o.reproduced)} reproduced` : ""}${o.run_status && o.run_status !== "succeeded" ? ` · the run ${esc(o.run_status)}` : ""}.</p>
+    const done = s && o ? `<p class="ok" role="status">✓ Local report written${o.headline ? ` · ${esc(o.headline)}` : o.reproduced ? ` · ${esc(o.reproduced)} reproduced` : ""}${o.run_status && o.run_status !== "succeeded" ? ` · the run ${esc(o.run_status)}` : ""}.</p>
       ${o.figures_pending.length ? `<p class="hint">Figures awaiting your visual check (step 6): ${o.figures_pending.map(esc).join(", ")}</p>` : ""}
       ${o.unmapped?.length ? `<p class="warn-inline small">No extraction mapping (step 5): ${o.unmapped.map(esc).join(", ")}</p>` : ""}
       ${o.not_extracted?.length ? `<p class="warn-inline small">The run produced nothing for: ${o.not_extracted.map((x) =>

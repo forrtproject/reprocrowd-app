@@ -1,0 +1,111 @@
+{
+  "schema_version": "1.0",
+  "policy": "reprocrowd-verdict/2",
+  "track": "original_code",
+  "package_status": "inconclusive",
+  "reason": "Unconfined execution: results are shown, but reproduction cannot be certified without an OS sandbox.",
+  "basis": {
+    "policy": "reprocrowd-verdict/2",
+    "compare_policy": "reprocrowd-compare/9",
+    "results_schema_sha256": "sha256:9fee7743ad9d7a833b89d1fc29e4dbaa1d4531efd31da2446d48c8b634b77c92",
+    "target_set_sha256": "sha256:26e37fdfec47460b11375bdc02ca699f50e96ebc9ee342d015ee62c576564341",
+    "original_code_sha256": "sha256:4f8e8d70c7f7e98a6e0033779571431ae71010a12902b61b525d7e312898ecf7",
+    "attempt_job_id": "job-20261221-150314-fe8b",
+    "results_sha256": "sha256:c210254ecd7403a9df5674b892cbdd8e667e0d05c4a142e5c85c2041a4557da7",
+    "created_at": "2026-12-21T14:03:16Z"
+  },
+  "total_targets": 5,
+  "disabled_targets": [],
+  "counts": {
+    "verified": 0,
+    "verified_within_rounding": 0,
+    "different_specification": 0,
+    "unverifiable_blocked": 5,
+    "failed_verification": 0
+  },
+  "figures_pending_visual": 0,
+  "provenance_counts": {
+    "unmodified_author_code": 5
+  },
+  "blockers": [],
+  "suggested_blockers": [],
+  "confined": false,
+  "claim_determinism_status": "identical",
+  "claims": [
+    {
+      "target_id": "T001",
+      "type": "number",
+      "status": "unverifiable_blocked",
+      "reason": "unconfirmed_mapping: The mapping was written by a model or with the outputs visible, and no one has confirmed it.",
+      "bound_satisfied": false,
+      "provenance": "unmodified_author_code",
+      "entrypoint": "E01",
+      "artifact_relpath": "results.csv",
+      "artifact_sha256": "sha256:9ee4daceb543c5370874300f5ecf9c58aeead349659c18adc998d603b76026d1",
+      "copied_from_workspace": false,
+      "blocker_code": "unconfirmed_mapping",
+      "observed_raw": "425.7",
+      "deviation": 0.0
+    },
+    {
+      "target_id": "T002",
+      "type": "number",
+      "status": "unverifiable_blocked",
+      "reason": "unconfirmed_mapping: The mapping was written by a model or with the outputs visible, and no one has confirmed it.",
+      "bound_satisfied": false,
+      "provenance": "unmodified_author_code",
+      "entrypoint": "E01",
+      "artifact_relpath": "results.csv",
+      "artifact_sha256": "sha256:9ee4daceb543c5370874300f5ecf9c58aeead349659c18adc998d603b76026d1",
+      "copied_from_workspace": false,
+      "blocker_code": "unconfirmed_mapping",
+      "observed_raw": "83.0",
+      "deviation": 0.0
+    },
+    {
+      "target_id": "T003",
+      "type": "number",
+      "status": "unverifiable_blocked",
+      "reason": "unconfirmed_mapping: The mapping was written by a model or with the outputs visible, and no one has confirmed it.",
+      "bound_satisfied": false,
+      "provenance": "unmodified_author_code",
+      "entrypoint": "E01",
+      "artifact_relpath": "results.csv",
+      "artifact_sha256": "sha256:9ee4daceb543c5370874300f5ecf9c58aeead349659c18adc998d603b76026d1",
+      "copied_from_workspace": false,
+      "blocker_code": "unconfirmed_mapping",
+      "observed_raw": "120",
+      "deviation": 0.0
+    },
+    {
+      "target_id": "T004",
+      "type": "number",
+      "status": "unverifiable_blocked",
+      "reason": "unconfirmed_mapping: The mapping was written by a model or with the outputs visible, and no one has confirmed it.",
+      "bound_satisfied": false,
+      "provenance": "unmodified_author_code",
+      "entrypoint": "E01",
+      "artifact_relpath": "results.csv",
+      "artifact_sha256": "sha256:9ee4daceb543c5370874300f5ecf9c58aeead349659c18adc998d603b76026d1",
+      "copied_from_workspace": false,
+      "blocker_code": "unconfirmed_mapping",
+      "observed_raw": "64.5",
+      "deviation": 0.0
+    },
+    {
+      "target_id": "T005",
+      "type": "number",
+      "status": "unverifiable_blocked",
+      "reason": "unconfirmed_mapping: The mapping was written by a model or with the outputs visible, and no one has confirmed it.",
+      "bound_satisfied": false,
+      "provenance": "unmodified_author_code",
+      "entrypoint": "E01",
+      "artifact_relpath": "results.csv",
+      "artifact_sha256": "sha256:9ee4daceb543c5370874300f5ecf9c58aeead349659c18adc998d603b76026d1",
+      "copied_from_workspace": false,
+      "blocker_code": "unconfirmed_mapping",
+      "observed_raw": "405",
+      "deviation": 0.0
+    }
+  ]
+}

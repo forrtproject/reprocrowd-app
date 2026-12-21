@@ -357,15 +357,12 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     assert '<section id="recreation" class="check-stub">' in html_a and 'href="../recreation/report.html"' in html_a and b.id in html_a
     assert '<section id="computational" class="check-stub">' in html_b and '<section id="descriptive" class="check-stub">' in html_b
     assert 'href="../original_code/report.html"' in html_b and "<!--rc:descriptive" not in html_b  # never this package's check
-    # one caveat, in the summary, naming the checks that rest on AI work: here not A's verdict, which a person's mapping decides
     for html in (html_a, html_b):
-        assert html.count('<p class="machine-caveat">') == 1 and "machine-generated, not reviewed" not in html
-        assert "Until a person reviews" not in html
-    assert "not reviewed by a person:</b> <!--rc:descriptive-->descriptive reproducibility · <!--/rc:descriptive-->recreation.</p>" in html_a
-    assert "not reviewed by a person:</b> descriptive reproducibility · recreation.</p>" in html_b  # B's copy of A's check isn't marked
+        summary = html.split('<section id="summary">')[1].split('</section>')[0]
+        assert "Judged by a person" in summary and summary.count("Machine assessed") == 2
     stripped = report.strip_block(html_a, "descriptive", "Removed.")
     assert 'aria-label="Descriptive' not in stripped and stripped.count('<li class="check">') == 2
-    assert "not reviewed by a person:</b> recreation.</p>" in stripped
+    assert stripped.count("Machine assessed") < html_a.count("Machine assessed")
 
     arc = client.put(f"/v1/packages/{a.id}/archive", json={})
     assert arc.status_code == 201, arc.text
@@ -385,7 +382,8 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     other_b = json.loads(b.path("other_track.json").read_text())
     assert (other_b["badges"][1]["level"], other_b["badges"][1]["line"]) == ("not_assessed", "Not run.")
     html_b = b.path("report.html").read_text()
-    assert 'id="descriptive" class="check-stub"' not in html_b and "not reviewed by a person:</b> recreation.</p>" in html_b
+    summary = html_b.split('<section id="summary">')[1].split('</section>')[0]
+    assert 'id="descriptive" class="check-stub"' not in html_b and summary.count("Machine assessed") == 1
 
 
 def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):

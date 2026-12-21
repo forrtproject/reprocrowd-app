@@ -713,3 +713,33 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
     calls = client.get(url + "/usage").json()["calls"]
     assert len(calls) == 2 and all(c["vetting"][key] == expected for c in calls)
     assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize("name,version", [("verdict", "1.0"), ("verdict", "2.0"), ("other-track", "1")])
+def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, version):
+    root = tmp_path / "historical"
+    pkg = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
+    sample, = (VERSIONS / f"{name}-{version}").glob("*.json")
+    data = json.loads(sample.read_bytes())
+    frozen = BACKEND / FROZEN / name / f"{version}.schema.json"
+    Draft202012Validator(json.loads(frozen.read_bytes())).validate(data)
+    assert versions.read(name, data).model_dump(mode="json") == data
+    (root / sample.name).write_bytes(sample.read_bytes())
+    schema = root / "schemas" / f"{name}.schema.json"
+    shutil.copyfile(frozen, schema)
+    manifest = root / "datapackage.json"
+
+    def register(m):
+        stored = next(r for r in m["resources"] if r["path"] == f"schemas/{name}.schema.json")
+        stored.update(bytes=schema.stat().st_size, hash=f"sha256:{sha256_file(schema)}")
+        m["resources"].append({"name": name, "path": sample.name, "jsonSchema": f"schemas/{name}.schema.json",
+                               "type": "json", "format": "json", "mediatype": "application/json",
+                               "bytes": sample.stat().st_size, "hash": f"sha256:{sha256_file(sample)}",
+                               "reprocrowd": {"kind": "report", "added_at": "2026-01-01T00:00:00Z"}})
+
+    _set(manifest, register)
+    before = _snapshot(root)
+    assert client.get(f"/v1/packages/{pkg}").json()["version"]["access"] == "read_only"
+    validation = client.get(f"/v1/packages/{pkg}/validation").json()
+    assert validation["valid"], validation
+    assert before == _snapshot(root)

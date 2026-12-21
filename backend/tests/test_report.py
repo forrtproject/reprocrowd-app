@@ -22,7 +22,7 @@ def test_an_older_package_without_a_track_isnt_said_to_be_machine_confirmed(clie
     assert client.put(P + "/report", json={}).status_code == 201
     text = client.get(P + "/report").text
     assert "Track unspecified (older package)" in text and "✓ match" in text
-    assert "Machine-confirmed means" not in text and "recreation agent's code" not in text and 'who-machine">' not in text
+    assert "The app compared" not in text and "recreation agent's code" not in text and 'who-machine">' not in text
 
 
 def test_report_and_archive(client, pkg, tmp_path):
@@ -46,10 +46,10 @@ def test_report_and_archive(client, pkg, tmp_path):
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
     # not in a paper folder: the other tracks' checks are not assessed, and there is no other_track.json
     assert not (root / "other_track.json").exists() and 'aria-label="Computational — not assessed"' in text and 'aria-label="Recreation — partial"' in text
-    assert "This paper&#39;s folder has no original-code (Track A) package." in text and 'class="check-stub"' not in text
+    assert "This paper&#39;s folder has no Computational package." in text and 'class="check-stub"' not in text
     # This script was written manually. The comparison is automatic regardless of authorship.
     assert "the recreation agent wrote" not in text and "recreation agent's code" not in text
-    assert "Machine-confirmed means" in text and text.count('who-machine">machine-confirmed</span>') == 3 and "Preliminary" not in text
+    assert "The app compared" in text and text.count('who-machine">Compared automatically</span>') == 3 and "Preliminary" not in text
 
     r = client.put(P + "/archive")
     assert r.status_code == 201, r.text

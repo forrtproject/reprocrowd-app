@@ -37,6 +37,8 @@ class AutomationOutcome(BaseModel):
     matched: int | None = None
     reproduced: str | None = None
     package_status: str | None = Field(default=None, description="original code: the verdict's package status")
+    judged_by: str | None = None
+    headline: str | None = None
     claim_counts: dict[str, int] | None = None
     figures_pending: list[str] = Field(default_factory=list, description="original code: figure targets awaiting a person's visual attestation")
     unmapped: list[str] = Field(default_factory=list, description="original code: targets no extraction mapping points to; add mappings (step 5), then run again")
@@ -55,7 +57,7 @@ class AutomationOptions(BaseModel):
 
 
 class AutomationState(BaseModel):
-    schema_version: Literal["1"] = "1"
+    schema_version: Literal["2"] = "2"
     mode: Mode
     status: Status
     stage: Stage

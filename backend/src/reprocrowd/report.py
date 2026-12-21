@@ -50,7 +50,7 @@ from .schemas.interpretation import (
 from .schemas.manifest import ArchiveInfo, Manifest, OtherMeta
 from .schemas.badges import Badge, OtherTrack
 from .schemas.paper import PaperEvidence
-from .schemas.original_code import PackageVerdict, ProvisionalVerdict
+from .schemas.original_code import PackageVerdict
 from .scripts import current_template
 from .validation import validate_package
 
@@ -467,7 +467,6 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
                 pkg.remove(m, r.name)
             pkg.path(RESULTS).unlink(missing_ok=True)
         v = verdict.evaluate(pkg)
-    prov = verdict.provisional(pkg, v)
     cmp = None
     if pkg.path(RESULTS).is_file():
         cmp = comparison(pkg, st)
@@ -483,29 +482,28 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
     plan = AnalysisPlan(steps=[])
     if spec:
         plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
-    rows, original = _original_context(pkg, targets, spec, v, prov)
+    rows, original = _original_context(pkg, targets, spec, v)
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
     desc, desc_stale = _descriptive_context(pkg)
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
-                   verdict=v, provisional=prov, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
+                   verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                    descriptive_stale=desc_stale, other=other)
     with pkg.edit() as m:
         _put_report(pkg, m, html)
         _put_other_track(pkg, m, other)
         pkg.write_json(m, verdict.RESOURCE, verdict.FILE, v, schema="verdict", meta=OtherMeta(kind="report", added_at=now()))
-        # the preliminary layer: archived and submitted next to the verdict, labelled as machine-confirmed; never certified
-        pkg.write_json(m, verdict.PROVISIONAL_RESOURCE, verdict.PROVISIONAL_FILE, prov, schema="provisional", meta=OtherMeta(kind="report", added_at=now()))
         if cmp:
             pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
         else:  # of earlier results
             if m.get("comparison"):
                 pkg.remove(m, "comparison")
             pkg.path(COMPARISON).unlink(missing_ok=True)
+    ok = v.counts["verified"] + v.counts["verified_within_rounding"]
     return _result(cmp, numeric, interp=interp, interp_stale=interp_stale, desc=desc, desc_stale=desc_stale) | {
+        "reproduced": f"{ok}/{ok + v.counts['failed_verification']}",
         "verdict": verdict.FILE, "package_status": v.package_status, "claim_counts": v.counts,
-        "provisional": verdict.PROVISIONAL_FILE, "provisional_status": prov.package_status, "provisional_counts": prov.counts,
-        "machine_confirmed": prov.machine_confirmed}
+        "judged_by": v.judged_by, "headline": verdict.headline(v)}
 
 
 def refresh_html(pkg: Package) -> None:
@@ -540,11 +538,10 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             except ValueError as e:
                 raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
-            prov = _provisional_context(pkg)  # in the shareable ZIP's report too, labelled as machine-generated
-            rows, original = _original_context(pkg, targets, spec, v, prov)
+            rows, original = _original_context(pkg, targets, spec, v)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
-                           verdict=v, provisional=prov, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
+                           verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                            descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported)
         else:
             tpl = current_template(pkg)
@@ -602,24 +599,13 @@ def _report_title(m, work: dict[str, Any], docs: dict[str, Any], pkg: Package | 
     return "(untitled)"
 
 
-def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict, prov: ProvisionalVerdict | None) -> tuple[list, dict[str, Any]]:
-    """The provenance diagram's target nodes and the Track A template's lookups, by the verdict the report leads with: the
-    machine-generated one while a model's work decides some result, else the certified one. Tables are compared as the verdict
-    compares them (reported rounding, no tolerance), not with the exploratory comparison's settings."""
-    shown = prov if prov is not None and prov.machine_confirmed else v
-    nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, shown.claims)]
+def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> tuple[list, dict[str, Any]]:
+    """Provenance and strict Computational comparisons for the report."""
+    nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
     strict = verdict.strict_table_rows(pkg, targets, spec)
     return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL,
                    "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
                    "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
-
-
-def _provisional_context(pkg: Package) -> ProvisionalVerdict | None:
-    """The recorded provisional layer, if the report has one. Call it under the same lock as ``recorded``, which has already
-    refused it (``report_stale``) unless the package still gives it next to the official verdict."""
-    if not pkg.path(verdict.PROVISIONAL_FILE).is_file():
-        return None
-    return ProvisionalVerdict.model_validate(pkg.read_json(verdict.PROVISIONAL_FILE))
 
 
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
@@ -627,7 +613,6 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     m = pkg.load()
     if cmp is not None and cmp.table_cells is None:  # recorded before the comparison counted table cells
         cmp = cmp.model_copy(update={"table_cells": table_cell_counts(cmp.rows)})
-    context.setdefault("provisional", None)
     context.setdefault("other", None)
     work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     inventory = exported if exported is not None else m
@@ -685,11 +670,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         passage_list = sorted(passage_list + [{"extraction": e, "id": i, "text": passages.text(r), "used_by": []} for (e, i), r in extra.items()],
                               key=lambda d: (d["extraction"], d["id"]))
     v = context.get("verdict")
-    prov = context.get("provisional")
-    # a report that rests on a model's unconfirmed work lists the machine verdict's claims; the certified ones are in verdict.json
-    shown = prov if prov is not None and prov.machine_confirmed else v
     checked, figure_claims, blocked_groups = [], [], {}
-    for c in shown.claims if shown is not None else []:
+    for c in v.claims if v is not None else []:
         if c.type == "figure":
             figure_claims.append(c)
         elif c.status == "unverifiable_blocked":
@@ -699,7 +681,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     from .curation import load_frozen
 
     frozen = load_frozen(pkg)
-    cov = coverage_mod.build(frozen, cmp, shown) if frozen is not None else None
+    cov = coverage_mod.build(frozen, cmp, v) if frozen is not None else None
     context["checks"] = _checks(context, cmp)
     context["other_sections"] = [(c["anchor"], badges.KIND_LABEL[c["badge"].kind], "") for c in context["checks"] if c["other"] and c["anchor"]]
     spec = (context.get("original") or {}).get("spec")
@@ -764,10 +746,10 @@ def _checks(context: dict[str, Any], cmp: Comparison | None) -> list[dict[str, A
         own_desc = (check(badges.descriptive(desc), "descriptive-reproducibility", marked=True) if desc is not None else
                     check(badges.not_assessed("descriptive", "The saved check is out of date; regenerate it."), "descriptive-reproducibility")
                     if desc_stale else check(badges.not_assessed("descriptive", "Not run."), None))
-        return [check(badges.computational(v, context.get("provisional")), "computational"), own_desc,
-                from_other("recreation", "recreation", "This paper's folder has no recreation (Track B) package.")]
-    return [from_other("computational", "computational", "This paper's folder has no original-code (Track A) package."),
-            from_other("descriptive", "descriptive", "It checks the authors' code, so it needs an original-code (Track A) package."),
+        return [check(badges.computational(v), "computational"), own_desc,
+                from_other("recreation", "recreation", "This paper's folder has no Recreation package.")]
+    return [from_other("computational", "computational", "This paper's folder has no Computational package."),
+            from_other("descriptive", "descriptive", "It checks the authors' code, so it needs a Computational package."),
             check(badges.recreation(cmp), "recreation")]
 
 
@@ -816,7 +798,7 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         m = pkg.load()
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
-        cmp, v = recorded(pkg)  # with provisional.json, archived and labelled as preliminary and machine-confirmed
+        cmp, v = recorded(pkg)
         if cmp is None and v is not None and v.package_status != "blocked":
             # an inconclusive verdict is a finding when results were compared; a run that extracted none has nothing to share
             raise conflict("results_missing", "the run extracted no results for the targets, so its report stays local; fix the scripts or "
@@ -898,14 +880,12 @@ def recorded(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
 
 
 def recorded_verdict(pkg: Package) -> PackageVerdict:
-    """The verdict published with the report, still the one the package gives, with the evidence and the preliminary verdict
-    (provisional.json, if the report has one) published next to it."""
+    """Check that the published verdict and evidence are current."""
     if not pkg.path("evidence/execution.json").exists():
         raise conflict("report_stale", "there is no execution evidence; regenerate the report and archive")
     with pkg.locked():
         live = evidence.collect(pkg)
         v = verdict.require_current(pkg, live)
-        verdict.require_current_provisional(pkg, v)  # published next to it, as interpretation.json and descriptive.json are checked
         live.log_path = None  # working logs are deliberately excluded from the published evidence
         live.verdict_summary = verdict.summary(v)
         published = pkg.read_json("evidence/execution.json")

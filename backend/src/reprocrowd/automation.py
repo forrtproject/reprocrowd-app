@@ -387,7 +387,8 @@ class _Pass:
         self.stage("report")
         out = report.write_report(self.pkg, CompareSettings())
         outcome = AutomationOutcome(report=out["path"], run_job=run_job.id, run_status=run_job.status, matched=out.get("matched"),
-                                    reproduced=out.get("reproduced"), package_status=out.get("package_status"), claim_counts=out.get("claim_counts"))
+                                    reproduced=out.get("reproduced"), package_status=out.get("package_status"), claim_counts=out.get("claim_counts"),
+                                    judged_by=out.get("judged_by"), headline=out.get("headline"))
         if self.state.track == "original_code":
             from . import verdict
 
@@ -543,14 +544,13 @@ class _Pass:
         unconfirmed = [x.target_id for x in spec.mappings if (x.author == "llm" or x.outputs_seen or x.kind in COMPOUND_KINDS)
                        and not (x.confirmed_by or "").strip()]
         if unconfirmed:
-            self.state.warnings.append(f"unconfirmed mappings stay unverified in the verdict: {', '.join(unconfirmed)}")
+            self.state.warnings.append(f"Mappings without a separate review: {', '.join(unconfirmed)}")
         job = self.finished_run()
         if job is None:
             ready, detail = isolation_ready()
             if not ready:
                 raise _pause("isolation_unavailable", f"The automated workflow runs the authors' code only in a verified OS sandbox. {detail}",
-                             place="run", hint="Use the manual run (step 6), where an unconfined run is your explicit choice and the verdict is at most "
-                                               "inconclusive.")
+                             place="run", hint="Use the manual run (step 6), where you can explicitly allow a run without an OS sandbox.")
             self.stage("consent")
             self.consent()
             job = self.start_job("run", lambda: run.start(self.pkg, runs=2, allow_unconfined=False))

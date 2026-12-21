@@ -233,6 +233,7 @@ def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
     assert not ev.stale and not ev.added_since_run and ev.results_match_run and ev.log_path
     assert ev.determinism.status == "identical"
     assert example.read_json("comparison.json")["summary"] == {"match": 26, "deviation": 18}
+    assert "Compared automatically" in (root / "report.html").read_text(encoding="utf-8")
     report.recorded(example)  # raises if the report is stale, so that it couldn't be shared
 
 

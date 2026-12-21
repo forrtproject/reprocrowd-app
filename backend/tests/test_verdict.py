@@ -71,30 +71,29 @@ def package_states():
             if unverifiable < 0:
                 continue
             for blocked in range(unverifiable + 1):
-                for problem, no_code, has_run, confined, determinism, compat, other, translated, changed in product(
-                        (None, "stale"), (None, "no_author_code"), (True, False), (True, False, None),
-                        ("identical", "numerically_close", "different", "failed", None), (False, True), (False, True), (False, True), (False, True)):
-                    yield PackageFacts(problem, no_code, total, verified, rounded, different, unverifiable, failed, blocked, has_run, confined,
-                                       determinism, compat, other, translated, changed)
+                for problem, no_code, has_run, incomplete, compat, translated, changed in product(
+                        (None, "stale"), (None, "no_author_code"), (True, False), (None, "incomplete"), (False, True), (False, True), (False, True)):
+                    yield PackageFacts(problem, no_code, total, verified, rounded, different, unverifiable, failed, blocked, has_run,
+                                       compat, translated, changed, incomplete)
 
 
 def conditions(f: PackageFacts) -> dict[str, bool]:
     """Each status's condition stated in full, without relying on the order of the rules."""
-    ok, sound = f.verified + f.rounded, f.has_run and f.confined is True and f.determinism == "identical" and not f.other_provenance
-    blocked = f.no_code is not None or (f.total > 0 and f.blocked == f.total)
+    ok, sound = f.verified + f.rounded, f.has_run and not f.incomplete
+    blocked = f.no_code is not None or (f.total > 0 and f.blocked == f.total and not (f.has_run and f.incomplete))
     live = f.problem is None and not blocked
-    every = f.total >= 1 and ok == f.total
+    every = ok > 0 and not f.failed
     return {
         "stale_or_invalid": f.problem is not None,
         "blocked": f.problem is None and blocked,
-        "failed_reproduction": live and f.failed >= 1,
-        "inconclusive": live and f.failed == 0 and (f.total == 0 or not sound or ok == 0),
+        "failed_reproduction": live and sound and f.failed > ok,
+        "inconclusive": live and (not sound or not (ok or f.failed)),
         "reproduced_original": live and sound and every and not f.compat and not f.translated and not f.changed,
         "reproduced_with_technical_adaptations": live and sound and every and f.compat and not f.translated and not f.changed,
         "reproduced_with_translation": live and sound and every and f.translated and not f.changed,
         "reproduced_with_approved_changes": live and sound and every and f.changed and not f.translated,
         "reproduced_with_translation_and_approved_changes": live and sound and every and f.translated and f.changed,
-        "partial_reproduction": live and sound and f.failed == 0 and 1 <= ok < f.total,
+        "partial_reproduction": live and sound and 0 < f.failed <= ok,
     }
 
 
@@ -109,24 +108,19 @@ def test_package_verdict_is_total_and_mutually_exclusive():
 
 
 @pytest.mark.parametrize("f,status", [
-    (PackageFacts(total=1, verified=1, confined=False), "inconclusive"),
-    (PackageFacts(total=1, verified=1, confined=None), "inconclusive"),  # fails closed
-    (PackageFacts(total=1, verified=1, determinism=None), "inconclusive"),  # one run
-    (PackageFacts(total=2, verified=1, failed=1, confined=False), "failed_reproduction"),
-    (PackageFacts(total=2, verified=1, failed=1, translated=True), "failed_reproduction"),  # a translation whose output disagrees
+    (PackageFacts(total=2, verified=1, failed=1), "partial_reproduction"),
+    (PackageFacts(total=2, verified=1, failed=1, incomplete="failed"), "inconclusive"),
     (PackageFacts(total=1, verified=1, translated=True), "reproduced_with_translation"),  # an equivalent port, no changes
     (PackageFacts(total=1, verified=1, translated=True, compat=True), "reproduced_with_translation"),
     (PackageFacts(total=1, verified=1, changed=True), "reproduced_with_approved_changes"),  # a change alone
     (PackageFacts(total=1, verified=1, changed=True, compat=True), "reproduced_with_approved_changes"),
     (PackageFacts(total=2, verified=2, translated=True, changed=True), "reproduced_with_translation_and_approved_changes"),  # mixed
     (PackageFacts(total=1, verified=1, compat=True), "reproduced_with_technical_adaptations"),  # a technical change alone
-    (PackageFacts(total=1, verified=1, changed=True, confined=False), "inconclusive"),
-    (PackageFacts(total=1, verified=1, translated=True, determinism="different"), "inconclusive"),
-    (PackageFacts(total=2, verified=1, unverifiable=1, changed=True), "partial_reproduction"),
-    (PackageFacts(total=2, verified=1, different=1, translated=True), "partial_reproduction"),  # a different specification stays apart
+    (PackageFacts(total=2, verified=1, unverifiable=1, changed=True), "reproduced_with_approved_changes"),
+    (PackageFacts(total=2, verified=1, different=1, translated=True), "reproduced_with_translation"),
     (PackageFacts(total=2, different=2), "inconclusive"),
     (PackageFacts(total=2, unverifiable=2, blocked=1), "inconclusive"),
-    (PackageFacts(total=2, unverifiable=2, blocked=2, confined=False), "blocked"),
+    (PackageFacts(total=2, unverifiable=2, blocked=2), "blocked"),
     (PackageFacts(total=0, no_code="no_author_code", has_run=False), "blocked"),
     (PackageFacts(total=0), "inconclusive"),
     (PackageFacts(problem="edited", no_code="no_author_code"), "stale_or_invalid"),
@@ -217,3 +211,7 @@ def test_tables():
     assert table([["a", "b"]], [["A", " b"]]) == (None, "match", "categorical_exact", False)
     assert table([["p"], ["<.05"]], [["p"], [0.01]]) == (None, "match", "bound_satisfied", True)
     assert table([[""]], [[""]])[1] == "missing" and table([], [])[1] == "missing"  # nothing to verify
+
+
+def test_one_mismatch_among_many_is_partial():
+    assert decide_package(PackageFacts(total=192, verified=191, failed=1))[0] == "partial_reproduction"

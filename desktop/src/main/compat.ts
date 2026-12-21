@@ -1,7 +1,7 @@
 // Whether a backend speaks the API this app was written for. The bundled one always does; a start command of the user's may not.
 
 /** The API version this app needs (backend: reprocrowd.API_VERSION, which says when it changes; raise both together). */
-export const BACKEND_API = 1;
+export const BACKEND_API = 2;
 
 export type Health = { version?: string; api_version?: number };
 

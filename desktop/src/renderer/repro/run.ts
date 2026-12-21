@@ -3,12 +3,12 @@
 // side with crops of the originals.
 import { ApiError, host, pkg } from "../api";
 import { sandboxControls, sandboxPlatform, stagedNote } from "../isolation";
-import type { AttemptsView, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, ProvisionalVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
+import type { AttemptsView, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT } from "../state";
 import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
 import { summaryHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
-import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, machineCaveat, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
+import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
@@ -52,7 +52,6 @@ export class RunStep implements Step {
   private allowUnconfined = false;
   private isolation?: RunIsolationStatus;
   private verdict?: PackageVerdict;
-  private provisional?: ProvisionalVerdict;
   private hasEntrypoints = false;
   private attempts?: AttemptsView;
   /** Track B: the first attempt is still open, so the comparison waits until the person reveals it (which freezes the attempt). */
@@ -66,11 +65,10 @@ export class RunStep implements Step {
     if (this.w.originalCode) {
       // Start following any active job before reading verdict and comparison, so its completion triggers a reload.
       await this.job.load();
-      const [spec, isolation, verdict, provisional, originals] = await Promise.all([
-        pkg.originalCode(), host.runIsolation(), pkg.verdict(), pkg.provisionalVerdict(), pkg.get<FigureOriginal[]>("/figures"),
+      const [spec, isolation, verdict, originals] = await Promise.all([
+        pkg.originalCode(), host.runIsolation(), pkg.verdict(), pkg.get<FigureOriginal[]>("/figures"),
         this.loadComparison(),
       ]);
-      this.provisional = provisional;
       this.hasEntrypoints = !!spec?.entrypoints.some((e) => e.enabled);
       this.isolation = isolation;
       this.verdict = verdict;
@@ -163,8 +161,7 @@ export class RunStep implements Step {
     const det = original ? res?.claim_determinism : res?.determinism;
     const attesting = original ? {
       disabled: !!running || busy,
-      // an attestation on a figure whose mapping awaits confirmation counts only in the preliminary verdict, but it is recorded all the same
-      recorded: new Map([...this.provisional?.claims ?? [], ...this.verdict?.claims ?? []]
+      recorded: new Map((this.verdict?.claims ?? [])
         .flatMap((c) => c.figure_attestation ? [[c.target_id, c.figure_attestation] as const] : [])),
     } : undefined;
     body.innerHTML = `
@@ -184,7 +181,7 @@ export class RunStep implements Step {
       ${this.codeChecks ? codeChecksHtml(this.codeChecks) : ""}
       ${j ? `<details ${running || (j.status !== "succeeded") ? "open" : ""}><summary>Run log</summary><div id="rp-log" class="log"></div></details>` : ""}
     </div>
-    ${this.verdict ? verdictHtml(this.verdict, this.provisional) : ""}
+    ${this.verdict ? verdictHtml(this.verdict) : ""}
     <div class="card" id="rp-compare" style="--fig-h:${st.figureHeight}px">
       <div class="card-head"><h3>${original ? "Exploratory comparison" : "Comparison"}</h3><span class="spacer"></span>
         ${this.cmp?.rows.some((r) => r.type === "figure") ? `<label title="Height of figures in the table">Figure size <input id="rp-figsize" type="range" min="${FIGURE_HEIGHT.min}" max="${FIGURE_HEIGHT.max}" step="20" value="${st.figureHeight}" /></label>` : ""}
@@ -242,12 +239,14 @@ export class RunStep implements Step {
       infoPopup("How verification verdicts work", `
         <p>Verdicts compare every frozen target strictly at the paper's printed precision with zero tolerance, independent of the exploratory comparison settings below.</p>
         <ul class="original-findings">
-          <li><b>Reproduced (unmodified author code):</b> all targets verified from unmodified author scripts, sandboxed, and identical across 2 independent runs.</li>
+          <li><b>Reproduced (unmodified author code):</b> all checked results reproduced from unmodified author scripts.</li>
           <li><b>Reproduced (technical adaptations only):</b> only auto-approved technical adaptations (paths, encoding, non-interactive calls, output folders).</li>
           <li><b>Reproduced (approved translation of the authors' code):</b> a person approved a translated script (a Stata script ported to R, say); no approved change that may affect results.</li>
           <li><b>Reproduced (with approved changes that may affect results):</b> a person approved changes such as a replacement for a package that no longer exists or a bug fix. A change does not show that the authors made an error.</li>
           <li><b>Reproduced (approved translation, and approved changes that may affect results):</b> both, on different targets or on the same target. All are disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
-          <li><b>Blocked / Failed / Inconclusive:</b> any missing runtime, unapproved change, unconfined run, or numeric mismatch fails closed.</li>
+          <li>A full match requires every checked result to reproduce and every required script to succeed in each run. Otherwise at least half matching earns a partial result. Fewer than half means the results did not reproduce.</li>
+          <li>A failed script leaves its results unchecked unless the other run produced them. Missing, cancelled or interrupted runs and runs without comparable results are inconclusive unless blocked or stale.</li>
+          <li>Judged by AI means at least one decision relies on a model’s work that no person has reviewed. Figures need a visual check by a person.</li>
         </ul>`);
     });
     body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
@@ -299,7 +298,7 @@ export class RunStep implements Step {
         : iso.available ? `OS sandbox active (${platform}).` : "OS sandbox unavailable.";
     return `<p class="hint">Runs the authors' scripts in a clean copy and extracts the frozen targets.${this.hasEntrypoints ? "" : " Enable at least one script in step 4."}</p>
       <p class="small ${iso.available && iso.enforce_sandbox ? "muted" : "warn-inline"}">${esc(status)} <a href="#" id="rp-iso-info">Sandbox &amp; environment…</a></p>
-      ${unconfined ? `<label class="inline"><input id="rp-unconfined" type="checkbox" ${this.allowUnconfined ? "checked" : ""} ${disabled ? "disabled" : ""} /> Allow unconfined run (cannot certify reproduction)</label>` : ""}`;
+      ${unconfined ? `<label class="inline"><input id="rp-unconfined" type="checkbox" ${this.allowUnconfined ? "checked" : ""} ${disabled ? "disabled" : ""} /> Allow unconfined run (no OS sandbox)</label>` : ""}`;
   }
 
   private async attest(row: CompareRow, button: HTMLButtonElement) {
@@ -363,36 +362,28 @@ async function reviewImage(path: string) {
   return { url, sha256: `sha256:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}` };
 }
 
-function verdictHtml(v: PackageVerdict, p?: ProvisionalVerdict) {
-  // While some claim rests on a model's unconfirmed work, the machine-generated verdict leads, with one caveat; the certified
-  // verdict is named in it.
-  const machine = p && p.machine_confirmed > 0 ? p : undefined;
-  const shown = machine ?? v;
-  const byTarget = new Map((p?.claims ?? []).map((c) => [c.target_id, c]));
-  // the exceptions only: a person-confirmed claim (a machine-generated verdict says once that the rest is a model's work)
-  const who = (id: string) => machine && byTarget.get(id)?.confirmation === "person" ? `<div class="small muted">person-confirmed</div>` : "";
+function verdictHtml(v: PackageVerdict) {
   const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.entrypoint ?? null, b.target_ids]);
-  const counted = new Set((machine?.machine_blockers ?? []).map(key));
+  const counted = new Set((v.ai_blockers ?? []).map(key));
   const otherSuggestions = (v.suggested_blockers ?? []).filter((b) => !counted.has(key(b)));
   const detLabel = v.claim_determinism_status === "identical" ? "Identical in 2 runs"
     : v.claim_determinism_status ? `Determinism check: ${v.claim_determinism_status.replaceAll("_", " ")}` : "Not yet repeated";
   return `<section class="card original-verdict">
-    <div class="card-head"><h3>${machine ? "Machine-generated verdict" : "Verification verdict"}</h3>${verdictBadge(shown.package_status)}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
-    <p>${esc(shown.reason)}</p>
-    ${machine ? `<p class="small warn-inline">${esc(machineCaveat(machine))}</p>` : ""}
-    ${claimCountsHtml(shown.counts)}
+    <div class="card-head"><h3>Computational verdict</h3>${verdictBadge(v.package_status)}${v.judged_by ? `<strong>${esc(v.judged_by)}</strong>` : ""}<span class="spacer"></span><a href="#" id="rp-verdict-info" class="small">How verdicts work…</a></div>
+    <p>${esc(v.reason)}</p>
+    ${claimCountsHtml(v.counts)}
     <p class="summary">
-      <span class="badge ${v.confined === true ? "ok-badge" : v.confined === false ? "warn-badge" : ""}">${v.confined === true ? "Sandboxed" : v.confined === false ? "Unconfined" : "Sandbox unverified"}</span>
+      <span class="badge ${v.confined === true ? "ok-badge" : v.confined === false ? "warn-badge" : ""}">${v.confined === true ? "Sandboxed" : v.confined === false ? "No OS sandbox" : "Sandbox unverified"}</span>
       <span class="badge ${v.claim_determinism_status === "identical" ? "ok-badge" : ""}">${esc(detLabel)}</span>
     </p>
     ${v.blockers.length ? `<h4>Blockers</h4>${blockersHtml(v.blockers)}` : ""}
-    ${machine?.machine_blockers.length ? `<h4>Blockers the assistant suggested (counted; not reviewed by a person)</h4>${blockersHtml(machine.machine_blockers)}` : ""}
-    ${otherSuggestions.length ? `<h4>Suggested blockers (not accepted; they change no verdict)</h4>${blockersHtml(otherSuggestions)}` : ""}
-    ${shown.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
+    ${v.ai_blockers.length ? `<h4>Blockers counted as Judged by AI</h4>${blockersHtml(v.ai_blockers)}` : ""}
+    ${otherSuggestions.length ? `<h4>Other suggestions excluded from this verdict</h4>${blockersHtml(otherSuggestions)}` : ""}
+    ${v.claims.length ? `<div class="tbl-wrap"><table class="tbl-list verdict-table">
       <thead><tr><th>Target</th><th>Verdict</th><th>Provenance</th><th>Match</th><th>Output</th></tr></thead>
-      <tbody>${shown.claims.map((c) => `<tr>
+      <tbody>${v.claims.map((c) => `<tr>
         <td><b>${esc(c.target_id)}</b>${c.external_id ? `<div class="muted small">${esc(c.external_id)}</div>` : ""}</td>
-        <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div>${who(c.target_id)}</td>
+        <td><b>${esc(claimLabel(c.status))}</b><div class="small">${esc(c.reason)}</div>${c.judged_by ? `<div class="small muted">${esc(c.judged_by)}</div>` : ""}${c.repeat_note ? `<div class="small">${esc(c.repeat_note)}</div>` : ""}</td>
         <td>${c.provenance ? esc(provenanceLabel(c.provenance)) : "—"}</td><td>${esc(c.match_basis === "categorical_exact" ? "Text ignoring case and extra whitespace" : c.match_basis?.replaceAll("_", " ") ?? "—")}</td>
         <td>${c.artifact_relpath ? `<code>${esc(c.artifact_relpath)}</code>${c.artifact_sha256 ? `<div class="muted small mono" title="${esc(c.artifact_sha256)}">${esc(c.artifact_sha256.replace(/^sha256:/, "").slice(0, 10))}…</div>` : ""}` : "—"}</td>
       </tr>`).join("")}</tbody>

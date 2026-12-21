@@ -39,10 +39,9 @@ function checkCard(paper: Paper, { key, title, question, needs }: typeof checks[
     <div><h3>${title}</h3><p>${question}</p><p class="hint">${needs}</p></div>
     <div class="check-result"><span class="badge ${status === "blocked" || status === "stale" ? "warn-badge" : status === "ready" || badge?.level === "earned" ? "ok-badge" : ""}">${status.replace("_", " ")}</span>
       ${level ? `<span class="small"> ${level}</span>` : ""}
-      ${badge?.machine ? '<span class="small muted"> · Machine assessed</span>' : ""}
+      ${badge?.machine && key !== "computational" ? '<span class="small muted"> · Machine assessed</span>' : ""}
       ${badge ? `<p>${esc(badge.line)}</p>` : ""}
-      ${badge?.certified ? `<p>Preliminary. Official verdict: ${esc(badge.certified.replaceAll("_", " "))}.</p>` : ""}
-      ${detail ? `<p class="small">${esc(detail)}</p>` : ""}
+      ${detail && detail !== badge?.line ? `<p class="small">${esc(detail)}</p>` : ""}
       ${coverage ? `<p class="small">${esc(coverage)}</p>` : ""}
       ${attempts ? `<p class="small">${esc(attempts)}</p>` : ""}
     </div>

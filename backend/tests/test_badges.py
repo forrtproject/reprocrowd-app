@@ -1,4 +1,4 @@
-"""The provisional award rules of the three badges (badges.py) and their artwork."""
+"""The award rules of the three badges (badges.py) and their artwork."""
 from types import SimpleNamespace as NS
 
 import pytest
@@ -7,7 +7,7 @@ from reprocrowd import badges
 
 
 def verdict(status, total=4, machine=0, **counts):
-    return NS(package_status=status, total_targets=total, machine_confirmed=machine, reason="",
+    return NS(package_status=status, total_targets=total, judged_by="Judged by AI" if machine else None, confined=True, failed_required_scripts=0, reason="",
               counts={"verified": 0, "verified_within_rounding": 0, "failed_verification": 0, "different_specification": 0,
                       "unverifiable_blocked": 0, **counts})
 
@@ -18,22 +18,12 @@ def verdict(status, total=4, machine=0, **counts):
     ("partial_reproduction", "partial"), ("failed_reproduction", "not_earned"),
     ("blocked", "not_assessed"), ("inconclusive", "not_assessed"), ("stale_or_invalid", "not_assessed")])
 def test_computational_follows_the_package_status(status, level):
-    assert badges.computational(verdict(status, verified=3, unverifiable_blocked=1), None).level == level
+    assert badges.computational(verdict(status, verified=3, unverifiable_blocked=1)).level == level
 
 
-def test_computational_reads_the_verdict_the_report_leads_with():
-    certified = verdict("blocked", unverifiable_blocked=4)
-    machine = verdict("partial_reproduction", machine=2, verified=2, unverifiable_blocked=2)
-    b = badges.computational(certified, machine)
-    assert (b.level, b.machine, b.line, b.certified) == ("partial", True, "2 of 4 selected results reproduced, 2 could not be checked.", "blocked")
-    # a machine verdict no model's work decides is the certified one: not labelled machine-generated
-    b = badges.computational(certified, verdict("blocked", unverifiable_blocked=4))
-    assert (b.level, b.machine, b.line, b.certified) == ("not_assessed", False, "Blockers prevented checking any of the paper's results.", None)
-    # inconclusive is not assessed, though results reproduced: the line says why
-    b = badges.computational(NS(**(vars(verdict("inconclusive", verified=4)) | {"reason": "The code ran outside a sandbox."})), None)
-    assert (b.level, b.line) == ("not_assessed", "Inconclusive: The code ran outside a sandbox. 4 of 4 selected results reproduced.")
-    b = badges.computational(verdict("failed_reproduction", verified=1, failed_verification=1, different_specification=1, unverifiable_blocked=1), None)
-    assert b.line == "1 of 4 selected results reproduced, 1 did not, 1 computed differently from the paper, 1 could not be checked."
+def test_computational_shows_coverage_and_judge():
+    b = badges.computational(verdict("partial_reproduction", machine=2, verified=2, failed_verification=1, unverifiable_blocked=1))
+    assert b.machine and "Judged by AI" in b.line and "2 of 3 checked results reproduced" in b.line and "1 not checked" in b.line
 
 
 @pytest.mark.parametrize("summary, level, line", [
@@ -72,48 +62,13 @@ def test_every_level_has_artwork_without_ids():
             assert art.startswith("<svg") and ' id="' not in art  # inlined several times on one page
 
 
-def caveat(*kinds, marked=False, certified=None):
-    """The summary's caveat for checks of these kinds resting on AI work (descriptive marked as this package's own)."""
-    from reprocrowd import report
-    env = report.template_env()
-    checks = [{"badge": badges.not_assessed(k, "x").model_copy(update={"machine": k in kinds, "certified": certified if k == "computational" else None}),
-               "marked": marked and k == "descriptive"} for k in ("computational", "descriptive", "recreation")]
-    return env.from_string('{% import "_report_checks.html.j2" as chk with context %}{{ chk.caveat() }}').render(checks=checks, provisional=None)
-
-
-@pytest.mark.parametrize("kinds, left", [
-    (("descriptive",), ""),  # the whole caveat goes
-    (("computational", "descriptive"), "computational reproducibility."),
-    (("descriptive", "recreation"), "recreation."),
-    (("computational", "descriptive", "recreation"), "computational reproducibility · recreation.")])
-def test_a_withdrawn_descriptive_check_leaves_the_caveat_whole(kinds, left):
-    from reprocrowd import report
-    html = caveat(*kinds, marked=True)
-    assert html.count('<p class="machine-caveat">') == 1
-    stripped = report.strip_block(html, "descriptive", "Removed.")
-    assert "descriptive" not in stripped
-    if left:
-        assert f"not reviewed by a person:</b> {left}" in stripped
-    else:
-        assert "machine-caveat" not in stripped
-
-
-def test_the_caveat_names_only_the_checks_resting_on_ai_work():
-    assert caveat() == ""  # nothing rests on AI work: no caveat
-    html = caveat("recreation")
-    assert "not reviewed by a person:</b> recreation.</p>" in html and "certified" not in html
-    html = caveat("computational", certified="partial_reproduction")
-    assert "its certified verdict is <b>partially reproduced</b>" in html
-    assert "its certified verdict is <b>some new status</b>" in caveat("computational", certified="some_new_status")  # no crash
-
-
 def test_a_damaged_other_track_file_fails_validation():
     from pydantic import ValidationError
 
     from reprocrowd.schemas.badges import Badge, OtherTrack
 
-    with pytest.raises(ValidationError):  # a certified verdict belongs only to a machine-generated computational badge
-        Badge(kind="recreation", level="earned", line="x", machine=True, certified="blocked")
+    with pytest.raises(ValidationError):  # a second verdict is never part of a badge
+        Badge(kind="computational", level="earned", line="x", machine=True, certified="blocked")
     ok = {"package_id": "p", "track": "original_code", "folder": "original_code", "taken_at": "2026-12-19T00:00:00Z", "current": True,
           "has_report": True, "badges": [{"kind": "computational", "level": "earned", "line": "x", "machine": False}]}
     OtherTrack.model_validate(ok)

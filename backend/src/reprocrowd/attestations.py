@@ -40,9 +40,9 @@ def _reproduced(pkg: Package, target_id: str) -> tuple[str, str]:
         run = evidence.latest_run(pkg)
         result = run.result if run and isinstance(run.result, RunResult) else None
         if run and result and result.results_sha256 and evidence.digest(pkg, RESULTS) == result.results_sha256:
-            attempt, outputs = verdict.checked_attempt(pkg, run)
+            _, entries, outputs = verdict.checked_attempt(pkg, run)
             if any(o.id == target_id and o.file for o in outputs):
-                row = next(x for x in attempt["runs"][-1]["extractions"] if x["target_id"] == target_id)
+                row = next(x for x in entries if x["target_id"] == target_id)
                 return run.id, row["figure_sha256"]
     except (ApiError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         pass  # A missing or malformed record cannot support a review.

@@ -176,7 +176,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   assert(await edit.locator('#map-files option[value="means.csv"]').count());
   await edit.locator("[name=col]").fill("group"); // yields 01 instead of 3
   await edit.locator("button.primary").click();
-  await win.getByText("Needs review", { exact: true }).waitFor();
+  await edit.waitFor({ state: "hidden" });
+  await win.getByText("2 of 2 ready to run").waitFor();
   assert.equal((await api("GET", "/verdict")).package_status, "stale_or_invalid");
   await win.click('[data-map="0"]');
   await edit.locator("[name=reviewer]").fill("Test reviewer");
@@ -186,7 +187,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await win.click("#rp-run:enabled");
   await win.locator(".original-verdict").getByText("Identical in 2 runs").waitFor({ timeout: 60000 });
   const failure = await api("GET", "/verdict");
-  assert.equal(failure.package_status, "failed_reproduction");
+  assert.equal(failure.package_status, "partial_reproduction");
+  assert.equal(failure.judged_by, "Judged by a person");
   assert.equal(failure.counts.failed_verification, 1);
   await shot("mismatch");
   await step(5);
@@ -195,7 +197,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await win.getByText("Unmapped", { exact: true }).waitFor();
   assert.deepEqual((await api("GET", "/original-code")).mappings.map(m => m.target_id), ["T002"]);
   assert.deepEqual(errors, []);
-  console.log("Track A passed");
+  console.log("Computational check passed");
 } catch (error) {
   if (win && !win.isClosed()) {
     await shot("failure");

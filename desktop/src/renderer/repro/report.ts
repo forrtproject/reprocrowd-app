@@ -4,9 +4,9 @@
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ProvisionalVerdict, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, vettingHtml, when } from "../util";
-import { claimCountsHtml, claimsRest, machineCaveat, provenanceLabel, verdictBadge, verdictLabel } from "./original-code";
+import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { PaperSharingPanel } from "./paper-sharing";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import { scriptFreeReport } from "./report-preview";
@@ -65,8 +65,6 @@ export class ReportStep implements Step {
   private descriptiveError?: string;
   private llmProfiles: LlmProfile[] = [];
   private recordedVerdict?: PackageVerdict;
-  /** provisional.json as the report recorded it: what the ZIP and submissions carry. */
-  private recordedProvisional?: ProvisionalVerdict;
   private sourceLicense?: SourceLicenseInfo;
   private hasRecordedComparison = false;
   private manifest?: { resources?: any[]; reprocrowd: { archive?: ArchiveInfo | null; identifiers?: Record<string, string>; reproduction_id?: string | null } };
@@ -137,10 +135,7 @@ export class ReportStep implements Step {
       this.sourceLicense = spec?.source_bundle.license_info;
       this.hasRecordedComparison = !!manifest.resources?.some((r: { path: string }) => r.path === "comparison.json");
       const recorded = (path: string) => !!report && !!manifest.resources?.some((r: { path: string }) => r.path === path);
-      [this.recordedVerdict, this.recordedProvisional] = await Promise.all([
-        recorded("verdict.json") ? pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined) : undefined,
-        recorded("provisional.json") ? pkg.get<ProvisionalVerdict>("/files/provisional.json").catch(() => undefined) : undefined,
-      ]);
+      this.recordedVerdict = recorded("verdict.json") ? await pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined) : undefined;
     }
     await this.sharing.load();
     const doi = this.doi();
@@ -192,12 +187,7 @@ export class ReportStep implements Step {
     const verdict = this.recordedVerdict;
     const packageStatus = verdict?.package_status ?? this.reportResult?.package_status;
     const counts = verdict?.counts ?? this.reportResult?.claim_counts;
-    // The preliminary layer the report recorded (provisional.json), or the one just created in this session.
-    const prelimStatus = this.recordedProvisional?.package_status ?? this.reportResult?.provisional_status;
-    const machineConfirmed = this.recordedProvisional?.machine_confirmed ?? this.reportResult?.machine_confirmed;
-    const prelimCounts = this.recordedProvisional?.counts ?? this.reportResult?.provisional_counts;
-    // a report that rests on a model's unconfirmed work leads with the machine-generated verdict
-    const machine = !!(prelimStatus && machineConfirmed);
+    const judge = verdict?.judged_by ?? this.reportResult?.judged_by;
     const provenance = Object.entries(verdict?.provenance_counts ?? {}).filter(([, count]) => count > 0);
     const comparison = original && verdict ? this.hasRecordedComparison : this.reportResult?.comparison != null;
     const local = this.sharing.required;
@@ -240,17 +230,18 @@ export class ReportStep implements Step {
       <div class="col-flex">
         <section class="card">
           <h3>Working report</h3>
-          <p class="hint">${original ? "Builds report.html with the verification verdict, provenance, blockers, and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ±${c.threshold}%), target provenance, plan, and file hashes.`}</p>
+          <p class="hint">${original ? "Builds report.html with the Computational verdict, provenance, blockers and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ±${c.threshold}%), target provenance, plan, and file hashes.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
           ${interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : descStale ? `<p class="warn-inline">The descriptive reproducibility check is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
-          ${original && packageStatus ? `<div class="original-note">${verdictBadge(machine ? prelimStatus! : packageStatus)}
-            ${machine ? (this.recordedProvisional?.reason ? `<p>${esc(this.recordedProvisional.reason)}</p>` : "") : verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
-            ${machine ? `<p class="small warn-inline">${esc(this.recordedProvisional ? machineCaveat(this.recordedProvisional) : `Machine-generated: ${claimsRest(machineConfirmed!)} on a model's work no person has reviewed. Certified verdict until a person reviews ${machineConfirmed === 1 ? "it" : "them"}: ${verdictLabel(packageStatus).toLowerCase()}.`)} Archived and submitted as machine-generated.</p>` : ""}
-            ${machine && prelimCounts ? claimCountsHtml(prelimCounts) : counts ? claimCountsHtml(counts) : ""}
+          ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
+            ${judge ? `<strong>${esc(judge)}</strong>` : ""}
+            ${verdict?.confined === false ? " · No OS sandbox" : ""}
+            ${verdict?.reason ? `<p>${esc(verdict.reason)}</p>` : ""}
+            ${counts ? claimCountsHtml(counts) : ""}
             ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
             ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
           </div>` : ""}
-          ${comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}${this.reportResult.table_cells?.total ? ` · ${esc(tableCellsText(this.reportResult.table_cells))}` : ""}</p>${this.reportResult.attempts ? `<p>${esc(this.reportResult.attempts.headline)}</p>` : ""}` : ""}
+          ${!original && comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}${this.reportResult.table_cells?.total ? ` · ${esc(tableCellsText(this.reportResult.table_cells))}` : ""}</p>${this.reportResult.attempts ? `<p>${esc(this.reportResult.attempts.headline)}</p>` : ""}` : ""}
         </section>
         ${this.interpretationCard()}
         ${original ? this.descriptiveCard() : ""}
@@ -291,16 +282,13 @@ export class ReportStep implements Step {
     </div>`;
     body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
-      [this.recordedVerdict, this.recordedProvisional] = [undefined, undefined];
+      this.recordedVerdict = undefined;
       const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
       if (r) {
         this.reportResult = r.data;
-        if (this.w.originalCode) {  // the verdicts and comparison the report just recorded: their reasons and the caveat's details
+        if (this.w.originalCode) {  // the recorded verdict and comparison
           this.hasRecordedComparison = r.data.comparison != null;
-          [this.recordedVerdict, this.recordedProvisional] = await Promise.all([
-            pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined),
-            pkg.get<ProvisionalVerdict>("/files/provisional.json").catch(() => undefined),
-          ]);
+          this.recordedVerdict = await pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined);
         }
         this.w.draw();
       }
