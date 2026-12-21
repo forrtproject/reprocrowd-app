@@ -321,3 +321,27 @@ def test_tei_header(tmp_path: Path):
     h = formats.BY_NAME["tei"].header(p)
     assert h.dois == ["10.1371/journal.pbio.1002106", "10.1371/journal.pbio.1002106.v2"]
     assert h.authors == ["Head", "Repro Group", "Direct Author"]
+
+    one = tmp_path / "single.tei.xml"
+    one.write_text(
+        '<teiCorpus xmlns="http://www.tei-c.org/ns/1.0">'
+        "<TEI><teiHeader><fileDesc><sourceDesc><biblStruct><analytic>"
+        '<author><persName><surname>Solo</surname></persName></author>'
+        '<idno type="DOI">10.1000/solo.1</idno>'
+        "</analytic></biblStruct></sourceDesc></fileDesc></teiHeader></TEI>"
+        "</teiCorpus>",
+        encoding="utf-8",
+    )
+    h_one = formats.BY_NAME["tei"].header(one)
+    assert h_one.dois == ["10.1000/solo.1"] and h_one.authors == ["Solo"]
+
+    many = tmp_path / "corpus.tei.xml"
+    many.write_text(
+        '<teiCorpus xmlns="http://www.tei-c.org/ns/1.0">'
+        '<TEI><teiHeader><idno type="DOI">10.1000/a</idno><author><persName><surname>Alpha</surname></persName></author></teiHeader></TEI>'
+        '<TEI><teiHeader><idno type="DOI">10.1000/b</idno><author><persName><surname>Beta</surname></persName></author></teiHeader></TEI>'
+        "</teiCorpus>",
+        encoding="utf-8",
+    )
+    h_many = formats.BY_NAME["tei"].header(many)
+    assert h_many.dois == [] and h_many.authors == []

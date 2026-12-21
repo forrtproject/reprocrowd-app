@@ -126,7 +126,7 @@ def _work(pkg: Package) -> dict[str, Any] | None:
 def _checked(pkg: Package, names: list[str]) -> list[str]:
     """The full texts the DOI check reads (#234, #237), as a supplement or codebook may name another DOI (a dataset's): local
     full texts marked as the article; else unmarked local full texts; else, when every local full text has another role,
-    retrieved full texts marked as the article or unmarked; else all local full texts."""
+    retrieved full texts marked as the article; else unmarked retrieved full texts; else all local full texts."""
     if not names:
         return []
     all_fts = pkg.load().by_kind("fulltext")

@@ -76,25 +76,35 @@ _AUTHOR_SKIP = frozenset({"affiliation", "email", "idno", "note"})
 
 
 def header(path: Path) -> Header:
-    """Article DOIs and author names from teiHeader (not cited works in the back matter)."""
+    """Article DOIs and author names from the document's teiHeader (not cited works or multi-article corpora)."""
     root = load(path)
-    dois = [d for el in root.xpath(".//teiHeader//idno")
+    if root.tag == "TEI":
+        headers = root.xpath("./teiHeader")
+    elif root.tag == "teiCorpus":
+        children = root.xpath("./TEI")
+        if len(children) != 1:
+            return Header()
+        headers = [*root.xpath("./teiHeader"), *children[0].xpath("./teiHeader")]
+    else:
+        return Header()
+    dois = [d for h in headers for el in h.xpath(".//idno")
             if (el.get("type") or "").lower() == "doi" and (d := identifiers.extract_doi_from_text(text_of(el)))]
     authors: list[str] = []
-    for el in root.xpath(".//teiHeader//author"):
-        names = [t for s in el.xpath(".//surname") if (t := text_of(s))]
-        if not names:
-            names = [t for s in el.xpath(".//persName | .//orgName") if (t := text_of(s))]
-        if not names:
-            parts = [el.text or ""]
-            for c in el:
-                if isinstance(c.tag, str) and c.tag not in _AUTHOR_SKIP:
-                    parts.append(text_of(c))
-                if c.tail:
-                    parts.append(c.tail)
-            if t := clean(" ".join(parts)):
-                names = [t]
-        authors.extend(names)
+    for h in headers:
+        for el in h.xpath(".//author"):
+            names = [t for s in el.xpath(".//surname") if (t := text_of(s))]
+            if not names:
+                names = [t for s in el.xpath(".//persName | .//orgName") if (t := text_of(s))]
+            if not names:
+                parts = [el.text or ""]
+                for c in el:
+                    if isinstance(c.tag, str) and c.tag not in _AUTHOR_SKIP:
+                        parts.append(text_of(c))
+                    if c.tail:
+                        parts.append(c.tail)
+                if t := clean(" ".join(parts)):
+                    names = [t]
+            authors.extend(names)
     return Header(dois=dois, authors=authors)
 
 
