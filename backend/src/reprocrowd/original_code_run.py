@@ -28,7 +28,7 @@ from .table_layout import shape
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
-from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, TableCellsSelector, console_artifacts, safe_relative
+from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, compound_selector, console_artifacts, safe_relative
 
 _COMMAND = "Original code"
 _MAX_ARTIFACTS = 1000
@@ -366,7 +366,7 @@ def _resolve_paths(pkg: Package, spec: OriginalCodeSpec, attempt: Attempt, targe
     changes = []
     for m in spec.mappings:
         paths = outputs[m.entrypoint]
-        layout = TableCellsSelector.model_validate(m.selector) if m.kind == "table_cells" else None
+        layout = compound_selector(m.kind, m.selector)
         sources = layout.sources() if layout else []
         names = [m.artifact_relpath, *(s.artifact_relpath for s in sources if s.artifact_relpath)]
         corrections = {}

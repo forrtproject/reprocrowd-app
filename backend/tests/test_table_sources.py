@@ -222,3 +222,86 @@ def test_mixed_formats_keep_table_bounds_and_require_distinct_sources(tmp_path):
     for invalid in [dict(html, table_index=-1), {"console": {"pattern": "^(.+)$", "artifact_relpath": "../bad.log"}}]:
         with pytest.raises(ValidationError):
             ExtractionMapping.model_validate(combined(invalid, error))
+
+
+REPORT = """<table><tr><th>task</th><th>estimate</th><th>p</th></tr>
+<tr><td>reading</td><td>-1.9</td><td>0.81</td></tr></table>
+<table><thead><tr><th>task</th><th>estimate</th><th>p</th></tr></thead>
+<tbody><tr><td>reading</td><td>0.30</td><td>&lt;0.05</td></tr></tbody></table>"""
+
+
+def test_predicate_reads_a_rendered_table_and_respects_printed_bounds_and_precision(tmp_path):
+    path = tmp_path / "report.html"
+    path.write_text(REPORT)
+    estimate = {"row": "reading", "col": "estimate", "table_index": 1}
+    p = dict(estimate, col="p")
+    conditions = [{"left": estimate, "op": ">", "right": "0"}, {"left": p, "op": "<", "right": "0.05"}]
+    m = mapping(kind="categorical_predicate", artifact_relpath=path.name,
+                selector={"when_true": "positive and significant", "when_false": "other", "conditions": conditions})
+    result = extractor.extract(ExtractionMapping.model_validate(m), tmp_path)
+    assert result.value == "positive and significant"
+    assert result.operand_values[1] == ("<0.05 (report.html, table_index=1)", "0.05")
+    path.write_text(REPORT.replace("&lt;0.05", "0.050"))
+    result = extractor.extract(m, tmp_path)
+    assert result.error_code == "insufficient_precision" and "condition 2" in result.error_detail
+    p["table_index"] = 2
+    result = extractor.extract(m, tmp_path)
+    assert result.error_code == "missing_match" and "table_index 2" in result.error_detail
+    p["table_index"] = -1
+    with pytest.raises(ValidationError, match="table_index"):
+        ExtractionMapping.model_validate(m)
+
+
+def test_delimited_predicate_stays_exact_and_html_terms_keep_their_own_precision(tmp_path):
+    (tmp_path / "values.tsv").write_text("task\tvalue\nreading\t0.050\n")
+    (tmp_path / "report.html").write_text(REPORT)
+    bare = {"row": "reading", "col": "value"}
+    condition = {"left": bare, "op": "=", "right": "0.05"}
+    m = mapping(kind="categorical_predicate", artifact_relpath="values.tsv",
+                selector={"format": "tsv", "outcomes": [{"label": "equal", "conditions": [condition]}]})
+    result = extractor.extract(m, tmp_path)
+    assert result.value == "equal" and result.operand_values == [("0.050", "0.05")]
+    html = {"row": "reading", "col": "estimate", "artifact_relpath": "report.html", "table_index": 1}
+    condition["right"] = {"terms": [{"cell": html}, {"cell": bare, "weight": "-5"}]}
+    assert extractor.extract(m, tmp_path).error_code == "insufficient_precision"
+    del html["table_index"]  # default first HTML table
+    condition["op"] = ">"
+    m["selector"]["outcomes"][0]["label"] = "greater"
+    result = extractor.extract(m, tmp_path)
+    assert result.value == "greater" and set(result.operand_artifacts) == {"report.html"}
+    m["selector"].update(header=False, row_labels=False)
+    assert extractor.extract(m, tmp_path).error_code == "missing_match"
+    bare.update(row=1, col=1)
+    html.update(row=1, col=1)
+    assert extractor.extract(m, tmp_path).value == "greater"
+    html.update(table_index=1, col="p")
+    derived = mapping(kind="derived_value", artifact_relpath="values.tsv", selector={"terms": [{"cell": html}]})
+    assert extractor.extract(derived, tmp_path).error_code == "invalid_predicate_operand"
+    html["reversed_contrast"] = {"code_label": "B-A", "paper_wording": "A-B", "statistic": "estimate"}
+    with pytest.raises(ValidationError, match="reversed_contrast"):
+        ExtractionMapping.model_validate(derived)
+
+
+def test_derived_value_resolves_and_checks_a_second_table(client, pkg_a, tmp_path, monkeypatch):
+    code = CODE + f"Path('out/result.html').write_text({REPORT!r})\n"
+    cell = {"row": "reading", "col": "value"}
+    html = dict(cell, col="estimate", artifact_relpath="result.html", table_index=1)
+    m = mapping(kind="derived_value", artifact_relpath="means.csv", selector={"terms": [{"cell": cell}, {"cell": html}]})
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": code}, mappings=[], targets=[target("6.5")])
+    state = automate(client, url, monkeypatch, f"""
+assert 'table_index' in prompt.split('An OPERAND is')[1]
+s['mappings'] = [json.loads({json.dumps(m)!r})]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
+    saved = original_code.get_spec(pkg_a).mappings[0]
+    assert saved.selector["terms"][1]["cell"]["artifact_relpath"] == "out/result.html"
+    run = [j for j in client.get(url + "/jobs").json() if j["type"] == "run"][-1]
+    job = pkg_a.path(run["result"]["attempt_file"]).parent
+    for repeat in json.loads((job / "attempt.json").read_bytes())["runs"]:
+        [record] = repeat["extractions"]
+        assert record["operand_artifacts"] == {"out/result.html": repeat["entrypoints"][0]["artifacts"]["out/result.html"]}
+        assert record["interval"] == ["6.445", "6.555"]
+    derivation = claim(verdict_of(client, url))["derivation"]
+    assert "out/means.csv" in derivation and "out/result.html" in derivation
+    (job / "artifacts/run1/E01/out/result.html").write_text(REPORT.replace("0.30", "0.33"))
+    assert verdict_of(client, url)["package_status"] == "stale_or_invalid"

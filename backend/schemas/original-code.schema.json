@@ -114,6 +114,132 @@
       "title": "Blocker",
       "type": "object"
     },
+    "CategoricalPredicateSelector": {
+      "additionalProperties": false,
+      "description": "Either two labels, ``when_true`` if every condition holds and ``when_false`` otherwise (only for a target with two answers,\nor one that lists none), or ``outcomes``: each answer the output can establish with its own conditions. The value is the label\nof the one outcome whose conditions all hold; if none or several do, the outcome is unresolved.",
+      "properties": {
+        "format": {
+          "default": "csv",
+          "enum": [
+            "csv",
+            "tsv"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "header": {
+          "default": true,
+          "title": "Header",
+          "type": "boolean"
+        },
+        "row_labels": {
+          "default": true,
+          "title": "Row Labels",
+          "type": "boolean"
+        },
+        "conditions": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/PredicateCondition"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conditions"
+        },
+        "when_true": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "When True"
+        },
+        "when_false": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "When False"
+        },
+        "outcomes": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/PredicateOutcome"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcomes"
+        }
+      },
+      "title": "CategoricalPredicateSelector",
+      "type": "object"
+    },
+    "CombinationTerm": {
+      "additionalProperties": false,
+      "description": "One operand of a linear combination: ``weight`` × a table cell or a console value, or × its absolute\nvalue.",
+      "properties": {
+        "cell": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "console": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConsoleSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "weight": {
+          "default": "1",
+          "description": "an exact decimal string, e.g. \"-1\" or \"2\"",
+          "title": "Weight",
+          "type": "string"
+        },
+        "abs": {
+          "default": false,
+          "title": "Abs",
+          "type": "boolean"
+        }
+      },
+      "title": "CombinationTerm",
+      "type": "object"
+    },
     "ConsoleOperand": {
       "additionalProperties": false,
       "description": "A value printed to a console or log: ``{\"console\": {\"pattern\": …, \"after\": …}}``.",
@@ -414,6 +540,79 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "categorical_predicate"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "selector": {
+                "$ref": "#/$defs/CategoricalPredicateSelector"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "derived_value"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "selector": {
+                "additionalProperties": false,
+                "description": "A number computed from table cells and console values. The result carries the interval allowed by their precision.",
+                "properties": {
+                  "terms": {
+                    "items": {
+                      "$ref": "#/$defs/CombinationTerm"
+                    },
+                    "maxItems": 8,
+                    "minItems": 1,
+                    "title": "Terms",
+                    "type": "array"
+                  },
+                  "abs": {
+                    "default": false,
+                    "title": "Abs",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "default": "csv",
+                    "enum": [
+                      "csv",
+                      "tsv"
+                    ],
+                    "title": "Format",
+                    "type": "string"
+                  },
+                  "header": {
+                    "default": true,
+                    "title": "Header",
+                    "type": "boolean"
+                  },
+                  "row_labels": {
+                    "default": true,
+                    "title": "Row Labels",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "terms"
+                ],
+                "title": "DerivedValueSelector",
+                "type": "object"
+              }
+            }
+          }
         }
       ],
       "description": "How to extract a target from an entrypoint's output using selectors or a fixed predicate.",
@@ -665,6 +864,31 @@
       "title": "InputDisclosure",
       "type": "object"
     },
+    "LinearCombination": {
+      "additionalProperties": false,
+      "description": "Σ weight × operand (or × |operand|) over table cells and console values, computed exactly; ``abs``\ntakes the absolute value of the sum (|a − b|). Delimited cells count as written. HTML and console prints carry their precision, so the\nsum is the interval its operands allow.",
+      "properties": {
+        "terms": {
+          "items": {
+            "$ref": "#/$defs/CombinationTerm"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Terms",
+          "type": "array"
+        },
+        "abs": {
+          "default": false,
+          "title": "Abs",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "terms"
+      ],
+      "title": "LinearCombination",
+      "type": "object"
+    },
     "LogAnchor": {
       "additionalProperties": false,
       "description": "A line that comes before the value: unique in the log, or its ``occurrence``-th match.",
@@ -722,6 +946,86 @@
         "reason"
       ],
       "title": "OmittedCell",
+      "type": "object"
+    },
+    "PredicateCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableSource"
+            },
+            {
+              "$ref": "#/$defs/LinearCombination"
+            },
+            {
+              "$ref": "#/$defs/ConsoleOperand"
+            }
+          ],
+          "title": "Left"
+        },
+        "op": {
+          "enum": [
+            "<",
+            "<=",
+            "=",
+            ">=",
+            ">"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "right": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableSource"
+            },
+            {
+              "$ref": "#/$defs/LinearCombination"
+            },
+            {
+              "$ref": "#/$defs/ConsoleOperand"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "another cell, a console value, a linear combination, or an exact decimal string",
+          "title": "Right"
+        }
+      },
+      "required": [
+        "left",
+        "op",
+        "right"
+      ],
+      "title": "PredicateCondition",
+      "type": "object"
+    },
+    "PredicateOutcome": {
+      "additionalProperties": false,
+      "description": "One answer a predicate can establish: ``label`` when every condition holds.",
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "conditions": {
+          "items": {
+            "$ref": "#/$defs/PredicateCondition"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Conditions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "label",
+        "conditions"
+      ],
+      "title": "PredicateOutcome",
       "type": "object"
     },
     "PreparationStep": {
@@ -1256,8 +1560,8 @@
   "description": "original_code.json",
   "properties": {
     "schema_version": {
-      "const": "1.5",
-      "default": "1.5",
+      "const": "1.6",
+      "default": "1.6",
       "title": "Schema Version",
       "type": "string"
     },

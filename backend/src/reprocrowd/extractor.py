@@ -35,7 +35,7 @@ from .schemas.curation import Target
 from .numbers import Printed, parse_printed, printed_interval
 from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
                                     DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellParts, TableCellsSelector, TableSource,
-                                    anchored_line_regex, console_selections, predicate_number)
+                                    COMPOUND_SELECTORS, anchored_line_regex, predicate_number)
 
 if TYPE_CHECKING:
     from .extractions import Passages
@@ -492,7 +492,7 @@ _INF = Decimal("Infinity")
 
 @dataclass(frozen=True)
 class _Operand:
-    """What an operand is known to be: the closed interval [lo, hi] (lo may be -∞, hi +∞). A cell is exact; a console print
+    """What an operand is known to be: the closed interval [lo, hi] (lo may be -∞, hi +∞). A delimited cell in a predicate is exact. An HTML or console print
     stands for every value that rounds to it, or that satisfies the bound it prints."""
 
     lo: Decimal
@@ -507,19 +507,19 @@ class _Operand:
         return self.lo == self.hi
 
 
-def _console_operand(token: str, where: str) -> _Operand:
-    """A console print, read as the comparison reads it: every value that rounds to it, or that satisfies the bound it prints."""
+def _printed_operand(token: str, where: str) -> _Operand:
+    """An HTML or console print, read as the comparison reads it: every value that rounds to it, or that satisfies the bound it prints."""
     text = token.strip()
     try:
         printed = parse_printed(text)
     except ValueError as error:
-        raise _ExtractionError("invalid_predicate_operand", f"A console operand is not a number: {error}") from error
+        raise _ExtractionError("invalid_predicate_operand", f"A printed operand in {where} is not a number: {error}") from error
     if printed.comparator in {"<", "<="}:
         return _Operand(-_INF, printed.value, f"{text} ({where})", hi_open=printed.comparator == "<")
     if printed.comparator in {">", ">="}:
         return _Operand(printed.value, _INF, f"{text} ({where})", lo_open=printed.comparator == ">")
     if printed.comparator not in (None, "="):
-        raise _ExtractionError("invalid_predicate_operand", "A console operand must be a number or a printed bound (< x, > x).")
+        raise _ExtractionError("invalid_predicate_operand", "A printed operand must be a number or a printed bound (< x, > x).")
     return _Operand(*_rounded(printed), f"{text} ({where})", printed.value)
 
 
@@ -600,16 +600,18 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
     """Each table is identified by its file and, for HTML, its zero-based index."""
     parsed = {}
 
-    def read(cell: CellAddress | ConsoleOperand, seen: dict | None = None) -> str:
+    def source(cell: TableSource) -> tuple[str, int | None]:
+        path = cell.artifact_relpath or primary
+        index = cell.table_index
+        return path, 0 if index is None and _is_html(path) else index
+
+    def read(cell: TableSource | ConsoleOperand, seen: dict | None = None) -> str:
         if isinstance(cell, ConsoleOperand):
             if console is None:
                 raise _ExtractionError("invalid_selector", "A console source needs the step's logs.")
             return console(cell.console)
-        path = (cell.artifact_relpath if isinstance(cell, TableSource) else None) or primary
-        index = cell.table_index if isinstance(cell, TableSource) else None
-        if isinstance(cell, TableSource) and index is None and _is_html(path):
-            index = 0
-        key = path, index
+        key = source(cell)
+        path, index = key
         if key not in parsed:
             if path != primary and not read_artifact:
                 raise _ExtractionError("artifact_missing", "No source for the additional table.")
@@ -623,7 +625,7 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
         return _cell_token(grid, cell.row, cell.col, keys, selector.header, seen.setdefault(key, set()) if seen is not None else None)
 
     if isinstance(selector, TableCellsSelector):
-        def result(cell: CellAddress | ConsoleOperand | TableCellParts | None) -> Cell:
+        def result(cell: TableSource | ConsoleOperand | TableCellParts | None) -> Cell:
             if not isinstance(cell, TableCellParts):
                 return _number(read(cell)) if cell is not None else None
             # Keep full decimal precision and unambiguous boundaries in the ordinary string output cell.
@@ -644,22 +646,26 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
 
     derived = isinstance(selector, DerivedValueSelector)
 
-    def cell_operand(cell: CellAddress) -> _Operand:
+    def cell_operand(cell: TableSource) -> _Operand:
         token = read(cell).strip()
+        path, index = source(cell)
+        if index is not None:
+            return _printed_operand(token, f"{path}, table_index={index}")
+        text = token if path == primary else f"{token} ({path})"
         try:
             x = predicate_number(token)
         except ValueError as error:
             raise _ExtractionError("invalid_predicate_operand", str(error)) from error
         if derived and re.search(r"[.eE]", token):
             # a derived value counts a decimal cell as rounded to the decimals it shows; an integer cell (a count) and
-            # every cell of a predicate are taken as written
-            return _Operand(*_rounded(parse_printed(token)), token, x)
-        return _Operand(x, x, token, x)
+            # every delimited cell of a predicate are taken as written
+            return _Operand(*_rounded(parse_printed(token)), text, x)
+        return _Operand(x, x, text, x)
 
     def console_operand(selection: ConsoleSelection) -> _Operand:
         if console is None:
             raise _ExtractionError("invalid_selector", "Console operands need the step's logs.")
-        return _console_operand(console(selection), selection.artifact_relpath)
+        return _printed_operand(console(selection), selection.artifact_relpath)
 
     def term_operand(term: CombinationTerm) -> _Operand:
         return cell_operand(term.cell) if term.cell is not None else console_operand(term.console)
@@ -673,13 +679,13 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
         return {"value": _number(_plain(o.value)), "raw_token": _plain(o.value), "interval": None if o.exact else _interval(o.lo, o.hi),
                 "operand_values": [(_plain(o.value), o.text)]}
 
-    def operand(side: CellAddress | LinearCombination | ConsoleOperand | str) -> _Operand:
+    def operand(side: TableSource | LinearCombination | ConsoleOperand | str) -> _Operand:
         if isinstance(side, LinearCombination):
             o = _combine(term_operand, side.terms, side.abs)
             return _Operand(o.lo, o.hi, f"{o.text} = {_show(o)}")
         if isinstance(side, ConsoleOperand):
             return console_operand(side.console)
-        if isinstance(side, CellAddress):
+        if isinstance(side, TableSource):
             return cell_operand(side)
         x = predicate_number(side)
         return _Operand(x, x, side, x)
@@ -693,7 +699,7 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
     undecided = ", ".join(str(i + 1) for i, m in enumerate(matches) if m is None)
     if selector.outcomes is None:
         if undecided:
-            raise _ExtractionError("insufficient_precision", f"The printed precision of a console operand can't decide condition {undecided}.")
+            raise _ExtractionError("insufficient_precision", f"The printed precision of an operand can't decide condition {undecided}.")
         return {"value": selector.when_true if all(matches) else selector.when_false, "operand_values": operands}
     # each outcome must be established by its own conditions: a label is given only when exactly one outcome holds. An outcome
     # fails if any of its conditions fails, so an undecided condition matters only in an outcome that no condition rules out
@@ -711,7 +717,7 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
         raise _ExtractionError("unresolved_outcome", f"The conditions of {' and '.join(repr(x) for x in held)} all hold, so the "
                                f"mapping can't tell those answers apart. Operands: {shown}.")
     if open_:  # several holding is unresolved whatever the open ones give; otherwise one might still hold
-        raise _ExtractionError("insufficient_precision", f"The printed precision of a console operand can't decide condition {', '.join(blamed)}, "
+        raise _ExtractionError("insufficient_precision", f"The printed precision of an operand can't decide condition {', '.join(blamed)}, "
                                f"so it can't tell whether {', '.join(repr(x) for x in open_)} holds.")
     if not held:
         raise _ExtractionError("unresolved_outcome", "No outcome's conditions all hold, so the output establishes none of the mapped "
@@ -881,6 +887,8 @@ def _html_grid(data: bytes, selector: Mapping) -> list[list[str | None]]:
         tables = [table for table in tables if any(caption in node.text_content() for node in table.findall("caption"))]
         if len(tables) > 1:
             raise _ExtractionError("ambiguous_match", "More than one HTML table matches the caption.")
+    if type(index) is int and not 0 <= index < len(tables):
+        raise _ExtractionError("missing_match", f"HTML table_index {index} is out of bounds. Found {len(tables)} tables (zero-based).")
     table_index = _index(0 if index is None else index, [None] * len(tables), axis="table")
     table = tables[table_index]
     rows = table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
@@ -1199,21 +1207,20 @@ def extract(
 
         if kind in {"csv_cell", "csv_table", "tsv_cell", "tsv_table"}:
             result = _table_result(_delimited(data, kind), selector, cell=kind.endswith("_cell"))
-        elif kind in {"table_cells", "categorical_predicate", "derived_value"}:
-            selector_model = {"table_cells": TableCellsSelector, "categorical_predicate": CategoricalPredicateSelector,
-                              "derived_value": DerivedValueSelector}[kind]
+        elif kind in COMPOUND_SELECTORS:
             try:
-                validated = selector_model.model_validate(selector)
-                selections = console_selections(kind, dict(selector))
+                validated = COMPOUND_SELECTORS[kind].model_validate(selector)
+                selections = [s for s in validated.sources() if isinstance(s, ConsoleSelection)]
             except ValidationError as error:
                 raise _ExtractionError("invalid_selector", str(error)) from error
+            logs = {s.artifact_relpath for s in selections}
             others: dict[str, str] = {}
 
             def read_artifact(name: str) -> bytes:
                 if name == relative:
                     return data
                 expected = None if artifact_hashes is None else artifact_hashes.get(name)
-                what = "table" if kind == "table_cells" else "log"
+                what = "log" if name in logs else "table"
                 if artifact_hashes is not None and expected is None:
                     raise _ExtractionError("artifact_missing", f"No fresh {what} {name!r} was copied for this step.")
                 _, content = _artifact(Path(artifacts_dir), name, max_file_size)
