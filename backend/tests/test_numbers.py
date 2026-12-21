@@ -345,7 +345,7 @@ def test_cli_rejects_invalid_comparison_settings(monkeypatch):
             assert option in Text.from_ansi(result.output).plain
 
 
-@pytest.mark.parametrize("observed", [">.01", "<.05", "≤ .05", ">=.01", "~.05", "≈ .05"])
+@pytest.mark.parametrize("observed", [">.01", "<.051", "≤ .05", ">=.01", "~.05", "≈ .05"])
 def test_output_thresholds_are_not_measurements(observed):
     props = dict(description="p", unreferenced=True, note="fixture")
     targets = [
@@ -358,7 +358,7 @@ def test_output_thresholds_are_not_measurements(observed):
         {"id": "T002", "table": [[observed, "=.05"]]},
         {"id": "T003", "value": observed},
     ]}, CompareSettings())
-    assert result.policy == "reprocrowd-compare/10"
+    assert result.policy == "reprocrowd-compare/11"
     assert result.summary == {"unparsable": 2, "match": 1}
     assert len(result.output_errors) == 2
     assert all("bound or approximation" in error for error in result.output_errors)
@@ -468,6 +468,8 @@ def test_combined_cells_compare_in_order_at_each_printed_precision():
     assert (row.status, row.matched, row.total) == ("deviation", 1, 2)
     assert "1 combined cell differs (row 2, column 2)" in row.reproduced_text and "text cell" not in row.reproduced_text
     output[1][2] = "-3.01 (p < .05)"
+    assert _table(expected, output)[1].cells[1][2].status == "match"
+    output[1][2] = "-3.01 (p ≤ .05)"
     assert _table(expected, output)[1].status == "unparsable"
 
 
@@ -566,3 +568,41 @@ def test_approximate_values_match_at_the_nearest_ten_tie_and_in_scientific_notat
     assert [r.status for r in rows] == ["match", "match"]
     _, row = _table([["Metric", "Value"], ["Mean", "~80"]], [["Metric", "Value"], ["Mean", 77.77]])
     assert row.status == "match" and row.cells[1][1].status == "match"
+
+
+@pytest.mark.parametrize(("paper", "code", "established"), [
+    ("< .001", "< 2.2e-16", True), ("<.001", "<.001", True), ("<.001", "≤.0009", True),
+    ("≤.001", "<.001", True), ("≤.001", "<=.001", True), ("<.001", "≤.001", False),
+    ("<.001", "<.01", False), ("<.001", ">.0001", False), ("≤.001", "<.00100000000000000001", False),
+    ("> -3", "≥ -2", True), (">=1", ">1", True), (">1", ">1", True), (">1", "≥1", False),
+    (">1", ">.99", False), (">1", "<2", False), ("≥1", "≥1", True),
+    ("~.05", "<.05", False), (".05", "<.05", False), ("<.05", "≈.01", False),
+])
+def test_output_bound_must_imply_paper_bound_for_numbers_and_cells(paper, code, established):
+    from reprocrowd.compare import check_output
+    from reprocrowd.verdict import table_facts
+
+    props = dict(description="Threshold", unreferenced=True, note="fixture")
+    targets = [Target(id="T001", type="number", expected=paper, **props),
+               Target(id="T002", type="table", expected=[["Statistic"], [paper]], **props)]
+    table = [["Statistic"], [code]]
+    raw = {"results": [{"id": "T001", "value": code}, {"id": "T002", "table": table}]}
+    result = compare(targets, raw, CompareSettings(rounding=0, threshold=100))
+    assert check_output(raw, targets)[0] == result.output_errors
+    assert len(result.output_errors) == (0 if established else 2)
+    scalar, tab = result.rows
+    assert scalar.status == tab.status == tab.cells[1][0].status == ("match" if established else "unparsable")
+    assert scalar.deviation is None and scalar.reproduced_text == code
+    facts = table_facts(targets[1], OutputResult(id="T002", table=table))
+    if established:
+        assert facts == (None, "match", "bound_satisfied", True)
+    else:
+        assert facts[0] and facts[2] is None
+
+
+def test_percentage_bounds_require_a_known_scale():
+    t = Target(id="T001", type="number", description="Rate", expected="<.5", unit="%", unreferenced=True, note="fixture")
+    for unit, bound, status in [(None, "<.01", "unparsable"), ("proportion", "<.01", "unparsable"),
+                                ("proportion", "<.005", "match"), ("%", "<.01", "match")]:
+        result = compare([t], {"results": [{"id": t.id, "value": bound, "unit": unit}]}, CompareSettings())
+        assert result.rows[0].status == status and bool(result.output_errors) == (status != "match")
