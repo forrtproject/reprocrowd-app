@@ -199,6 +199,11 @@ def test_percentages_and_criteria():
                                           ("6.32", .0632, "proportion", "match"), ("81.8", 81.82, None, "match")):
         t = Target(id="T001", type="number", description="share", expected=expected, unit="%", unreferenced=True, note="test")
         assert compare_target(t, OutputResult(id=t.id, value=value, unit=unit), CompareSettings()).status == wanted
+    from reprocrowd.compare import _PERCENT
+    for unit in [u.title() if u[0].isalpha() else u for u in sorted(_PERCENT - {"%", "percent", "per cent", "percentage"})]:
+        t = Target(id="T001", type="number", description="difference", expected="-7.0", unit=unit, unreferenced=True, note="test")
+        assert compare_target(t, OutputResult(id=t.id, value=-.0699712, unit="proportion"), CompareSettings()).status == "match"
+        assert compare_target(t, OutputResult(id=t.id, value=-.0699712, unit=None), CompareSettings()).status == "unparsable"
     assert row("20.77", 20.768, unit="years").status == "match"
     assert row("<=.050", .052).status == "deviation"
     for value, wanted in ((13036.5, "deviation"), (13131.2, "match")):
