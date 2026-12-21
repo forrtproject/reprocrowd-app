@@ -26,7 +26,7 @@ from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
 from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
-from .compare import declared_intervals, table_cell_counts, text_differences, unchecked_text
+from .compare import declared_intervals, table_cell_counts, cell_differences, unchecked_text
 from .schemas.curation import Ref
 from .schemas.descriptive import (
     CODE_ONLY_KIND_LABEL,
@@ -607,7 +607,7 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> t
     for claim in v.claims:
         row = strict.get(claim.target_id)
         if row and row.cells:
-            for detail in (text_differences(row.cells), unchecked_text(row.cells)):
+            for detail in (cell_differences(row.cells), unchecked_text(row.cells)):
                 if detail and detail in claim.reason:
                     row.reproduced_text = row.reproduced_text.replace(f"; {detail}", "")
     return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL,

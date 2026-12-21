@@ -461,9 +461,21 @@ def test_combined_cells_compare_in_order_at_each_printed_precision():
     output[1][1] = "0.5291 [0.3310]"
     _, row = _table(expected, output)
     assert (row.status, row.matched, row.total) == ("deviation", 1, 1)
-    assert "text cell" in row.reproduced_text and "row 2, column 2" in row.reproduced_text
+    assert "1 combined cell differs (row 2, column 2)" in row.reproduced_text and "text cell" not in row.reproduced_text
     output[1][2] = "-3.01 (p < .05)"
     assert _table(expected, output)[1].status == "unparsable"
+
+
+def test_absent_tables_and_missing_combined_cells_count_each_result_once():
+    expected = [["Term", "Mean (SE)", "Estimate [CI]"], ["Reading", "572 (22)", ".53 [.33, .68]"]]
+    target, complete = _table(expected, expected)
+    absent = compare_target(target, None, CompareSettings())
+    assert complete.total == absent.total == 2 and absent.matched == 0
+    assert "0/2 numeric cells match" in absent.reproduced_text
+    _, partial = _table(expected, [expected[0], ["Writing", None, ".53 [.33, .68]"]])
+    assert (partial.matched, partial.total) == (1, 2)
+    assert "1 combined cell is missing (row 2, column 2)" in partial.reproduced_text
+    assert "1 text cell differs (row 2, column 1)" in partial.reproduced_text
 
 
 def test_compact_intervals_are_numeric_and_numbered_labels_still_need_to_match():
