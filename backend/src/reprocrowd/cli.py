@@ -1190,9 +1190,11 @@ def _paper_run(path: str, body: dict, tracks: tuple[str, ...] | None, descriptiv
         return {"paper": abspath(path), "error": e.problem}
     out_: dict[str, Any] = {"paper": paper["path"]}
     if tracks is None:
-        tracks = tuple("original_code" if k == "computational" else k for k in paper["selected"] if k != "descriptive")
-    if not tracks and not descriptive and not paper["selected"]:
+        tracks = tuple("original_code" if k == "computational" else k for k in paper["selected"] or () if k != "descriptive")
+    if not tracks and not descriptive and paper["selected"] is None:
         return out_ | {"error": {"code": "choose_checks", "detail": "Saved choices unreadable. Use paper select or pass --check."}}
+    if not tracks and not descriptive and not paper["selected"]:
+        return out_ | {"error": {"code": "choose_checks", "detail": "No checks chosen yet. Use paper select or pass --check."}}
     if not tracks and not descriptive:
         return out_ | {"error": {"code": "choose_checks", "detail": "Use --check descriptive to opt in to the model call."}}
     for track in tracks:

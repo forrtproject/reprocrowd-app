@@ -31,8 +31,10 @@ class PaperFile(BaseModel):
 
 
 class PaperChecks(BaseModel):
-    """Local preferences beside paper.json. Never part of either package or consent for a run."""
+    """Local preferences beside paper.json. Never part of either package or consent for a run. Version 2 allows no checks (a new
+    paper starts with none; they are added on its page); a version 1 file, which names at least one, reads as version 2."""
 
     model_config = {"extra": "forbid"}
-    schema_version: Literal["1"] = "1"
-    checks: list[BadgeKind] = Field(default=["computational", "recreation"], min_length=1)
+    schema_version: Literal["2"] = "2"
+    checks: list[BadgeKind] = Field(default=["computational", "recreation"],
+                                    description="the checks of interest; none in a new paper. A folder without this file has the default")

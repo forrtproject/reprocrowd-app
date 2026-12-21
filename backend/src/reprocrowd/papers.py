@@ -78,7 +78,8 @@ class PaperSummary(BaseModel):
     scripts: int = 0
     data_files: int = 0
     folders: dict[Track, str]
-    selected: list[BadgeKind]
+    selected: list[BadgeKind] | None = Field(description="the checks of interest (none yet in a new paper); null when paper-checks.json "
+                                                        "can't be read, which chooses nothing")
     checks: dict[BadgeKind, CheckResult]
     path: str = Field(description="paper folder")
     identifier: Identifier | None = None
@@ -409,12 +410,15 @@ def summary(root: Path) -> PaperSummary:
         if versions.regular_stat(root, root / CHOICES) is None:
             (root / CHOICES).lstat()  # absent is a legacy folder, a link or other special file is invalid
             raise ValueError("invalid choices file")
-        selected = PaperChecks.model_validate_json((root / CHOICES).read_bytes()).checks
+        data = json.loads((root / CHOICES).read_bytes())
+        if isinstance(data, dict) and data.get("schema_version") == "1":
+            data = {**data, "schema_version": "2"}  # version 1 is version 2 with at least one check
+        selected: list[BadgeKind] | None = PaperChecks.model_validate(data).checks
     except FileNotFoundError:
         selected = PaperChecks().checks  # existing paper folders
     except (OSError, ValueError):
         # Never choose execution workflows on the strength of unreadable state.
-        selected = []
+        selected = None
     from . import automation, recreation
 
     title = None
@@ -449,7 +453,7 @@ def summary(root: Path) -> PaperSummary:
                 data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
             packages[track] = record = result(pkg)
             for kind in kinds:
-                check = _status(pkg, record, kind, kind in selected, state)
+                check = _status(pkg, record, kind, kind in (selected or ()), state)
                 if version and version.access == "read_only":
                     if check.status in ("completed", "stale", "blocked") and (check.evidence or check.status == "stale"):
                         check.detail = f"Read-only. {check.detail}".strip()
@@ -460,8 +464,8 @@ def summary(root: Path) -> PaperSummary:
                         scripts=scripts, data_files=data_files)
 
 
-def selection(checks: list[BadgeKind]) -> list[BadgeKind]:
-    if not checks or any(k not in CHECKS for k in checks):
+def selection(checks: list[BadgeKind], *, allow_none: bool = False) -> list[BadgeKind]:
+    if (not checks and not allow_none) or any(k not in CHECKS for k in checks):
         raise invalid("request_invalid", "Choose computational, descriptive or recreation.")
     return list(dict.fromkeys(checks))
 
@@ -485,7 +489,7 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
         raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
     registry = Registry()
     earlier = registry.get(starts_over) if starts_over else None
-    chosen = PaperChecks(checks=selection(checks)) if checks is not None else PaperChecks()
+    chosen = PaperChecks(checks=selection(checks, allow_none=True)) if checks is not None else PaperChecks()
     made: list[Package] = []
     ours: list[Path] = []  # what this call creates (track folders, paper.json); only these are removed on failure
 

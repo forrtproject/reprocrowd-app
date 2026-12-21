@@ -436,6 +436,30 @@ def test_rc_paper_waits_for_a_running_pass_before_trusting_a_current_report(monk
     assert got["status"] == "discarded" and calls == [("GET", "/packages/p/automation")] * 2
 
 
+def test_a_new_paper_can_start_without_checks(client, tmp_path, rc):
+    """The app creates papers with no checks and adds them on the paper's page; an unreadable choice is told apart (null)."""
+    from reprocrowd import Workspace
+
+    root = tmp_path / "study"
+    r = client.post("/v1/papers", json={"path": str(root), "identifier": DOI, "checks": []})
+    assert r.status_code == 201, r.text
+    assert r.json()["selected"] == []
+    assert {c["status"] for c in r.json()["checks"].values()} == {"skipped"}
+    assert json.loads((root / "paper-checks.json").read_text()) == {"schema_version": "2", "checks": []}
+    out = rc("paper", "run", str(root), "--allow-execution")
+    assert out.exit_code == 1 and "No checks chosen yet" in out.stdout
+    with pytest.raises(ApiError, match="No checks chosen yet"):
+        Workspace().run_paper(root)
+    assert not list(root.rglob("automation.json"))
+    assert client.put("/v1/papers/checks", json={"path": str(root), "checks": []}).status_code == 422  # choosing is adding
+    (root / "paper-checks.json").write_text(json.dumps({"schema_version": "1", "checks": ["recreation"]}))
+    assert papers.summary(root).selected == ["recreation"]  # version 1 reads as version 2
+    (root / "paper-checks.json").write_text("bad choices")
+    assert papers.summary(root).selected is None
+    with pytest.raises(ApiError, match="can't be read"):
+        Workspace().run_paper(root)
+
+
 def test_paper_check_selection_and_independent_freshness(client, tmp_path, rc):
     root = tmp_path / "study"
     r = rc("paper", "create", str(root), "--check", "descriptive")

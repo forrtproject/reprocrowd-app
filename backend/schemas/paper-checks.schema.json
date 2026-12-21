@@ -3,11 +3,11 @@
   "$id": "https://reprocrowd.example/schemas/paper-checks.schema.json",
   "title": "PaperChecks (paper-checks.json (local check choices beside paper.json, never archived))",
   "additionalProperties": false,
-  "description": "Local preferences beside paper.json. Never part of either package or consent for a run.",
+  "description": "Local preferences beside paper.json. Never part of either package or consent for a run. Version 2 allows no checks (a new\npaper starts with none; they are added on its page); a version 1 file, which names at least one, reads as version 2.",
   "properties": {
     "schema_version": {
-      "const": "1",
-      "default": "1",
+      "const": "2",
+      "default": "2",
       "title": "Schema Version",
       "type": "string"
     },
@@ -16,6 +16,7 @@
         "computational",
         "recreation"
       ],
+      "description": "the checks of interest; none in a new paper. A folder without this file has the default",
       "items": {
         "enum": [
           "computational",
@@ -24,7 +25,6 @@
         ],
         "type": "string"
       },
-      "minItems": 1,
       "title": "Checks",
       "type": "array"
     }
