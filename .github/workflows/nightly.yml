@@ -1,0 +1,74 @@
+name: Nightly backend tests
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Skip an already tested main commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A scheduled run checks out the same main commit named by GITHUB_SHA. A commit is tested once, whatever the
+          # outcome: a failed night is not repeated until main changes (rerun by hand with workflow_dispatch).
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""')
+            if [ "$previous" = "$GITHUB_SHA" ]; then
+              echo "Already tested $GITHUB_SHA"
+              exit 0
+            fi
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+  backend:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-backend
+      - name: Enable and verify bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The tests skip if the sandbox is unavailable, even when bwrap is installed.
+          uv run --project backend python - <<'PY'
+          from reprocrowd.sandbox import probe_sandbox
+          capability = probe_sandbox()
+          assert capability.available and capability.probe_verified, capability.detail
+          PY
+      - name: Provide python3 for the offline scenario
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $base = uv run --project backend python -c "import sys; print(sys.base_prefix)"
+          if (-not (Test-Path "$base\python3.exe")) {
+            Copy-Item "$base\python.exe" "$base\python3.exe"
+          }
+          $base >> $env:GITHUB_PATH
+      - run: uv run --project backend pytest backend/tests -q -n auto --dist worksteal -rs
+        env:
+          PYTHONUTF8: '1'

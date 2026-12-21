@@ -113,13 +113,18 @@ def run_conformance(profile_overrides: dict | None = None, protocols: tuple[str,
             "cases": results, "passed": all(row["passed"] for row in results)}
 
 
+def write_report(result: dict, output: Path) -> Path:
+    output.mkdir(parents=True, exist_ok=True)
+    file = output / ("conformance-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json")
+    file.write_text(json.dumps(result, indent=2) + "\n")
+    return file
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=HERE.parent.parent.parent / "test-output" / "providers")
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
     result = run_conformance()
-    file = args.output / ("conformance-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json")
-    file.write_text(json.dumps(result, indent=2) + "\n")
+    file = write_report(result, args.output)
     print(json.dumps({"path": str(file.resolve()), "passed": result["passed"], "cases": len(result["cases"])}))
     raise SystemExit(0 if result["passed"] else 1)

@@ -66,7 +66,7 @@ The backend follows [SPEC 0](https://scientific-python.org/specs/spec-0000/): it
 
 - **Raise the floor on the SPEC 0 schedule**, in a PR of its own, and never as a side effect of a feature that wants newer syntax.
 - **Lower it only when a user needs an older version.** Lowering breaks no one; raising does. So we don't promise versions ahead of demand.
-- **Write code for the floor.** CI runs the backend tests on the floor version (`--python` in `.github/workflows/test.yml`), which is the check that counts: static tools such as vermin miss some newer syntax and APIs.
+- **Write code for the floor.** CI runs the backend tests on the floor version (`--python` in `.github/actions/setup-backend/action.yml`), which is the check that counts: static tools such as vermin miss some newer syntax and APIs.
 - **An optional extra may need a newer Python** without raising the floor for everyone.
 - **`backend/.python-version` is the development and bundled version, not the floor.** The desktop app ships its own interpreter, and `desktop/scripts/bundle-backend.mjs` reads this file. It may move ahead of the floor once the dependencies support the newer version; CI must then test both.
 
@@ -76,18 +76,20 @@ Install checkout dependencies once with `npm ci` (in `desktop/`) and `uv sync --
 
 ### Standard offline checks
 
-Run `npm run typecheck` locally before opening a PR. `.github/workflows/test.yml` runs these checks for the modules a pull request touches: `desktop` for changes in `desktop/`, `backend/src/` or `backend/schemas/`, `backend` (and the Windows process checks) for `backend/` (excluding `backend/README.md` and `backend/docs/`), `docs/contracts.md` or the example packages; pushes to `main` and changes in `.github/` or `.gitattributes` run everything. `ci-pass` sums them up: merge when it passes. When a test starts reading another module's files, add them to that job's filter.
+Run `npm run typecheck` locally before opening a PR. In `.github/workflows/test.yml`, changes in `desktop/`, `backend/src/` or `backend/schemas/` trigger `desktop`, and changes in `backend/` (excluding `backend/README.md` and `backend/docs/`), `docs/contracts.md` or the example packages trigger `backend` and the Windows process checks. Changes in `.github/` or `.gitattributes` trigger both sets of checks. `macos-sandbox` runs focused sandbox and staging tests when a PR touches the sandbox code, its tests, the workflow or the shared backend setup. Pushes to `main` run all these checks. Merge when `ci-pass` succeeds. When a test starts reading another module's files, add them to that job's filter.
+
+`.github/workflows/nightly.yml` runs the full backend suite on Ubuntu (with bubblewrap), macOS and Windows when `main` has changed since its last run, whatever that run's outcome, or whenever triggered manually.
 
 ```sh
 npm run test:contracts
 npm run build
 uv run --project backend reprocrowd-schemas check backend
 uv run --project backend pytest backend/tests -q -n auto --dist worksteal
-npm run test:providers
 ```
 
 ### Additional targeted checks
 
+- Run `npm run test:providers` to repeat the fake transport checks in `test_provider_conformance.py` and save a report in `test-output/providers/`.
 - **Deterministic end-to-end offline scenario** (keeps inspectable artifacts in `test-output/paper-scenario/`): `npm run test:scenario` (run twice to confirm identical projections; `test_scenario.py` also runs this inside `npm run test:backend`).
 - **Packaged app smoke test** (offline, isolated via temp `REPROCROWD_USER_DATA` and `REPROCROWD_UPDATES=off`): `node test/smoke.mjs [path/to/ReproCrowd]` (in `desktop/`).
 - **Live checks** require explicit authorisation. Keep them out of CI and follow the billing safeguards in `docs/contracts.md`. After building, `npm run test:e2e` contacts OpenAlex. The provider and scenario examples below use a signed-in Codex CLI.
