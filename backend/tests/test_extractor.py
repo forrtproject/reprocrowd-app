@@ -141,7 +141,7 @@ def test_log_regex_deadline_allows_a_slow_start_but_stops_a_runaway(tmp_path):
         return subprocess.run(argv, capture_output=True, **kwargs)
 
     assert extract(mapping, tmp_path, run_process=slow_start).value == 0.25
-    assert deadlines == [extractor.REGEX_DEADLINE_S] and deadlines[0] >= 30
+    assert deadlines == [extractor.REGEX_DEADLINE_S] == [30]
 
     def runaway(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
