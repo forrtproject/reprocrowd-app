@@ -1,5 +1,6 @@
 """Synthetic workbook and statistical files, with no analysis code executed by the reader."""
 import gzip
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -110,16 +111,53 @@ def test_oversized_r_input_leaves_time_for_the_next_preview(tmp_path):
     assert 'Sheet "Counts"' in plots
 
 
-def test_previews_share_deadline(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_r", [False, True])
+def test_previews_share_deadline(tmp_path, monkeypatch, with_r):
     pkg = Package("test", tmp_path)
-    names = ["a.sav", "b.sav", "c.dta", "d.xlsx"]
+    names = ["a.sav", "b.dta", "c.xlsx"]
+    if with_r:
+        names = ["first.RData", *names, "next.rds", "last.rda"]
     for name in names:
         pkg.path(name).touch()
-    ticks = iter([0, 0, 35, 40, 41])
+    ticks = iter([0, 0, 10, 15, 20, 80, 120] if with_r else [0, 0, 20, 40])
     monkeypatch.setattr(data_preview, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(data_preview, "describe", lambda path, timeout: f"{path.name} {timeout}")
-    texts = data_preview.prepare(pkg, data_preview.paths(names))
-    assert list(texts.values()) == ["a.sav 20", "b.sav 5", data_preview.UNREADABLE, data_preview.UNREADABLE]
+    calls = []
+
+    def timeout(argv, **kwargs):
+        calls.append((Path(argv[-1]).name, kwargs["timeout"]))
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(data_preview.subprocess, "run", timeout)
+    warnings = []
+    texts = data_preview.prepare(pkg, data_preview.paths(names), warnings=warnings)
+    expected = [("a.sav", 20), ("b.dta", 20)]
+    if with_r:
+        expected += [("c.xlsx", 20), ("first.RData", 60), ("next.rds", 40)]
+    assert calls == expected
+    assert list(texts.values()) == [data_preview.TIMED_OUT] * len(expected) + [data_preview.SKIPPED]
+    assert len(warnings) == len(names) and names[-1] in warnings[-1]
+
+
+@pytest.mark.parametrize("computational", [False, True])
+def test_preview_timeout_warns_and_workflow_continues(client, tmp_path, monkeypatch, computational):
+    source = Path(__file__).parent / "fixtures" / "habitat.rds"
+    monkeypatch.setattr(data_preview, "describe", lambda path, timeout: data_preview.TIMED_OUT)
+    if computational:
+        url, pkg = package(client, tmp_path, {"syntax.sps": "DESCRIPTIVES VARIABLES=x.", "data.csv": "x\n987.653\n987.655\n",
+                                             source.name: source.read_bytes()})
+        complete(client, url, pkg)
+    else:
+        url = new_package(client, tmp_path)
+        assert client.post(url + "/inputs", json={"path": str(source)}).status_code == 201
+        post(client, url, action="start")
+        paused = settle(client, url)
+        assert paused["stage"] == "consent" and any(source.name in w for w in paused["warnings"])
+        post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed", state
+    warning, = [w for w in state["warnings"] if source.name in w]
+    assert "took too long to read" in warning
+    assert "took too long to read" in (tmp_path / "pkg/jobs/data-preview-1.txt").read_text()
 
 
 def test_selected_previews_are_local_and_blinded(client, tmp_path):

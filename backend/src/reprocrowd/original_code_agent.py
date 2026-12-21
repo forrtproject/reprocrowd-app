@@ -639,7 +639,7 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
 
 
 def start(pkg: Package, *, profile: str | None = None, model: str | None = None, allow_install: bool = False, instructions: str = "",
-          feedback: RunFeedback | None = None) -> Job:
+          feedback: RunFeedback | None = None, preview_warnings: list[str] | None = None) -> Job:
     """Only the automation coordinator passes feedback. The public job route always creates proposals for review."""
     # The package lock, from planning until the job holds the package's job slot: until then another process could
     # change the manifest unrefused, and the check would take its change for the agent's.
@@ -667,7 +667,7 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
             raise conflict("package_invalid", "the package's git repository has no commit to return to")
         before = _snapshot(pkg, jid, commit)
         inputs = original_code.staging_map(pkg, original_code.load_spec(pkg))
-        previews = data_preview.prepare(pkg, data_preview.paths(inputs))
+        previews = data_preview.prepare(pkg, data_preview.paths(inputs), warnings=preview_warnings)
         if previews:
             redact = blinding.BlindView(pkg).redact
             for dest, text in previews.items():

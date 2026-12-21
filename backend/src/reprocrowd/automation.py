@@ -21,7 +21,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, codegen, correction, curation, deps, discovery, evidence, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
+from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
@@ -159,7 +159,9 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
         state = AutomationState(mode=req.mode, status="running", stage="prerequisites", track=track, started_at=t, updated_at=t,
                                 options=AutomationOptions(**overrides))
     else:
-        state = previous.model_copy(update={"status": "running", "problem": None, "outcome": None, "cancel_requested": False, "warnings": [],
+        # A consent pause can follow code generation. Its agent still worked without those previews.
+        warnings = [w for w in previous.warnings if w.startswith(data_preview.WARNING_PREFIX)]
+        state = previous.model_copy(update={"status": "running", "problem": None, "outcome": None, "cancel_requested": False, "warnings": warnings,
                                             "options": previous.options.model_copy(update=overrides)})
         if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
             state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
@@ -567,7 +569,7 @@ class _Pass:
             with self.pkg.locked():
                 opts = self.state.options
                 return codegen.start(self.pkg, profile=opts.agent_profile, allow_exec=False, instructions="",
-                                     model=opts.agent_model, correction=correction)
+                                     model=opts.agent_model, correction=correction, preview_warnings=self.state.warnings)
 
         try:
             job = self.start_job(stage, launch)
@@ -651,7 +653,7 @@ class _Pass:
                 feedback.unavailable = self.unavailable
                 opts = self.state.options
                 assistant = self.start_job("setup", lambda: original_code_agent.start(
-                    self.pkg, profile=opts.agent_profile, model=opts.agent_model, feedback=feedback))
+                    self.pkg, profile=opts.agent_profile, model=opts.agent_model, feedback=feedback, preview_warnings=self.state.warnings))
                 assists += 1
                 self.check_cancel()
                 if assistant.status != "succeeded" or not isinstance(assistant.result, OriginalCodeAssistResult):

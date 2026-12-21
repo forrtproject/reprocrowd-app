@@ -24,7 +24,12 @@ R = {".rds", ".rda", ".rdata"}
 LIMIT = 160_000  # characters per input
 CELLS = 1_000_000
 MAX_BYTES = 128 * 1024**2
+TIMEOUT = 20
+R_TIMEOUT = 60
 UNREADABLE = "Could not parse this input within the reading limits.\n"
+TIMED_OUT = "This input took too long to read.\n"
+SKIPPED = "Could not parse this input before the shared preview time ran out.\n"
+WARNING_PREFIX = "Data preview for "
 CUT = "[truncated]"
 KEY = re.compile(r"code[\s_-]*book|dictionary|legend|labels|coding|key|metadata|readme|variables", re.I)
 
@@ -42,7 +47,7 @@ def instructions(previews: dict[str, str]) -> str:
             "Load the original files in the analysis.\n" + "".join(f"- {dest} for {src}\n" for dest, src in previews.items()))
 
 
-def prepare(pkg: Package, previews: dict[str, str]) -> dict[str, str]:
+def prepare(pkg: Package, previews: dict[str, str], *, warnings: list[str] | None = None) -> dict[str, str]:
     """Replace the previous selection under the package lock, even if this job needs no previews."""
     from .errors import conflict
 
@@ -51,27 +56,40 @@ def prepare(pkg: Package, previews: dict[str, str]) -> dict[str, str]:
         raise conflict("package_invalid", "Data previews require an ordinary jobs directory.")
     for old in folder.glob("data-preview-*.txt"):
         old.unlink()
-    deadline = monotonic() + 40
-    texts = {}
+    # Importing R's data-frame reader can be slow on first use. Keep the prompt's file numbering.
+    other, r_files = [], []
     for dest, src in previews.items():
+        (r_files if Path(src).suffix.lower() in R else other).append((dest, src))
+    deadline = monotonic() + 2 * (R_TIMEOUT if r_files else TIMEOUT)
+    texts = dict.fromkeys(previews, SKIPPED)
+    for dest, src in other + r_files:
         path = pkg.path(src)
         if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
             raise conflict("package_invalid", "Data previews require regular input files.")
         remaining = deadline - monotonic()
-        texts[dest] = describe(path, timeout=min(20, remaining)) if remaining > 0 else UNREADABLE
+        if remaining > 0:
+            texts[dest] = describe(path, timeout=remaining)
+        if warnings is not None and texts[dest] in (TIMED_OUT, SKIPPED):
+            reason = "took too long to read" if texts[dest] == TIMED_OUT else "was skipped because preview time ran out"
+            warning = f"{WARNING_PREFIX}{src} {reason}."
+            if warning not in warnings:
+                warnings.append(warning)
     return texts
 
 
-def describe(path: Path, *, timeout: float = 20) -> str:
+def describe(path: Path, *, timeout: float = R_TIMEOUT) -> str:
     """Isolate native readers so a malformed input or a timeout cannot crash the service."""
     try:
         if path.stat().st_size <= MAX_BYTES:
             proc = subprocess.run([sys.executable, "-I", "-m", "reprocrowd.data_preview", str(path)],
                                   env={**childenv.allowed(childenv.BASE), "OPENBLAS_NUM_THREADS": "1"},
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=min(timeout, R_TIMEOUT if path.suffix.lower() in R else TIMEOUT))
             if proc.returncode == 0 and proc.stdout:
                 return proc.stdout.decode("utf-8")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        return TIMED_OUT
+    except (OSError, ValueError):
         pass
     return UNREADABLE
 

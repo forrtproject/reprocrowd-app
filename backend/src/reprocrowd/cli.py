@@ -621,7 +621,7 @@ def codegen(pkg: str, profile: Optional[str] = typer.Option(None, help="agent pr
                                        "(--no-blind is recorded as not blinded; revisions are never blinded)")):
     """Let the coding agent implement the master script's TODO(LLM): markers (a job)."""
     job = call("POST", f"/packages/{pkg}/jobs", {"type": "codegen", "profile": profile, "allow_exec": exec_, "instructions": instructions,
-                                                 "blind": blind})
+                                                 "blind": blind}, timeout=300)
     if not follow_:
         out(job)
         return
