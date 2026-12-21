@@ -171,7 +171,7 @@ def _run(root: Path, task: str, prompt: str, *, profile_name: str | None, templa
     effort = resolve_effort(name, p)
     boundary.require_login(argv)
     call_id, folder = _new_call_folder(root, task)
-    (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
+    (folder / "prompt.txt").write_text(prompt, encoding="utf-8", newline="")
     started, t0 = now(), time.monotonic()
 
     def record(out: str, err: str, code: int | None) -> LlmCall:

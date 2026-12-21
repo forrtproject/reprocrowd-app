@@ -791,9 +791,10 @@ def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monk
     html = (root / "report.html").read_text(encoding="utf-8")
     assert link(html) is None and "is no longer in llm-calls/" in html
 
-    # Regenerating saves a new prompt and links it again, also when it holds carriage returns (text mode translates them on disk).
+    # Regenerating saves a new prompt and links it again, also when it holds carriage returns (written without newline translation).
     third = client.put(p + "/interpretation", json={"instructions": "line one\r\nline two\rthree"}).json()["interpretation"]
     assert link((root / "report.html").read_text(encoding="utf-8")) == f"llm-calls/{third['provenance']['llm_call_id']}/prompt.txt"
+    assert b"line one\r\nline two\rthree" in (root / f"llm-calls/{third['provenance']['llm_call_id']}/prompt.txt").read_bytes()
     assert client.get(p + "/interpretation/prompt").json()["instructions"] == "line one\r\nline two\rthree"
     fourth = client.put(p + "/interpretation", json={}).json()["interpretation"]
     assert link((root / "report.html").read_text(encoding="utf-8")) == f"llm-calls/{fourth['provenance']['llm_call_id']}/prompt.txt"

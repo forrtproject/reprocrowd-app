@@ -504,6 +504,29 @@ def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(clien
     assert s["status"] == "completed" and s["outcome"]["run_job"] != failed_job  # a fresh pair, now valid both times
 
 
+def test_resume_retries_invalid_first_run_with_clean_evidence(client, tmp_path):
+    """Even with no stray files or stale evidence (e.g. staged mode), resuming after outputs_invalid starts a new run."""
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    assert settle(client, url)["stage"] == "consent"
+    script = root / "analysis.py"
+    script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change="    _res.unlink()"))
+    client.post(url + ":sync")
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"]) == ("failed", "outputs_invalid"), s
+    failed_job = s["problem"]["data"]["job"]
+    (root / "scratch-first-run-done").unlink(missing_ok=True)
+    client.post(url + ":sync")
+    ev = client.get(url + "/evidence").json()
+    assert ev["stale"] == [] and ev["added_since_run"] == [] and ev["results_match_run"] is True
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["problem"]["code"]) == ("failed", "outputs_invalid"), s
+    assert s["problem"]["data"]["job"] != failed_job
+
+
 SECOND_RUN_DELETES = """
 import pathlib as _pl
 _marker = _pl.Path("scratch-first-run-done")
