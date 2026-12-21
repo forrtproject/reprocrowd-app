@@ -79,7 +79,9 @@ def _finite(x: float | None) -> float | None:
 # Relative tolerance says nothing about these: their size depends on the sample and the likelihood used.
 _CRITERION = re.compile(r"\b(?:AICc?|BIC|DIC|WAIC|Akaike|Bayesian information criterion|log[- ]?likelihood)\b", re.I)
 _BOUND_NOTE = "Numeric outputs need measured values. A bound or approximation is insufficient."
-_PERCENT = {"%", "percent", "per cent", "percentage"}
+# Percentage-point differences scale like percentages: a proportion of 0.115 is 11.5 points.
+_PERCENT = {"%", "percent", "per cent", "percentage", "percentage point", "percentage points", "percentage-point", "percentage-points",
+            "pp", "p.p.", "% points", "percent points"}
 
 
 def _threshold(text: str, st: CompareSettings) -> float:
