@@ -13,7 +13,8 @@ const STEP: Partial<Record<AutomationPlace, number>> = { inputs: 0, targets: 1, 
 const STAGES: Record<AutomationState["stage"], string> = {
   prerequisites: "checking the package", targets: "extracting targets", review: "targets ready", actions: "extracting the analysis plan",
   script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "checking the authors' code set-up",
-  mappings: "checking the mappings", consent: "ready to run", run: "running the analysis", report: "writing the report", done: "done",
+  mappings: "checking the mappings", consent: "ready to run", dependencies: "installing the packages the scripts need",
+  run: "running the analysis", report: "writing the report", done: "done",
 };
 const STATUS: Record<AutomationState["status"], [string, string]> = {
   running: ["running", "job-running"], paused: ["needs you", "warn-badge"], completed: ["completed", "ok-badge"],
@@ -83,10 +84,15 @@ export class AutomationPanel {
     const what = this.w.originalCode
       ? "runs the configured author scripts, including any approved repairs or ports, twice in the OS sandbox"
       : "runs the generated analysis script twice on this computer. The script can access files outside the package";
+    const need = (this.state?.problem?.data.packages ?? {}) as Partial<Record<"r" | "python", string[]>>;
+    const names = [...(need.r ?? []), ...(need.python ?? [])];
+    const install = atRun && names.length
+      ? `<p>First it installs what the scripts need and this computer doesn't have: ${names.map((n) => `<code>${esc(n)}</code>`).join(", ")}. They are downloaded from CRAN or PyPI and installed outside the sandbox, into the package's own library unless ⚙ Settings say otherwise.</p>`
+      : atRun ? "" : "<p>Before that, it installs any packages the scripts need and this computer doesn't have (downloaded from CRAN or PyPI, outside the sandbox).</p>";
     const text = atRun
-      ? `<p>The workflow is ready to run the analysis. It ${what}.</p><p>Only continue if you trust the inputs.</p>`
+      ? `<p>The workflow is ready to run the analysis. It ${what}.</p>${install}<p>Only continue if you trust the inputs.</p>`
       : `<p>The workflow uses the configured profiles and ends with the local report. Sharing and deposits stay with you.</p>
-         <p>When it reaches the analysis, it ${what}. Allow that now, or have it stop there and ask you.</p>`;
+         <p>When it reaches the analysis, it ${what}.</p>${install}<p>Allow that now, or have it stop there and ask you.</p>`;
     const choice = await choose("Automated workflow", text, atRun
       ? [["cancel", "Cancel"], ["run", "Allow and run", "primary"]] // the run itself: local, no provider
       : [["cancel", "Cancel"], ["ask", "Ask before running", "llm-action"], ["run", "Allow running", "primary llm-action"]]);
@@ -129,7 +135,8 @@ export class AutomationPanel {
     const off = this.busy || inputsBusy ? "disabled" : "";
     if (s?.status === "running") {
       const job = s.job ? ` <span class="muted small">job ${esc(s.job)}</span>` : "";
-      const where = s.stage === "codegen" ? 4 : s.stage === "run" ? 5 : undefined;
+      // the installation shows in the Run step, or for the authors' code in the Original code step
+      const where = s.stage === "codegen" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
       return `<div class="card auto-card" id="auto-card">${head}
         <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
         <div class="auto-actions">${where !== undefined ? `<button id="auto-show">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
