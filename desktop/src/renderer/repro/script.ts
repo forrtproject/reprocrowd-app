@@ -121,7 +121,7 @@ export class ScriptStep implements Step {
 }
 
 const EMPTY_SPEC = {
-  schema_version: "1.4", author_root: "inputs", staged_paths: {},
+  schema_version: "1.5", author_root: "inputs", staged_paths: {},
   source_bundle: { license_info: { redistribution_allowed: "unknown" } },
   entrypoints: [], quarantine_preexisting: [], mappings: [], blockers: [], allow_localhost: false,
 };
@@ -628,7 +628,7 @@ function assistSummary(result: OriginalCodeAssistResult) {
   </div>`;
 }
 
-function scriptChoices(spec: OriginalCodeSpec, disabled: string) {
+export function scriptChoices(spec: OriginalCodeSpec, disabled: string) {
   if (!spec.entrypoints?.length) return '<p class="hint">No scripts configured.</p>';
   const enabled = new Set(spec.entrypoints.filter(e => e.enabled !== false).map(e => e.id));
   const quarantine = spec.quarantine_preexisting ?? [];
@@ -636,12 +636,16 @@ function scriptChoices(spec: OriginalCodeSpec, disabled: string) {
     <p class="hint">Every enabled script marked Required must succeed each time it runs for a positive verdict.</p>
     ${spec.entrypoints.map((e, i) => {
       const missing = e.depends_on?.filter(id => !enabled.has(id)) ?? [];
+      const prep = spec.preparation?.[e.id];
       return `<div class="oc-choice">
         <label><input type="checkbox" data-script="${i}" name="enabled" ${enabled.has(e.id) ? "checked" : ""} ${disabled}>
           <b>${esc(e.id)}</b> <code>${esc(e.path)}</code></label>
         <label><input type="checkbox" data-script="${i}" name="required" ${e.required !== false ? "checked" : ""}
           ${disabled || !enabled.has(e.id) ? "disabled" : ""}> Required</label>
         ${e.depends_on?.length ? `<div class="small muted">After ${esc(e.depends_on.join(", "))}</div>` : ""}
+        ${enabled.has(e.id) && prep?.supplied_to.some(id => enabled.has(id)) ? `<div class="small muted">
+          ${prep.failed_run ? "Preparation failed." : "An input needed for preparation is missing."}
+          The analysis uses the supplied data.${e.required !== false ? " This still counts as a failed required script." : ""}</div>` : ""}
         ${enabled.has(e.id) && missing.length ? `<div class="warn">Blocked until you enable ${esc(missing.join(", "))}.</div>` : ""}
       </div>`;
     }).join("")}

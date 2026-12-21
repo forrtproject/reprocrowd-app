@@ -62,7 +62,7 @@ ORIGINAL_CODE_DISCLAIMER = (
     "**Pilot record — unreviewed.** Made with ReproCrowd by running the authors' own code on their published data. "
     "The verdict records which reported results reproduced in one environment, disclosing any applied repairs, "
     "translations, result provenance, and blockers. It is not peer review, a certificate of the study's validity, or an endorsement.")
-VERDICT_POLICY = "reprocrowd-verdict/3"
+VERDICT_POLICY = "reprocrowd-verdict/4"
 
 OLD_POLICY_HINT = "update ReproCrowd, regenerate the report and submit the run again"
 MACHINE_LABEL = "Judged by AI"
@@ -559,7 +559,7 @@ def _implied(v: dict[str, Any]) -> str:
 
 def _verdict(v: Any, *, review: Any = None) -> dict[str, Any]:
     """The status and counts of verdict.json, refused unless they follow from its claims. Nothing else of it reaches the notes."""
-    if isinstance(v, dict) and v.get("policy") in ("reprocrowd-verdict/1", "reprocrowd-verdict/2"):
+    if isinstance(v, dict) and v.get("policy") in ("reprocrowd-verdict/1", "reprocrowd-verdict/2", "reprocrowd-verdict/3"):
         raise Refused(f"the archived `verdict.json` is out of date. Please {OLD_POLICY_HINT}")
     if not (isinstance(v, dict) and v.get("policy") == VERDICT_POLICY and _follows(v, review)):
         raise Refused("the archived `verdict.json` has values this repository doesn't accept")

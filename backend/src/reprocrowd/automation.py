@@ -661,21 +661,38 @@ class _Pass:
         if not (scan.executable_entrypoints or scan.unsupported_language_files or (spec and spec.entrypoints)):
             raise _pause("original_code_setup_required", "Add the authors' scripts or syntax to the inputs.", place="inputs")
         translate = set(discovery.translation_candidates(scan))
+        native = [e for e in scan.executable_entrypoints if e.path not in translate]
         if spec is None:
             # Give unavailable native runners the same starting point as syntax with no runner.
-            native = [e for e in scan.executable_entrypoints if e.path not in translate]
             spec = original_code.save_spec(self.pkg, OriginalCodeSpec(
                 source_bundle={}, author_root=scan.author_root_candidates[0], entrypoints=native,
                 quarantine_preexisting=scan.preexisting_outputs))
+        else:
+            # Respect a person's disabled scripts when filling in the pipeline.
+            staged = original_code.staging_map(self.pkg, spec)
+            disabled = {original_code.resolve_script(staged, e) for e in spec.entrypoints if not e.enabled}
+            native = [e for e in native if e.path not in disabled]
         enabled = [e for e in spec.entrypoints if e.enabled]
         unmapped = targets.keys() - {m.target_id for m in spec.mappings}
         untranslated = translate - {e.ported_from for e in enabled}
         need_setup = not enabled or bool(unmapped or untranslated)
         feedback = original_code_agent.RunFeedback()
         setup_rounds = mapping_rounds = 0
+        fallback = {}
         while True:
             reuse = feedback.job if feedback.mapping_only else None
-            if need_setup or feedback.job:
+            if feedback.job and not reuse and setup_rounds >= MAX_ASSISTS:
+                # Retry once in clean workspaces. Never use a partial file left by a failed producer.
+                prior = feedback.job
+                if fallback or prior.result.snapshot != evidence.snapshot(self.pkg):
+                    break
+                fallback = dict.fromkeys(feedback.failed_preparation, prior.id)
+                if not fallback:
+                    break
+                self.state.warnings.append(
+                    "Preparation failed. Retrying in fresh workspaces. An analysis can use the authors’ supplied copies "
+                    "only if they include every file it needs from the failed script.")
+            elif need_setup or feedback.job:
                 feedback.unavailable = self.install_warnings
                 opts = self.state.options
                 assistant = self.start_job("mappings" if reuse else "setup", lambda: original_code_agent.start(
@@ -707,8 +724,12 @@ class _Pass:
                     if feedback.rejected and (mapping_rounds < MAX_MAPPING_ROUNDS if reuse else setup_rounds < MAX_ASSISTS):
                         continue
                     self.state.warnings.append("The setup assistant made no further changes. Some scripts or extractions remain unresolved.")
+                    if not reuse:
+                        setup_rounds = MAX_ASSISTS
+                        continue
                     break
             if not reuse:
+                spec = original_code.save_spec(self.pkg, spec, available=native, failed=fallback)
                 self.dependencies(self.consent())
             job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True, reuse=reuse))
             if job.status in ("cancelled", "interrupted"):
@@ -724,7 +745,7 @@ class _Pass:
             current.rejected = feedback.rejected
             current.ai_ports = feedback.ai_ports
             feedback = current
-            if not current.mapping_only and job.status == "succeeded" and setup_rounds >= MAX_ASSISTS:
+            if not current.mapping_only and job.status == "succeeded" and setup_rounds >= MAX_ASSISTS and not current.failed_preparation:
                 # Optional scripts may still have failed. Give the surviving outputs their own mapping budget.
                 if not reuse:
                     self.state.warnings.append("A script still failed after the setup assistant reached its limit.")
@@ -738,6 +759,7 @@ class _Pass:
             elif not current.failures or setup_rounds >= MAX_ASSISTS:
                 if current.failures:
                     self.state.warnings.append(f"Reached the limit of {MAX_ASSISTS} setup assistant calls. Some scripts still failed.")
+                    continue
                 return job
         if feedback.job.status == "succeeded" and feedback.unread:
             n = len(feedback.unread)

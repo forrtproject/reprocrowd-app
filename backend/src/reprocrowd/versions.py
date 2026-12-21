@@ -57,11 +57,11 @@ READERS: dict[str, dict[str, Reader]] = {
     "datapackage": {"1.0": _datapackage_1_0},
     "comparison": {v: lambda data: SCHEMAS["comparison"].model.model_validate({**data, "schema_version": "1.2"}) for v in ("1.0", "1.1")},
     "original-code": {v: lambda data: SCHEMAS["original-code"].model.model_validate(
-        {**data, "schema_version": "1.4"}, context={"stored": True}) for v in ("1.0", "1.1", "1.2", "1.3")},
+        {**data, "schema_version": "1.5"}, context={"stored": True}) for v in ("1.0", "1.1", "1.2", "1.3", "1.4")},
     "attestations": {"1.0": lambda data: SCHEMAS["attestations"].model.model_validate({**data, "schema_version": "1.1"})},
     # Historical report artifacts are shown verbatim with their archived HTML. Validation uses
     # their bundled JSON Schemas. Never reinterpret an old grade under the current policy.
-    "verdict": {v: RootModel[dict[str, Any]].model_validate for v in ("1.0", "2.0")},
+    "verdict": {v: RootModel[dict[str, Any]].model_validate for v in ("1.0", "2.0", "2.1")},
     "other-track": {"1": RootModel[dict[str, Any]].model_validate},
     **{name: {"1.1": _read_vetting(name, legacy=True), "1.2": _read_vetting(name, legacy=False)}
        for name in ("llm-call", "targets", "actions")},

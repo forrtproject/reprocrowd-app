@@ -282,7 +282,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "analysis_plan.json: load steps (one per used data input), the enabled actions, the results step.",
+  "description": "analysis_plan.json: load steps, enabled actions and the results step.",
   "properties": {
     "schema_version": {
       "const": "1.1",
