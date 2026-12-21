@@ -1017,13 +1017,14 @@ def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
     _auto_report(_auto_drive(pkg, body))
 
 
-def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, llm_profile, llm_model, agent_profile, agent_model) -> dict:
+def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, llm_profile, llm_model, agent_profile, agent_model, max_revisions) -> dict:
     return {"action": action, "mode": mode, "allow_execution": allow_execution, "extraction": extraction, "template": template,
-            "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model}
+            "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model, "max_revisions": max_revisions}
 
 
+_REVISION_HELP = "Recreation only. Maximum informed revisions after the first report (default 2 for new passes, 0 to disable)."
 _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
-              "Recreation may correct the generated script once and repeat both runs. "
+              "Recreation may correct the script once before comparison, then revise it after seeing the results. "
               "Computational may apply unreviewed AI repairs and translations and install their dependencies. "
               "Without OS isolation, staged code can still access files on this computer.")
 
@@ -1033,21 +1034,23 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
                      allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                      extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
                      template: Optional[str] = typer.Option(None, help="master-script template for a new script (default python)"),
+                     max_revisions: Optional[int] = typer.Option(None, min=0, help=_REVISION_HELP),
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Start the automated workflow on a package that has its paper (parsed) and inputs."""
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model), follow_)
+    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model, max_revisions), follow_)
 
 
 @auto.command("resume")
 def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                       extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
+                      max_revisions: Optional[int] = typer.Option(None, min=0, help=_REVISION_HELP),
                       agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                       follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
-    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model), follow_)
+    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model, max_revisions), follow_)
 
 
 @auto.command("status")
@@ -1220,6 +1223,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
               only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
               extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
+              max_revisions: Optional[int] = typer.Option(None, min=0, help=_REVISION_HELP),
               agent_profile: Optional[str] = None, agent_model: Optional[str] = None):
     """Run chosen checks or the saved execution workflows. Descriptive needs explicit opt-in on each invocation.
     Reuses current results. Exit 3 on pauses, 1 on failures, 2 if unreachable."""
@@ -1231,7 +1235,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
         raise typer.BadParameter(CHECK_HELP)
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model)
+    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model, max_revisions)
     tracks = (only,) if only else None
     if check:
         descriptive = "descriptive" in check

@@ -145,6 +145,16 @@ def record_agent_start(pkg: Package, job: str, *, allow_exec: bool, blinding: Bl
         _save(pkg, f)
 
 
+def record_revision(pkg: Package, agent: AgentJob, rationale: str, changes: list[RevisionChange]) -> None:
+    """Record the finished editor and its validated rationale together. Rejected proposals stay local jobs."""
+    with pkg.locked():
+        f = load(pkg)
+        a = _joining(f)
+        a.agent_jobs.append(agent)
+        a.rationale, a.changes, a.rationale_recorded_at = rationale, changes, now()
+        _save(pkg, f)
+
+
 def record_agent_end(pkg: Package, job: str, status: str) -> None:
     from . import evidence
 
@@ -338,7 +348,7 @@ def _freeze(pkg: Package, f: AttemptsFile, first: Attempt, reason: str, run: Att
         first.edited_outside_agent = None if ran is None else all(ran != j.scripts_after for j in done)
 
 
-def _check_changes(pkg: Package, changes: list[RevisionChange]) -> None:
+def check_changes(pkg: Package, changes: list[RevisionChange]) -> None:
     from .run import frozen_targets
 
     try:
@@ -359,7 +369,7 @@ def open_revision(pkg: Package, rationale: str | None, changes: list[RevisionCha
     """Open the next informed revision (freezing an open first attempt as it stands), with its rationale."""
     if not applies(pkg):
         raise conflict("track_mismatch", "attempts are recorded for recreation packages")
-    _check_changes(pkg, changes)
+    check_changes(pkg, changes)
     with pkg.locked():
         jobs.ensure_idle(pkg)
         f = load(pkg) or _new_file(pkg)
@@ -376,7 +386,7 @@ def open_revision(pkg: Package, rationale: str | None, changes: list[RevisionCha
 def set_rationale(pkg: Package, number: int, rationale: str | None, changes: list[RevisionChange]) -> Attempt:
     if not applies(pkg):
         raise conflict("track_mismatch", "attempts are recorded for recreation packages")
-    _check_changes(pkg, changes)
+    check_changes(pkg, changes)
     with pkg.locked():
         f = load(pkg)
         a = next((a for a in (f.attempts if f else []) if a.number == number), None)

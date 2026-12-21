@@ -47,12 +47,14 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 <p class="prose data-start">{{ data_start }}</p>
 <p class="src-note">Deterministic comparison · <code>comparison.json</code> · policy {{ cmp.policy }} · rounding mode {{ cmp.rounding_mode }}</p>
 <div class="headline"><div>
-<p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} selected results compared automatically match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
+{% if attempts and attempts.revisions %}<p class="verdict-line">{{ attempts.headline }}</p>
+<p>The first attempt measures what the description alone supports. The comparison below uses the latest revision. <a href="#attempts">Review changes and departures.</a></p>
+{% endif %}<p class="{{ 'prose' if attempts and attempts.revisions else 'verdict-line' }}">{% if numeric %}{{ n_match }} of {{ numeric }} selected results compared automatically match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
 {{ cov.scope() }}
 <p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}. Text comparisons ignore case and extra whitespace. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }}% of the printed value (exploratory tolerance; does not count as a match).{% else %}Deviations above {{ settings.threshold }}% are flagged.{% endif %}</p>
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
-{% if attempts %}<li>{{ attempts.headline }} <a href="#attempts">See the attempts.</a></li>{% endif %}
+{% if attempts and not attempts.revisions %}<li>{{ attempts.headline }} <a href="#attempts">See the attempts.</a></li>{% endif %}
 {% if evidence.track == "recreation" %}<li>The app compared the submitted values with their targets. It records no human confirmation that each value belongs to the right target.</li>{% endif %}
 <li>{% if cmp.output_errors %}<span class="warn"><code>outputs/results.json</code> does not have the required format</span> (see below).{% else %}<code>outputs/results.json</code> has the required format.{% endif %}</li>
 <li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}.</li>

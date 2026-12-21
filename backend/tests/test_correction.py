@@ -118,13 +118,16 @@ def test_absent_data_and_disagreement_do_not_trigger_correction(client, tmp_path
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed" and state["outcome"]["matched"] < 3, state
-    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
+    # Both can prompt an informed edit. Here the agent leaves the script unchanged.
+    assert "correction" not in state["jobs"] and len(state["revision_jobs"]) == 1
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded"), ("codegen", "succeeded")]
+    assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == 1
 
 
 def test_readable_withheld_value_skips_correction_and_reports(client, tmp_path):
     url = setup(client, tmp_path, "null")
     (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
-    post(client, url, action="start", allow_execution=True)
+    post(client, url, action="start", allow_execution=True, max_revisions=0)
     state = settle(client, url)
     assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
     assert any("Skipped the correction" in w for w in state["warnings"])
@@ -146,7 +149,7 @@ def test_resume_between_run_and_report_reuses_current_results(client, tmp_path, 
 
     with monkeypatch.context() as patch:
         patch.setattr(automation._Pass, "report", interrupt)
-        post(client, url, action="start", allow_execution=True)
+        post(client, url, action="start", allow_execution=True, max_revisions=0)
         stopped = settle(client, url)
     assert stopped["status"] == "interrupted" and stopped["stage"] == "run"
     before = job_types(client, url)
@@ -222,7 +225,7 @@ def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch, m
         return start(pkg, **kwargs)
 
     monkeypatch.setattr(codegen, "start", pause)
-    post(client, url, action="start", allow_execution=True)
+    post(client, url, action="start", allow_execution=True, max_revisions=0)
     state = settle(client, url)
     assert state["stage"] == "correction" and state["problem"]["code"] == "model_missing", state
     monkeypatch.setattr(codegen, "start", start)

@@ -954,6 +954,7 @@ export interface AutomationOutcome {
   unmapped: string[]; not_extracted: { target_id: string; entrypoint: string | null; artifact_relpath: string | null }[]; hint: string | null;
 }
 export interface AutomationOptions {
+  max_revisions?: number;
   extraction?: string | null;
   template?: string | null;
   llm_profile?: string | null;
@@ -962,11 +963,12 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "5";
+  schema_version: "6";
+  revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;
-  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
+  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
   track: PackageTrack | null;
   options: AutomationOptions;
   job: string | null;

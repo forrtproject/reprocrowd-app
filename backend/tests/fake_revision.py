@@ -1,0 +1,46 @@
+"""Offline agent for the synthetic group-means fixture."""
+import json
+import re
+import sys
+from pathlib import Path
+
+mode = sys.argv[1]
+prompt = sys.stdin.read()
+master = Path("analysis.py")
+script = Path(__file__).with_name("scenario_analysis.py").read_text()
+reversed_order = script.replace('means["A"] - means["B"]', 'means["B"] - means["A"]')
+alternate = script.replace('row["rt"]', 'row["other"]')
+if "# RC_REVISION:" not in prompt:
+    assert "first, blinded attempt" in prompt
+    master.write_text(reversed_order if mode == "local" else alternate)
+else:
+    assert "Bash" not in str(sys.argv) and "Welch" in prompt and "back-solve" in prompt
+    assert "Computed group means" in Path(re.search(r"previous run log (jobs/\S+)\.", prompt)[1]).read_text()
+    assert "Compute group means" in Path("extractions/ex-scenario-jats.json").read_text()
+    history = json.loads(Path("attempts.json").read_text())["attempts"]
+    assert history[0]["frozen"]
+    rows = json.loads(Path("comparison.json").read_text())["rows"]
+    assert all(r["expected_text"] and r["reproduced_text"] for r in rows[:2]) and rows[2]["cells"]
+    pending = [r["target"] for r in rows if r["status"] == "deviation"]
+    assert json.dumps(pending) in prompt and pending
+    change = {"basis": "ambiguity", "note": "The input has two measures. Only rt has the reported units.",
+              "targets": ["T001", "T002", "T003"], "refs": [{"extraction": "ex-scenario-jats", "id": "sec2.p1.s1"}]}
+    if mode == "local" or len(history) > 1:
+        assert pending == ["T002"]
+        change.update(basis="correction", targets=pending, note="The reported contrast names A first. Reverse the subtraction.")
+    elif mode == "two":
+        script = reversed_order
+        change["targets"] = ["T001", "T003"]
+    elif mode == "same":
+        script = alternate.replace("mean(values)", "sum(values) / len(values)")
+        change.update(basis="departure", note="Explicit aggregation instead of the stated estimator.")
+    elif mode == "literal":
+        script = script.replace('means["A"],', '512.400,')
+    elif mode == "uncited":
+        change["refs"] = []
+    elif mode == "noop":
+        script = master.read_text()
+    if mode != "missing":
+        script += "\n# RC_REVISION: " + json.dumps({"rationale": change["note"], "changes": [change]}) + "\n"
+    master.write_text(script)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Done."}))

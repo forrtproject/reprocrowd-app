@@ -85,6 +85,9 @@ def _load(pkg: Package) -> AutomationState | None:
         record = pkg.read_json(FILE)
         if isinstance(record, dict) and record.get("schema_version") in _OLDER:
             record["schema_version"] = _CURRENT
+            # Earlier passes never requested informed editing.
+            if isinstance(record.setdefault("options", {}), dict):
+                record["options"]["max_revisions"] = 0
         return AutomationState.model_validate(record)
     except (ValueError, ApiError):
         return None
@@ -248,6 +251,8 @@ class _Pass:
                 if stage == "correction":
                     # The next run must be fresh even if the agent leaves the script unchanged.
                     self.state.jobs.pop("run", None)
+                if stage == "revision":
+                    self.state.revision_jobs.append(job)
                 self.state.jobs[stage] = job
             _save(self.pkg, self.state)
 
@@ -368,8 +373,9 @@ class _Pass:
             what = ("the authors' code twice per attempt, including AI repairs and translations without human review. "
                     "This may install further dependencies outside the sandbox. Without OS isolation, staged code can read other files"
                     if self.state.track == "original_code" else
-                    "the generated analysis twice. After one blinded correction the workflow may install new dependencies "
-                    "outside the sandbox and repeat both runs")
+                    "the generated analysis twice. The agent may make one blinded correction. "
+                    f"The limit on informed revisions after comparison is {self.state.options.max_revisions}. "
+                    "Each change can install new dependencies outside the sandbox and repeat both runs")
             names = [*need.install["r"], *need.install["python"]]
             install = (f"install the {'package' if len(names) == 1 else 'packages'} the scripts need and this computer doesn't have "
                        f"({', '.join(names)}; downloaded, outside the sandbox), then " if names else "")
@@ -425,7 +431,7 @@ class _Pass:
         ev = evidence.get(self.pkg)
         return latest if ev.results_match_run and ev.stale_reason is None and not ev.stale and not ev.added_since_run else None
 
-    def report(self, run_job: Job) -> None:
+    def report(self, run_job: Job) -> dict[str, int]:
         self.check_cancel()
         self.stage("report")
         out = report.write_report(self.pkg, CompareSettings())
@@ -448,7 +454,10 @@ class _Pass:
                 outcome.hint = ("Some targets have no results, so the verdict can't check them. Add or correct their extraction mappings, or "
                                 "make the scripts write the mapped files (step 4 and 5, or rc original-code set), then run again: "
                                 f"rc automation start {self.pkg.id} --allow-execution")
+        if (summary := out.get("attempts")) and summary.revisions:
+            outcome.headline = summary.headline
         self.state.outcome = outcome
+        return out.get("summary", {})
 
     # ----- track B: recreation -----
 
@@ -478,6 +487,32 @@ class _Pass:
                 self.state.warnings.append("Skipped the correction because the agent could see a withheld value.")
             else:
                 job = self.recreation_run(tpl)
+        while self.recreation_report(job):
+            self.code(tpl, revise=job)
+            self.check_cancel()
+            if not any(j.job == self.state.jobs["revision"] for j in attempts.load(self.pkg).attempts[-1].agent_jobs):
+                return  # the editor found no defensible change
+            job = self.recreation_run(tpl)
+
+    def needs_revision(self, counts: dict[str, int]) -> bool:
+        """Count applied edits from this pass, including one resumed between editing and running."""
+        if self.state.track != "recreation" or not self.state.options.max_revisions:
+            return False
+        if not (counts.get("deviation") or counts.get("missing")):
+            return False
+        if not self.state.revision_jobs:
+            return True
+        history = attempts.load(self.pkg).attempts
+        applied = {j.job for a in history for j in a.agent_jobs if j.job in self.state.revision_jobs}
+        if len(applied) >= self.state.options.max_revisions:
+            return False
+        last = self.state.revision_jobs[-1]
+        if last not in applied:
+            return jobs.load(self.pkg, last).status != "succeeded"  # retry a failed or cancelled editor, never a no-op
+        before, after = history[-2].outcome, history[-1].outcome
+        return not before or not after or before.statuses != after.statuses
+
+    def recreation_report(self, job: Job) -> bool:
         if job.status != "succeeded":
             hints = [h.model_dump() for h in (job.result.failure_hints if job.result and job.result.type == "run" else [])]
             raise _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}.", status="failed", place="run",
@@ -494,7 +529,7 @@ class _Pass:
             raise _pause("outputs_invalid", "The run did not record a valid outputs/results.json.", status="failed", place="run", job=job.id)
         if res.output_errors:
             raise _pause("outputs_invalid", "outputs/results.json doesn't match the targets.", status="failed", place="run", job=job.id, errors=res.output_errors)
-        self.report(job)
+        return self.needs_revision(self.report(job))
 
     def recreation_run(self, tpl: scripts.Template) -> Job:
         self.stage("consent")
@@ -507,7 +542,7 @@ class _Pass:
                     raise _pause("script_stale", "The targets or analysis plan changed during code generation, or template files are missing. "
                                  "Review the script before running.", place="script", missing=missing,
                                  targets_changed=targets_changed, plan_changed=plan_changed)
-                return run.start(self.pkg, runs=2, diagnostics="correction" not in self.state.jobs)
+                return run.start(self.pkg, runs=2, diagnostics="correction" not in self.state.jobs and not self.state.revision_jobs)
 
         return self.start_job("run", launch)
 
@@ -565,8 +600,8 @@ class _Pass:
         stale_targets = frozen is None or target_set_sha256(frozen.results) != target_set_sha256(targets)
         return self.missing_template_files(tpl), stale_targets, plan is None or plan.steps != scripts.resolve_plan(self.pkg).steps
 
-    def code(self, tpl: scripts.Template, *, correction: str | None = None) -> None:
-        if correction is None:
+    def code(self, tpl: scripts.Template, *, correction: str | None = None, revise: Job | None = None) -> None:
+        if correction is None and not revise:
             if jid := self.state.jobs.get("correction"):
                 # The original script was already free of TODOs. A failed editor can also leave partial edits.
                 previous = jobs.load(self.pkg, jid)
@@ -581,7 +616,7 @@ class _Pass:
             if "correction" in self.state.jobs:
                 raise _pause("todo_remaining", "The correction left unimplemented steps. Finish them before resuming.",
                              status="failed", place="codegen")
-        stage = "correction" if correction is not None else "codegen"
+        stage = "revision" if revise else "correction" if correction is not None else "codegen"
         self.stage(stage)
 
         def launch() -> Job:
@@ -589,7 +624,7 @@ class _Pass:
             with self.pkg.locked():
                 opts = self.state.options
                 return codegen.start(self.pkg, profile=opts.agent_profile, allow_exec=False, instructions="",
-                                     model=opts.agent_model, correction=correction, preview_warnings=self.state.warnings)
+                                     model=opts.agent_model, correction=correction, preview_warnings=self.state.warnings, revise=revise)
 
         try:
             job = self.start_job(stage, launch)

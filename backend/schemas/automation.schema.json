@@ -5,6 +5,13 @@
   "$defs": {
     "AutomationOptions": {
       "properties": {
+        "max_revisions": {
+          "default": 2,
+          "description": "Recreation: maximum informed revisions after the first report (0 disables them)",
+          "minimum": 0,
+          "title": "Max Revisions",
+          "type": "integer"
+        },
         "extraction": {
           "anyOf": [
             {
@@ -341,10 +348,18 @@
   },
   "properties": {
     "schema_version": {
-      "const": "5",
-      "default": "5",
+      "const": "6",
+      "default": "6",
       "title": "Schema Version",
       "type": "string"
+    },
+    "revision_jobs": {
+      "description": "Recreation: informed editing jobs launched by this pass, in order",
+      "items": {
+        "type": "string"
+      },
+      "title": "Revision Jobs",
+      "type": "array"
     },
     "installed_packages": {
       "additionalProperties": {
@@ -386,6 +401,7 @@
         "script",
         "codegen",
         "correction",
+        "revision",
         "setup",
         "mappings",
         "consent",

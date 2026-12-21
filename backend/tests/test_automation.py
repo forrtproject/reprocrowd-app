@@ -837,10 +837,11 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     runner = CliRunner()
     r = runner.invoke(cli.app, ["automation", "status", pid])
     assert r.exit_code == 1 and r.stdout.strip() == "null" and "no automated workflow" in r.stderr
-    r = runner.invoke(cli.app, ["automation", "start", pid, "--mode", "review-targets"])
+    r = runner.invoke(cli.app, ["automation", "start", pid, "--mode", "review-targets", "--max-revisions", "0"])
     assert r.exit_code == 3, r.output
     state = json.loads(r.stdout)
     assert (state["status"], state["problem"]["code"]) == ("paused", "targets_review")
+    assert state["options"]["max_revisions"] == 0
     assert "next: Review: rc target list" in r.stderr
     r = runner.invoke(cli.app, ["automation", "start", pid])
     assert r.exit_code == 1 and "automation_paused" in r.stderr
@@ -868,3 +869,4 @@ def test_older_state_records_still_read_as_stopped(tmp_path, version):
     pkg = SimpleNamespace(path=lambda rel: tmp_path / rel, read_json=lambda rel: json.loads((tmp_path / rel).read_text()))
     state = automation.status(pkg)
     assert state is not None and (state.status, state.stage, state.problem.code) == ("failed", "dependencies", "dependency_install_failed")
+    assert state.options.max_revisions == 0 and state.revision_jobs == []

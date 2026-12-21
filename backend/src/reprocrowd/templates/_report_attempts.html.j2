@@ -27,7 +27,7 @@ attempts_file (AttemptsFile), attempts_blinding (the first attempt's weakest age
 {% endfor %}</tbody></table>{% elif attempts.revisions and first_rec.outcome %}<p>No result changed its status between the first attempt and the latest.</p>{% endif %}
 {% for a in attempts_file.attempts if a.kind == "revision" and (a.changes or (a.outcome and a.outcome.script_diff)) %}
 <div class="ep"><h4>Revision {{ a.number - 1 }}</h4>
-{% if a.changes %}<ul>{% for ch in a.changes %}<li><b>{{ basis_labels[ch.basis]|capitalize }}</b>{% if ch.targets %} · {{ rm.tid_links(ch.targets) }}{% endif %}: {{ ch.note }}{% if ch.refs %} · source {% for ref in ch.refs %}<code>{{ ref.id }}</code> ({{ ref.extraction }}){{ ", " if not loop.last }}{% endfor %}{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if a.changes %}<ul>{% for ch in a.changes %}<li><b{% if ch.basis == "departure" %} class="warn"{% endif %}>{{ basis_labels[ch.basis]|capitalize }}</b>{% if ch.targets %} · {{ rm.tid_links(ch.targets) }}{% endif %}: {{ ch.note }}{% if ch.refs %} · source {% for ref in ch.refs %}<code>{{ ref.id }}</code> ({{ ref.extraction }}){{ ", " if not loop.last }}{% endfor %}{% endif %}</li>{% endfor %}</ul>{% endif %}
 {% if a.outcome and a.outcome.script_diff %}<details class="print-collapse"><summary>Code changes from the attempt before{% if a.outcome.script_diff_truncated %} (shortened){% endif %}</summary><pre class="diff">{{ a.outcome.script_diff }}</pre></details>{% endif %}
 </div>
 {% endfor %}
