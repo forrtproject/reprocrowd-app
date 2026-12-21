@@ -15,7 +15,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
-from .compare import _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared, target_exponent, unbracket, undecided, unit_ambiguous
+from .compare import (SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
+                      reverse_number, table_direction_notes, target_exponent, unbracket, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
@@ -292,7 +293,10 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
                 missing = True
             elif cell.status == "match":
                 p = parse_printed(cell.printed, cell.comparator)
-                numeric.append(numeric_basis(p.value, reproduced_decimal(raw), p.comparator or "=", cell.quantum))
+                value = reproduced_decimal(raw)
+                if layout and (address := layout.address(i - row_off, j - col_off)) and address.reversed_contrast:
+                    value = value.copy_negate()
+                numeric.append(numeric_basis(p.value, value, p.comparator or "=", cell.quantum))
     bound = "bound_satisfied" in numeric
     if nothing_compared(cells):
         return NOTHING_COMPARED, "missing", None, False
@@ -671,6 +675,14 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
         reason = f"{reason} {not_produced_text(row.not_produced, (row.total or 0) + row.not_produced).capitalize()}."
     if derivation and d.status != "unverifiable_blocked":
         reason = f"{reason} Derived from the authors' output: {derivation}."
+    if row and d.tier >= 7:
+        notes = table_direction_notes(row.cells)
+        if m and m.reversed_contrast:
+            notes.append(m.reversed_contrast.note)
+        elif t.type == "number" and SIGN_NOTE in (row.note or ""):
+            notes.append(SIGN_NOTE)
+        if notes:
+            reason = " ".join([reason, *notes])
     if suggestion:
         reason = f"{reason} Suggested by the assistant, not reviewed: {suggestion.code} ({public_text(c.pkg, suggestion.detail)})."
     judge: Judgement | None = None
@@ -789,9 +801,17 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
             if earlier:
                 first = {e["id"]: EntrypointRunRecord.model_validate(e) for e in runs[0]["entrypoints"]}
                 recovered = {target: first[step] for target, step in earlier.items()}
-            outputs = {o.id: o for o in found_outputs}
+            by_id = {t.id: t for t in targets}
+            for mapping in spec.mappings:
+                if mapping.target_id in extractions and extractions[mapping.target_id]["ok"]:
+                    if errors := original_code.contrast_errors(mapping, by_id.get(mapping.target_id)):
+                        raise ValueError(errors[0])
+            reversals = original_code.reversals(spec)
+            outputs = {o.id: reverse_number(o) if o.id in reversals else o for o in found_outputs}
             if pkg.path(RESULTS).is_file():  # never comparison.json, whose settings are the caller's
-                rows = {r.target: r for r in compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=layouts, trusted_intervals=True).rows}
+                comparison = compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=layouts,
+                                     trusted_intervals=True, reversals=reversals)
+                rows = {r.target: r for r in comparison.rows}
             confined = bool(runs) and all((r["isolation"] or {}).get("confined") is True for r in runs) and bool(result.isolation and result.isolation.confined)
         except (ApiError, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
             problem = f"The record of the latest run is missing or was changed: {public_text(pkg, (getattr(e, 'message', None) or str(e) or type(e).__name__).splitlines()[0])}."

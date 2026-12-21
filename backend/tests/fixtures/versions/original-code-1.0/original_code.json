@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0",
+  "author_root": "inputs/proj",
+  "staged_paths": {},
+  "source_bundle": {
+    "source_url": "https://example.org/r",
+    "bundle_fingerprint": "sha256:a5b523b289530bba8cc2484c641a754cf45e0bb2df2b5684a85c718c741583d6",
+    "license_info": {
+      "redistribution_allowed": "unknown"
+    },
+    "disclosures": []
+  },
+  "entrypoints": [
+    {
+      "id": "E01",
+      "path": "a.py",
+      "working_dir": ".",
+      "runner": "python_script",
+      "args": [],
+      "depends_on": [],
+      "produces_targets": [
+        "T001"
+      ],
+      "required": true,
+      "enabled": true
+    }
+  ],
+  "quarantine_preexisting": [],
+  "mappings": [
+    {
+      "target_id": "T001",
+      "entrypoint": "E01",
+      "artifact_relpath": "results.csv",
+      "kind": "csv_cell",
+      "selector": {
+        "row": 1,
+        "col": "value"
+      },
+      "specification_status": "same",
+      "uses_shipped_intermediate": false,
+      "author": "llm",
+      "outputs_seen": false,
+      "target_freeze_sha256": "sha256:26e37fdfec47460b11375bdc02ca699f50e96ebc9ee342d015ee62c576564341",
+      "mapping_fingerprint": "sha256:6c5ae155a1fc7f2fb732381b50fbeeb2366c30ed0df37fe320bba306c47bf580"
+    }
+  ],
+  "blockers": [],
+  "suggested_blockers": [],
+  "allow_localhost": false
+}

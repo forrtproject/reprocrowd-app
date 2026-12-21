@@ -139,9 +139,48 @@ def _html_cell(selector: Mapping) -> bool:
     return row is not _MISSING and col is not _MISSING
 
 
+_UNSIGNED_STATISTIC = r"(?:f stat(?:istic)?|p value|standard error|std err(?:or)?)"
+
+
+def _unsigned(*labels: object) -> bool:
+    """A signed declaration cannot override a known F statistic, p-value or standard error."""
+    for label in labels:
+        if isinstance(label, Mapping):
+            label = label.get("key", label.get("label"))
+        if not isinstance(label, str):
+            continue
+        words = re.sub(r"[\W_]+", " ", label.casefold()).strip()
+        if (words in {"p", "f", "se", "s e", "stderr", "pvalue", "statistic f", "test statistic f"}
+                or re.search(rf"\b{_UNSIGNED_STATISTIC}$", words)
+                or re.match(rf"{_UNSIGNED_STATISTIC}\b", words)
+                or re.search(r"(?:[,;:]\s*|\()(?:F|p|SE)\)?\s*$", label, re.I)):
+            return True
+    return False
+
+
+def _unsigned_selector(mapping: ExtractionMapping) -> bool:
+    selector = mapping.selector
+    if mapping.kind == "json_pointer":
+        pointer = selector.get("pointer")
+        return isinstance(pointer, str) and _unsigned(*pointer.split("/"))
+    if mapping.kind == "rds_path":
+        steps = selector.get("path", selector.get("steps"))
+        return isinstance(steps, list) and any(_unsigned(step, step.get("row"), step.get("col"))
+                                               for step in steps if isinstance(step, Mapping))
+    return _unsigned(_selector_axis(selector, "col"), _selector_axis(selector, "row"))
+
+
 def compatible(target: Target, mapping: ExtractionMapping) -> bool:
     """Can this selector produce the frozen target's shape? Actual values still need a run."""
     kind = mapping.kind
+    if rev := mapping.reversed_contrast:
+        if target.type != "number" or _unsigned(target.role, getattr(target, "description", ""), rev.code_label, rev.paper_wording):
+            return False
+        try:
+            if _unsigned_selector(mapping):
+                return False
+        except _ExtractionError:
+            return False
     if kind == "figure_file":
         return target.type == "figure"
     if kind == "categorical_predicate":
@@ -154,8 +193,17 @@ def compatible(target: Target, mapping: ExtractionMapping) -> bool:
         selector = TableCellsSelector.model_validate(mapping.selector)
         expected = [row[int(selector.omit_row_labels):] for row in target.expected[int(selector.omit_header):]]
         # a cell the code doesn't produce must be one the manuscript prints: leaving out a blank cell hides nothing and says nothing
-        return (any(cell.strip() for row in expected for cell in row) and list(map(len, selector.cells)) == list(map(len, expected))
-                and all(expected[x.row][x.col].strip() for x in selector.not_produced))
+        if (not any(cell.strip() for row in expected for cell in row) or list(map(len, selector.cells)) != list(map(len, expected))
+                or not all(expected[x.row][x.col].strip() for x in selector.not_produced)):
+            return False
+        for i, row in enumerate(selector.cells, int(selector.omit_header)):
+            for j, address in enumerate(row, int(selector.omit_row_labels)):
+                if address and (rev := address.reversed_contrast):
+                    header = target.expected[0][j] if i and j < len(target.expected[0]) else None
+                    label = target.expected[i][0] if j else None
+                    if _unsigned(address.col, address.row, header, label, rev.code_label, rev.paper_wording):
+                        return False
+        return True
     if kind in {"csv_table", "tsv_table", "xlsx_table"}:
         return target.type == "table"
     if kind == "html_table":

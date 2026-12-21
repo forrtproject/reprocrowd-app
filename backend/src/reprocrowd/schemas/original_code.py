@@ -200,7 +200,21 @@ class CellAddress(Model):
     col: Annotated[int, Field(strict=True, ge=0)] | str
 
 
+class ReversedContrast(Model):
+    """The two labels establish opposite directions. Only signed statistics can change sign.
+    For separate interval endpoints, select the code's upper bound for the paper's lower one and vice versa."""
+
+    code_label: str = Field(pattern=r"\S", max_length=250)
+    paper_wording: str = Field(pattern=r"\S", max_length=500)
+    statistic: Literal["estimate", "t", "z", "lower", "upper"]
+
+    @property
+    def note(self) -> str:
+        return f"The code prints this contrast the other way round ({self.code_label})."
+
+
 class TableCellAddress(CellAddress):
+    reversed_contrast: ReversedContrast | None = None
     parenthesized: StrictBool = False
 
 
@@ -244,6 +258,11 @@ class TableCellsSelector(DelimitedSelector):
                 raise ValueError(f"not_produced cell ({x.row}, {x.col}) is listed twice")
             seen.add((x.row, x.col))
         return self
+
+    def address(self, row: int, col: int) -> TableCellAddress | None:
+        if 0 <= row < len(self.cells) and 0 <= col < len(self.cells[row]):
+            return self.cells[row][col]
+        return None
 
     def excluded(self) -> dict[tuple[int, int], str]:
         """Manuscript position (header row and label column included) → reason, for every cell the code doesn't produce."""
@@ -442,6 +461,9 @@ def console_selections(kind: str, selector: dict[str, Any]) -> list[ConsoleSelec
     return found
 
 
+_NON_SCALAR_KINDS = ("csv_table", "tsv_table", "xlsx_table", "table_cells", "categorical_predicate", "figure_file")
+
+
 class ExtractionMapping(Model):
     """How to extract a target from an entrypoint's output using selectors or a fixed predicate."""
 
@@ -455,6 +477,7 @@ class ExtractionMapping(Model):
     artifact_relpath: str = Field(description="file the entrypoint writes, relative to the staged workspace")
     kind: ExtractionKind
     selector: dict[str, Any]
+    reversed_contrast: ReversedContrast | None = None
     unit: Literal["%", "proportion"] | None = None
     specification_status: Literal["same", "different"] = "same"
     specification_note: str | None = Field(default=None, description="required when the specification differs from the article's")
@@ -465,6 +488,18 @@ class ExtractionMapping(Model):
     confirmed_at: datetime | None = None
     target_freeze_sha256: str | None = Field(default=None, description="set by the server: the frozen targets the confirmation was given for")
     mapping_fingerprint: str | None = Field(default=None, description="set by the server: hash of everything a confirmation covers")
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
+        schema = handler(core_schema)
+        mapping = handler.resolve_ref_schema(schema)
+        mapping["allOf"] = [
+            {"if": {"properties": {"kind": {"enum": list(_NON_SCALAR_KINDS)}}},
+             "then": {"properties": {"reversed_contrast": {"type": "null"}}}},
+            {"if": {"properties": {"kind": {"const": "table_cells"}}},
+             "then": {"properties": {"selector": handler(TableCellsSelector.__pydantic_core_schema__)}}},
+        ]
+        return schema
 
     @field_validator("artifact_relpath")
     @classmethod
@@ -479,6 +514,8 @@ class ExtractionMapping(Model):
 
     @model_validator(mode="after")
     def _selector_and_specification(self):
+        if self.reversed_contrast and self.kind in _NON_SCALAR_KINDS:
+            raise ValueError("reversed_contrast belongs on a numeric mapping or individual table_cells addresses")
         if self.kind in SELECTOR_MODELS:
             SELECTOR_MODELS[self.kind].model_validate(self.selector)
         if self.specification_status == "different" and not (self.specification_note or "").strip():
@@ -525,7 +562,7 @@ class Blocker(Model):
 class OriginalCodeSpec(Model):
     """original_code.json"""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.2"] = "1.2"
     author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
     staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
     source_bundle: SourceBundle
