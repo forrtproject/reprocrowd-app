@@ -201,7 +201,14 @@ def test_tables():
     assert table(expected, change(1, 2, "<.001"))[1] == "missing"  # a bound, not a value
     assert table(expected, change(2, 2, "<.2"))[1] == "missing"
     assert table(expected, change(1, 0, None))[1] == "missing"  # a label
-    assert table(expected, change(1, 0, "z"))[1] == "deviation"
+    assert table(expected, change(1, 0, "z")) == (None, "match", "exact", True)  # a differing label is disclosed, not a failure
+    relabelled = change(1, 0, "z")
+    relabelled[2][1] = 99
+    assert table(expected, relabelled)[1] == "deviation"  # a wrong number still fails
+    decisions = [["", "M", "Decision"], ["a", "1.23", "reject"]]
+    assert table(decisions, [["", "M", "Decision"], ["a", 1.23, "reject"]])[1] == "match"
+    assert table(decisions, [["", "M", "Decision"], ["a", 1.23, "retain"]])[1] == "deviation"  # so does a text result
+    assert table(decisions, [["", "M", "Decision"], ["z", 1.23, "retain"]])[1] == "deviation"
     both = change(1, 1, None)
     both[2][1] = 99
     assert table(expected, both)[1] == "missing"  # incomplete comes before wrong
