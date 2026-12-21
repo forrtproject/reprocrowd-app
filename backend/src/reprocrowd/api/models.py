@@ -484,6 +484,8 @@ class RunCreate(Req):
     prompt: str | None = Field(default=None, description="custom prompt template; placeholders $document, $schema, $instructions (actions also $inputs, $targets)")
     profile: str | None = None
     model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
+    recipe: str | None = Field(default=None, description="name of a registered extraction recipe for this task, e.g. targets/coastal-island; "
+                                                         "default the task's default. A custom prompt takes the place of its prompt")
 
 
 class RunPatch(Req):

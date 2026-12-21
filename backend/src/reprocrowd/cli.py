@@ -449,12 +449,13 @@ def curation_commands(kind: str) -> typer.Typer:
             body["note"] = note
         out(call("POST", f"/packages/{pkg}/{kind}", body))
 
-    @t.command("generate", help=f"Extract {kind} with an LLM (default prompt unless --prompt-file).")
+    @t.command("generate", help=f"Extract {kind} with an LLM (the default recipe unless --recipe; its prompt unless --prompt-file).")
     def generate(pkg: str, extraction: str, section: list[str] = typer.Option([], help="section id, repeatable"),
                  item: list[str] = typer.Option([], help="sentence/figure/table id, repeatable"), instructions: str = "",
-                 prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"), profile: Optional[str] = None):
+                 prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"), profile: Optional[str] = None,
+                 recipe: Optional[str] = typer.Option(None, help=f"a registered recipe, e.g. {'targets/coastal-island' if kind == 'targets' else 'actions/mossy-lantern'}")):
         body = {"extraction": extraction, "scope": {"sections": section, "items": item}, "instructions": instructions,
-                "prompt": read_text(prompt_file), "profile": profile}
+                "prompt": read_text(prompt_file), "profile": profile} | ({"recipe": recipe} if recipe else {})
         out(call("POST", f"/packages/{pkg}/{kind}/runs", body, timeout=LLM_TIMEOUT))
 
     @t.command("edit", help="Change fields (LLM entries keep their original; restore undoes) or disable/enable.")

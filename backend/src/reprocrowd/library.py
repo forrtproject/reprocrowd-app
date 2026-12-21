@@ -244,9 +244,7 @@ class Workspace:
         default the default for targets.
         ``out``: the folder whose llm-calls/ gets the call's record. ``context``: what an action prompt shows besides the document
         (``recipes.extract.CONTEXT``). Nothing else is written; the result has the answer, the items read from it and those rejected."""
-        recipe = recipe if recipe is not None else recipes.DEFAULTS["targets"]
-        if recipe not in recipes.RECIPES:
-            raise not_found("recipe", recipe)
+        chosen = recipes.get(recipe if recipe is not None else recipes.DEFAULTS["targets"])
         if isinstance(document, Document):
             doc, name = document, name or "document"
         else:
@@ -261,7 +259,7 @@ class Workspace:
         folder = Path(out).expanduser()
         folder.mkdir(parents=True, exist_ok=True)
         with config.using(self.settings):
-            return run_recipe(recipes.RECIPES[recipe], doc, name, calls=folder, scope=extractions.Scope(list(sections), list(items)),
+            return run_recipe(chosen, doc, name, calls=folder, scope=extractions.Scope(list(sections), list(items)),
                               instructions=instructions, template=prompt, context=context, profile=profile, model=model)
 
 
@@ -401,9 +399,10 @@ class PackageHandle:
 
     @_changes
     def extract_targets(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
-                        prompt: str | None = None, profile: str | None = None, model: str | None = None) -> LlmRun:
-        """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model."""
-        return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model)
+                        prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
+        """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model. ``recipe``: a
+        registered recipe (``recipes.RECIPES``), default the default; one that groups targets adds its bundles too."""
+        return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe)
 
     @_changes
     def freeze_targets(self) -> ResultsSchema:
@@ -427,14 +426,14 @@ class PackageHandle:
 
     @_changes
     def extract_actions(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
-                        prompt: str | None = None, profile: str | None = None, model: str | None = None) -> LlmRun:
+                        prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
         """Extract the steps of the analysis, like ``extract_targets``. Calls a model."""
-        return self._extract("actions", extraction, sections, items, instructions, prompt, profile, model)
+        return self._extract("actions", extraction, sections, items, instructions, prompt, profile, model, recipe)
 
     def _extract(self, kind: str, extraction: str, sections: Sequence[str], items: Sequence[str], instructions: str, prompt: str | None,
-                 profile: str | None, model: str | None) -> LlmRun:
+                 profile: str | None, model: str | None, recipe: str | None) -> LlmRun:
         return curation.Curation(self._pkg, kind).generate(extraction, extractions.Scope(list(sections), list(items)), instructions=instructions,
-                                                           prompt=prompt, profile=profile, model=model)
+                                                           prompt=prompt, profile=profile, model=model, recipe=recipe)
 
     # ---------- the analysis ----------
 

@@ -278,6 +278,75 @@ class TargetLlmOutput(_LlmItem):
     targets: list[TargetLlmItem]
 
 
+# The nested answer format (recipe targets/coastal-island): findings as bundles holding their numbers, tables and figures apart.
+
+BundleKind = Literal["descriptive", "frequency", "comparison", "association", "model", "coefficient", "other"]
+NumberRole = Literal["point", "interval_lower", "interval_upper", "se", "sd", "min", "max", "n", "count", "percent", "statistic", "df",
+                     "p_value", "other"]
+
+
+class BundleLlmItem(_LlmItem):
+    """A finding in a nested answer, without what is in it."""
+
+    key: str = Field(min_length=1, description="B1, B2, … in order; used by parent and by the bundle of tables and figures")
+    parent: str | None = Field(default=None, description="key of the enclosing bundle; null at the top level")
+    kind: BundleKind
+    description: str = Field(min_length=1, description="what is estimated or tested, of which variable, in which group, sample or model")
+    measure: str | None = Field(default=None, description="what the point value is: mean, proportion, mean difference, odds ratio, regression coefficient, …")
+    method: str | None = Field(default=None, description="the test or estimator if the paper states it, e.g. paired t-test; otherwise null")
+    refs: list[str] = Field(min_length=1, description="ids in brackets the finding comes from")
+
+
+class NumberLlmItem(_LlmItem):
+    role: NumberRole
+    label: str | None = Field(default=None, description="only if needed: the statistic (t, F, chi2, z), the interval (95% CI, IQR), or what tells "
+                                                        "it apart from the bundle's other numbers with the same role")
+    expected: TargetValue = None
+    comparator: Comparator | None = None
+    decimals: int | None = None
+    unit: str | None = None
+    refs: list[str] = Field(default_factory=list, description="ids in brackets, only if other than the bundle's")
+
+
+class FindingLlmItem(_LlmItem):
+    expected: str
+    options: list[str] | None = Field(default=None, description="every answer the claim chooses among, the expected one verbatim among them")
+    refs: list[str] = Field(default_factory=list, description="ids in brackets, only if other than the bundle's")
+
+
+class NestedBundleLlmItem(BundleLlmItem):
+    numbers: list[NumberLlmItem] = Field(default_factory=list, description="the printed numbers of this finding; empty for a bundle that only groups others")
+    findings: list[FindingLlmItem] = Field(default_factory=list, description="checkable qualitative findings about it")
+
+
+class TableLlmItem(_LlmItem):
+    description: str
+    expected: list[list[str]] = Field(description="the rows of cell strings as printed, header row(s) included")
+    refs: list[str] = Field(min_length=1)
+    bundle: str | None = Field(default=None, description="key of the finding it belongs to; null if it stands on its own")
+
+
+class FigureLlmItem(_LlmItem):
+    description: str
+    refs: list[str] = Field(min_length=1)
+    bundle: str | None = Field(default=None, description="key of the finding it belongs to; null if it stands on its own")
+
+
+class TargetNestedLlmOutput(_LlmItem):
+    """Output format of the nested target-extraction prompt."""
+
+    bundles: list[NestedBundleLlmItem]
+    tables: list[TableLlmItem] = Field(default_factory=list)
+    figures: list[FigureLlmItem] = Field(default_factory=list)
+
+
+class BundledTargetLlmItem(TargetLlmItem):
+    """A target read from a nested answer: an item of the flat format, and where it sits. Not a format a model is asked for."""
+
+    bundle: str | None = Field(default=None, description="key of its bundle in the answer")
+    role: str | None = None
+
+
 class ActionLlmItem(_LlmItem):
     key: str = Field(description="A1, A2, … in order; used by depends_on")
     kind: Literal["transform", "analysis"]
