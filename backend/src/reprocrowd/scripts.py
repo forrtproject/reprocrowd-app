@@ -260,6 +260,13 @@ def current_template(pkg: Package) -> Template | None:
     return tpls.get(named.pop()) if len(named) == 1 else None
 
 
+def as_rendered(pkg: Package, code: dict[str, str]) -> bool:
+    """Whether the analysis code (``attempts.scripts`` of a snapshot) is the rendered template exactly: every generated file
+    unchanged and no other code."""
+    generated = {r.path: r.reprocrowd.generated_hash for r in pkg.load().by_kind("script")}
+    return bool(code) and code == generated
+
+
 def todo_status(pkg: Package, tpl: Template) -> TodoStatus:
     files = []
     for f in tpl.files:

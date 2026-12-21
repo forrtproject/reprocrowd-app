@@ -15,8 +15,9 @@ from unittest.mock import Mock, call
 import pytest
 from fastapi.testclient import TestClient
 
-from reprocrowd import automation, deps, jobs, llm, recipes
+from reprocrowd import attempts, automation, deps, evidence, jobs, llm, recipes
 from reprocrowd.errors import conflict
+from reprocrowd.package import Registry
 from reprocrowd.schemas.jobs import UnavailableDependency
 from test_original_code_e2e import cell, py, writes
 from test_original_code_stage1 import add_inputs, spec, target
@@ -90,6 +91,22 @@ def runs(client, url, kind):
 
 def job_types(client, url):
     return [(j["type"], j["status"]) for j in client.get(url + "/jobs").json()]
+
+
+@pytest.fixture
+def no_correction(monkeypatch):
+    """For checks of what stops a run: the agent's one correction turn would otherwise fix the code first."""
+    monkeypatch.setattr(automation._Pass, "correction_feedback", lambda self, job: None)
+
+def as_agent_output(client, url) -> None:
+    """Register the edited code and record it as the last coding agent's output, as if that agent had written the edit: the
+    automated workflow runs only code it produced. A stand-in for one fake agent mode per scenario."""
+    client.post(url + ":sync")
+    pkg = Registry().get(url.rsplit("/", 1)[1])
+    with pkg.locked():
+        f = attempts.load(pkg)
+        f.attempts[-1].agent_jobs[-1].scripts_after = attempts.scripts(evidence.snapshot(pkg))
+        attempts._save(pkg, f)
 
 
 # ---------- recreation ----------
@@ -419,6 +436,62 @@ def test_missing_and_edited_stale_script(client, tmp_path):
     assert job_types(client, other) == [("codegen", "succeeded"), ("codegen", "succeeded")]
 
 
+def test_code_edited_outside_the_workflow_is_neither_run_nor_overwritten(client, tmp_path):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    generated = (root / "analysis.py").read_text()
+    edited = generated + "\n# tuned by hand\n"
+    (root / "analysis.py").write_text(edited)
+    for action in ("resume", "start"):  # a new pass doesn't make it automatic again either
+        if action == "start":
+            assert client.delete(url + "/automation").status_code == 204
+        post(client, url, action=action, allow_execution=True)
+        s = settle(client, url)
+        assert (s["status"], s["stage"], s["problem"]["code"]) == ("paused", "script", "script_modified"), s
+        assert (root / "analysis.py").read_text() == edited and job_types(client, url) == [("codegen", "succeeded")]
+    # undone, it is the agent's output again: reused without new code generation
+    (root / "analysis.py").write_text(generated)
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
+
+
+def test_files_the_analysis_writes_are_products_not_edits_of_the_code(client, tmp_path):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    settle(client, url)
+    script = root / "analysis.py"
+    script.write_text(script.read_text() + '\nimport pathlib\npathlib.Path("Rplots.pdf").write_bytes(b"%PDF-1.4")\n')
+    as_agent_output(client, url)
+    post(client, url, action="resume", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    kinds = {r["path"]: r["reprocrowd"]["kind"] for r in client.get(url + "/manifest").json()["resources"]}
+    if (root / "Rplots.pdf").exists():  # a staged run discards it with its folder
+        assert kinds["Rplots.pdf"] == "output"
+    assert client.delete(url + "/automation").status_code == 204
+    post(client, url, action="start", allow_execution=True)  # still the agent's code: reused and run again
+    assert settle(client, url)["status"] == "completed"
+    assert [t for t, _ in job_types(client, url)].count("codegen") == 1
+
+
+def test_an_agent_that_followed_someone_s_instructions_did_not_write_automatic_code(client, tmp_path):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start")
+    s = settle(client, url)
+    record = root / "jobs" / f"{s['jobs']['codegen']}.json"
+    job = json.loads(record.read_text())
+    job["request"]["instructions"] = "Use a robust estimator"  # as if started in step 5 with the person's instructions
+    record.write_text(json.dumps(job))
+    post(client, url, action="resume", allow_execution=True)
+    assert settle(client, url)["problem"]["code"] == "script_modified"
+    assert job_types(client, url) == [("codegen", "succeeded")]
+
+
 def test_reviewed_targets_changed_during_codegen_prevent_launch(client, tmp_path, monkeypatch):
     url = new_package(client, tmp_path)
     start_codegen = automation.codegen.start
@@ -452,14 +525,14 @@ def test_restart_reads_as_interrupted_and_resumes_explicitly(client, tmp_path):
     assert settle(client, url)["problem"]["code"] == "targets_review"  # resuming an interrupted pass doesn't pass the review
 
 
-def test_numeric_table_bound_stops_automation_before_the_report(client, tmp_path):
+def test_numeric_table_bound_stops_automation_before_the_report(client, tmp_path, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start")
     assert settle(client, url)["stage"] == "consent"
     script = root / "analysis.py"
     script.write_text(script.read_text().replace("[group, value]", '[group, "<512.40"]'))
-    client.post(url + ":sync")
+    as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
     assert (state["status"], state["problem"]["code"]) == ("failed", "outputs_invalid")
@@ -469,13 +542,13 @@ def test_numeric_table_bound_stops_automation_before_the_report(client, tmp_path
     assert client.get(url + "/comparison").json()["output_errors"] == errors
 
 
-def test_run_failure_stops_without_a_report(client, tmp_path):
+def test_run_failure_stops_without_a_report(client, tmp_path, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start")
     settle(client, url)
     (root / "analysis.py").write_text("raise SystemExit('broken on purpose')\n")
-    client.post(url + ":sync")
+    as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
     assert (s["status"], s["problem"]["code"]) == ("failed", "run_failed") and not (root / "report.html").exists()
@@ -487,7 +560,7 @@ def _needs_rcdemo(client, url, monkeypatch, installer) -> Path:
     post(client, url, action="start")
     assert settle(client, url)["problem"]["code"] == "execution_consent_required"
     (root / "requirements.txt").write_text("rcdemo\n")
-    client.post(url + ":sync")
+    as_agent_output(client, url)
     monkeypatch.setattr(deps, "_run", installer)
     monkeypatch.setattr(deps, "_check", lambda argv, cwd, env: installer(SimpleNamespace(stdout=io.BytesIO()), argv, cwd, env))
     return root
@@ -562,14 +635,14 @@ if not _marker.exists():
     ("    _res.unlink()", "did not write outputs/results.json"),
     ('    _res.write_text("{not json")', "not valid JSON"),
 ], ids=["duplicate", "boolean", "bound", "missing", "malformed"])
-def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(client, tmp_path, change, error):
+def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(client, tmp_path, change, error, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start")
     assert settle(client, url)["stage"] == "consent"
     script = root / "analysis.py"
     script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change=change))
-    client.post(url + ":sync")
+    as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
     assert (s["status"], s["problem"]["code"]) == ("failed", "outputs_invalid"), s
@@ -584,12 +657,13 @@ def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(clien
     failed_job = s["problem"]["data"]["job"]
     if not (root / "scratch-first-run-done").exists():
         (root / "scratch-first-run-done").write_text("1")  # staged runs discard scratch files outside outputs/
+        as_agent_output(client, url)  # registered as code by sync: part of what the workflow runs
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
     assert s["status"] == "completed" and s["outcome"]["run_job"] != failed_job  # a fresh pair, now valid both times
 
 
-def test_resume_retries_invalid_first_run_with_clean_evidence(client, tmp_path):
+def test_resume_retries_invalid_first_run_with_clean_evidence(client, tmp_path, no_correction):
     """Even with no stray files or stale evidence (e.g. staged mode), resuming after outputs_invalid starts a new run."""
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
@@ -597,7 +671,7 @@ def test_resume_retries_invalid_first_run_with_clean_evidence(client, tmp_path):
     assert settle(client, url)["stage"] == "consent"
     script = root / "analysis.py"
     script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change="    _res.unlink()"))
-    client.post(url + ":sync")
+    as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
     assert (s["status"], s["problem"]["code"]) == ("failed", "outputs_invalid"), s
@@ -621,14 +695,14 @@ _marker.write_text("1")
 """
 
 
-def test_an_invalid_second_run_is_named(client, tmp_path):
+def test_an_invalid_second_run_is_named(client, tmp_path, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start")
     settle(client, url)
     script = root / "analysis.py"
     script.write_text(script.read_text() + SECOND_RUN_DELETES)
-    client.post(url + ":sync")
+    as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
     assert (s["status"], s["problem"]["code"], s["problem"]["data"]["runs"]) == ("failed", "outputs_invalid", [2]), s
@@ -636,7 +710,7 @@ def test_an_invalid_second_run_is_named(client, tmp_path):
     assert s["problem"]["data"]["errors"] == ["run 2: did not write outputs/results.json"] and not (root / "report.html").exists()
 
 
-def test_a_valid_but_different_first_run_is_reported_as_different(client, tmp_path):
+def test_a_valid_but_different_first_run_is_reported_as_different(client, tmp_path, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start")
@@ -644,7 +718,7 @@ def test_a_valid_but_different_first_run_is_reported_as_different(client, tmp_pa
     script = root / "analysis.py"
     change = '    _rows[0]["value"] += 0.5\n    _res.write_text(_json.dumps(_data))'
     script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change=change))
-    client.post(url + ":sync")
+    as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
     assert s["status"] == "completed", s
