@@ -63,6 +63,7 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path, both):
     editor = scripts.agent_prompt(package, scripts.current_template(package), allow_exec=False)
     assert "raw observations" in editor and "input suggestions can be misleading" in editor
     assert "# DATA_SOURCE:" in editor and "raw_unavailable" in editor and "# ASSUMPTION:" in editor
+    assert "none of the file's values enter the calculation" in editor and "Declare any processed file" in editor
     assert "Do not compare the two datasets" in editor and "Do not run the analysis" in editor
     declaration = "raw | inputs/b.csv\n# DATA_SOURCE: unused | inputs/a.csv" if both else "processed | inputs/a.csv | raw_unavailable"
     package.path("analysis.py").write_text(f"""# DATA_SOURCE: {declaration}
@@ -79,13 +80,16 @@ Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001",
     html = package.path("report.html").read_text(encoding="utf-8")
     assert ("Starts from the raw data." if both else "The raw observations were unavailable.") in html
     if both:
-        # A partial declaration cannot establish a raw-only start, even for an opaque filename.
+        # A missing or contradicted declaration cannot establish a raw-only start.
         script = package.path("analysis.py")
-        script.write_text(script.read_text().replace("# DATA_SOURCE: unused | inputs/a.csv", 'open("inputs/a.csv").read()'))
-        assert run_job(client, package, url)["status"] == "succeeded"
-        report(client, url)
-        html = package.path("report.html").read_text(encoding="utf-8")
-        assert "The starting data could not be established" in html and "Starts from the raw data." not in html
+        mixed = script.read_text().replace('Path("outputs").mkdir', 'x += int(next(csv.DictReader(open("inputs/a.csv")))["x"])\nPath("outputs").mkdir')
+        for code in (mixed.replace("# DATA_SOURCE: unused | inputs/a.csv", ""), mixed):
+            script.write_text(code)
+            assert run_job(client, package, url)["status"] == "succeeded"
+            assert package.read_json("outputs/results.json")["results"][0]["value"] == 15
+            report(client, url)
+            html = package.path("report.html").read_text(encoding="utf-8")
+            assert "The starting data could not be established" in html and "Starts from the raw data." not in html
 
 
 def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
