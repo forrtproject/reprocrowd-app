@@ -22,7 +22,7 @@ const choices = (t: Target): Format[] => t.type === "figure" ? ["figure_file"] :
   t.type === "table" ? ["csv_table", "tsv_table"] : ["csv_cell", "tsv_cell", "json_pointer"];
 
 function simple(t: Target, m: ExtractionMapping) {
-  if (!choices(t).includes(m.kind as Format)) return false;
+  if (m.reversed_contrast || !choices(t).includes(m.kind as Format)) return false;
   const s = m.selector;
   if (m.kind.endsWith("_cell")) return Object.keys(s).length === 2 &&
     [s.row, s.col].every(v => typeof v === "string" || Number.isSafeInteger(v));
@@ -39,9 +39,11 @@ function address(axis: "row" | "col", value: unknown) {
 
 function location(m: ExtractionMapping) {
   const { row, col, pointer } = m.selector;
+  const rev = m.reversed_contrast;
   const at = row !== undefined && col !== undefined ? ` · row ${JSON.stringify(row)}, column ${JSON.stringify(col)}` :
     pointer !== undefined ? ` · ${pointer || "(root)"}` : "";
   return `<code>${esc(m.entrypoint)} → ${esc(m.artifact_relpath)}</code> · ${esc(formats[m.kind as Format] ?? m.kind)}${esc(at)}
+    ${rev ? ` · Reversed ${esc(rev.statistic)} · Code “${esc(rev.code_label)}”, paper “${esc(rev.paper_wording)}”` : ""}
     ${m.unit ? " · " + esc(m.unit) : ""}${m.confirmed_by ? " · Confirmed by " + esc(m.confirmed_by) : ""}`;
 }
 

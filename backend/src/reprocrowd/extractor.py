@@ -142,6 +142,8 @@ def _html_cell(selector: Mapping) -> bool:
 def compatible(target: Target, mapping: ExtractionMapping) -> bool:
     """Can this selector produce the frozen target's shape? Actual values still need a run."""
     kind = mapping.kind
+    if mapping.reversed_contrast and (target.type != "number" or (target.role or "").casefold() in {"f", "f_statistic", "p", "p_value", "se", "standard_error"}):
+        return False
     if kind == "figure_file":
         return target.type == "figure"
     if kind == "categorical_predicate":

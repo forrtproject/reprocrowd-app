@@ -736,3 +736,22 @@ def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, vers
     validation = client.get(f"/v1/packages/{pkg}/validation").json()
     assert validation["valid"], validation
     assert before == _snapshot(root)
+
+
+def test_historical_mappings_open_without_a_direction_change(client, tmp_path):
+    root = tmp_path / "historical"
+    pid = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
+    sample = VERSIONS / "original-code-1.0" / "original_code.json"
+    frozen = BACKEND / FROZEN / "original-code" / "1.0.schema.json"
+    Draft202012Validator(json.loads(frozen.read_bytes())).validate(json.loads(sample.read_bytes()))
+    shutil.copyfile(sample, root / sample.name)
+    _set(root / "datapackage.json", lambda m: m["resources"].append({
+        "name": "original-code", "path": sample.name, "jsonSchema": "schemas/original-code.schema.json",
+        "type": "json", "format": "json", "mediatype": "application/json",
+        "bytes": sample.stat().st_size, "hash": f"sha256:{sha256_file(sample)}",
+        "reprocrowd": {"kind": "curation", "added_at": "2026-01-01T00:00:00Z"}}))
+    before = _snapshot(root)
+    assert client.get(f"/v1/packages/{pid}").json()["version"]["access"] == "read_only"
+    spec = client.get(f"/v1/packages/{pid}/original-code").json()
+    assert spec["mappings"][0].get("reversed_contrast") is None
+    assert _snapshot(root) == before

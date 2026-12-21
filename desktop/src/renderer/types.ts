@@ -658,7 +658,13 @@ export interface PortApproval {
   expected_source_sha256: string;
   attested_by: string;
 }
+export interface ReversedContrast {
+  code_label: string;
+  paper_wording: string;
+  statistic: "estimate" | "t" | "z" | "lower" | "upper";
+}
 export interface ExtractionMapping {
+  reversed_contrast?: ReversedContrast | null;
   target_id: string;
   entrypoint: string;
   artifact_relpath: string;
@@ -685,7 +691,7 @@ export interface Blocker {
   accepted_at?: string | null;
 }
 export interface OriginalCodeSpec {
-  schema_version: "1.0";
+  schema_version: "1.1";
   author_root: string;
   staged_paths: Record<string, string>;
   source_bundle: SourceBundle;

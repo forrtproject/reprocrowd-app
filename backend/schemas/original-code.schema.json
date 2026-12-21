@@ -342,6 +342,17 @@
           "title": "Selector",
           "type": "object"
         },
+        "reversed_contrast": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReversedContrast"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "unit": {
           "anyOf": [
             {
@@ -519,6 +530,42 @@
       "title": "InputDisclosure",
       "type": "object"
     },
+    "ReversedContrast": {
+      "additionalProperties": false,
+      "description": "The two labels establish opposite directions. Only signed statistics can change sign.\nFor separate interval endpoints, select the code's upper bound for the paper's lower one and vice versa.",
+      "properties": {
+        "code_label": {
+          "maxLength": 250,
+          "pattern": "\\S",
+          "title": "Code Label",
+          "type": "string"
+        },
+        "paper_wording": {
+          "maxLength": 500,
+          "pattern": "\\S",
+          "title": "Paper Wording",
+          "type": "string"
+        },
+        "statistic": {
+          "enum": [
+            "estimate",
+            "t",
+            "z",
+            "lower",
+            "upper"
+          ],
+          "title": "Statistic",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code_label",
+        "paper_wording",
+        "statistic"
+      ],
+      "title": "ReversedContrast",
+      "type": "object"
+    },
     "SourceBundle": {
       "additionalProperties": false,
       "description": "Where the authors' code and data came from. The two fingerprints are computed by the server on every save.",
@@ -671,8 +718,8 @@
   "description": "original_code.json",
   "properties": {
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "1.1",
+      "default": "1.1",
       "title": "Schema Version",
       "type": "string"
     },

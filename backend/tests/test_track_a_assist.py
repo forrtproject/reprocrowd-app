@@ -204,6 +204,26 @@ def test_settings_from_nothing(confined, assist, pkg_a, tmp_path):
     assert not pkg_a.path("results_schema.json").exists()
 
 
+def test_contrast_direction_uses_labels_without_the_reported_value(confined, assist, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="B - A\n-0.317982\n")},
+                       entrypoints=[py()], mappings=[], targets=[target("0.317982", description="A compared with B", note="private note")])
+    proposed = mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "B - A"},
+                       reversed_contrast={"code_label": "B - A", "paper_wording": "A compared with B", "statistic": "estimate"})
+    ok(assist(f"""
+assert 'A compared with B' in prompt and 'reversed_contrast' in prompt
+assert '0.317982' not in prompt and 'private note' not in prompt
+p = Path('original_code.json')
+s = json.loads(p.read_text())
+s['mappings'].append({proposed!r})
+p.write_text(json.dumps(s))
+"""))
+    saved, = confined.get(url + "/original-code").json()["mappings"]
+    assert saved["author"] == "llm" and saved["reversed_contrast"] == proposed["reversed_contrast"]
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+    v = verdict_of(confined, url)
+    assert (v["package_status"], v["judged_by"]) == ("reproduced_original", "Judged by AI")
+
+
 def test_bad_proposals_are_rejected_not_fatal(confined, assist, study, pkg_a):
     url, _ = study
     before = pkg_a.path("original_code.json").read_bytes()

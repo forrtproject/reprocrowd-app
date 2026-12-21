@@ -121,7 +121,7 @@ export class ScriptStep implements Step {
 }
 
 const EMPTY_SPEC = {
-  schema_version: "1.0", author_root: "inputs", staged_paths: {},
+  schema_version: "1.1", author_root: "inputs", staged_paths: {},
   source_bundle: { license_info: { redistribution_allowed: "unknown" } },
   entrypoints: [], quarantine_preexisting: [], mappings: [], blockers: [], allow_localhost: false,
 };

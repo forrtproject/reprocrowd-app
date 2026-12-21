@@ -9,7 +9,7 @@ import unicodedata
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 
-from . import extractor
+from . import extractor, versions
 from .cycles import find_cycle
 from .curation import Curation, canonical_sha256, freeze_targets, load_frozen, target_set_sha256
 from .errors import conflict, invalid, not_found
@@ -19,7 +19,7 @@ from .schemas.curation import Target, answer_key
 from .schemas.exports import ResultsSchema
 from .schemas.jobs import DeterminismCheck, DeterminismDiff, EntrypointRunRecord
 from .schemas.manifest import Manifest, OtherMeta, Resource
-from .schemas.original_code import (Blocker, CategoricalPredicateSelector, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle,
+from .schemas.original_code import (Blocker, CategoricalPredicateSelector, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, ReversedContrast, SourceBundle,
                                     TableCellsSelector, safe_relative)
 
 FILE = "original_code.json"
@@ -89,6 +89,8 @@ def mapping_fingerprint(x: ExtractionMapping) -> str:
     """Everything a confirmation covers: the frozen targets, where the value is, its unit and the specification."""
     covered = {"target_id", "entrypoint", "artifact_relpath", "kind", "selector", "unit", "specification_status", "specification_note",
                "uses_shipped_intermediate", "target_freeze_sha256"}
+    if x.reversed_contrast:
+        covered.add("reversed_contrast")
     return canonical_sha256(x.model_dump(mode="json", include=covered))
 
 
@@ -249,7 +251,11 @@ def approve_port(pkg: Package, entrypoint_id: str, *, expected_port_sha256: str,
 
 
 def load_spec(pkg: Package) -> OriginalCodeSpec | None:
-    return OriginalCodeSpec.model_validate(pkg.read_json(FILE), context={"stored": True}) if pkg.path(FILE).exists() else None
+    return versions.read(RESOURCE, pkg.read_json(FILE)) if pkg.path(FILE).exists() else None
+
+
+def reversals(spec: OriginalCodeSpec | None) -> dict[str, ReversedContrast]:
+    return {m.target_id: m.reversed_contrast for m in spec.mappings if m.reversed_contrast} if spec else {}
 
 
 def table_layouts(spec: OriginalCodeSpec | None) -> dict[str, TableCellsSelector]:

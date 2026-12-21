@@ -46,7 +46,7 @@ class Cell(Model):
     reproduced: str
     status: CellStatus
     deviation: float | None = Field(default=None, description="% deviation of a numeric cell")
-    reason: str | None = Field(default=None, description="not_produced cells: why the code doesn't produce it, from the mapping")
+    reason: str | None = Field(default=None, description="Why a cell was not produced, or a note about the direction of a contrast")
 
 
 class CompareRow(Model):
