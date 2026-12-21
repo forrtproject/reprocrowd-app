@@ -1432,7 +1432,7 @@ def interpret_rm(pkg: str):
 
 
 desc_cli = typer.Typer(
-    help="Opt-in Track A descriptive reproducibility check (does the authors' code do what the paper says?).",
+    help="Opt-in Descriptive reproducibility check (does the authors' code do what the paper says?).",
     no_args_is_help=True,
 )
 app.add_typer(desc_cli, name="descriptive")
@@ -1448,7 +1448,7 @@ def descriptive_run(pkg: str, profile: Optional[str] = typer.Option(None, help="
                     instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"),
                     paper_budget: Optional[int] = typer.Option(None, help=_PAPER_BUDGET_HELP),
                     code_budget: Optional[int] = typer.Option(None, help=_CODE_BUDGET_HELP)):
-    """Run or replace the Track A descriptive reproducibility check (descriptive.json) and update report.html if current."""
+    """Run or replace the Descriptive reproducibility check (descriptive.json) and update report.html if current."""
     body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file),
             "paper_budget": paper_budget, "code_budget": code_budget}
     out(call("PUT", f"/packages/{pkg}/descriptive", body, timeout=LLM_TIMEOUT))
@@ -1468,7 +1468,7 @@ def descriptive_preview(pkg: str, profile: Optional[str] = typer.Option(None, he
 
 @desc_cli.command("show")
 def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", help="full JSON response")):
-    """Show the stored Track A descriptive reproducibility check."""
+    """Show the stored Descriptive reproducibility check."""
     data = call("GET", f"/packages/{pkg}/descriptive")
     if as_json:
         out(data)
@@ -1489,6 +1489,14 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo(f"Only excerpts of the paper were inspected{limit}. Some reported analyses may be missing.")
     if omitted:
         typer.echo("An analysis marked “not found” may be in an omitted script.")
+    for reason in coverage.get("dropped", []):
+        typer.echo(reason)
+    if coverage.get("omitted_citations"):
+        typer.echo(f"Individual citations omitted · {coverage['omitted_citations']}")
+    if coverage.get("repaired_citations"):
+        typer.echo(f"Code citation ranges repaired · {coverage['repaired_citations']}")
+    if coverage.get("dropped_questions"):
+        typer.echo(f"Malformed or unverified questions omitted · {coverage['dropped_questions']}")
     c = d["counts"]
     typer.echo(
         f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · {vetting_label(d['provenance'].get('vetting'))} · code quotes {d['basis']['code_quotes']}): "
@@ -1500,10 +1508,19 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         for a in d["reported_analyses"]:
             dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
             typer.echo(f"  - {a['id']} ({a['status']}{dims}): {a['title']}")
+            if a.get("evidence_unverified"):
+                typer.echo("    Analysis-level evidence unverified.")
             for dim in a["dimensions"]:
-                if dim["status"] == "unclear":
+                if dim["status"] in ("unclear", "unverified"):
                     note = (dim.get("note") or "").strip() or "no note recorded"
-                    typer.echo(f"    Unclear ({dim['dimension']}): {note}")
+                    typer.echo(f"    {dim['status'].capitalize()} ({dim['dimension']}): {note}")
+    if d.get("data_corrections"):
+        typer.echo("\nQuestions for the authors about the data (excluded from scoring)")
+        for item in d["data_corrections"]:
+            typer.echo(f"  - {item['question']} {item['description']} {item['paper_disclosure']}")
+            for ev in item["code_evidence"]:
+                cell = f" (cell {ev['cell']})" if ev.get("cell") else ""
+                typer.echo(f"    {ev['path']}{cell}:L{ev['line_start']}–L{ev['line_end']}")
     if d["code_only"]:
         typer.echo(f"\nAdditional observations from the scripts ({len(d['code_only'])}, excluded from reported analysis counts):")
         for item in d["code_only"]:
