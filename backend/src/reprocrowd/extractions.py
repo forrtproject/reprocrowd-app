@@ -2,8 +2,10 @@
 reconcile LLM call. Both paths end in build_document() + validation before anything is written."""
 from __future__ import annotations
 
+import contextvars
 import json
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from pydantic import ValidationError
@@ -120,18 +122,39 @@ def _store(pkg: Package, name: str, doc: Document, meta: ExtractionMeta, replace
         return pkg.write_json(m, name, rel, doc, schema="document", meta=meta)
 
 
+_REUSE_PARSE: contextvars.ContextVar[dict[tuple[str, str], Document] | None] = contextvars.ContextVar("_REUSE_PARSE", default=None)
+
+
+@contextmanager
+def reuse_parsed(cache: dict[tuple[str, str], Document]):
+    """Share parsed Documents by (fulltext sha256, format) across sibling packages within one paper operation."""
+    token = _REUSE_PARSE.set(cache)
+    try:
+        yield cache
+    finally:
+        _REUSE_PARSE.reset(token)
+
+
 def parse(pkg: Package, fulltext: str, name: str | None = None, replace: bool = False) -> Resource:
     ft = get_fulltext(pkg, fulltext)
     fmt = formats.BY_NAME[ft.reprocrowd.flavor]
     if fmt.parse is None:
         raise invalid("not_parseable", f"{fmt.description} files can't be parsed into the document schema; use reconcile")
-    try:
-        draft = fmt.parse(pkg.path(ft.path))
-        doc = build_document(draft, DocumentSource(method="parse", format=fmt.name, fulltexts=[ft.name]))
-    except ValidationError as e:
-        raise invalid("parse_failed", f"{ft.name} did not convert into a valid document", {"errors": pydantic_errors(e)})
-    except Exception as e:  # parser bug or unexpected structure: report, don't 500
-        raise invalid("parse_failed", f"{ft.name} could not be parsed: {e}")
+    cache = _REUSE_PARSE.get()
+    key = (ft.hash, fmt.name)
+    cached = cache.get(key) if cache is not None else None
+    if cached is not None:
+        doc = cached.model_copy(update={"source": cached.source.model_copy(update={"fulltexts": [ft.name]})})
+    else:
+        try:
+            draft = fmt.parse(pkg.path(ft.path))
+            doc = build_document(draft, DocumentSource(method="parse", format=fmt.name, fulltexts=[ft.name]))
+        except ValidationError as e:
+            raise invalid("parse_failed", f"{ft.name} did not convert into a valid document", {"errors": pydantic_errors(e)})
+        except Exception as e:  # parser bug or unexpected structure: report, don't 500
+            raise invalid("parse_failed", f"{ft.name} could not be parsed: {e}")
+        if cache is not None:
+            cache[key] = doc
     name = name or "ex-" + slug(ft.name.removeprefix("ft-"))
     meta = ExtractionMeta(added_at=now(), method="parse", fulltexts=[ft.name])
     return _store(pkg, name, doc, meta, replace)

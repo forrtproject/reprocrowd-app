@@ -433,6 +433,74 @@ def linked_root(pkg: Package, track: Track | None) -> str | None:
     return None
 
 
+def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = None,
+                      copy_extractions: bool = True) -> tuple[list, list]:
+    """Copy already-checked/converted fulltexts and parsed extractions from this paper's other track so Docling/GROBID
+    conversion, JATS download, and document parsing run once per paper instead of twice."""
+    from . import extractions
+    from .schemas.manifest import ConvertedOrigin, ExtractionMeta
+
+    src_pkg = _sibling(dst_pkg)
+    if src_pkg is None:
+        raise not_found("sibling", dst_pkg.id)
+    versions.ensure_writable(dst_pkg.root)
+    first, second = sorted((src_pkg, dst_pkg), key=lambda p: str(p.root.resolve()))
+    with first.locked(), second.locked():
+        src_m = src_pkg.load()
+        src_order = {r.name: i for i, r in enumerate(src_m.by_kind("fulltext"))}
+        selected = [r for r in src_m.by_kind("fulltext") if fulltext_names is None or r.name in fulltext_names]
+        if fulltext_names is not None:
+            missing = [n for n in fulltext_names if n not in src_order]
+            if missing:
+                raise not_found("full text", missing[0])
+        # Copy originals before their conversions so ConvertedOrigin.source remaps cleanly.
+        selected.sort(key=lambda r: (r.reprocrowd.origin.type == "conversion", src_order[r.name]))
+        name_map: dict[str, str] = {}
+        copied_fts = []
+        with dst_pkg.edit() as dst_m:
+            for r in selected:
+                src_path = src_pkg.path(r.path)
+                if not src_path.is_file() or f"sha256:{sha256_file(src_path)}" != r.hash:
+                    raise conflict("package_invalid", f"{r.path} in {src_pkg.id} is missing or changed")
+                dup = next((x for x in dst_m.by_kind("fulltext") if x.hash == r.hash), None)
+                if dup is not None:
+                    name_map[r.name] = dup.name
+                    copied_fts.append(dup)
+                    continue
+                rel = dst_pkg.free_path(r.path)
+                dest_path = dst_pkg.path(rel)
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src_path, dest_path)
+                rname = Package.free_name(dst_m, r.name)
+                meta = r.reprocrowd.model_copy(deep=True, update={"added_at": now()})
+                if isinstance(meta.origin, ConvertedOrigin) and meta.origin.source in name_map:
+                    meta.origin = meta.origin.model_copy(update={"source": name_map[meta.origin.source]})
+                copied = dst_pkg.put(dst_m, dst_pkg.describe(rname, rel, type=r.type, format=r.format,
+                                                             mediatype=r.mediatype, meta=meta))
+                name_map[r.name] = copied.name
+                copied_fts.append(copied)
+        copied_exs = []
+        if copy_extractions:
+            for ex in src_m.by_kind("extraction"):
+                if ex.reprocrowd.method != "parse" or not ex.reprocrowd.fulltexts:
+                    continue
+                if not all(n in name_map for n in ex.reprocrowd.fulltexts):
+                    continue
+                _, doc = extractions.get(src_pkg, ex.name)
+                mapped_fts = [name_map[n] for n in ex.reprocrowd.fulltexts]
+                if mapped_fts != doc.source.fulltexts:
+                    doc = doc.model_copy(update={"source": doc.source.model_copy(update={"fulltexts": mapped_fts})})
+                dst_m = dst_pkg.load()
+                existing = dst_m.get(ex.name)
+                if existing is not None and existing.reprocrowd.kind == "extraction" and (p := dst_pkg.path(existing.path)).is_file() and p.read_bytes() == dump_json(doc):
+                    copied_exs.append(existing)
+                    continue
+                ex_name = ex.name if existing is None else Package.free_name(dst_m, ex.name)
+                meta = ExtractionMeta(added_at=now(), method="parse", fulltexts=mapped_fts)
+                copied_exs.append(extractions._store(dst_pkg, ex_name, doc, meta, replace=False))
+        return copied_fts, copied_exs
+
+
 def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
            *, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> CheckResult:
     # Never request a comparison or generate a report here. Either would reveal a blinded first attempt.

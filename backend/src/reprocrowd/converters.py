@@ -29,8 +29,10 @@ import httpx
 from . import sandbox
 from .config import expand_argv, settings
 from .errors import ApiError
+from .formats import pdf as pdf_format
 
 log = logging.getLogger(__name__)
+_OCR_FLAGS = {"--ocr", "--no-ocr", "--do-ocr", "--no-do-ocr"}
 
 # The oldest Docling whose command line (default docling_argv) the converter runs: --fail-on came in 2.142, and the
 # Docling JSON parser was tested with 2.156.
@@ -84,10 +86,36 @@ def stop_all() -> None:
         _kill(proc)
 
 
+def _has_text_layer(pdf: Path) -> bool:
+    """True when every page of ``pdf`` has a non-empty embedded text layer (no scanned/image-only pages)."""
+    try:
+        pages = pdf_format.page_texts(pdf)
+    except Exception:  # noqa: BLE001 - unreadable/unusual PDF: leave OCR enabled
+        return False
+    return bool(pages) and all(bool(text.strip()) for text in pages)
+
+
+def _with_no_ocr(argv: list[str], pdf: Path) -> list[str]:
+    """Add ``--no-ocr`` when no OCR flag is configured and every page already has an embedded text layer."""
+    if any(arg in _OCR_FLAGS or arg.startswith(("--ocr=", "--do-ocr=")) for arg in argv):
+        return argv
+    if not _has_text_layer(pdf):
+        return argv
+    out = list(argv)
+    if "--output" in out:
+        out.insert(out.index("--output"), "--no-ocr")
+    elif str(pdf) in out:
+        out.insert(out.index(str(pdf)), "--no-ocr")
+    else:
+        out.append("--no-ocr")
+    return out
+
+
 def _docling(pdf: Path, out: Path) -> None:
     cfg = settings()
     with tempfile.TemporaryDirectory(prefix="rc-docling-") as tmp:
         argv = expand_argv(cfg.docling_argv, {"input": str(pdf), "outdir": tmp})
+        argv = _with_no_ocr(argv, pdf)
         argv = [shutil.which(argv[0]) or argv[0], *argv[1:]]  # docling.exe on Windows
         try:
             proc = sandbox.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",

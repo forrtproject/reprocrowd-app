@@ -128,3 +128,56 @@ def test_cli_document_role(monkeypatch, tmp_path):
     assert [(m, b["document_role"], up) for m, _, b, up in sent] == [
         ("POST", "supplement", False), ("POST", "codebook", True), ("POST", "article", False), ("POST", None, False), ("POST", "other", False),
         ("PATCH", "preregistration", False), ("PATCH", None, False)]
+
+
+def test_docling_adds_no_ocr_only_for_text_layer_pdfs_and_respects_explicit_flags(client, pkg, tmp_path):
+    import json
+    from reprocrowd.config import settings
+    from test_paper_export import text_pdf
+
+    recorder = tmp_path / "record_docling.py"
+    recorded = tmp_path / "argv.json"
+    recorder.write_text(
+        "import json, shutil, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(recorded)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "args = sys.argv[1:]\n"
+        "out, inp = Path(args[args.index('--output') + 1]), Path(args[-1])\n"
+        f"shutil.copy({str(FIXTURES / 'paper.docling.json')!r}, out / f'{{inp.stem}}.json')\n"
+    )
+    base_argv = [sys.executable, str(recorder), "--to", "json", "--output", "{outdir}", "{input}"]
+    P = f"/v1/packages/{pkg}"
+
+    # 1. Text-layer PDF: --no-ocr is automatically inserted before --output.
+    digital = tmp_path / "digital.pdf"
+    digital.write_bytes(text_pdf("The effect was significant, t(38) = 2.31, p = .026."))
+    ft_digital = client.post(P + "/fulltexts", json={"path": str(digital)}).json()["name"]
+    settings().docling_argv = list(base_argv)
+    r = client.post(P + "/fulltexts", json={"source": ft_digital, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert "--no-ocr" in args and args.index("--no-ocr") < args.index("--output")
+    client.delete(f"{P}/fulltexts/{r.json()['name']}")
+
+    # 2. Image-only / blank-page PDF (fixture paper.pdf has no text layer): --no-ocr is NOT added.
+    ft_scan = client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.pdf")}).json()["name"]
+    r = client.post(P + "/fulltexts", json={"source": ft_scan, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert "--no-ocr" not in args
+    client.delete(f"{P}/fulltexts/{r.json()['name']}")
+
+    # 3. Explicit --ocr in config is respected on a text-layer PDF.
+    settings().docling_argv = [sys.executable, str(recorder), "--to", "json", "--ocr", "--output", "{outdir}", "{input}"]
+    r = client.post(P + "/fulltexts", json={"source": ft_digital, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert "--ocr" in args and "--no-ocr" not in args
+    client.delete(f"{P}/fulltexts/{r.json()['name']}")
+
+    # 4. Explicit --no-ocr in config is not duplicated.
+    settings().docling_argv = [sys.executable, str(recorder), "--to", "json", "--no-ocr", "--output", "{outdir}", "{input}"]
+    r = client.post(P + "/fulltexts", json={"source": ft_digital, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert args.count("--no-ocr") == 1

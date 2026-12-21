@@ -745,3 +745,71 @@ def test_paper_summary_checks_descriptive_eligibility_without_building_prompt_co
     summary = papers.summary(root)
     assert summary.checks["descriptive"].status == "ready"
     assert summary.checks["descriptive"].coverage is None
+
+
+def test_paper_fulltext_deduplicates_docling_conversion_and_parsing(client, tmp_path, rc, monkeypatch):
+    import sys
+    from dataclasses import replace
+    from reprocrowd import Workspace, converters, formats
+    from reprocrowd.config import settings
+
+    # 1. rc paper fulltext --convert docling runs Docling and docling-parser ONCE across both tracks.
+    settings().docling_argv = [sys.executable, str(Path(__file__).parent / "fake_docling.py"), "--to", "json", "--output", "{outdir}", "{input}"]
+    root = tmp_path / "dedup-pdf"
+    assert rc("paper", "create", str(root)).exit_code == 0
+    docling_calls = 0
+    docling_parse_calls = 0
+    real_conv = converters.CONVERTERS["docling"]
+    real_fmt = formats.BY_NAME["docling"]
+
+    def spy_run(pdf_path, out_path):
+        nonlocal docling_calls
+        docling_calls += 1
+        return real_conv.run(pdf_path, out_path)
+
+    def spy_parse(path):
+        nonlocal docling_parse_calls
+        docling_parse_calls += 1
+        return real_fmt.parse(path)
+
+    monkeypatch.setitem(converters.CONVERTERS, "docling", replace(real_conv, run=spy_run))
+    monkeypatch.setitem(formats.BY_NAME, "docling", replace(real_fmt, parse=spy_parse))
+    res = rc("paper", "fulltext", str(root), str(FIXTURES / "paper.pdf"), "--convert", "docling")
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.stdout)
+    assert docling_calls == 1 and docling_parse_calls == 1
+    assert set(out) == {"original_code", "recreation"}
+    assert out["original_code"]["converted"] == out["recreation"]["converted"]
+    assert out["original_code"]["extraction"] == out["recreation"]["extraction"]
+    for track in ("original_code", "recreation"):
+        pid = out[track]["package"]
+        ft_conv = client.get(f"/v1/packages/{pid}/fulltexts/{out[track]['converted']}").json()
+        assert ft_conv["reprocrowd"]["origin"]["type"] == "conversion"
+        assert ft_conv["reprocrowd"]["origin"]["converter"] == "docling"
+        assert ft_conv["reprocrowd"]["document_role"] == "article"
+        assert client.get(f"/v1/packages/{pid}/extractions/{out[track]['extraction']}").status_code == 200
+
+    # 2. Workspace.add_paper_fulltext parses JATS once across both tracks.
+    root2 = tmp_path / "dedup-jats"
+    ws = Workspace()
+    ws.create_paper(root2)
+    jats_checks = 0
+    jats_parses = 0
+    real_check = formats.check
+    real_jats = formats.BY_NAME["jats"]
+
+    def spy_check(path, filename=None):
+        nonlocal jats_checks
+        jats_checks += 1
+        return real_check(path, filename)
+
+    def spy_jats_parse(path):
+        nonlocal jats_parses
+        jats_parses += 1
+        return real_jats.parse(path)
+
+    monkeypatch.setattr(formats, "check", spy_check)
+    monkeypatch.setitem(formats.BY_NAME, "jats", replace(real_jats, parse=spy_jats_parse))
+    added = ws.add_paper_fulltext(root2, FIXTURES / "scenario.jats.xml")
+    assert set(added) == {"original_code", "recreation"}
+    assert jats_checks == 1 and jats_parses == 1

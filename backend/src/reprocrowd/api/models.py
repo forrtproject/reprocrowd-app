@@ -175,6 +175,16 @@ class FulltextFromConversion(Req):
 FulltextCreate = Union[FulltextFromPath, FulltextFromCandidate, FulltextFromConversion]
 
 
+class SiblingTextCopyRequest(Req):
+    fulltexts: list[str] | None = Field(default=None, description="specific fulltext resource names to copy from the sibling track (default: all)")
+    extractions: bool = Field(default=True, description="also copy parsed extractions of the copied fulltexts without re-parsing")
+
+
+class SiblingTextCopy(BaseModel):
+    fulltexts: list[Resource]
+    extractions: list[Resource]
+
+
 class ConverterView(BaseModel):
     name: str
     configured: bool

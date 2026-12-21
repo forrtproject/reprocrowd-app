@@ -192,6 +192,7 @@ export class Wizard {
     const s = this.steps[this.step];
     if (!this.started || !s.poll) return;
     const ms = s.pollMs?.() ?? 3000;
+    if (ms <= 0) return;
     const i = this.step;
     this.pollTimer = window.setInterval(() => {
       if (this.step !== i) return;

@@ -9,8 +9,11 @@ One parser per output format, selected by the agent profile's ``events`` setting
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import threading
 from typing import Callable, Iterable
 
 from .schemas.jobs import JobEvent
@@ -220,6 +223,7 @@ class EventReader:
     def __init__(self, path: Path, fmt: str):
         self.path, self.parse = path, (STATEFUL[fmt]() if fmt in STATEFUL else PARSERS[fmt])
         self.pos, self.seq, self.partial = 0, 0, b""
+        self._tail = b""
 
     def poll(self, final: bool = False) -> list[JobEvent]:
         out: list[JobEvent] = []
@@ -228,6 +232,8 @@ class EventReader:
                 f.seek(self.pos)
                 data = f.read()
             self.pos += len(data)
+            if data:
+                self._tail = (self._tail + data)[-_TAIL_SAMPLE_BYTES:]
             self.partial += data
         lines = self.partial.split(b"\n")
         self.partial = b"" if final else lines.pop()
@@ -241,5 +247,114 @@ class EventReader:
         return out
 
 
+_MAX_CACHE_ENTRIES = 64
+_TAIL_SAMPLE_BYTES = 64
+_CACHE_LOCK = threading.Lock()
+
+
+@dataclass
+class _CachedStream:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    reader: EventReader | None = None
+    events: list[JobEvent] = field(default_factory=list)
+    ino: int = -1
+    size: int = -1
+    mtime_ns: int = -1
+    tail_sample: bytes = b""
+    finalized: bool = False
+    flushed_partial: bool = False
+
+
+_READER_CACHE: OrderedDict[tuple[str, str], _CachedStream] = OrderedDict()
+
+
+def _tail_matches(path: Path, pos: int, expected: bytes) -> bool:
+    if pos == 0:
+        return expected == b""
+    start = max(0, pos - _TAIL_SAMPLE_BYTES)
+    length = pos - start
+    try:
+        with path.open("rb") as f:
+            f.seek(start)
+            return f.read(length) == expected
+    except OSError:
+        return False
+
+
+def _read_tail_sample(path: Path, pos: int) -> bytes:
+    if pos <= 0:
+        return b""
+    start = max(0, pos - _TAIL_SAMPLE_BYTES)
+    try:
+        with path.open("rb") as f:
+            f.seek(start)
+            return f.read(pos - start)
+    except OSError:
+        return b""
+
+
+def clear_event_cache() -> None:
+    with _CACHE_LOCK:
+        _READER_CACHE.clear()
+
+
 def read_events(path: Path, fmt: str, after: int = 0, final: bool = True) -> list[JobEvent]:
-    return [e for e in EventReader(path, fmt).poll(final=final) if e.seq > after]
+    resolved = str(path.resolve())
+    key = (resolved, fmt)
+    try:
+        st = path.stat()
+    except OSError:
+        with _CACHE_LOCK:
+            _READER_CACHE.pop(key, None)
+        return []
+
+    with _CACHE_LOCK:
+        entry = _READER_CACHE.get(key)
+        if entry is None:
+            entry = _CachedStream()
+            _READER_CACHE[key] = entry
+            if len(_READER_CACHE) > _MAX_CACHE_ENTRIES:
+                _READER_CACHE.popitem(last=False)
+        else:
+            _READER_CACHE.move_to_end(key)
+
+    with entry.lock:
+        if (entry.reader is not None and entry.ino == st.st_ino and entry.size == st.st_size
+                and entry.mtime_ns == st.st_mtime_ns and (not final or entry.finalized)):
+            return list(entry.events[after:])
+
+        can_resume = (
+            entry.reader is not None
+            and entry.ino == st.st_ino
+            and st.st_size >= entry.reader.pos
+            and not (entry.flushed_partial and st.st_size > entry.size)
+            and (
+                (st.st_size == entry.size and st.st_mtime_ns == entry.mtime_ns)
+                or _tail_matches(path, entry.reader.pos, entry.tail_sample)
+            )
+        )
+        if not can_resume:
+            entry.reader = EventReader(path, fmt)
+            entry.events = []
+            entry.finalized = False
+            entry.flushed_partial = False
+
+        assert entry.reader is not None
+        had_partial_before = bool(entry.reader.partial)
+        new_events = entry.reader.poll(final=final)
+        if new_events:
+            entry.events.extend(new_events)
+        entry.ino = st.st_ino
+        entry.size = entry.reader.pos
+        entry.mtime_ns = st.st_mtime_ns
+        entry.tail_sample = entry.reader._tail
+        if final:
+            entry.finalized = True
+            # If final=True flushed an unterminated trailing line, a subsequent append must re-read cleanly.
+            if entry.tail_sample and not entry.tail_sample.endswith(b"\n"):
+                entry.flushed_partial = True
+            elif had_partial_before:
+                entry.flushed_partial = True
+        else:
+            entry.finalized = False
+        return list(entry.events[after:])
