@@ -1,4 +1,4 @@
-{#- Opt-in Track A LLM-assisted descriptive reproducibility check, included by _report_original_code.html.j2 after Results.
+{#- Opt-in LLM-assisted Descriptive reproducibility check, included by _report_original_code.html.j2 after Results.
 The rc:descriptive comments delimit it, so that report.withdraw_block can take it out of a report that can't be re-rendered.
 Free text goes through the `prose` filter: paragraphs and "- " lists, everything escaped. -#}
 {% import "_report_macros.j2" as rm with context %}
@@ -10,7 +10,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {%- macro code_ev(items) -%}
 {% if items %}<ol class="ev">{% for ev in items %}<li><span class="where">Code · {{ code_loc(ev) }} <span class="hash" title="{{ ev.sha256 }}">{{ ev.sha256|shorthash }}…</span>{% if not ev.verbatim %} · <i title="Model snippet was not matched word for word at the cited lines">quote not verified verbatim</i>{% endif %}{% if ev.quote is none %} · <span class="muted">quote withheld (licence)</span>{% endif %}</span>{% if ev.quote is not none %}<pre class="code-q"><code>{{ ev.quote }}</code></pre>{% endif %}</li>{% endfor %}</ol>{% endif %}
 {%- endmacro -%}
-{%- macro dim_symbol(st) -%}{% if st == "consistent" %}<span class="dm dm-consistent" title="Consistent">✓</span>{% elif st == "differs" %}<span class="dm dm-differs" title="Differs">≠</span>{% elif st == "unclear" %}<span class="dm dm-unclear" title="Unclear">?</span>{% else %}<span class="dm dm-none" title="Not assessed">·</span>{% endif %}{%- endmacro -%}
+{%- macro dim_symbol(st) -%}{% if st == "consistent" %}<span class="dm dm-consistent" title="Consistent">✓</span>{% elif st == "differs" %}<span class="dm dm-differs" title="Differs">≠</span>{% elif st == "unverified" %}<span class="dm dm-unclear" title="Unverified citation">!</span>{% elif st == "unclear" %}<span class="dm dm-unclear" title="Unclear">?</span>{% else %}<span class="dm dm-none" title="Not assessed">·</span>{% endif %}{%- endmacro -%}
 {% if descriptive is not none %}
 {% set D = descriptive %}
 <!--rc:descriptive id={{ D.provenance.llm_call_id }}--><section id="descriptive-reproducibility" class="ai">
@@ -19,9 +19,16 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {{ chk.head("descriptive") }}
 <p class="ai-label">ReproCrowd checks whether the authors' scripts in <code>inputs/</code> implement what the paper reports. It uses the seven dimensions of <a href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)</a> and draws on Jamie Cummins’s <a href="https://github.com/JamieCummins/codebot">CodeBot</a>. This check supports human review. It does not constitute peer review or change <code>comparison.json</code>, <code>verdict.json</code> or <code>interpretation.json</code>.</p>
 
-{% if not D.coverage.complete %}
+{% if D.coverage.omitted or not D.coverage.paper_complete %}
 <div class="callout"><b>Incomplete coverage:</b> {% if D.coverage.omitted %}{{ D.coverage.omitted|length }} author script{{ "s were" if D.coverage.omitted|length != 1 else " was" }} omitted due to size or budget limits{% endif %}{% if D.coverage.omitted and not D.coverage.paper_complete %}, and {% endif %}{% if not D.coverage.paper_complete %}the paper text was excerpted to fit the prompt budget{# files written before coverage.budgets existed used 120,000 #} ({{ "{:,}".format(D.coverage.budgets.paper if D.coverage.budgets else 120000) }} characters){% endif %}.{% if D.coverage.omitted %} Any <i>Not found in code</i> judgement below may reflect an uninspected script.{% endif %}{% if not D.coverage.paper_complete %} Some reported analyses or method details may not have been included in the paper excerpts.{% endif %}</div>
 {% endif %}
+
+{% if D.coverage.dropped %}
+<div class="callout"><b>Incomplete evidence</b><ul>{% for reason in D.coverage.dropped %}<li>{{ reason }}</li>{% endfor %}</ul></div>
+{% endif %}
+{% if D.coverage.omitted_citations %}<p>Individual citations omitted · {{ D.coverage.omitted_citations }}</p>{% endif %}
+{% if D.coverage.repaired_citations %}<p>Code citation ranges repaired · {{ D.coverage.repaired_citations }}</p>{% endif %}
+{% if D.coverage.dropped_questions %}<p>Malformed or unverified questions omitted · {{ D.coverage.dropped_questions }}</p>{% endif %}
 
 <div class="desc-counts">
 <span class="dc dc-consistent"><b>{{ D.counts.get("consistent", 0) }}</b> consistent</span>
@@ -34,7 +41,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 
 {% if D.reported_analyses %}
 <h3 id="desc-reported">Reported analyses <span class="count">({{ D.reported_analyses|length }})</span></h3>
-<p class="intro"><b>✓</b> supports the stated method, <b>≠</b> contradicts it, <b>?</b> leaves a stated claim unresolved, <b>·</b> not assessed. A contradiction takes precedence. Open an analysis to see the evidence and what would resolve any uncertainty.</p>
+<p class="intro"><b>✓</b> supports the stated method, <b>≠</b> contradicts it, <b>?</b> leaves a stated claim unresolved, <b>!</b> citation unverified, <b>·</b> not assessed. A contradiction takes precedence. Open an analysis to see the evidence and what would resolve any uncertainty.</p>
 <div class="tw"><table class="desc-matrix"><thead><tr><th>ID</th><th>Analysis</th><th>Status</th>{% for dim in desc_dims %}<th class="dm-col" title="{{ desc_labels.dimension_def[dim] }}">{{ desc_labels.dimension_short[dim] }}</th>{% endfor %}</tr></thead><tbody>
 {% for a in D.reported_analyses %}
 {% set by_dim = {} %}{% for dc in a.dimensions %}{% if by_dim.update({dc.dimension: dc.status}) %}{% endif %}{% endfor %}
@@ -71,12 +78,24 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 </tbody></table></div>
 {% endif %}
 
-<details class="desc-row-ev"><summary>Analysis-level evidence ({{ a.paper_evidence|length }} paper{% if a.code_evidence %}, {{ a.code_evidence|length }} code{% endif %})</summary>{{ paper_ev(a.paper_evidence) }}{{ code_ev(a.code_evidence) }}</details>
+{% if a.evidence_unverified %}<p class="warnline">Analysis-level evidence unverified. See the supported dimensions above.</p>{% endif %}
+{% if a.paper_evidence or a.code_evidence %}<details class="desc-row-ev"><summary>Analysis-level evidence ({{ a.paper_evidence|length }} paper{% if a.code_evidence %}, {{ a.code_evidence|length }} code{% endif %})</summary>{{ paper_ev(a.paper_evidence) }}{{ code_ev(a.code_evidence) }}</details>{% endif %}
 </details>
 </article>
 {% endfor %}
 {% else %}
 <p class="intro">No paper-reported analyses were listed.</p>
+{% endif %}
+
+{% if D.data_corrections %}
+<h3 id="desc-data-corrections">Questions for the authors about the data <span class="count">({{ D.data_corrections|length }})</span></h3>
+<p class="intro">These questions do not affect the Descriptive badge or individual analysis results.</p>
+{% for item in D.data_corrections %}<article class="finding">
+<h4>{{ item.question }}</h4>
+<div class="body">{{ item.description|prose }}</div>
+<p class="src-note">{{ item.paper_disclosure }}</p>
+{{ code_ev(item.code_evidence) }}
+</article>{% endfor %}
 {% endif %}
 
 {% if D.code_only %}
