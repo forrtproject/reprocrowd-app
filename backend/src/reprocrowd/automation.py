@@ -21,7 +21,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import codegen, curation, deps, discovery, evidence, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
+from . import attempts, codegen, correction, curation, deps, discovery, evidence, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
@@ -78,8 +78,8 @@ def _load(pkg: Package) -> AutomationState | None:
         return None
     try:
         record = pkg.read_json(FILE)
-        if isinstance(record, dict) and record.get("schema_version") in ("1", "2"):
-            record["schema_version"] = "3"
+        if isinstance(record, dict) and record.get("schema_version") in ("1", "2", "3"):
+            record["schema_version"] = "4"
         return AutomationState.model_validate(record)
     except (ValueError, ApiError):
         return None
@@ -357,7 +357,9 @@ class _Pass:
         if not self.allow_execution:
             what = ("the authors' code twice per attempt, including AI repairs and translations without human review. "
                     "This may install further dependencies outside the sandbox. Without OS isolation, staged code can read other files"
-                    if self.state.track == "original_code" else "the generated analysis (twice)")
+                    if self.state.track == "original_code" else
+                    "the generated analysis twice. After one blinded correction the workflow may install new dependencies "
+                    "outside the sandbox and repeat both runs")
             names = [*need["r"], *need["python"]]
             install = (f"install the {'package' if len(names) == 1 else 'packages'} the scripts need and this computer doesn't have "
                        f"({', '.join(names)}; downloaded, outside the sandbox), then " if names else "")
@@ -445,21 +447,17 @@ class _Pass:
         self.items("actions")
         tpl = self.script()
         self.code(tpl)
-        job = self.finished_run()
+        job = self.finished_run() if self.retry_report else None
         if job is None:
-            self.stage("consent")
-            self.dependencies(self.consent())
-
-            def launch() -> Job:
-                with self.pkg.locked():
-                    missing, targets_changed, plan_changed = self.template_drift(tpl)
-                    if missing or targets_changed or plan_changed or scripts.current_template(self.pkg) != tpl:
-                        raise _pause("script_stale", "The targets or analysis plan changed during code generation, or template files are missing. "
-                                     "Review the script before running.", place="script", missing=missing,
-                                     targets_changed=targets_changed, plan_changed=plan_changed)
-                    return run.start(self.pkg, runs=2)
-
-            job = self.start_job("run", launch)
+            # A stop before launching the correction keeps the original run and its diagnostics.
+            previous = evidence.latest_run(self.pkg)
+            feedback = self.correction_feedback(previous)
+            if not feedback:
+                job = self.recreation_run(tpl)
+                feedback = self.correction_feedback(job)
+            if feedback:
+                self.code(tpl, correction=feedback)
+                job = self.recreation_run(tpl)
         if job.status != "succeeded":
             hints = [h.model_dump() for h in (job.result.failure_hints if job.result and job.result.type == "run" else [])]
             raise _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}.", status="failed", place="run",
@@ -477,6 +475,41 @@ class _Pass:
         if res.output_errors:
             raise _pause("outputs_invalid", "outputs/results.json doesn't match the targets.", status="failed", place="run", job=job.id, errors=res.output_errors)
         self.report(job)
+
+    def recreation_run(self, tpl: scripts.Template) -> Job:
+        self.stage("consent")
+        self.dependencies(self.consent())
+
+        def launch() -> Job:
+            with self.pkg.locked():
+                missing, targets_changed, plan_changed = self.template_drift(tpl)
+                if missing or targets_changed or plan_changed or scripts.current_template(self.pkg) != tpl:
+                    raise _pause("script_stale", "The targets or analysis plan changed during code generation, or template files are missing. "
+                                 "Review the script before running.", place="script", missing=missing,
+                                 targets_changed=targets_changed, plan_changed=plan_changed)
+                return run.start(self.pkg, runs=2, diagnostics="correction" not in self.state.jobs)
+
+        return self.start_job("run", launch)
+
+    def correction_feedback(self, job: Job | None) -> str | None:
+        """Only correct this workflow's own unedited implementation, once, before the first reveal."""
+        started = self.state.jobs
+        if not job or started.get("run") != job.id or "correction" in started or not isinstance(job.result, RunResult):
+            return None
+        history = attempts.load(self.pkg)
+        if not history or not history.attempts or history.attempts[0].frozen:
+            return None
+        agents = [j for j in history.attempts[0].agent_jobs if j.status != "not_started"]
+        if not agents or agents[-1].job != started.get("codegen") or agents[-1].status != "succeeded":
+            return None
+        if any(attempts.is_correction(j) or j.blinding.status == "not_blinded" for j in agents):
+            return None
+        snapshot = job.result.snapshot
+        if not snapshot or agents[-1].scripts_after != attempts.scripts(snapshot) or evidence.snapshot(self.pkg) != snapshot:
+            return None
+        if evidence.digest(self.pkg, run.RESULTS) != job.result.results_sha256:
+            return None
+        return correction.feedback(self.pkg, job)
 
     def script(self) -> scripts.Template:
         self.stage("script")
@@ -512,14 +545,25 @@ class _Pass:
         stale_targets = frozen is None or target_set_sha256(frozen.results) != target_set_sha256(targets)
         return self.missing_template_files(tpl), stale_targets, plan is None or plan.steps != scripts.resolve_plan(self.pkg).steps
 
-    def code(self, tpl: scripts.Template) -> None:
-        if scripts.todo_status(self.pkg, tpl).remaining == 0:
-            return
-        self.stage("codegen")
+    def code(self, tpl: scripts.Template, *, correction: str | None = None) -> None:
+        if correction is None:
+            if not scripts.todo_status(self.pkg, tpl).remaining:
+                return
+            if "correction" in self.state.jobs:
+                raise _pause("todo_remaining", "The correction left unimplemented steps. Finish them before resuming.",
+                             status="failed", place="codegen")
+        stage = "correction" if correction is not None else "codegen"
+        self.stage(stage)
+
+        def launch() -> Job:
+            # Keep the stage check and launch together. A concurrent reveal must never turn a correction into a revision.
+            with self.pkg.locked():
+                opts = self.state.options
+                return codegen.start(self.pkg, profile=opts.agent_profile, allow_exec=False, instructions="",
+                                     model=opts.agent_model, correction=correction)
+
         try:
-            opts = self.state.options
-            job = self.start_job("codegen", lambda: codegen.start(self.pkg, profile=opts.agent_profile, allow_exec=False,
-                                                                instructions="", model=opts.agent_model))
+            job = self.start_job(stage, launch)
         except ApiError as e:
             if e.code == "exec_restriction_unsupported":
                 raise _pause(e.code, e.message, place="settings", hint="Choose an agent profile that can run editing-only (Claude Code, Codex or "
@@ -536,7 +580,8 @@ class _Pass:
                          place="script", job=job.id, missing=missing)
         if left:
             raise _pause("todo_remaining", f"The coding agent left {left} TODO(LLM): marker(s); the analysis is not run with unimplemented steps.",
-                         status="failed", place="codegen", hint="Implement them (step 5 or by hand), or resume to let the agent try again.",
+                         status="failed", place="codegen", hint="Finish them before resuming." if correction else
+                         "Implement them (step 5 or by hand), or resume to let the agent try again.",
                          job=job.id, remaining=left)
 
     # ----- Computational check -----

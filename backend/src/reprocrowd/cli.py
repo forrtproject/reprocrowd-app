@@ -1023,6 +1023,7 @@ def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extracti
 
 
 _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
+              "Recreation may correct the generated script once and repeat both runs. "
               "Computational may apply unreviewed AI repairs and translations and install their dependencies. "
               "Without OS isolation, staged code can still access files on this computer.")
 

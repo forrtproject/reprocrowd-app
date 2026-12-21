@@ -948,11 +948,11 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "3";
+  schema_version: "4";
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;
-  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
+  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
   track: PackageTrack | null;
   options: AutomationOptions;
   job: string | null;
