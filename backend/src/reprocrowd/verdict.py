@@ -33,7 +33,7 @@ from .schemas.jobs import EntrypointRunRecord, Job, RunResult
 from .schemas.original_code import (Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
                                     Judgement, FigureAttestation, MatchBasis, OriginalCodeSpec, PackageStatus, PackageVerdict,
                                     TableCellsSelector, VerdictBasis, console_artifacts, operand_artifacts)
-from .validation import Issue, validate_package
+from .validation import Issue, ValidationReport, validate_package
 
 FILE = "verdict.json"
 RESOURCE = "verdict"
@@ -472,11 +472,12 @@ def same_basis(a: VerdictBasis, b: VerdictBasis) -> bool:
     return a.model_dump(exclude={"created_at"}) == b.model_dump(exclude={"created_at"})
 
 
-def _validation_problem(pkg: Package) -> str | None:
+def _validation_problem(pkg: Package, validation: ValidationReport | None = None) -> str | None:
     def counts(e: Issue) -> bool:
         return e.stage == "manifest" or (e.stage in ("frictionless", "jsonschema", "model", "semantic") and e.resource not in GENERATED)
 
-    errors = [e for e in validate_package(pkg).errors if counts(e)]
+    report = validation if validation is not None else validate_package(pkg)
+    errors = [e for e in report.errors if counts(e)]
     if not errors:
         return None
     e = errors[0]
@@ -760,14 +761,14 @@ def _read(read, errors: list[str]):
         return None
 
 
-def evaluate(pkg: Package) -> PackageVerdict:
+def evaluate(pkg: Package, *, ev: ExecutionEvidence | None = None, validation: ValidationReport | None = None) -> PackageVerdict:
     """The verdict on the package as it is now. Writes nothing."""
     with pkg.locked():
         # Older setups lack preparation records. Leave historical grades in their saved reports.
         version = versions.ensure_readable(pkg.root)
         if any(f.schema_name in {original_code.RESOURCE, RESOURCE} for f in version.files):
             raise versions.refusal(version)
-        return _evaluate(pkg)
+        return _evaluate(pkg, ev, validation=validation)
 
 
 def _script_outcomes(pkg: Package, spec: OriginalCodeSpec, runs: list[dict]) -> tuple[int, str | None, dict[str, str]]:
@@ -792,8 +793,8 @@ def _script_outcomes(pkg: Package, spec: OriginalCodeSpec, runs: list[dict]) -> 
     return len(failed), error, notes
 
 
-def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdict:
-    problem = _validation_problem(pkg)
+def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None, *, validation: ValidationReport | None = None) -> PackageVerdict:
+    problem = _validation_problem(pkg, validation=validation)
     bad: list[str] = []
     frozen: ResultsSchema | None = _read(lambda: load_frozen(pkg), bad)
     spec: OriginalCodeSpec | None = _read(lambda: original_code.load_spec(pkg), bad)
@@ -951,7 +952,7 @@ def summary(v: PackageVerdict) -> dict[str, Any]:
             "run_complete": v.run_complete, "required_scripts": v.required_scripts, "failed_required_scripts": v.failed_required_scripts}
 
 
-def require_current(pkg: Package, ev: ExecutionEvidence) -> PackageVerdict:
+def require_current(pkg: Package, ev: ExecutionEvidence, *, validation: ValidationReport | None = None) -> PackageVerdict:
     """The verdict published with the report, if the package still gives the same one; anything else is ``report_stale``."""
     def stale(why: str) -> ApiError:
         return conflict("report_stale", f"{why}; regenerate the report and archive")
@@ -964,7 +965,7 @@ def require_current(pkg: Package, ev: ExecutionEvidence) -> PackageVerdict:
         raise stale(f"there is no {FILE}")
     if not same_basis(saved.basis, basis(pkg)):
         raise stale("the targets, original_code.json, the run, its results or the review record changed since the report")
-    live = _evaluate(pkg, ev)
+    live = _evaluate(pkg, ev, validation=validation)
     if live.model_dump(exclude={"basis"}) != saved.model_dump(exclude={"basis"}):
         raise stale("the verdict is no longer the one in the report")
     return saved

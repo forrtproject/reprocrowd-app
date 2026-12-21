@@ -152,3 +152,55 @@ def test_a_blocked_package_legitimately_has_no_comparison(client, tmp_path):
     assert client.get(url + "/archive").status_code == 200  # no comparison in the package or the ZIP: nothing to disagree
     path = pkg.path(pkg.load().reprocrowd.archive.path)
     publication_archive.require_comparison_matches(pkg, path, publication_archive.manifest(pkg, path))
+
+
+@respx.mock
+def test_validation_and_evidence_reused_across_report_recorded_and_archive(confined, published, monkeypatch):  # noqa: F811
+    from reprocrowd import evidence, report as report_mod, validation, verdict as verdict_mod
+    from reprocrowd.schemas.comparison import CompareSettings
+    from test_api import mock_openalex
+
+    mock_openalex()
+    pkg, url = published()
+
+    val_calls = 0
+    ev_calls = 0
+    real_val = validation.validate_package
+    real_ev = evidence.collect
+
+    def spy_val(p, *a, **kw):
+        nonlocal val_calls
+        val_calls += 1
+        return real_val(p, *a, **kw)
+
+    def spy_ev(p, *a, **kw):
+        nonlocal ev_calls
+        ev_calls += 1
+        return real_ev(p, *a, **kw)
+
+    monkeypatch.setattr(validation, "validate_package", spy_val)
+    monkeypatch.setattr(report_mod, "validate_package", spy_val)
+    monkeypatch.setattr(verdict_mod, "validate_package", spy_val)
+    monkeypatch.setattr(evidence, "collect", spy_ev)
+
+    # 1. report.recorded(): single validation + single evidence.collect
+    val_calls = ev_calls = 0
+    cmp, v = report_mod.recorded(pkg)
+    assert cmp is not None and v is not None
+    assert val_calls == 1 and ev_calls == 1
+
+    # 2. report.write_report(): single validation + single evidence.collect
+    val_calls = ev_calls = 0
+    report_mod.write_report(pkg, CompareSettings())
+    assert val_calls == 1 and ev_calls == 1
+
+    # 3. report.write_archive() (builds both full + without-inputs ZIPs): single validation + single evidence.collect
+    val_calls = ev_calls = 0
+    info = report_mod.write_archive(pkg)
+    assert info.without_inputs is not None
+    assert val_calls == 1 and ev_calls == 1
+
+    # 4. report.require_archive_matches(): single validation + single evidence.collect
+    val_calls = ev_calls = 0
+    report_mod.require_archive_matches(pkg)
+    assert val_calls == 1 and ev_calls == 1

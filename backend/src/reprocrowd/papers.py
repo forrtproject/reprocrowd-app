@@ -97,17 +97,19 @@ def read(root: Path) -> PaperFile | None:
         return None
 
 
-def _registered(root: Path) -> Package | None:
-    root = root.resolve()
-    return next((p for p in Registry().list() if p.root.resolve() == root), None)
+def _registered(root: Path, by_root: dict[Path, Package] | None = None) -> Package | None:
+    resolved = root.resolve()
+    if by_root is not None:
+        return by_root.get(resolved)
+    return next((p for p in Registry().list() if p.root.resolve() == resolved), None)
 
 
-def _track_package(paper: PaperFile, paper_root: Path, track: str) -> Package | None:
+def _track_package(paper: PaperFile, paper_root: Path, track: str, by_root: dict[Path, Package] | None = None) -> Package | None:
     """The registered package the paper lists for this track, if it is one of that track."""
     folder = paper.folder(paper_root, track)
     if folder is None or folder.resolve() != folder or not (folder / MANIFEST).is_file():
         return None
-    pkg = _registered(folder)
+    pkg = _registered(folder, by_root)
     try:
         return pkg if pkg is not None and pkg.load().reprocrowd.track == track else None
     except (ApiError, OSError, ValueError):
@@ -125,8 +127,8 @@ def _edited(pkg: Package, m) -> str | None:
     return None
 
 
-def result(pkg: Package) -> TrackResult:
-    """What a package records now. Read-only; never raises for a stale or incomplete package."""
+def _result(pkg: Package) -> tuple[TrackResult, Comparison | None, PackageVerdict | None]:
+    """What a package records now, plus the verified comparison/verdict when current. Never raises for stale/incomplete."""
     m = pkg.load()
     track = m.reprocrowd.track
     if track not in TRACKS:
@@ -137,12 +139,14 @@ def result(pkg: Package) -> TrackResult:
         return str(p) if p.is_file() else None
 
     reason = None
+    cmp: Comparison | None = None
+    v: PackageVerdict | None = None
     if m.get("report") is None or existing(report.REPORT) is None:
         reason = "there is no report yet"
     else:
         try:
             reason = _edited(pkg, m)
-            report.recorded(pkg)
+            cmp, v = report.recorded(pkg)
         except ApiError as e:
             reason = reason or e.message
         except Exception as e:  # a lookup never fails because of the package it looks at
@@ -156,11 +160,17 @@ def result(pkg: Package) -> TrackResult:
             log.warning("descriptive check of %s unreadable", pkg.id, exc_info=True)
             stale = True
         desc = None if stale else existing(descriptive.FILE)
-    return TrackResult(id=pkg.id, path=str(pkg.root), track=track, current=reason is None, stale_reason=reason,
-                       report=existing(report.REPORT), comparison=existing(report.COMPARISON),
-                       verdict=existing(verdict.FILE) if track == "original_code" else None,
-                       descriptive=desc,
-                       descriptive_stale=track == "original_code" and desc is None and existing(descriptive.FILE) is not None)
+    tr = TrackResult(id=pkg.id, path=str(pkg.root), track=track, current=reason is None, stale_reason=reason,
+                     report=existing(report.REPORT), comparison=existing(report.COMPARISON),
+                     verdict=existing(verdict.FILE) if track == "original_code" else None,
+                     descriptive=desc,
+                     descriptive_stale=track == "original_code" and desc is None and existing(descriptive.FILE) is not None)
+    return tr, (cmp if reason is None else None), (v if reason is None else None)
+
+
+def result(pkg: Package) -> TrackResult:
+    """What a package records now. Read-only; never raises for a stale or incomplete package."""
+    return _result(pkg)[0]
 
 
 def _sibling(pkg: Package) -> Package | None:
@@ -423,7 +433,8 @@ def linked_root(pkg: Package, track: Track | None) -> str | None:
     return None
 
 
-def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None) -> CheckResult:
+def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
+           *, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> CheckResult:
     # Never request a comparison or generate a report here. Either would reveal a blinded first attempt.
     from . import original_code, recreation
 
@@ -439,7 +450,7 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         if not selected:
             return CheckResult(status="skipped")
         try:
-            c = descriptive.build_context(pkg).coverage  # same local eligibility checks as preview, no provider
+            complete, omitted_count = descriptive.check_eligibility(pkg)  # same local eligibility checks as preview, no provider
         except ApiError as e:
             if e.code != "descriptive_inputs_missing":
                 raise
@@ -450,7 +461,7 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
                                    detail="Add or select readable author scripts." + e.message.removeprefix(prefix))
             return CheckResult(status="blocked", detail="Add readable paper text or parse the article.")
         return CheckResult(status="ready", detail="Review the sources and choose a model to start.",
-                           coverage=None if c.complete else f"Partial coverage with default limits. Scripts omitted: {len(c.omitted)}.")
+                           coverage=None if complete else f"Partial coverage with default limits. Scripts omitted: {omitted_count}.")
 
     if state and state.status == "running":
         return CheckResult(status="running", detail=state.stage)
@@ -460,16 +471,16 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         from . import coverage
 
         frozen = ResultsSchema.model_validate(pkg.read_json("results_schema.json"))
-        cmp = versions.read("comparison", pkg.read_json(report.COMPARISON)) if record.comparison else None
+        cur_cmp = cmp if cmp is not None else (versions.read("comparison", pkg.read_json(report.COMPARISON)) if record.comparison else None)
         shown = None
         if kind == "computational":
-            shown = PackageVerdict.model_validate(pkg.read_json(verdict.FILE))
+            shown = v if v is not None else PackageVerdict.model_validate(pkg.read_json(verdict.FILE))
             status = {"blocked": "blocked", "stale_or_invalid": "stale"}.get(shown.package_status, "completed")
             badge = badges.computational(shown)
             check = CheckResult(status=status, badge=badge, evidence=record.report, detail=badge.line)
         else:
-            check = CheckResult(status="completed", badge=badges.recreation(cmp), evidence=record.report)
-        scope = coverage.build(frozen, cmp, shown)
+            check = CheckResult(status="completed", badge=badges.recreation(cur_cmp), evidence=record.report)
+        scope = coverage.build(frozen, cur_cmp, shown)
         omitted = f"{scope.left_out} left out" if scope.recorded else "earlier selection not recorded"
         check.coverage = f"{scope.selected} selected · {omitted} · {scope.unchecked_count} unchecked"
         return check
@@ -527,11 +538,12 @@ def _stopped(state: AutomationState) -> CheckResult:
     return CheckResult(status=state.status, detail=f"{why} {then}".strip())
 
 
-def _status(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None) -> CheckResult:
+def _status(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
+            *, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> CheckResult:
     from . import attempts
 
     try:
-        check = _check(pkg, record, kind, selected, state)
+        check = _check(pkg, record, kind, selected, state, cmp=cmp, v=v)
         if kind == "recreation" and (history := attempts.summarize(pkg)):
             check.attempts = history.headline
             if history.stage == "first" and check.status in ("ready", "in_progress"):
@@ -585,11 +597,12 @@ def summary(root: Path) -> PaperSummary:
     packages: dict[Track, TrackResult | None] = {}
     checks = {}
     folders = {}
+    by_root = {p.root.resolve(): p for p in Registry().list()}
     for track in TRACKS:
         folder = paper.folder(root, track)
         if folder and folder.resolve() == folder:
             folders[track] = str(folder)
-        pkg = _registered(folder) if track in folders else None
+        pkg = _registered(folder, by_root) if track in folders else None
         kinds = [k for k, t in CHECKS.items() if t == track]
         version = versions.check(pkg.root) if pkg and pkg.root.is_dir() else None
         if version and version.access in ("newer", "unsupported") and pkg.summary()["track"] == track:
@@ -597,7 +610,7 @@ def summary(root: Path) -> PaperSummary:
             for kind in kinds:
                 checks[kind] = CheckResult(status="blocked", detail=version.message)
             continue
-        if not pkg or not _track_package(paper, root, track):
+        if not pkg or not _track_package(paper, root, track, by_root):
             packages[track] = None
             for kind in kinds:
                 checks[kind] = CheckResult(status="blocked", detail=f"No registered {track} package. Open its folder from the library.")
@@ -610,9 +623,10 @@ def summary(root: Path) -> PaperSummary:
                 scripts = sum(r.reprocrowd.used and recreation.author_code(r) for r in m.by_kind("input"))
             else:
                 data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
-            packages[track] = record = result(pkg)
+            record, cur_cmp, cur_v = _result(pkg)
+            packages[track] = record
             for kind in kinds:
-                check = _status(pkg, record, kind, kind in (selected or ()), state)
+                check = _status(pkg, record, kind, kind in (selected or ()), state, cmp=cur_cmp, v=cur_v)
                 if version and version.access == "read_only":
                     if check.status in ("completed", "stale", "blocked") and (check.evidence or check.status == "stale"):
                         check.detail = f"Read-only. {check.detail}".strip()

@@ -725,3 +725,23 @@ def test_a_stopped_workflow_shows_its_own_status_and_what_to_do(status, problem,
     t = now()
     state = AutomationState(mode="full", status=status, stage="targets", problem=problem, started_at=t, updated_at=t)
     assert (papers._stopped(state).status, papers._stopped(state).detail) == (shown, detail)
+
+
+def test_paper_summary_checks_descriptive_eligibility_without_building_prompt_context(client, tmp_path, monkeypatch):
+    from reprocrowd import Workspace, descriptive
+
+    ws = Workspace()
+    root = tmp_path / "study"
+    ws.create_paper(root, checks=["descriptive"])
+    ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    script = tmp_path / "analysis.py"
+    script.write_text("print(1)\n")
+    ws.add_paper_input(root, script)
+
+    def forbidden(*a, **kw):
+        raise AssertionError("papers.summary should not call descriptive.build_context")
+
+    monkeypatch.setattr(descriptive, "build_context", forbidden)
+    summary = papers.summary(root)
+    assert summary.checks["descriptive"].status == "ready"
+    assert summary.checks["descriptive"].coverage is None

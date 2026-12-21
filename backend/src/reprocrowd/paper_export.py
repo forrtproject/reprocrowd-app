@@ -185,19 +185,31 @@ def _windows(text: str):
 class VerbatimCheck:
     """Find long runs of the paper's words in retained text, ignoring spacing and markup punctuation."""
 
-    def __init__(self, pkg: Package):
+    def __init__(self, pkg: Package, *, passages: Passages | None = None):
         self.windows = set()
         texts = []
-        lookup = Passages(pkg)
-        for r in pkg.load().by_kind("extraction"):
+        m = pkg.load()
+        lookup = passages if passages is not None else Passages(pkg)
+        parsed_fulltexts: set[str] = set()
+        for r in m.by_kind("extraction"):
             doc = lookup.doc(r.name)
             if doc:
                 texts.extend(self._document_text(doc))
+                if (r.reprocrowd.method == "parse" and len(r.reprocrowd.fulltexts) == 1
+                        and doc.source.method == "parse" and doc.source.fulltexts == r.reprocrowd.fulltexts):
+                    parsed_fulltexts.add(r.reprocrowd.fulltexts[0])
         # Also check the source wording when a reconcile model changed or left out part of it.
-        for r in pkg.load().by_kind("fulltext"):
+        for r in m.by_kind("fulltext"):
+            p = pkg.path(r.path)
+            if r.name in parsed_fulltexts:
+                try:
+                    if p.is_file() and f"sha256:{sha256_file(p)}" == r.hash:
+                        continue
+                except OSError:
+                    pass
             fmt = formats.BY_NAME[r.reprocrowd.flavor]
             try:
-                texts.extend(self._document_text(fmt.parse(pkg.path(r.path))))
+                texts.extend(self._document_text(fmt.parse(p)))
             except Exception as exc:
                 raise conflict("paper_scan_failed", f"could not check {r.path} for verbatim passages ({type(exc).__name__})") from exc
         for text in texts:

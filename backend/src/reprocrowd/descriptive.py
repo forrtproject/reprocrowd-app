@@ -308,7 +308,7 @@ def budgets(*, paper: int | None = None, code: int | None = None) -> Descriptive
     )
 
 
-def _select_scripts(pkg: Package, limits: DescriptiveBudgets) -> tuple[list[_ScriptEntry], list[OmittedScript]]:
+def _select_scripts(pkg: Package, limits: DescriptiveBudgets, *, hash_and_render: bool = True) -> tuple[list[_ScriptEntry], list[OmittedScript]]:
     """Select whole author scripts within size and total budgets, recording any omitted scripts with reasons."""
     ordered = _ordered_candidate_scripts(pkg)
     root = pkg.root.resolve()
@@ -347,19 +347,27 @@ def _select_scripts(pkg: Package, limits: DescriptiveBudgets) -> tuple[list[_Scr
                     continue
                 code_chunk_lines = frozenset(chunk_set)
 
-        numbered = "\n".join(f"L{i}: {line}" for i, line in enumerate(lines, 1)) if lines else "(empty file)"
-        if len(numbered) > limits.script:
+        if hash_and_render:
+            numbered = "\n".join(f"L{i}: {line}" for i, line in enumerate(lines, 1)) if lines else "(empty file)"
+            numbered_len = len(numbered)
+        else:
+            numbered = ""
+            numbered_len = (
+                sum(len(str(i)) + 3 + len(line) for i, line in enumerate(lines, 1)) + len(lines) - 1
+                if lines else len("(empty file)")
+            )
+        if numbered_len > limits.script:
             omitted.append(OmittedScript(path=rel, reason=f"exceeds per-script budget ({limits.script:,} characters)"))
             continue
-        if used_chars + len(numbered) > limits.code:
+        if used_chars + numbered_len > limits.code:
             omitted.append(OmittedScript(path=rel, reason=f"exceeds total code budget ({limits.code:,} characters)"))
             continue
 
-        used_chars += len(numbered)
+        used_chars += numbered_len
         included.append(
             _ScriptEntry(
                 path=rel,
-                sha256=f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}",
+                sha256=f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}" if hash_and_render else "",
                 language=_LANGUAGE_BY_SUFFIX.get(suffix, suffix.lstrip(".")),
                 lines=lines,
                 line_map=line_map,
@@ -758,6 +766,56 @@ class _BuiltContext:
     sent_paper_text: str
     sent_passages: dict[tuple[str, str], str]
     script_index: dict[str, _ScriptEntry]
+
+
+def check_eligibility(pkg: Package, limits: DescriptiveBudgets | None = None) -> tuple[bool, int]:
+    """Lightweight eligibility & coverage check matching ``build_context()`` without hashing or rendering the prompt.
+
+    Returns ``(complete, omitted_script_count)`` or raises ``descriptive_inputs_missing``.
+    """
+    original_code.require_track(pkg)
+    limits = limits or budgets()
+    mode, paths = _paper_source_files(pkg)
+    if not paths or not any(pkg.path(rel).is_file() for rel in paths):
+        raise conflict("descriptive_inputs_missing", "no readable paper extraction or text fulltext in package")
+    included, omitted = _select_scripts(pkg, limits, hash_and_render=False)
+    if not included:
+        detail = f" ({len(omitted)} script(s) omitted: {'; '.join(f'{o.path}: {o.reason}' for o in omitted[:3])})" if omitted else ""
+        raise conflict("descriptive_inputs_missing", f"no readable author scripts found among used inputs{detail}")
+    if mode == "extractions":
+        docs, _ = load_extractions(pkg, strict=True)
+        if not docs:
+            raise conflict("descriptive_inputs_missing", "paper extractions exist in the manifest but none could be read")
+        total = 0
+        for idx, (ex_name, doc) in enumerate(docs.items()):
+            if idx:
+                total += 2  # "\n\n" between documents
+            block_len = len(extraction_header(ex_name, doc))
+            for sec in doc.sections:
+                sec_entries = section_entries(ex_name, sec)
+                if sec_entries:
+                    block_len += 1 + sum(len(line) for line, _, _ in sec_entries) + (len(sec_entries) - 1)
+                else:
+                    block_len += 1
+            for tab in doc.tables:
+                block_len += 1 + len(format_passage_line(ex_name, tab.id, table_passage_text(tab)))
+            for fig in doc.figures:
+                block_len += 1 + len(format_figure_line(ex_name, fig))
+            total += block_len
+            if total > limits.paper:
+                return False, len(omitted)
+        return not omitted, len(omitted)
+    fulltexts = load_text_fulltexts(pkg, max_chars=limits.paper + 1)
+    if not fulltexts:
+        raise conflict("descriptive_inputs_missing", "no readable paper extraction or text fulltext in package")
+    total = 0
+    for idx, (rel, txt) in enumerate(fulltexts):
+        if idx:
+            total += 2
+        total += len(f"### Full text (`{rel}` — plain text fallback; set extraction=null and passage=null)\n") + len(txt)
+        if total > limits.paper:
+            return False, len(omitted)
+    return not omitted, len(omitted)
 
 
 def build_context(pkg: Package, limits: DescriptiveBudgets | None = None) -> _BuiltContext:
