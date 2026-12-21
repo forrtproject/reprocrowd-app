@@ -13,7 +13,7 @@ from .manifest import unsafe_parts
 
 
 class PaperFile(BaseModel):
-    """``paper.json`` in a paper folder."""
+    """``paper.json`` in a reproduction folder."""
 
     model_config = {"extra": "forbid"}
 

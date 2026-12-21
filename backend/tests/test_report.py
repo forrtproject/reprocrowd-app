@@ -44,9 +44,9 @@ def test_report_and_archive(client, pkg, tmp_path):
     text = html.text
     assert "3 of 4 selected results compared automatically match the paper" in text and "at the precision printed in the paper. Text comparisons ignore case and extra whitespace" in text and "✓ match" in text and "<svg" in text and "local file" in text
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)&lt;/script&gt;" in text  # paper/LLM text is escaped
-    # not in a paper folder: the other tracks' checks are not assessed, and there is no other_track.json
+    # not in a reproduction folder: the other tracks' checks are not assessed, and there is no other_track.json
     assert not (root / "other_track.json").exists() and 'aria-label="Computational — not assessed"' in text and 'aria-label="Recreation — partial"' in text
-    assert "This paper&#39;s folder has no Computational package." in text and 'class="check-stub"' not in text
+    assert "This reproduction&#39;s folder has no Computational package." in text and 'class="check-stub"' not in text
     # This script was written manually. The comparison is automatic regardless of authorship.
     assert "the recreation agent wrote" not in text and "recreation agent's code" not in text
     assert "The app compared" in text and text.count('who-machine">Compared automatically</span>') == 3 and "Preliminary" not in text

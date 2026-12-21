@@ -123,7 +123,7 @@ class Workspace:
 
     def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False,
                      checks: list[BadgeKind] | None = None, starts_over: str | None = None) -> PaperSummary:
-        """A paper folder with a package for each track."""
+        """A reproduction folder with a package for each track."""
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
@@ -131,7 +131,7 @@ class Workspace:
             return papers.create(Path(path), ident, fetch_metadata=fetch_metadata, checks=checks, starts_over=starts_over)
 
     def paper(self, path: PathLike) -> PaperSummary:
-        """A paper folder: its packages, and whether each one's recorded result is current."""
+        """A reproduction folder: its packages, and whether each one's recorded result is current."""
         with config.using(self.settings):
             return papers.summary(Path(path))
 

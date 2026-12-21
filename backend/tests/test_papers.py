@@ -1,4 +1,4 @@
-"""Paper folders (POST/GET /papers, GET …/other-track, rc paper): one paper's Track A and Track B packages side by side.
+"""Reproduction folders (POST/GET /papers, GET …/other-track, rc paper): one paper's Track A and Track B packages side by side.
 Offline: the fake LLM and agent of the automation tests, synthetic author code."""
 import json
 from pathlib import Path
@@ -76,7 +76,7 @@ def test_create_makes_two_linked_packages(client, tmp_path):
         got = client.get(f"/v1/packages/{pid}").json()
         assert got["track"] == track and got["identifier"] == {"scheme": "doi", "value": DOI}
     assert client.get("/v1/papers", params={"path": str(root)}).json() == paper
-    # the paper folder is not a package, and a second paper there is refused
+    # the reproduction folder is not a package, and a second paper there is refused
     assert not (root / "datapackage.json").exists()
     assert client.post("/v1/papers", json={"path": str(root)}).json()["code"] == "paper_exists"
     (tmp_path / "busy").mkdir()
@@ -218,7 +218,7 @@ def test_a_report_written_before_the_other_track_has_one_links_nothing(client, t
 
 def test_track_b_in_a_paper_runs_staged_without_the_os_sandbox(client, tmp_path, monkeypatch):
     """Without the OS mask Track B no longer pauses for its Track A sibling: each step runs in a staged copy of the recreation
-    folder alone, outside the paper folder (test_recreation_access checks what the child can read)."""
+    folder alone, outside the reproduction folder (test_recreation_access checks what the child can read)."""
     paper = make_paper(client, tmp_path)
     b = paper["packages"]["recreation"]["id"]
     url = f"/v1/packages/{b}"

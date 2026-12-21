@@ -107,7 +107,7 @@ class PaperCreate(Req):
     checks: list[BadgeKind] | None = Field(default=None, description="The checks of interest; [] chooses none yet (the app adds them on the "
                                                                        "paper's page). Omit to select computational and recreation. Selection starts no work.")
     starts_over: str | None = None
-    path: str = Field(description="paper folder on the service's machine; created if missing, must be empty")
+    path: str = Field(description="reproduction folder on the service's machine; created if missing, must be empty")
     identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…, recorded in paper.json and both packages")
     fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away, for both packages")
 

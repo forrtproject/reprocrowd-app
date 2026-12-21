@@ -55,7 +55,7 @@ log = logging.getLogger("reprocrowd")
 TAGS = [
     {"name": "service", "description": "Health, configured LLM profiles, script templates, problem types."},
     {"name": "packages", "description": "Create, list and validate packages. A package is a folder with a Frictionless `datapackage.json`."},
-    {"name": "papers", "description": "A paper folder: one paper's Track A and Track B packages side by side, linked by `paper.json`."},
+    {"name": "papers", "description": "A reproduction folder: one paper's Track A and Track B packages side by side, linked by `paper.json`."},
     {"name": "metadata", "description": "OpenAlex metadata of the package's work."},
     {"name": "fulltexts", "description": "Full-text files (PDF, TEI, JATS, Docling JSON), accepted after an integrity check."},
     {"name": "extractions", "description": "Full texts in the common document schema: parsed, or reconciled by an LLM."},
@@ -364,7 +364,7 @@ def create_package(body: M.PackageCreate, response: Response):
     return Registry().get(pkg.id).summary()
 
 
-@api.post("/papers", tags=["papers"], status_code=201, response_model=papers.PaperSummary, summary="Create a paper folder with both tracks",
+@api.post("/papers", tags=["papers"], status_code=201, response_model=papers.PaperSummary, summary="Create a reproduction folder with both tracks",
           description="Creates `<path>/paper.json` and two registered packages, `<path>/original_code` (Track A, id `<slug>-original-code`) and "
                       "`<path>/recreation` (Track B, id `<slug>-recreation`), `<slug>` being the folder's name as a package id (at most 34 characters), for the same paper. Each stays an ordinary package; `paper.json` "
                       "links them (see `GET …/other-track`). With `fetch_metadata`, OpenAlex is queried for both.",
@@ -391,18 +391,18 @@ def paper_input(path: Annotated[str, Query(min_length=1)], body: M.InputCreate):
     return Workspace().add_paper_input(path, body.path, role=body.role, note=body.note, unpack=body.unpack)
 
 
-@api.get("/papers", tags=["papers"], response_model=papers.PaperSummary, summary="A paper folder and the result of each track",
+@api.get("/papers", tags=["papers"], response_model=papers.PaperSummary, summary="A reproduction folder and the result of each track",
          description="Reads `<path>/paper.json`. Per track: the registered package and whether its recorded result is current "
                      "(null when the folder holds no registered package of that track).", responses=errors("not_found", "paper_invalid", "path_not_allowed"))
-def get_paper(path: Annotated[str, Query(min_length=1, description="paper folder on the service's machine")]):
+def get_paper(path: Annotated[str, Query(min_length=1, description="reproduction folder on the service's machine")]):
     return papers.summary(FsPath(path))
 
 
 @api.get("/packages/{pkg}/other-track", tags=["papers"], response_model=papers.TrackResult | None,
          summary="The other track's package for the same paper",
-         description="For a package in a paper folder: the package of the other track (Track B for Track A and vice versa), with "
+         description="For a package in a reproduction folder: the package of the other track (Track B for Track A and vice versa), with "
                      "whether its recorded `comparison.json` / `verdict.json` are current and where they are. `null` when the package isn't "
-                     "in a paper folder or the paper has no registered package of the other track. Changes nothing.")
+                     "in a reproduction folder or the paper has no registered package of the other track. Changes nothing.")
 def get_other_track(pkg: Pkg):
     return papers.other_track(pkg)
 
