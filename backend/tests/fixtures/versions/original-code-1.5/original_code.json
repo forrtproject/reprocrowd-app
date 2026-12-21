@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.5",
+  "source_bundle": {},
+  "entrypoints": [{"id": "E01", "path": "a.py", "runner": "python_script"}],
+  "mappings": [{
+    "target_id": "T001",
+    "entrypoint": "E01",
+    "artifact_relpath": "results.csv",
+    "kind": "categorical_predicate",
+    "selector": {
+      "conditions": [{"left": {"row": "reading", "col": "p"}, "op": "<", "right": "0.05"}],
+      "when_true": "significant",
+      "when_false": "not significant"
+    }
+  }]
+}

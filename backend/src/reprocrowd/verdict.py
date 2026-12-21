@@ -32,7 +32,7 @@ from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
 from .schemas.original_code import (Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
                                     Judgement, FigureAttestation, MatchBasis, OriginalCodeSpec, PackageStatus, PackageVerdict,
-                                    TableCellsSelector, VerdictBasis, console_artifacts, table_artifacts)
+                                    TableCellsSelector, VerdictBasis, console_artifacts, operand_artifacts)
 from .validation import Issue, validate_package
 
 FILE = "verdict.json"
@@ -389,10 +389,10 @@ def _check_copies(pkg: Package, spec: OriginalCodeSpec, attempt: dict[str, Any])
             if (x["entrypoint"], x["artifact_relpath"], x["mapping_fingerprint"]) != (
                     m.entrypoint, m.artifact_relpath, original_code.mapping_fingerprint(m)):
                 raise ValueError(f"the extraction of {m.target_id} disagrees with its mapping")
-            sources = table_artifacts(m) if m.kind == "table_cells" else console_artifacts(m)
-            if x["ok"] and set(x.get("operand_artifacts") or {}) != set(sources) - {m.artifact_relpath}:
-                what = "table its cells read" if m.kind == "table_cells" else "log its console operands read"
-                raise ValueError(f"the extraction of {m.target_id} doesn't record every {what}")
+            sources = operand_artifacts(m)
+            if x["ok"] and set(x.get("operand_artifacts") or {}) != set(sources):
+                raise ValueError(f"the extraction of {m.target_id} doesn't record every table its cells read "
+                                 "and every log its console operands read")
             copied = x["artifact_sha256"] in hashes or any(d in hashes for d in (x.get("operand_artifacts") or {}).values())
             if x["ok"] and x["copied_from_workspace"] is not copied:
                 raise ValueError(f"the recorded copy status of {x['target_id']} disagrees with the staged files")
@@ -737,7 +737,8 @@ def _derivation(m, x: dict[str, Any] | None) -> str | None:
     (total, expression), = x["operand_values"]
     known = f", known to lie in [{', '.join(x['interval'])}]" if x.get("interval") else ""
     selector = DerivedValueSelector.model_validate(m.selector)
-    sources = ([f"cells of {m.artifact_relpath}"] if any(t.cell is not None for t in selector.terms) else []) + (
+    tables = sorted({t.cell.artifact_relpath or m.artifact_relpath for t in selector.terms if t.cell is not None})
+    sources = ([f"cells of {', '.join(tables)}"] if tables else []) + (
         [f"console output in {', '.join(logs)}"] if (logs := console_artifacts(m)) else [])
     return f"{expression} = {total} ({' and '.join(sources)}{known})"
 

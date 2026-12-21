@@ -37,6 +37,16 @@ for (const [status, label] of [["meets", "meets provisional benchmark"], ["below
   assert.ok(!statusBadge({ ...agent, vetting }).includes(`id="${note[1]}"`));
   assert.ok(badge.includes("fixture&quot;&lt;tag&gt;") && !badge.includes("<tag>"));
 }
+{
+  const { additionalFiles } = await load('src/renderer/repro/mappings.ts');
+  const cell = { row: "reading", col: "estimate", artifact_relpath: "report.html", table_index: 1 };
+  const terms = [{ cell }, { cell: { ...cell, artifact_relpath: "means.csv" } }, { console: { pattern: "^x=(.+)$" } }];
+  const mapping = { kind: "derived_value", artifact_relpath: "means.csv", selector: { terms } };
+  assert.deepEqual(additionalFiles(mapping), ["report.html", "stdout.log"]);
+  const conditions = [{ left: cell, op: ">", right: { terms } }];
+  assert.deepEqual(additionalFiles({ ...mapping, kind: "categorical_predicate", selector: { outcomes: [{ conditions }] } }),
+    ["report.html", "stdout.log"]);
+}
 const { checkedCounts } = await load('src/renderer/repro/original-code.ts');
 assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_verification: 1, unverifiable_blocked: 1, different_specification: 1}),
   '3 of 4 checked results reproduced · 1 did not reproduce · 2 not checked');

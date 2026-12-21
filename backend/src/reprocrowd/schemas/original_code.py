@@ -190,8 +190,6 @@ class EntrypointSpec(Model):
 
 ExtractionKind = Literal["csv_cell", "tsv_cell", "csv_table", "tsv_table", "json_pointer", "xlsx_cell", "xlsx_table", "html_table",
                          "log_regex", "rds_path", "figure_file", "table_cells", "categorical_predicate", "derived_value"]
-#: Selectors that combine or judge several values.
-COMPOUND_KINDS: frozenset[str] = frozenset({"table_cells", "categorical_predicate", "derived_value"})
 
 
 class CellAddress(Model):
@@ -398,10 +396,10 @@ def predicate_number(token: str) -> Decimal:
 
 
 class CombinationTerm(Model):
-    """One operand of a linear combination: ``weight`` × a cell of the mapping's table or a console value, or × its absolute
+    """One operand of a linear combination: ``weight`` × a table cell or a console value, or × its absolute
     value."""
 
-    cell: CellAddress | None = None
+    cell: TableSource | None = None
     console: ConsoleSelection | None = None
     weight: str = Field(default="1", description="an exact decimal string, e.g. \"-1\" or \"2\"")
     abs: StrictBool = False
@@ -420,15 +418,18 @@ class CombinationTerm(Model):
 
 
 class LinearCombination(Model):
-    """Σ weight × operand (or × |operand|) over cells of the mapping's one table and console values, computed exactly; ``abs``
-    takes the absolute value of the sum (|a − b|). A cell counts as written, a console value as every value that rounds to it, so the
+    """Σ weight × operand (or × |operand|) over table cells and console values, computed exactly; ``abs``
+    takes the absolute value of the sum (|a − b|). Delimited cells count as written. HTML and console prints carry their precision, so the
     sum is the interval its operands allow."""
 
     terms: list[CombinationTerm] = Field(min_length=1, max_length=8)
     abs: StrictBool = False
 
+    def sources(self) -> list[TableSource | ConsoleSelection]:
+        return [t.cell if t.cell is not None else t.console for t in self.terms]
 
-Operand = CellAddress | LinearCombination | ConsoleOperand
+
+Operand = TableSource | LinearCombination | ConsoleOperand
 
 
 class PredicateCondition(Model):
@@ -484,32 +485,38 @@ class CategoricalPredicateSelector(DelimitedSelector):
     def all_conditions(self) -> list[PredicateCondition]:
         return [c for o in self.outcomes for c in o.conditions] if self.outcomes is not None else list(self.conditions or [])
 
+    def sources(self) -> list[TableSource | ConsoleSelection]:
+        found = []
+        for condition in self.all_conditions:
+            for side in (condition.left, condition.right):
+                if isinstance(side, TableSource):
+                    found.append(side)
+                elif isinstance(side, ConsoleOperand):
+                    found.append(side.console)
+                elif isinstance(side, LinearCombination):
+                    found.extend(side.sources())
+        return found
 
-class DerivedValueSelector(DelimitedSelector):
-    """A number target computed from cells of one table and console values: Σ weight × operand (or × |operand|), exactly; ``abs``
-    takes the absolute value of the sum. A cell counts as rounded to the decimals it shows, as a console value does, so the value
-    carries the interval its operands allow."""
 
-    terms: list[CombinationTerm] = Field(min_length=1, max_length=8)
-    abs: StrictBool = False
+class DerivedValueSelector(DelimitedSelector, LinearCombination):
+    """A number computed from table cells and console values. The result carries the interval allowed by their precision."""
+
+
+COMPOUND_SELECTORS = {"table_cells": TableCellsSelector, "categorical_predicate": CategoricalPredicateSelector,
+                      "derived_value": DerivedValueSelector}
+COMPOUND_KINDS = frozenset(COMPOUND_SELECTORS)
+SELECTOR_MODELS = {**COMPOUND_SELECTORS, "log_regex": LogRegexSelector}
+
+
+def compound_selector(kind: str, selector: dict[str, Any]) -> TableCellsSelector | CategoricalPredicateSelector | DerivedValueSelector | None:
+    model = COMPOUND_SELECTORS.get(kind)
+    return model.model_validate(selector) if model else None
 
 
 def console_selections(kind: str, selector: dict[str, Any]) -> list[ConsoleSelection]:
-    """Every console value a compound mapping reads, in order. Raises ValueError for an invalid selector."""
-    if kind == "table_cells":
-        return [s for s in TableCellsSelector.model_validate(selector).sources() if isinstance(s, ConsoleSelection)]
-    if kind == "derived_value":
-        return [t.console for t in DerivedValueSelector.model_validate(selector).terms if t.console is not None]
-    if kind != "categorical_predicate":
-        return []
-    found: list[ConsoleSelection] = []
-    for c in CategoricalPredicateSelector.model_validate(selector).all_conditions:
-        for side in (c.left, c.right):
-            if isinstance(side, ConsoleOperand):
-                found.append(side.console)
-            elif isinstance(side, LinearCombination):
-                found += [t.console for t in side.terms if t.console is not None]
-    return found
+    """Every console value a compound mapping reads, in order."""
+    layout = compound_selector(kind, selector)
+    return [s for s in layout.sources() if isinstance(s, ConsoleSelection)] if layout else []
 
 
 _NON_SCALAR_KINDS = ("csv_table", "tsv_table", "xlsx_table", "table_cells", "categorical_predicate", "figure_file")
@@ -554,8 +561,9 @@ class ExtractionMapping(Model):
              "then": {"properties": {"reversed_contrast": {"type": "null"}, "undirected_difference": {"type": "null"}}}},
             {"if": {"required": ["reversed_contrast"], "properties": {"reversed_contrast": {"type": "object"}}},
              "then": {"properties": {"undirected_difference": {"type": "null"}}}},
-            {"if": {"properties": {"kind": {"const": "table_cells"}}},
-             "then": {"properties": {"selector": handler(TableCellsSelector.__pydantic_core_schema__)}}},
+            *({"if": {"properties": {"kind": {"const": kind}}},
+               "then": {"properties": {"selector": handler(model.__pydantic_core_schema__)}}}
+              for kind, model in COMPOUND_SELECTORS.items()),
         ]
         return schema
 
@@ -583,11 +591,10 @@ class ExtractionMapping(Model):
         return self
 
 
-def table_artifacts(mapping: ExtractionMapping) -> list[str]:
+def operand_artifacts(mapping: ExtractionMapping) -> list[str]:
     """Extra files from the same script, in addition to the mapping's primary artifact."""
-    if mapping.kind != "table_cells":
-        return []
-    sources = TableCellsSelector.model_validate(mapping.selector).sources()
+    layout = compound_selector(mapping.kind, mapping.selector)
+    sources = layout.sources() if layout else []
     return sorted({s.artifact_relpath for s in sources if s.artifact_relpath and s.artifact_relpath != mapping.artifact_relpath})
 
 
@@ -597,10 +604,6 @@ def console_artifacts(mapping: ExtractionMapping) -> list[str]:
         return sorted({x.artifact_relpath for x in console_selections(mapping.kind, mapping.selector)})
     except ValueError:
         return []
-
-
-SELECTOR_MODELS: dict[str, type[Model]] = {"table_cells": TableCellsSelector, "categorical_predicate": CategoricalPredicateSelector,
-                                           "derived_value": DerivedValueSelector, "log_regex": LogRegexSelector}
 
 
 class Blocker(Model):
@@ -639,7 +642,7 @@ class PreparationStep(Model):
 class OriginalCodeSpec(Model):
     """original_code.json"""
 
-    schema_version: Literal["1.5"] = "1.5"
+    schema_version: Literal["1.6"] = "1.6"
     author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
     staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
     source_bundle: SourceBundle
