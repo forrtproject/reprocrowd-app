@@ -23,7 +23,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import codegen, curation, evidence, jobs, locks, original_code, recreation, report, run, sandbox, scripts
+from . import codegen, curation, deps, evidence, jobs, locks, original_code, recreation, report, run, sandbox, scripts
 from .config import settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
@@ -33,7 +33,7 @@ from .schemas.automation import (DEFAULT_TEMPLATE, AutomationOptions, Automation
                                  Mode, Place, Stage, Status)
 from .schemas.comparison import CompareSettings
 from .schemas.common import now
-from .schemas.jobs import Job
+from .schemas.jobs import Job, UnavailableDependency
 from .schemas.original_code import COMPOUND_KINDS
 
 log = logging.getLogger("reprocrowd.automation")
@@ -356,11 +356,38 @@ class _Pass:
                          "the edited targets are used from here on.", place="targets",
                          hint=f"Review: rc target list {self.pkg.id}; then rc automation resume {self.pkg.id}")
 
-    def consent(self) -> None:
+    def consent(self) -> deps.Missing:
+        """Asks for consent to run (and to install what the scripts need first); returns what is to be installed."""
+        need = deps.missing(self.pkg)
         if not self.allow_execution:
             what = "the authors' code (twice, in the OS sandbox)" if self.state.track == "original_code" else "the generated analysis (twice)"
-            raise _pause("execution_consent_required", f"Ready to run {what} on this computer. Starting it needs your explicit consent.", place="run",
-                         hint=f"Resume with consent: rc automation resume {self.pkg.id} --allow-execution")
+            names = [*need.install["r"], *need.install["python"]]
+            install = (f"install the {'package' if len(names) == 1 else 'packages'} the scripts need and this computer doesn't have "
+                       f"({', '.join(names)}; downloaded, outside the sandbox), then " if names else "")
+            raise _pause("execution_consent_required", f"Ready to {install}run {what} on this computer. Starting it needs your explicit consent.",
+                         place="run", hint=f"Resume with consent: rc automation resume {self.pkg.id} --allow-execution", packages=need.install)
+        return need
+
+    def dependencies(self, need: deps.Missing) -> None:
+        """Install what the scripts need and this computer doesn't have, where the setting says (by default the package's own
+        library). A package that can't be installed is a warning, not a stop: the run shows whether it was needed."""
+        self.unavailable(need.unavailable)  # also when nothing can be installed: a language without its runtime
+        if not any(need.install.values()):
+            return
+        # exactly what the consent named, not a new scan that could have grown since
+        job = self.start_job("dependencies", lambda: deps.start(self.pkg, r=need.install["r"], python=need.install["python"]))
+        self.check_cancel()
+        if job.status != "succeeded":
+            raise _pause("dependency_install_failed", f"Installing the packages the scripts need ({job.id}) ended with status {job.status}"
+                         + (f": {job.error}" if job.error else "") + ".", status="failed", place="run", job=job.id,
+                         hint=f"Look at its log (rc job log {self.pkg.id} {job.id}), then resume.")
+        res = job.result
+        if res is not None and res.type == "install_deps":
+            self.unavailable(res.unavailable)
+
+    def unavailable(self, packages: list[UnavailableDependency]) -> None:
+        if packages:
+            self.state.warnings.append("could not install " + "; ".join(f"{u.package} ({u.reason})" for u in packages))
 
     def finished_run(self) -> Job | None:
         """Reuse a completed attempt on report retry only while its inputs and outputs still match."""
@@ -423,7 +450,7 @@ class _Pass:
         job = self.finished_run()
         if job is None:
             self.stage("consent")
-            self.consent()
+            self.dependencies(self.consent())
 
             def launch() -> Job:
                 with self.pkg.locked():
@@ -552,7 +579,7 @@ class _Pass:
                 raise _pause("isolation_unavailable", f"The automated workflow runs the authors' code only in a verified OS sandbox. {detail}",
                              place="run", hint="Use the manual run (step 6), where you can explicitly allow a run without an OS sandbox.")
             self.stage("consent")
-            self.consent()
+            self.dependencies(self.consent())
             job = self.start_job("run", lambda: run.start(self.pkg, runs=2, allow_unconfined=False))
         if job.status in ("cancelled", "interrupted"):
             raise _pause("run_stopped", f"The run {job.id} was {job.status}; no report was written.", status="cancelled" if job.status == "cancelled" else "failed",

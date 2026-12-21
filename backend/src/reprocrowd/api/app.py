@@ -1036,8 +1036,8 @@ def run_isolation():
           description="`type: codegen` runs the configured coding agent in the package folder to implement the master script's "
                       "`TODO(LLM):` markers. `type: run` runs the package's master script or staged original-code entrypoints "
                       "(output and errors as `log` events), then checks `outputs/results.json`. The package is committed to git before "
-                      "and after. `type: install_deps` (original code) installs R and Python packages, outside the sandbox and without starting "
-                      "author code; packages that don't exist are listed in the result and don't make it fail. `type: original_code_assist` "
+                      "and after. `type: install_deps` (either track) installs R and Python packages, outside the sandbox and without starting "
+                      "any of the package's scripts; packages that don't exist are listed in the result and don't make it fail. `type: original_code_assist` "
                       "runs a coding agent that proposes repairs and translated scripts; whatever it may not change is undone and makes the "
                       "job fail, and nothing it proposes is approved. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
           responses=errors("script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "exec_restriction_unsupported",
@@ -1145,7 +1145,7 @@ def job_stdout(pkg: Pkg, job: str):
 # ---------- automated workflow ----------
 
 AUTOMATION_PAUSES = ("source_missing", "source_ambiguous", "inputs_missing", "targets_empty", "actions_empty", "targets_review", "script_stale", "codegen_failed",
-                     "todo_remaining", "execution_consent_required", "run_failed", "outputs_invalid", "run_stopped", "original_code_setup_required",
+                     "todo_remaining", "execution_consent_required", "run_failed", "outputs_invalid", "run_stopped", "dependency_install_failed", "original_code_setup_required",
                      "mapping_review_required", "isolation_unavailable", "exec_restriction_unsupported", "automation_interrupted", "automation_cancelled")
 
 

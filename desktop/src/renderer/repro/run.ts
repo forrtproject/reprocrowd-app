@@ -3,11 +3,12 @@
 // side with crops of the originals.
 import { ApiError, host, pkg } from "../api";
 import { sandboxControls, sandboxPlatform, stagedNote } from "../isolation";
-import type { AttemptsView, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
+import type { AttemptsView, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, Job, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT } from "../state";
-import { blobUrl, dataUrl, esc, showError, trunc, when } from "../util";
+import { blobUrl, confirmDialog, dataUrl, esc, showError, trunc, when } from "../util";
 import { summaryHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
+import { installSummary } from "./script";
 import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
 import type { Step, Wizard } from "./wizard";
 
@@ -41,6 +42,8 @@ export function tableCellsText(tc?: { matched: number; total: number; not_produc
 export class RunStep implements Step {
   title = "Run & compare";
   private job = new JobFollower("run");
+  /** Track B: installing what the scripts need (the Original code step has its own for the authors' code). */
+  private install = new JobFollower("install_deps");
   private script?: ScriptState;
   private codeChecks?: CodeCheckReport;
   private cmp?: Comparison;
@@ -76,7 +79,8 @@ export class RunStep implements Step {
       if (!sandboxControls(isolation).allowUnconfined) this.allowUnconfined = false;
       return;
     }
-    [this.script] = await Promise.all([pkg.get<ScriptState>("/script"), this.job.load()]);
+    const jobs = await pkg.get<Job[]>("/jobs");
+    [this.script] = await Promise.all([pkg.get<ScriptState>("/script"), this.job.load(jobs), this.install.load(jobs)]);
     // Load advisory static checks asynchronously so large text inputs never block Step 6 or /comparison.
     const seq = ++this.codeChecksSeq;
     pkg.get<CodeCheckReport>("/code-checks").then(
@@ -97,6 +101,15 @@ export class RunStep implements Step {
       this.cmpError = undefined;
     } else await this.loadComparison();
     this.originals = await pkg.get<FigureOriginal[]>("/figures").catch(() => []);
+  }
+
+  /** Track B: install what the scripts need, with the latest installation's outcome and log. */
+  private installHtml(disabled: boolean): string {
+    const j = this.install.job;
+    const res = j?.result?.type === "install_deps" ? j.result : undefined;
+    return `<div class="actions"><button id="rp-install" ${disabled ? "disabled" : ""} title="Install what the scripts load or install.R / requirements.txt list and this computer doesn't have">${this.install.running ? "Installing packages…" : "Install missing packages…"}</button></div>
+      ${j ? `<details ${this.install.running || j.status !== "succeeded" ? "open" : ""}><summary>Package installation ${statusBadge(j)} · ${esc(when(j.created_at))}</summary>
+        ${res ? installSummary(res) : ""}${j.error ? `<p class="warn">${esc(j.error)}</p>` : ""}<div id="rp-install-log" class="log"></div></details>` : ""}`;
   }
 
   /** An unknown stage holds the comparison: revealing it by accident would freeze the first attempt. */
@@ -141,6 +154,12 @@ export class RunStep implements Step {
   pollMs = () => 1000;
 
   async poll() {
+    if (this.install.running) {
+      await this.install.poll();
+      if (!this.install.running) return this.w.render();
+      const log = document.querySelector<HTMLElement>("#rp-install-log");
+      if (log) appendEvents(log, this.install.events, false);
+    }
     if (!this.job.running) return;
     await this.job.poll();
     if (!this.job.running) return this.w.render();
@@ -152,6 +171,7 @@ export class RunStep implements Step {
     const st = this.w.app.state;
     const j = this.job.job;
     const running = this.job.running;
+    const installing = this.install.running;
     const res = j?.result?.type === "run" ? j.result : undefined;
     const c = st.compare;
     const original = this.w.originalCode;
@@ -168,9 +188,10 @@ export class RunStep implements Step {
     <div class="card">
       <div class="card-head"><h3>${original ? "Authors' scripts" : "Full run"}</h3><span class="spacer"></span>
         <label class="inline small" title="${original ? "Run in two independent staged workspaces and compare extracted claims" : "Run the master script twice sequentially and compare outputs/results.json and generated files"}"><input id="rp-twice" type="checkbox" ${twice ? "checked" : ""} ${running || (original && busy) ? "disabled" : ""} /> Check determinism (2 runs)</label>
-        <button id="rp-run" class="primary" ${running || (original ? busy || !this.isolation || !this.hasEntrypoints || (unconfined && !this.allowUnconfined) : !this.script?.template) ? "disabled" : ""}>${running ? "Running…" : original ? (twice ? "Run original code (2×)" : "Run original code") : twice ? "Run twice" : "Run master script"}</button>
+        <button id="rp-run" class="primary" ${running || installing || (original ? busy || !this.isolation || !this.hasEntrypoints || (unconfined && !this.allowUnconfined) : !this.script?.template) ? "disabled" : ""}>${running ? "Running…" : original ? (twice ? "Run original code (2×)" : "Run original code") : twice ? "Run twice" : "Run master script"}</button>
         <button id="rp-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>
       ${original ? this.originalRunHint(unconfined, !!running || busy) : `<p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder (in a staged copy of it where no OS sandbox is available). Any previous <code>outputs/results.json</code> is cleared first.</p>`}
+      ${original ? "" : this.installHtml(!!running || installing || busy || !this.script?.template)}
       ${j ? `<p>${statusBadge(j)} · ${esc(when(j.created_at))}${res ? ` · results file ${res.results_file ? "✓" : "✗ missing"}` : ""}</p>` : ""}
       ${!original ? stagedNote(j, "run") : ""}
       ${!original && res?.isolation ? isolationHtml(res.isolation) : ""}
@@ -194,6 +215,12 @@ export class RunStep implements Step {
     </div>`;
     const log = body.querySelector<HTMLElement>("#rp-log");
     if (log) appendEvents(log, this.job.events, true);
+    const installLog = body.querySelector<HTMLElement>("#rp-install-log");
+    if (installLog) appendEvents(installLog, this.install.events, false);
+    body.querySelector("#rp-install")?.addEventListener("click", async () => {
+      if (!await confirmDialog("Install missing packages", `<p>Installs the packages the scripts load, or <code>install.R</code> / <code>requirements.txt</code> list, that this computer doesn't have. They are downloaded from CRAN or PyPI and installed outside the sandbox, into the package's own library unless ⚙ Settings say otherwise.</p><p>None of the package's scripts runs, and <code>install.R</code> is only read for its package names.</p>`, "Install")) return;
+      await this.w.busy("run-start", "Starting package installation", () => this.install.start({ from_discovery: true }));
+    });
     body.querySelector<HTMLInputElement>("#rp-twice")!.addEventListener("change", (e) => {
       this.runTwice = (e.target as HTMLInputElement).checked;
       this.w.draw();

@@ -23,9 +23,9 @@ import tempfile
 import time
 import zlib
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Mapping
 
-from . import attempts, blinding, childenv, files, gitrepo, jobs, evidence, original_code, recreation, sandbox, staging
+from . import attempts, blinding, childenv, deps, files, gitrepo, jobs, evidence, lint, original_code, recreation, sandbox, staging
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -225,8 +225,9 @@ def _runtime_caches(root: Path) -> list[str]:
     return sorted(found)
 
 
-def classify_failure(log_text: str, network_denied_by: str | None = None) -> list[FailureHint]:
-    """Extract deduplicated, actionable hints from a failed run's log."""
+def classify_failure(log_text: str, network_denied_by: str | None = None, declared: Mapping[str, set[str]] | None = None) -> list[FailureHint]:
+    """Extract deduplicated, actionable hints from a failed run's log. ``declared``: a recreation's packages its install.R and
+    requirements.txt list (lint.declared_libraries); None for the authors' code, which has no such files of ours."""
     hints: list[FailureHint] = []
     seen: set[tuple[str, str]] = set()
 
@@ -236,18 +237,23 @@ def classify_failure(log_text: str, network_denied_by: str | None = None) -> lis
             seen.add(key)
             hints.append(FailureHint(kind=kind, detail=detail, suggestion=suggestion))
 
+    def install(lang: str, name: str, file: str) -> str:
+        if declared is None:  # the authors' code
+            return "Install the missing packages (Install missing packages… in the Original code step, or rc install-deps), then run again."
+        listed = name in declared.get(lang, set()) or (lang == "python" and deps.python_name(lint._PY_IMPORT_TO_DIST.get(name, name)) in declared.get(lang, set()))
+        return (f"`{file}` lists it, but nothing has installed it yet. " if listed else f"Add it to `{file}`. ") + \
+            "The automated workflow installs what the scripts need before it runs them; by hand: Install missing packages… in the Run step, or rc install-deps."
+
     for m in _PY_MISSING_PKG.finditer(log_text):
         mod = m.group(1).split(".")[0]
-        add("missing_package", f"Python module `{mod}` is not installed.",
-            f"Install it (e.g. `pip install {mod}`) and declare it in `requirements.txt`.")
+        add("missing_package", f"Python module `{mod}` is not installed.", install("python", mod, "requirements.txt"))
     for m in _R_MISSING_PKG.finditer(log_text):
         pkg_name = m.group(1)
-        add("missing_package", f"R package `{pkg_name}` is not installed.",
-            f"Install it (e.g. `Rscript -e 'install.packages(\"{pkg_name}\")'`) and list it in `install.R`.")
+        add("missing_package", f"R package `{pkg_name}` is not installed.", install("r", pkg_name, "install.R"))
     for m in _R_MISSING_FN.finditer(log_text):
         fn = m.group(1)
         add("missing_package", f"R function `{fn}` was not found.",
-            "Load the package that defines it (`library(...)`) and make sure it is installed and listed in `install.R`.")
+            "Load the package that defines it (`library(...)`) and make sure it is installed" + ("." if declared is None else " and listed in `install.R`."))
     for m in _PY_NAME_ERR.finditer(log_text):
         add("session_state", f"Python name `{m.group(1)}` is not defined.",
             "Define or import the variable before using it in the script.")
@@ -532,6 +538,8 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
             pre_caches = set(_runtime_caches(stage.root))
         scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
         clean_env, isolation = _prepare_clean_env(argv, scratch)
+        libs = deps.isolated_libs(pkg)  # what an install job put in the package's own libraries: readable, never writable
+        clean_env = deps.run_env(clean_env, libs)
         if Path(argv[0]).name.lower().startswith("python"):
             clean_env["PATH"] = interpreter_first(jobs.job_env(base=childenv.for_script()).get("PATH"), argv[0])
         if boundary.backend in ("macos_sandbox_exec", "linux_bwrap"):
@@ -539,7 +547,9 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                               for p in clean_env.get(key, "").split(os.pathsep) if p)
             if Path(argv[0]).name.lower().startswith("python"):
                 libraries += tuple(python_runtime(argv[:1])[1])  # the interpreter's own standard library
-            exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries,
+            # All of .reprocrowd, which holds only the libraries: with just libs/r read-only, the run could rename its writable
+            # parent away and leave a libs/r of its own for later runs. A mount point itself can't be renamed.
+            exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries, readonly=(pkg.root / deps.FOLDER,) if libs else (),
                                       logs=tuple(pkg.path(f"jobs/{jid}/{name}.log") for name in ("stdout", "stderr")))
             isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
         else:
@@ -603,7 +613,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                 if log_path.is_file():
                     try:
                         raw = log_path.read_bytes()[-32768:].decode("utf-8", errors="replace")
-                        hints = classify_failure(raw, final_isolation.network_denied_by)
+                        hints = classify_failure(raw, final_isolation.network_denied_by, declared=lint.declared_libraries(pkg.root))
                     except OSError:
                         pass
             det: DeterminismCheck | None = None
@@ -626,7 +636,9 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
             result = RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
                                log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
                                output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
-                               isolation=final_isolation, failure_hints=hints)
+                               isolation=final_isolation, failure_hints=hints,
+                               environment_snapshot={"dependency_install_scope": settings().run_dependency_install_scope,
+                                                     "isolated_libraries": {lang: deps.library_versions(lang, p) for lang, p in libs.items()}})
             if job.status in ("succeeded", "failed", "timeout"):  # a cancelled or interrupted run is no attempt's outcome
                 attempts.record_run(pkg, job, result)
             result.commit_after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None

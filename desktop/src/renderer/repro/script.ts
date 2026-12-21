@@ -594,7 +594,7 @@ async function sha256(bytes: ArrayBuffer) {
   return "sha256:" + [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function installSummary(result: InstallDepsResult) {
+export function installSummary(result: InstallDepsResult) {
   return `<div class="original-repair">
     <h4>${result.scope === "isolated" ? "Isolated per-package library" : "Global R / Python user library"}</h4>
     ${([["r", "R", result.r_lib_path], ["python", "Python", result.python_lib_path]] as const).map(([lang, label, path]) => {
