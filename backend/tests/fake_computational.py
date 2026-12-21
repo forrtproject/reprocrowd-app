@@ -4,8 +4,12 @@ from pathlib import Path
 
 
 def assist(prompt):
-    assert not any(Path(name).exists() for name in (
-        "results_schema.json", "targets.json", "comparison.json", "report.html", "fulltexts", "extractions", ".git", "datapackage.json"))
+    for name in ("fulltext", "fulltexts", "extractions", "targets.json", "results_schema.json", "comparison.json",
+                 "verdict.json", "provisional.json", "outputs", "evidence", "paper.json", "paper.md", "jobs/blind",
+                 "figures", "metadata", "report.html", "interpretation.json", "descriptive.json", "other_track.json",
+                 "actions.json", "analysis_plan.json", "attempts.json", "attestations.json", "REPRODUCTION-NOTES.txt",
+                 "inputs.json", "licenses.json", "README.md", ".git", "archive", "llm-calls", "datapackage.json"):
+        assert not Path(name).exists(), f"Protected path in the assistant workspace: {name}"
     assert not any(value in prompt for value in ("512.40", "14.30", "498.10", "987.654", "SECRET_NOTE"))
     path = Path("original_code.json")
     spec = json.loads(path.read_text())

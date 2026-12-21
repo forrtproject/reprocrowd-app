@@ -358,9 +358,10 @@ def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category:
         try:
             if encoding != now_in:
                 raise NotMechanical("the encoding of the file itself changed")
-            if category == "output_dir_creation" and working_dir != "." and _working_dirs(pkg, target_file) != {working_dir}:
+            dirs = _working_dirs(pkg, target_file) if category == "output_dir_creation" else set()
+            if category == "output_dir_creation" and working_dir != "." and dirs != {working_dir}:
                 raise NotMechanical("the working directory does not match the enabled entrypoint")
-            verify_mechanical(category, a, edits, posixpath.splitext(target_file)[1], working_dir)
+            verify_mechanical(category, a, edits, posixpath.splitext(target_file)[1], working_dir, multiple_working_dirs=len(dirs) > 1)
         except NotMechanical as e:
             raise _requires(str(e))
     return old, new, file_digest(pkg, target.path) if target else None

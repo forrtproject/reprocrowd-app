@@ -33,7 +33,7 @@ def automate(client, url, monkeypatch, code):
     return settle(client, url)
 
 
-@pytest.mark.parametrize("mode", ["rejected-spec", "rationale", "case", "pending"])
+@pytest.mark.parametrize("mode", ["rejected-spec", "rationale", "case", "pending", "rewrite"])
 def test_translation_approval_across_rounds(client, tmp_path, monkeypatch, mode):
     url, pkg = package(client, tmp_path, {"study.sps": "DESCRIPTIVES VARIABLES=n.", "data.csv": DATA})
     if mode == "case" and not pkg.path("inputs/proj/STUDY.SPS").is_file():
@@ -46,6 +46,8 @@ port = Path("ports/model.py")
 first = not port.exists()
 if first:
     port.parent.mkdir(exist_ok=True)
+    port.write_text("raise ValueError('retry')" if mode == "rewrite" else source)
+elif mode == "rewrite":
     port.write_text(source)
 s["entrypoints"] = [{"id": "E01", "runner": "python_script", "ported_from": "inputs/proj/study.sps",
                      "path": "ports/Model.py" if mode == "case" else "ports/model.py",
@@ -58,10 +60,11 @@ elif not (mode == "rationale" and first):
     ep = original_code.get_spec(pkg).entrypoints[0]
     if mode == "pending":
         assert not ep.port_approved_by and state["problem"]["code"] == "port_unapproved"
+        assert not any("ports/model.py" in warning for warning in state["warnings"])
         return
     assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
     assert ep.port_approved_by == repairs.AI_ATTESTER
-    assert (ep.port_rationale == "clarified rationale") == (mode in ("rejected-spec", "rationale"))
+    assert (ep.port_rationale == "clarified rationale") == (mode in ("rejected-spec", "rationale", "rewrite"))
 
 
 @pytest.mark.parametrize("in_place", [False, True])
@@ -227,3 +230,60 @@ def test_assistant_workspace_only_names_known_sandboxes(client, tmp_path, monkey
     assert "unexpected · isolation not recorded" in html
     for context in ("macos_sandbox_exec", "linux_bwrap"):
         assert f"{context} · OS sandbox" in html
+
+
+@pytest.mark.parametrize("kind", ["approved", "pending", "shared"])
+def test_setup_preserves_a_persons_translation_and_admits_other_edits(client, tmp_path, monkeypatch, kind):
+    from test_track_a_ports import approve_port, ported, write_port
+
+    url, pkg = package(client, tmp_path, {"study.sps": "DESCRIPTIVES VARIABLES=n.", "data.csv": DATA})
+    write_port(pkg, SCRIPT)
+    ep = ported(ported_from="inputs/proj/study.sps", port_rationale="Use Python for the descriptive statistics.")
+    entries = [ep, dict(ep, id="E02", enabled=False)] if kind == "shared" else [ep]
+    assert client.put(url + "/original-code", json=spec(entrypoints=entries)).status_code == 201
+    if kind != "pending":
+        assert approve_port(client, pkg, url).is_success
+    if kind == "shared":
+        assert approve_port(client, pkg, url, "E02", attested_by=repairs.AI_ATTESTER).is_success
+    before = original_code.get_spec(pkg).entrypoints[0]
+    state = automate(client, url, monkeypatch, """
+Path("ports/model.py").write_text("raise ValueError('replaced')")
+Path("ports/new.py").write_text("# new translation")
+s["mappings"] = [mapping]
+""")
+    after = original_code.get_spec(pkg)
+    assert pkg.path("ports/model.py").read_text() == SCRIPT
+    assert after.entrypoints[0] == before
+    assert after.mappings[0].target_id == "T001" and pkg.path("ports/new.py").read_text() == "# new translation"
+    rejection, = client.get(url + "/jobs").json()[0]["result"]["rejected"]
+    assert "ports/model.py" in rejection and rejection in state["warnings"]
+    if kind != "pending":
+        assert state["outcome"]["matched"] == 1
+    else:
+        assert state["problem"]["code"] == "port_unapproved"
+
+
+def test_multiple_launch_folders_accept_only_simple_relative_creation(client, tmp_path):
+    url, pkg = package(client, tmp_path, {"main.R": "x <- 1\n", "a/data.csv": DATA, "b/data.csv": DATA})
+    entries = [entry(id=eid, path="inputs/proj/main.R", working_dir=folder) for eid, folder in (("E01", "a"), ("E02", "b"))]
+    assert client.put(url + "/original-code", json=spec(entrypoints=entries)).status_code == 201
+
+    def propose(folder, working_dir="."):
+        return repairs.propose_repair(pkg, {
+            "target_file": "inputs/proj/main.R", "category": "output_dir_creation", "working_dir": working_dir,
+            "rationale": "create plots", "edits": [{"start_line": 1, "end_line": 1, "expected_lines": ["x <- 1"],
+            "replacement_lines": [f'dir.create("{folder}")', "x <- 1"]}]})
+
+    for path, working_dir in (("../plots", "."), ("../plots", "a"), ("sub/../plots", ".")):
+        with pytest.raises(ApiError, match="output_changing"):
+            propose(path, working_dir)
+    assert propose("plots").status == "approved"
+
+
+def test_missing_runtimes_are_visible_in_discovery_and_the_assistant_prompt(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(discovery, "LocalProbe", lambda libs: FakeProbe(missing=["Rscript", "python3"]))
+    url, pkg = package(client, tmp_path, {"main.R": "library(example)", "other.py": "import example"})
+    report = client.post(url + "/original-code:discover").json()
+    assert {r["name"] for r in report["runtimes"] if not r["available"]} == {"Rscript", "python3"}
+    prompt = original_code_agent.agent_prompt(pkg, allow_install=False, feedback=original_code_agent.RunFeedback())
+    assert "Runtimes not available on this computer: Rscript, python3" in prompt

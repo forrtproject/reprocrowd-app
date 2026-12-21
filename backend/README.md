@@ -169,7 +169,7 @@ print(ws.paper(root).checks)
 `rc paper run` skips a track whose result is current, and resumes a paused pass. It exits 0 when everything is
 completed or current, 3 when something paused, and 1 when something failed. Without a working OS
 sandbox, including on Windows, Computational and Recreation run in separate temporary copies.
-Each copy excludes other projects, which remain readable elsewhere on disk. Blinding is unverified.
+Each copy excludes other projects, which remain readable elsewhere on disk. Recreation’s blinding is unverified.
 See the [paper folder contract](../docs/contracts.md#one-paper-both-tracks-paper-folders).
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on

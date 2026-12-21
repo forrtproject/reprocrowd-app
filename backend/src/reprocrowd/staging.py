@@ -279,12 +279,12 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                         p = base / name
                         st = p.lstat()
                         rel = p.relative_to(stage.root).as_posix()
-                        if discard(rel):
-                            continue
                         k = stage.key(rel)
                         if (k in stage.staged and stage.sizes.get(k) == st.st_size and stat.S_ISREG(st.st_mode)
                                 and not _is_link(p, st) and st.st_nlink == 1 and _sha(p) == stage.staged[k]):
                             continue  # unchanged: a large staged input never counts against the limits
+                        if discard(rel):  # callers can report attempted changes without flagging unchanged files
+                            continue
                         count += 1
                         if count > MAX_FILES:
                             problems.append(f"more than {MAX_FILES} new or changed files")

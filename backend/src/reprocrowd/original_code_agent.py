@@ -579,14 +579,30 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
             # A corrected spec can refer to a translation from an earlier round. Trust
             # only the exact bytes staged then, or a still-valid AI approval.
             existing = {stage.key(path) for path in b.ports}
+            protected: set[str] = set()
             for e in original_code.get_spec(pkg).entrypoints:
-                if e.ported_from and e.port_approved_by == repairs.AI_ATTESTER and e.port_sha256 and not original_code.port_problem(pkg, e):
-                    ai_ports[stage.key(e.path)] = e.port_sha256.removeprefix("sha256:")
+                if not e.ported_from:
+                    continue
+                key = stage.key(e.path)
+                if e.port_approved_by == repairs.AI_ATTESTER and e.port_sha256 and not original_code.port_problem(pkg, e):
+                    ai_ports[key] = e.port_sha256.removeprefix("sha256:")
+                elif e.port_approved_by:
+                    protected.add(key)  # another entrypoint may share the same file
+            protected.update(key for key in existing if key not in ai_ports or ai_ports[key] != stage.staged.get(key))
+            for key in protected:
+                ai_ports.pop(key, None)
+
+            def discard(rel: str) -> bool:
+                if stage.key(rel) not in protected:
+                    return False
+                b.rejected.append(f"Translation {rel} was left unchanged. Create a new file instead of overwriting an existing translation.")
+                return True
+
             changed = staging.copy_back(stage, pkg, lambda rel: rel in (original_code.FILE, repairs.FILE)
-                                        or (rel.startswith(PORTS) and rel.lower().endswith((".r", ".py"))))
+                                        or (rel.startswith(PORTS) and rel.lower().endswith((".r", ".py"))), discard=discard)
             for path in changed:
-                key = stage.key(path)
-                if path.startswith(PORTS) and (key not in existing or key in ai_ports):
+                if path.startswith(PORTS):
+                    key = stage.key(path)
                     ai_ports[key] = stage.staged[key]
         # Saving a spec reads the repair plan. Restore the validated plan first, then check new
         # repairs against the working directories in the admitted spec.

@@ -361,7 +361,8 @@ def _is_comment(line: str, lang: str) -> bool:
     return s.startswith(("*", "//")) if lang == "stata" else s.startswith("#")
 
 
-def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffix: str, working_dir: str = ".") -> None:
+def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffix: str, working_dir: str = ".",
+                      *, multiple_working_dirs: bool = False) -> None:
     """Verify ``output_dir_creation``, ``non_interactive``, or ``encoding`` edits using strict line-level rules."""
     suffix = suffix.lower()
     if suffix not in _SUPPORTED_SUFFIXES:
@@ -392,8 +393,11 @@ def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffi
                 if m is None:
                     raise NotMechanical(f"line is not a recognised safe directory-creation call: {line.strip()!r}")
                 folder = next(g for g in m.groups() if g)
-                if ".." in folder.split("/") and any(_ANY_DIR_CALL.search(x) and not _is_comment(x, lang) for x in _lines(old_text)):
-                    raise NotMechanical("cannot verify a parent folder when the script changes the working directory")
+                if ".." in folder.split("/"):
+                    if multiple_working_dirs:
+                        raise NotMechanical("cannot verify a parent folder across multiple working directories")
+                    if any(_ANY_DIR_CALL.search(x) and not _is_comment(x, lang) for x in _lines(old_text)):
+                        raise NotMechanical("cannot verify a parent folder when the script changes the working directory")
                 if not _safe_folder(folder, working_dir):
                     raise NotMechanical(f"directory path is not a safe relative folder: {folder!r}")
                 added_any = True
