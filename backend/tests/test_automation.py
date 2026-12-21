@@ -2,6 +2,7 @@
 Offline: the fake LLM and agent of the paper scenario, synthetic author code."""
 import io
 import json
+import re
 import os
 import subprocess
 import sys
@@ -928,7 +929,8 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     r = runner.invoke(cli.app, ["automation", "status", pid])
     assert r.exit_code == 1 and r.stdout.strip() == "null" and "no automated workflow" in r.stderr
     r = runner.invoke(cli.app, ["automation", "start", pid, "--max-revisions", "6"])
-    assert r.exit_code == 2 and "--max-revisions" in r.output
+    usage = re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─\s]", "", r.output)  # rich colours and wraps it in a terminal
+    assert r.exit_code == 2 and "--max-revisions" in usage
     r = runner.invoke(cli.app, ["automation", "start", pid, "--mode", "review-targets", "--max-revisions", "0"])
     assert r.exit_code == 3, r.output
     state = json.loads(r.stdout)
