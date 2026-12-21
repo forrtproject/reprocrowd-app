@@ -109,9 +109,10 @@ def withheld_values(targets: Iterable[Target], *, mapping: bool = False) -> list
         found: list[Value | None] = []
         if t.type == "number" and t.expected is not None:
             found.append(_number_value(t.printed or repr(t.expected), t.id, t.comparator))
+        elif t.type == "table" and mapping:
+            found.extend(_number_value(token, t.id) for token in table_layout.reported_cells(t.expected))
         elif t.type == "table" and isinstance(t.expected, list):
-            cells = table_layout.reported_cells(t.expected) if mapping else (c for row in t.expected for c in row if str(c).strip())
-            for c in cells:
+            for c in (c for row in t.expected for c in row if str(c).strip()):
                 v = _number_value(c, t.id)
                 # A compound cell ("512.4 (12.3)", "[0.12, 0.45]") is not one value: each number in it is.
                 found.extend([v] if v is not None else [_number_value(m.group(), t.id) for m in _NUMBER.finditer(str(c))])
@@ -135,12 +136,14 @@ _ANSWER = re.compile(r"(?:[=<>≤≥≈~]|\b(?:mean|median|estimate|effect|diffe
 def mapping_text(text: str, values: Redactor) -> str:
     """Hide matching numbers in setup text while retaining references, calendar years and design levels."""
     out, last = [], 0
-    for start, end, number in numbers_in(text):
+    for start, end, number in table_layout.numbers_in(text):
         before, token = text[:start], text[start:end]
-        answer = _ANSWER.search(before) or "." in token or text[end:].lstrip().startswith("%")
+        answer = _ANSWER.search(before) or not token.isdigit() or text[end:].lstrip().startswith("%")
         if not answer and (_IDENTIFIER.search(before) or re.fullmatch(r"(?:18|19|20)\d{2}", token)):
             continue
         if number in values.distinct or (answer and number in values.short):
+            if sign := re.search(r"(?<!\w)[+−–—-]\s*$", before):
+                start = sign.start()
             out.extend((text[last:start], WITHHELD))
             last = end
     return "".join(out) + text[last:]

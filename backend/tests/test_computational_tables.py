@@ -1,11 +1,12 @@
 """Computational mappings use the paper's layout and wording, never its results."""
 import json
 import re
+from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
 
-from reprocrowd import extractor, original_code, original_code_agent, original_code_run
+from reprocrowd import blinding, extractor, original_code, original_code_agent, original_code_run
 from reprocrowd.compare import compare_target, comparison_number
 from reprocrowd.schemas.comparison import CompareSettings
 from reprocrowd.schemas.curation import Target
@@ -32,6 +33,7 @@ def test_printed_grid_and_rejections_are_blind(confined, assist, pkg_a, tmp_path
                                 target(None, type="figure"), target("63.9832")])
     prompt = original_code_agent.agent_prompt(pkg_a, allow_install=False)
     assert "3 rows × 4 columns" in prompt and "5 rows × 2 columns" in prompt
+    assert "Signs, precision, significance marks and comparison operators are withheld." in prompt
     assert '[null, "Model 1", null, "N #"]' in prompt
     assert '["Measure", "Mean", "SE", "F (p)"]' in prompt
     assert '["Treatment (n#)", "#", "(#)", "# (p #)"]' in prompt
@@ -62,6 +64,27 @@ def test_grouping_and_exponents_do_not_reveal_precision_or_permit_skipping_a_num
     assert not any(compound(value) for value in cells)
 
 
+@pytest.mark.parametrize("token", ["2.44 × 10⁻⁷", "2.44 × 10^{-7}", "2.44 x 10^−7", "2.44e-7", "0.000000244"])
+def test_scientific_notation_withholds_the_whole_number_and_only_that_number(token):
+    rows = [["Condition", "Mean"], ["Level 10", token]]
+    t = Target.model_validate(target(rows, type="table") | {"id": "T001"})
+    values = blinding.withheld_values([t], mapping=True)
+    assert [v.value for v in values] == [Decimal("2.44e-7")]
+    assert blinded_grid(rows)[1] == ["Level 10", "#"]
+    text = f"Estimate = {token}, also 2.44 × 10⁻⁷ or 2.44e-7. Study 7, n = 10, mean = 2.44."
+    assert blinding.mapping_text(text, blinding.Redactor(values)) == (
+        "Estimate = [withheld], also [withheld] or [withheld]. Study 7, n = 10, mean = 2.44.")
+
+
+def test_compact_intervals_are_masked_in_both_grid_and_description():
+    rows = [["Condition", "Estimate"], ["Cue left", "−0.5291 [−0.6826,0.3310]"]]
+    t = Target.model_validate(target(rows, type="table") | {"id": "T001"})
+    values = blinding.withheld_values([t], mapping=True)
+    assert [v.value for v in values] == [Decimal("0.5291"), Decimal("0.6826"), Decimal("0.3310")]
+    assert blinded_grid(rows)[1] == ["Cue left", "# [#,#]"]
+    assert blinding.mapping_text(rows[1][1], blinding.Redactor(values)) == "[withheld] [[withheld],[withheld]]"
+
+
 def test_mapping_prompt_keeps_design_levels_and_one_target_per_line(confined, pkg_a, tmp_path):
     waves = [["", "Method X T1", "Method X T2"], ["Label", "Outcome 1", "Outcome 2"],
              ["T1-A", "3561", "89.145"], ["T2-A", "211.7", "3631"], ["T1-B", "≤.0075", "4618"], ["T2-B", "195.9", "8.714"]]
@@ -87,6 +110,35 @@ def test_mapping_prompt_keeps_design_levels_and_one_target_per_line(confined, pk
                 assert value.lstrip("≤") not in section
 
 
+def test_mapping_prompt_keeps_nested_labels_and_unfamiliar_design_levels(confined, pkg_a, tmp_path):
+    cues = [["Phase", "Cue", "Response", ""], ["", "", "Left", "Right"],
+            ["Learning", "Cue left", "7841", "7512"], ["", "Cue right", "8143", "8254"],
+            ["Test", "Cue left", "8453", "8719"], ["", "Cue right", "8791", "8951"]]
+    items = [["Repeated items", "Mean", "SD"], ["3", "8512", "6123"], ["5", "8634", "6981"],
+             ["7", "9123", "5723"], ["10", "9613", "5881"], ["20", "9852", "6987"]]
+    configure(confined, pkg_a, tmp_path, {"a.py": "pass"}, mappings=[],
+              targets=[target(rows, type="table") for rows in (cues, items)])
+    prompt = original_code_agent.agent_prompt(pkg_a, allow_install=False)
+    section = prompt.split("## Targets")[1].split("## Current")[0]
+    assert '[null, null, "Left", "Right"]' in section
+    labels = re.sub(r" \[row \d+\]", "", section)  # two continuation rows have identical labels
+    for row in cues[2:] + items[1:]:
+        assert json.dumps([*(s or None for s in row[:-2]), "#", "#"]) in labels
+        assert all(value not in section for value in row[-2:])
+
+
+@pytest.mark.parametrize("heading", ["Age", "Dose", "Trial", "Block", "Repeated items"])
+def test_headed_integer_levels_need_no_list_of_factor_names(heading):
+    rows = [[heading, "N"], ["18", "23"], ["25", "36"]]
+    assert blinded_grid(rows) == [rows[0], ["18", "#"], ["25", "#"]]
+    assert blinded_grid([[heading, "%"], ["18", "67"], ["−25", "33"]])[1:] == [["18", "#"], ["#", "#"]]
+
+
+@pytest.mark.parametrize("heading", ["n", "N", "Count", "M", "Mean", "SD", "SE", "%", "Estimate", "Sample size", "Score"])
+def test_first_measurement_is_not_an_integer_level(heading):
+    assert blinded_grid([[heading, "Group"], ["12", "A"]])[1][0] == "#"
+
+
 def test_results_in_labels_stay_hidden_and_masked_axes_are_distinct(confined, pkg_a, tmp_path):
     rows = [["Condition", "Test (n = 3681)", "Test (n = 5792)", "95% CI"],
             ["Group 1 (n=4732)", "9952", "8642", "8031"], ["Group 1 (n=7582)", "4112", "6179", "2018"],
@@ -99,7 +151,10 @@ def test_results_in_labels_stay_hidden_and_masked_axes_are_distinct(confined, pk
     assert '"Test (n #) [column 2]", "Test (n #) [column 3]", "95% CI"' in section
     assert '"Group 1 (n#) [row 2]"' in section and '"Group 1 (n#) [row 3]"' in section
     assert '"Group 2, #%"' in section and '"Group #"' in section
-    assert all(value not in section for value in ("3681", "5792", "4732", "7582", "15.65", "9952", "8642", "3487"))
+    assert all(value not in section for value in ("3681", "5792", "4732", "7582", "15.65"))
+    # 2018 occurs as both an observation and a calendar year. Only the latter should remain.
+    result_text = section.replace("Trial in 2018", "")
+    assert all(value not in result_text for row in rows[1:] for value in row[1:])
 
 
 def test_side_by_side_measurements_have_no_label_column():

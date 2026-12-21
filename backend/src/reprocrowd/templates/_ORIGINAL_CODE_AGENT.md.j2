@@ -54,7 +54,7 @@ Outputs shipped by the authors (never a source of results): {{ report.preexistin
 ## Targets
 What the authors' code should produce, without the reported values:
 {% for t in targets %}- {{ t.id }} ({{ t.type }}{{ ", " ~ t.unit if t.unit else "" }}): {{ t.description|oneline }}{% if t.options %}. Possible answers: {% for o in t.options %}"{{ o|oneline }}"{{ " | " if not loop.last }}{% endfor %}{% endif +%}
-{% if t.type == "table" %}  Printed layout ({{ shape(t.layout) }}), including headers, labels and sections. null means blank. # masks a value. Numbers in labels can identify groups and occasions. Bracketed row and column positions distinguish repeated labels and are not part of the source labels.
+{% if t.type == "table" %}  Printed layout ({{ shape(t.layout) }}), including headers, labels and sections. null means blank. # masks a value. Signs, precision, significance marks and comparison operators are withheld. Numbers in labels can identify groups and occasions. Bracketed row and column positions distinguish repeated labels and are not part of the source labels.
   {{ t.layout|tojson }}
 {% endif %}{% else %}- none yet
 {% endfor %}
