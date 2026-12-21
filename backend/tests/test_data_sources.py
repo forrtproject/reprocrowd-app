@@ -63,6 +63,7 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path, both):
     editor = scripts.agent_prompt(package, scripts.current_template(package), allow_exec=False)
     assert "raw observations" in editor and "input suggestions can be misleading" in editor
     assert "# DATA_SOURCE:" in editor and "raw_unavailable" in editor and "# ASSUMPTION:" in editor
+    assert "none of the file's values enter the calculation" in editor and "Declare any processed file" in editor
     assert "Do not compare the two datasets" in editor and "Do not run the analysis" in editor
     declaration = "raw | inputs/b.csv\n# DATA_SOURCE: unused | inputs/a.csv" if both else "processed | inputs/a.csv | raw_unavailable"
     package.path("analysis.py").write_text(f"""# DATA_SOURCE: {declaration}
@@ -79,13 +80,16 @@ Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001",
     html = package.path("report.html").read_text(encoding="utf-8")
     assert ("Starts from the raw data." if both else "The raw observations were unavailable.") in html
     if both:
-        # A partial declaration cannot establish a raw-only start, even for an opaque filename.
+        # A missing or contradicted declaration cannot establish a raw-only start.
         script = package.path("analysis.py")
-        script.write_text(script.read_text().replace("# DATA_SOURCE: unused | inputs/a.csv", 'open("inputs/a.csv").read()'))
-        assert run_job(client, package, url)["status"] == "succeeded"
-        report(client, url)
-        html = package.path("report.html").read_text(encoding="utf-8")
-        assert "The starting data could not be established" in html and "Starts from the raw data." not in html
+        mixed = script.read_text().replace('Path("outputs").mkdir', 'x += int(next(csv.DictReader(open("inputs/a.csv")))["x"])\nPath("outputs").mkdir')
+        for code in (mixed.replace("# DATA_SOURCE: unused | inputs/a.csv", ""), mixed):
+            script.write_text(code)
+            assert run_job(client, package, url)["status"] == "succeeded"
+            assert package.read_json("outputs/results.json")["results"][0]["value"] == 15
+            report(client, url)
+            html = package.path("report.html").read_text(encoding="utf-8")
+            assert "The starting data could not be established" in html and "Starts from the raw data." not in html
 
 
 def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
@@ -101,13 +105,16 @@ def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
     steps = scripts.resolve_plan(package).steps
     assert [s.depends_on for s in steps if s.kind == "transform"] == [["L01"], ["L02"]]
     assert client.patch(url + "/actions/A01", json={"inputs": []}).status_code == 200
-    first, other = scripts.resolve_plan(package).steps[:2]
+    first, other, unnamed = scripts.resolve_plan(package).steps[:3]
     assert first.inputs == ["inputs/right.csv"] and other.inputs == ["inputs/left.csv"]
+    assert unnamed.depends_on == [first.id]
     assert "least processed" in other.summary
     assert client.patch(url + "/actions/A02", json={"inputs": []}).status_code == 200
-    loads = [s for s in scripts.resolve_plan(package).steps if s.kind == "load"]
+    steps = scripts.resolve_plan(package).steps
+    loads = [s for s in steps if s.kind == "load"]
     assert len(loads) == 1 and "least processed" in loads[0].summary
     assert loads[0].inputs == ["inputs/left.csv", "inputs/right.csv"]
+    assert steps[1].depends_on == [loads[0].id]
 
 
 def test_preparation_supersedes_shipped_file_in_both_repeats(confined, pkg_a, tmp_path):
@@ -255,6 +262,21 @@ def test_literal_directory_changes_and_path_variables(client, pkg_a, tmp_path):
     spec = pkg_a.read_json("original_code.json")
     assert spec["quarantine_preexisting"] == ["inputs/proj/study/data/clean.csv"]
     assert spec["entrypoints"][0]["depends_on"] == ["E02"]
+
+
+@pytest.mark.parametrize("body", [
+    "def write(dst):\n    dst.write_text('x')",
+    "def write():\n    dst: Path = Path('elsewhere.csv')\n    dst.write_text('x')",
+    "for dst in files:\n    dst.write_text('x')",
+    "dst.write_text('x')\ndst = other",
+])
+def test_ambiguous_path_bindings_leave_supplied_data_available(client, pkg_a, tmp_path, body):
+    prepare = "from pathlib import Path\ndst = Path('clean.csv')\n" + body
+    configure(client, pkg_a, tmp_path, {"a.py": ANALYSIS, "z.py": prepare, "clean.csv": SWAPPED},
+              entrypoints=[py(), py("z.py", id="E02")])
+    spec = pkg_a.read_json("original_code.json")
+    assert not spec["entrypoints"][0]["depends_on"]
+    assert not spec["quarantine_preexisting"]
 
 
 def test_ambiguous_notes_do_not_determine_origin():

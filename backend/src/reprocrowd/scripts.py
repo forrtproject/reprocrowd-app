@@ -94,6 +94,7 @@ def resolve_plan(pkg: Package) -> AnalysisPlan:
     if other:
         loads.append(PlanStep(id=f"L{len(loads) + 1:02d}", kind="load", inputs=other,
                               summary="Also supplied. No action names these files. " + choice))
+    initial = list(load_of.values()) or [s.id for s in loads]
     path_of = {r.name: r.path for r in used_inputs}
     targets = {t.id for t, _ in Curation(pkg, "targets").effective()}
     enabled = {a.id for a in actions}
@@ -101,7 +102,7 @@ def resolve_plan(pkg: Package) -> AnalysisPlan:
     for i, a in enumerate(actions):
         deps = [d for d in a.depends_on if d in enabled] + [load_of[n] for n in a.inputs if n in load_of]
         if not deps:
-            deps = [s.id for s in loads] if i == 0 else [actions[i - 1].id]
+            deps = initial if i == 0 else [actions[i - 1].id]
         mid.append(PlanStep(id=a.id, kind=a.kind, summary=a.summary, refs=a.refs, note=a.note,
                             inputs=[path_of[n] for n in a.inputs if n in path_of], depends_on=list(dict.fromkeys(deps)),
                             produces=[t for t in a.produces if t in targets]))
@@ -110,7 +111,7 @@ def resolve_plan(pkg: Package) -> AnalysisPlan:
     out = PlanStep(id="OUT", kind="results",
                    summary="Collect all reproduced results and write outputs/results.json (format: schemas/results-output.schema.json); "
                            "save figures to outputs/figures/<target id>.png",
-                   depends_on=sinks or [s.id for s in loads], produces=sorted(targets))
+                   depends_on=sinks or initial, produces=sorted(targets))
     return AnalysisPlan(steps=[*loads, *mid, out])
 
 

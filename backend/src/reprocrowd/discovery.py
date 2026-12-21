@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Protocol
@@ -244,6 +245,24 @@ _PY_DATA = {"read_csv", "read_table", "read_excel", "read_stata", "read_spss", "
 _PY_OUTPUT = {"to_csv", "to_excel", "to_parquet", "to_json", "to_stata", "to_pickle", "savefig", "savetxt"}
 
 
+def _python_bindings(tree: ast.Module) -> Counter[str]:
+    """Treat rebinding or shadowing anywhere in the script as ambiguous."""
+    counts = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            counts[node.id] += 1
+        elif isinstance(node, ast.arg):
+            counts[node.arg] += 1
+        elif isinstance(node, ast.alias):
+            counts[node.asname or node.name.partition(".")[0]] += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler,
+                               ast.MatchAs, ast.MatchStar, ast.TypeVar, ast.TypeVarTuple, ast.ParamSpec)) and node.name:
+            counts[node.name] += 1
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            counts[node.rest] += 1
+    return counts
+
+
 def _scan_py(s: Script, roots: list[str], modules: set[str], directories: set[str], local: set[str]) -> bool:
     try:
         tree = ast.parse(s.code)
@@ -275,6 +294,7 @@ def _scan_py(s: Script, roots: list[str], modules: set[str], directories: set[st
                 expr = prefix + (module + "." if module else "") + name.name
                 s.references.append(Reference("script", expr, posixpath.join(base, name.name) + ".py", optional=True))
 
+    bindings = _python_bindings(tree)
     paths = {}
     events = (x for x in ast.walk(tree) if isinstance(x, (ast.Import, ast.ImportFrom, ast.Assign, ast.Call)))
     for x in sorted(events, key=lambda x: (x.lineno, x.col_offset)):
@@ -283,12 +303,12 @@ def _scan_py(s: Script, roots: list[str], modules: set[str], directories: set[st
                 imported(alias.name)
         elif isinstance(x, ast.ImportFrom):
             imported(x.module or "", x.level, x.names)
-        elif isinstance(x, ast.Assign):
+        elif isinstance(x, ast.Assign) and x.col_offset == 0 and isinstance(x.value, ast.Call):
+            if ast.unparse(x.value.func) not in ("Path", "pathlib.Path"):
+                continue
             for name in x.targets:
-                if isinstance(name, ast.Name):
-                    paths.pop(name.id, None)
-                    if x.col_offset == 0 and isinstance(x.value, ast.Call) and ast.unparse(x.value.func) in ("Path", "pathlib.Path"):
-                        paths[name.id] = x.value
+                if isinstance(name, ast.Name) and bindings[name.id] == 1:
+                    paths[name.id] = x.value
         elif isinstance(x, ast.Call):
             leaf = x.func.attr if isinstance(x.func, ast.Attribute) else x.func.id if isinstance(x.func, ast.Name) else ""
             arg = x.args[0] if x.args else next((k.value for k in x.keywords if k.arg in lint._PY_IO_FUNCS | {"file", "path", "filepath_or_buffer", "io", "fname", "path_or_buf"}), None)

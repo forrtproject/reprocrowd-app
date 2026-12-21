@@ -165,7 +165,7 @@ def _declarations(pkg: Package, master: str) -> tuple[set[str], set[str]]:
     """Only recognise declarations for selected inputs. Never publish arbitrary script comments."""
     allowed = {r.path: r.reprocrowd.role for r in pkg.load().by_kind("input") if recreation.selected(pkg, r)}
     missing = {p for p, role in allowed.items() if role == "data"}
-    kinds, reasons = set(), set()
+    kinds, reasons, unused = set(), set(), set()
     for line in pkg.path(master).read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip().startswith("# DATA_SOURCE:"):
             continue
@@ -174,11 +174,14 @@ def _declarations(pkg: Package, master: str) -> tuple[set[str], set[str]]:
         kind, path = kind.strip(), path.strip()
         if path in allowed and kind in ("raw", "processed", "unknown", "unused"):
             missing.discard(path)
-            if kind != "unused":
+            if kind == "unused":
+                unused.add(path)
+            else:
                 kinds.add(kind)
             if kind == "processed" and reason.strip() in _REASONS:
                 reasons.add(_REASONS[reason.strip()])
-    if missing:
+    # A literal read alone cannot establish what the file contributed to a result.
+    if missing or (unused and unused.intersection(discovery.data_paths(pkg, master, ".")[0])):
         kinds.add("unknown")
     return kinds, reasons
 

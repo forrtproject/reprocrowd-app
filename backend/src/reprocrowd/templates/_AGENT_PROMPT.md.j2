@@ -38,7 +38,7 @@ Use the authors' processed file only for information the raw files cannot supply
 - `# DATA_SOURCE: raw | inputs/example.csv` for raw observations.
 - `# DATA_SOURCE: processed | inputs/example.csv | manual_coding` for a processed input. Use the applicable reason code: raw_unavailable, raw_incomplete, manual_coding or removed_identifiers.
 - `# DATA_SOURCE: unknown | inputs/example.csv` if you cannot establish how the data were prepared.
-- `# DATA_SOURCE: unused | inputs/example.csv` for files that do not supply observations or variables to the calculation, including those opened only for labels or documentation.
+- `# DATA_SOURCE: unused | inputs/example.csv` only if none of the file's values enter the calculation. Declare any processed file that contributes to a result as `processed`, including labels used to assign groups, recodes, exclusion flags or identifiers used in joins.
 Replace the example paths.
 The saved AGENT_PROMPT.md is the default ({{ "the blinded first attempt" if blind else "an informed revision" }}, with execution allowed); jobs/<id>/stdin.txt records the prompt actually sent.
 
