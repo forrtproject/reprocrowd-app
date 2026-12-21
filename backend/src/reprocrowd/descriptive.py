@@ -756,7 +756,13 @@ def preview(
 # ---------- reference validation, verbatim checking & quote withholding ----------
 
 
-_DIM_SEVERITY = {"differs": 2, "unclear": 1, "consistent": 0}  # an unknown status ranks below every valid one
+_DIM_SEVERITY = {"differs": 2, "unclear": 1, "consistent": 0}
+
+
+def _dim_severity(check: dict) -> int:
+    """A missing, unknown or non-text status ranks below every valid one."""
+    status = check.get("status")
+    return _DIM_SEVERITY.get(status, -1) if isinstance(status, str) else -1
 
 
 def _merge_repeated_dimensions(raw: Any, coverage: DescriptiveCoverage) -> Any:
@@ -772,7 +778,7 @@ def _merge_repeated_dimensions(raw: Any, coverage: DescriptiveCoverage) -> Any:
             for d in dims:
                 if (first := kept.get(d["dimension"])) is not None:
                     repeated += 1
-                    if _DIM_SEVERITY.get(d.get("status"), -1) <= _DIM_SEVERITY.get(first.get("status"), -1):
+                    if _dim_severity(d) <= _dim_severity(first):
                         continue
                 kept[d["dimension"]] = d
             if len(kept) < len(dims):

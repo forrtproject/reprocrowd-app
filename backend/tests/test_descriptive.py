@@ -1351,10 +1351,11 @@ def test_repeated_dimension_keeps_the_analysis(client, tmp_path, monkeypatch):
 def test_repeated_dimension_with_unknown_status_never_wins():
     coverage = DescriptiveCoverage(paper_complete=True, complete=True)
     good = {"dimension": "sample", "status": "consistent"}
-    for dims in ([{"dimension": "sample", "status": "bogus"}, good], [good, {"dimension": "sample"}]):
+    for dims in ([{"dimension": "sample", "status": "bogus"}, good], [good, {"dimension": "sample"}],
+                 [{"dimension": "sample", "status": ["differs"]}, good]):
         merged = descriptive._merge_repeated_dimensions({"reported_analyses": [{"dimensions": dims}]}, coverage)
         assert merged["reported_analyses"][0]["dimensions"] == [good]
-    assert coverage.dropped == ["Repeated dimension checks omitted · 1"] * 2
+    assert coverage.dropped == ["Repeated dimension checks omitted · 1"] * 3
 
 
 def test_data_corrections_are_separate_questions(client, tmp_path, monkeypatch):
