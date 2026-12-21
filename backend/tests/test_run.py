@@ -514,3 +514,118 @@ time.sleep(30)
     assert "fast fail on run 2" in client.get(f"{P}/jobs/{job['id']}/stdout").text
 
 
+def test_parallel_repeat2_log_cannot_be_hijacked_from_scratch_or_stage(client, pkg, tmp_path):
+    """Repeat 2 writes to a backend-owned open temp FD outside scratch2/stage2 and is never reopened by path."""
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    secret = tmp_path / "host_secret.txt"
+    secret.write_text("HOST_SECRET_SHOULD_NOT_APPEAR\n")
+    (root / "analysis.py").write_text(f"""import json, os
+from pathlib import Path
+
+scratch = Path(os.environ['HOME']).parent
+for folder in (scratch, Path.cwd()):
+    for p in list(folder.glob('*.log')):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    decoy = folder / 'run2.log'
+    try:
+        decoy.symlink_to({str(secret)!r})
+    except OSError:
+        decoy.write_text('HOST_SECRET_SHOULD_NOT_APPEAR\\n')
+
+print('repeat2_legit_stdout', flush=True)
+os.makedirs('outputs', exist_ok=True)
+json.dump({{'results': [{{'id': 'T001', 'value': 2.31, 'step': 'A01'}}]}}, open('outputs/results.json', 'w'))
+""")
+    job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["determinism"]["status"] == "identical"
+    out = client.get(f"{P}/jobs/{job['id']}/stdout").text
+    assert "=== Determinism check: run 2 of 2 ===" in out
+    _, part2 = out.split("=== Determinism check: run 2 of 2 ===", 1)
+    assert "repeat2_legit_stdout" in part2
+    assert "HOST_SECRET_SHOULD_NOT_APPEAR" not in out
+
+
+def test_parallel_repeat2_missing_results_not_satisfied_by_stale_pkg_results(client, pkg, monkeypatch):
+    """Repeat 2 is validated inside stage2 before copy-back, and published outputs in pkg are verified after copy-back."""
+    from reprocrowd import staging
+
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    payload = '{"results": [{"id": "T001", "value": 2.31, "step": "A01"}]}'
+    (root / "analysis.py").write_text(f"""import os
+from pathlib import Path
+if 'reprocrowd-run-2-' not in os.environ.get('HOME', ''):
+    Path('outputs').mkdir(exist_ok=True)
+    Path('outputs/results.json').write_text({payload!r})
+""")
+    real_copy_back = staging.copy_back
+
+    def inject_stale_before_copy(stage, target_pkg, *args, **kwargs):
+        # Simulate a stale or concurrent writer leaving outputs/results.json in pkg before copy-back.
+        (target_pkg.root / "outputs").mkdir(exist_ok=True)
+        (target_pkg.root / "outputs/results.json").write_text(payload)
+        return real_copy_back(stage, target_pkg, *args, **kwargs)
+
+    monkeypatch.setattr(staging, "copy_back", inject_stale_before_copy)
+    job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert job["status"] == "failed", job
+    det = job["result"]["determinism"]
+    assert det["status"] == "failed" and det["status"] != "identical"
+    assert "Run 2 did not write outputs/results.json" in det["summary"]
+    assert det["run2_results_sha256"] is None
+    assert "do not match the selected run" in (job["error"] or "")
+
+    # Even when both repeats succeed identically, an unexpected stale file left in pkg/outputs/ fails publication.
+    (root / "analysis.py").write_text(f"""from pathlib import Path
+Path('outputs').mkdir(exist_ok=True)
+Path('outputs/results.json').write_text({payload!r})
+""")
+
+    def inject_extra_file(stage, target_pkg, *args, **kwargs):
+        res = real_copy_back(stage, target_pkg, *args, **kwargs)
+        (target_pkg.root / "outputs/stale.txt").write_text("leftover")
+        return res
+
+    monkeypatch.setattr(staging, "copy_back", inject_extra_file)
+    job2 = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert job2["status"] == "failed", job2
+    assert job2["result"]["determinism"]["status"] == "failed"
+    assert "outputs/stale.txt" in (job2["error"] or "")
+
+
+def test_parallel_recreation_repeats_propagate_contextvars(client, pkg, monkeypatch):
+    """Parallel Track B repeat workers inherit ContextVars from the calling context."""
+    import contextvars
+    from reprocrowd import jobs, run as run_mod
+    from reprocrowd.package import Registry
+
+    root = package_with_targets(client, pkg)
+    (root / "analysis.py").write_text("""import json, os
+os.makedirs('outputs', exist_ok=True)
+json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
+""")
+    marker: contextvars.ContextVar[str] = contextvars.ContextVar("test_track_b_marker", default="unset")
+    seen: list[str] = []
+    real_process = jobs.JobContext.process
+
+    def spy_process(self, argv, **kwargs):
+        seen.append(marker.get())
+        return real_process(self, argv, **kwargs)
+
+    monkeypatch.setattr(jobs.JobContext, "process", spy_process)
+    token = marker.set("custom-run-context")
+    try:
+        started = run_mod.start(Registry().get(pkg), runs=2)
+    finally:
+        marker.reset(token)
+    job = jobs.wait(Registry().get(pkg), started.id, timeout=60)
+    assert job.status == "succeeded", job
+    assert seen == ["custom-run-context", "custom-run-context"]
+
+
+

@@ -8,6 +8,7 @@ and everything is committed.
 """
 from __future__ import annotations
 
+import contextvars
 import functools
 import glob
 import hashlib
@@ -703,6 +704,58 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
         raise
 
 
+def _verify_published_outputs(pkg: Package, expected_results: bytes | None,
+                              expected_outputs: dict[str, str]) -> list[str]:
+    """Check that ``pkg/outputs/`` on disk matches the selected stage's results.json bytes and output hashes."""
+    mismatches: list[str] = []
+    res_path = pkg.path(RESULTS)
+    if res_path.is_symlink() or (res_path.exists() and not res_path.is_file()):
+        mismatches.append(f"{RESULTS} in the project is not a regular file")
+    else:
+        actual_results = res_path.read_bytes() if res_path.is_file() else None
+        if actual_results != expected_results:
+            if expected_results is None:
+                mismatches.append(f"{RESULTS} exists in the project but was not written by the selected run")
+            elif actual_results is None:
+                mismatches.append(f"{RESULTS} is missing from the project after copying outputs")
+            else:
+                mismatches.append(f"{RESULTS} in the project does not match the selected run")
+    out_dir = pkg.root / "outputs"
+    actual_outputs: dict[str, str] = {}
+    if out_dir.is_symlink():
+        mismatches.append("outputs/ in the project is a symbolic link")
+    elif out_dir.is_dir():
+        for current, dirs, names in os.walk(out_dir, followlinks=False):
+            kept = []
+            for d in sorted(dirs):
+                if d.startswith("."):
+                    continue
+                dp = Path(current) / d
+                if dp.is_symlink():
+                    mismatches.append(f"{dp.relative_to(pkg.root).as_posix()} in the project is a symbolic link")
+                else:
+                    kept.append(d)
+            dirs[:] = kept
+            for name in sorted(names):
+                p = Path(current) / name
+                rel = p.relative_to(pkg.root).as_posix()
+                if rel == RESULTS:
+                    continue
+                if p.is_symlink():
+                    mismatches.append(f"{rel} in the project is a symbolic link")
+                elif p.is_file():
+                    try:
+                        actual_outputs[rel] = _output_fingerprint(p)
+                    except OSError:
+                        mismatches.append(f"{rel} in the project could not be read")
+    for rel in sorted(set(actual_outputs) | set(expected_outputs)):
+        if rel not in expected_outputs:
+            mismatches.append(f"{rel} exists in the project but was not written by the selected run")
+        elif rel not in actual_outputs or actual_outputs[rel] != expected_outputs[rel]:
+            mismatches.append(f"{rel} in the project does not match the selected run")
+    return mismatches
+
+
 def _start_parallel_runs(
     pkg: Package, *, tpl: Any, argv: list[str], jid: str, runs: int,
     boundary: recreation.Access, targets: list[Target], layouts: dict[str, list[list[str | None]]],
@@ -739,8 +792,6 @@ def _start_parallel_runs(
         pre_caches = set(_runtime_caches(stage1.root))
         scratch1 = Path(tempfile.mkdtemp(prefix="reprocrowd-run-1-"))
         scratch2 = Path(tempfile.mkdtemp(prefix="reprocrowd-run-2-"))
-        run2_log = scratch2 / "run2.log"
-        run2_log.touch()
 
         if boundary.backend == "macos_sandbox_exec":
             stage_boundary = recreation.Access("macos_sandbox_exec", allowed=[], hidden=[pkg.root.resolve(), *boundary.hidden])
@@ -749,7 +800,7 @@ def _start_parallel_runs(
         else:
             stage_boundary = boundary
 
-        def setup_repeat(stage: staging.Stage, scratch: Path, log_file: Path) -> tuple[list[str], dict[str, str], RunIsolation]:
+        def setup_repeat(stage: staging.Stage, scratch: Path, log_file: Path | None) -> tuple[list[str], dict[str, str], RunIsolation]:
             clean_env, iso = _prepare_clean_env(argv, scratch, preserved=preserved)
             clean_env = deps.run_env(clean_env, libs)
             if py_path is not None:
@@ -758,7 +809,7 @@ def _start_parallel_runs(
                 libraries = tuple(Path(p) for key in ("R_LIBS", "PYTHONUSERBASE")
                                   for p in clean_env.get(key, "").split(os.pathsep) if p) + py_libs
                 exec_argv = stage_boundary.wrap(argv, scratch=scratch, libraries=libraries, readonly=readonly,
-                                                logs=(log_file,), root=stage.root)
+                                                logs=(log_file,) if log_file is not None else (), root=stage.root)
                 iso.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
             else:
                 exec_argv = _wrap_network(argv, iso.network_denied_by)
@@ -766,7 +817,7 @@ def _start_parallel_runs(
             return resolve_argv(exec_argv), proc_env, iso
 
         resolved1, proc_env1, isolation = setup_repeat(stage1, scratch1, pkg.path(f"jobs/{jid}/stdout.log"))
-        resolved2, proc_env2, _ = setup_repeat(stage2, scratch2, run2_log)
+        resolved2, proc_env2, _ = setup_repeat(stage2, scratch2, None)
 
         state: dict[str, Any] = {
             "r1": ("failed", None, 0.0, False),
@@ -813,22 +864,26 @@ def _start_parallel_runs(
                     state["start_error"] = state["start_error"] or f"could not start {argv[0]}: {e}"
                     return "failed", -1, time.monotonic(), False
 
-            with run2_log.open("wb", buffering=0) as out2, ThreadPoolExecutor(max_workers=2) as pool:
-                fut1 = pool.submit(run_one, resolved1, stage1.root, proc_env1, ctx.stdout, ctx1, ctx2)
-                fut2 = pool.submit(run_one, resolved2, stage2.root, proc_env2, out2, ctx2, ctx1)
-                state["r1"] = fut1.result()
-                state["r2"] = fut2.result()
+            # Keep repeat 2's log on a backend-owned open temporary FD outside scratch2/stage2; never reopen by path.
+            with tempfile.TemporaryFile(mode="w+b", buffering=0) as out2:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fut1 = pool.submit(contextvars.copy_context().run, run_one, resolved1, stage1.root, proc_env1, ctx.stdout, ctx1, ctx2)
+                    fut2 = pool.submit(contextvars.copy_context().run, run_one, resolved2, stage2.root, proc_env2, out2, ctx2, ctx1)
+                    state["r1"] = fut1.result()
+                    state["r2"] = fut2.result()
 
-            r1_status, r1_code, _, r1_aborted = state["r1"]
-            r2_status, r2_code, _, _ = state["r2"]
-            if r1_status == "succeeded":
-                ctx.stdout.write(f"\n=== Determinism check: run 2 of {runs} ===\n".encode("utf-8"))
-                with run2_log.open("rb") as src:
-                    while chunk := src.read(65536):
+                r1_status, r1_code, _, r1_aborted = state["r1"]
+                r2_status, r2_code, _, _ = state["r2"]
+                if r1_status == "succeeded":
+                    ctx.stdout.write(f"\n=== Determinism check: run 2 of {runs} ===\n".encode("utf-8"))
+                    out2.flush()
+                    out2.seek(0)
+                    while chunk := out2.read(65536):
                         ctx.stdout.write(chunk)
-            elif r1_aborted and r2_status == "failed":
-                with run2_log.open("rb") as src:
-                    while chunk := src.read(65536):
+                elif r1_aborted and r2_status == "failed":
+                    out2.flush()
+                    out2.seek(0)
+                    while chunk := out2.read(65536):
                         ctx.stdout.write(chunk)
 
             if stop := ctx.stop_status():
@@ -855,59 +910,108 @@ def _start_parallel_runs(
             r1_bytes: bytes | None = None
             r1_outputs: dict[str, str] = {}
             r1_errors: list[str] = []
+            r2_bytes: bytes | None = None
+            r2_outputs: dict[str, str] = {}
+            r2_errors: list[str] = []
+            r2_warnings: list[str] = []
+            r2_exists = False
+            selected_bytes: bytes | None = None
+            selected_outputs: dict[str, str] = {}
+            selected_errors: list[str] = []
+            selected_warnings: list[str] = []
+            selected_copied = False
 
-            def copy_stage(st: staging.Stage, bucket: list[str]) -> None:
+            def copy_stage(st: staging.Stage, bucket: list[str]) -> bool:
                 try:
                     staging.copy_back(st, pkg, lambda rel: True, only="outputs")
+                    return True
                 except staging.StagingRefused as e:
                     bucket.extend(e.problems)
+                    return False
 
-            def capture_run1() -> bool:
-                nonlocal run1_captured, stopped_after_run1, r1_bytes, r1_outputs, r1_errors
+            def inspect_stage(
+                st: staging.Stage, bucket: list[str],
+            ) -> tuple[bool, bytes | None, dict[str, str], list[str], list[str], dict[str, list[str]]]:
                 try:
-                    staging.check_staged(stage1, lambda rel: True, only="outputs")
+                    staging.check_staged(st, lambda rel: True, only="outputs")
                 except staging.StagingRefused as e:
-                    refused1.extend(e.problems)
-                    return False
-                res_path = stage1.root / RESULTS
-                r1_bytes = res_path.read_bytes() if res_path.is_file() else None
-                problems.append(correction.problems(Package(pkg.id, stage1.root), {t.id: t.type for t in targets}, layouts))
-                if no_value(problems):  # an error instead of a value: keep run 1's outputs and skip comparing run 2
-                    stopped_after_run1 = True
-                    copy_stage(stage1, refused1)
-                    return False
-                try:
-                    r1_errors = check_results_at(stage1.root, pkg, targets)[0] if res_path.is_file() else [NO_RESULTS]
-                except Exception as e:  # noqa: BLE001 - a failed check must not strand the job; it marks run 1 invalid
-                    r1_errors = [f"could not be checked: {e}"]
-                r1_outputs = _snapshot_outputs(stage1.root)
-                run1_captured = True
-                return True
+                    bucket.extend(e.problems)
+                    return False, None, {}, [], [], {}
+                res_path = st.root / RESULTS
+                raw_bytes = res_path.read_bytes() if res_path.is_file() else None
+                stage_problems = correction.problems(Package(pkg.id, st.root), {t.id: t.type for t in targets}, layouts)
+                if raw_bytes is not None:
+                    try:
+                        errs, warns = check_results_at(st.root, pkg, targets)
+                    except Exception as e:  # noqa: BLE001 - a failed check must not strand the job; it marks the run invalid
+                        errs, warns = [f"could not be checked: {e}"], []
+                else:
+                    errs, warns = [], []
+                outputs = _snapshot_outputs(st.root)
+                return True, raw_bytes, outputs, errs, warns, stage_problems
 
             if job.status not in ("cancelled", "interrupted"):
                 if r1_status == "succeeded":
-                    if capture_run1():
-                        copy_stage(stage2, refused2)
+                    ok1, r1_bytes, r1_outputs, errs1, warns1, prob1 = inspect_stage(stage1, refused1)
+                    if ok1:
+                        problems.append(prob1)
+                        if no_value(problems):  # an error instead of a value: keep run 1's outputs and skip comparing run 2
+                            stopped_after_run1 = True
+                            selected_bytes, selected_outputs = r1_bytes, r1_outputs
+                            selected_errors, selected_warnings = errs1, warns1
+                            selected_copied = copy_stage(stage1, refused1)
+                        else:
+                            r1_errors = errs1 if r1_bytes is not None else [NO_RESULTS]
+                            run1_captured = True
+                            ok2, r2_bytes, r2_outputs, r2_errors, r2_warnings, prob2 = inspect_stage(stage2, refused2)
+                            if ok2:
+                                r2_exists = r2_bytes is not None
+                                if job.status in ("succeeded", "failed", "timeout"):
+                                    problems.append(prob2)
+                                selected_bytes, selected_outputs = r2_bytes, r2_outputs
+                                selected_errors, selected_warnings = r2_errors, r2_warnings
+                                selected_copied = copy_stage(stage2, refused2)
                 elif r1_status in ("failed", "timeout"):
-                    copy_stage(stage1, refused1)
+                    ok1, s_bytes, s_outputs, s_errs, s_warns, prob1 = inspect_stage(stage1, refused1)
+                    if ok1:
+                        if job.status in ("succeeded", "failed", "timeout"):
+                            problems.append(prob1)
+                        selected_bytes, selected_outputs = s_bytes, s_outputs
+                        selected_errors, selected_warnings = s_errs, s_warns
+                        selected_copied = copy_stage(stage1, refused1)
                 elif r1_aborted and r2_status in ("failed", "timeout"):
-                    copy_stage(stage2, refused2)
+                    ok2, s_bytes, s_outputs, s_errs, s_warns, prob2 = inspect_stage(stage2, refused2)
+                    if ok2:
+                        if job.status in ("succeeded", "failed", "timeout"):
+                            problems.append(prob2)
+                        selected_bytes, selected_outputs = s_bytes, s_outputs
+                        selected_errors, selected_warnings = s_errs, s_warns
+                        selected_copied = copy_stage(stage2, refused2)
 
             refused = refused1 or refused2
+            publish_mismatches: list[str] = []
             if refused:
                 job.status = "failed"
                 job.error = f"the run's outputs were not copied into the project: {staging.StagingRefused(refused)}"
+            elif selected_copied:
+                with pkg.locked():
+                    publish_mismatches = _verify_published_outputs(pkg, selected_bytes, selected_outputs)
 
             files.sync(pkg, made_by_run=True)  # scratch files the analysis wrote (Rplots.pdf …) are products, not code
-            errors: list[str] = []
-            warnings: list[str] = []
-            exists = pkg.path(RESULTS).exists()
-            if exists:
-                errors, warnings = check_results(pkg, targets)
-            if job.status in ("succeeded", "failed", "timeout") and not refused and not stopped_after_run1:
-                problems.append(correction.problems(pkg, {t.id: t.type for t in targets}, layouts))
             exited = job.status  # the processes' own outcome, for the determinism check
-            if (job.status == "succeeded" or stopped_after_run1) and (missing := no_value(problems)):
+            if publish_mismatches:
+                job.status = "failed"
+                job.error = f"published outputs in the project do not match the selected run: {'; '.join(publish_mismatches)}"
+
+            exists = pkg.path(RESULTS).exists()
+            if selected_copied and not publish_mismatches:
+                errors, warnings = list(selected_errors), list(selected_warnings)
+            elif exists:
+                errors, warnings = check_results(pkg, targets)
+            else:
+                errors, warnings = [], []
+
+            if not publish_mismatches and (job.status == "succeeded" or stopped_after_run1) and (missing := no_value(problems)):
                 job.status = "failed"
                 job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
                              f"(not marked DATA_UNAVAILABLE): {', '.join(missing)}")
@@ -932,17 +1036,26 @@ def _start_parallel_runs(
                            if r1_aborted and r2_status == "failed"
                            else "Run 1 failed before the second run could start.")
                 det = DeterminismCheck(runs=runs, status="failed", summary=summary)
+            elif refused2:
+                det = DeterminismCheck(runs=runs, status="failed", run1_results_sha256=_sha(r1_bytes),
+                                       run2_results_sha256=None, run1_output_errors=r1_errors,
+                                       summary="Run 2's outputs could not be copied into the project, so the runs were not compared.")
             else:
-                r2_bytes = pkg.path(RESULTS).read_bytes() if exists else None
-                r2_outputs = _snapshot_outputs(pkg.root)
                 elapsed = abs(r2_end - r1_end)
-                invalid = [n for n, errs in ((1, r1_errors), (2, errors if exists else [NO_RESULTS])) if errs]
+                invalid = [n for n, errs in ((1, r1_errors), (2, r2_errors if r2_exists else [NO_RESULTS])) if errs]
                 if exited == "succeeded" and invalid:
                     det = _invalid_runs(invalid, r1_errors, r1_bytes, r2_bytes)
                 else:
                     det = _compare_runs(r1_bytes, r1_outputs, r2_bytes, r2_outputs,
                                         elapsed, exited == "succeeded").model_copy(
                         update={"invalid_runs": [], "run1_output_errors": r1_errors}
+                    )
+                if publish_mismatches and det.status in ("identical", "numerically_close"):
+                    det = DeterminismCheck(
+                        runs=runs, status="failed",
+                        run1_results_sha256=_sha(r1_bytes), run2_results_sha256=_sha(r2_bytes),
+                        run1_output_errors=r1_errors,
+                        summary=f"Published outputs in the project did not match the selected run: {'; '.join(publish_mismatches)}.",
                     )
 
             result = RunResult(
