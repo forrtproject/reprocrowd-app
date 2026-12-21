@@ -481,7 +481,7 @@ def test_parallel_recreation_repeats_overlap_and_fast_fail(client, pkg):
     (root / "analysis.py").write_text("""import json, os, time
 t0 = time.monotonic()
 print(f"RUN_WINDOW {t0} start", flush=True)
-time.sleep(0.5)
+time.sleep(1.5)
 t1 = time.monotonic()
 print(f"RUN_WINDOW {t1} end", flush=True)
 os.makedirs('outputs', exist_ok=True)

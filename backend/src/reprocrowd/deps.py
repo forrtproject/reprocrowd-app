@@ -829,8 +829,9 @@ def _run(ctx: jobs.JobContext, argv: list[str], cwd: str, env: dict[str, str]) -
     chunks: list[bytes] = []
 
     def drain(pipe) -> None:
+        read = getattr(pipe, "read1", pipe.read)
         try:
-            for chunk in iter(lambda: pipe.read(4096), b""):
+            for chunk in iter(lambda: read(4096), b""):
                 chunks.append(chunk)
                 ctx.stdout.write(chunk)
         finally:

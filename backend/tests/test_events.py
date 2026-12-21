@@ -151,7 +151,7 @@ def test_read_events_incremental_cache_seeks_and_resets_on_overwrite(tmp_path, m
     assert [(e.seq, e.text) for e in ev2] == [(3, "line 3"), (4, "line 4")]
     assert parsed == ["line 3", "line 4"]
 
-    # In-place overwrite with different content (same or larger size) invalidates cache and re-reads cleanly.
+    # In-place overwrite with different content (larger size, changed tail) invalidates cache and re-reads cleanly.
     parsed.clear()
     log.write_text("replaced A\nreplaced B\nreplaced C\n")
     ev3 = events.read_events(log, "text", after=0, final=True)

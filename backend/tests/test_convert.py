@@ -148,9 +148,41 @@ def test_docling_adds_no_ocr_only_for_text_layer_pdfs_and_respects_explicit_flag
     base_argv = [sys.executable, str(recorder), "--to", "json", "--output", "{outdir}", "{input}"]
     P = f"/v1/packages/{pkg}"
 
-    # 1. Text-layer PDF: --no-ocr is automatically inserted before --output.
+    def _multiline_pdf(lines: list[str]) -> bytes:
+        import io
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=612, height=792)
+        font = DictionaryObject({NameObject(f"/{k}"): NameObject(f"/{v}") for k, v in
+                                 {"Type": "Font", "Subtype": "Type1", "BaseFont": "Helvetica"}.items()})
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+        })
+        ops = ["BT /F1 11 Tf 36 740 Td 16 TL"]
+        for i, ln in enumerate(lines):
+            esc = ln.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            ops.append(f"({esc}) Tj" if i == 0 else f"T* ({esc}) Tj")
+        ops.append("ET")
+        content = DecodedStreamObject()
+        content.set_data("\n".join(ops).encode())
+        page.replace_contents(content)
+        buf = io.BytesIO()
+        writer.write(buf)
+        return buf.getvalue()
+
+    # 1. Substantive text-layer PDF (>=40 non-ws chars/page and >=200 avg): --no-ocr is inserted before --output.
     digital = tmp_path / "digital.pdf"
-    digital.write_bytes(text_pdf("The effect was significant, t(38) = 2.31, p = .026."))
+    substantive_lines = [
+        "Participants completed the randomized study across two sessions.",
+        "The primary treatment effect was statistically significant here,",
+        "with t(38) = 2.31, p = .026, d = 0.74 across both study cohorts.",
+        "Sensitivity analyses confirmed the same direction and magnitude.",
+        "Additional robustness models yielded virtually identical estimates.",
+    ]
+    substantive = " ".join(substantive_lines)
+    digital.write_bytes(_multiline_pdf(substantive_lines))
     ft_digital = client.post(P + "/fulltexts", json={"path": str(digital)}).json()["name"]
     settings().docling_argv = list(base_argv)
     r = client.post(P + "/fulltexts", json={"source": ft_digital, "converter": "docling"})
@@ -158,6 +190,33 @@ def test_docling_adds_no_ocr_only_for_text_layer_pdfs_and_respects_explicit_flag
     args = json.loads(recorded.read_text())
     assert "--no-ocr" in args and args.index("--no-ocr") < args.index("--output")
     client.delete(f"{P}/fulltexts/{r.json()['name']}")
+
+    # 1b. Sparse text PDF (only a running header / page number, like a scanned PDF): --no-ocr is NOT added.
+    header_only = tmp_path / "header_only.pdf"
+    header_only.write_bytes(text_pdf("Journal of Empirical Methods - Page 1"))
+    ft_header = client.post(P + "/fulltexts", json={"path": str(header_only)}).json()["name"]
+    r = client.post(P + "/fulltexts", json={"source": ft_header, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert "--no-ocr" not in args
+    client.delete(f"{P}/fulltexts/{r.json()['name']}")
+
+    # 1c. Multi-page PDF where one page is sparse/scanned: _has_text_layer returns False so OCR stays enabled.
+    from reprocrowd import converters
+    from reprocrowd.formats import pdf as pdf_format
+
+    orig_page_texts = pdf_format.page_texts
+    try:
+        pdf_format.page_texts = lambda _p: [substantive, "Page 2"]
+        assert converters._has_text_layer(digital) is False
+        pdf_format.page_texts = lambda _p: ["a" * 50, "b" * 50]  # >= 40/page, but avg 50 < 200
+        assert converters._has_text_layer(digital) is False
+        pdf_format.page_texts = lambda _p: [substantive, "c" * 45]  # min >= 40, avg ~140 < 200
+        assert converters._has_text_layer(digital) is False
+        pdf_format.page_texts = lambda _p: [substantive * 2, "c" * 45]  # min 45 >= 40, avg > 200
+        assert converters._has_text_layer(digital) is True
+    finally:
+        pdf_format.page_texts = orig_page_texts
 
     # 2. Image-only / blank-page PDF (fixture paper.pdf has no text layer): --no-ocr is NOT added.
     ft_scan = client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.pdf")}).json()["name"]

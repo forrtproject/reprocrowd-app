@@ -787,21 +787,28 @@ def check_eligibility(pkg: Package, limits: DescriptiveBudgets | None = None) ->
         if not docs:
             raise conflict("descriptive_inputs_missing", "paper extractions exist in the manifest but none could be read")
         total = 0
-        for idx, (ex_name, doc) in enumerate(docs.items()):
-            if idx:
-                total += 2  # "\n\n" between documents
-            block_len = len(extraction_header(ex_name, doc))
+        blocks = 0
+        for ex_name, doc in docs.items():
+            non_backmatter_lens: list[int] = []
+            backmatter_lens: list[int] = []
             for sec in doc.sections:
                 sec_entries = section_entries(ex_name, sec)
-                if sec_entries:
-                    block_len += 1 + sum(len(line) for line, _, _ in sec_entries) + (len(sec_entries) - 1)
+                sec_len = (sum(len(line) for line, _, _ in sec_entries) + len(sec_entries) - 1) if sec_entries else 0
+                if _is_backmatter_heading(sec.title):
+                    backmatter_lens.append(sec_len)
                 else:
-                    block_len += 1
+                    non_backmatter_lens.append(sec_len)
             for tab in doc.tables:
-                block_len += 1 + len(format_passage_line(ex_name, tab.id, table_passage_text(tab)))
+                non_backmatter_lens.append(len(format_passage_line(ex_name, tab.id, table_passage_text(tab))))
             for fig in doc.figures:
-                block_len += 1 + len(format_figure_line(ex_name, fig))
-            total += block_len
+                non_backmatter_lens.append(len(format_figure_line(ex_name, fig)))
+            unit_lens = non_backmatter_lens if non_backmatter_lens else backmatter_lens
+            if not unit_lens:
+                continue
+            if blocks:
+                total += 2  # "\n\n" between non-empty documents
+            blocks += 1
+            total += len(extraction_header(ex_name, doc)) + sum(1 + ul for ul in unit_lens)
             if total > limits.paper:
                 return False, len(omitted)
         return not omitted, len(omitted)

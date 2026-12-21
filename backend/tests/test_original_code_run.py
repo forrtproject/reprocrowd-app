@@ -419,7 +419,7 @@ def test_a_run_cancelled_while_preparing_keeps_the_last_outputs(portable, pkg_a,
 
 
 def test_parallel_repeats_overlap_and_preserve_log_order(portable, pkg_a, tmp_path):
-    """Repeat 1 and Repeat 2 run concurrently in independent scratch workspaces with non-interleaved stdout.log."""
+    """Repeat 1 and Repeat 2 overlap concurrently in independent scratch workspaces and write ordered, non-interleaved sections to stdout.log."""
     code = """
 import time
 from pathlib import Path

@@ -314,15 +314,18 @@ def declared_libraries(root: Path) -> dict[str, set[str]]:
     return {"r": _declared_r_packages(root)[1], "python": _declared_python_packages(root)[1]}
 
 
-_SKIP_WALK_DIRS = frozenset({".git", ".reprocrowd", "jobs", "llm-calls", "archive"})
+_SKIP_WALK_DIRS_ANY = frozenset({".git", ".reprocrowd"})
+_SKIP_WALK_DIRS_ROOT = frozenset({"jobs", "llm-calls", "archive"})
 
 
 def _local_py_modules(root: Path, script_paths: list[str]) -> set[str]:
     names = {Path(p).stem for p in script_paths if p.endswith(".py")}
     for current, dirs, filenames in os.walk(root, followlinks=False):
-        dirs[:] = [d for d in dirs if d not in _SKIP_WALK_DIRS]
+        base = Path(current)
+        skip = _SKIP_WALK_DIRS_ANY | _SKIP_WALK_DIRS_ROOT if base == root else _SKIP_WALK_DIRS_ANY
+        dirs[:] = [d for d in dirs if d not in skip]
         if "__init__.py" in filenames:
-            names.add(Path(current).name)
+            names.add(base.name)
     return names
 
 

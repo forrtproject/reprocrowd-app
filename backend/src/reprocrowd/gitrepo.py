@@ -125,15 +125,24 @@ def ensure(pkg: Package) -> None:
         _git(pkg, "config", "user.name", "ReproCrowd")
     if _git(pkg, "config", "user.email").returncode != 0:
         _git(pkg, "config", "user.email", "reprocrowd@localhost")
-    try:
-        dot_st = dot.lstat()
-        cfg_st = (dot / "config").lstat()
+    # Only cache when the repo has local identity in .git/config so removing global identity later cannot break commits.
+    has_local_identity = (
+        _git(pkg, "config", "--local", "user.name").returncode == 0
+        and _git(pkg, "config", "--local", "user.email").returncode == 0
+    )
+    if has_local_identity:
+        try:
+            dot_st = dot.lstat()
+            cfg_st = (dot / "config").lstat()
+            with _ENSURED_LOCK:
+                if len(_ENSURED) >= _MAX_ENSURED:
+                    _ENSURED.clear()
+                _ENSURED[root] = (dot_st.st_ino, cfg_st.st_mtime_ns)
+        except OSError:
+            pass
+    else:
         with _ENSURED_LOCK:
-            if len(_ENSURED) >= _MAX_ENSURED:
-                _ENSURED.clear()
-            _ENSURED[root] = (dot_st.st_ino, cfg_st.st_mtime_ns)
-    except OSError:
-        pass
+            _ENSURED.pop(root, None)
 
 
 def head(pkg: Package) -> str | None:

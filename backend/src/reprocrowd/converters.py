@@ -86,13 +86,21 @@ def stop_all() -> None:
         _kill(proc)
 
 
+_MIN_PAGE_CHARS = 40
+_MIN_AVG_PAGE_CHARS = 200
+
+
 def _has_text_layer(pdf: Path) -> bool:
-    """True when every page of ``pdf`` has a non-empty embedded text layer (no scanned/image-only pages)."""
+    """True when every page of ``pdf`` has substantive embedded text (so scanned PDFs with only page numbers
+    or running headers still run OCR)."""
     try:
         pages = pdf_format.page_texts(pdf)
     except Exception:  # noqa: BLE001 - unreadable/unusual PDF: leave OCR enabled
         return False
-    return bool(pages) and all(bool(text.strip()) for text in pages)
+    if not pages:
+        return False
+    counts = [sum(1 for ch in text if not ch.isspace()) for text in pages]
+    return min(counts) >= _MIN_PAGE_CHARS and (sum(counts) / len(counts)) >= _MIN_AVG_PAGE_CHARS
 
 
 def _with_no_ocr(argv: list[str], pdf: Path) -> list[str]:

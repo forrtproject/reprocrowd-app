@@ -121,7 +121,7 @@ class Prepared:
         self.cmp, self.verdict = recorded(pkg)  # original code: a verdict, and no comparison if the package is blocked
         from . import descriptive as descriptive_mod, interpretation as interpretation_mod
 
-        interpretation_mod.require_publishable(pkg)  # opt-in assessments in the working package must still be current
+        interpretation_mod.require_publishable(pkg, cmp=self.cmp, v=self.verdict, recorded_checked=True)  # opt-in assessments in the working package must still be current
         descriptive_mod.require_current(pkg)
         path = archive_path(pkg)
         self.archive = publication_archive.manifest(pkg, path)

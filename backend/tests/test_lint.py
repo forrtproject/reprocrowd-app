@@ -273,9 +273,12 @@ def test_pruned_walks_skip_excluded_directories(client, pkg):
         (d / "secret.txt").write_text("x")
     (root / "helpers").mkdir(exist_ok=True)
     (root / "helpers" / "__init__.py").write_text("")
+    # Nested package named 'archive' under src/ must NOT be pruned (only root-level archive/ is package bookkeeping).
+    (root / "src" / "archive").mkdir(parents=True, exist_ok=True)
+    (root / "src" / "archive" / "__init__.py").write_text("")
     (root / "analysis.py").write_text("import helpers\n")
 
-    assert lint._local_py_modules(root, ["analysis.py"]) == {"helpers", "analysis"}
+    assert lint._local_py_modules(root, ["analysis.py"]) == {"helpers", "archive", "analysis"}
     disk = {q.relative_to(root).as_posix() for q in files.disk_files(p)}
     assert "analysis.py" in disk and "helpers/__init__.py" in disk
     assert not any(rel.startswith((".git/", ".reprocrowd/", "jobs/", "llm-calls/", "archive/")) for rel in disk)
