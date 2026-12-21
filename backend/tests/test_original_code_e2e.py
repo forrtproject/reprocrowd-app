@@ -373,7 +373,7 @@ def test_failed_script_without_comparable_results_explains_why(confined, pkg_a, 
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "failed"
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["blocker_code"]) == ("blocked", "entrypoint_failed")
-    assert "a.py" in v["reason"] and "3" in v["reason"] and v["run_complete"]
+    assert "a.py" in v["reason"] and "status 3" in v["reason"] and v["run_complete"]
     assert report(confined, url)["comparison"] is None
     assert confined.put(url + "/archive").status_code == 201
     assert not pkg_a.path("outputs/results.json").exists() and not pkg_a.path("comparison.json").exists()
@@ -1225,8 +1225,9 @@ def test_one_failed_repeat_uses_the_successful_script(confined, pkg_a, tmp_path,
     monkeypatch.setattr(original_code_run, "_run_step", choose)
     side = "import os\nif os.environ['FAIL'] == '1': raise SystemExit(3)\n" + writes(side__csv="n\n17\n")
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": side},
-                       entrypoints=[py(), py("b.py", id="E02")], targets=[target(42), target(17)],
-                       mappings=[cell(), cell("T002", entrypoint="E02", file="side.csv")])
+                       entrypoints=[py(), py("b.py", id="E02")], targets=[target(42), target(17), target(10)],
+                       mappings=[cell(), cell("T002", entrypoint="E02", file="side.csv"),
+                                 cell("T003", entrypoint="E02", file="missing.csv")])
     job = run_job(confined, pkg_a, url, runs=2)
     assert job["status"] == "failed"
     v = verdict_of(confined, url)
@@ -1234,6 +1235,11 @@ def test_one_failed_repeat_uses_the_successful_script(confined, pkg_a, tmp_path,
     assert not claim(v).get("repeat_note")
     note = claim(v, "T002")["repeat_note"]
     assert f"failed in run {failed}" in note and f"uses run {3 - failed}" in note
+    missing = claim(v, "T003")
+    assert missing["status"] == "unverifiable_blocked" and "uses run" not in missing["repeat_note"]
+    if failed == 2:
+        assert missing["blocker_code"] == "entrypoint_failed" and not missing.get("provenance")
+        assert v["blockers"][0]["target_ids"] == ["T003"]
     assert report(confined, url)["reproduced"] == "2/2"
     assert note in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
     result = job["result"]

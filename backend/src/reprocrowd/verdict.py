@@ -490,7 +490,7 @@ def _code_blockers(pkg: Package, spec: OriginalCodeSpec | None) -> tuple[bool, l
                            else "The inputs hold no author code.")]
 
 
-def _run_blockers(pkg: Package, spec: OriginalCodeSpec, records: dict[str, EntrypointRunRecord]) -> list[Blocker]:
+def _run_blockers(pkg: Package, spec: OriginalCodeSpec, records: dict[str, EntrypointRunRecord], recovered: set[str]) -> list[Blocker]:
     out = []
     for e in spec.entrypoints:
         rec = records.get(e.id)
@@ -498,7 +498,9 @@ def _run_blockers(pkg: Package, spec: OriginalCodeSpec, records: dict[str, Entry
             continue
         code = rec.blocker_code if rec.blocker_code in get_args(BlockerCode) else "entrypoint_failed"
         affected = {x.target_id for x in spec.mappings if x.entrypoint == e.id} | set(e.produces_targets)
-        out.append(Blocker(code=code, origin="backend", entrypoint=e.id, target_ids=sorted(affected), detail=public_text(pkg, rec.error) or f"{e.id}: {rec.status}"))
+        if affected and affected <= recovered:
+            continue
+        out.append(Blocker(code=code, origin="backend", entrypoint=e.id, target_ids=sorted(affected - recovered), detail=public_text(pkg, rec.error) or f"{e.id}: {rec.status}"))
     return out
 
 
@@ -533,6 +535,10 @@ class _Context:
     spec_changing_patch_ids: set[str]
     output_changing_patch_ids: set[str]
     table_layouts: dict[str, TableCellsSelector]
+    recovered: dict[str, EntrypointRunRecord]
+
+    def record(self, target: str, step: str) -> EntrypointRunRecord | None:
+        return self.recovered.get(target) or self.records.get(step)
 
 
 def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[tuple[str, str], bool] | None:
@@ -547,7 +553,7 @@ def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[tuple[s
             if enabled and not any(c.records.get(e) and c.records[e].status == "succeeded" for e in enabled):
                 check = sorted(enabled)
         for e in check:
-            rec, ep = c.records.get(e), next((x for x in c.spec.entrypoints if x.id == e), None)
+            rec, ep = c.record(t.id, e), next((x for x in c.spec.entrypoints if x.id == e), None)
             if ep is None or not ep.enabled:
                 continue
             if rec is None or rec.status != "succeeded":
@@ -621,7 +627,7 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     m = next((x for x in c.spec.mappings if x.target_id == t.id), None) if c.spec else None
     entrypoints = {m.entrypoint} if m else {e.id for e in c.spec.entrypoints if t.id in e.produces_targets} if c.spec else set()
     x, row, out = c.extractions.get(t.id), c.rows.get(t.id), c.outputs.get(t.id)
-    rec = c.records.get(m.entrypoint) if m else None
+    rec = c.record(t.id, m.entrypoint) if m else None
     provenance = claim_provenance(rec, c.output_changing_patch_ids) if rec and rec.status == "succeeded" else None
     spec_changing = bool(rec and any(pid in c.spec_changing_patch_ids for pid in rec.applied_patch_ids))
     found_blocker, suggested = _blocker_for(c, t, entrypoints), None
@@ -719,7 +725,7 @@ def _script_outcomes(pkg: Package, spec: OriginalCodeSpec, runs: list[dict]) -> 
     """Count a required script once even when both attempts failed. Report single-run failures by script."""
     required = {e.id for e in spec.entrypoints if e.enabled and e.required}
     failed, notes = set(), {}
-    succeeded = {r["id"]: run["run"] for run in runs for r in run["entrypoints"] if r["status"] == "succeeded"}
+    succeeded = {r["id"] for run in runs for r in run["entrypoints"] if r["status"] == "succeeded"}
     error = None
     for repeat in runs:
         for record in repeat["entrypoints"]:
@@ -733,7 +739,7 @@ def _script_outcomes(pkg: Package, spec: OriginalCodeSpec, runs: list[dict]) -> 
             if error is None and status in {"failed", "timeout"}:
                 error = f"{name} {status} in run {repeat['run']}. {detail}"
             if step in succeeded:
-                notes[step] = f"{name} {status} in run {repeat['run']}. {detail} The comparison uses run {succeeded[step]}."
+                notes[step] = f"{name} {status} in run {repeat['run']}. {detail}"
     return len(failed), error, notes
 
 
@@ -752,6 +758,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
     incomplete = None
     required = sum(e.enabled and e.required for e in spec.entrypoints) if spec else 0
     failed_required, script_error, repeat_notes = 0, None, {}
+    recovered = {}
     layouts = original_code.table_layouts(spec)
     if ev is None and not bad and not problem:
         ev = _read(lambda: evidence.collect(pkg), bad)
@@ -777,10 +784,11 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
             failed_required, script_error, repeat_notes = _script_outcomes(pkg, spec, runs)
             records = {r.id: r for r in result.entrypoints}
             extractions = {x["target_id"]: x for x in entries}
-            # Check provenance against the same script execution as the selected extraction.
-            recovered = {x["entrypoint"] for x in entries if x.get("source_run") == 1}
-            if recovered:
-                records.update({e["id"]: EntrypointRunRecord.model_validate(e) for e in runs[0]["entrypoints"] if e["id"] in recovered})
+            # A script may supply only some of its targets in the successful repeat.
+            earlier = {x["target_id"]: x["entrypoint"] for x in entries if x.get("source_run") == 1}
+            if earlier:
+                first = {e["id"]: EntrypointRunRecord.model_validate(e) for e in runs[0]["entrypoints"]}
+                recovered = {target: first[step] for target, step in earlier.items()}
             outputs = {o.id: o for o in found_outputs}
             if pkg.path(RESULTS).is_file():  # never comparison.json, whose settings are the caller's
                 rows = {r.target: r for r in compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=layouts, trusted_intervals=True).rows}
@@ -798,9 +806,9 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
             no_code = (first.code, first.detail) if first else ("no_enabled_entrypoint", "None of the authors' scripts is enabled.")
             no_code_reason = f"None of the authors' code can be run ({no_code[0]}): {no_code[1]}"
     if problem is None and run is not None and spec is not None:
-        blockers += _run_blockers(pkg, spec, records)
+        blockers += _run_blockers(pkg, spec, records, set(recovered))
     c = _Context(pkg, spec, target_set_sha256(targets) if frozen else None, run, no_code, records, extractions, rows, outputs,
-                 attested.figures if attested else [], spec_changing_patch_ids, output_changing_patch_ids, layouts)
+                 attested.figures if attested else [], spec_changing_patch_ids, output_changing_patch_ids, layouts, recovered)
     decided = [_claim(c, t, problem) for t in targets]
     claims = [v for v, _, _ in decided]
     ai_blockers = []
@@ -814,6 +822,8 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
         for v in claims:
             if v.entrypoint in repeat_notes:
                 v.repeat_note = repeat_notes[v.entrypoint]
+                if v.status in ("verified", "verified_within_rounding", "failed_verification"):
+                    v.repeat_note += f" The comparison uses run {1 if v.target_id in recovered else 2}."
         for diff in result.claim_determinism.differences:
             if diff.target in by_target:
                 v = by_target[diff.target]
