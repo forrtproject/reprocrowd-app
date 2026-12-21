@@ -86,7 +86,7 @@ export class AutomationPanel {
   /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */
   private async consent(atRun: boolean, action: AutomationRequest["action"]): Promise<boolean | null> {
     const limit = action === "start" ? this.maxRevisions : this.state?.options.max_revisions ?? 2;
-    const informed = limit ? ` After seeing the comparison, the agent may edit the analysis up to ${limit} time${limit === 1 ? "" : "s"}. The workflow applies these revisions without human review.` : "";
+    const informed = limit ? ` After seeing the comparison, the agent may revise the analysis. This pass allows at most ${limit} revision${limit === 1 ? "" : "s"} in total. The workflow applies these revisions without human review.` : "";
     const what = this.w.originalCode
       ? "may call the setup assistant three times, install additional packages outside the sandbox for its repairs or translations and run the code twice per attempt without human review. It enforces available OS isolation. Otherwise, a staged copy can still access other files on this computer"
       : `runs the generated script twice. It may ask the agent for one blinded correction.${informed} After each change it can install new dependencies outside the sandbox and repeat both runs. The script can access files outside the package`;

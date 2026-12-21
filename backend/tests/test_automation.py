@@ -119,7 +119,7 @@ def test_recreation_full_run_needs_consent_and_reaches_the_report(client, tmp_pa
     assert first["status"] == "running" and first["mode"] == "full"
     s = settle(client, url)
     assert (s["status"], s["stage"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "consent", "execution_consent_required", "run")
-    assert "After seeing the comparison, the agent may edit the analysis up to 2 times" in s["problem"]["detail"]
+    assert "After seeing the comparison, the agent may revise the analysis. This pass allows at most 2 revisions in total." in s["problem"]["detail"]
     assert "applies these revisions without human review" in s["problem"]["detail"]
     # targets, actions, script and editing-only code generation happened; nothing was run
     assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1

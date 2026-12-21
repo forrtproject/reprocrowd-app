@@ -372,7 +372,8 @@ class _Pass:
         need = deps.missing(self.pkg)
         if not self.allow_execution:
             limit = self.state.options.max_revisions
-            informed = (f"After seeing the comparison, the agent may edit the analysis up to {limit} time{'s' if limit != 1 else ''}. "
+            informed = (f"After seeing the comparison, the agent may revise the analysis. This pass allows at most {limit} "
+                        f"revision{'s' if limit != 1 else ''} in total. "
                         "The workflow applies these revisions without human review. " if limit else "")
             what = ("the authors' code twice per attempt, including AI repairs and translations without human review. "
                     "This may install further dependencies outside the sandbox. Without OS isolation, staged code can read other files"
