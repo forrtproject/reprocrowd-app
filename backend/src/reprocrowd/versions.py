@@ -57,6 +57,7 @@ READERS: dict[str, dict[str, Reader]] = {
     "datapackage": {"1.0": _datapackage_1_0},
     "original-code": {v: lambda data: SCHEMAS["original-code"].model.model_validate(
         {**data, "schema_version": "1.2"}, context={"stored": True}) for v in ("1.0", "1.1")},
+    "attestations": {"1.0": lambda data: SCHEMAS["attestations"].model.model_validate({**data, "schema_version": "1.1"})},
     # Historical report artifacts are shown verbatim with their archived HTML. Validation uses
     # their bundled JSON Schemas. Never reinterpret an old grade under the current policy.
     "verdict": {v: RootModel[dict[str, Any]].model_validate for v in ("1.0", "2.0")},

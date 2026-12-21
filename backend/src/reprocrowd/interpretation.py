@@ -199,7 +199,7 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
     if saved.basis.original_code_sha256 != current.original_code_sha256:
         reasons.append("original_code.json changed")
     if saved.basis.attestations_sha256 != current.attestations_sha256:
-        reasons.append("figure attestations changed")
+        reasons.append("the review record changed")
     detail = "; ".join(reasons) or "the report inputs changed"
     return True, f"the stored interpretation is out of date ({detail})"
 
@@ -383,7 +383,7 @@ def _clip_fields(fields: list[_Field], spans: list[tuple[int, int, int]], offset
 
 
 def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[_Field]]:
-    """Format the comparisons and Computational verdict with attribution."""
+    """Format each target’s comparison and Computational outcome. The summary gives package attribution."""
     cmp_by_id = {r.target: r for r in cmp.rows} if cmp else {}
     claim_by_id = {c.target_id: c for c in v.claims} if v else {}
     chunks: list[str] = []
@@ -411,8 +411,6 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
                 v_str += f" blocker={c.blocker_code}"
             if c.provenance:
                 v_str += f" prov={c.provenance}"
-            if c.judged_by:
-                v_str += f" {c.judged_by}"
             parts.append(("verdict", v_str))
         if r:
             parts += [("comparison", f"cmp={r.status}"), ("comparison", f"expected={r.expected_text!r}"), ("comparison", f"reproduced={r.reproduced_text!r}")]

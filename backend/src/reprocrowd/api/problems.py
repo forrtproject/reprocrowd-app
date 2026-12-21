@@ -104,6 +104,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "original_code_blocked": (409, "The authors' code can't be run; see the blockers"),
     "staging_collision": (409, "Two inputs would be staged at the same path"),
     "figure_not_reproduced": (409, "The latest run has no reproduced figure for this target"),
+    "review_stale": (409, "The Computational verdict has changed or cannot be endorsed"),
     "attestation_stale": (409, "The run or a figure changed since it was reviewed"),
     "redistribution_restricted": (409, "The source's licence doesn't allow redistributing the inputs"),
     "repair_patch_unavailable": (409, "The approved repairs can't be published as a patch that replays to the staged code"),

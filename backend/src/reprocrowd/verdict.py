@@ -41,7 +41,7 @@ GENERATED = {"report", "comparison", RESOURCE, "execution-evidence", "evidence-l
              "other-track"}
 STATUSES: tuple[ClaimStatus, ...] = get_args(ClaimStatus)
 STATUS_LABEL: dict[str, str] = {
-    "verified": "✓ verified", "verified_within_rounding": "✓ verified within rounding", "different_specification": "≠ different specification",
+    "verified": "✓ reproduced", "verified_within_rounding": "✓ within rounding", "different_specification": "≠ different specification",
     "unverifiable_blocked": "∅ not checked", "failed_verification": "✗ did not reproduce"}
 PACKAGE_LABEL: dict[str, str] = {
     "reproduced_original": "Reproduced (unmodified author code)", "reproduced_with_technical_adaptations": "Reproduced (technical adaptations only)",
@@ -883,7 +883,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
         script_failures=failure_count, script_error=script_error,
         compat=any(v.provenance == "technical_adaptation" for v in good),
         incomplete=incomplete, translated=any(v.provenance in _TRANSLATED for v in good), changed=any(v.provenance in _CHANGED for v in good)))
-    return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
+    assessed = PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),
                           provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers,
@@ -891,6 +891,9 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
                           confined=confined, run_complete=run is not None and not problem and incomplete is None,
                           required_scripts=required, failed_required_scripts=failed_required,
                           judged_by=judge, ai_blockers=ai_blockers, claim_determinism_status=determinism, claims=claims)
+    if judge == "Judged by AI" and attested and attestations.current_review(attested, assessed):
+        assessed.judged_by = "Judged by a person"
+    return assessed
 
 
 def strict_table_rows(pkg: Package, targets: list[Target], spec: OriginalCodeSpec | None) -> dict[str, CompareRow]:
@@ -932,7 +935,7 @@ def require_current(pkg: Package, ev: ExecutionEvidence) -> PackageVerdict:
     if saved is None:
         raise stale(f"there is no {FILE}")
     if not same_basis(saved.basis, basis(pkg)):
-        raise stale("the targets, original_code.json, the run, its results or the figure attestations changed since the report")
+        raise stale("the targets, original_code.json, the run, its results or the review record changed since the report")
     live = _evaluate(pkg, ev)
     if live.model_dump(exclude={"basis"}) != saved.model_dump(exclude={"basis"}):
         raise stale("the verdict is no longer the one in the report")

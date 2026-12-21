@@ -63,14 +63,43 @@
       ],
       "title": "FigureAttestation",
       "type": "object"
+    },
+    "VerdictReview": {
+      "additionalProperties": false,
+      "description": "A person's endorsement of one Computational assessment. Individual mappings keep their own provenance.",
+      "properties": {
+        "reviewed_by": {
+          "maxLength": 200,
+          "pattern": "\\S",
+          "title": "Reviewed By",
+          "type": "string"
+        },
+        "reviewed_at": {
+          "format": "date-time",
+          "title": "Reviewed At",
+          "type": "string"
+        },
+        "verdict_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Verdict Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reviewed_by",
+        "reviewed_at",
+        "verdict_sha256"
+      ],
+      "title": "VerdictReview",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "description": "attestations.json",
   "properties": {
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "1.1",
+      "default": "1.1",
       "title": "Schema Version",
       "type": "string"
     },
@@ -80,6 +109,17 @@
       },
       "title": "Figures",
       "type": "array"
+    },
+    "review": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VerdictReview"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "type": "object"

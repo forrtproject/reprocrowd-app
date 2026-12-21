@@ -34,6 +34,7 @@ import os
 import re
 import zipfile
 import zlib
+from datetime import datetime
 from typing import Any, Iterable, Iterator
 
 import httpx
@@ -408,7 +409,17 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
             if "verdict.json" not in members:
                 raise Refused("the ZIP of an original-code package lacks a readable `verdict.json`")
             raw = _json_member(z, "verdict.json")
-            verdict = _verdict(raw)
+            basis = raw.get("basis") if isinstance(raw, dict) else None
+            digest = basis.get("attestations_sha256") if isinstance(basis, dict) else None
+            if ("attestations.json" in members) != (digest is not None):
+                raise Refused("The presence of `attestations.json` does not match the Computational verdict.")
+            review = None
+            if digest is not None:
+                record = _json_member(z, "attestations.json", expected_sha256=digest)
+                if not isinstance(record, dict):
+                    raise Refused("`attestations.json` must be a JSON object")
+                review = record.get("review")
+            verdict = _verdict(raw, review=review)
         if "licenses.json" not in members or ("comparison.json" not in members and not (verdict and verdict["package_status"] == "blocked")):
             raise Refused("the ZIP lacks a readable `comparison.json` or `licenses.json`")
         cmp = _json_member(z, "comparison.json") if "comparison.json" in members else {"summary": {}, "rows": []}
@@ -452,7 +463,7 @@ def _open_zip(zipped: bytes) -> zipfile.ZipFile:
         raise Refused("the ZIP can't be read")
 
 
-def _json_member(z: zipfile.ZipFile, name: str) -> Any:
+def _json_member(z: zipfile.ZipFile, name: str, *, expected_sha256: str | None = None) -> Any:
     """A JSON file of the ZIP, refused with its own name if it can't be read, rather than as a missing comparison. It is read
     only up to MAX_JSON bytes unpacked, whatever size its header gives, and only if stored or deflated."""
     try:
@@ -464,6 +475,8 @@ def _json_member(z: zipfile.ZipFile, name: str) -> Any:
             raw = f.read(MAX_JSON + 1)
         if len(raw) > MAX_JSON:
             raise Refused(f"`{name}` in the ZIP is over {MAX_JSON // 1024**2} MiB")
+        if expected_sha256 is not None and expected_sha256 != "sha256:" + hashlib.sha256(raw).hexdigest():
+            raise Refused(f"`{name}` does not match the Computational verdict.")
         return json.loads(raw)
     except UNREADABLE:
         raise Refused(f"`{name}` in the ZIP isn't readable JSON")
@@ -474,7 +487,15 @@ def _track(manifest: Any) -> Any:
     return meta.get("track") if isinstance(meta, dict) else None
 
 
-def _follows(v: dict[str, Any]) -> bool:
+def review_sha256(v: dict[str, Any]) -> str:
+    """The assessment as reviewed, independent of regeneration time and the endorsement itself.
+    Figure decisions are already in the claims. The review record's own file hash would be circular."""
+    basis = {k: x for k, x in v["basis"].items() if k not in ("created_at", "attestations_sha256")}
+    reviewed = {k: x for k, x in v.items() if k != "judged_by"} | {"basis": basis}
+    return "sha256:" + hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _follows(v: dict[str, Any], review: Any = None) -> bool:
     """Check attribution, totals and the grade against the archived claims."""
     claims, counts = v.get("claims"), v.get("counts")
     if not (isinstance(claims, list) and all(isinstance(c, dict) and c.get("status") in CLAIM_STATUSES for c in claims)
@@ -491,6 +512,19 @@ def _follows(v: dict[str, Any]) -> bool:
     if any(j not in (None, MACHINE_LABEL, "Judged by a person") for j in judges):
         return False
     judge = MACHINE_LABEL if MACHINE_LABEL in judges else next((j for j in judges if j), None)
+    if judge == MACHINE_LABEL and isinstance(review, dict) and review.get("verdict_sha256") == review_sha256(v):
+        name, timestamp = review.get("reviewed_by"), review.get("reviewed_at")
+        if (set(review) != {"reviewed_by", "reviewed_at", "verdict_sha256"}
+                or not isinstance(name, str) or not name.strip() or len(name) > 200
+                or not isinstance(timestamp, str) or "T" not in timestamp
+                or v["package_status"] in ("blocked", "inconclusive", "stale_or_invalid")):
+            return False
+        try:
+            if datetime.fromisoformat(timestamp.replace("Z", "+00:00")).tzinfo is None:  # Python 3.10 needs the offset
+                return False
+        except ValueError:
+            return False
+        judge = "Judged by a person"
     if (v.get("judged_by") != judge or type(v.get("run_complete")) is not bool
             or ((v["run_complete"] or v.get("confined") is not None) and type(v.get("confined")) is not bool)
             or any(c["status"] != "unverifiable_blocked" and not c.get("judged_by") for c in claims)):
@@ -523,11 +557,11 @@ def _implied(v: dict[str, Any]) -> str:
     return "reproduced_with_technical_adaptations" if any(c.get("provenance") in TECHNICAL for c in verified) else "reproduced_original"
 
 
-def _verdict(v: Any) -> dict[str, Any]:
+def _verdict(v: Any, *, review: Any = None) -> dict[str, Any]:
     """The status and counts of verdict.json, refused unless they follow from its claims. Nothing else of it reaches the notes."""
     if isinstance(v, dict) and v.get("policy") in ("reprocrowd-verdict/1", "reprocrowd-verdict/2"):
         raise Refused(f"the archived `verdict.json` is out of date. Please {OLD_POLICY_HINT}")
-    if not (isinstance(v, dict) and v.get("policy") == VERDICT_POLICY and _follows(v)):
+    if not (isinstance(v, dict) and v.get("policy") == VERDICT_POLICY and _follows(v, review)):
         raise Refused("the archived `verdict.json` has values this repository doesn't accept")
     return {"policy": VERDICT_POLICY, "package_status": v["package_status"], "total": len(v["claims"]),
             "judged_by": v.get("judged_by"), "confined": v.get("confined"),
