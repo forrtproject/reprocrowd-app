@@ -1184,6 +1184,23 @@
     "ReportedAnalysis": {
       "additionalProperties": false,
       "description": "Stored row for one paper-reported analysis; id, status, and differing_dimensions are derived by the backend.",
+      "else": {
+        "properties": {
+          "paper_evidence": {
+            "minItems": 1
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "evidence_unverified": {
+            "const": true
+          }
+        },
+        "required": [
+          "evidence_unverified"
+        ]
+      },
       "properties": {
         "id": {
           "pattern": "^D\\d{2,}$",

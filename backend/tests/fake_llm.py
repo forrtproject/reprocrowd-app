@@ -99,7 +99,7 @@ elif "descriptive reproducibility check" in prompt.lower():
         lines = [(int(m.group(1)), m.group(2)) for m in re.finditer(r"^L(\d+): (.*)$", body, re.M)]
         scripts.append((hm.group(1), lines))
 
-    plain = prompt.partition("### Full text (")[2].partition("### Author scripts")[0]
+    plain = prompt.partition("### Full text (")[2].rpartition("\n### Author scripts (cite using exact script path")[0]
     excerpt = next((line for line in plain.splitlines()[1:] if len(line.strip()) >= 8 and not line.startswith("### Full text")), "")
     first_ex, first_pid, first_ptext = passages[0] if passages else (None, None, excerpt)
     second_ex, second_pid, second_ptext = passages[1] if len(passages) > 1 else (first_ex, first_pid, first_ptext)

@@ -408,6 +408,11 @@ def derive_row_status(found_in_code: bool, dims: list[DimensionCheck], *, eviden
 class ReportedAnalysis(Model):
     """Stored row for one paper-reported analysis; id, status, and differing_dimensions are derived by the backend."""
 
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"required": ["evidence_unverified"], "properties": {"evidence_unverified": {"const": True}}},
+        "else": {"properties": {"paper_evidence": {"minItems": 1}}},
+    })
+
     id: str = Field(pattern=r"^D\d{2,}$")
     title: str
     paper_description: str
@@ -575,7 +580,7 @@ class Descriptive(Model):
             raise ValueError("policy must match basis.policy")
         if self.policy in ("reprocrowd-descriptive/3", "reprocrowd-descriptive/4"):
             for row in self.reported_analyses:
-                if row.code_evidence:
+                if row.code_evidence or row.evidence_unverified:
                     _check_matched_dimensions(row.dimensions)
         dimensions = [dim for row in self.reported_analyses for dim in row.dimensions]
         claims = [*self.reported_analyses, *dimensions]

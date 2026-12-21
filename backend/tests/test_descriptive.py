@@ -16,6 +16,7 @@ from reprocrowd.config import LlmProfile, settings
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package
 from reprocrowd.schemas import schema_path
+from reprocrowd.schemas.descriptive import Descriptive
 from test_api import problem
 from test_jobs import wait
 from test_original_code_e2e import confined, one, pkg_a  # noqa: F401
@@ -1483,6 +1484,31 @@ def test_independent_dimensions_survive_failed_primary_evidence(client, tmp_path
     assert not checked["code_evidence"] and not checked["paper_evidence"]
     assert [dim["status"] for dim in checked["dimensions"]] == ["unverified", "consistent"]
     assert not d["coverage"]["complete"] and d["coverage"]["repaired_citations"] == 0
+
+    # A row without its own evidence still needs a reason and a code location for every unclear dimension.
+    vague = json.loads(json.dumps(d))
+    vague["reported_analyses"][0]["dimensions"][1] |= {"status": "unclear", "note": None}
+    assert not Draft202012Validator(json_schema("descriptive")).is_valid(vague)
+    with pytest.raises(ValidationError, match="must explain the unresolved fact"):
+        Descriptive.model_validate(vague)
+
+
+@pytest.mark.parametrize("policy", [f"reprocrowd-descriptive/{n}" for n in range(1, 5)])
+def test_paper_evidence_is_required_under_every_policy(client, tmp_path, monkeypatch, policy):
+    from jsonschema import Draft202012Validator
+    from reprocrowd.schemas import json_schema
+
+    _, p, row, _ = _correction_example(client, tmp_path)
+    _custom_profile(monkeypatch, "supported", {"summary": "Results.", "reported_analyses": [row]})
+    d = client.put(p + "/descriptive", json={"profile": "supported"}).json()["descriptive"]
+    d["policy"] = d["basis"]["policy"] = policy
+    validator = Draft202012Validator(json_schema("descriptive"))
+    validator.validate(d)
+    Descriptive.model_validate(d)
+    d["reported_analyses"][0]["paper_evidence"] = []
+    assert not validator.is_valid(d)
+    with pytest.raises(ValidationError, match="missing analysis evidence"):
+        Descriptive.model_validate(d)
 
 
 def test_paper_locator_pair_required():
