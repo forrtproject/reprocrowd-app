@@ -1,0 +1,185 @@
+{
+  "schema_version": "1.2",
+  "policy": "reprocrowd-descriptive/3",
+  "taxonomy": "cummins-elson-devito-2026",
+  "advisory_notice": "Opt-in LLM-assisted descriptive reproducibility check comparing the paper's methods narrative against the authors' scripts in inputs/ along the seven dimensions of Cummins, Elson & DeVito (2026). Decision support for a human reviewer; does not alter comparison.json, verdict.json, or interpretation.json, and is not peer review or a certificate of scientific validity.",
+  "basis": {
+    "policy": "reprocrowd-descriptive/3",
+    "track": "original_code",
+    "paper_sha256": "sha256:e8674b8f13167e0c65008a1ed4cbce1d9778cecc0778137f46d8483d0048b15b",
+    "code_sha256": "sha256:d02b0010deff4d3749e944b5b59ba9878fbe74b5936fe2890749e84c5e0e1059",
+    "code_quotes": "included",
+    "created_at": "2026-12-20T19:55:00Z"
+  },
+  "provenance": {
+    "llm_call_id": "descriptive-20261220T205500-8b26",
+    "profile": "desc-ok",
+    "model": "fake-ok",
+    "effort": "low",
+    "vetting": {
+      "requested": "fake-ok",
+      "status": "unknown",
+      "effort": "low"
+    },
+    "template": "default",
+    "instructions": "",
+    "generated_at": "2026-12-20T19:55:00Z",
+    "duration_ms": 36,
+    "context_sha256": "sha256:d9c00525b88b5acc7fd7ae56eba85fc841093a451b9891104d82bccccb322ee1"
+  },
+  "coverage": {
+    "paper_sources": [
+      "extractions/ex-paper-jats.json"
+    ],
+    "paper_complete": true,
+    "scripts": [
+      {
+        "path": "inputs/analysis.R",
+        "sha256": "sha256:c8f4757d3aceba335974af09608d18eed9beba84b084c09bd5572fdfd12aaac8",
+        "language": "r",
+        "lines": 49
+      }
+    ],
+    "omitted": [],
+    "complete": true,
+    "budgets": {
+      "paper": 400000,
+      "code": 200000,
+      "script": 80000
+    }
+  },
+  "summary": "Primary model differs from the paper on covariates and alpha threshold. <script>alert(1)</script>\n\nKey findings:\n- Region covariate is omitted from the model formula.\n- Significance threshold is stricter than reported in the paper, and the full summary exceeds five hundred characters to ensure long prose with bullet lists is preserved without truncation: details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details.",
+  "counts": {
+    "consistent": 0,
+    "differs": 1,
+    "not_found_in_code": 1,
+    "unclear": 0
+  },
+  "reported_analyses": [
+    {
+      "id": "D01",
+      "title": "Primary regression model",
+      "paper_description": "Primary statistical model described in the methods.",
+      "status": "differs",
+      "differing_dimensions": [
+        "variable",
+        "inference"
+      ],
+      "summary": "Implemented in the author script with discrepancies in variables and inference threshold.",
+      "dimensions": [
+        {
+          "status": "differs",
+          "dimension": "variable",
+          "paper_says": "Includes all reported covariates.",
+          "code_does": "Fits the model without the region covariate.",
+          "note": "Covariate omitted in model formula.",
+          "paper_evidence": [
+            {
+              "extraction": "ex-paper-jats",
+              "passage": "sec1.p1.s1",
+              "quote": "We examined the association between prior SARS-CoV-2 vaccination and COVID-19 hospitalisation in an adult observational ",
+              "verbatim": true
+            }
+          ],
+          "code_evidence": [
+            {
+              "path": "inputs/analysis.R",
+              "sha256": "sha256:c8f4757d3aceba335974af09608d18eed9beba84b084c09bd5572fdfd12aaac8",
+              "line_start": 1,
+              "line_end": 1,
+              "verbatim": true,
+              "quote": "# Cohort analysis script for COVID-19 hospitalisation study"
+            }
+          ]
+        },
+        {
+          "status": "consistent",
+          "dimension": "test",
+          "paper_says": "Uses the reported regression family.",
+          "code_does": "Uses the matching regression function.",
+          "paper_evidence": [],
+          "code_evidence": []
+        },
+        {
+          "status": "differs",
+          "dimension": "inference",
+          "paper_says": "Evaluates significance at alpha = .05.",
+          "code_does": "Applies a stricter significance threshold.",
+          "paper_evidence": [
+            {
+              "extraction": "ex-paper-jats",
+              "passage": "sec2.p1.s1",
+              "quote": "Eligible participants were adults aged 18 years or older.",
+              "verbatim": true
+            }
+          ],
+          "code_evidence": [
+            {
+              "path": "inputs/analysis.R",
+              "sha256": "sha256:c8f4757d3aceba335974af09608d18eed9beba84b084c09bd5572fdfd12aaac8",
+              "line_start": 48,
+              "line_end": 48,
+              "verbatim": true,
+              "quote": "list(primary = primary_results, sensitivity_65 = summary(sensitivity_model))"
+            }
+          ]
+        }
+      ],
+      "paper_evidence": [
+        {
+          "extraction": "ex-paper-jats",
+          "passage": "sec1.p1.s1",
+          "quote": "We examined the association between prior SARS-CoV-2 vaccination and COVID-19 hospitalisation in an adult observational ",
+          "verbatim": true
+        }
+      ],
+      "code_evidence": [
+        {
+          "path": "inputs/analysis.R",
+          "sha256": "sha256:c8f4757d3aceba335974af09608d18eed9beba84b084c09bd5572fdfd12aaac8",
+          "line_start": 1,
+          "line_end": 1,
+          "verbatim": true,
+          "quote": "# Cohort analysis script for COVID-19 hospitalisation study"
+        }
+      ]
+    },
+    {
+      "id": "D02",
+      "title": "Unimplemented secondary check",
+      "paper_description": "Secondary check described in the text.",
+      "status": "not_found_in_code",
+      "differing_dimensions": [],
+      "summary": "No corresponding implementation found in the supplied scripts.",
+      "dimensions": [],
+      "paper_evidence": [
+        {
+          "extraction": "ex-paper-jats",
+          "passage": "sec2.p1.s1",
+          "quote": "Eligible participants were adults aged 18 years or older.",
+          "verbatim": true
+        }
+      ],
+      "code_evidence": []
+    }
+  ],
+  "code_only": [
+    {
+      "id": "C01",
+      "title": "Unreported sensitivity model",
+      "kind": "variant",
+      "dimension": "sample",
+      "description": "Additional subgroup model present in code but absent from the paper.",
+      "code_evidence": [
+        {
+          "path": "inputs/analysis.R",
+          "sha256": "sha256:c8f4757d3aceba335974af09608d18eed9beba84b084c09bd5572fdfd12aaac8",
+          "line_start": 48,
+          "line_end": 48,
+          "verbatim": true,
+          "quote": "list(primary = primary_results, sensitivity_65 = summary(sensitivity_model))"
+        }
+      ]
+    }
+  ]
+}

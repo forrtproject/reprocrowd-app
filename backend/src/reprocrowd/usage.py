@@ -7,8 +7,9 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from . import versions
 from .package import Package
-from .schemas.jobs import Job
+from .schemas.common import Vetting
 
 
 class Tokens(BaseModel):
@@ -26,6 +27,7 @@ class Invocation(BaseModel):
     profile: str
     model: str
     model_used: str | None = None
+    vetting: Vetting | None = None
     status: str
     turns: int = 0
     usage: Tokens | None = None
@@ -149,6 +151,11 @@ def report(pkg: Package) -> UsageReport:
         row = Invocation(id=path.parent.name, stage=call["task"], model=call["model"],
                          model_used=call.get("model_used") if isinstance(call.get("model_used"), str) else None,
                          profile=call["profile"], status="exited_zero" if call.get("exit_code") == 0 else "failed")
+        if call.get("vetting") is not None:
+            try:
+                row.vetting = versions.read("llm-call", call).vetting
+            except ValueError:
+                pass  # keep token accounting even for a damaged snapshot
         calls.append(_measure(row, call.get("output_format", ""), path.with_name("stdout.txt")))
     # Read records independently. Usage reporting must not modify interrupted jobs
     # or lose the rest of the ledger when a record disappears or is malformed.
@@ -156,7 +163,7 @@ def report(pkg: Package) -> UsageReport:
         try:
             if path.resolve() != path or not path.is_file():
                 raise ValueError("not a job file")
-            job = Job.model_validate_json(path.read_bytes())
+            job = versions.read("job", json.loads(path.read_bytes()))
             model = job.request.get("model")
             if job.id != path.stem or (model is not None and not isinstance(model, str)):
                 raise ValueError("invalid job metadata")
@@ -165,7 +172,7 @@ def report(pkg: Package) -> UsageReport:
             continue
         if job.type not in ("codegen", "original_code_assist"):
             continue
-        row = Invocation(id=job.id, stage=job.type, model=model or "", model_used=job.model_used,
+        row = Invocation(id=job.id, stage=job.type, model=model or "", model_used=job.model_used, vetting=job.vetting,
                          profile=job.profile or "", status=job.status)
         calls.append(_measure(row, job.events_format, pkg.path(f"jobs/{job.id}/stdout.log")))
     measured = [row.usage for row in calls if row.usage is not None]

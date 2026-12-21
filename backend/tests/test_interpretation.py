@@ -134,8 +134,8 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     assert r2.json()["interpretation"]["provenance"]["model_used"] == "fake-1-2026"
     assert "fake-1-2026 (requested fake-structured)" in (root / "report.html").read_text()
     v = r2.json()["interpretation"]["provenance"]["vetting"]
-    assert (v["requested"], v["reported"], v["mismatch"], v["vetted"]) == ("fake-structured", "fake-1-2026", True, False)
-    assert ("not on the vetted-model list (2026-12-19); the CLI reported fake-1-2026, not the requested fake-structured"
+    assert (v["requested"], v["reported"], v["mismatch"], v["status"]) == ("fake-structured", "fake-1-2026", True, "unknown")
+    assert ("no comparable benchmark available"
             in (root / "report.html").read_text())
 
     # Whole package validates (manifest, Frictionless, JSON Schema, Pydantic model).

@@ -16,7 +16,7 @@ from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ValidationError
 
-from . import providers, recipes, recreation
+from . import providers, recipes, recreation, versions
 from .cycles import find_cycle
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
@@ -132,7 +132,7 @@ class Curation:
         return f"{self.spec.kind}.json"
 
     def load(self) -> Any:
-        return self._mark_issued(self.spec.file_model.model_validate(self.pkg.read_json(self.rel)))
+        return self._mark_issued(versions.read(self.spec.kind, self.pkg.read_json(self.rel)))
 
     def _save(self, f: BaseModel) -> None:
         self._mark_issued(f)

@@ -3,8 +3,400 @@
   "$id": "https://reprocrowd.example/schemas/llm-call.schema.json",
   "title": "LlmCallRecord (llm-calls/<id>/call.json (local only, never archived))",
   "$defs": {
+    "BenchmarkSource": {
+      "additionalProperties": false,
+      "description": "The single extract behind a published ReproCrowd recommendation.",
+      "properties": {
+        "source": {
+          "const": "Artificial Analysis Intelligence Index",
+          "title": "Source",
+          "type": "string"
+        },
+        "index_version": {
+          "pattern": "^[0-9]+(?:\\.[0-9]+)*$",
+          "title": "Index Version",
+          "type": "string"
+        },
+        "extract_date": {
+          "format": "date",
+          "title": "Extract Date",
+          "type": "string"
+        },
+        "reference": {
+          "const": "gpt-6.2-sol",
+          "title": "Reference",
+          "type": "string"
+        },
+        "reference_effort": {
+          "const": "medium",
+          "title": "Reference Effort",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "index_version",
+        "extract_date",
+        "reference",
+        "reference_effort"
+      ],
+      "title": "BenchmarkSource",
+      "type": "object"
+    },
+    "ModelBenchmark": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "list_version": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "list_version"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "benchmark"
+            ]
+          },
+          "then": {
+            "properties": {
+              "list_version": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "list_version"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "meets",
+                  "below"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "effort": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "effort",
+              "benchmark"
+            ]
+          }
+        }
+      ],
+      "description": "Snapshot for a release at the effort passed to the CLI. Never recomputed on read.",
+      "properties": {
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mismatch"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
+        "status": {
+          "enum": [
+            "meets",
+            "below",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "list_version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "List Version"
+        },
+        "benchmark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BenchmarkSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ModelBenchmark",
+      "type": "object"
+    },
     "ModelVetting": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "entry": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "entry"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "vetted": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "entry"
+            ]
+          }
+        }
+      ],
       "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
       "properties": {
         "list_version": {
@@ -191,6 +583,9 @@
     "vetting": {
       "anyOf": [
         {
+          "$ref": "#/$defs/ModelBenchmark"
+        },
+        {
           "$ref": "#/$defs/ModelVetting"
         },
         {
@@ -198,7 +593,8 @@
         }
       ],
       "default": null,
-      "description": "the model checked against the vetted-model list when the record was made; absent in records made before the list"
+      "description": "advisory decision recorded at the time, absent in older records",
+      "title": "Vetting"
     },
     "recipe": {
       "anyOf": [
@@ -307,8 +703,8 @@
       "title": "Workspace"
     },
     "schema_version": {
-      "const": "1.1",
-      "default": "1.1",
+      "const": "1.3",
+      "default": "1.3",
       "title": "Schema Version",
       "type": "string"
     }

@@ -1,0 +1,131 @@
+{
+  "schema_version": "1.1",
+  "kind": "targets",
+  "manual": [],
+  "llm_runs": [
+    {
+      "id": "run1",
+      "disabled": false,
+      "request": {
+        "extraction": "ex-paper-tei",
+        "scope": {
+          "sections": [
+            "sec3"
+          ],
+          "items": []
+        }
+      },
+      "call": {
+        "id": "targets-20261220T205506-dbb9",
+        "task": "targets",
+        "profile": "ok",
+        "argv": [
+          "test"
+        ],
+        "model": "fake-1",
+        "effort": "low",
+        "vetting": {
+          "list_version": "2026-12-19",
+          "requested": "fake-1",
+          "vetted": false
+        },
+        "recipe": {
+          "name": "targets/linen-lantern",
+          "digest": "sha256:886bd6e74730d9469ec651e5d069385b74098f6b958b94eb492d6211d3ff007a",
+          "custom_prompt": false
+        },
+        "instructions": "",
+        "prompt": "Fixture prompt",
+        "output": "Fixture output",
+        "output_format": "text",
+        "started_at": "2026-12-20T19:55:06Z",
+        "duration_ms": 53,
+        "exit_code": 0
+      },
+      "entries": [
+        {
+          "base": {
+            "refs": [
+              {
+                "extraction": "ex-paper-tei",
+                "id": "sec3.p1.s1"
+              }
+            ],
+            "unreferenced": false,
+            "type": "number",
+            "printed": "2.31",
+            "description": "t statistic",
+            "expected": 2.31,
+            "decimals": 2,
+            "id": "T001"
+          },
+          "disabled": false
+        },
+        {
+          "base": {
+            "refs": [
+              {
+                "extraction": "ex-paper-tei",
+                "id": "sec3.p1.s1"
+              }
+            ],
+            "unreferenced": false,
+            "type": "number",
+            "description": "p value",
+            "expected": 0.026,
+            "id": "T002"
+          },
+          "edit": {
+            "expected": "> .05",
+            "comparator": ">"
+          },
+          "disabled": false
+        },
+        {
+          "base": {
+            "refs": [
+              {
+                "extraction": "ex-paper-tei",
+                "id": "tab1"
+              }
+            ],
+            "unreferenced": false,
+            "type": "table",
+            "description": "Descriptives",
+            "expected": [
+              [
+                "Group",
+                "M"
+              ],
+              [
+                "A",
+                "512.4"
+              ]
+            ],
+            "id": "T003"
+          },
+          "disabled": false
+        }
+      ],
+      "rejected": [
+        {
+          "item": {
+            "type": "number",
+            "description": "bogus",
+            "expected": 1,
+            "refs": [
+              "sec9.p1.s1"
+            ]
+          },
+          "errors": [
+            "refs: 'sec9.p1.s1' is not in ex-paper-tei"
+          ]
+        }
+      ]
+    }
+  ],
+  "last_item": 3,
+  "last_run": 1,
+  "bundles": [],
+  "last_bundle": 0
+}

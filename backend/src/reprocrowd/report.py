@@ -20,7 +20,7 @@ from .providers import model_label
 from . import vetted_models
 from .run import RESULTS, comparison, frozen_targets
 from .schemas import schema_path
-from .schemas.common import now
+from .schemas.common import ModelBenchmark, now
 from . import provenance
 from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
@@ -711,13 +711,18 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     first_jobs = [j for j in attempts_file.attempts[0].agent_jobs if j.status != "not_started"] if attempts_summary else []
     attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
                              first_jobs[-1].blinding if first_jobs else None)
+    assistants = [j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else []
+    snapshots = [x["vetting"] for x in llm_runs]
+    snapshots.extend(j.vetting for j in [context.get("codegen"), *assistants] if j)
+    snapshots.extend(a.provenance.vetting for a in (interp, desc) if a)
+    has_benchmark = any(isinstance(s, ModelBenchmark) and s.benchmark for s in snapshots)
     return template_env().get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets},
         plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
-        assistants=[j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else [],
+        assistants=assistants, has_benchmark=has_benchmark,
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
         figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
         interpretation_prompt_problem=interpretation.saved_prompt(pkg, interp)[1] if interp is not None else None,

@@ -45,8 +45,23 @@ def _datapackage_1_0(data: Any) -> Manifest:
     return Manifest.model_validate({**data, key: {**data[key], "version": "1.1"}}, context={"stored": True})
 
 
+def _read_vetting(name: str, *, legacy: bool) -> Reader:
+    """Read the stored snapshot unchanged. Only the earliest versions exclude benchmark decisions."""
+    schema = SCHEMAS[name]
+    return lambda data: schema.model.model_validate({**data, "schema_version": schema.version},
+                                                    context={"stored": True, "before_benchmark": legacy})
+
+
 # schema name → older version → reader that shows a file of that version as the current model, in memory only
-READERS: dict[str, dict[str, Reader]] = {"datapackage": {"1.0": _datapackage_1_0}}
+READERS: dict[str, dict[str, Reader]] = {
+    "datapackage": {"1.0": _datapackage_1_0},
+    **{name: {"1.1": _read_vetting(name, legacy=True), "1.2": _read_vetting(name, legacy=False)}
+       for name in ("llm-call", "targets", "actions")},
+    **{name: {"1.0": _read_vetting(name, legacy=True), "1.1": _read_vetting(name, legacy=False)}
+       for name in ("job", "interpretation")},
+    # 1.3 adds the coverage consistency check to JSON Schema. Python already enforced it.
+    "descriptive": {v: _read_vetting("descriptive", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2")},
+}
 
 Access = Literal["writable", "read_only", "unsupported", "newer"]
 FileState = Literal["readable", "unsupported", "newer"]

@@ -125,7 +125,7 @@ def package_files(pkg_root: Path) -> dict[str, bytes]:
     return {str(p): p.read_bytes() for p in pkg_root.rglob("*") if p.is_file() and ".git" not in p.parts}
 
 
-def test_previews_show_what_a_call_sends_and_store_nothing(client, pkg):
+def test_previews_show_what_a_call_sends_and_store_nothing(client, pkg, benchmark_provenance):
     add_fulltexts(client, pkg)
     P = f"/v1/packages/{pkg}"
     client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"})
@@ -155,10 +155,11 @@ def test_previews_show_what_a_call_sends_and_store_nothing(client, pkg):
     call = client.post(P + "/targets/runs", json=body).json()["call"]
     assert (call["prompt"], call["argv"]) == (target_preview["prompt"], target_preview["argv"])
     assert (call["model"], call["model_used"]) == ("fake-1", "fake-1-2026")  # asked for, and what the CLI says it ran
-    from reprocrowd import vetted_models
-    assert call["vetting"] == {"list_version": vetted_models.CURRENT, "requested": "fake-1", "reported": "fake-1-2026", "mismatch": True,
-                               "vetted": False, "entry": None}  # both recorded; the report is checked, and names another model
+    assert call["vetting"] == {
+        **benchmark_provenance,
+        "requested": "fake-1", "reported": "fake-1-2026", "mismatch": True, "effort": "low", "status": "unknown"}  # both recorded; the report is checked, and names another model
     row, = client.get(P + "/usage").json()["calls"]
+    assert row["vetting"] == call["vetting"]
     assert (row["id"], row["model"], row["model_used"], row["usage"]) == (call["id"], "fake-1", "fake-1-2026", None)
     assert client.post(P + "/extractions", json=reconcile).status_code == 201
     calls = [json.loads(p.read_text(encoding="utf-8")) for p in (root / "llm-calls").glob("reconcile-*/call.json")]

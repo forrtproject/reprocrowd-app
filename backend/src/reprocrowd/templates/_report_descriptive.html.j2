@@ -92,7 +92,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 
 {% set P = D.provenance %}
 <div class="ai-foot">
-<span>Profile {{ P.profile }} · {{ P.model|model_label(P.model_used) }}{% if P.effort %} · effort {{ P.effort }}{% endif %} · {{ P.vetting|vetting_label }}</span>
+<span>Profile {{ P.profile }} · {{ P.model|model_label(P.model_used) }}{% if P.effort and P.vetting.status is not defined %} · effort {{ P.effort }}{% endif %} · {{ P.vetting|vetting_label }}</span>
 <span>Policy {{ D.policy }}</span>
 <span>Written {{ P.generated_at|shortdate }}</span>
 <span>Code quotes {{ D.basis.code_quotes }}</span>
