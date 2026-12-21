@@ -198,6 +198,14 @@ if sys.argv[1] == "True":
                 os.kill(pid, signal.SIGKILL)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_kill_process_tree_skips_ps_for_already_exited_process(monkeypatch):
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    proc.wait(timeout=10)
+    monkeypatch.setattr(sandbox, "_processes", lambda: (_ for _ in ()).throw(AssertionError("ps should not be spawned")))
+    sandbox.kill_process_tree(proc, grace_s=0.1)
+
+
 def test_windows_inactive(monkeypatch, scratch):
     sandbox.probe_sandbox.cache_clear()
     monkeypatch.setattr(sandbox, "_platform", lambda: "windows")

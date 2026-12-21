@@ -52,9 +52,10 @@ from .schemas.badges import Badge, OtherTrack
 from .schemas.paper import PaperEvidence
 from .schemas.original_code import PackageVerdict, operand_artifacts
 from .scripts import current_template
-from .validation import validate_package
+from .validation import ValidationReport, validate_package
 
 REPORT = "report.html"
+_UNSET: Any = object()
 log = logging.getLogger(__name__)
 COMPARISON = "comparison.json"
 OTHER_TRACK = "other_track.json"  # the other track's badges as this report shows them (papers.snapshot)
@@ -453,6 +454,16 @@ def _finished_attempt(pkg: Package) -> bool:
     return bool(run and run.status not in ("running", "cancelled", "interrupted") and isinstance(run.result, RunResult) and run.result.entrypoints)
 
 
+def _evidence_issue(val: ValidationReport) -> bool:
+    """Whether ``val`` mentions execution evidence files that ``evidence.write()`` just updated."""
+    for issue in (*val.errors, *val.warnings):
+        if issue.resource in ("execution-evidence", "evidence-log"):
+            return True
+        if any(tok in issue.message for tok in ("evidence/execution.json", "evidence/run.log", "execution-evidence.schema.json")):
+            return True
+    return False
+
+
 def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | None) -> dict[str, Any]:
     """The verdict first: it never depends on the comparison's settings, nor on files written here.
 
@@ -460,13 +471,18 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
     results.json is removed, as a run would) and without a comparison; so does a finished run that extracted nothing, whose
     verdict says what is missing. Before any run, a package that isn't blocked has nothing to report (results_missing)."""
     targets = frozen_targets(pkg)  # raises script_missing
-    v = verdict.evaluate(pkg)
+    code_checks = lint.check_package(pkg)
+    val = validate_package(pkg, code_checks=code_checks)
+    ev = evidence.collect(pkg)
+    v = verdict.evaluate(pkg, ev=ev, validation=val)
     if v.basis.attempt_job_id is None and v.package_status == "blocked" and pkg.path(RESULTS).is_file():
         with pkg.edit() as m:  # not from any run: it would publish a comparison of results nobody computed
             if (r := next((x for x in m.resources if x.path == RESULTS), None)):
                 pkg.remove(m, r.name)
             pkg.path(RESULTS).unlink(missing_ok=True)
-        v = verdict.evaluate(pkg)
+        val = validate_package(pkg, code_checks=code_checks)
+        ev = evidence.collect(pkg)
+        v = verdict.evaluate(pkg, ev=ev, validation=val)
     cmp = None
     if pkg.path(RESULTS).is_file():
         cmp = comparison(pkg, st)
@@ -478,7 +494,9 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
         spec = original_code.load_spec(pkg)
     except ValueError as e:
         raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
-    execution = evidence.write(pkg, verdict.summary(v))
+    execution = evidence.write(pkg, verdict.summary(v), ev=ev)
+    if _evidence_issue(val):
+        val = validate_package(pkg, code_checks=code_checks)
     plan = AnalysisPlan(steps=[])
     if spec:
         plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
@@ -488,7 +506,7 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
     desc, desc_stale = _descriptive_context(pkg)
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
                    verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
-                   descriptive_stale=desc_stale, other=other)
+                   descriptive_stale=desc_stale, other=other, validation=val, code_checks=code_checks)
     with pkg.edit() as m:
         _put_report(pkg, m, html)
         _put_other_track(pkg, m, other)
@@ -515,14 +533,16 @@ def refresh_html(pkg: Package) -> None:
             _put_report(pkg, m, html)
 
 
-def render_html(pkg: Package, *, assessment: Interpretation | None = None, descriptive_check: Descriptive | None = None,
-                paper: PaperEvidence | None = None, exported: Manifest | None = None, other: OtherTrack | None = None) -> str:
+def render_html(pkg: Package, *, assessment: Interpretation | None = None, descriptive_check: Descriptive | None = _UNSET,
+                paper: PaperEvidence | None = None, exported: Manifest | None = None, other: OtherTrack | None = None,
+                _verified: tuple[Comparison | None, PackageVerdict | None] | None = None,
+                _validation: ValidationReport | None = None, _code_checks: lint.CodeCheckReport | None = None) -> str:
     """report.html as refresh_html would write it; writes nothing. ``assessment`` / ``descriptive_check`` / ``other``: override the
     corresponding on-disk file while it is being saved."""
     from .schemas.evidence import ExecutionEvidence
 
     with pkg.locked():
-        cmp, v = recorded(pkg)
+        cmp, v = _verified if _verified is not None else recorded(pkg)
         targets = frozen_targets(pkg)
         execution = ExecutionEvidence.model_validate(pkg.read_json("evidence/execution.json"))
         st = cmp.settings if cmp else CompareSettings()
@@ -530,7 +550,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
         if paper:
             execution = execution.model_copy(update={"log_path": None})
         if v is not None:
-            desc, desc_stale = (descriptive_check, None) if descriptive_check is not None else _descriptive_context(pkg)
+            desc, desc_stale = (descriptive_check, None) if descriptive_check is not _UNSET else _descriptive_context(pkg)
             if paper:  # the shareable ZIP's report: the current check only, without the paper's words, as the ZIP's descriptive.json
                 desc, desc_stale = (descriptive.for_export(desc) if desc is not None else None), None
             try:
@@ -542,7 +562,8 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
                            verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
-                           descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported)
+                           descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
+                           validation=_validation, code_checks=_code_checks)
         else:
             tpl = current_template(pkg)
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
@@ -554,7 +575,8 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
                            reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None,
-                           other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported)
+                           other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
+                           validation=_validation, code_checks=_code_checks)
         return html
 
 
@@ -619,7 +641,8 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> t
 
 
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
-            paper: PaperEvidence | None = None, exported: Manifest | None = None, **context: Any) -> str:
+            paper: PaperEvidence | None = None, exported: Manifest | None = None,
+            validation: ValidationReport | None = None, code_checks: lint.CodeCheckReport | None = None, **context: Any) -> str:
     m = pkg.load()
     if cmp is not None and cmp.table_cells is None:  # recorded before the comparison counted table cells
         cmp = cmp.model_copy(update={"table_cells": table_cell_counts(cmp.rows)})
@@ -697,8 +720,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     spec = (context.get("original") or {}).get("spec")
     tpl = context.get("tpl")
     disclosure = repairs.disclosure(pkg, spec) if v is not None else {"patches": [], "ports": []}
-    code_checks = lint.check_package(pkg)
-    validation = validate_package(pkg, code_checks=code_checks)
+    code_checks = code_checks if code_checks is not None else lint.check_package(pkg)
+    validation = validation if validation is not None else validate_package(pkg, code_checks=code_checks)
     attempts_file = attempts.load(pkg) if v is None else None
     attempts_summary = attempts.summarize(pkg, attempts_file, {t.id: t.description for t in targets}) if attempts_file else None
     first_jobs = [j for j in attempts_file.attempts[0].agent_jobs if j.status != "not_started"] if attempts_summary else []
@@ -811,7 +834,12 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         m = pkg.load()
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
-        cmp, v = recorded(pkg)
+        code_checks: lint.CodeCheckReport | None = None
+        val: ValidationReport | None = None
+        if m.reprocrowd.track == "original_code":
+            code_checks = lint.check_package(pkg)
+            val = validate_package(pkg, code_checks=code_checks)
+        cmp, v = recorded(pkg, validation=val)
         if cmp is None and v is not None and v.package_status != "blocked":
             # an inconclusive verdict is a finding when results were compared; a run that extracted none has nothing to share
             raise conflict("results_missing", "the run extracted no results for the targets, so its report stays local; fix the scripts or "
@@ -826,10 +854,12 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             shown = shown_block(html_on_disk, kind)
             if shown and (current is None or current.provenance.llm_call_id != shown):
                 raise conflict("report_stale", f"report.html shows a {label} that isn't the current {filename}; regenerate the report before archiving")
-        report = validate_package(pkg)
-        if not report.valid:
+        if val is None:
+            code_checks = lint.check_package(pkg)
+            val = validate_package(pkg, code_checks=code_checks)
+        if not val.valid:
             raise conflict("package_invalid", "the package doesn't validate; fix it before archiving",
-                           {"errors": [e.model_dump(exclude_none=True) for e in report.errors][:50]})
+                           {"errors": [e.model_dump(exclude_none=True) for e in val.errors][:50]})
         refuse_replaced_extractions(pkg)
         patch = repairs.patch_record(pkg) if v is not None else None  # before anything is written: refused if it can't be replayed
         with pkg.edit() as m:  # inputs.json: the input list in the package database's format
@@ -842,6 +872,9 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         licenses = licensing.license_map(pkg)  # which licence applies to which file, including the schema copy just added
         with pkg.edit() as m:
             _write_export(pkg, m, "licenses", licensing.FILE, licenses.model_dump(mode="json"), schema="licenses")
+        if any(w.stage == "semantic" and any(tok in w.message for tok in ("inputs.json", licensing.FILE, "inputs.schema.json", "licenses.schema.json"))
+               for w in val.warnings):
+            val = validate_package(pkg, code_checks=code_checks)
         targets = frozen_targets(pkg)
         if v is not None:
             spec = original_code.load_spec(pkg)
@@ -849,8 +882,14 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         else:
             plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
         try:
-            return publication_archive.build(pkg, m, targets, plan,
-                                             lambda paper, exported: render_html(pkg, paper=paper, exported=exported), patch=patch)
+            return publication_archive.build(
+                pkg, m, targets, plan,
+                lambda paper, exported: render_html(
+                    pkg, paper=paper, exported=exported, descriptive_check=current_desc,
+                    _verified=(cmp, v), _validation=val, _code_checks=code_checks,
+                ),
+                patch=patch,
+            )
         except ApiError as error:
             # A refusal (a verbatim passage, a copy of a local-only file, a file that can't be checked) would refuse the
             # earlier ZIP too, for instance after an update made a check stricter: withdraw its record so it can't be shared.
@@ -863,13 +902,14 @@ def write_archive(pkg: Package) -> ArchiveInfo:
 
 def require_archive_matches(pkg: Package) -> Path:
     """The current shareable archive, checked before opening for download."""
-    path = archive_path(pkg)
-    recorded(pkg)
-    interpretation.require_publishable(pkg)
-    descriptive.require_current(pkg)
-    publication_archive.require_comparison_matches(pkg, path, publication_archive.manifest(pkg, path))
-    publication_archive.verify_bytes(pkg, path)
-    return path
+    with pkg.locked():
+        path = archive_path(pkg)
+        cmp, v = recorded(pkg)
+        interpretation.require_publishable(pkg, cmp=cmp, v=v, recorded_checked=True)
+        descriptive.require_current(pkg)
+        publication_archive.require_comparison_matches(pkg, path, publication_archive.manifest(pkg, path))
+        publication_archive.verify_bytes(pkg, path)
+        return path
 
 
 def archive_path(pkg: Package) -> Path:
@@ -879,35 +919,37 @@ def archive_path(pkg: Package) -> Path:
     return pkg.path(info.path)
 
 
-def recorded(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
+def recorded(pkg: Package, *, validation: ValidationReport | None = None) -> tuple[Comparison | None, PackageVerdict | None]:
     """What the report publishes, refused (``report_stale``) if the package has moved on: the comparison, and for original code
     the verdict. An original-code package without results (blocked, or a run that extracted nothing) has no comparison."""
-    if pkg.load().reprocrowd.track != "original_code":
-        return recorded_comparison(pkg), None
-    v = recorded_verdict(pkg)
-    if v.basis.results_sha256 is None:  # blocked, or a run that extracted nothing
-        if pkg.path(COMPARISON).exists():
-            raise conflict("report_stale", "there is a comparison but no results; regenerate the report and archive")
-        return None, v
-    return recorded_comparison(pkg), v
+    with pkg.locked():
+        if pkg.load().reprocrowd.track != "original_code":
+            return recorded_comparison(pkg), None
+        live = evidence.collect(pkg)
+        v = recorded_verdict(pkg, live=live, validation=validation)
+        if v.basis.results_sha256 is None:  # blocked, or a run that extracted nothing
+            if pkg.path(COMPARISON).exists():
+                raise conflict("report_stale", "there is a comparison but no results; regenerate the report and archive")
+            return None, v
+        return recorded_comparison(pkg, live_evidence=live), v
 
 
-def recorded_verdict(pkg: Package) -> PackageVerdict:
+def recorded_verdict(pkg: Package, *, live: Any = None, validation: ValidationReport | None = None) -> PackageVerdict:
     """Check that the published verdict and evidence are current."""
     if not pkg.path("evidence/execution.json").exists():
         raise conflict("report_stale", "there is no execution evidence; regenerate the report and archive")
     with pkg.locked():
-        live = evidence.collect(pkg)
-        v = verdict.require_current(pkg, live)
-        live.log_path = None  # working logs are deliberately excluded from the published evidence
-        live.verdict_summary = verdict.summary(v)
+        live_ev = live.model_copy(deep=True) if live is not None else evidence.collect(pkg)
+        v = verdict.require_current(pkg, live_ev, validation=validation)
+        live_ev.log_path = None  # working logs are deliberately excluded from the published evidence
+        live_ev.verdict_summary = verdict.summary(v)
         published = pkg.read_json("evidence/execution.json")
-    if published != live.model_dump(mode="json", exclude_none=True):
+    if published != live_ev.model_dump(mode="json", exclude_none=True):
         raise conflict("report_stale", "the run, the code or the inputs changed since the report; regenerate the report and archive")
     return v
 
 
-def recorded_comparison(pkg: Package) -> Comparison:
+def recorded_comparison(pkg: Package, *, live_evidence: Any = None) -> Comparison:
     """The comparison published with the report, never a default recomputation."""
     if not pkg.path(COMPARISON).exists():
         raise conflict("report_stale", "create or regenerate the report before archiving or depositing")
@@ -921,7 +963,8 @@ def recorded_comparison(pkg: Package) -> Comparison:
         if latest and (published.get("run") or {}).get("id") != latest.id:
             raise conflict("report_stale", "a newer run exists; regenerate the report and archive")
         # The archived evidence must still describe the scripts and inputs that are archived with it.
-        live_evidence = evidence.get(pkg)
+        if live_evidence is None:
+            live_evidence = evidence.collect(pkg)
         if (published.get("stale") != live_evidence.stale or
                 published.get("added_since_run", []) != live_evidence.added_since_run or
                 published.get("stale_hashes", {}) != live_evidence.stale_hashes):  # a stale file edited again

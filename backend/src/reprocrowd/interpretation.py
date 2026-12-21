@@ -221,11 +221,16 @@ def status(pkg: Package, saved: Interpretation) -> tuple[bool, str | None]:
     return False, None
 
 
-def require_publishable(pkg: Package) -> None:
+def require_publishable(pkg: Package, *, cmp: Comparison | None = None, v: PackageVerdict | None = None,
+                        recorded_checked: bool = False) -> None:
     """Before an archive is handed out or uploaded: an assessment in the package must be readable and current (report_stale)."""
     if not pkg.path(FILE).is_file():
         return
-    stale, reason = status(pkg, get(pkg))
+    saved = get(pkg)
+    if recorded_checked:
+        stale, reason = staleness(pkg, saved, cmp=cmp, v=v)
+    else:
+        stale, reason = status(pkg, saved)
     if stale:
         raise conflict("report_stale", f"{reason}; regenerate (PUT …/interpretation) or remove (DELETE …/interpretation) the interpretive assessment, "
                        "then create the archive again")

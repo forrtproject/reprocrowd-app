@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
+import threading
 from pathlib import Path
 
 from . import sandbox
 from .package import Package
 
 GITIGNORE = ".reprocrowd/\njobs/\narchive/\n.snakemake/\n_targets/\n__pycache__/\n.Rhistory\n.Rproj.user/\noutputs/.steps/\n"
+_ENSURED: dict[Path, tuple[int, int]] = {}
+_ENSURED_LOCK = threading.Lock()
+_MAX_ENSURED = 512
 
 
 def available() -> bool:
@@ -62,8 +67,37 @@ def only_current_inputs(pkg: Package, visible: set[Path]) -> bool:
     return True
 
 
+def _ensure_cached_ok(root: Path, dot: Path) -> bool:
+    """Fast check that a previously ensured repo still has its plain .git dir, config, attributes, exclude and .gitignore."""
+    try:
+        dot_st = dot.lstat()
+        if stat.S_ISLNK(dot_st.st_mode) or not stat.S_ISDIR(dot_st.st_mode):
+            return False
+        cfg_st = (dot / "config").lstat()
+        if stat.S_ISLNK(cfg_st.st_mode) or not stat.S_ISREG(cfg_st.st_mode):
+            return False
+        with _ENSURED_LOCK:
+            if _ENSURED.get(root) != (dot_st.st_ino, cfg_st.st_mtime_ns):
+                return False
+        info = dot / "info"
+        if info.is_symlink() or not info.is_dir():
+            return False
+        attrs = info / "attributes"
+        if attrs.is_symlink() or not attrs.is_file() or attrs.read_text(encoding="utf-8", errors="replace") != ATTRIBUTES:
+            return False
+        exclude = info / "exclude"
+        if exclude.is_symlink() or not exclude.is_file() or "/.reprocrowd/" not in exclude.read_text(encoding="utf-8", errors="replace").splitlines():
+            return False
+        return (root / ".gitignore").exists()
+    except OSError:
+        return False
+
+
 def ensure(pkg: Package) -> None:
+    root = pkg.root.resolve()
     dot = pkg.root / ".git"
+    if _ensure_cached_ok(root, dot):
+        return
     if not dot.exists() and not dot.is_symlink():
         _git(pkg, "init", "-q")
     elif dot.is_symlink() or not dot.is_dir():  # a "gitdir:" file or a link would point git at a config of anyone's choosing
@@ -91,6 +125,24 @@ def ensure(pkg: Package) -> None:
         _git(pkg, "config", "user.name", "ReproCrowd")
     if _git(pkg, "config", "user.email").returncode != 0:
         _git(pkg, "config", "user.email", "reprocrowd@localhost")
+    # Only cache when the repo has local identity in .git/config so removing global identity later cannot break commits.
+    has_local_identity = (
+        _git(pkg, "config", "--local", "user.name").returncode == 0
+        and _git(pkg, "config", "--local", "user.email").returncode == 0
+    )
+    if has_local_identity:
+        try:
+            dot_st = dot.lstat()
+            cfg_st = (dot / "config").lstat()
+            with _ENSURED_LOCK:
+                if len(_ENSURED) >= _MAX_ENSURED:
+                    _ENSURED.clear()
+                _ENSURED[root] = (dot_st.st_ino, cfg_st.st_mtime_ns)
+        except OSError:
+            pass
+    else:
+        with _ENSURED_LOCK:
+            _ENSURED.pop(root, None)
 
 
 def head(pkg: Package) -> str | None:

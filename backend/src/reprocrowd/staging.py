@@ -213,10 +213,25 @@ def _copy_in(stage: Stage, root_dir: Path, source: Path, track: bool) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     if track:
         digest = _copy_hashed(source, target)  # a copy, never a link: the step can't reach the original through it
-        stage.basis[stage.key(rel)] = stage.staged[stage.key(rel)] = digest
-        stage.sizes[stage.key(rel)] = target.stat().st_size
+        k = stage.key(rel)
+        stage.basis[k] = stage.staged[k] = digest
+        stage.sizes[k] = target.stat().st_size
     else:
         shutil.copyfile(source, target)
+
+
+def clone(pkg: Package, src: Stage) -> Stage:
+    """Create a second independent staged workspace from an already-verified Stage without re-reading the package."""
+    dst = empty(pkg)
+    try:
+        shutil.copytree(src.root, dst.root, dirs_exist_ok=True, symlinks=False)
+        dst.basis = dict(src.basis)
+        dst.staged = dict(src.staged)
+        dst.sizes = dict(src.sizes)
+        return dst
+    except BaseException:
+        cleanup(dst)
+        raise
 
 
 def rebase(stage: Stage, pkg: Package, prefix: str) -> None:
@@ -240,14 +255,9 @@ def _bad_name(rel: str) -> str | None:
     return None
 
 
-def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, only: str | None = None,
-              discard: Callable[[str], bool] = lambda rel: False) -> list[str]:
-    """Bring back what the step created or changed and ``may_change`` allows (``only``: look under this folder alone; the
-    rest of the staged copy is scratch and discarded). Everything is checked, and copied next to its target, before any
-    project file is replaced: a link or special file, a disallowed path, too much data, or a project file that changed
-    since it was staged refuses the whole copy (StagingRefused), and no project file is touched. Deletions are not
-    propagated. ``discard``: paths whose changes are dropped without refusing (git's own files)."""
-    root_dir = pkg.root.resolve()
+def _scan_staged(stage: Stage, may_change: Callable[[str], bool], *, only: str | None = None,
+                 discard: Callable[[str], bool] = lambda rel: False) -> tuple[list[tuple[str, Path, str, int]], list[str]]:
+    """Inspect a staged folder (or its ``only`` subfolder) and return ``(changed, problems)``."""
     start = stage.root / only if only else stage.root
     changed: list[tuple[str, Path, str, int]] = []
     problems: list[str] = []
@@ -312,6 +322,27 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
         pass
     except OSError as e:
         problems.append(f"the staged folder could not be read: {e}")
+    return changed, problems
+
+
+def check_staged(stage: Stage, may_change: Callable[[str], bool], *, only: str | None = None,
+                 discard: Callable[[str], bool] = lambda rel: False) -> list[str]:
+    """Validate what a step created or changed without copying anything into the project."""
+    changed, problems = _scan_staged(stage, may_change, only=only, discard=discard)
+    if problems:
+        raise StagingRefused(problems)
+    return [rel for rel, _, _, _ in changed]
+
+
+def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, only: str | None = None,
+              discard: Callable[[str], bool] = lambda rel: False) -> list[str]:
+    """Bring back what the step created or changed and ``may_change`` allows (``only``: look under this folder alone; the
+    rest of the staged copy is scratch and discarded). Everything is checked, and copied next to its target, before any
+    project file is replaced: a link or special file, a disallowed path, too much data, or a project file that changed
+    since it was staged refuses the whole copy (StagingRefused), and no project file is touched. Deletions are not
+    propagated. ``discard``: paths whose changes are dropped without refusing (git's own files)."""
+    root_dir = pkg.root.resolve()
+    changed, problems = _scan_staged(stage, may_change, only=only, discard=discard)
     temps: list[tuple[Path, Path]] = []
     done: list[tuple[Path, Path | None]] = []  # target, and where its earlier version waits
     with pkg.locked():
@@ -391,8 +422,9 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
         if backup is not None:
             _discard(backup)
     for rel, _, digest, size in changed:
-        stage.basis[stage.key(rel)] = stage.staged[stage.key(rel)] = digest
-        stage.sizes[stage.key(rel)] = size
+        k = stage.key(rel)
+        stage.basis[k] = stage.staged[k] = digest
+        stage.sizes[k] = size
     return [rel for rel, _, _, _ in changed]
 
 

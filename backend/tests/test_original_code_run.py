@@ -416,3 +416,113 @@ def test_a_run_cancelled_while_preparing_keeps_the_last_outputs(portable, pkg_a,
         release.set()
     assert wait(portable, pkg_a.id, jid)["status"] == "cancelled"
     assert pkg_a.path("outputs/results.json").read_bytes() == before and validate_package(Registry().get(pkg_a.id)).valid
+
+
+def test_parallel_repeats_overlap_and_preserve_log_order(portable, pkg_a, tmp_path):
+    """Repeat 1 and Repeat 2 overlap concurrently in independent scratch workspaces and write ordered, non-interleaved sections to stdout.log."""
+    code = """
+import time
+from pathlib import Path
+t0 = time.monotonic()
+print('STEP_START', t0, flush=True)
+time.sleep(0.5)
+t1 = time.monotonic()
+print('STEP_END', t1, flush=True)
+Path('res.csv').write_text('n\\n42\\n')
+"""
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": code})
+    job = run_job(portable, pkg_a, url, runs=2)
+    assert job["status"] == "succeeded", job
+    attempt = read(pkg_a, job["result"]["attempt_file"])
+    assert [r["run"] for r in attempt["runs"]] == [1, 2]
+    assert job["result"]["claim_determinism"]["status"] == "identical"
+    times = []
+    for k in (1, 2):
+        text = pkg_a.path(f"jobs/{job['id']}/logs/run{k}_E01.log").read_text()
+        s = float(next(ln.split()[1] for ln in text.splitlines() if ln.startswith("STEP_START ")))
+        e = float(next(ln.split()[1] for ln in text.splitlines() if ln.startswith("STEP_END ")))
+        times.append((s, e))
+    # True concurrent overlap: both repeats were running at the same instant.
+    assert max(times[0][0], times[1][0]) < min(times[0][1], times[1][1]), times
+    combined = pkg_a.path(job["stdout"]).read_text()
+    assert combined.index("=== Run 1 E01:") < combined.index("=== Run 2 E01:")
+
+
+def test_cancel_parallel_repeats_stops_both_children(portable, pkg_a, tmp_path):
+    """Cancelling a 2-repeat Track A run kills both concurrent child processes cleanly."""
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "import time\nprint('started', flush=True)\ntime.sleep(300)\n"})
+    jid = start(portable, url, runs=2)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        with jobs._guard:
+            active = sum(len(v) for v in jobs._active_procs.values())
+        if active >= 2:
+            break
+        time.sleep(0.05)
+    assert active >= 2
+    assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
+    job = wait(portable, pkg_a.id, jid)
+    assert job["status"] == "cancelled"
+    assert portable.get("/v1/jobs").json() == []
+    with jobs._guard:
+        assert not jobs._active_procs
+
+
+def test_collect_detects_same_size_preserved_mtime_overwrite(tmp_path):
+    """P1 #6: Track A artifact collection always hashes workspace files, catching same-size preserved-mtime overwrites."""
+    import os
+    from reprocrowd import original_code_run
+    from reprocrowd.schemas.jobs import EntrypointRunRecord
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    unchanged = workspace / "big.csv"
+    unchanged.write_text("a,b\n1,2\n")
+    modified = workspace / "out.txt"
+    modified.write_text("aaaa")
+    log_path = tmp_path / "step.log"
+    log_path.write_text("ok\n")
+
+    baseline = {
+        "big.csv": original_code_run._digest(unchanged),
+        "out.txt": original_code_run._digest(modified),
+    }
+
+    # Overwrite out.txt with the exact same byte length AND restore its original mtime_ns.
+    st = modified.lstat()
+    modified.write_text("bbbb")
+    os.utime(modified, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    step = EntrypointRunRecord(id="E01", path="inputs/a.py", staged_path="a.py", runner="python_script", status="succeeded")
+    nxt = original_code_run._collect(workspace, baseline, set(baseline.values()), tmp_path / "art", log_path, step)
+    assert "big.csv" not in step.artifacts
+    assert "out.txt" in step.artifacts
+    assert (tmp_path / "art/out.txt").read_text() == "bbbb"
+    assert nxt["big.csv"] == baseline["big.csv"] and nxt["out.txt"] != baseline["out.txt"]
+
+
+def test_parallel_track_a_repeats_propagate_contextvars(portable, pkg_a, tmp_path, monkeypatch):
+    """P2 #10: Track A parallel repeat workers receive copied ContextVars (including config.using settings)."""
+    import contextvars
+    from reprocrowd import config, original_code_run, staging
+
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "from pathlib import Path\nPath('res.csv').write_text('n\\n42\\n')\n"})
+    custom_cfg = config.settings().model_copy(deep=True)
+    marker: contextvars.ContextVar[str] = contextvars.ContextVar("test_track_a_marker", default="unset")
+    seen: list[tuple[str, bool]] = []
+    real_empty = staging.empty
+
+    def spy_empty(pkg):
+        seen.append((marker.get(), config.settings() is custom_cfg))
+        return real_empty(pkg)
+
+    monkeypatch.setattr(staging, "empty", spy_empty)
+    with config.using(custom_cfg):
+        token = marker.set("custom-track-a-context")
+        try:
+            started = original_code_run.start(pkg_a, runs=2, allow_unconfined=True)
+        finally:
+            marker.reset(token)
+    job = jobs.wait(pkg_a, started.id, timeout=60)
+    assert job.status == "succeeded", job
+    assert seen == [("custom-track-a-context", True), ("custom-track-a-context", True)]

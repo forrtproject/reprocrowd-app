@@ -2,11 +2,13 @@
 the format's integrity check."""
 from __future__ import annotations
 
+import contextvars
 import secrets
 import shutil
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from . import formats, metadata, openalex
 from .config import settings
@@ -26,16 +28,36 @@ def _stem(filename: str) -> str:
     return Path(name).stem
 
 
+_REUSE_CHECK: contextvars.ContextVar[dict[str, tuple[Any, Any]] | None] = contextvars.ContextVar("_REUSE_CHECK", default=None)
+
+
+@contextmanager
+def reuse_checks(cache: dict[str, tuple[Any, Any]]):
+    """Share format-check results by file sha256 across sibling packages within one paper operation."""
+    token = _REUSE_CHECK.set(cache)
+    try:
+        yield cache
+    finally:
+        _REUSE_CHECK.reset(token)
+
+
 def _accept(pkg: Package, tmp: Path, filename: str, origin, name: str | None, role: DocumentRole | None = None) -> Resource:
     """Check the file in ``tmp`` (inside the package) and register it, or delete it and raise. ``role`` is the
     document's role (article, supplement, ...), None when not stated; a conversion not given one takes its source's role,
     read under the package lock so a role set while the converter ran isn't lost."""
     try:
-        fmt, report = formats.check(tmp, filename)
-        if not report.passed:
-            raise invalid("integrity_check_failed", f"{filename} failed the integrity check",
-                          {"format": fmt.name if fmt else None, "problems": report.problems})
         digest = f"sha256:{sha256_file(tmp)}"
+        cache = _REUSE_CHECK.get()
+        cached = cache.get(digest) if cache is not None else None
+        if cached is not None:
+            fmt, report = cached
+        else:
+            fmt, report = formats.check(tmp, filename)
+            if not report.passed:
+                raise invalid("integrity_check_failed", f"{filename} failed the integrity check",
+                              {"format": fmt.name if fmt else None, "problems": report.problems})
+            if cache is not None:
+                cache[digest] = (fmt, report)
         with pkg.edit() as m:
             if role is None and isinstance(origin, ConvertedOrigin) and (src := m.get(origin.source)) is not None \
                     and src.reprocrowd.kind == "fulltext":

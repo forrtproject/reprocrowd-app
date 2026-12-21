@@ -1715,3 +1715,63 @@ def test_shared_links_agree_in_schema_and_python(client, tmp_path, monkeypatch):
     missing = first | {"status": "not_found_in_code", "dimensions": [], "code_evidence": []}
     rejected(saved | {"reported_analyses": [missing, *others],
                       "counts": saved["counts"] | {"consistent": 1, "not_found_in_code": 1}})
+
+
+def test_check_eligibility_matches_build_context_coverage(client, tmp_path):
+    """descriptive.check_eligibility agrees with build_context on backmatter skipping, paper budget, and omitted scripts."""
+    from reprocrowd.schemas.descriptive import DescriptiveBudgets
+
+    pid, folder, p = _create_track_a_fixture_pkg(client, tmp_path, name="elig-parity")
+    pkg_obj = Package(pid, folder)
+    # Add a second script larger than the first so we can force exactly one omission via code/script budget.
+    first_len = len(descriptive._select_scripts(pkg_obj, DescriptiveBudgets(paper=200_000, code=200_000, script=200_000))[0][0].rendered_text)
+    tight_code = max(1000, first_len + 500)
+    big_script = tmp_path / "z_extra.py"
+    big_script.write_text("# " + ("x" * (tight_code + 500)) + "\nprint(1)\n")
+    assert client.post(p + "/inputs", json={"path": str(big_script), "role": "code"}).status_code == 201
+
+    # Add a large standalone References (backmatter) section to the parsed extraction so total length exceeds the
+    # tight budget below ONLY if backmatter were erroneously counted.
+    ex_res = pkg_obj.load().by_kind("extraction")[0]
+    ex_path = pkg_obj.path(ex_res.path)
+    doc_data = json.loads(ex_path.read_text(encoding="utf-8"))
+    doc_data["sections"].append({
+        "id": "sec99",
+        "title": "References",
+        "level": 1,
+        "paragraphs": [{
+            "id": "sec99.p1",
+            "sentences": [{"id": "sec99.p1.s1", "text": "Ref " * 1200}],
+        }],
+    })
+    ex_path.write_text(json.dumps(doc_data, indent=2) + "\n", encoding="utf-8")
+    with pkg_obj.edit() as m:
+        pkg_obj.refresh(m, ex_res.name)
+
+    # Measure exact non-backmatter paper length from build_context under generous budgets.
+    full_ctx = descriptive.build_context(pkg_obj, DescriptiveBudgets(paper=200_000, code=200_000, script=200_000))
+    non_bm_len = len(full_ctx.sent_paper_text)
+    assert full_ctx.coverage.complete is True
+
+    for limits in (
+        DescriptiveBudgets(paper=200_000, code=200_000, script=200_000),              # fits easily
+        DescriptiveBudgets(paper=non_bm_len + 10, code=200_000, script=200_000),     # fits only because backmatter is skipped
+        DescriptiveBudgets(paper=max(1000, non_bm_len - 50), code=200_000, script=200_000),  # paper over budget
+        DescriptiveBudgets(paper=200_000, code=tight_code, script=tight_code),       # second script omitted
+        DescriptiveBudgets(paper=max(1000, non_bm_len - 50), code=tight_code, script=tight_code),  # both over budget
+    ):
+        ctx = descriptive.build_context(pkg_obj, limits)
+        complete, omitted_count = descriptive.check_eligibility(pkg_obj, limits)
+        assert (complete, omitted_count) == (ctx.coverage.complete, len(ctx.coverage.omitted)), limits
+
+    # Plain-text fulltext fallback parity (under and over paper budget).
+    pid_md, folder_md, p_md = _create_track_a_fixture_pkg(client, tmp_path, name="elig-md", add_paper=False)
+    pkg_md = Package(pid_md, folder_md)
+    md_file = tmp_path / "article.md"
+    md_file.write_text("# Methods\n" + ("We fit a linear regression model. " * 60) + "\n")
+    assert client.post(p_md + "/fulltexts", json={"path": str(md_file)}).status_code == 201
+    for paper_limit in (20_000, 1000):
+        limits = DescriptiveBudgets(paper=paper_limit, code=50_000, script=50_000)
+        ctx = descriptive.build_context(pkg_md, limits)
+        assert descriptive.check_eligibility(pkg_md, limits) == (ctx.coverage.complete, len(ctx.coverage.omitted))
+

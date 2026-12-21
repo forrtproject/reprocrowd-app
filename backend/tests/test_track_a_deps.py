@@ -686,3 +686,36 @@ assign("download.file", function(url, destfile, ...) {{
                           capture_output=True, text=True, timeout=60).stdout
     assert meta == f"github {SHA}"
     assert "Remotes: o/parent" in (lib / "child" / "DESCRIPTION").read_text()  # the package's own field stays
+
+
+def test_r_install_passes_ncpus_and_runs_r_and_python_concurrently(install, pkg_a):
+    import threading
+
+    assert "Ncpus = max(1L, parallel::detectCores(logical = FALSE), na.rm = TRUE)" in deps._R_SETUP
+    assert 'Ncpus = getOption("Ncpus", 1L)' in deps._R_INSTALL
+    assert 'Ncpus = getOption("Ncpus", 1L)' in deps._R_INSTALL_SOURCES
+
+    barrier = threading.Barrier(2, timeout=5)
+    seen: set[str] = set()
+    seen_lock = threading.Lock()
+    base = Installer(cran=["car"], pypi=["pandas"])
+
+    def concurrent_installer(ctx, argv, cwd, env):
+        # First install step for each language synchronizes on a barrier to prove true overlap.
+        lang = ("r" if "-e" in argv and argv[3] == deps._R_INSTALL else
+                "python" if "install" in argv and "pip" in argv[:argv.index("install")] else None)
+        if lang:
+            wait_now = False
+            with seen_lock:
+                if lang not in seen:
+                    seen.add(lang)
+                    wait_now = True
+            if wait_now:
+                barrier.wait()
+        return base(ctx, argv, cwd, env)
+
+    job = install(concurrent_installer, r=["car", "missingR"], python=["pandas", "missingPy"])
+    assert job["status"] == "succeeded", job
+    res = job["result"]
+    assert res["installed"] == {"r": {"car": "2.0"}, "python": {"pandas": "3.0"}}
+    assert [(u["language"], u["package"]) for u in res["unavailable"]] == [("r", "missingR"), ("python", "missingPy")]

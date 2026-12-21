@@ -258,6 +258,37 @@ def test_a_large_unchanged_input_never_counts_against_the_limits(client, pkg, mo
         staging.cleanup(stage)
 
 
+def test_same_size_preserved_mtime_overwrite_detected_by_check_staged_and_copy_back(client, pkg):
+    """P1 #6: staging always verifies SHA-256 content digests, catching same-size overwrites with preserved mtime."""
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    (root / "a.R").write_text("aaaa")
+    stage = staging.prepare(package, [root / "inputs"], [root / "inputs/data.csv"])
+    try:
+        staged_a = stage.root / "a.R"
+        st_a = staged_a.lstat()
+        staged_a.write_text("bbbb")
+        os.utime(staged_a, ns=(st_a.st_atime_ns, st_a.st_mtime_ns))
+        assert staging.check_staged(stage, lambda rel: not rel.startswith("inputs/")) == ["a.R"]
+        assert staging.copy_back(stage, package, lambda rel: not rel.startswith("inputs/")) == ["a.R"]
+        assert (root / "a.R").read_text() == "bbbb"
+
+        # Disallowed file overwritten with identical size and preserved mtime is refused, not skipped.
+        staged_input = stage.root / "inputs/data.csv"
+        st_in = staged_input.lstat()
+        orig = staged_input.read_bytes()
+        tampered = bytes([orig[0] ^ 0x01]) + orig[1:]
+        assert len(tampered) == len(orig)
+        staged_input.write_bytes(tampered)
+        os.utime(staged_input, ns=(st_in.st_atime_ns, st_in.st_mtime_ns))
+        with pytest.raises(staging.StagingRefused, match="inputs/data.csv"):
+            staging.check_staged(stage, lambda rel: not rel.startswith("inputs/"))
+        with pytest.raises(staging.StagingRefused, match="inputs/data.csv"):
+            staging.copy_back(stage, package, lambda rel: not rel.startswith("inputs/"))
+    finally:
+        staging.cleanup(stage)
+
+
 def test_refused_outputs_after_run_1_stop_the_second_run(client, pkg, monkeypatch):
     package = _package(client, pkg)
     root = package.root.resolve()

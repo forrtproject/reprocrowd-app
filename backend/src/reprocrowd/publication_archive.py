@@ -112,9 +112,10 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
     package's repairs (repairs/patch.json, and the script that applies it when there are any)."""
     from .extractions import Passages
 
-    rows, snippets = paper_export.passage_evidence(Passages(pkg), targets, plan)
+    passages = Passages(pkg)
+    rows, snippets = paper_export.passage_evidence(passages, targets, plan)
     paper, pdf, pdf_meta = paper_export.publication_pdf(pkg, rows, snippets)
-    check = paper_export.VerbatimCheck(pkg)
+    check = paper_export.VerbatimCheck(pkg, passages=passages)
     exported = m.model_copy(deep=True)
     exported.reprocrowd.written_by, exported.reprocrowd.front_end = writer.producer(), writer.front_end()  # of the ZIP's own file list
     exported.reprocrowd.archive = None

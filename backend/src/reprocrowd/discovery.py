@@ -263,11 +263,13 @@ def _python_bindings(tree: ast.Module) -> Counter[str]:
     return counts
 
 
-def _scan_py(s: Script, roots: list[str], modules: set[str], directories: set[str], local: set[str]) -> bool:
-    try:
-        tree = ast.parse(s.code)
-    except (SyntaxError, ValueError, RecursionError):
-        return False
+def _scan_py(s: Script, roots: list[str], modules: set[str], directories: set[str], local: set[str],
+             *, tree: ast.Module | None = None) -> bool:
+    if tree is None:
+        try:
+            tree = ast.parse(s.code, filename=s.path)
+        except (SyntaxError, ValueError, RecursionError):
+            return False
 
     own = posixpath.dirname(s.path)
     bases = [own, *(r for r in roots if own.startswith(r + "/"))]
@@ -408,7 +410,8 @@ def _norm(base: str, path: str) -> str | None:
     return full if full.startswith("inputs/") else None
 
 
-def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str]) -> DiscoveryEdge | None:
+def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str],
+             by_basename: Mapping[str, list[str]] | None = None) -> DiscoveryEdge | None:
     edge = DiscoveryEdge(source_file=s.path, target_expr=ref.expr, resolved_path=None, kind=ref.kind, confidence="unresolved")
     if not ref.path or _URL.match(ref.path):
         return edge
@@ -438,7 +441,8 @@ def _resolve(s: Script, ref: Reference, paths: set[str], roots: list[str]) -> Di
     if len(found) == 1:
         return edge.model_copy(update={"resolved_path": found[0], "confidence": "resolved"})
     # A file of the same name somewhere else is a lead, not an answer.
-    candidates = found or sorted(p for p in paths if posixpath.basename(p) == posixpath.basename(path))
+    candidates = found or (list(by_basename.get(posixpath.basename(path), ())) if by_basename is not None
+                           else sorted(p for p in paths if posixpath.basename(p) == posixpath.basename(path)))
     return edge.model_copy(update={"confidence": "ambiguous", "candidates": candidates}) if candidates else edge
 
 
@@ -514,13 +518,21 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
         libraries["r"] = sorted({*libraries["r"], "rmarkdown"})
 
     edges: list[DiscoveryEdge] = []
+    seen_edges: set[tuple[str, str, str | None, str, str, tuple[str, ...]]] = set()
+    by_basename: dict[str, list[str]] = {}
+    for p in sorted(known):
+        by_basename.setdefault(posixpath.basename(p), []).append(p)
     missing_inputs: list[tuple[str, str]] = []
     written = {posixpath.basename(r.path.replace("\\", "/")) for s in scripts for r in s.references if r.kind == "output" and r.path}
     for s in scripts:
         for ref in s.references:
-            edge = _resolve(s, ref, known, roots)
-            if edge is None or edge in edges:
+            edge = _resolve(s, ref, known, roots, by_basename=by_basename)
+            if edge is None:
                 continue
+            edge_key = (edge.source_file, edge.target_expr, edge.resolved_path, edge.kind, edge.confidence, tuple(edge.candidates))
+            if edge_key in seen_edges:
+                continue
+            seen_edges.add(edge_key)
             edges.append(edge)
             if ref.kind == "data" and ref.path and edge.confidence == "unresolved" and not _URL.match(ref.path):
                 name = posixpath.basename(ref.path.replace("\\", "/"))
@@ -594,7 +606,7 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], r
     modules = {p.removesuffix(".py") for p in (module_paths or [s.path for s in scripts]) if p.endswith(".py")}
     directories = {parent.as_posix() for p in modules for parent in Path(p).parents}
     root = pkg.root.resolve()
-    non_utf8 = lint._non_utf8_text_inputs(pkg)
+    non_utf8 = lint._non_utf8_text_inputs(pkg) if scripts else []
     for s in scripts:
         findings: list[lint.CodeFinding] = []
         ok = True
@@ -603,9 +615,14 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], r
             lint._check_r_file(s.path, s.code, root, non_utf8, r_libs, findings)
         elif s.language == "python":
             local, imports = set(), set()
-            ok = _scan_py(s, roots, modules, directories, local)
-            lint._check_python_file(s.path, s.code, root, non_utf8, imports, findings)
-            py_libs.update(imports - local)
+            try:
+                tree = ast.parse(s.code, filename=s.path)
+            except (SyntaxError, ValueError, RecursionError):
+                ok = False
+            else:
+                ok = _scan_py(s, roots, modules, directories, local, tree=tree)
+                lint._check_python_file(s.path, s.code, root, non_utf8, imports, findings, tree=tree)
+                py_libs.update(imports - local)
         else:
             _scan_stata(s, hazards)
         hazards += [DiscoveryHazard(rule=f.rule, severity=f.severity, file=f.file, line=f.line, message=f.message) for f in findings]

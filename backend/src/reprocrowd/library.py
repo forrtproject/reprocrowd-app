@@ -152,22 +152,25 @@ class Workspace:
                 if record:
                     versions.ensure_writable(Path(record.path))
         added = {}
-        for track, record in paper.packages.items():
-            if not record:
-                continue
-            ft = None
-            try:
-                pkg = self.package(record.id)
-                ft = pkg.add_fulltext(file, role="article")
-                added[track] = pkg.parse_fulltext(ft.name) if parse and ft.format != "pdf" else ft
-            except ApiError as e:
-                if not added and ft is None:
-                    raise
-                done = {k: v.name for k, v in added.items()}
-                retry = f"Parse {ft.name} in {record.id}" if ft else f"Add the full text to {record.id}"
-                raise ApiError(e.status, e.code, f"Completed workspaces: {', '.join(done) or 'none'}. {retry} separately. {e.message}",
-                               {"completed": done, "failed_track": track, "fulltext": ft.name if ft else None,
-                                "cause": e.details}) from e
+        check_cache: dict = {}
+        parse_cache: dict = {}
+        with fulltexts.reuse_checks(check_cache), extractions.reuse_parsed(parse_cache):
+            for track, record in paper.packages.items():
+                if not record:
+                    continue
+                ft = None
+                try:
+                    pkg = self.package(record.id)
+                    ft = pkg.add_fulltext(file, role="article")
+                    added[track] = pkg.parse_fulltext(ft.name) if parse and ft.format != "pdf" else ft
+                except ApiError as e:
+                    if not added and ft is None:
+                        raise
+                    done = {k: v.name for k, v in added.items()}
+                    retry = f"Parse {ft.name} in {record.id}" if ft else f"Add the full text to {record.id}"
+                    raise ApiError(e.status, e.code, f"Completed workspaces: {', '.join(done) or 'none'}. {retry} separately. {e.message}",
+                                   {"completed": done, "failed_track": track, "fulltext": ft.name if ft else None,
+                                    "cause": e.details}) from e
         if not added:
             raise not_found("package", paper.path)
         return added

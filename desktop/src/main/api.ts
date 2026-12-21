@@ -469,13 +469,14 @@ export function makeApi(wc: WebContents) {
       if (!doi && (opts.doi || !opts.path)) throw new Error("Enter a DOI (10.xxxx/…).");
       const prepare: Step[] = opts.path ? ["upload", "convert", "extract"] : ["locate", "download", "parse"];
       const steps: Step[] = doi ? ["metadata", ...prepare] : prepare;
-      return track(["create", ...steps, ...steps], async (p) => {
+      return track(["create", ...steps, ...(doi ? (["metadata"] as Step[]) : [])], async (p) => {
         const target = path.resolve(opts.folder);
         const existed = fs.existsSync(target);
         p.to("create");
         const paper = await post<Paper>("/v1/papers", { path: target, identifier: doi || undefined, checks: [], starts_over: opts.startsOver }, 60_000);
         const packages = Object.values(paper.packages);
         const notes = new Set<string>();
+        let preparedFirst = false;
         try {
           for (const item of packages) {
             if (!item) throw new Error("A newly created workspace is missing.");
@@ -490,11 +491,31 @@ export function makeApi(wc: WebContents) {
                 notes.add(`Could not fetch OpenAlex metadata for ${doi} (${(e as Error).message}). You can retry later.`);
               }
             }
-            if (opts.path) {
-              p.to("upload");
-              await post(base + "/fulltexts", { path: opts.path, name: "ft-local", document_role: "article" }, 300_000);
+            if (preparedFirst) {
+              // Reuse the already-converted fulltext and parsed extraction from the first workspace instead of
+              // running Docling or downloading JATS a second time.
+              let copied = false;
+              try {
+                await post(base + "/fulltexts:copy-sibling", {}, 300_000);
+                copied = true;
+              } catch (e) {
+                if ((e as ServiceError).problem?.code === "cancelled") throw e;
+              }
+              if (!copied) {
+                if (opts.path) {
+                  p.to("upload");
+                  await post(base + "/fulltexts", { path: opts.path, name: "ft-local", document_role: "article" }, 300_000);
+                }
+                await ensureText(item.id, p, (msg) => notes.add(msg));
+              }
+            } else {
+              if (opts.path) {
+                p.to("upload");
+                await post(base + "/fulltexts", { path: opts.path, name: "ft-local", document_role: "article" }, 300_000);
+              }
+              await ensureText(item.id, p, (msg) => notes.add(msg));
+              preparedFirst = true;
             }
-            await ensureText(item.id, p, (msg) => notes.add(msg));
             p.check();
           }
         } catch (e) {

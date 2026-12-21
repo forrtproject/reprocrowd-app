@@ -259,6 +259,61 @@ def test_case_collision_and_author_code_ignored(client, pkg, tmp_path):
     assert val["valid"]
     assert any(w["stage"] == "code" and "external_path" in w["message"] for w in val["warnings"])
 
+
+def test_pruned_walks_skip_excluded_directories(client, pkg):
+    from reprocrowd import blinding, files, lint
+    from reprocrowd.package import Registry
+
+    p = Registry().get(pkg)
+    root = p.root
+    for folder in (".git", ".reprocrowd", "jobs", "llm-calls", "archive"):
+        d = root / folder / "nested"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "__init__.py").write_text("")
+        (d / "secret.txt").write_text("x")
+    (root / "helpers").mkdir(exist_ok=True)
+    (root / "helpers" / "__init__.py").write_text("")
+    # Nested package named 'archive' under src/ must NOT be pruned (only root-level archive/ is package bookkeeping).
+    (root / "src" / "archive").mkdir(parents=True, exist_ok=True)
+    (root / "src" / "archive" / "__init__.py").write_text("")
+    (root / "analysis.py").write_text("import helpers\n")
+
+    assert lint._local_py_modules(root, ["analysis.py"]) == {"helpers", "archive", "analysis"}
+    disk = {q.relative_to(root).as_posix() for q in files.disk_files(p)}
+    assert "analysis.py" in disk and "helpers/__init__.py" in disk
+    assert not any(rel.startswith((".git/", ".reprocrowd/", "jobs/", "llm-calls/", "archive/")) for rel in disk)
+    readable_paths, _ = blinding._readable(p, [])
+    readable = {q.relative_to(root).as_posix() for q in readable_paths}
+    assert "analysis.py" in readable
+    assert not any(rel.startswith((".git/", ".reprocrowd/", "jobs/", "llm-calls/", "archive/")) for rel in readable)
+
+
+def test_curation_context_caches_target_ids(client, pkg, monkeypatch):
+    from reprocrowd.curation import Context, Curation
+    from reprocrowd.package import Registry
+
+    package_with_targets(client, pkg)
+    p = Registry().get(pkg)
+    cur = Curation(p, "actions")
+    actions = [a for a, _ in cur.effective(include_disabled=True)]
+    assert actions
+
+    loads = 0
+    real_load = Curation.load
+
+    def counting_load(self):
+        nonlocal loads
+        if self.spec.kind == "targets":
+            loads += 1
+        return real_load(self)
+
+    monkeypatch.setattr(Curation, "load", counting_load)
+    ctx = Context(p)
+    for _ in range(5):
+        for action in actions:
+            ctx.item_errors(cur.spec, action, actions, [])
+    assert loads == 1
+
     # Case-only collision in manifest (simulated directly on manifest so it works on macOS APFS too)
     from reprocrowd.package import Registry
     with Registry().get(pkg).edit() as m:

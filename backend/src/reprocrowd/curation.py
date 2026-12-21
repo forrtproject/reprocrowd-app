@@ -99,6 +99,10 @@ class Context:
             return {r.name: r for r in inputs}
         return {r.name: r for r in inputs if recreation.selected(self.pkg, r)}
 
+    @cached_property
+    def target_ids(self) -> set[str]:
+        return {t.id for t, _ in Curation(self.pkg, "targets").effective(include_disabled=True)}
+
     def item_errors(self, spec: Spec, item: BaseModel, actions: list[Action] | None = None,
                     bundles: Sequence[TargetBundle] = (), *, refs: bool = True) -> list[str]:
         """``actions``: those an action may depend on (None: not checked); ``bundles``: those a target may be in; ``refs``: whether
@@ -109,8 +113,7 @@ class Context:
         if spec.kind == "actions":
             inputs = self.action_inputs
             errors += [f"inputs: no available input {i!r}" for i in item.inputs if i not in inputs]
-            target_ids = {t.id for t, _ in Curation(self.pkg, "targets").effective(include_disabled=True)}
-            errors += [f"produces: no target {t!r}" for t in item.produces if t not in target_ids]
+            errors += [f"produces: no target {t!r}" for t in item.produces if t not in self.target_ids]
             if actions is not None:
                 ids = {a.id for a in actions}
                 errors += [f"depends_on: no action {d!r}" for d in item.depends_on if d not in ids]

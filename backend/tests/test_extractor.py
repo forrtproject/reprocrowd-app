@@ -265,3 +265,243 @@ def test_path_escape_size_and_inventory_sha256(tmp_path):
     mapping = {"artifact_relpath": "result.csv", "kind": "csv_table", "selector": {}}
     assert extract(mapping, root, max_file_size=4).error_code == "artifact_too_large"
     assert extract(mapping, root, expected_sha256="wrong").error_code == "artifact_hash_mismatch"
+
+
+def test_regex_worker_is_stdlib_only():
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import json, sys, reprocrowd._regex_worker; "
+         "print(json.dumps([m for m in ('pydantic', 'lxml') if m in sys.modules]))"],
+        capture_output=True, text=True, check=True, timeout=10,
+    )
+    assert proc.stdout.strip() == "[]"
+
+
+def test_batched_regex_extraction_uses_one_spawn_and_isolates_timeout(tmp_path):
+    from reprocrowd import extractor
+
+    (tmp_path / "stdout.log").write_text("M1\na = 1.5\nb = 2.5\nc = 3.5\n")
+    cache = extractor.ExtractionCache()
+    calls = []
+
+    def spy_run(argv, **kwargs):
+        calls.append(argv)
+        return sandbox.run(argv, capture_output=True, **kwargs)
+
+    specs = [
+        {"pattern": r"^a = ([0-9.]+)$"},
+        {"pattern": r"^b = ([0-9.]+)$"},
+        {"pattern": r"^c = ([0-9.]+)$"},
+    ]
+    cache.prefetch_regexes(tmp_path, "stdout.log", specs, run_process=spy_run)
+    assert len(calls) == 1
+    assert "reprocrowd._regex_worker" in calls[0]
+
+    for key, expected in (("a", 1.5), ("b", 2.5), ("c", 3.5)):
+        res = extract({"artifact_relpath": "stdout.log", "kind": "log_regex", "selector": {"pattern": rf"^{key} = ([0-9.]+)$"}},
+                      tmp_path, run_process=spy_run, cache=cache)
+        assert res.ok and res.value == expected
+    # Also reused by a compound mapping's console operand without extra spawns.
+    pred = extract({
+        "artifact_relpath": "stdout.log",
+        "kind": "categorical_predicate",
+        "selector": {
+            "conditions": [{"left": {"console": {"pattern": r"^a = ([0-9.]+)$"}}, "op": "<",
+                            "right": {"console": {"pattern": r"^b = ([0-9.]+)$"}}}],
+            "when_true": "smaller", "when_false": "larger",
+        },
+    }, tmp_path, run_process=spy_run, cache=cache)
+    assert pred.ok and pred.value == "smaller"
+    assert len(calls) == 1
+
+    # Prefetch timeout fallback: leaves cache empty so each mapping runs once under its own REGEX_DEADLINE_S
+    # without starving valid siblings.
+    attempts = []
+    deadlines = []
+
+    def fake_timeout(argv, *, input=None, timeout=None, check=True, **kwargs):
+        import json as _json
+        payload = _json.loads(input.decode())
+        attempts.append(len(payload["specs"]))
+        deadlines.append(timeout)
+        if len(payload["specs"]) > 1 or "SLOW" in payload["specs"][0]["pattern"]:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return sandbox.run(argv, input=input, capture_output=True, timeout=timeout, check=check)
+
+    cache2 = extractor.ExtractionCache()
+    cache2.prefetch_regexes(
+        tmp_path, "stdout.log",
+        [{"pattern": r"^SLOW = (.+)$"}, {"pattern": r"^a = ([0-9.]+)$"}],
+        run_process=fake_timeout,
+    )
+    assert cache2.regex_results == {}
+    slow_res = extract({"artifact_relpath": "stdout.log", "kind": "log_regex", "selector": {"pattern": r"^SLOW = (.+)$"}},
+                       tmp_path, run_process=fake_timeout, cache=cache2)
+    fast_res = extract({"artifact_relpath": "stdout.log", "kind": "log_regex", "selector": {"pattern": r"^a = ([0-9.]+)$"}},
+                       tmp_path, run_process=fake_timeout, cache=cache2)
+    assert attempts == [2, 1, 1]
+    assert deadlines == [extractor.REGEX_DEADLINE_S] * 3 == [30, 30, 30]
+    assert not slow_res.ok and slow_res.error_code == "extraction_timeout"
+    assert fast_res.ok and fast_res.value == 1.5
+
+
+def test_regex_prefetch_recovers_from_worker_failure_and_propagates_job_stopped(tmp_path):
+    """P2 #8: recoverable prefetch failures fall back cleanly to per-mapping extraction; JobStopped propagates."""
+    import json as _json
+    from reprocrowd import jobs
+
+    (tmp_path / "stdout.log").write_text("a = 1.5\nb = 2.5\n")
+
+    # 1. Recoverable failures during batch prefetch leave cache empty so sibling mappings still succeed.
+    for exc_factory in (
+        lambda argv: subprocess.CalledProcessError(2, argv, b"", b"boom"),
+        lambda argv: OSError("temporary spawn error"),
+        lambda argv: RuntimeError("worker error"),
+        lambda argv: ValueError("bad json"),
+    ):
+        cache = extractor.ExtractionCache()
+        calls = 0
+
+        def flaky_batch(argv, *, input=None, timeout=None, check=True, **kwargs):
+            nonlocal calls
+            calls += 1
+            payload = _json.loads(input.decode())
+            if len(payload["specs"]) > 1:
+                raise exc_factory(argv)
+            if "BAD" in payload["specs"][0]["pattern"]:
+                raise subprocess.CalledProcessError(1, argv, b"", b"bad")
+            return sandbox.run(argv, input=input, capture_output=True, timeout=timeout, check=check)
+
+        cache.prefetch_regexes(
+            tmp_path, "stdout.log",
+            [{"pattern": r"^BAD = (.+)$"}, {"pattern": r"^a = ([0-9.]+)$"}],
+            run_process=flaky_batch,
+        )
+        assert calls == 1 and cache.regex_results == {}
+        bad = extract({"artifact_relpath": "stdout.log", "kind": "log_regex", "selector": {"pattern": r"^BAD = (.+)$"}},
+                      tmp_path, run_process=flaky_batch, cache=cache)
+        good = extract({"artifact_relpath": "stdout.log", "kind": "log_regex", "selector": {"pattern": r"^a = ([0-9.]+)$"}},
+                       tmp_path, run_process=flaky_batch, cache=cache)
+        assert not bad.ok and bad.error_code == "invalid_artifact"
+        assert good.ok and good.value == 1.5
+
+    # 2. Malformed stdout from worker converts cleanly to invalid_artifact in both log_regex and compound mappings.
+    def malformed_stdout(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, b"not-json", b"")
+
+    cache_bad = extractor.ExtractionCache()
+    cache_bad.prefetch_regexes(tmp_path, "stdout.log", [{"pattern": r"^a = ([0-9.]+)$"}], run_process=malformed_stdout)
+    assert cache_bad.regex_results == {}
+    assert extract({"artifact_relpath": "stdout.log", "kind": "log_regex", "selector": {"pattern": r"^a = ([0-9.]+)$"}},
+                   tmp_path, run_process=malformed_stdout).error_code == "invalid_artifact"
+    assert extract({
+        "artifact_relpath": "stdout.log",
+        "kind": "categorical_predicate",
+        "selector": {
+            "conditions": [{"left": {"console": {"pattern": r"^a = ([0-9.]+)$"}}, "op": "<", "right": "2"}],
+            "when_true": "yes", "when_false": "no",
+        },
+    }, tmp_path, run_process=malformed_stdout).error_code == "invalid_artifact"
+
+    # 3. JobStopped and ProcessTreeTerminationError are NOT swallowed by prefetch_regexes.
+    for fatal in (jobs.JobStopped("cancelled"), sandbox.ProcessTreeTerminationError("survived")):
+        def raise_fatal(argv, _exc=fatal, **kwargs):
+            raise _exc
+
+        with pytest.raises(type(fatal)):
+            extractor.ExtractionCache().prefetch_regexes(
+                tmp_path, "stdout.log", [{"pattern": r"^a = ([0-9.]+)$"}], run_process=raise_fatal,
+            )
+
+
+def test_compound_mapping_timeout_uses_single_regex_deadline_without_retries(tmp_path):
+    """P2 #9: a compound mapping runs all console operands on a log under one REGEX_DEADLINE_S with no retries."""
+    (tmp_path / "stdout.log").write_text("a = 1.5\nb = 2.5\nc = 3.5\n")
+    calls = []
+
+    def always_timeout(argv, *, input=None, timeout=None, check=True, **kwargs):
+        import json as _json
+        payload = _json.loads(input.decode())
+        calls.append((len(payload["specs"]), timeout))
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    mapping = {
+        "artifact_relpath": "stdout.log",
+        "kind": "categorical_predicate",
+        "selector": {
+            "conditions": [
+                {"left": {"console": {"pattern": r"^a = ([0-9.]+)$"}}, "op": "<",
+                 "right": {"console": {"pattern": r"^b = ([0-9.]+)$"}}},
+                {"left": {"console": {"pattern": r"^b = ([0-9.]+)$"}}, "op": "<",
+                 "right": {"console": {"pattern": r"^c = ([0-9.]+)$"}}},
+            ],
+            "when_true": "ordered", "when_false": "not ordered",
+        },
+    }
+    res = extract(mapping, tmp_path, run_process=always_timeout)
+    assert not res.ok and res.error_code == "extraction_timeout"
+    assert calls == [(3, extractor.REGEX_DEADLINE_S)] == [(3, 30)]
+
+
+def test_batched_rds_extraction_uses_one_rscript_call(rds_artifact):
+    from reprocrowd import extractor
+
+    cache = extractor.ExtractionCache()
+    calls = []
+
+    def spy_run(argv, **kwargs):
+        calls.append(argv)
+        return sandbox.run(argv, capture_output=True, **kwargs)
+
+    steps_list = [
+        [{"key": "estimate"}],
+        [{"key": "frame"}, {"row": "b", "col": "n"}],
+        [{"key": "missing_key"}],
+    ]
+    cache.prefetch_rds(rds_artifact.parent, rds_artifact.name, steps_list, run_process=spy_run)
+    assert len(calls) == 1
+    r1 = extract({"artifact_relpath": rds_artifact.name, "kind": "rds_path", "selector": {"path": steps_list[0]}},
+                 rds_artifact.parent, run_process=spy_run, cache=cache)
+    r2 = extract({"artifact_relpath": rds_artifact.name, "kind": "rds_path", "selector": {"path": steps_list[1]}},
+                 rds_artifact.parent, run_process=spy_run, cache=cache)
+    r3 = extract({"artifact_relpath": rds_artifact.name, "kind": "rds_path", "selector": {"path": steps_list[2]}},
+                 rds_artifact.parent, run_process=spy_run, cache=cache)
+    assert r1.ok and r1.value == 1.2345678901234567
+    assert r2.ok and r2.value == 4
+    assert not r3.ok and r3.error_code == "missing_match"
+    assert len(calls) == 1
+
+
+def test_extraction_cache_parses_tables_once(tmp_path, monkeypatch):
+    from reprocrowd import extractor
+
+    (tmp_path / "data.csv").write_text(",a,b\nr1,1,2\nr2,3,4\n")
+    (tmp_path / "page.html").write_text("<table><tr><th>k</th><th>v</th></tr><tr><td>x</td><td>9</td></tr></table>")
+    csv_parses = html_parses = 0
+    real_delimited = extractor._delimited
+    real_html = extractor._html_parse
+
+    def count_csv(*args, **kwargs):
+        nonlocal csv_parses
+        csv_parses += 1
+        return real_delimited(*args, **kwargs)
+
+    def count_html(*args, **kwargs):
+        nonlocal html_parses
+        html_parses += 1
+        return real_html(*args, **kwargs)
+
+    monkeypatch.setattr(extractor, "_delimited", count_csv)
+    monkeypatch.setattr(extractor, "_html_parse", count_html)
+    cache = extractor.ExtractionCache()
+    for row, col, expected in (("r1", "a", 1), ("r1", "b", 2), ("r2", "a", 3), ("r2", "b", 4)):
+        res = extract({"artifact_relpath": "data.csv", "kind": "csv_cell", "selector": {"row": row, "col": col}},
+                      tmp_path, cache=cache)
+        assert res.ok and res.value == expected
+    for _ in range(3):
+        res = extract({"artifact_relpath": "page.html", "kind": "html_table", "selector": {"table_index": 0, "row": "x", "col": "v"}},
+                      tmp_path, cache=cache)
+        assert res.ok and res.value == 9
+    assert csv_parses == 1 and html_parses == 1

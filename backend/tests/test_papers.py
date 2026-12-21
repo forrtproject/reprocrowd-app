@@ -725,3 +725,327 @@ def test_a_stopped_workflow_shows_its_own_status_and_what_to_do(status, problem,
     t = now()
     state = AutomationState(mode="full", status=status, stage="targets", problem=problem, started_at=t, updated_at=t)
     assert (papers._stopped(state).status, papers._stopped(state).detail) == (shown, detail)
+
+
+def test_paper_summary_checks_descriptive_eligibility_without_building_prompt_context(client, tmp_path, monkeypatch):
+    from reprocrowd import Workspace, descriptive
+
+    ws = Workspace()
+    root = tmp_path / "study"
+    ws.create_paper(root, checks=["descriptive"])
+    ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    script = tmp_path / "analysis.py"
+    script.write_text("print(1)\n")
+    ws.add_paper_input(root, script)
+
+    def forbidden(*a, **kw):
+        raise AssertionError("papers.summary should not call descriptive.build_context")
+
+    monkeypatch.setattr(descriptive, "build_context", forbidden)
+    summary = papers.summary(root)
+    assert summary.checks["descriptive"].status == "ready"
+    assert summary.checks["descriptive"].coverage is None
+
+
+def test_paper_fulltext_deduplicates_docling_conversion_and_parsing(client, tmp_path, rc, monkeypatch):
+    import sys
+    from dataclasses import replace
+    from reprocrowd import Workspace, converters, formats
+    from reprocrowd.config import settings
+
+    # 1. rc paper fulltext --convert docling runs Docling and docling-parser ONCE across both tracks.
+    settings().docling_argv = [sys.executable, str(Path(__file__).parent / "fake_docling.py"), "--to", "json", "--output", "{outdir}", "{input}"]
+    root = tmp_path / "dedup-pdf"
+    assert rc("paper", "create", str(root)).exit_code == 0
+    docling_calls = 0
+    docling_parse_calls = 0
+    real_conv = converters.CONVERTERS["docling"]
+    real_fmt = formats.BY_NAME["docling"]
+
+    def spy_run(pdf_path, out_path):
+        nonlocal docling_calls
+        docling_calls += 1
+        return real_conv.run(pdf_path, out_path)
+
+    def spy_parse(path):
+        nonlocal docling_parse_calls
+        docling_parse_calls += 1
+        return real_fmt.parse(path)
+
+    monkeypatch.setitem(converters.CONVERTERS, "docling", replace(real_conv, run=spy_run))
+    monkeypatch.setitem(formats.BY_NAME, "docling", replace(real_fmt, parse=spy_parse))
+    res = rc("paper", "fulltext", str(root), str(FIXTURES / "paper.pdf"), "--convert", "docling")
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.stdout)
+    assert docling_calls == 1 and docling_parse_calls == 1
+    assert set(out) == {"original_code", "recreation"}
+    assert out["original_code"]["converted"] == out["recreation"]["converted"]
+    assert out["original_code"]["extraction"] == out["recreation"]["extraction"]
+    for track in ("original_code", "recreation"):
+        pid = out[track]["package"]
+        ft_conv = client.get(f"/v1/packages/{pid}/fulltexts/{out[track]['converted']}").json()
+        assert ft_conv["reprocrowd"]["origin"]["type"] == "conversion"
+        assert ft_conv["reprocrowd"]["origin"]["converter"] == "docling"
+        assert ft_conv["reprocrowd"]["document_role"] == "article"
+        assert client.get(f"/v1/packages/{pid}/extractions/{out[track]['extraction']}").status_code == 200
+
+    # 2. Workspace.add_paper_fulltext parses JATS once across both tracks.
+    root2 = tmp_path / "dedup-jats"
+    ws = Workspace()
+    ws.create_paper(root2)
+    jats_checks = 0
+    jats_parses = 0
+    real_check = formats.check
+    real_jats = formats.BY_NAME["jats"]
+
+    def spy_check(path, filename=None):
+        nonlocal jats_checks
+        jats_checks += 1
+        return real_check(path, filename)
+
+    def spy_jats_parse(path):
+        nonlocal jats_parses
+        jats_parses += 1
+        return real_jats.parse(path)
+
+    monkeypatch.setattr(formats, "check", spy_check)
+    monkeypatch.setitem(formats.BY_NAME, "jats", replace(real_jats, parse=spy_jats_parse))
+    added = ws.add_paper_fulltext(root2, FIXTURES / "scenario.jats.xml")
+    assert set(added) == {"original_code", "recreation"}
+    assert jats_checks == 1 and jats_parses == 1
+
+
+def test_copy_sibling_text_refuses_symlinks_traversal_and_stays_under_fulltext(client, tmp_path):
+    """P1 #2: copy_sibling_text refuses symlinked sources/destination dirs, path traversal, and non-fulltext destinations."""
+    import os
+    from reprocrowd import fulltexts
+    from reprocrowd.package import Registry, sha256_file
+
+    paper = make_paper(client, tmp_path)
+    src = Registry().get(paper["packages"]["original_code"]["id"])
+    dst = Registry().get(paper["packages"]["recreation"]["id"])
+    ft = fulltexts.add_local(src, str(FIXTURES / "scenario.jats.xml"))
+    src_file = src.path(ft.path)
+    original_bytes = src_file.read_bytes()
+
+    # 1. Symlinked source file (even with identical bytes/hash) is refused.
+    outside = tmp_path / "outside.jats.xml"
+    outside.write_bytes(original_bytes)
+    src_file.unlink()
+    src_file.symlink_to(outside)
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code == "package_invalid"
+    assert not dst.load().by_kind("fulltext")
+    src_file.unlink()
+
+    # 1b. Hard-linked source file (st_nlink > 1) is refused.
+    os.link(outside, src_file)
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code == "package_invalid"
+    assert not dst.load().by_kind("fulltext")
+    src_file.unlink()
+    src_file.write_bytes(original_bytes)
+
+    # 2. Symlinked destination fulltext/ directory is refused without writing outside dst.
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (dst.root / "fulltext").symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code == "package_invalid"
+    assert list(outside_dir.iterdir()) == []
+    assert not dst.load().by_kind("fulltext")
+    (dst.root / "fulltext").unlink()
+
+    # 3. Path traversal in sibling manifest (rejected at manifest load) and symlinked source subdir are both refused.
+    dp_src = src.root / "datapackage.json"
+    orig_manifest = dp_src.read_bytes()
+    tampered = json.loads(orig_manifest)
+    for r in tampered["resources"]:
+        if r["name"] == ft.name:
+            r["path"] = "../outside.jats.xml"
+    dp_src.write_text(json.dumps(tampered))
+    assert papers._link_free_regular(src, "../outside.jats.xml") is None
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code in ("package_invalid", "not_found")
+    assert not dst.load().by_kind("fulltext")
+
+    (outside_dir / "linked.jats.xml").write_bytes(original_bytes)
+    (src.root / "fulltext/sub").symlink_to(outside_dir, target_is_directory=True)
+    tampered = json.loads(orig_manifest)
+    for r in tampered["resources"]:
+        if r["name"] == ft.name:
+            r["path"] = "fulltext/sub/linked.jats.xml"
+    dp_src.write_text(json.dumps(tampered))
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code == "package_invalid"
+    assert not dst.load().by_kind("fulltext")
+    (src.root / "fulltext/sub").unlink()
+
+    # 4. Non-fulltext/ path in sibling manifest never writes outside dst/fulltext/.
+    non_ft_dir = src.root / "other_dir"
+    non_ft_dir.mkdir()
+    non_ft_file = non_ft_dir / "paper.jats.xml"
+    non_ft_file.write_bytes(original_bytes)
+    tampered = json.loads(orig_manifest)
+    for r in tampered["resources"]:
+        if r["name"] == ft.name:
+            r["path"] = "other_dir/paper.jats.xml"
+            r["hash"] = f"sha256:{sha256_file(non_ft_file)}"
+            r["bytes"] = non_ft_file.stat().st_size
+    dp_src.write_text(json.dumps(tampered))
+    copied_fts, _ = papers.copy_sibling_text(dst, copy_extractions=False)
+    assert len(copied_fts) == 1
+    assert copied_fts[0].path == "fulltext/paper.jats.xml"
+    assert not (dst.root / "other_dir").exists()
+
+
+def test_copy_sibling_text_preserves_local_conversion_provenance_on_name_collision(client, tmp_path):
+    """P1 #3: copying a converted fulltext transitively includes its ancestor and never aliases an unrelated dst resource."""
+    import sys
+    from reprocrowd import fulltexts, paper_sharing
+    from reprocrowd.config import settings
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.manifest import UrlOrigin
+
+    settings().docling_argv = [sys.executable, str(Path(__file__).parent / "fake_docling.py"), "--to", "json", "--output", "{outdir}", "{input}"]
+    paper = make_paper(client, tmp_path)
+    src = Registry().get(paper["packages"]["original_code"]["id"])
+    dst = Registry().get(paper["packages"]["recreation"]["id"])
+
+    # Source track has a locally added PDF and its Docling conversion.
+    src_pdf = fulltexts.add_local(src, str(FIXTURES / "paper.pdf"), name="ft-paper-pdf")
+    src_conv = fulltexts.convert(src, src_pdf.name, "docling", name="ft-paper-docling")
+    assert set(paper_sharing.local_fulltexts(src)) == {src_pdf.name, src_conv.name}
+
+    # Destination track ALREADY has an unrelated RETRIEVED (UrlOrigin) fulltext with the exact same name `ft-paper-pdf`.
+    dst_retrieved = fulltexts.add_local(dst, str(FIXTURES / "scenario.jats.xml"), name="ft-paper-pdf")
+    with dst.edit() as m:
+        r = m.get(dst_retrieved.name)
+        r.reprocrowd.origin = UrlOrigin(url="https://example.org/paper.xml", candidate="c1", label="OA")
+    assert paper_sharing.local_fulltexts(dst) == []
+
+    # Copy ONLY the converted fulltext by name: ancestor must be copied under a free name and origin.source remapped.
+    copied_fts, _ = papers.copy_sibling_text(dst, fulltext_names=[src_conv.name], copy_extractions=False)
+    assert len(copied_fts) == 2
+    copied_orig, copied_conv = copied_fts
+    assert copied_orig.name != dst_retrieved.name
+    assert copied_orig.reprocrowd.origin.type == "local"
+    assert copied_conv.reprocrowd.origin.type == "conversion"
+    assert copied_conv.reprocrowd.origin.source == copied_orig.name
+    # Local provenance is preserved: both the copied ancestor and conversion count as local, while the retrieved file does not.
+    local_in_dst = set(paper_sharing.local_fulltexts(dst))
+    assert {copied_orig.name, copied_conv.name} <= local_in_dst
+    assert dst_retrieved.name not in local_in_dst
+
+    # Missing conversion source in src manifest is refused.
+    paper2 = make_paper(client, tmp_path / "orphan")
+    src2 = Registry().get(paper2["packages"]["original_code"]["id"])
+    dst2 = Registry().get(paper2["packages"]["recreation"]["id"])
+    p2 = fulltexts.add_local(src2, str(FIXTURES / "paper.pdf"), name="ft-paper-pdf")
+    c2 = fulltexts.convert(src2, p2.name, "docling", name="ft-paper-docling")
+    with src2.edit() as m:
+        m.resources = [r for r in m.resources if r.name != p2.name]
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst2, fulltext_names=[c2.name])
+    assert exc.value.code == "package_invalid"
+
+
+def test_copy_sibling_text_verifies_extraction_integrity_and_destination_duplicates(client, tmp_path):
+    """P1 #4: edited/mismatched source extractions and corrupted destination duplicates are refused."""
+    from reprocrowd import extractions, fulltexts
+    from reprocrowd.package import Registry, sha256_file
+
+    # 1. Edited source extraction (hash mismatch on disk) is refused.
+    paper1 = make_paper(client, tmp_path / "case1")
+    src1 = Registry().get(paper1["packages"]["original_code"]["id"])
+    dst1 = Registry().get(paper1["packages"]["recreation"]["id"])
+    ft1 = fulltexts.add_local(src1, str(FIXTURES / "scenario.jats.xml"))
+    ex1 = extractions.parse(src1, ft1.name)
+    ex1_path = src1.path(ex1.path)
+    doc_data = json.loads(ex1_path.read_text(encoding="utf-8"))
+    doc_data["title"] = "Tampered title"
+    ex1_path.write_text(json.dumps(doc_data), encoding="utf-8")
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst1)
+    assert exc.value.code == "package_invalid"
+    assert not dst1.load().by_kind("extraction") and not dst1.load().by_kind("fulltext")
+
+    # 2. Source extraction whose doc.source.fulltexts mismatches manifest (even with matching hash) is refused.
+    paper2 = make_paper(client, tmp_path / "case2")
+    src2 = Registry().get(paper2["packages"]["original_code"]["id"])
+    dst2 = Registry().get(paper2["packages"]["recreation"]["id"])
+    ft2 = fulltexts.add_local(src2, str(FIXTURES / "scenario.jats.xml"))
+    ex2 = extractions.parse(src2, ft2.name)
+    ex2_path = src2.path(ex2.path)
+    doc2 = json.loads(ex2_path.read_text(encoding="utf-8"))
+    doc2["source"]["fulltexts"] = ["ft-other-unlisted"]
+    ex2_path.write_text(json.dumps(doc2, indent=2) + "\n", encoding="utf-8")
+    with src2.edit() as m:
+        src2.refresh(m, ex2.name)
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst2)
+    assert exc.value.code == "package_invalid"
+    assert not dst2.load().by_kind("extraction")
+
+    # 3. Corrupted destination duplicate fulltext (manifest hash matches source, bytes on disk tampered) is refused.
+    paper3 = make_paper(client, tmp_path / "case3")
+    src3 = Registry().get(paper3["packages"]["original_code"]["id"])
+    dst3 = Registry().get(paper3["packages"]["recreation"]["id"])
+    ft3_src = fulltexts.add_local(src3, str(FIXTURES / "scenario.jats.xml"))
+    extractions.parse(src3, ft3_src.name)
+    ft3_dst = fulltexts.add_local(dst3, str(FIXTURES / "scenario.jats.xml"))
+    dst3.path(ft3_dst.path).write_bytes(b"corrupted on disk")
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst3)
+    assert exc.value.code == "package_invalid"
+
+    # 4. Corrupted destination extraction (bytes overwritten to match doc while manifest hash differs) is refused.
+    paper4 = make_paper(client, tmp_path / "case4")
+    src4 = Registry().get(paper4["packages"]["original_code"]["id"])
+    dst4 = Registry().get(paper4["packages"]["recreation"]["id"])
+    ft4_src = fulltexts.add_local(src4, str(FIXTURES / "scenario.jats.xml"))
+    ex4_src = extractions.parse(src4, ft4_src.name)
+    ft4_dst = fulltexts.add_local(dst4, str(FIXTURES / "scenario.jats.xml"))
+    ex4_dst = extractions.parse(dst4, ft4_dst.name)
+    with dst4.edit() as m:
+        m.get(ex4_dst.name).hash = "sha256:" + "0" * 64
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst4)
+    assert exc.value.code == "package_invalid"
+    assert sha256_file(src4.path(ex4_src.path)) != "0" * 64
+
+
+def test_copy_sibling_fulltexts_endpoint(client, pkg, tmp_path):
+    """HTTP route POST /v1/packages/{pkg}/fulltexts:copy-sibling handles 201, fulltexts filter, and 404 without sibling."""
+    # Standalone package without a sibling returns 404.
+    r404 = client.post(f"/v1/packages/{pkg}/fulltexts:copy-sibling", json={})
+    assert r404.status_code == 404 and r404.json()["code"] == "not_found"
+
+    # Paper with two tracks: add two fulltexts + one parsed extraction on original_code.
+    paper = make_paper(client, tmp_path / "ep")
+    src_id = paper["packages"]["original_code"]["id"]
+    dst_id = paper["packages"]["recreation"]["id"]
+    ft1 = client.post(f"/v1/packages/{src_id}/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")}).json()
+    ft2 = client.post(f"/v1/packages/{src_id}/fulltexts", json={"path": str(FIXTURES / "paper.jats.xml")}).json()
+    ex1 = client.post(f"/v1/packages/{src_id}/extractions", json={"method": "parse", "fulltext": ft1["name"]}).json()
+
+    # Filtered copy with extractions=False copies only the requested fulltext.
+    r_filt = client.post(f"/v1/packages/{dst_id}/fulltexts:copy-sibling",
+                         json={"fulltexts": [ft2["name"]], "extractions": False})
+    assert r_filt.status_code == 201, r_filt.text
+    body_filt = r_filt.json()
+    assert [f["name"] for f in body_filt["fulltexts"]] == [ft2["name"]]
+    assert body_filt["extractions"] == []
+
+    # Full copy with extractions=True copies remaining fulltext + extraction (reusing already-copied ft2).
+    r_all = client.post(f"/v1/packages/{dst_id}/fulltexts:copy-sibling", json={})
+    assert r_all.status_code == 201, r_all.text
+    body_all = r_all.json()
+    assert {f["name"] for f in body_all["fulltexts"]} == {ft1["name"], ft2["name"]}
+    assert [e["name"] for e in body_all["extractions"]] == [ex1["name"]]
+

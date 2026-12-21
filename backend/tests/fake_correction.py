@@ -80,9 +80,8 @@ elif mode == "error":
     script += '\nprint("STEP_ERROR: A02 could not save a diagnostic")\nprint("x" * 40000)\n'
 elif mode == "first":
     script += """
-marker = Path("scratch-done")
-if not marker.exists():
-    marker.touch()
+import os as _os
+if "reprocrowd-run-2-" not in _os.environ.get("HOME", ""):
     path = Path("outputs/results.json")
     data = json.loads(path.read_text())
     data["results"].pop(1)

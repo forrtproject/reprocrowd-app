@@ -185,16 +185,17 @@ def _windows(text: str):
 class VerbatimCheck:
     """Find long runs of the paper's words in retained text, ignoring spacing and markup punctuation."""
 
-    def __init__(self, pkg: Package):
+    def __init__(self, pkg: Package, *, passages: Passages | None = None):
         self.windows = set()
         texts = []
-        lookup = Passages(pkg)
-        for r in pkg.load().by_kind("extraction"):
+        m = pkg.load()
+        lookup = passages if passages is not None else Passages(pkg)
+        for r in m.by_kind("extraction"):
             doc = lookup.doc(r.name)
             if doc:
                 texts.extend(self._document_text(doc))
-        # Also check the source wording when a reconcile model changed or left out part of it.
-        for r in pkg.load().by_kind("fulltext"):
+        # Also check the source wording when a reconcile model or an edited extraction changed or left out part of it.
+        for r in m.by_kind("fulltext"):
             fmt = formats.BY_NAME[r.reprocrowd.flavor]
             try:
                 texts.extend(self._document_text(fmt.parse(pkg.path(r.path))))

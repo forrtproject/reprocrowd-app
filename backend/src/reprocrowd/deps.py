@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal, Mapping, NamedTuple
@@ -205,7 +207,7 @@ for (p in commandArgs(TRUE)) {
 cat("\\n")
 """
 _R_SETUP = r"""
-options(repos = c(CRAN = repos), install.packages.compile.from.source = "never", timeout = 600)
+options(repos = c(CRAN = repos), install.packages.compile.from.source = "never", timeout = 600, Ncpus = max(1L, parallel::detectCores(logical = FALSE), na.rm = TRUE))
 if (!nzchar(lib)) {
   lib <- .libPaths()[[1]]
   if (file.access(lib, 2) != 0) {
@@ -231,8 +233,11 @@ if (!length(index)) { cat("\nRC-NOINDEX\n"); quit(status = 3) }
 for (p in setdiff(wanted, index)) cat("RC-MISSING\t", p, "\n", sep = "")
 found <- intersect(wanted, index)
 protect_packages(reserved)
-if (length(found)) install.packages(found, lib = lib, repos = repos)
+if (length(found)) install.packages(found, lib = lib, repos = repos, Ncpus = getOption("Ncpus", 1L))
 """
+# Download and inspect all explicit sources so dependency order and source conflicts are known before installing;
+# deps_of() maps package -> minimum version ("" if none) of Depends, Imports and LinkingTo (invalid minimum is an error);
+# GitHub packages stamp Remote* fields matching remotes::install_github so runs can record the commit.
 _R_INSTALL_SOURCES = r"""
 args <- commandArgs(TRUE)
 repos <- args[[1]]
@@ -244,7 +249,6 @@ specs <- args[-(1:4)]
 record <- function(tag, ...) cat("\n", paste(tag, ..., sep = "\t"), "\n", sep = "")
 fail <- function(spec, why) record("RC-SOURCE-FAIL", spec, gsub("[\t\r\n]+", " ", why))
 base_pkgs <- rownames(installed.packages(priority = "base"))
-# package -> minimum version ("" if none) of Depends, Imports and LinkingTo; an unreadable minimum is an error
 deps_of <- function(dcf) {
   out <- character(0)
   for (field in intersect(c("Depends", "Imports", "LinkingTo"), colnames(dcf))) {
@@ -261,7 +265,6 @@ deps_of <- function(dcf) {
 }
 version_in <- function(name, where = .libPaths()) tryCatch(utils::packageVersion(name, lib.loc = where), error = function(e) NULL)
 has <- function(name, min) { v <- version_in(name); !is.null(v) && (!nzchar(min) || v >= package_version(min)) }
-# Download and inspect all explicit sources so dependency order and source conflicts are known before installing.
 forge_contrib <- utils::contrib.url(forge, type = "source")
 forge_index <- NULL
 declared <- sub("@.*$", "", sub("^[^:]+:", "", specs[!startsWith(specs, "github:")]))
@@ -299,7 +302,6 @@ for (spec in specs) tryCatch({
   if (source == "github") {
     reserved <- union(reserved, pkg)
     record("RC-GITHUB-PACKAGE", spec, pkg)
-    # Keep the commit in the fields remotes::install_github writes, so runs can record it.
     repo <- strsplit(name, "/", fixed = TRUE)[[1]]
     dcf <- dcf[, !(colnames(dcf) %in% c("RemoteType", "RemoteHost", "RemoteUsername", "RemoteRepo", "RemoteRef", "RemoteSha", "RemoteSubdir")), drop = FALSE]
     dcf <- cbind(dcf, RemoteType = "github", RemoteHost = "api.github.com", RemoteUsername = repo[[1]], RemoteRepo = repo[[2]],
@@ -336,7 +338,7 @@ repeat {
     tryCatch({
       lacks <- function(n) !(n %in% base_pkgs) && !has(n, s$deps[[n]])
       needed <- setdiff(Filter(lacks, names(s$deps)), reserved)
-      if (length(needed)) utils::install.packages(needed, lib = lib, repos = repos)
+      if (length(needed)) utils::install.packages(needed, lib = lib, repos = repos, Ncpus = getOption("Ncpus", 1L))
       lacking <- Filter(lacks, names(s$deps))
       if (length(lacking)) stop(paste0("needs ", paste(sprintf("%s%s", lacking, ifelse(nzchar(s$deps[lacking]), paste0(" (>= ", s$deps[lacking], ")"), "")), collapse = ", "),
                                        ", which can't be installed"))
@@ -551,21 +553,32 @@ def _installed(pkg: Package, names: Mapping[str, list[str]], programs: Mapping[s
     and the job that follows can't disagree. None for a language whose program couldn't say."""
     libs = isolated_libs(pkg)
     out: dict[str, set[str] | None] = {}
+    todo = [(lang, program) for lang, program in programs.items() if names.get(lang)]
+    if not todo:
+        return out
     with tempfile.TemporaryDirectory(prefix="reprocrowd-deps-") as cwd:
         env = _installer_env(cwd, libs)
-        for lang, program in programs.items():
-            if not names.get(lang):
-                continue
+
+        def check_one(lang: str, program: list[str]) -> tuple[str, set[str] | None]:
             argv = ([*program, "--vanilla", "-e", _R_STATE, *names[lang]] if lang == "r" else
                     [*program, "-c", _PY_STATE, json.dumps([names[lang], str(libs.get("python", ""))])])
             code, text = _check(argv, cwd, env)
             if code:
-                out[lang] = None
-            elif lang == "r":
-                out[lang] = {x[0] for x in _lines(text, "RC-VERSION") if x}
-            else:
-                found = _lines(text, "RC-STATE")
-                out[lang] = set(json.loads(found[0][0])[0]) if found else None
+                return lang, None
+            if lang == "r":
+                return lang, {x[0] for x in _lines(text, "RC-VERSION") if x}
+            found = _lines(text, "RC-STATE")
+            return lang, set(json.loads(found[0][0])[0]) if found else None
+
+        if len(todo) == 1:
+            lang, found = check_one(*todo[0])
+            out[lang] = found
+        else:
+            with ThreadPoolExecutor(max_workers=len(todo)) as pool:
+                futs = [pool.submit(check_one, lang, program) for lang, program in todo]
+                for fut in futs:
+                    lang, found = fut.result()
+                    out[lang] = found
     return out
 
 
@@ -687,25 +700,77 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] |
         with tempfile.TemporaryDirectory(prefix="reprocrowd-deps-") as cwd:
             env = _installer_env(cwd, libs)
 
-            def run(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
-                if status := ctx.stop_status():
-                    raise jobs.JobStopped(status)
-                return _run(ctx, argv, cwd, env)
+            def make_runner(sub_ctx: jobs.JobContext, sub_cwd: str) -> Runner:
+                def run(argv: list[str], run_env_map: dict[str, str]) -> tuple[int, str]:
+                    if status := sub_ctx.stop_status():
+                        raise jobs.JobStopped(status)
+                    if sub_ctx.aborted():
+                        raise jobs.JobAborted()
+                    return _run(sub_ctx, argv, sub_cwd, run_env_map)
+                return run
 
-            if "r" in programs:
+            def run_r(sub_ctx: jobs.JobContext, sub_cwd: str, target: Report) -> None:
+                run = make_runner(sub_ctx, sub_cwd)
                 reserved, unidentified_github = set(), False
                 if sources:
-                    reserved, unidentified_github = install_r_sources(programs["r"], sources, libs.get("r"), env, run, report, cran)
+                    reserved, unidentified_github = install_r_sources(programs["r"], sources, libs.get("r"), env, run, target, cran)
                 discovered = [name for name in discovered_r if name not in reserved]
                 if unidentified_github:
                     for name in discovered:
-                        report.missing("r", name, "discovery install deferred because a requested GitHub package name could not be read")
+                        target.missing("r", name, "discovery install deferred because a requested GitHub package name could not be read")
                     discovered = []
                 names = [*cran, *discovered]
                 if names:
-                    install_r(programs["r"], names, libs.get("r"), env, run, report, reserved)
-            if "python" in programs:
-                install_python(programs["python"], wanted["python"], libs.get("python"), env, run, report)
+                    install_r(programs["r"], names, libs.get("r"), env, run, target, reserved)
+
+            def run_python(sub_ctx: jobs.JobContext, sub_cwd: str, target: Report) -> None:
+                install_python(programs["python"], wanted["python"], libs.get("python"), env, make_runner(sub_ctx, sub_cwd), target)
+
+            if "r" in programs and "python" in programs:
+                r_dir, py_dir = Path(cwd) / "r", Path(cwd) / "python"
+                r_dir.mkdir()
+                py_dir.mkdir()
+                locked_out = _LockedWriter(ctx.stdout)
+                abort = threading.Event()
+                ctx_r = ctx.sub(stdout=locked_out, abort=abort)
+                ctx_py = ctx.sub(stdout=locked_out, abort=abort)
+                r_report = Report(report.scope)
+                py_report = Report(report.scope)
+
+                def guarded_branch(fn, sub_ctx: jobs.JobContext, sibling_ctx: jobs.JobContext, sub_cwd: str, target: Report) -> None:
+                    try:
+                        fn(sub_ctx, sub_cwd, target)
+                    except jobs.JobAborted:
+                        return
+                    except BaseException:
+                        abort.set()
+                        sibling_ctx.cancel_processes()
+                        raise
+
+                err_r = err_py = None
+                try:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        fut_r = pool.submit(guarded_branch, run_r, ctx_r, ctx_py, str(r_dir), r_report)
+                        fut_py = pool.submit(guarded_branch, run_python, ctx_py, ctx_r, str(py_dir), py_report)
+                        try:
+                            fut_r.result()
+                        except BaseException as e:
+                            err_r = e
+                        try:
+                            fut_py.result()
+                        except BaseException as e:
+                            err_py = e
+                finally:
+                    _merge_report(report, r_report, "r")
+                    _merge_report(report, py_report, "python")
+                if err_r is not None:
+                    raise err_r
+                if err_py is not None:
+                    raise err_py
+            elif "r" in programs:
+                run_r(ctx, cwd, report)
+            elif "python" in programs:
+                run_python(ctx, cwd, report)
         return "succeeded", 0
 
     def guarded(ctx: jobs.JobContext) -> tuple[JobStatus, int | None]:
@@ -731,17 +796,59 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] |
                              request=req_meta, worker=guarded, finish=finish)
 
 
+class _LockedWriter:
+    """Thread-safe write proxy around a job's log stream for concurrent R/Python installation."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._lock = threading.Lock()
+        self.name = getattr(stream, "name", None)
+
+    def write(self, data: bytes) -> int:
+        with self._lock:
+            return self._stream.write(data)
+
+    def flush(self) -> None:
+        with self._lock:
+            if hasattr(self._stream, "flush"):
+                self._stream.flush()
+
+
+def _merge_report(dest: Report, src: Report, lang: Language) -> None:
+    if src.libs[lang] is not None:
+        dest.libs[lang] = src.libs[lang]
+    dest.installed[lang].update(src.installed[lang])
+    dest.already[lang].extend(src.already[lang])
+    dest.unavailable.extend(src.unavailable)
+    if lang == "r":
+        dest.github.update(src.github)
+
+
 def _run(ctx: jobs.JobContext, argv: list[str], cwd: str, env: dict[str, str]) -> tuple[int, str]:
-    """Run an installer's command, its output going to the job's log as it comes."""
-    start = ctx.stdout.tell()
-    with ctx.process(argv, cwd=cwd, env=env | {"PWD": cwd}, stdin=subprocess.DEVNULL, stdout=ctx.stdout, stderr=subprocess.STDOUT) as proc:
-        while proc.poll() is None and not ctx.stop_status():
+    """Run an installer's command, streaming its output to the job's log while capturing only its own output."""
+    chunks: list[bytes] = []
+
+    def drain(pipe) -> None:
+        read = getattr(pipe, "read1", pipe.read)
+        try:
+            for chunk in iter(lambda: read(4096), b""):
+                chunks.append(chunk)
+                ctx.stdout.write(chunk)
+        finally:
+            pipe.close()
+
+    with ctx.process(argv, cwd=cwd, env=env | {"PWD": cwd}, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        reader = threading.Thread(target=drain, args=(proc.stdout,), daemon=True)
+        reader.start()
+        while proc.poll() is None and not ctx.stop_status() and not ctx.aborted():
             try:
                 proc.wait(timeout=min(0.2, max(0.01, ctx.remaining())))
             except subprocess.TimeoutExpired:
                 pass
+    reader.join(timeout=5)
     if status := ctx.stop_status():
         raise jobs.JobStopped(status)
-    with open(ctx.stdout.name, "rb") as log:
-        log.seek(start)
-        return proc.returncode, log.read().decode("utf-8", errors="replace")
+    if ctx.aborted():
+        raise jobs.JobAborted()
+    return proc.returncode, b"".join(chunks).decode("utf-8", errors="replace")

@@ -40,6 +40,7 @@ from .schemas.jobs import Job, JobEvent, JobOwner, JobStatus, JobType
 
 log = logging.getLogger("reprocrowd.jobs")
 _procs: dict[str, subprocess.Popen | None] = {}  # present even between steps
+_active_procs: dict[str, set[subprocess.Popen]] = {}  # all concurrent children per live job
 _cancelled: set[str] = set()
 _interrupted: set[str] = set()  # ended by stop_all
 _closing: set[str] = set()  # records of jobs the service died under, being closed as interrupted by load()
@@ -284,10 +285,12 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
                 failure = ApiError(502, "job_start_failed", f"could not start {argv[0]}: {e}", {"job": jid})
             else:
                 _procs[_key(pkg, jid)] = proc
+                _active_procs[_key(pkg, jid)] = {proc}
                 try:
                     save(pkg, job)
                 except Exception as e:  # no watcher will end it: stop it below, outside the guard (_kill takes it)
                     _procs.pop(_key(pkg, jid), None)
+                    _active_procs.pop(_key(pkg, jid), None)
                     out.close(), err.close()
                     orphan, failure = proc, e
     if failure is not None:
@@ -359,6 +362,7 @@ def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s
                     job.error = f"could not start run {idx}: {e}"
                     break
                 _procs[key] = proc
+                _active_procs[key] = {proc}
             status, code = wait_one(proc, rem)
 
         out.close(), err.close()
@@ -462,6 +466,7 @@ def _settle(pkg: Package, key: str, job: Job) -> None:
         with _guard:
             _unclaim(key)  # after the last record: whoever finds the slot free finds the outcome
             _procs.pop(key, None)
+            _active_procs.pop(key, None)
             _cancelled.discard(key)
             _interrupted.discard(key)
             _finishing.discard(key)
@@ -473,13 +478,24 @@ class JobStopped(Exception):
         self.status = status
 
 
+class JobAborted(Exception):
+    """Raised in a sibling worker when another concurrent repeat already failed."""
+
+
 class JobContext:
     """Deadline, log and subprocess lifetime shared by all the steps of one job."""
 
-    def __init__(self, key: str, deadline: float, stdout: BinaryIO):
+    def __init__(self, key: str, deadline: float, stdout: BinaryIO, *, abort: threading.Event | None = None):
         self._key = key
         self._deadline = deadline
         self.stdout = stdout
+        self._abort = abort
+        self._own_procs: set[subprocess.Popen] = set()
+
+    def sub(self, *, stdout: BinaryIO | None = None, abort: threading.Event | None = None) -> JobContext:
+        """A child view sharing the job key and deadline, with its own stdout stream and/or abort event."""
+        return JobContext(self._key, self._deadline, stdout if stdout is not None else self.stdout,
+                          abort=abort if abort is not None else self._abort)
 
     def remaining(self) -> float:
         return max(0.0, self._deadline - time.monotonic())
@@ -487,12 +503,26 @@ class JobContext:
     def stop_status(self) -> JobStatus | None:
         return _stop_status(self._key) or ("timeout" if self.remaining() <= 0 else None)
 
+    def aborted(self) -> bool:
+        return self._abort is not None and self._abort.is_set()
+
+    def cancel_processes(self) -> None:
+        """Terminate all currently running processes started through this context."""
+        with _guard:
+            procs = list(self._own_procs)
+        for proc in procs:
+            _kill_background(proc)
+
     @contextmanager
     def process(self, argv: list[str], **kwargs) -> Iterator[subprocess.Popen]:
         with _guard:
             if status := self.stop_status():
                 raise JobStopped(status)
+            if self.aborted():
+                raise JobAborted()
             proc = _spawn(argv, **kwargs)
+            _active_procs.setdefault(self._key, set()).add(proc)
+            self._own_procs.add(proc)
             _procs[self._key] = proc
         try:
             yield proc
@@ -501,7 +531,12 @@ class JobContext:
                 _kill(proc)
             finally:
                 with _guard:
-                    _procs[self._key] = None
+                    self._own_procs.discard(proc)
+                    active = _active_procs.get(self._key)
+                    if active is not None:
+                        active.discard(proc)
+                    if self._key in _procs:
+                        _procs[self._key] = next(iter(active), None) if active else None
 
     def run(self, argv: list[str], *, timeout: float, input: bytes | None = None,
             check: bool = False, **kwargs) -> subprocess.CompletedProcess:
@@ -509,15 +544,19 @@ class JobContext:
         with self.process(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs) as proc:
             if os.name == "nt":  # wait for the program, not for pipes a process it left behind holds open
                 try:
-                    # stop: a cancel or shutdown only; the job's deadline is in the timeout, as on POSIX (TimeoutExpired)
+                    # stop: a cancel, shutdown or sibling abort; the job's deadline is in the timeout, as on POSIX (TimeoutExpired)
                     stdout, stderr = sandbox.communicate(proc, input, timeout=min(timeout, self.remaining()),
-                                                         stop=lambda: _stop_status(self._key) is not None)
+                                                         stop=lambda: _stop_status(self._key) is not None or self.aborted())
                 except sandbox.Stopped:
-                    raise JobStopped(_stop_status(self._key) or "cancelled") from None
+                    if status := _stop_status(self._key):
+                        raise JobStopped(status) from None
+                    raise JobAborted() from None
             else:
                 stdout, stderr = proc.communicate(input, timeout=min(timeout, self.remaining()))
         if status := self.stop_status():
             raise JobStopped(status)
+        if self.aborted():
+            raise JobAborted()
         result = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
         if check:
             result.check_returncode()
@@ -528,6 +567,7 @@ def start_custom(
     pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str, timeout_s: int, events_format: str,
     profile: str | None, request: dict[str, Any], worker: Callable[[JobContext], tuple[JobStatus, int | None]],
     finish: Callable[[Job], BaseModel | None], prepare: Callable[[], None] | None = None,
+    cleanup: Callable[[], None] | None = None,
 ) -> Job:
     """Run a multi-step worker under the package job reservation. ``prepare`` (a sync, a snapshot, a commit: slow in a large
     package) runs on the worker's thread too, under the package lock and before the timeout starts. A job cancelled or
@@ -537,21 +577,40 @@ def start_custom(
               created_at=datetime.now(timezone.utc), stdout=f"jobs/{jid}/stdout.log",
               stderr=f"jobs/{jid}/stderr.log", events_format=events_format, owner=_owner())
     key = _key(pkg, jid)
+    failure: BaseException | None = None
     with locks.package_lock(pkg.root), _guard:
         if any(k.startswith(f"{pkg.root}::") for k in _procs):
-            raise conflict("job_running", "another job is running in this package")
-        _claim(pkg, key)
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
-            pkg.path(job.stdout).touch()
-            pkg.path(job.stderr).touch()
-            save(pkg, job)
-        except BaseException:
-            _unclaim(key)
-            raise
-        _procs[key] = None
+            failure = conflict("job_running", "another job is running in this package")
+        else:
+            try:
+                _claim(pkg, key)
+            except BaseException as e:
+                failure = e
+        if failure is None:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "stdin.txt").write_text(stdin, encoding="utf-8")
+                pkg.path(job.stdout).touch()
+                pkg.path(job.stderr).touch()
+                save(pkg, job)
+            except BaseException as e:
+                _unclaim(key)
+                failure = e
+            else:
+                _procs[key] = None
+                _active_procs[key] = set()
+    if failure is not None:
+        if cleanup is not None:
+            cleanup()
+        raise failure
     _close_orphans(pkg, jid)
+
+    def _run_cleanup() -> None:
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception:
+                log.exception("job %s: cleanup failed", jid)
 
     def watch() -> None:
         if prepare is not None:
@@ -572,6 +631,7 @@ def start_custom(
             if stopped or error:
                 job.status = stopped or "failed"
                 job.error = None if stopped else f"could not prepare: {error}"
+                _run_cleanup()
                 _settle(pkg, key, job)
                 return
         started = time.monotonic()
@@ -584,8 +644,11 @@ def start_custom(
             log.exception("job %s: worker failed", jid)
             job.status, job.error = "failed", f"{e.__class__.__name__}: {e}"
         finally:
-            _finish(key, job, started, finish)
-            _settle(pkg, key, job)
+            try:
+                _finish(key, job, started, finish)
+            finally:
+                _run_cleanup()
+                _settle(pkg, key, job)
 
     initial = job.model_copy()
     threading.Thread(target=copy_context().run, args=(watch,), daemon=True).start()
@@ -599,12 +662,20 @@ def stop_all(grace: float = KILL_GRACE_S, settle: float = 3) -> None:
     with _guard:
         procs = dict(_procs)
         _interrupted.update(procs.keys() - _finishing)
+        to_kill: list[subprocess.Popen] = []
+        seen: set[int] = set()
+        for key, proc in procs.items():
+            if key not in _interrupted:
+                continue
+            for p in (*_active_procs.get(key, ()), *([proc] if proc is not None else ())):
+                if id(p) not in seen:
+                    seen.add(id(p))
+                    to_kill.append(p)
     if not procs:
         return
     log.info("stopping %d running job(s)", len(procs))
-    for key, proc in procs.items():
-        if proc is not None and key in _interrupted:
-            _kill_background(proc, grace)
+    for proc in to_kill:
+        _kill_background(proc, grace)
     end = time.monotonic() + grace + settle
     while time.monotonic() < end:
         with _guard:
@@ -625,8 +696,11 @@ def cancel(pkg: Package, jid: str) -> Job:
         if job.status != "running" or key not in _procs or key in _finishing:
             raise conflict("job_finished", f"{jid} is not running (status {job.status})")
         _cancelled.add(key)
-    if proc is not None:
-        _kill_background(proc)
+        to_kill = list(_active_procs.get(key, ()))
+        if proc is not None and proc not in to_kill:
+            to_kill.append(proc)
+    for p in to_kill:
+        _kill_background(p)
     return job
 
 

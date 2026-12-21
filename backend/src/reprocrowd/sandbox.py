@@ -701,6 +701,23 @@ def kill_process_tree(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
                 group = None
         except ProcessLookupError:
             pass
+    else:
+        # Fast path: when the leader is already reaped and neither its process group nor pid exists,
+        # avoid spawning `ps -axo`.
+        group_gone = False
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            group_gone = True
+        except PermissionError:
+            pass
+        if group_gone:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                pass
     targets = {pid}
     detached: set[int] = set()
     processes = _processes()

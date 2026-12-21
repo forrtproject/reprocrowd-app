@@ -12,9 +12,13 @@ other track's report and other_track.json when those badges change; nothing else
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import shutil
+import stat
+import tempfile
 import threading
 from pathlib import Path
 from typing import Literal
@@ -97,17 +101,19 @@ def read(root: Path) -> PaperFile | None:
         return None
 
 
-def _registered(root: Path) -> Package | None:
-    root = root.resolve()
-    return next((p for p in Registry().list() if p.root.resolve() == root), None)
+def _registered(root: Path, by_root: dict[Path, Package] | None = None) -> Package | None:
+    resolved = root.resolve()
+    if by_root is not None:
+        return by_root.get(resolved)
+    return next((p for p in Registry().list() if p.root.resolve() == resolved), None)
 
 
-def _track_package(paper: PaperFile, paper_root: Path, track: str) -> Package | None:
+def _track_package(paper: PaperFile, paper_root: Path, track: str, by_root: dict[Path, Package] | None = None) -> Package | None:
     """The registered package the paper lists for this track, if it is one of that track."""
     folder = paper.folder(paper_root, track)
     if folder is None or folder.resolve() != folder or not (folder / MANIFEST).is_file():
         return None
-    pkg = _registered(folder)
+    pkg = _registered(folder, by_root)
     try:
         return pkg if pkg is not None and pkg.load().reprocrowd.track == track else None
     except (ApiError, OSError, ValueError):
@@ -125,8 +131,8 @@ def _edited(pkg: Package, m) -> str | None:
     return None
 
 
-def result(pkg: Package) -> TrackResult:
-    """What a package records now. Read-only; never raises for a stale or incomplete package."""
+def _result(pkg: Package) -> tuple[TrackResult, Comparison | None, PackageVerdict | None]:
+    """What a package records now, plus the verified comparison/verdict when current. Never raises for stale/incomplete."""
     m = pkg.load()
     track = m.reprocrowd.track
     if track not in TRACKS:
@@ -137,12 +143,14 @@ def result(pkg: Package) -> TrackResult:
         return str(p) if p.is_file() else None
 
     reason = None
+    cmp: Comparison | None = None
+    v: PackageVerdict | None = None
     if m.get("report") is None or existing(report.REPORT) is None:
         reason = "there is no report yet"
     else:
         try:
             reason = _edited(pkg, m)
-            report.recorded(pkg)
+            cmp, v = report.recorded(pkg)
         except ApiError as e:
             reason = reason or e.message
         except Exception as e:  # a lookup never fails because of the package it looks at
@@ -156,11 +164,17 @@ def result(pkg: Package) -> TrackResult:
             log.warning("descriptive check of %s unreadable", pkg.id, exc_info=True)
             stale = True
         desc = None if stale else existing(descriptive.FILE)
-    return TrackResult(id=pkg.id, path=str(pkg.root), track=track, current=reason is None, stale_reason=reason,
-                       report=existing(report.REPORT), comparison=existing(report.COMPARISON),
-                       verdict=existing(verdict.FILE) if track == "original_code" else None,
-                       descriptive=desc,
-                       descriptive_stale=track == "original_code" and desc is None and existing(descriptive.FILE) is not None)
+    tr = TrackResult(id=pkg.id, path=str(pkg.root), track=track, current=reason is None, stale_reason=reason,
+                     report=existing(report.REPORT), comparison=existing(report.COMPARISON),
+                     verdict=existing(verdict.FILE) if track == "original_code" else None,
+                     descriptive=desc,
+                     descriptive_stale=track == "original_code" and desc is None and existing(descriptive.FILE) is not None)
+    return tr, (cmp if reason is None else None), (v if reason is None else None)
+
+
+def result(pkg: Package) -> TrackResult:
+    """What a package records now. Read-only; never raises for a stale or incomplete package."""
+    return _result(pkg)[0]
 
 
 def _sibling(pkg: Package) -> Package | None:
@@ -423,7 +437,278 @@ def linked_root(pkg: Package, track: Track | None) -> str | None:
     return None
 
 
-def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None) -> CheckResult:
+def _is_link(path: Path, st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or os.path.isjunction(path)
+
+
+def _link_free_regular(pkg: Package, rel: str, *, require_single_link: bool = True) -> Path | None:
+    """Return resolved path when ``pkg.path(rel)`` is a link-free regular file inside ``pkg.root``."""
+    root = pkg.root.resolve()
+    try:
+        p = pkg.path(rel)
+    except ApiError:
+        return None
+    parts = p.relative_to(pkg.root).parts
+    cur = root
+    for part in parts[:-1]:
+        cur = cur / part
+        try:
+            st = cur.lstat()
+        except OSError:
+            return None
+        if _is_link(cur, st) or not stat.S_ISDIR(st.st_mode):
+            return None
+    target = cur / parts[-1]
+    try:
+        st = target.lstat()
+    except OSError:
+        return None
+    if _is_link(target, st) or not stat.S_ISREG(st.st_mode):
+        return None
+    if require_single_link and st.st_nlink != 1:
+        return None
+    try:
+        resolved = target.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root):
+        return None
+    return resolved
+
+
+def _link_free_dir(root: Path, rel_dir: str) -> Path | None:
+    """Return path when ``root / rel_dir`` (and every existing component under ``root``) is a link-free directory."""
+    root_resolved = root.resolve()
+    cur = root_resolved
+    for part in Path(rel_dir).parts:
+        cur = cur / part
+        if os.path.lexists(cur):
+            try:
+                st = cur.lstat()
+            except OSError:
+                return None
+            if _is_link(cur, st) or not stat.S_ISDIR(st.st_mode):
+                return None
+    try:
+        resolved = cur.resolve()
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root_resolved):
+        return None
+    return cur
+
+
+def _read_regular_bytes(path: Path, *, require_single_link: bool = True) -> bytes | None:
+    """Read bytes from an already-validated regular file without following a trailing symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (require_single_link and st.st_nlink != 1):
+            return None
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            return f.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _copy_verified_atomic(src_path: Path, dest_dir: Path, dest_path: Path, expected_hash: str, label: str) -> None:
+    """Copy a validated regular file atomically into ``dest_dir`` and verify SHA-256 before moving into place."""
+    if os.path.lexists(dest_path):
+        raise conflict("package_invalid", f"destination path {dest_path.name} already exists or is a link")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        src_fd = os.open(src_path, flags)
+    except OSError as e:
+        raise conflict("package_invalid", f"{label} is not a readable regular file") from e
+    tmp_path: Path | None = None
+    try:
+        st = os.fstat(src_fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise conflict("package_invalid", f"{label} is not a regular single-link file")
+        dst_fd, tmp_name = tempfile.mkstemp(dir=dest_dir, prefix=f".{dest_path.name}.")
+        tmp_path = Path(tmp_name)
+        h = hashlib.sha256()
+        with os.fdopen(src_fd, "rb") as src, os.fdopen(dst_fd, "wb") as dst:
+            src_fd = -1
+            for chunk in iter(lambda: src.read(1 << 20), b""):
+                h.update(chunk)
+                dst.write(chunk)
+        if f"sha256:{h.hexdigest()}" != expected_hash:
+            raise conflict("package_invalid", f"{label} changed while copying")
+        if os.path.lexists(dest_path):
+            raise conflict("package_invalid", f"destination path {dest_path.name} appeared while copying")
+        os.replace(tmp_path, dest_path)
+        tmp_path = None
+    finally:
+        if src_fd >= 0:
+            os.close(src_fd)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = None,
+                      copy_extractions: bool = True) -> tuple[list, list]:
+    """Copy already-checked/converted fulltexts and parsed extractions from this paper's other track so Docling/GROBID
+    conversion, JATS download, and document parsing run once per paper instead of twice."""
+    from . import extractions
+    from .schemas.document import Document
+    from .schemas.manifest import ConvertedOrigin, ExtractionMeta, unsafe_parts
+
+    src_pkg = _sibling(dst_pkg)
+    if src_pkg is None:
+        raise not_found("sibling", dst_pkg.id)
+    versions.ensure_writable(dst_pkg.root)
+    first, second = sorted((src_pkg, dst_pkg), key=lambda p: str(p.root.resolve()))
+    with first.locked(), second.locked():
+        src_m = src_pkg.load()
+        src_fts = {r.name: r for r in src_m.by_kind("fulltext")}
+        if fulltext_names is not None:
+            missing = [n for n in fulltext_names if n not in src_fts]
+            if missing:
+                raise not_found("full text", missing[0])
+            requested_names = list(fulltext_names)
+        else:
+            requested_names = [r.name for r in src_m.by_kind("fulltext")]
+
+        # Transitively include conversion ancestors in topological order so ConvertedOrigin.source always remaps.
+        selected: list = []
+        seen_selected: set[str] = set()
+
+        def include_with_ancestors(name: str, stack: set[str]) -> None:
+            if name in stack:
+                raise conflict("package_invalid", f"cyclic conversion provenance for {name} in {src_pkg.id}")
+            if name in seen_selected:
+                return
+            r = src_fts.get(name)
+            if r is None:
+                raise conflict("package_invalid", f"conversion source {name} is missing in {src_pkg.id}")
+            if isinstance(r.reprocrowd.origin, ConvertedOrigin):
+                include_with_ancestors(r.reprocrowd.origin.source, stack | {name})
+            seen_selected.add(name)
+            selected.append(r)
+
+        for name in requested_names:
+            include_with_ancestors(name, set())
+
+        # Validate every selected source fulltext before touching the destination package.
+        validated_sources: list[tuple[object, Path, str]] = []
+        for r in selected:
+            src_path = _link_free_regular(src_pkg, r.path, require_single_link=True)
+            if src_path is None:
+                raise conflict("package_invalid", f"{r.path} in {src_pkg.id} is missing or not a regular file")
+            basename = Path(r.path).name
+            if not basename or basename in (".", "..") or "/" in basename or "\\" in basename or unsafe_parts([basename]):
+                raise conflict("package_invalid", f"{r.path} in {src_pkg.id} has an invalid filename")
+            if f"sha256:{sha256_file(src_path)}" != r.hash:
+                raise conflict("package_invalid", f"{r.path} in {src_pkg.id} is missing or changed")
+            validated_sources.append((r, src_path, basename))
+
+        # Validate every eligible source parse extraction before touching the destination package.
+        verified_extractions: list[tuple[object, Document]] = []
+        if copy_extractions:
+            for ex in src_m.by_kind("extraction"):
+                if ex.reprocrowd.method != "parse" or not ex.reprocrowd.fulltexts:
+                    continue
+                if not all(n in seen_selected for n in ex.reprocrowd.fulltexts):
+                    continue
+                ex_src_path = _link_free_regular(src_pkg, ex.path, require_single_link=True)
+                if ex_src_path is None:
+                    raise conflict("package_invalid", f"{ex.path} in {src_pkg.id} is missing or not a regular file")
+                ex_raw = _read_regular_bytes(ex_src_path, require_single_link=True)
+                if ex_raw is None or f"sha256:{hashlib.sha256(ex_raw).hexdigest()}" != ex.hash:
+                    raise conflict("package_invalid", f"{ex.path} in {src_pkg.id} changed since it was recorded")
+                try:
+                    doc = Document.model_validate_json(ex_raw)
+                except ValueError as e:
+                    raise conflict("package_invalid", f"{ex.path} in {src_pkg.id} is not a valid extraction: {e}") from e
+                if doc.source.method != "parse" or doc.source.fulltexts != ex.reprocrowd.fulltexts:
+                    raise conflict("package_invalid", f"{ex.path} in {src_pkg.id} does not match its recorded parse provenance")
+                verified_extractions.append((ex, doc))
+
+        name_map: dict[str, str] = {}
+        copied_fts = []
+        created_files: list[Path] = []
+        try:
+            with dst_pkg.edit() as dst_m:
+                for r, src_path, basename in validated_sources:
+                    dup = next((x for x in dst_m.by_kind("fulltext") if x.hash == r.hash), None)
+                    if dup is not None:
+                        dup_path = _link_free_regular(dst_pkg, dup.path, require_single_link=True)
+                        if dup_path is None or f"sha256:{sha256_file(dup_path)}" != dup.hash:
+                            raise conflict("package_invalid", f"{dup.path} in {dst_pkg.id} is missing or changed")
+                        name_map[r.name] = dup.name
+                        copied_fts.append(dup)
+                        continue
+                    fulltext_dir = _link_free_dir(dst_pkg.root, "fulltext")
+                    if fulltext_dir is None:
+                        raise conflict("package_invalid", f"fulltext directory in {dst_pkg.id} is not a regular directory")
+                    fulltext_dir.mkdir(parents=True, exist_ok=True)
+                    fulltext_dir = _link_free_dir(dst_pkg.root, "fulltext")
+                    if fulltext_dir is None:
+                        raise conflict("package_invalid", f"fulltext directory in {dst_pkg.id} is not a regular directory")
+                    rel = dst_pkg.free_path(f"fulltext/{basename}")
+                    dest_path = dst_pkg.path(rel)
+                    if dest_path.parent.resolve() != fulltext_dir.resolve() or os.path.lexists(dest_path):
+                        raise conflict("package_invalid", f"{rel} in {dst_pkg.id} is not a valid destination path")
+                    _copy_verified_atomic(src_path, fulltext_dir, dest_path, r.hash, f"{r.path} in {src_pkg.id}")
+                    created_files.append(dest_path)
+                    rname = Package.free_name(dst_m, r.name)
+                    meta = r.reprocrowd.model_copy(deep=True, update={"added_at": now()})
+                    if isinstance(meta.origin, ConvertedOrigin):
+                        if meta.origin.source not in name_map:
+                            raise conflict("package_invalid", f"conversion source {meta.origin.source} could not be mapped")
+                        meta.origin = meta.origin.model_copy(update={"source": name_map[meta.origin.source]})
+                    described = dst_pkg.describe(rname, rel, type=r.type, format=r.format,
+                                                 mediatype=r.mediatype, meta=meta)
+                    if described.hash != r.hash:
+                        raise conflict("package_invalid", f"{rel} in {dst_pkg.id} changed after copying")
+                    copied = dst_pkg.put(dst_m, described)
+                    name_map[r.name] = copied.name
+                    copied_fts.append(copied)
+        except BaseException:
+            for p in created_files:
+                p.unlink(missing_ok=True)
+            raise
+
+        copied_exs = []
+        if verified_extractions:
+            for ex, doc in verified_extractions:
+                mapped_fts = [name_map[n] for n in ex.reprocrowd.fulltexts]
+                if mapped_fts != doc.source.fulltexts:
+                    doc = doc.model_copy(update={"source": doc.source.model_copy(update={"fulltexts": mapped_fts})})
+                expected_bytes = dump_json(doc)
+                dst_m = dst_pkg.load()
+                existing = dst_m.get(ex.name)
+                if existing is not None and existing.reprocrowd.kind == "extraction":
+                    ex_dst_path = _link_free_regular(dst_pkg, existing.path, require_single_link=True)
+                    if ex_dst_path is None:
+                        raise conflict("package_invalid", f"{existing.path} in {dst_pkg.id} is missing or not a regular file")
+                    dst_raw = _read_regular_bytes(ex_dst_path, require_single_link=True)
+                    if dst_raw is None or f"sha256:{hashlib.sha256(dst_raw).hexdigest()}" != existing.hash:
+                        raise conflict("package_invalid", f"{existing.path} in {dst_pkg.id} changed since it was recorded")
+                    if dst_raw == expected_bytes:
+                        copied_exs.append(existing)
+                        continue
+                ex_dir = _link_free_dir(dst_pkg.root, "extractions")
+                if ex_dir is None:
+                    raise conflict("package_invalid", f"extractions directory in {dst_pkg.id} is not a regular directory")
+                ex_name = ex.name if existing is None else Package.free_name(dst_m, ex.name)
+                dest_ex_path = dst_pkg.path(dst_pkg.free_path(f"extractions/{ex_name}.json"))
+                if os.path.lexists(dest_ex_path):
+                    raise conflict("package_invalid", f"{dest_ex_path.name} in {dst_pkg.id} is a symbolic link")
+                meta = ExtractionMeta(added_at=now(), method="parse", fulltexts=mapped_fts)
+                copied_exs.append(extractions._store(dst_pkg, ex_name, doc, meta, replace=False))
+        return copied_fts, copied_exs
+
+
+def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
+           *, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> CheckResult:
     # Never request a comparison or generate a report here. Either would reveal a blinded first attempt.
     from . import original_code, recreation
 
@@ -439,7 +724,7 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         if not selected:
             return CheckResult(status="skipped")
         try:
-            c = descriptive.build_context(pkg).coverage  # same local eligibility checks as preview, no provider
+            complete, omitted_count = descriptive.check_eligibility(pkg)  # same local eligibility checks as preview, no provider
         except ApiError as e:
             if e.code != "descriptive_inputs_missing":
                 raise
@@ -450,7 +735,7 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
                                    detail="Add or select readable author scripts." + e.message.removeprefix(prefix))
             return CheckResult(status="blocked", detail="Add readable paper text or parse the article.")
         return CheckResult(status="ready", detail="Review the sources and choose a model to start.",
-                           coverage=None if c.complete else f"Partial coverage with default limits. Scripts omitted: {len(c.omitted)}.")
+                           coverage=None if complete else f"Partial coverage with default limits. Scripts omitted: {omitted_count}.")
 
     if state and state.status == "running":
         return CheckResult(status="running", detail=state.stage)
@@ -460,16 +745,16 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         from . import coverage
 
         frozen = ResultsSchema.model_validate(pkg.read_json("results_schema.json"))
-        cmp = versions.read("comparison", pkg.read_json(report.COMPARISON)) if record.comparison else None
+        cur_cmp = cmp if cmp is not None else (versions.read("comparison", pkg.read_json(report.COMPARISON)) if record.comparison else None)
         shown = None
         if kind == "computational":
-            shown = PackageVerdict.model_validate(pkg.read_json(verdict.FILE))
+            shown = v if v is not None else PackageVerdict.model_validate(pkg.read_json(verdict.FILE))
             status = {"blocked": "blocked", "stale_or_invalid": "stale"}.get(shown.package_status, "completed")
             badge = badges.computational(shown)
             check = CheckResult(status=status, badge=badge, evidence=record.report, detail=badge.line)
         else:
-            check = CheckResult(status="completed", badge=badges.recreation(cmp), evidence=record.report)
-        scope = coverage.build(frozen, cmp, shown)
+            check = CheckResult(status="completed", badge=badges.recreation(cur_cmp), evidence=record.report)
+        scope = coverage.build(frozen, cur_cmp, shown)
         omitted = f"{scope.left_out} left out" if scope.recorded else "earlier selection not recorded"
         check.coverage = f"{scope.selected} selected · {omitted} · {scope.unchecked_count} unchecked"
         return check
@@ -527,11 +812,12 @@ def _stopped(state: AutomationState) -> CheckResult:
     return CheckResult(status=state.status, detail=f"{why} {then}".strip())
 
 
-def _status(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None) -> CheckResult:
+def _status(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
+            *, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> CheckResult:
     from . import attempts
 
     try:
-        check = _check(pkg, record, kind, selected, state)
+        check = _check(pkg, record, kind, selected, state, cmp=cmp, v=v)
         if kind == "recreation" and (history := attempts.summarize(pkg)):
             check.attempts = history.headline
             if history.stage == "first" and check.status in ("ready", "in_progress"):
@@ -585,11 +871,12 @@ def summary(root: Path) -> PaperSummary:
     packages: dict[Track, TrackResult | None] = {}
     checks = {}
     folders = {}
+    by_root = {p.root.resolve(): p for p in Registry().list()}
     for track in TRACKS:
         folder = paper.folder(root, track)
         if folder and folder.resolve() == folder:
             folders[track] = str(folder)
-        pkg = _registered(folder) if track in folders else None
+        pkg = _registered(folder, by_root) if track in folders else None
         kinds = [k for k, t in CHECKS.items() if t == track]
         version = versions.check(pkg.root) if pkg and pkg.root.is_dir() else None
         if version and version.access in ("newer", "unsupported") and pkg.summary()["track"] == track:
@@ -597,7 +884,7 @@ def summary(root: Path) -> PaperSummary:
             for kind in kinds:
                 checks[kind] = CheckResult(status="blocked", detail=version.message)
             continue
-        if not pkg or not _track_package(paper, root, track):
+        if not pkg or not _track_package(paper, root, track, by_root):
             packages[track] = None
             for kind in kinds:
                 checks[kind] = CheckResult(status="blocked", detail=f"No registered {track} package. Open its folder from the library.")
@@ -610,9 +897,10 @@ def summary(root: Path) -> PaperSummary:
                 scripts = sum(r.reprocrowd.used and recreation.author_code(r) for r in m.by_kind("input"))
             else:
                 data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
-            packages[track] = record = result(pkg)
+            record, cur_cmp, cur_v = _result(pkg)
+            packages[track] = record
             for kind in kinds:
-                check = _status(pkg, record, kind, kind in (selected or ()), state)
+                check = _status(pkg, record, kind, kind in (selected or ()), state, cmp=cur_cmp, v=cur_v)
                 if version and version.access == "read_only":
                     if check.status in ("completed", "stale", "blocked") and (check.evidence or check.status == "stale"):
                         check.detail = f"Read-only. {check.detail}".strip()

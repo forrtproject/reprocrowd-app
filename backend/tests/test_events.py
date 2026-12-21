@@ -103,3 +103,93 @@ def test_agy_malformed_event_names_are_log_lines(tmp_path):
     log = tmp_path / "out.jsonl"
     log.write_text('{"event":["result"],"result":{}}\n{"event":{"x":1}}\n')
     assert [e.kind for e in read_events(log, "agy-stream-json")] == ["log", "log"]
+
+
+def test_read_events_incremental_cache_seeks_and_resets_on_overwrite(tmp_path, monkeypatch):
+    from pathlib import Path
+    from reprocrowd import events
+
+    events.clear_event_cache()
+    log = tmp_path / "stdout.log"
+    log.write_text("line 1\nline 2\n")
+
+    ev1 = events.read_events(log, "text", after=0, final=False)
+    assert [(e.seq, e.text) for e in ev1] == [(1, "line 1"), (2, "line 2")]
+
+    # Unchanged file hits memory cache without opening the file.
+    opens = 0
+    real_open = Path.open
+
+    def counting_open(self, *a, **kw):
+        nonlocal opens
+        if self == log:
+            opens += 1
+        return real_open(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", counting_open)
+    assert events.read_events(log, "text", after=2, final=False) == []
+    assert opens == 0
+
+    # Appending lines resumes from cached byte offset without re-parsing line 1 / line 2.
+    parsed: list[str] = []
+    real_parse_text = events.PARSERS["text"]
+
+    def spy_parse(line: str):
+        parsed.append(line)
+        return real_parse_text(line)
+
+    # Clear cache first so the cached EventReader picks up spy_parse, then verify line 1..2 parsed once.
+    events.clear_event_cache()
+    monkeypatch.setitem(events.PARSERS, "text", spy_parse)
+    assert [(e.seq, e.text) for e in events.read_events(log, "text", after=0, final=False)] == [(1, "line 1"), (2, "line 2")]
+    assert parsed == ["line 1", "line 2"]
+    parsed.clear()
+
+    with real_open(log, "a") as f:
+        f.write("line 3\nline 4\n")
+    ev2 = events.read_events(log, "text", after=2, final=False)
+    assert [(e.seq, e.text) for e in ev2] == [(3, "line 3"), (4, "line 4")]
+    assert parsed == ["line 3", "line 4"]
+
+    # In-place overwrite with different content (larger size, changed tail) invalidates cache and re-reads cleanly.
+    parsed.clear()
+    log.write_text("replaced A\nreplaced B\nreplaced C\n")
+    ev3 = events.read_events(log, "text", after=0, final=True)
+    assert [(e.seq, e.text) for e in ev3] == [(1, "replaced A"), (2, "replaced B"), (3, "replaced C")]
+
+    # Final flush of an unterminated trailing line followed by an append re-reads cleanly.
+    log.write_text("part1")
+    assert [(e.seq, e.text) for e in events.read_events(log, "text", after=0, final=True)] == [(1, "part1")]
+    with real_open(log, "a") as f:
+        f.write("-continued\nline2\n")
+    assert [(e.seq, e.text) for e in events.read_events(log, "text", after=0, final=True)] == [(1, "part1-continued"), (2, "line2")]
+
+
+def test_read_events_invalidates_on_same_size_overwrite_preserving_tail(tmp_path):
+    """P2 #11: same-size in-place rewrite preserving the last 64 bytes with a changed mtime returns fresh events."""
+    import os
+    from reprocrowd import events
+
+    events.clear_event_cache()
+    log = tmp_path / "stdout.log"
+    shared_tail = "tail-" + ("x" * 70) + "\n"
+    assert len(shared_tail.encode()) > 64
+    old_content = "HEAD_OLD_1\n" + shared_tail
+    new_content = "HEAD_NEW_2\n" + shared_tail
+    assert len(old_content.encode()) == len(new_content.encode())
+
+    log.write_text(old_content)
+    ev1 = events.read_events(log, "text", after=0, final=False)
+    assert [(e.seq, e.text) for e in ev1] == [(1, "HEAD_OLD_1"), (2, shared_tail.strip())]
+
+    # Rewrite in place keeping the same inode, exact same byte size, and identical final 64+ bytes, with a new mtime.
+    st_before = log.stat()
+    with log.open("r+b") as f:
+        f.seek(0)
+        f.write(new_content.encode())
+    os.utime(log, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000_000))
+    assert log.stat().st_ino == st_before.st_ino and log.stat().st_size == st_before.st_size
+
+    ev2 = events.read_events(log, "text", after=0, final=False)
+    assert [(e.seq, e.text) for e in ev2] == [(1, "HEAD_NEW_2"), (2, shared_tail.strip())]
+

@@ -210,9 +210,9 @@ export class InputsStep implements Step {
     this.auto = new AutomationPanel(w);
   }
 
-  pollMs = () => 1500;
+  pollMs = () => (this.auto.running ? 1500 : 10000);
 
-  /** Only while the automated workflow runs. */
+  /** Fast while the automated workflow runs; slower when idle so CLI-started passes still appear. */
   poll() {
     return this.auto.poll();
   }

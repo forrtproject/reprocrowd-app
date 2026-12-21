@@ -7,6 +7,7 @@ import subprocess
 import sys
 import zipfile
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import islice
 from pathlib import Path
@@ -48,7 +49,8 @@ def instructions(previews: dict[str, str]) -> str:
             "Read the chosen data files in the analysis, never these previews.\n" + "".join(f"- {dest} for {src}\n" for dest, src in previews.items()))
 
 
-def prepare(pkg: Package, previews: dict[str, str], *, warnings: list[str] | None = None) -> dict[str, str]:
+def prepare(pkg: Package, previews: dict[str, str], *, warnings: list[str] | None = None,
+            max_workers: int = 4) -> dict[str, str]:
     """Replace the previous selection under the package lock, even if this job needs no previews."""
     from .errors import conflict
 
@@ -61,17 +63,31 @@ def prepare(pkg: Package, previews: dict[str, str], *, warnings: list[str] | Non
     other, r_files = [], []
     for dest, src in previews.items():
         (r_files if Path(src).suffix.lower() in R else other).append((dest, src))
-    deadline = monotonic() + 2 * (R_TIMEOUT if r_files else TIMEOUT)
-    texts = dict.fromkeys(previews, SKIPPED)
-    for dest, src in other + r_files:
+    ordered = other + r_files
+    resolved: list[tuple[str, str, Path]] = []
+    for dest, src in ordered:
         path = pkg.path(src)
         if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
             raise conflict("package_invalid", "Data previews require regular input files.")
+        resolved.append((dest, src, path))
+    deadline = monotonic() + 2 * (R_TIMEOUT if r_files else TIMEOUT)
+    texts = dict.fromkeys(previews, SKIPPED)
+
+    def run_one(path: Path) -> str:
         remaining = deadline - monotonic()
-        if remaining > 0:
-            texts[dest] = describe(path, timeout=remaining)
-        if warnings is not None and texts[dest] in (TIMED_OUT, SKIPPED):
-            reason = "took too long to read" if texts[dest] == TIMED_OUT else "was skipped because preview time ran out"
+        return describe(path, timeout=remaining) if remaining > 0 else SKIPPED
+
+    if max_workers <= 1 or len(resolved) <= 1:
+        results = [run_one(path) for _, _, path in resolved]
+    else:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(resolved))) as pool:
+            futs = [pool.submit(run_one, path) for _, _, path in resolved]
+            results = [fut.result() for fut in futs]
+
+    for (dest, src, _), text in zip(resolved, results, strict=True):
+        texts[dest] = text
+        if warnings is not None and text in (TIMED_OUT, SKIPPED):
+            reason = "took too long to read" if text == TIMED_OUT else "was skipped because preview time ran out"
             warning = f"{WARNING_PREFIX}{src} {reason}."
             if warning not in warnings:
                 warnings.append(warning)

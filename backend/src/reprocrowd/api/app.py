@@ -590,6 +590,14 @@ async def add_fulltext(pkg: Pkg, request: Request, response: Response):
     return r
 
 
+@api.post("/packages/{pkg}/fulltexts:copy-sibling", tags=["fulltexts"], status_code=201, response_model=M.SiblingTextCopy,
+          summary="Copy checked/converted full texts and parsed extractions from this paper's other track",
+          responses=errors("not_found", "package_invalid", "package_read_only", "job_running"))
+def copy_sibling_fulltexts(pkg: Pkg, body: M.SiblingTextCopyRequest = Body(default_factory=M.SiblingTextCopyRequest)):
+    fts, exs = papers.copy_sibling_text(pkg, fulltext_names=body.fulltexts, copy_extractions=body.extractions)
+    return M.SiblingTextCopy(fulltexts=fts, extractions=exs)
+
+
 @api.get("/packages/{pkg}/fulltexts/{name}", tags=["fulltexts"], response_model=Resource, summary="Get a full text's resource", responses=errors("not_found"))
 def get_fulltext(pkg: Pkg, name: str):
     return fulltexts.get(pkg, name)

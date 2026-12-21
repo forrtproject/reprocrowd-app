@@ -128,3 +128,115 @@ def test_cli_document_role(monkeypatch, tmp_path):
     assert [(m, b["document_role"], up) for m, _, b, up in sent] == [
         ("POST", "supplement", False), ("POST", "codebook", True), ("POST", "article", False), ("POST", None, False), ("POST", "other", False),
         ("PATCH", "preregistration", False), ("PATCH", None, False)]
+
+
+def test_docling_adds_no_ocr_only_for_text_layer_pdfs_and_respects_explicit_flags(client, pkg, tmp_path):
+    import json
+    from reprocrowd.config import settings
+    from test_paper_export import text_pdf
+
+    recorder = tmp_path / "record_docling.py"
+    recorded = tmp_path / "argv.json"
+    recorder.write_text(
+        "import json, shutil, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(recorded)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "args = sys.argv[1:]\n"
+        "out, inp = Path(args[args.index('--output') + 1]), Path(args[-1])\n"
+        f"shutil.copy({str(FIXTURES / 'paper.docling.json')!r}, out / f'{{inp.stem}}.json')\n"
+    )
+    base_argv = [sys.executable, str(recorder), "--to", "json", "--output", "{outdir}", "{input}"]
+    P = f"/v1/packages/{pkg}"
+
+    def _multiline_pdf(lines: list[str]) -> bytes:
+        import io
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=612, height=792)
+        font = DictionaryObject({NameObject(f"/{k}"): NameObject(f"/{v}") for k, v in
+                                 {"Type": "Font", "Subtype": "Type1", "BaseFont": "Helvetica"}.items()})
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+        })
+        ops = ["BT /F1 11 Tf 36 740 Td 16 TL"]
+        for i, ln in enumerate(lines):
+            esc = ln.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            ops.append(f"({esc}) Tj" if i == 0 else f"T* ({esc}) Tj")
+        ops.append("ET")
+        content = DecodedStreamObject()
+        content.set_data("\n".join(ops).encode())
+        page.replace_contents(content)
+        buf = io.BytesIO()
+        writer.write(buf)
+        return buf.getvalue()
+
+    # 1. Substantive text-layer PDF (>=40 non-ws chars/page and >=200 avg): --no-ocr is inserted before --output.
+    digital = tmp_path / "digital.pdf"
+    substantive_lines = [
+        "Participants completed the randomized study across two sessions.",
+        "The primary treatment effect was statistically significant here,",
+        "with t(38) = 2.31, p = .026, d = 0.74 across both study cohorts.",
+        "Sensitivity analyses confirmed the same direction and magnitude.",
+        "Additional robustness models yielded virtually identical estimates.",
+    ]
+    substantive = " ".join(substantive_lines)
+    digital.write_bytes(_multiline_pdf(substantive_lines))
+    ft_digital = client.post(P + "/fulltexts", json={"path": str(digital)}).json()["name"]
+    settings().docling_argv = list(base_argv)
+    r = client.post(P + "/fulltexts", json={"source": ft_digital, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert "--no-ocr" in args and args.index("--no-ocr") < args.index("--output")
+    client.delete(f"{P}/fulltexts/{r.json()['name']}")
+
+    # 1b. Sparse text PDF (only a running header / page number, like a scanned PDF): --no-ocr is NOT added.
+    header_only = tmp_path / "header_only.pdf"
+    header_only.write_bytes(text_pdf("Journal of Empirical Methods - Page 1"))
+    ft_header = client.post(P + "/fulltexts", json={"path": str(header_only)}).json()["name"]
+    r = client.post(P + "/fulltexts", json={"source": ft_header, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert "--no-ocr" not in args
+    client.delete(f"{P}/fulltexts/{r.json()['name']}")
+
+    # 1c. Multi-page PDF where one page is sparse/scanned: _has_text_layer returns False so OCR stays enabled.
+    from reprocrowd import converters
+    from reprocrowd.formats import pdf as pdf_format
+
+    orig_page_texts = pdf_format.page_texts
+    try:
+        pdf_format.page_texts = lambda _p: [substantive, "Page 2"]
+        assert converters._has_text_layer(digital) is False
+        pdf_format.page_texts = lambda _p: ["a" * 50, "b" * 50]  # >= 40/page, but avg 50 < 200
+        assert converters._has_text_layer(digital) is False
+        pdf_format.page_texts = lambda _p: [substantive, "c" * 45]  # min >= 40, avg ~140 < 200
+        assert converters._has_text_layer(digital) is False
+        pdf_format.page_texts = lambda _p: [substantive * 2, "c" * 45]  # min 45 >= 40, avg > 200
+        assert converters._has_text_layer(digital) is True
+    finally:
+        pdf_format.page_texts = orig_page_texts
+
+    # 2. Image-only / blank-page PDF (fixture paper.pdf has no text layer): --no-ocr is NOT added.
+    ft_scan = client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.pdf")}).json()["name"]
+    r = client.post(P + "/fulltexts", json={"source": ft_scan, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert "--no-ocr" not in args
+    client.delete(f"{P}/fulltexts/{r.json()['name']}")
+
+    # 3. Explicit --ocr in config is respected on a text-layer PDF.
+    settings().docling_argv = [sys.executable, str(recorder), "--to", "json", "--ocr", "--output", "{outdir}", "{input}"]
+    r = client.post(P + "/fulltexts", json={"source": ft_digital, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert "--ocr" in args and "--no-ocr" not in args
+    client.delete(f"{P}/fulltexts/{r.json()['name']}")
+
+    # 4. Explicit --no-ocr in config is not duplicated.
+    settings().docling_argv = [sys.executable, str(recorder), "--to", "json", "--no-ocr", "--output", "{outdir}", "{input}"]
+    r = client.post(P + "/fulltexts", json={"source": ft_digital, "converter": "docling"})
+    assert r.status_code == 201, r.text
+    args = json.loads(recorded.read_text())
+    assert args.count("--no-ocr") == 1

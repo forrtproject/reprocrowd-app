@@ -6,6 +6,7 @@ import errno
 import hashlib
 import io
 import json
+import logging
 import math
 import operator
 import os
@@ -40,6 +41,7 @@ from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, C
 if TYPE_CHECKING:
     from .extractions import Passages
 
+log = logging.getLogger(__name__)
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_CELLS = 1_000_000
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
@@ -596,7 +598,8 @@ def _show(o: _Operand) -> str:
 
 def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredicateSelector | DerivedValueSelector,
                     console: Callable[[ConsoleSelection], str] | None = None, *, primary: str = "",
-                    read_artifact: Callable[[str], bytes] | None = None) -> dict[str, Any]:
+                    read_artifact: Callable[[str], bytes] | None = None,
+                    root: Path | None = None, cache: ExtractionCache | None = None) -> dict[str, Any]:
     """Each table is identified by its file and, for HTML, its zero-based index."""
     parsed = {}
 
@@ -619,8 +622,12 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
             fmt = selector.format
             if path != primary and Path(path).suffix.lower() in {".tsv", ".csv"}:
                 fmt = Path(path).suffix.lower()[1:]
-            grid = _html_grid(content, {"table_index": index}) if index is not None else _delimited(content, fmt)
-            parsed[key] = grid, _table_keys(grid, selector.header, selector.row_labels)
+            if index is not None:
+                grid = cache.get_html_grid(root, path, content, {"table_index": index}) if cache and root else _html_grid(content, {"table_index": index})
+            else:
+                grid = cache.get_delimited(root, path, content, fmt) if cache and root else _delimited(content, fmt)
+            parsed[key] = grid, (cache.get_table_keys(root, path, fmt if index is None else f"html:{index}", grid, selector.header, selector.row_labels)
+                                 if cache and root else _table_keys(grid, selector.header, selector.row_labels))
         grid, keys = parsed[key]
         return _cell_token(grid, cell.row, cell.col, keys, selector.header, seen.setdefault(key, set()) if seen is not None else None)
 
@@ -746,10 +753,12 @@ def _json_decimal(raw: str) -> float | str:
     return value if Decimal(repr(value)) == Decimal(raw) else raw
 
 
-def _pointer(data: bytes, pointer: Any) -> dict[str, Any]:
+def _pointer(data: bytes, pointer: Any, *, root: Path | None = None, relative: str = "",
+             cache: ExtractionCache | None = None) -> dict[str, Any]:
     if not isinstance(pointer, str) or pointer and not pointer.startswith("/"):
         raise _ExtractionError("invalid_selector", "JSON Pointer must be empty or begin with '/'.")
-    node = json.loads(data, object_pairs_hook=_json_object, parse_float=_json_decimal, parse_constant=_json_float)
+    node = (cache.get_json(root, relative, data) if cache and root
+            else json.loads(data, object_pairs_hook=_json_object, parse_float=_json_decimal, parse_constant=_json_float))
     tokens = pointer[1:].split("/") if pointer else []
     for token in tokens:
         if re.search(r"~(?![01])", token):
@@ -851,8 +860,9 @@ def _xlsx(data: bytes, selector: Mapping) -> dict[tuple[int, int], str | None]:
     return cells
 
 
-def _xlsx_result(data: bytes, selector: Mapping, *, cell: bool) -> dict[str, Any]:
-    cells = _xlsx(data, selector)
+def _xlsx_result(data: bytes, selector: Mapping, *, cell: bool, root: Path | None = None, relative: str = "",
+                 cache: ExtractionCache | None = None) -> dict[str, Any]:
+    cells, cached_grid = cache.get_xlsx(root, relative, data, selector) if cache and root else (_xlsx(data, selector), None)
     if cell and "cell" in selector:
         if _selector_axis(selector, "row") is not _MISSING or _selector_axis(selector, "col") is not _MISSING:
             raise _ExtractionError("invalid_selector", "Specify a cell address or a row and column.")
@@ -862,22 +872,32 @@ def _xlsx_result(data: bytes, selector: Mapping, *, cell: bool) -> dict[str, Any
         return {"value": _number(token), "raw_token": token}
     if not cells:
         raise _ExtractionError("missing_match", "The XLSX worksheet has no cells.")
-    height = max(r for r, _ in cells) + 1
-    width = max(c for _, c in cells) + 1
-    if height * width > _MAX_CELLS:
-        raise _ExtractionError("artifact_too_large", "The expanded XLSX table exceeds the cell limit.")
-    grid = [[None] * width for _ in range(height)]
-    for (r, c), value in cells.items():
-        grid[r][c] = value
+    if cached_grid is not None:
+        grid = cached_grid
+    else:
+        height = max(r for r, _ in cells) + 1
+        width = max(c for _, c in cells) + 1
+        if height * width > _MAX_CELLS:
+            raise _ExtractionError("artifact_too_large", "The expanded XLSX table exceeds the cell limit.")
+        grid = [[None] * width for _ in range(height)]
+        for (r, c), value in cells.items():
+            grid[r][c] = value
+        if cache and root:
+            cache.set_xlsx_grid(root, relative, selector, grid)
     return _table_result(grid, selector, cell=cell)
 
 
-def _html_grid(data: bytes, selector: Mapping) -> list[list[str | None]]:
+def _html_parse(data: bytes) -> Any:
     try:
         source = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         source = data  # Let libxml use the document's declared encoding.
-    page = html.fromstring(source, parser=html.HTMLParser(no_network=True))
+    return html.fromstring(source, parser=html.HTMLParser(no_network=True))
+
+
+def _html_grid(data: bytes, selector: Mapping, *, page: Any = None) -> list[list[str | None]]:
+    if page is None:
+        page = _html_parse(data)
     tables = list(page.iter("table"))
     caption = selector.get("caption_substring", selector.get("caption_contains", selector.get("caption")))
     index = selector.get("table_index")
@@ -923,44 +943,6 @@ def _html_grid(data: bytes, selector: Mapping) -> list[list[str | None]]:
     return [[row.get(c) for c in range(width)] for row, width in zip(grid, widths)]
 
 
-def _regex_worker(selector: dict, log: str) -> dict:
-    """Runs in a child process: Python's regex engine has no deadline."""
-    try:
-        spec = LogRegexSelector.model_validate(selector)
-    except ValidationError as error:
-        raise _ExtractionError("invalid_selector", "; ".join(e["msg"] for e in error.errors())) from error
-    compiled = re.compile(spec.pattern)
-    group = "value" if "value" in compiled.groupindex else 1
-    lines = log.splitlines()
-    start, end = 0, len(lines)
-    if spec.after is not None:
-        anchor = re.compile(anchored_line_regex(spec.after.pattern))
-        hits = [i for i, line in enumerate(lines) if anchor.fullmatch(line)]
-        if not hits:
-            raise _ExtractionError("missing_match", "The anchor regex matched no line.")
-        if spec.after.occurrence is None and len(hits) > 1:
-            raise _ExtractionError("ambiguous_match", f"The anchor regex matched {len(hits)} lines; give its occurrence.")
-        occurrence = spec.after.occurrence or 1
-        if occurrence > len(hits):
-            raise _ExtractionError("missing_match", f"The anchor regex matched only {len(hits)} lines.")
-        start = hits[occurrence - 1] + 1
-        if spec.within_lines is not None:
-            end = min(end, start + spec.within_lines)
-    token = _MISSING
-    for line in lines[start:end]:
-        match = compiled.fullmatch(line)
-        if match:
-            if token is not _MISSING:
-                raise _ExtractionError("ambiguous_match", "The log regex matched more than one line.")
-            token = match[group]
-            if spec.after is not None:
-                break  # the first match after the anchor
-    if token is _MISSING or token is None:
-        raise _ExtractionError("missing_match", "The log regex did not capture a value." if spec.after is None
-                               else "No line after the anchor matched the log regex.")
-    return _printed_result(token)
-
-
 def _printed_result(token: str) -> dict:
     result = {"value": _number(token), "raw_token": token}
     if (printed := _measured(token)) is not None:  # a printed number stands for every value that rounds to it
@@ -968,17 +950,8 @@ def _printed_result(token: str) -> dict:
     return result
 
 
-def _regex_worker_many(selectors: list[dict], log: str) -> dict:
-    """Several selections from one log, in one child process; each result or its error."""
-    results = []
-    for selector in selectors:
-        try:
-            results.append(_regex_worker(selector, log))
-        except _ExtractionError as error:
-            results.append({"error_code": error.code, "error_detail": str(error)})
-        except re.error as error:
-            results.append({"error_code": "invalid_selector", "error_detail": str(error)})
-    return {"results": results}
+def _regex_spec_key(spec_dict: dict[str, Any]) -> str:
+    return json.dumps(spec_dict, sort_keys=True)
 
 
 #: A runaway pattern never finishes, so the deadline need not be tight. It also covers starting Python and importing
@@ -986,43 +959,87 @@ def _regex_worker_many(selectors: list[dict], log: str) -> dict:
 REGEX_DEADLINE_S = 30
 
 
-def _run_regex(mode: str, payload: list, run_process: Callable | None) -> dict:
-    # Run user-provided regexes out of process: Python's regex engine has no deadline.
+def _run_regex_batch(specs: list[dict[str, Any]], log_text: str, run_process: Callable | None) -> list[dict[str, Any]]:
+    """Run one or more regex specs against ONE log file in a minimal stdlib-only child process under one deadline."""
+    if not specs:
+        return []
+    runner = run_process or (lambda argv, **kwargs: sandbox.run(argv, capture_output=True, **kwargs))
+    argv = [sys.executable, "-I", "-m", "reprocrowd._regex_worker"]
+    payload = json.dumps({"specs": specs, "log": log_text}).encode("utf-8")
     try:
-        runner = run_process or (lambda argv, **kwargs: sandbox.run(argv, capture_output=True, **kwargs))
-        result = runner([sys.executable, "-I", "-m", "reprocrowd.extractor", mode], input=json.dumps(payload).encode(),
-                        timeout=REGEX_DEADLINE_S, check=True)
+        result = runner(argv, input=payload, timeout=REGEX_DEADLINE_S, check=True)
     except subprocess.TimeoutExpired as error:
         raise _ExtractionError("extraction_timeout", "The log regex exceeded its execution deadline.") from error
-    return json.loads(result.stdout)
+    except subprocess.CalledProcessError as error:
+        raise _ExtractionError("invalid_artifact", f"The log regex worker exited with status {error.returncode}.") from error
+    try:
+        data = json.loads(result.stdout)
+    except (ValueError, TypeError) as error:
+        raise _ExtractionError("invalid_artifact", "The log regex worker returned invalid JSON.") from error
+    if (not isinstance(data, dict) or not isinstance(data.get("results"), list)
+            or len(data["results"]) != len(specs) or not all(isinstance(item, dict) for item in data["results"])):
+        raise _ExtractionError("invalid_artifact", "The log regex worker returned an unexpected response.")
+    return data["results"]
 
 
 def _is_html(path: str) -> bool:
     return Path(path).suffix.lower() in {".htm", ".html"}
 
 
-def _log(data: bytes, selector: Mapping, run_process: Callable | None, relative: str) -> dict[str, Any]:
-    payload = _run_regex("--regex", [dict(selector), data.decode("utf-8-sig")], run_process)
+def _log(data: bytes, selector: Mapping, run_process: Callable | None, relative: str, *,
+         root: Path | None = None, cache: ExtractionCache | None = None) -> dict[str, Any]:
+    try:
+        spec = LogRegexSelector.model_validate(dict(selector))
+    except ValidationError as error:
+        raise _ExtractionError("invalid_selector", "; ".join(e["msg"] for e in error.errors())) from error
+    spec_dict = spec.model_dump(mode="json", exclude_none=True)
+    spec_key = _regex_spec_key(spec_dict)
+    cache_key = (root, relative, spec_key) if cache and root else None
+    if cache_key is not None and cache_key in cache.regex_results:
+        payload = cache.regex_results[cache_key]
+    else:
+        payload = _run_regex_batch([spec_dict], data.decode("utf-8-sig"), run_process)[0]
+        if cache_key is not None:
+            cache.regex_results[cache_key] = payload
     if "error_code" in payload:
-        raise _ExtractionError(payload["error_code"], payload["error_detail"])
+        raise _ExtractionError(str(payload["error_code"]), str(payload.get("error_detail", "")))
+    if not isinstance(payload.get("raw_token"), str):
+        raise _ExtractionError("invalid_artifact", "The log regex worker returned an unexpected response.")
     # Match the actual source line, then decode only the captured text.
-    return _printed_result(unescape(payload["raw_token"])) if _is_html(relative) else payload
+    token = unescape(payload["raw_token"]) if _is_html(relative) else payload["raw_token"]
+    return _printed_result(token)
 
 
-def _console_values(selections: Sequence[ConsoleSelection], read: Callable[[str], bytes], run_process: Callable | None) -> dict[str, str]:
+def _console_values(selections: Sequence[ConsoleSelection], read: Callable[[str], bytes], run_process: Callable | None, *,
+                    root: Path | None = None, cache: ExtractionCache | None = None) -> dict[str, str]:
     """The printed token of every console selection (by its key), one child process per log, all under one deadline each."""
     by_log: dict[str, list[ConsoleSelection]] = {}
     for selection in selections:
         by_log.setdefault(selection.artifact_relpath, []).append(selection)
     tokens: dict[str, str] = {}
     for relative, group in by_log.items():
+        # Always read (and verify/record in operand_artifacts) even on regex cache hit.
+        content = read(relative)
         unique = list({_console_key(x): x for x in group}.values())
-        payload = _run_regex("--regexes", [[x.model_dump(mode="json", exclude={"artifact_relpath"}, exclude_none=True) for x in unique],
-                                           read(relative).decode("utf-8-sig")], run_process)
-        for selection, result in zip(unique, payload["results"], strict=True):
-            if "error_code" in result:
-                raise _ExtractionError(result["error_code"], f"{relative}: {result['error_detail']}")
-            tokens[_console_key(selection)] = unescape(result["raw_token"]) if _is_html(relative) else result["raw_token"]
+        spec_dicts = [x.model_dump(mode="json", exclude={"artifact_relpath"}, exclude_none=True) for x in unique]
+        spec_keys = [_regex_spec_key(d) for d in spec_dicts]
+        missing_idx = [i for i, sk in enumerate(spec_keys)
+                       if not (cache and root and (root, relative, sk) in cache.regex_results)]
+        fetched: dict[int, dict[str, Any]] = {}
+        if missing_idx:
+            batch = [spec_dicts[i] for i in missing_idx]
+            results = _run_regex_batch(batch, content.decode("utf-8-sig"), run_process)
+            for i, res in zip(missing_idx, results, strict=True):
+                fetched[i] = res
+                if cache and root:
+                    cache.regex_results[(root, relative, spec_keys[i])] = res
+        for i, selection in enumerate(unique):
+            res = fetched[i] if i in fetched else cache.regex_results[(root, relative, spec_keys[i])]
+            if "error_code" in res:
+                raise _ExtractionError(str(res["error_code"]), f"{relative}: {res.get('error_detail', '')}")
+            if not isinstance(res.get("raw_token"), str):
+                raise _ExtractionError("invalid_artifact", f"{relative}: The log regex worker returned an unexpected response.")
+            tokens[_console_key(selection)] = unescape(res["raw_token"]) if _is_html(relative) else res["raw_token"]
     return tokens
 
 
@@ -1046,13 +1063,11 @@ def _r_runtime(program: tuple[str, ...]) -> tuple[Path, tuple[Path, ...]]:
     return paths[0], tuple(paths[1:])
 
 
-def _rds(data: bytes, steps: Any, run_process: Callable | None, read_deny: Sequence[Path]) -> dict[str, Any]:
+def _rds_exec(data: bytes, spec_payload: Any, run_process: Callable | None, read_deny: Sequence[Path]) -> dict[str, Any]:
     from .run import find_program
 
     if not sandbox.probe_sandbox().available:
         raise _ExtractionError("rds_requires_sandbox", "RDS extraction requires a verified OS sandbox.")
-    if not isinstance(steps, list):
-        raise _ExtractionError("invalid_selector", "RDS extraction requires a list of path steps.")
     program = find_program("Rscript")
     if not program:
         raise _ExtractionError("missing_runtime", "Rscript is required for RDS extraction.")
@@ -1066,7 +1081,7 @@ def _rds(data: bytes, steps: Any, run_process: Callable | None, read_deny: Seque
         scratch.mkdir()
         rds, spec, output = root / "input.rds", root / "selector.json", root / "result.json"
         rds.write_bytes(data)
-        spec.write_text(json.dumps(steps), encoding="utf-8")
+        spec.write_text(json.dumps(spec_payload), encoding="utf-8")
         output.touch()
         driver = driver_path("extract_rds.R")
         allow = [rds, spec, driver, Path(program[0]), r_home, *lib_paths]
@@ -1104,10 +1119,181 @@ def _rds(data: bytes, steps: Any, run_process: Callable | None, read_deny: Seque
         if status != 0:
             raise _ExtractionError("invalid_artifact", f"The confined RDS driver exited with status {status}.")
         _, output_data = _artifact(root, output.name, MAX_ARTIFACT_BYTES)
-        result = json.loads(output_data, parse_float=_json_float, parse_constant=_json_float)
-        if "error_code" in result:
-            raise _ExtractionError(result["error_code"], result["error_detail"])
-        return result
+        return json.loads(output_data, parse_float=_json_float, parse_constant=_json_float)
+
+
+def _rds(data: bytes, steps: Any, run_process: Callable | None, read_deny: Sequence[Path], *,
+         root: Path | None = None, relative: str = "", cache: ExtractionCache | None = None) -> dict[str, Any]:
+    if not isinstance(steps, list):
+        raise _ExtractionError("invalid_selector", "RDS extraction requires a list of path steps.")
+    steps_key = json.dumps(steps, sort_keys=True)
+    cache_key = (root, relative, steps_key) if cache and root else None
+    if cache_key is not None and cache_key in cache.rds_results:
+        result = cache.rds_results[cache_key]
+    else:
+        result = _rds_exec(data, steps, run_process, read_deny)
+        if cache_key is not None:
+            cache.rds_results[cache_key] = result
+    if "error_code" in result:
+        raise _ExtractionError(result["error_code"], result["error_detail"])
+    return result
+
+
+def _rds_batch(data: bytes, steps_list: Sequence[list[Any]], run_process: Callable | None,
+               read_deny: Sequence[Path]) -> list[dict[str, Any]]:
+    """Evaluate multiple RDS paths against ONE .rds file in a single sandboxed Rscript invocation."""
+    if not steps_list:
+        return []
+    result = _rds_exec(data, {"batch": list(steps_list)}, run_process, read_deny)
+    if "error_code" in result:
+        return [result for _ in steps_list]
+    return result["results"]
+
+
+class ExtractionCache:
+    """In-memory cache scoped to one repeat's extraction pass.
+
+    Caches verified artifact bytes/hashes, parsed CSV/TSV/XLSX/HTML/JSON structures, and pre-batched
+    regex / RDS evaluations so many mappings targeting the same file read, parse, or spawn once.
+    """
+
+    def __init__(self) -> None:
+        self.artifacts: dict[tuple[Path, str, int], tuple[Path, bytes, str]] = {}
+        self.delimited: dict[tuple[Path, str, str], list[list[str | None]]] = {}
+        self.table_keys: dict[tuple[Path, str, str, bool, bool], tuple[list, list]] = {}
+        self.xlsx: dict[tuple[Path, str, str], tuple[dict[tuple[int, int], str | None], list[list[str | None]] | None]] = {}
+        self.html_docs: dict[tuple[Path, str], Any] = {}
+        self.html_grids: dict[tuple[Path, str, str], list[list[str | None]]] = {}
+        self.json_docs: dict[tuple[Path, str], Any] = {}
+        self.regex_results: dict[tuple[Path, str, str], dict[str, Any]] = {}
+        self.rds_results: dict[tuple[Path, str, str], dict[str, Any]] = {}
+
+    def read_artifact(self, root: Path, relative: str, limit: int) -> tuple[Path, bytes, str]:
+        key = (root, relative, limit)
+        if key not in self.artifacts:
+            path, data = _artifact(root, relative, limit)
+            self.artifacts[key] = (path, data, hashlib.sha256(data).hexdigest())
+        return self.artifacts[key]
+
+    def get_delimited(self, root: Path, relative: str, data: bytes, fmt: str) -> list[list[str | None]]:
+        norm_fmt = "tsv" if fmt.startswith("tsv") else "csv"
+        key = (root, relative, norm_fmt)
+        if key not in self.delimited:
+            self.delimited[key] = _delimited(data, norm_fmt)
+        return self.delimited[key]
+
+    def get_table_keys(self, root: Path, relative: str, fmt: str, grid: list[list[str | None]],
+                       header: bool, row_labels: bool) -> tuple[list, list]:
+        key = (root, relative, fmt, header, row_labels)
+        if key not in self.table_keys:
+            self.table_keys[key] = _table_keys(grid, header, row_labels)
+        return self.table_keys[key]
+
+    @staticmethod
+    def _sheet_key(selector: Mapping) -> str | None:
+        raw = selector.get("sheet", selector.get("sheet_name", selector.get("sheet_index", 0)))
+        try:
+            return json.dumps(raw, sort_keys=True)
+        except TypeError:
+            return None
+
+    def get_xlsx(self, root: Path, relative: str, data: bytes,
+                 selector: Mapping) -> tuple[dict[tuple[int, int], str | None], list[list[str | None]] | None]:
+        sk = self._sheet_key(selector)
+        if sk is None:
+            return _xlsx(data, selector), None
+        key = (root, relative, sk)
+        if key not in self.xlsx:
+            self.xlsx[key] = (_xlsx(data, selector), None)
+        return self.xlsx[key]
+
+    def set_xlsx_grid(self, root: Path, relative: str, selector: Mapping, grid: list[list[str | None]]) -> None:
+        sk = self._sheet_key(selector)
+        if sk is not None and (key := (root, relative, sk)) in self.xlsx:
+            self.xlsx[key] = (self.xlsx[key][0], grid)
+
+    def get_html_grid(self, root: Path, relative: str, data: bytes, selector: Mapping) -> list[list[str | None]]:
+        doc_key = (root, relative)
+        if doc_key not in self.html_docs:
+            self.html_docs[doc_key] = _html_parse(data)
+        caption = selector.get("caption_substring", selector.get("caption_contains", selector.get("caption")))
+        index = selector.get("table_index")
+        try:
+            sel_key = json.dumps({"table_index": index, "caption": caption}, sort_keys=True)
+        except TypeError:
+            return _html_grid(data, selector, page=self.html_docs[doc_key])
+        grid_key = (root, relative, sel_key)
+        if grid_key not in self.html_grids:
+            self.html_grids[grid_key] = _html_grid(data, selector, page=self.html_docs[doc_key])
+        return self.html_grids[grid_key]
+
+    def get_json(self, root: Path, relative: str, data: bytes) -> Any:
+        key = (root, relative)
+        if key not in self.json_docs:
+            self.json_docs[key] = json.loads(data, object_pairs_hook=_json_object, parse_float=_json_decimal, parse_constant=_json_float)
+        return self.json_docs[key]
+
+    def prefetch_regexes(
+        self, root: Path, relative: str, specs: Sequence[dict[str, Any]], *,
+        expected_sha256: str | None = None, max_file_size: int = MAX_ARTIFACT_BYTES,
+        run_process: Callable | None = None,
+    ) -> None:
+        """Evaluate all regex specs for one log file in a single stdlib worker subprocess."""
+        unique: dict[str, dict[str, Any]] = {}
+        for spec_dict in specs:
+            sk = _regex_spec_key(spec_dict)
+            if (root, relative, sk) not in self.regex_results:
+                unique[sk] = spec_dict
+        if not unique:
+            return
+        try:
+            _, data, digest = self.read_artifact(root, relative, max_file_size)
+            if expected_sha256 is not None and digest != expected_sha256:
+                return  # individual extract() will report artifact_hash_mismatch
+            log_text = data.decode("utf-8-sig")
+        except (_ExtractionError, OSError, UnicodeDecodeError):
+            return  # individual extract() will report the exact artifact error
+        keys = list(unique)
+        try:
+            results = _run_regex_batch([unique[k] for k in keys], log_text, run_process)
+        except sandbox.ProcessTreeTerminationError:
+            raise
+        except (_ExtractionError, subprocess.TimeoutExpired, subprocess.CalledProcessError,
+                OSError, ValueError, RuntimeError) as error:
+            log.warning("Regex prefetch failed for %s; falling back to per-mapping extraction: %s", relative, error)
+            return
+        for sk, res in zip(keys, results, strict=True):
+            self.regex_results[(root, relative, sk)] = res
+
+    def prefetch_rds(
+        self, root: Path, relative: str, steps_list: Sequence[list[Any]], *,
+        expected_sha256: str | None = None, max_file_size: int = MAX_ARTIFACT_BYTES,
+        run_process: Callable | None = None, read_deny: Sequence[Path] = (),
+    ) -> None:
+        """Evaluate all RDS path specs for one .rds file in a single sandboxed Rscript subprocess."""
+        unique: dict[str, list[Any]] = {}
+        for steps in steps_list:
+            try:
+                sk = json.dumps(steps, sort_keys=True)
+            except TypeError:
+                continue
+            if (root, relative, sk) not in self.rds_results:
+                unique[sk] = steps
+        if not unique:
+            return
+        try:
+            _, data, digest = self.read_artifact(root, relative, max_file_size)
+            if expected_sha256 is not None and digest != expected_sha256:
+                return
+            keys = list(unique)
+            results = _rds_batch(data, [unique[k] for k in keys], run_process, read_deny)
+        except sandbox.ProcessTreeTerminationError:
+            raise
+        except (_ExtractionError, OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+            log.warning("RDS prefetch failed for %s; falling back to per-mapping extraction: %s", relative, error)
+            return  # individual extract() will report the exact error
+        for sk, res in zip(keys, results, strict=True):
+            self.rds_results[(root, relative, sk)] = res
 
 
 def pdf_repeat_digest(artifacts: Path, run: int, entry: dict) -> bytes | None:
@@ -1188,6 +1374,7 @@ def extract(
     confined: bool = True,
     run_process: Callable | None = None,
     read_deny: Sequence[Path] = (),
+    cache: ExtractionCache | None = None,
 ) -> ExtractionOutcome:
     """Evaluate one mapping or Pydantic mapping model against the artifact directory.
 
@@ -1206,13 +1393,18 @@ def extract(
         relative = mapping.get("artifact_relpath", mapping.get("artifact_path", mapping.get("artifact")))
         if not isinstance(relative, str) or not relative:
             raise _ExtractionError("invalid_artifact_path", "Provide the artifact's relative path.")
-        path, data = _artifact(Path(artifacts_dir), relative, max_file_size)
-        digest = hashlib.sha256(data).hexdigest()
+        root = Path(artifacts_dir)
+        if cache is not None:
+            path, data, digest = cache.read_artifact(root, relative, max_file_size)
+        else:
+            path, data = _artifact(root, relative, max_file_size)
+            digest = hashlib.sha256(data).hexdigest()
         if expected_sha256 is not None and digest != expected_sha256:
             raise _ExtractionError("artifact_hash_mismatch", "The artifact differs from its verified inventory hash.")
 
         if kind in {"csv_cell", "csv_table", "tsv_cell", "tsv_table"}:
-            result = _table_result(_delimited(data, kind), selector, cell=kind.endswith("_cell"))
+            grid = cache.get_delimited(root, relative, data, kind) if cache is not None else _delimited(data, kind)
+            result = _table_result(grid, selector, cell=kind.endswith("_cell"))
         elif kind in COMPOUND_SELECTORS:
             try:
                 validated = COMPOUND_SELECTORS[kind].model_validate(selector)
@@ -1229,26 +1421,33 @@ def extract(
                 what = "log" if name in logs else "table"
                 if artifact_hashes is not None and expected is None:
                     raise _ExtractionError("artifact_missing", f"No fresh {what} {name!r} was copied for this step.")
-                _, content = _artifact(Path(artifacts_dir), name, max_file_size)
-                others[name] = hashlib.sha256(content).hexdigest()
+                if cache is not None:
+                    _, content, other_digest = cache.read_artifact(root, name, max_file_size)
+                else:
+                    _, content = _artifact(root, name, max_file_size)
+                    other_digest = hashlib.sha256(content).hexdigest()
+                others[name] = other_digest
                 if expected is not None and others[name] != expected:
                     raise _ExtractionError("artifact_hash_mismatch", f"The {what} {name!r} differs from its verified inventory hash.")
                 return content
 
-            tokens = _console_values(selections, read_artifact, run_process) if selections else {}
-            result = _compound_table(data, validated, lambda x: tokens[_console_key(x)], primary=relative, read_artifact=read_artifact)
+            tokens = _console_values(selections, read_artifact, run_process, root=root, cache=cache) if selections else {}
+            result = _compound_table(data, validated, lambda x: tokens[_console_key(x)], primary=relative, read_artifact=read_artifact,
+                                     root=root, cache=cache)
             if others:
                 result["operand_artifacts"] = others
         elif kind == "json_pointer":
-            result = _pointer(data, selector.get("pointer"))
+            result = _pointer(data, selector.get("pointer"), root=root, relative=relative, cache=cache)
         elif kind in {"xlsx_cell", "xlsx_table"}:
-            result = _xlsx_result(data, selector, cell=kind.endswith("_cell"))
+            result = _xlsx_result(data, selector, cell=kind.endswith("_cell"), root=root, relative=relative, cache=cache)
         elif kind == "html_table":
-            result = _table_result(_html_grid(data, selector), selector, cell=_html_cell(selector))
+            grid = cache.get_html_grid(root, relative, data, selector) if cache is not None else _html_grid(data, selector)
+            result = _table_result(grid, selector, cell=_html_cell(selector))
         elif kind == "log_regex":
-            result = _log(data, selector, run_process, relative)
+            result = _log(data, selector, run_process, relative, root=root, cache=cache)
         elif kind == "rds_path":
-            result = _rds(data, selector.get("path", selector.get("steps")), run_process, read_deny)
+            result = _rds(data, selector.get("path", selector.get("steps")), run_process, read_deny,
+                          root=root, relative=relative, cache=cache)
         elif kind == "figure_file":
             result = {"figure_path": path, "figure_suffix": _figure(data)}
         else:
@@ -1266,15 +1465,3 @@ def extract(
     except (ValueError, TypeError, KeyError, RuntimeError, OverflowError, csv.Error, etree.LxmlError,
             zipfile.BadZipFile, subprocess.SubprocessError) as error:
         return ExtractionOutcome(False, artifact_sha256=digest, error_code="invalid_artifact", error_detail=str(error))
-
-
-if __name__ == "__main__" and sys.argv[1:] == ["--regexes"]:
-    json.dump(_regex_worker_many(*json.load(sys.stdin)), sys.stdout)
-elif __name__ == "__main__" and sys.argv[1:] == ["--regex"]:
-    try:
-        result = _regex_worker(*json.load(sys.stdin))
-    except _ExtractionError as error:
-        result = {"error_code": error.code, "error_detail": str(error)}
-    except re.error as error:
-        result = {"error_code": "invalid_selector", "error_detail": str(error)}
-    json.dump(result, sys.stdout)

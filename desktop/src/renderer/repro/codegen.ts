@@ -49,7 +49,7 @@ export class CodegenStep implements Step {
     [this.files, this.script] = await Promise.all([pkg.get<FileEntry[]>("/files"), pkg.get<ScriptState>("/script")]);
   }
 
-  pollMs = () => (this.job.running ? 1200 : 4000);
+  pollMs = () => (this.job.running ? 1200 : 0);
 
   async poll() {
     const wasRunning = this.job.running;
@@ -106,7 +106,7 @@ export class CodegenStep implements Step {
         <ul id="rp-events" class="events" ${j ? "" : "hidden"}></ul>
       </section>
       <section class="card col-flex">
-        <div class="card-head"><h3>Package folder</h3><span class="muted small" title="Refreshed every few seconds while this step is open">● watching</span><span class="spacer"></span><button id="rp-reveal">Show folder</button></div>
+        <div class="card-head"><h3>Package folder</h3>${running ? `<span class="muted small" title="Refreshed while the agent is running">● watching</span>` : ""}<span class="spacer"></span>${running ? "" : `<button id="rp-refresh" type="button" title="Refresh the package folder file list">Refresh</button>`}<button id="rp-reveal">Show folder</button></div>
         <p id="rp-todo"></p>
         <div id="rp-files" class="scroll"></div>
       </section>
@@ -156,6 +156,7 @@ export class CodegenStep implements Step {
     });
     body.querySelector("#rp-editor")!.addEventListener("click", () => host.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
     body.querySelector("#rp-reveal")!.addEventListener("click", () => host.reveal());
+    body.querySelector("#rp-refresh")?.addEventListener("click", () => this.loadFiles().then(() => this.drawLive()).catch((e) => this.w.setStatus((e as Error).message, "error")));
     body.querySelector("#rp-copy")!.addEventListener("click", () => this.copyPrompt());
     body.querySelector("#rp-prompt")!.addEventListener("click", () =>
       showPrompt("Prompt for the coding agent", () =>

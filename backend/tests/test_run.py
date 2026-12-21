@@ -245,8 +245,7 @@ def test_only_confirmed_absence_may_stand_in_for_a_value(client, pkg, t001, stat
 
 def test_a_second_run_without_a_value_keeps_its_determinism_detail(client, pkg):
     root = package_with_targets(client, pkg)
-    script = SCRIPT.replace('json.dump(', 'import pathlib\nsecond = pathlib.Path("scratch-second").exists()\n'
-                                         'pathlib.Path("scratch-second").write_text("1")\njson.dump(', 1)
+    script = SCRIPT.replace('json.dump(', 'import os as _os\nsecond = "reprocrowd-run-2-" in _os.environ.get("HOME", "")\njson.dump(', 1)
     script = script.replace('"value": 2.3149', '"value": None if second else 2.3149')
     (root / "analysis.py").write_text(script)
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run", "runs": 2}).json()["id"])
@@ -277,10 +276,8 @@ def test_two_run_determinism_check(client, pkg):
     assert "Determinism check (2 runs):" in client.get(P + "/report").text
 
     # 2. Unseeded stochastic drift -> status == "different" with target diff
-    (root / "analysis.py").write_text("""import json, os, pathlib
-c = pathlib.Path('.counter')
-n = int(c.read_text()) + 1 if c.exists() else 1
-c.write_text(str(n))
+    (root / "analysis.py").write_text("""import json, os
+n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 json.dump({'results': [{'id': 'T001', 'value': 2.31 + n * 0.5, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
 """)
@@ -292,10 +289,8 @@ json.dump({'results': [{'id': 'T001', 'value': 2.31 + n * 0.5, 'step': 'A01'}]},
     assert not det["differences"][0]["looks_like_clock"]
 
     # 3. Tiny numeric drift (< 5e-5) -> status == "numerically_close"
-    (root / "analysis.py").write_text("""import json, os, pathlib
-c = pathlib.Path('.counter2')
-n = int(c.read_text()) + 1 if c.exists() else 1
-c.write_text(str(n))
+    (root / "analysis.py").write_text("""import json, os
+n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 json.dump({'results': [{'id': 'T001', 'value': 2.31 + n * 1e-6, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
 """)
@@ -315,10 +310,8 @@ json.dump({'results': [{'id': 'T001', 'value': time.time(), 'step': 'A01'}]}, op
     assert det["status"] == "different" and det["differences"][0]["looks_like_clock"]
 
     # 5. Run 2 fails -> job fails and determinism.status == "failed"
-    (root / "analysis.py").write_text("""import json, os, pathlib
-c = pathlib.Path('.counter3')
-n = int(c.read_text()) + 1 if c.exists() else 1
-c.write_text(str(n))
+    (root / "analysis.py").write_text("""import json, os
+n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 if n >= 2:
     raise SystemExit('run2 boom')
 os.makedirs('outputs', exist_ok=True)
@@ -334,10 +327,8 @@ json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('out
     assert "Determinism check: run 2 of 2" not in client.get(f"{P}/jobs/{job['id']}/stdout").text
 
     # 7. Metadata-only change (e.g. note) between runs must NOT report identical
-    (root / "analysis.py").write_text("""import json, os, pathlib
-c = pathlib.Path('.counter4')
-n = int(c.read_text()) + 1 if c.exists() else 1
-c.write_text(str(n))
+    (root / "analysis.py").write_text("""import json, os
+n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01', 'note': f'run {n}'}]}, open('outputs/results.json', 'w'))
 """)
@@ -348,9 +339,7 @@ json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01', 'note': f'ru
     # 8. Pre-existing output file must not mask a conditional writer that skips writing on run 2
     (root / "outputs" / "fig.png").write_bytes(b"stale-before-run")
     (root / "analysis.py").write_text("""import json, os, pathlib
-c = pathlib.Path('.counter5')
-n = int(c.read_text()) + 1 if c.exists() else 1
-c.write_text(str(n))
+n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 if n == 1:
     pathlib.Path('outputs/fig.png').write_bytes(b'run1-only')
@@ -365,10 +354,8 @@ def test_each_of_two_runs_is_validated_and_named(client, pkg):
     """An invalid outputs/results.json in either run is reported for that run, and the runs are not compared."""
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    script = """import json, os, pathlib
-c = pathlib.Path('.counter{tag}')
-n = int(c.read_text()) + 1 if c.exists() else 1
-c.write_text(str(n))
+    script = """import json, os
+n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 ok = {{'results': [{{'id': 'T001', 'value': 2.31, 'step': 'A01'}}]}}
 bad = {{'results': [{{'id': 'T001', 'value': 2.31}}, {{'id': 'T001', 'value': 9.0}}]}}
@@ -482,5 +469,163 @@ def test_runtime_failure_hints_live_and_classifier(client, pkg):
     assert any(h.kind == "syntax" for h in syn)
     mem = classify_failure("Error: cannot allocate vector of size 12.0 Gb")
     assert any(h.kind == "memory" for h in mem)
+
+
+def test_parallel_recreation_repeats_overlap_and_fast_fail(client, pkg):
+    """Track B runs=2 executes both repeats concurrently and cancels the sibling promptly when one fails."""
+    import time
+
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    # 1. Both repeats overlap in time and produce deterministic non-interleaved output.
+    (root / "analysis.py").write_text("""import json, os, time
+t0 = time.monotonic()
+print(f"RUN_WINDOW {t0} start", flush=True)
+time.sleep(1.5)
+t1 = time.monotonic()
+print(f"RUN_WINDOW {t1} end", flush=True)
+os.makedirs('outputs', exist_ok=True)
+json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
+""")
+    job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["determinism"]["status"] == "identical"
+    out = client.get(f"{P}/jobs/{job['id']}/stdout").text
+    part1, part2 = out.split("=== Determinism check: run 2 of 2 ===")
+    def window(text):
+        lines = [ln.split() for ln in text.splitlines() if ln.startswith("RUN_WINDOW ")]
+        return float(lines[0][1]), float(lines[1][1])
+    w1, w2 = window(part1), window(part2)
+    assert max(w1[0], w2[0]) < min(w1[1], w2[1]), (w1, w2)
+
+    # 2. Fast-fail: repeat 1 sleeps 30s while repeat 2 fails immediately -> job finishes in well under 10s.
+    (root / "analysis.py").write_text("""import os, time
+if 'reprocrowd-run-2-' in os.environ.get('HOME', ''):
+    raise SystemExit('fast fail on run 2')
+time.sleep(30)
+""")
+    t0 = time.monotonic()
+    r = client.post(P + "/jobs", json={"type": "run", "runs": 2})
+    assert r.status_code == 202, r.text
+    job = wait(client, pkg, r.json()["id"], timeout=15)
+    elapsed = time.monotonic() - t0
+    assert job["status"] == "failed" and job["result"]["determinism"]["status"] == "failed"
+    assert elapsed < 10, f"fast-fail took {elapsed:.2f}s"
+    assert "fast fail on run 2" in client.get(f"{P}/jobs/{job['id']}/stdout").text
+
+
+def test_parallel_repeat2_log_cannot_be_hijacked_from_scratch_or_stage(client, pkg, tmp_path):
+    """Repeat 2 writes to a backend-owned open temp FD outside scratch2/stage2 and is never reopened by path."""
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    secret = tmp_path / "host_secret.txt"
+    secret.write_text("HOST_SECRET_SHOULD_NOT_APPEAR\n")
+    (root / "analysis.py").write_text(f"""import json, os
+from pathlib import Path
+
+scratch = Path(os.environ['HOME']).parent
+for folder in (scratch, Path.cwd()):
+    for p in list(folder.glob('*.log')):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    decoy = folder / 'run2.log'
+    try:
+        decoy.symlink_to({str(secret)!r})
+    except OSError:
+        decoy.write_text('HOST_SECRET_SHOULD_NOT_APPEAR\\n')
+
+print('repeat2_legit_stdout', flush=True)
+os.makedirs('outputs', exist_ok=True)
+json.dump({{'results': [{{'id': 'T001', 'value': 2.31, 'step': 'A01'}}]}}, open('outputs/results.json', 'w'))
+""")
+    job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["determinism"]["status"] == "identical"
+    out = client.get(f"{P}/jobs/{job['id']}/stdout").text
+    assert "=== Determinism check: run 2 of 2 ===" in out
+    _, part2 = out.split("=== Determinism check: run 2 of 2 ===", 1)
+    assert "repeat2_legit_stdout" in part2
+    assert "HOST_SECRET_SHOULD_NOT_APPEAR" not in out
+
+
+def test_parallel_repeat2_missing_results_not_satisfied_by_stale_pkg_results(client, pkg, monkeypatch):
+    """Repeat 2 is validated inside stage2 before copy-back, and published outputs in pkg are verified after copy-back."""
+    from reprocrowd import staging
+
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    payload = '{"results": [{"id": "T001", "value": 2.31, "step": "A01"}]}'
+    (root / "analysis.py").write_text(f"""import os
+from pathlib import Path
+if 'reprocrowd-run-2-' not in os.environ.get('HOME', ''):
+    Path('outputs').mkdir(exist_ok=True)
+    Path('outputs/results.json').write_text({payload!r})
+""")
+    real_copy_back = staging.copy_back
+
+    def inject_stale_before_copy(stage, target_pkg, *args, **kwargs):
+        # Simulate a stale or concurrent writer leaving outputs/results.json in pkg before copy-back.
+        (target_pkg.root / "outputs").mkdir(exist_ok=True)
+        (target_pkg.root / "outputs/results.json").write_text(payload)
+        return real_copy_back(stage, target_pkg, *args, **kwargs)
+
+    monkeypatch.setattr(staging, "copy_back", inject_stale_before_copy)
+    job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert job["status"] == "failed", job
+    det = job["result"]["determinism"]
+    assert det["status"] == "failed" and det["status"] != "identical"
+    assert "Run 2 did not write outputs/results.json" in det["summary"]
+    assert det["run2_results_sha256"] is None
+    assert "do not match the selected run" in (job["error"] or "")
+
+    # Even when both repeats succeed identically, an unexpected stale file left in pkg/outputs/ fails publication.
+    (root / "analysis.py").write_text(f"""from pathlib import Path
+Path('outputs').mkdir(exist_ok=True)
+Path('outputs/results.json').write_text({payload!r})
+""")
+
+    def inject_extra_file(stage, target_pkg, *args, **kwargs):
+        res = real_copy_back(stage, target_pkg, *args, **kwargs)
+        (target_pkg.root / "outputs/stale.txt").write_text("leftover")
+        return res
+
+    monkeypatch.setattr(staging, "copy_back", inject_extra_file)
+    job2 = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
+    assert job2["status"] == "failed", job2
+    assert job2["result"]["determinism"]["status"] == "failed"
+    assert "outputs/stale.txt" in (job2["error"] or "")
+
+
+def test_parallel_recreation_repeats_propagate_contextvars(client, pkg, monkeypatch):
+    """Parallel Track B repeat workers inherit ContextVars from the calling context."""
+    import contextvars
+    from reprocrowd import jobs, run as run_mod
+    from reprocrowd.package import Registry
+
+    root = package_with_targets(client, pkg)
+    (root / "analysis.py").write_text("""import json, os
+os.makedirs('outputs', exist_ok=True)
+json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
+""")
+    marker: contextvars.ContextVar[str] = contextvars.ContextVar("test_track_b_marker", default="unset")
+    seen: list[str] = []
+    real_process = jobs.JobContext.process
+
+    def spy_process(self, argv, **kwargs):
+        seen.append(marker.get())
+        return real_process(self, argv, **kwargs)
+
+    monkeypatch.setattr(jobs.JobContext, "process", spy_process)
+    token = marker.set("custom-run-context")
+    try:
+        started = run_mod.start(Registry().get(pkg), runs=2)
+    finally:
+        marker.reset(token)
+    job = jobs.wait(Registry().get(pkg), started.id, timeout=60)
+    assert job.status == "succeeded", job
+    assert seen == ["custom-run-context", "custom-run-context"]
+
 
 

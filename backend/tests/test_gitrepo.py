@@ -42,3 +42,49 @@ def test_a_gitdir_file_is_refused(tmp_path):
     (root / ".git").write_text("gitdir: ./elsewhere\n")
     with pytest.raises(RuntimeError, match="not a plain git directory"):
         gitrepo.commit(Package("p", root), "x")
+
+
+def test_ensure_is_cached_only_with_local_identity(tmp_path, monkeypatch):
+    import os
+
+    # 1. With no global git config, ensure() writes local user.name/user.email and caches the repo.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "a.txt").write_text("1\n")
+    pkg = Package("p", root)
+    assert gitrepo.commit(pkg, "first")
+    calls = []
+    real_git = gitrepo._git
+
+    def spy_git(p, *args, **kwargs):
+        calls.append(args)
+        return real_git(p, *args, **kwargs)
+
+    monkeypatch.setattr(gitrepo, "_git", spy_git)
+    (root / "a.txt").write_text("2\n")
+    assert gitrepo.commit(pkg, "second")
+    assert not any(a and a[0] == "config" for a in calls)
+    # Tampering with .git/info/attributes invalidates the cache and re-runs ensure().
+    (root / ".git/info/attributes").write_text("tampered\n")
+    gitrepo.ensure(pkg)
+    assert (root / ".git/info/attributes").read_text() == gitrepo.ATTRIBUTES
+
+    # 2. When a repo relies only on global git identity (no local user.name/user.email), ensure() does NOT cache it,
+    # so losing global identity later still configures local identity and commits cleanly.
+    monkeypatch.setattr(gitrepo, "_git", real_git)
+    global_cfg = tmp_path / "global.gitconfig"
+    global_cfg.write_text("[user]\n\tname = Global User\n\temail = global@example.com\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_cfg))
+    root2 = tmp_path / "pkg2"
+    root2.mkdir()
+    (root2 / "b.txt").write_text("1\n")
+    pkg2 = Package("p2", root2)
+    assert gitrepo.commit(pkg2, "first")
+    assert root2.resolve() not in gitrepo._ENSURED
+    # Remove global identity: next commit must still succeed by setting local fallback identity.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    (root2 / "b.txt").write_text("2\n")
+    assert gitrepo.commit(pkg2, "second")
+    assert root2.resolve() in gitrepo._ENSURED

@@ -1141,17 +1141,35 @@ def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool
                    convert: Optional[str] = typer.Option(None, help="a PDF: convert it first with this converter (grobid or docling; rc converters)")):
     """Add the paper's full text to both packages as the article, and parse it there (a PDF only with --convert)."""
     done: dict[str, dict] = {}
-    for track, pid in _paper_ids(path).items():
-        r = call("POST", f"/packages/{pid}/fulltexts", {"path": abspath(file), "name": name, "document_role": "article"})
-        entry = done[track] = {"package": pid, "fulltext": r["name"]}
-        if r.get("format") == "pdf" and convert:
-            r = call("POST", f"/packages/{pid}/fulltexts", {"source": r["name"], "converter": convert}, timeout=None)
-            entry["converted"] = r["name"]
-        if parse and r.get("format") != "pdf":
-            entry["extraction"] = call("POST", f"/packages/{pid}/extractions", {"method": "parse", "fulltext": r["name"]})["name"]
-        elif parse:
-            entry["extraction"] = None
-            typer.echo(f"{pid}: a PDF is parsed after conversion (--convert grobid|docling)", err=True)
+    copied_names: list[str] | None = None
+    final_is_pdf = False
+    for idx, (track, pid) in enumerate(_paper_ids(path).items()):
+        if idx == 0 or copied_names is None:
+            r = call("POST", f"/packages/{pid}/fulltexts", {"path": abspath(file), "name": name, "document_role": "article"})
+            copied_names = [r["name"]]
+            entry = done[track] = {"package": pid, "fulltext": r["name"]}
+            if r.get("format") == "pdf" and convert:
+                r = call("POST", f"/packages/{pid}/fulltexts", {"source": r["name"], "converter": convert}, timeout=None)
+                entry["converted"] = r["name"]
+                copied_names.append(r["name"])
+            final_is_pdf = r.get("format") == "pdf"
+            if parse and not final_is_pdf:
+                entry["extraction"] = call("POST", f"/packages/{pid}/extractions", {"method": "parse", "fulltext": r["name"]})["name"]
+            elif parse:
+                entry["extraction"] = None
+                typer.echo(f"{pid}: a PDF is parsed after conversion (--convert grobid|docling)", err=True)
+        else:
+            copied = call("POST", f"/packages/{pid}/fulltexts:copy-sibling", {"fulltexts": copied_names, "extractions": parse})
+            fts = copied["fulltexts"]
+            exs = copied["extractions"]
+            entry = done[track] = {"package": pid, "fulltext": fts[0]["name"]}
+            if len(fts) > 1:
+                entry["converted"] = fts[1]["name"]
+            if parse and not final_is_pdf and exs:
+                entry["extraction"] = exs[0]["name"]
+            elif parse and final_is_pdf:
+                entry["extraction"] = None
+                typer.echo(f"{pid}: a PDF is parsed after conversion (--convert grobid|docling)", err=True)
     out(done)
 
 

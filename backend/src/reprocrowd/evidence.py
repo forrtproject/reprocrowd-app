@@ -244,9 +244,9 @@ def _original_code(pkg: Package, ev: ExecutionEvidence, run) -> None:
             error_code=x.get("error_code") if x and isinstance(x.get("error_code"), str) else None))
 
 
-def write(pkg: Package, verdict_summary: dict | None = None) -> ExecutionEvidence:
+def write(pkg: Package, verdict_summary: dict | None = None, *, ev: ExecutionEvidence | None = None) -> ExecutionEvidence:
     """``verdict_summary``: of the verdict written with this evidence (original code)."""
-    ev = collect(pkg)
+    ev = ev.model_copy(deep=True) if ev is not None else collect(pkg)
     if ev.track == "original_code":
         ev.verdict_summary = verdict_summary
         # The log of the authors' code can quote their source (Stata echoes every command) and their data: it stays here.

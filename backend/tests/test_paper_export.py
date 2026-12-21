@@ -260,3 +260,50 @@ def test_cli_archive_download_keeps_previous_file_on_failure(tmp_path, outcome):
     assert result.exit_code == (0 if outcome == "success" else 1) and message in result.stderr
     assert out.read_bytes() == (b"complete archive" if outcome == "success" else b"previous archive")
     assert list(tmp_path.iterdir()) == [out]
+
+
+def test_verbatim_check_always_scans_fulltexts_even_when_parsed_extraction_omits_text(client, pkg, tmp_path, monkeypatch):
+    """P1 #5: VerbatimCheck always scans fulltexts and cannot miss text omitted from a parsed extraction."""
+    from dataclasses import replace
+
+    from reprocrowd import formats
+    from reprocrowd.errors import ApiError
+
+    pdf_file = tmp_path / "study.pdf"
+    pdf_file.write_bytes(text_pdf(QUOTE))
+    p = f"/v1/packages/{pkg}"
+    ft = client.post(p + "/fulltexts", json={"path": str(pdf_file)}).json()
+    ex = client.post(p + "/extractions", json={"method": "parse", "fulltext": ft["name"]}).json()
+
+    # Replace the parsed extraction's sentence text so the extraction omits QUOTE while the fulltext still contains it.
+    pk = Registry().get(pkg)
+    ex_path = pk.path(ex["path"])
+    doc_data = json.loads(ex_path.read_text(encoding="utf-8"))
+    for sec in doc_data.get("sections", []):
+        for para in sec.get("paragraphs", []):
+            for sent in para.get("sentences", []):
+                sent["text"] = "Short summary."
+    ex_path.write_text(json.dumps(doc_data, indent=2) + "\n", encoding="utf-8")
+    with pk.edit() as m:
+        pk.refresh(m, ex["name"])
+
+    pdf_parse_calls = 0
+    real_fmt = formats.BY_NAME["pdf"]
+
+    def spy_parse(path):
+        nonlocal pdf_parse_calls
+        pdf_parse_calls += 1
+        return real_fmt.parse(path)
+
+    monkeypatch.setitem(formats.BY_NAME, "pdf", replace(real_fmt, parse=spy_parse))
+    check = paper_export.VerbatimCheck(pk)
+    assert pdf_parse_calls == 1
+    with pytest.raises(ApiError) as exc:
+        check.check("notes.txt", QUOTE)
+    assert exc.value.code == "verbatim_overlap"
+
+    # Tampering with the PDF on disk fails closed.
+    pk.path(ft["path"]).write_bytes(b"not a valid pdf")
+    with pytest.raises(ApiError) as exc:
+        paper_export.VerbatimCheck(pk)
+    assert exc.value.code == "paper_scan_failed" and pdf_parse_calls == 2

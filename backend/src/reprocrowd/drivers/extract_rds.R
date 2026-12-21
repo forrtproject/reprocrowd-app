@@ -182,14 +182,36 @@ check_size <- function(file) {
   }
 }
 
+eval_one <- function(object, path) {
+  tryCatch({
+    if (!is.list(path) || !is.null(names(path)))
+      reject("invalid_selector", "RDS selector must be a path array.")
+    cur <- object
+    for (step in path) cur <- element(cur, step)
+    emit(cur)
+  }, error = function(error) {
+    code <- if (is.null(error$extraction_code)) "invalid_artifact" else error$extraction_code
+    list(error_code = code, error_detail = conditionMessage(error))
+  })
+}
+
 result <- tryCatch({
-  path <- jsonlite::fromJSON(args[[2L]], simplifyVector = FALSE)
-  if (!is.list(path) || !is.null(names(path)))
-    reject("invalid_selector", "RDS selector must be a path array.")
-  check_size(args[[1L]])
-  object <- readRDS(args[[1L]])
-  for (step in path) object <- element(object, step)
-  emit(object)
+  spec <- jsonlite::fromJSON(args[[2L]], simplifyVector = FALSE)
+  if (is.list(spec) && identical(names(spec), "batch")) {
+    paths <- spec[["batch"]]
+    if (!is.list(paths) || !is.null(names(paths)))
+      reject("invalid_selector", "RDS batch selector must be an array of paths.")
+    check_size(args[[1L]])
+    object <- readRDS(args[[1L]])
+    list(results = lapply(paths, function(path) eval_one(object, path)))
+  } else {
+    if (!is.list(spec) || !is.null(names(spec)))
+      reject("invalid_selector", "RDS selector must be a path array.")
+    check_size(args[[1L]])
+    object <- readRDS(args[[1L]])
+    for (step in spec) object <- element(object, step)
+    emit(object)
+  }
 }, error = function(error) {
   code <- if (is.null(error$extraction_code)) "invalid_artifact" else error$extraction_code
   list(error_code = code, error_detail = conditionMessage(error))
