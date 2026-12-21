@@ -94,8 +94,8 @@ SCHEMAS: dict[str, Schema] = {
     "provisional": Schema(ProvisionalVerdict, "provisional.json (written with the report of an original-code package; archived and submitted, labelled as machine-confirmed; also GET …/verdict/provisional)"),
     "interpretation": Schema(Interpretation, "interpretation.json (opt-in LLM-assisted interpretive assessment)"),
     "interpretation-llm-output": Schema(InterpretationLlmOutput, "output of the interpretive-reporting prompt", "prompt", "1"),
-    "descriptive": Schema(Descriptive, "descriptive.json (opt-in Track A descriptive reproducibility check)"),
-    "descriptive-llm-output": Schema(DescriptiveLlmOutput, "output of the descriptive-reproducibility prompt", "prompt", "1"),
+    "descriptive": Schema(Descriptive, "descriptive.json (opt-in Descriptive reproducibility check)"),
+    "descriptive-llm-output": Schema(DescriptiveLlmOutput, "output of the descriptive-reproducibility prompt", "prompt", "2"),
     "other-track": Schema(OtherTrack, "other_track.json (written with the report of a package in a paper folder: the other track's badges)"),
     "paper": Schema(PaperFile, "paper.json (in a paper folder: one package per track)", "paper"),
 }

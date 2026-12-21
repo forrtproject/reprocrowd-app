@@ -266,3 +266,12 @@ def test_cli(tmp_path):
     with pytest.raises(SystemExit):
         main(["--reference", str(tmp_path / "reference.json"), "--pairing", str(tmp_path / "pairing.json"),
               "--predictions", str(tmp_path / "missing"), "--split", "held_out"])
+
+
+def test_unverified_dimension_is_unassessed():
+    prediction = row("D01", {"test": "unclear"})
+    prediction["dimensions"][0].update(status="unverified", code_evidence=[], paper_evidence=[], note="Quote missing")
+    ref = reference({"paper": "alpha", "items": [item("A1", test="consistent")]})
+    pairs_ = pairing(pairs("alpha", ("A1", "D01")))
+    result = evaluate(ref, pairs_, {"alpha": check([prediction], complete=False)}, "held_out")
+    assert result["by_paper"]["alpha"]["dimensions"]["test"]["matrix"] == {"consistent": {"not_assessed": 1}}

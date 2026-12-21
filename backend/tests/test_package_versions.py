@@ -658,7 +658,7 @@ def test_starting_over_is_refused_inside_the_earlier_package_or_without_one(clie
     assert _snapshot(_root(client, pkg)) == before
 
 
-@pytest.mark.parametrize("descriptive_version", ["1.0", "1.1", "1.2"])
+@pytest.mark.parametrize("descriptive_version", ["1.0", "1.1", "1.2", "1.3"])
 def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_version):
     legacy = descriptive_version == "1.0"
     root = tmp_path / "historical"
@@ -677,6 +677,10 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
         shown = versions.read(name, data).model_dump(mode="json", exclude_none=True)
         assert shown.pop("schema_version") == SCHEMAS[name].version
         assert data["schema_version"] == version
+        if name == "descriptive":
+            assert shown.pop("data_corrections") == []
+            assert shown["coverage"].pop("dropped") == []
+            assert shown["coverage"].pop("dropped_questions") == shown["coverage"].pop("repaired_citations") == 0
         assert shown == {k: v for k, v in data.items() if k != "schema_version"}
         if legacy:
             # A newer snapshot in an old file must fail even for local-only jobs

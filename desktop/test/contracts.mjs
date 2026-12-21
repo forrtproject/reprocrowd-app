@@ -486,6 +486,19 @@ for (const paper_complete of [true, false]) {
     assert.equal(card.includes('Reported analyses consistent'), complete);
     assert.equal(card.includes('Consistent in the material inspected'), !complete);
     assert(!card.includes('leaves a stated method unresolved'));
+    step.descriptive.descriptive.reported_analyses = [];
+    step.descriptive.descriptive.data_corrections = [{
+      question: 'Which dates were used?', description: 'The script replaces <dates>.',
+      paper_disclosure: 'Not described in the supplied paper text.',
+      code_evidence: [{ path: 'inputs/main.R', line_start: 4, line_end: 5, verbatim: true }],
+    }];
+    for (const direct of [true, false]) {
+      step.assessmentOnly = direct;
+      const questions = step.descriptiveCard();
+      assert(questions.includes('Which dates were used?') && questions.includes('replaces &lt;dates&gt;'));
+      assert(questions.includes('Not described in the supplied paper text.') && questions.includes('lines 4–5'));
+      assert.equal(questions.includes('ok-badge'), complete);
+    }
     step.descriptive.descriptive.code_only = [{ id: 'C01' }];
     const withExtra = step.descriptiveCard();
     assert(withExtra.includes('Additional observations from the scripts (1)'));

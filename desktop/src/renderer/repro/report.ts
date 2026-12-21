@@ -422,7 +422,7 @@ export class ReportStep implements Step {
       ${d && !view?.stale && !view?.in_report && !this.assessmentOnly ? `<p class="hint">${this.report ? "Not yet included in <code>report.html</code>: regenerate the report to show this check in it." : "Create the report when ready to include this check in <code>report.html</code>."}</p>` : ""}
       ${d && !view?.stale ? `<div class="original-note">
         <span class="badge ${badgeCls}">${badgeLabel}</span>
-        ${nUnclear ? `<p class="small">“Unclear” means the evidence leaves a stated method unresolved. Each unclear dimension names the missing fact in its note.</p>` : ""}
+        ${nUnclear ? `<p class="small">“Unclear” means the evidence leaves a stated method unresolved. Check the notes for missing details or unverified citations.</p>` : ""}
         <p class="${d.coverage.complete ? "small muted" : "warn-inline"}">${d.coverage.complete ? "Full coverage of the selected sources." : "<b>Partial coverage.</b>"}
           ${inspected} script${inspected === 1 ? "" : "s"} inspected, ${omitted} omitted.
           ${d.coverage.paper_sources?.length ? `Paper sources: ${esc(d.coverage.paper_sources.join(", "))}.` : ""}
@@ -430,6 +430,13 @@ export class ReportStep implements Step {
           ${omitted ? "An analysis marked “not found” may be in an omitted script." : ""}
         </p>
         <p>${esc(d.summary)}</p>
+        ${d.coverage.dropped?.map((reason) => `<p class="warn-inline small">${esc(reason)}</p>`).join("") ?? ""}
+        ${d.coverage.repaired_citations ? `<p>Code citations located by a unique quote match · ${d.coverage.repaired_citations}</p>` : ""}
+        ${d.coverage.dropped_questions ? `<p>Unverified questions omitted · ${d.coverage.dropped_questions}</p>` : ""}
+        ${d.data_corrections?.length ? `<details open><summary>Questions for the authors about the data (${d.data_corrections.length})</summary>
+          <p class="small muted">These questions do not affect the Descriptive badge or individual analysis results.</p>
+          ${d.data_corrections.map((item) => `<h4>${esc(item.question)}</h4><p>${esc(item.description)}</p>
+            <p class="small muted">${esc(item.paper_disclosure)}</p>${citations(item)}`).join("")}</details>` : ""}
         ${this.assessmentOnly ? d.reported_analyses.map((row) => `<details><summary>${esc(row.title)} · ${esc(row.status.replaceAll("_", " "))}</summary>
           <p>${esc(row.summary)}</p>
           ${citations(row)}

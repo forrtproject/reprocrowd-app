@@ -99,7 +99,8 @@ elif "descriptive reproducibility check" in prompt.lower():
         lines = [(int(m.group(1)), m.group(2)) for m in re.finditer(r"^L(\d+): (.*)$", body, re.M)]
         scripts.append((hm.group(1), lines))
 
-    first_ex, first_pid, first_ptext = passages[0] if passages else (None, None, "Reported methods excerpt")
+    plain = re.search(r"^### Full text .*?\n([^\n]+)", prompt, re.M)
+    first_ex, first_pid, first_ptext = passages[0] if passages else (None, None, plain[1] if plain else "Reported methods excerpt")
     second_ex, second_pid, second_ptext = passages[1] if len(passages) > 1 else (first_ex, first_pid, first_ptext)
     first_path, first_lines = scripts[0] if scripts else ("inputs/analysis.R", [(1, "x <- 1")])
     if first_path.lower().endswith((".rmd", ".qmd")):
