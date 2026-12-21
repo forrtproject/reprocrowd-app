@@ -10,6 +10,7 @@ from reprocrowd.errors import conflict
 from reprocrowd.package import Package
 from reprocrowd.schemas.common import now
 from reprocrowd.schemas.manifest import OtherMeta
+from reprocrowd.schemas import SCHEMAS
 from test_automation import client, job_types, new_package, post, settle
 from test_recreation_access import unconfined
 
@@ -33,7 +34,7 @@ def test_correct_before_reveal(client, tmp_path, monkeypatch, mode):
 
     def poison(pkg, job):
         with pkg.edit() as manifest:
-            pkg.write_json(manifest, "comparison", "comparison.json", {"status": "deviation", "value": "MATCH_STATUS_CANARY"},
+            pkg.write_json(manifest, "comparison", "comparison.json", {"schema_version": SCHEMAS["comparison"].version, "status": "deviation", "value": "MATCH_STATUS_CANARY"},
                            schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
         job.result.output_errors.append("MATCH_STATUS_CANARY")
         job.result.output_warnings.append("MATCH_STATUS_CANARY")
