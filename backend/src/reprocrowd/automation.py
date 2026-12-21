@@ -754,7 +754,8 @@ class _Pass:
                     self.state.warnings.append("A script still failed after the setup assistant reached its limit.")
                 current.mapping_only = True
             if current.mapping_only:
-                if not current.unread:
+                if not current.unread and not (original_code_agent.direction_rejected(current.rejected)
+                                               and mapping_rounds < MAX_MAPPING_ROUNDS):
                     return job
                 if mapping_rounds >= MAX_MAPPING_ROUNDS:
                     self.state.warnings.append(f"Reached the limit of {MAX_MAPPING_ROUNDS} mapping rounds.")

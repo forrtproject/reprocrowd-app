@@ -64,6 +64,14 @@ class RunFeedback:
     ai_ports: dict[str, str] = field(default_factory=dict)  # normalized path -> staged digest, for this pass only
 
 
+DIRECTION_REJECTED = "undirected_difference needs a signed estimate with no direction stated"
+
+
+def direction_rejected(rejected: list[str]) -> bool:
+    """A rejected direction request leaves the mapping readable, so only a mapping round can correct it."""
+    return any(DIRECTION_REJECTED in r for r in rejected)
+
+
 def run_feedback(pkg: Package, job: Job, targets: dict[str, Target]) -> RunFeedback:
     feedback = RunFeedback(job, mapping_only=job.status == "succeeded")
     failed, succeeded = set(), set()
@@ -565,8 +573,9 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             if wording:
                 x = x.model_copy(update={"undirected_difference": UndirectedDifference(paper_wording=wording)})
             else:
-                b.rejected.append(f"{F}: {label} undirected_difference needs a signed estimate with no direction stated. "
-                                  "Ordinary comparison applies (mapping kept).")
+                b.rejected.append(f"{F}: {label} {DIRECTION_REJECTED}. Ordinary comparison applies (mapping kept). "
+                                  "If the paper states a direction and the code's labels give the opposite order, "
+                                  "add reversed_contrast instead.")
         mappings[x.target_id] = x
     # Only a person removes a mapping: one the agent left out, or replaced with an invalid one, stays as stored, in its place.
     # A stored mapping whose target a person deleted goes, as saving it would be refused.
