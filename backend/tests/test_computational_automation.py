@@ -167,7 +167,7 @@ def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch, av
 
     def offline_install(ctx, argv, cwd, env):
         result = installer(ctx, argv, cwd, env)
-        if "pip" in argv and not result[0]:
+        if "install" in argv and not result[0]:
             library = Path(argv[argv.index("--target") + 1])
             (library / "rcdemo.py").write_text("def mean(values): return sum(values) / len(values)\n")
         return result

@@ -84,11 +84,16 @@ class Installer:
     def __init__(self, have=(), cran=(), pypi=(), broken=()):
         self.have = {"r": {n: "1.0" for n in have}, "python": {n: "1.0" for n in have}}
         self.cran, self.pypi, self.broken, self.calls, self.fail = set(cran), set(pypi), set(broken), [], None
+        self.no_pip: set[str] = set()  # Pythons (argv[0]) without pip
 
     def __call__(self, ctx, argv, cwd, env):
         assert os.listdir(cwd) == [] and not any(c in " ".join(argv[-1:]) for c in ";|&")
         self.calls.append((argv, env))
         ctx.stdout.write(b"installer output\n")
+        if argv[1:] == ["-m", "pip", "--version"]:
+            return (1, f"{argv[0]}: No module named pip\n") if argv[0] in self.no_pip else (0, "pip 26.0\n")
+        if "-c" in argv and "RC-EXE" in argv[-1]:
+            return 0, f"\nRC-EXE\t{argv[0]}.real\n"
         if self.fail and ("install.packages" in str(argv) or "pip" in argv):
             return self.fail
         if "-e" in argv:
@@ -123,7 +128,7 @@ class Installer:
         if "-c" in argv:
             names, lib = json.loads(argv[-1])
             return 0, "\nRC-STATE\t" + json.dumps([{n: self.have["python"][n] for n in names if n in self.have["python"]}, "/user/python"]) + "\n"
-        assert argv[1:4] == ["-m", "pip", "install"]
+        assert "install" in argv and "pip" in argv[:argv.index("install")]
         specs = argv[argv.index("--") + 1:]
         if any(deps.python_name(s) not in self.pypi for s in specs):
             return 1, "ERROR: No matching distribution found"
@@ -154,7 +159,7 @@ def test_installs_what_exists_and_reports_the_rest(install, pkg_a):
     assert res["already_installed"] == {"r": ["lme4"], "python": []}
     assert [(u["language"], u["package"]) for u in res["unavailable"]] == [("r", "carEx"), ("r", "effects"), ("python", "no-such-thing")]
     assert "no package of this name" in res["unavailable"][0]["reason"] and "installation failed" in res["unavailable"][1]["reason"]
-    pip = [argv for argv, _ in i.calls if "pip" in argv]
+    pip = [argv for argv, _ in i.calls if "install" in argv]
     assert all(argv[argv.index("--target") + 1] == libs["python"] and "--user" not in argv for argv in pip)
     assert [argv[argv.index("--") + 1:] for argv in pip] == [["pandas", "no-such-thing", "scikit_learn"], ["pandas"], ["no-such-thing"], ["scikit_learn"]]
     assert all(env["R_LIBS"].split(os.pathsep)[0] == libs["r"] and "PYTHONPATH" not in env for _, env in i.calls)
@@ -173,7 +178,7 @@ def test_global_scope(install, pkg_a, monkeypatch):
     res = install(i, r=["car"], python=["pandas"], scope="global")["result"]
     assert (res["scope"], res["r_lib_path"], res["python_lib_path"]) == ("global", "/user/R", "/user/python")
     assert not pkg_a.path(".reprocrowd").exists()
-    argv = next(argv for argv, _ in i.calls if "pip" in argv)
+    argv = next(argv for argv, _ in i.calls if "install" in argv)
     assert "--user" in argv and "--target" not in argv
     monkeypatch.setattr(settings(), "run_dependency_install_scope", "global")
     assert install(Installer(cran=["x"]), r=["x"])["result"]["scope"] == "global"
@@ -184,7 +189,7 @@ def test_pinned_versions_are_left_to_pip(install):
     i = Installer(have=["numpy"], pypi=["numpy"])
     res = install(i, python=["numpy==1.26.4"])["result"]
     assert res["installed"]["python"] == {"numpy": "3.0"} and res["already_installed"]["python"] == []
-    assert "--upgrade" in next(argv for argv, _ in i.calls if "pip" in argv)
+    assert "--upgrade" in next(argv for argv, _ in i.calls if "install" in argv)
 
 
 def test_only_the_installed_version_is_described(pkg_a):
@@ -209,6 +214,36 @@ def test_an_installer_that_cant_work_fails_the_job(install, output, body, text):
     job = install(i, **body)
     assert job["status"] == "failed" and text in job["error"]
     assert job["result"]["unavailable"] == []  # nothing follows about the packages
+
+
+def test_a_python_without_pip_borrows_reprocrowds(install, pkg_a):
+    """A Linux distribution's Python has no pip of its own: ReproCrowd's own Python's pip installs for it (pip --python)."""
+    i = Installer(pypi=["six"])
+    i.no_pip = {"/fake/python3"}
+    job = install(i, python=["six"])
+    assert job["status"] == "succeeded" and job["result"]["installed"]["python"] == {"six": "3.0"}, job
+    argv = next(argv for argv, _ in i.calls if "install" in argv)
+    assert argv[:6] == [sys.executable, "-m", "pip", "--python", "/fake/python3.real", "install"]
+    assert argv[argv.index("--target") + 1] == str(pkg_a.root.resolve() / ".reprocrowd/libs/python")
+
+
+def test_without_any_pip_uv_installs_into_the_isolated_library(install, pkg_a, monkeypatch):
+    def pipless():
+        i = Installer(pypi=["six"])
+        i.no_pip = {"/fake/python3", sys.executable}
+        return i
+    monkeypatch.setattr(deps.shutil, "which", lambda name: "/fake/uv" if name == "uv" else None)
+    i = pipless()
+    job = install(i, python=["six"])
+    assert job["status"] == "succeeded", job
+    argv = next(argv for argv, _ in i.calls if "install" in argv)
+    assert argv[:5] == ["/fake/uv", "pip", "install", "--python", "/fake/python3.real"] and "--target" in argv
+    assert "--no-input" not in argv  # pip's options, which uv doesn't know
+    job = install(pipless(), python=["six"], scope="global")  # uv has no --user
+    assert job["status"] == "failed" and "use the isolated scope" in job["error"]
+    monkeypatch.setattr(deps.shutil, "which", lambda name: None)
+    job = install(pipless(), python=["six"])
+    assert job["status"] == "failed" and "has none to lend" in job["error"]
 
 
 def test_from_discovery(client, install, pkg_a, tmp_path, monkeypatch):
