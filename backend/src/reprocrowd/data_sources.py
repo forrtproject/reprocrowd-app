@@ -172,8 +172,11 @@ def _declarations(pkg: Package, master: str) -> tuple[set[str], set[str]]:
         if not line.strip().startswith("# DATA_SOURCE:"):
             continue
         kind, _, rest = line.partition(":")[2].strip().partition("|")
-        path, _, reason = rest.partition("|")
-        kind, path = kind.strip(), path.strip()
+        kind, path, reason = kind.strip(), rest.strip(), ""
+        # A path may itself contain pipes. Only processed inputs have a trailing reason.
+        if kind == "processed" and path not in allowed:
+            path, _, reason = path.rpartition("|")
+            path = path.strip()
         if path in allowed and kind in ("raw", "processed", "unknown", "unused"):
             missing.discard(path)
             if kind == "unused":

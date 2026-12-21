@@ -1,4 +1,6 @@
 """Starting data for both checks. Synthetic observations and scripts only."""
+import os
+
 import pytest
 
 from reprocrowd import blinding, curation, data_sources, discovery, original_code_agent, original_code_run, scripts
@@ -90,6 +92,21 @@ Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001",
             report(client, url)
             html = package.path("report.html").read_text(encoding="utf-8")
             assert "The starting data could not be established" in html and "Starts from the raw data." not in html
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows disallows pipes in filenames")
+def test_source_declarations_preserve_pipes_in_paths(client, pkg, tmp_path):
+    package = Registry().get(pkg)
+    for name in ("rows|1.csv", "groups | 2.csv"):
+        path = tmp_path / name
+        path.write_text(RAW)
+        assert client.post(f"/v1/packages/{pkg}/inputs", json={"path": str(path)}).status_code == 201
+    script = package.path("analysis.py")
+    script.write_text("# DATA_SOURCE: raw | inputs/rows|1.csv\n"
+                      "# DATA_SOURCE: processed | inputs/groups | 2.csv | manual_coding\n")
+    kinds, reasons = data_sources._declarations(package, "analysis.py")
+    assert kinds == {"raw", "processed"}
+    assert reasons == {"The analysis needed the authors’ manual coding."}
 
 
 def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
