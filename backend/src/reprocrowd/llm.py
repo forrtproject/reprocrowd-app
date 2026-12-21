@@ -46,9 +46,35 @@ def profile(name: str | None) -> tuple[str, LlmProfile]:
     return name, p
 
 
+def _has_flag(argv: list[str], flag: str) -> bool:
+    return any(a == flag or a.startswith(flag + "=") for a in argv)
+
+
+def _codex_disabled(argv: list[str]) -> set[str]:
+    disabled: set[str] = set()
+    for i, arg in enumerate(argv):
+        if arg == "--disable" and i + 1 < len(argv):
+            disabled.add(argv[i + 1])
+        elif arg.startswith("--disable="):
+            disabled.add(arg.split("=", 1)[1])
+    return disabled
+
+
 def build_argv(p: LlmProfile, read_files: bool, model: str, effort: str) -> list[str]:
-    """Substitute {model} and {effort}, already resolved (config.resolve_model, config.resolve_effort)."""
-    return expand_argv(p.argv, {"model": model, "effort": effort}) + (p.read_files_argv if read_files else [])
+    """Substitute {model} and {effort}, already resolved (config.resolve_model, config.resolve_effort).
+    When ``read_files`` is False (text-only stdin calls), strip built-in/shell tools for Claude Code and Codex so
+    one-shot extractions do not spend turns running commands or bloating context with unused tool schemas."""
+    argv = expand_argv(p.argv, {"model": model, "effort": effort}) + (p.read_files_argv if read_files else [])
+    if not read_files and argv:
+        cli = childenv.cli_name(argv)
+        if cli == "claude" and not _has_flag(argv, "--tools"):
+            argv += ["--tools", ""]
+        elif cli == "codex":
+            already = _codex_disabled(argv)
+            for feature in ("shell_tool", "unified_exec", "multi_agent"):
+                if feature not in already:
+                    argv += ["--disable", feature]
+    return argv
 
 
 def resolve_argv(argv: list[str]) -> list[str]:
@@ -232,11 +258,36 @@ def _run(root: Path, task: str, prompt: str, *, profile_name: str | None, templa
     return call
 
 
+_ARRAY_KEYWORDS = frozenset({"minItems", "maxItems", "uniqueItems", "items", "prefixItems"})
+_STRING_KEYWORDS = frozenset({"minLength", "maxLength", "pattern", "format"})
+_NUMBER_KEYWORDS = frozenset({"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"})
+_TYPE_DEFINING_KEYWORDS = frozenset({"type", "$ref", "anyOf", "oneOf", "const", "enum"})
+
+
+def _normalize_cli_schema(node: Any) -> Any:
+    """Recursively ensure conditional sub-schemas carry explicit ``type`` alongside type-specific keywords so strict
+    validators such as AJV ``strictTypes`` (used by Claude Code's ``--json-schema``) do not warn or reject turn 1."""
+    if isinstance(node, list):
+        return [_normalize_cli_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {k: _normalize_cli_schema(v) for k, v in node.items()}
+    if not (out.keys() & _TYPE_DEFINING_KEYWORDS):
+        if out.keys() & _ARRAY_KEYWORDS:
+            out["type"] = "array"
+        elif out.keys() & _STRING_KEYWORDS:
+            out["type"] = "string"
+        elif out.keys() & _NUMBER_KEYWORDS:
+            out["type"] = "number"
+    return out
+
+
 def cli_schema(name: str) -> str:
     """The output schema for a CLI's structured-output flag: without the "$schema"/"$id" metadata, which some
-    validators reject (Claude Code: no schema with key "https://json-schema.org/draft/2020-12/schema")."""
-    schema = {k: v for k, v in json_schema(name).items() if k not in ("$schema", "$id")}
-    return json.dumps(schema, separators=(",", ":"))
+    validators reject (Claude Code: no schema with key "https://json-schema.org/draft/2020-12/schema"), and with
+    explicit ``type`` keywords on conditional sub-schemas for strict validators (AJV ``strictTypes``)."""
+    raw = {k: v for k, v in json_schema(name).items() if k not in ("$schema", "$id")}
+    return json.dumps(_normalize_cli_schema(raw), separators=(",", ":"))
 
 
 def output_json(call: LlmCall) -> Any:
