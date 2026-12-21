@@ -152,6 +152,12 @@ class Access:
                     cmd += ["--ro-bind", name, name]
         for p in dict.fromkeys(runtime):
             cmd += ["--ro-bind", str(p), str(p)]
+        # A CLI installed as a link (Claude Code's ~/.local/bin/claude → its versioned binary): the target is bound above
+        # (the bound paths are resolved), so the link the PATH lookup finds is made again, pointing at it, unless a bound
+        # folder already holds it (a virtual environment's bin/python).
+        if (program and Path(program).is_symlink() and Path(program).resolve() in runtime
+                and not any(Path(program).is_relative_to(p) for p in runtime)):
+            cmd += ["--symlink", str(Path(program).resolve()), program]
         for p in [*state, root]:
             if p.exists():
                 cmd += ["--bind", str(p), str(p)]

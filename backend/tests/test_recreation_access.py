@@ -1,6 +1,7 @@
 """Run real child processes against synthetic, mixed study deposits."""
 import json
 import os
+import subprocess
 import sys
 import zipfile
 
@@ -111,6 +112,7 @@ Path("probe.txt").write_text("done")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     (root / "analysis.py").write_text(PROBE + (not_the_project(root) if context == "staged" else "") + '''
 import os
+import subprocess
 assert "PYTHONPATH" not in os.environ
 Path("outputs").mkdir(exist_ok=True)
 Path("outputs/results.json").write_text('{"results":[{"id":"T001","value":2.31}]}')
@@ -571,3 +573,25 @@ def test_a_virtual_environment_is_importable_when_confined(tmp_path):
     r = subprocess.run(wrapped, cwd=root, capture_output=True, text=True, timeout=60,
                        env={"PATH": "/usr/bin:/bin", "HOME": str(scratch), "TMPDIR": str(scratch)})
     assert (r.returncode, r.stdout.strip()) == (0, "7"), r.stderr
+
+
+def test_a_cli_installed_as_a_link_starts_in_the_sandbox(tmp_path, monkeypatch):
+    """Claude Code's installer puts ~/.local/bin/claude as a link to its versioned binary: only binding the target left the
+    name the PATH lookup finds missing inside bubblewrap (execvp: No such file or directory)."""
+    from reprocrowd.recreation import Access
+
+    versions, bin_dir, root = tmp_path / "versions", tmp_path / "bin", tmp_path / "pkg"
+    for d in (versions, bin_dir, root / "inputs"):
+        d.mkdir(parents=True)
+    target = versions / "2.1.339"
+    target.write_text("#!/bin/sh\necho started\n")
+    target.chmod(0o755)
+    (bin_dir / "fakecli").symlink_to(target)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    argv = Access("linux_bwrap", [], [root / "inputs"]).wrap(["fakecli"])
+    i = argv.index("--symlink")
+    assert argv[i + 1:i + 3] == [str(target), str(bin_dir / "fakecli")]
+    if sys.platform != "linux" or sandbox.probe_sandbox().backend != "linux_bwrap":
+        pytest.skip("needs bubblewrap")
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=30, env=os.environ)
+    assert (r.returncode, r.stdout.strip()) == (0, "started"), r.stderr
