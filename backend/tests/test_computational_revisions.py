@@ -442,3 +442,24 @@ def test_missing_runtimes_are_visible_in_discovery_and_the_assistant_prompt(clie
     assert {r["name"] for r in report["runtimes"] if not r["available"]} == {"Rscript", "python3"}
     prompt = original_code_agent.agent_prompt(pkg, allow_install=False, feedback=original_code_agent.RunFeedback())
     assert "Runtimes not available on this computer: Rscript, python3" in prompt
+
+
+def test_rejected_direction_request_gets_a_mapping_round(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": "n\n-987.654\n"})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script")]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[])).status_code == 201
+    state = automate(client, url, monkeypatch, """
+assert "987.654" not in prompt
+if "Mapping round" in prompt:
+    rejected = prompt.split("Rejected last time")[1].split("\\n")[0]
+    assert "T001" in rejected and "add reversed_contrast instead" in rejected
+    mapping["reversed_contrast"] = {"code_label": "B - A", "paper_wording": "A compared with B", "statistic": "estimate"}
+else:
+    mapping["undirected_difference"] = True
+s["mappings"] = [mapping]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
+    jobs = client.get(url + "/jobs").json()
+    assert [j["request"]["mapping_only"] for j in jobs if j["type"] == "original_code_assist"] == [False, True]
+    m, = original_code.get_spec(pkg).mappings
+    assert m.reversed_contrast and not m.undirected_difference
