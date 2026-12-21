@@ -31,7 +31,8 @@ from .table_layout import shape
 from .schemas.curation import Target
 from .schemas.exports import OutputResult, ReproducedOutput
 from .schemas.jobs import EntrypointRunRecord, Job, JobStatus, RunIsolation, RunResult
-from .schemas.original_code import EntrypointSpec, ExtractionMapping, OriginalCodeSpec, RepairPatch, compound_selector, console_artifacts, safe_relative
+from .schemas.original_code import (EntrypointSpec, ExtractionMapping, LogRegexSelector, OriginalCodeSpec, RepairPatch,
+                                    compound_selector, console_artifacts, console_selections, safe_relative)
 
 _COMMAND = "Original code"
 _MAX_ARTIFACTS = 1000
@@ -219,21 +220,24 @@ def _environment(ctx: jobs.JobContext, runtime: dict[str, list[str] | None], pan
     names = _installed_libraries(pkg, staged, patched)
     versions: dict[str, dict[str, str]] = {"r": {}, "python": {}}
     github: dict[str, dict[str, str]] = {"r": {}}
-    python_version = r_version = None
 
-    if python := runtime["python3"]:
+    def probe_python() -> tuple[str | None, dict[str, str]]:
+        python = runtime["python3"]
+        if not python:
+            return None, {}
         env = base | envs["python3"]
         raw = _probe(ctx, [*python, "-I", "-S", "-c",
                            "import json, site, sys; print(json.dumps([sys.version.split()[0], site.getusersitepackages(), sys.base_prefix]))"],
                      scratch, env)
-        if raw:
-            python_version, user_site, prefix = json.loads(raw)
-            attempt.python_paths = [Path(p) for p in [user_site, *base.get("PYTHONPATH", "").split(os.pathsep)]
-                                    if Path(p).is_absolute() and Path(p).is_dir()]
-            attempt.python_prefix = Path(prefix)
-            # Discover distributions via metadata. Importing the named modules would
-            # execute code outside the author script's sandbox.
-            code = """
+        if not raw:
+            return None, {}
+        py_ver, user_site, prefix = json.loads(raw)
+        attempt.python_paths = [Path(p) for p in [user_site, *base.get("PYTHONPATH", "").split(os.pathsep)]
+                                if Path(p).is_absolute() and Path(p).is_dir()]
+        attempt.python_prefix = Path(prefix)
+        # Discover distributions via metadata. Importing the named modules would
+        # execute code outside the author script's sandbox.
+        code = """
 import importlib.metadata as m, json, site, sys
 names, paths, libs, aliases = json.loads(sys.argv[1])
 sys.path[:0] = libs
@@ -249,23 +253,33 @@ for name in names:
             pass
 print(json.dumps(result))
 """
-            installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([
-                names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else [],
-                {n: d for n in names["python"] if (d := lint._PY_IMPORT_TO_DIST.get(n) or lint._PY_IMPORT_TO_DIST.get(n.lower()))}])],
-                               scratch, env) if names["python"] else None
-            if installed:
-                versions["python"] = json.loads(installed)
-    if r := runtime["Rscript"]:
+        installed = _probe(ctx, [*python, "-I", "-S", "-c", code, json.dumps([
+            names["python"], list(map(str, attempt.python_paths)), [str(attempt.libs["python"])] if "python" in attempt.libs else [],
+            {n: d for n in names["python"] if (d := lint._PY_IMPORT_TO_DIST.get(n) or lint._PY_IMPORT_TO_DIST.get(n.lower()))}])],
+                           scratch, env) if names["python"] else None
+        return py_ver, json.loads(installed) if installed else {}
+
+    def probe_r() -> tuple[str | None, dict[str, str], dict[str, str]]:
+        r = runtime["Rscript"]
+        if not r:
+            return None, {}, {}
         code = ('cat(R.version.string, "\\n"); '
                 'for (p in commandArgs(TRUE)) { d <- suppressWarnings(packageDescription(p)); '
                 'if (!is.na(d[1L])) cat(p, d$Version, if (identical(d$RemoteType, "github")) '
                 'paste0(d$RemoteUsername, "/", d$RemoteRepo, "@", d$RemoteSha) else "", sep="\\t"); cat("\\n") }')
         raw = _probe(ctx, [*r, "--vanilla", "-e", code, *names["r"]], scratch, _with_r_lib(base | envs["Rscript"], attempt.libs))
-        if raw:
-            r_version, *installed = raw.splitlines()
-            rows = [line.split("\t") for line in installed if "\t" in line]
-            versions["r"] = {row[0]: row[1] for row in rows}
-            github["r"] = {row[0]: row[2] for row in rows if len(row) > 2 and deps.GITHUB_SPEC.fullmatch(row[2])}
+        if not raw:
+            return None, {}, {}
+        r_ver, *installed = raw.splitlines()
+        rows = [line.split("\t") for line in installed if "\t" in line]
+        return (r_ver, {row[0]: row[1] for row in rows},
+                {row[0]: row[2] for row in rows if len(row) > 2 and deps.GITHUB_SPEC.fullmatch(row[2])})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        py_fut = pool.submit(probe_python)
+        r_fut = pool.submit(probe_r)
+        python_version, versions["python"] = py_fut.result()
+        r_version, versions["r"], github["r"] = r_fut.result()
     return {
         "os": platform.system(), "platform": platform.platform(),
         "python_version": python_version, "r_version": r_version,
@@ -287,7 +301,9 @@ def _prepare_environment(
     """Probe preserved user libraries and runtime versions once before concurrent repeats start."""
     if not attempt.preserved:
         probe_env = {k: v for k, v in base.items() if k.upper() != "PYTHONPATH"}
-        attempt.preserved = {name: _preserve_user_libs(runtime[name] or [], probe_env) for name in ("Rscript", "python3")}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futs = {name: pool.submit(_preserve_user_libs, runtime[name] or [], probe_env) for name in ("Rscript", "python3")}
+            attempt.preserved = {name: fut.result() for name, fut in futs.items()}
     if attempt.environment is None:
         with tempfile.TemporaryDirectory(prefix="reprocrowd-env-") as env_dir:
             env_scratch = Path(env_dir)
@@ -464,6 +480,70 @@ def _reuse_outputs(pkg: Package, job: Job, run_dir: Path, attempt: Attempt, reco
 
 def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict[str, Target], passages: Passages,
              ctx: jobs.JobContext, read_deny: list[Path]) -> None:
+    cache = extractor.ExtractionCache()
+    confined = repeat.isolation is not None and repeat.isolation.confined is True
+
+    # Pre-batch all regex/console specs per (entrypoint, log_file) and all rds_path mappings per (entrypoint, rds_file)
+    # into ONE subprocess call per artifact per repeat.
+    regex_groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    rds_groups: dict[tuple[str, str], list[list[Any]]] = {}
+    for mapping in spec.mappings:
+        if mapping.target_id not in targets:
+            continue
+        entry = repeat.entrypoints.get(mapping.entrypoint)
+        if entry is None or entry.status != "succeeded":
+            continue
+        if original_code.option_errors(mapping, targets[mapping.target_id].options):
+            continue
+        digest = entry.artifacts.get(mapping.artifact_relpath)
+        if mapping.kind == "log_regex":
+            if digest is None:
+                continue
+            try:
+                validated = LogRegexSelector.model_validate(dict(mapping.selector))
+            except Exception:
+                continue
+            regex_groups.setdefault((entry.id, mapping.artifact_relpath), []).append(
+                validated.model_dump(mode="json", exclude_none=True)
+            )
+        elif mapping.kind in {"table_cells", "categorical_predicate", "derived_value"}:
+            if digest is None:
+                continue
+            try:
+                selections = console_selections(mapping.kind, dict(mapping.selector))
+            except Exception:
+                continue
+            for sel in selections:
+                if sel.artifact_relpath in entry.artifacts:
+                    regex_groups.setdefault((entry.id, sel.artifact_relpath), []).append(
+                        sel.model_dump(mode="json", exclude={"artifact_relpath"}, exclude_none=True)
+                    )
+        elif mapping.kind == "rds_path" and confined and digest is not None:
+            steps = mapping.selector.get("path", mapping.selector.get("steps"))
+            if isinstance(steps, list):
+                rds_groups.setdefault((entry.id, mapping.artifact_relpath), []).append(steps)
+
+    for (ep_id, rel), specs in regex_groups.items():
+        if ctx.stop_status():
+            break
+        entry = repeat.entrypoints[ep_id]
+        expected_hash = (entry.artifacts.get(rel) or "").removeprefix("sha256:") or None
+        try:
+            cache.prefetch_regexes(folder / ep_id, rel, specs, expected_sha256=expected_hash, run_process=ctx.run)
+        except jobs.JobStopped:
+            break
+
+    for (ep_id, rel), steps_list in rds_groups.items():
+        if ctx.stop_status():
+            break
+        entry = repeat.entrypoints[ep_id]
+        expected_hash = (entry.artifacts.get(rel) or "").removeprefix("sha256:") or None
+        try:
+            cache.prefetch_rds(folder / ep_id, rel, steps_list, expected_sha256=expected_hash,
+                               run_process=ctx.run, read_deny=read_deny)
+        except jobs.JobStopped:
+            break
+
     for mapping in spec.mappings:
         if mapping.target_id not in targets:  # disabled targets keep their mappings but do not participate
             continue
@@ -478,7 +558,6 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
             row.update(error_code=(entry.blocker_code if entry else None) or "entrypoint_failed",
                        error_detail=entry.error if entry else "The mapped entrypoint did not run.")
             continue
-        confined = repeat.isolation is not None and repeat.isolation.confined is True
         digest = entry.artifacts.get(relative)
         row.update(artifact_sha256=digest, copied_from_workspace=relative in entry.copied_from_workspace)
         status = ctx.stop_status()
@@ -499,7 +578,7 @@ def _extract(folder: Path, repeat: Repeat, spec: OriginalCodeSpec, targets: dict
         try:
             outcome = extractor.extract(mapping, folder / entry.id, expected_sha256=digest.removeprefix("sha256:") if digest else None,
                                         artifact_hashes={k: v.removeprefix("sha256:") for k, v in entry.artifacts.items()},
-                                        confined=confined, run_process=ctx.run, read_deny=read_deny)
+                                        confined=confined, run_process=ctx.run, read_deny=read_deny, cache=cache)
         except jobs.JobStopped as e:
             row.update(error_code="extraction_interrupted", error_detail=f"The job {e.status}.")
             continue

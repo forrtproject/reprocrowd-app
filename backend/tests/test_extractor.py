@@ -265,3 +265,134 @@ def test_path_escape_size_and_inventory_sha256(tmp_path):
     mapping = {"artifact_relpath": "result.csv", "kind": "csv_table", "selector": {}}
     assert extract(mapping, root, max_file_size=4).error_code == "artifact_too_large"
     assert extract(mapping, root, expected_sha256="wrong").error_code == "artifact_hash_mismatch"
+
+
+def test_regex_worker_is_stdlib_only():
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import json, sys, reprocrowd._regex_worker; "
+         "print(json.dumps([m for m in ('pydantic', 'lxml') if m in sys.modules]))"],
+        capture_output=True, text=True, check=True, timeout=10,
+    )
+    assert proc.stdout.strip() == "[]"
+
+
+def test_batched_regex_extraction_uses_one_spawn_and_isolates_timeout(tmp_path):
+    from reprocrowd import extractor
+
+    (tmp_path / "stdout.log").write_text("M1\na = 1.5\nb = 2.5\nc = 3.5\n")
+    cache = extractor.ExtractionCache()
+    calls = []
+
+    def spy_run(argv, **kwargs):
+        calls.append(argv)
+        return sandbox.run(argv, capture_output=True, **kwargs)
+
+    specs = [
+        {"pattern": r"^a = ([0-9.]+)$"},
+        {"pattern": r"^b = ([0-9.]+)$"},
+        {"pattern": r"^c = ([0-9.]+)$"},
+    ]
+    cache.prefetch_regexes(tmp_path, "stdout.log", specs, run_process=spy_run)
+    assert len(calls) == 1
+    assert "reprocrowd._regex_worker" in calls[0]
+
+    for key, expected in (("a", 1.5), ("b", 2.5), ("c", 3.5)):
+        res = extract({"artifact_relpath": "stdout.log", "kind": "log_regex", "selector": {"pattern": rf"^{key} = ([0-9.]+)$"}},
+                      tmp_path, run_process=spy_run, cache=cache)
+        assert res.ok and res.value == expected
+    # Also reused by a compound mapping's console operand without extra spawns.
+    pred = extract({
+        "artifact_relpath": "stdout.log",
+        "kind": "categorical_predicate",
+        "selector": {
+            "conditions": [{"left": {"console": {"pattern": r"^a = ([0-9.]+)$"}}, "op": "<",
+                            "right": {"console": {"pattern": r"^b = ([0-9.]+)$"}}}],
+            "when_true": "smaller", "when_false": "larger",
+        },
+    }, tmp_path, run_process=spy_run, cache=cache)
+    assert pred.ok and pred.value == "smaller"
+    assert len(calls) == 1
+
+    # Batch timeout fallback: one timed-out regex does not starve a valid sibling.
+    attempts = []
+
+    def fake_timeout(argv, *, input=None, timeout=5, check=True, **kwargs):
+        import json as _json
+        payload = _json.loads(input.decode())
+        attempts.append(len(payload["specs"]))
+        if len(payload["specs"]) > 1 or "SLOW" in payload["specs"][0]["pattern"]:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return sandbox.run(argv, input=input, capture_output=True, timeout=timeout, check=check)
+
+    batch_out = extractor._run_regex_batch(
+        [{"pattern": r"^SLOW = (.+)$"}, {"pattern": r"^a = ([0-9.]+)$"}],
+        "a = 1.5\n", fake_timeout,
+    )
+    assert attempts == [2, 1, 1]
+    assert batch_out[0]["error_code"] == "extraction_timeout"
+    assert batch_out[1] == {"raw_token": "1.5"}
+
+
+def test_batched_rds_extraction_uses_one_rscript_call(rds_artifact):
+    from reprocrowd import extractor
+
+    cache = extractor.ExtractionCache()
+    calls = []
+
+    def spy_run(argv, **kwargs):
+        calls.append(argv)
+        return sandbox.run(argv, capture_output=True, **kwargs)
+
+    steps_list = [
+        [{"key": "estimate"}],
+        [{"key": "frame"}, {"row": "b", "col": "n"}],
+        [{"key": "missing_key"}],
+    ]
+    cache.prefetch_rds(rds_artifact.parent, rds_artifact.name, steps_list, run_process=spy_run)
+    assert len(calls) == 1
+    r1 = extract({"artifact_relpath": rds_artifact.name, "kind": "rds_path", "selector": {"path": steps_list[0]}},
+                 rds_artifact.parent, run_process=spy_run, cache=cache)
+    r2 = extract({"artifact_relpath": rds_artifact.name, "kind": "rds_path", "selector": {"path": steps_list[1]}},
+                 rds_artifact.parent, run_process=spy_run, cache=cache)
+    r3 = extract({"artifact_relpath": rds_artifact.name, "kind": "rds_path", "selector": {"path": steps_list[2]}},
+                 rds_artifact.parent, run_process=spy_run, cache=cache)
+    assert r1.ok and r1.value == 1.2345678901234567
+    assert r2.ok and r2.value == 4
+    assert not r3.ok and r3.error_code == "missing_match"
+    assert len(calls) == 1
+
+
+def test_extraction_cache_parses_tables_once(tmp_path, monkeypatch):
+    from reprocrowd import extractor
+
+    (tmp_path / "data.csv").write_text(",a,b\nr1,1,2\nr2,3,4\n")
+    (tmp_path / "page.html").write_text("<table><tr><th>k</th><th>v</th></tr><tr><td>x</td><td>9</td></tr></table>")
+    csv_parses = html_parses = 0
+    real_delimited = extractor._delimited
+    real_html = extractor._html_parse
+
+    def count_csv(*args, **kwargs):
+        nonlocal csv_parses
+        csv_parses += 1
+        return real_delimited(*args, **kwargs)
+
+    def count_html(*args, **kwargs):
+        nonlocal html_parses
+        html_parses += 1
+        return real_html(*args, **kwargs)
+
+    monkeypatch.setattr(extractor, "_delimited", count_csv)
+    monkeypatch.setattr(extractor, "_html_parse", count_html)
+    cache = extractor.ExtractionCache()
+    for row, col, expected in (("r1", "a", 1), ("r1", "b", 2), ("r2", "a", 3), ("r2", "b", 4)):
+        res = extract({"artifact_relpath": "data.csv", "kind": "csv_cell", "selector": {"row": row, "col": col}},
+                      tmp_path, cache=cache)
+        assert res.ok and res.value == expected
+    for _ in range(3):
+        res = extract({"artifact_relpath": "page.html", "kind": "html_table", "selector": {"table_index": 0, "row": "x", "col": "v"}},
+                      tmp_path, cache=cache)
+        assert res.ok and res.value == 9
+    assert csv_parses == 1 and html_parses == 1
