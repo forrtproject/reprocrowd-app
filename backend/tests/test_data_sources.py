@@ -173,6 +173,25 @@ data.write_text(rows.replace("red,9", "red,6"))
     assert pkg_a.path("inputs/proj/raw.csv").read_text() == SWAPPED
 
 
+@pytest.mark.parametrize("name,processed", [("raw.csv", False), ("processed.csv", True)])
+def test_in_place_analysis_reports_its_starting_data(confined, pkg_a, tmp_path, name, processed):
+    script = f"""from pathlib import Path
+data = Path("{name}")
+data.write_text(data.read_text().split("\\n", 1)[1])
+first = data.read_text().splitlines()[0].split(",")[1]
+Path("res.csv").write_text("n\\n" + first)
+"""
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": script, name: RAW},
+                       targets=[target("6")], mappings=[cell(uses_shipped_intermediate=True)])
+    spec = pkg_a.read_json("original_code.json")
+    assert spec["mappings"][0]["uses_shipped_intermediate"] is processed
+    assert not spec["entrypoints"][0]["depends_on"] and not spec["quarantine_preexisting"]
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    report(confined, url)
+    html = pkg_a.path("report.html").read_text(encoding="utf-8")
+    assert ("Starts from the authors’ processed data." if processed else "Starts from the raw data.") in html
+
+
 @pytest.mark.parametrize("both", [True, False])
 def test_shipped_file_disclosed_with_or_without_raw_data(confined, pkg_a, tmp_path, both):
     tree = {"a.py": ANALYSIS, "clean.csv": SWAPPED}

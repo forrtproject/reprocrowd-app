@@ -112,9 +112,12 @@ def configure(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str],
         deps = graph[e.id]
         inputs = defaultdict(list)
         for path in sorted(reads.get(e.id, ())):
-            if len(writers.get(path, ())) == 1 and e.id not in writers[path]:
+            if len(writers.get(path, ())) == 1:
                 producer, = writers[path]
-                inputs[producer].append(path)
+                if producer != e.id:
+                    inputs[producer].append(path)
+                elif path in files:
+                    consumers.add(e.id)  # The script prepares its own data in place.
         for producer, paths in inputs.items():
             added = producer not in deps
             if added:
