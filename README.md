@@ -149,8 +149,8 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
 - **Automated workflow** (step 1, below the input files) takes you to the local report. **Review targets first**
   pauses after extraction for your edits. Recreation generates a master script. Computational scans the
   authors' files, configures scripts and mappings, then uses the actual logs to fix failed extractions.
-  With execution consent, the app can run unreviewed AI repairs and translations. Installing detected
-  packages needs a separate opt-in. The app uses the OS sandbox when available. Without it, scripts
+  With execution consent, the app can run unreviewed AI repairs and translations. Consent also covers installing
+  missing R and Python packages outside the sandbox. The app uses the OS sandbox when available. Without it, scripts
   run in a temporary copy and can still access other files on this computer. Interpretation and sharing
   stay manual. The [CLI guide](backend/README.md#automated-workflow) and
   [agent skill](.agents/skills/reprocrowd/SKILL.md) use the same `rc automation` workflow.

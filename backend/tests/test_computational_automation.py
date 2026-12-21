@@ -108,10 +108,10 @@ def test_disagreement_is_not_a_reason_to_revise_an_extraction(client, tmp_path):
 
 def test_no_execution_or_installation_without_consent(client, tmp_path):
     url, pkg = package(client, tmp_path, {"syntax.sps": "DESCRIPTIVES VARIABLES=x."})
-    post(client, url, action="start", allow_install=True)
+    post(client, url, action="start")
     state = settle(client, url)
     assert state["problem"]["code"] == "execution_consent_required" and not job_types(client, url)
-    assert "allow_install" not in pkg.path("jobs/automation.json").read_text()
+    assert "allow_execution" not in pkg.path("jobs/automation.json").read_text()
 
 
 def test_translation_failure_keeps_reason_and_viewer_output_is_not_code(client, tmp_path):
@@ -129,7 +129,7 @@ def test_translation_failure_keeps_reason_and_viewer_output_is_not_code(client, 
     assert job_types(client, url) == [("original_code_assist", "succeeded")]
 
 
-def test_install_opt_in_uses_validated_installer_and_keeps_agent_editing_only(client, tmp_path, monkeypatch):
+def test_execution_consent_uses_validated_installer_and_keeps_agent_editing_only(client, tmp_path, monkeypatch):
     from reprocrowd import deps
     from test_original_code_stage1 import FakeProbe
     from test_track_a_deps import Installer
@@ -138,7 +138,10 @@ def test_install_opt_in_uses_validated_installer_and_keeps_agent_editing_only(cl
     monkeypatch.setattr(deps, "_run", installer)
     monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe())
     url, pkg = package(client, tmp_path, {"analysis.py": "if False:\n    import sklearn\n"})
-    post(client, url, action="start", allow_execution=True, allow_install=True)
+    post(client, url, action="start")
+    paused = settle(client, url)
+    assert paused["problem"]["data"]["packages"]["python"] == ["scikit-learn"] and not installer.calls
+    post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed", state
     jobs = client.get(url + "/jobs").json()
@@ -147,14 +150,14 @@ def test_install_opt_in_uses_validated_installer_and_keeps_agent_editing_only(cl
     assert [j["type"] for j in jobs[2:]] == ["run", "original_code_assist"]  # no change to the launch basis
 
 
-@pytest.mark.parametrize("consent", [False, True])
-def test_translation_dependency_requires_separate_install_consent(client, tmp_path, monkeypatch, consent):
+@pytest.mark.parametrize("available", [False, True])
+def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch, available):
     from pathlib import Path
 
     from reprocrowd import deps
     from test_track_a_deps import Installer
 
-    installer = Installer(pypi=["rcdemo"])
+    installer = Installer(pypi=["rcdemo"] if available else [])
 
     def offline_install(ctx, argv, cwd, env):
         result = installer(ctx, argv, cwd, env)
@@ -165,18 +168,23 @@ def test_translation_dependency_requires_separate_install_consent(client, tmp_pa
 
     monkeypatch.setattr(deps, "_run", offline_install)
     url, pkg = package(client, tmp_path, {"syntax.sps": "* rcdemo.\nDESCRIPTIVES VARIABLES=x.", "data.csv": "x\n987.653\n987.655\n"})
-    post(client, url, action="start", allow_execution=True, allow_install=consent)
+    post(client, url, action="start")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required" and not installer.calls
+    post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
     jobs = client.get(url + "/jobs").json()
     assert state["status"] == "completed", state
     assert all(j["request"]["exec_restriction"] == "tool_allowlist" for j in jobs if j["type"] == "original_code_assist")
-    if consent:
+    assert state["schema_version"] == "3"
+    if available:
         assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run"]
+        assert state["installed_packages"]["python"] == {"rcdemo": "3.0"}
         assert jobs[1]["result"]["installed"]["python"] == {"rcdemo": "3.0"}
         assert state["outcome"]["matched"] == 1
     else:
-        assert not installer.calls and not pkg.path(".reprocrowd/libs/python/rcdemo.py").exists()
+        assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run", "original_code_assist"]
         assert any("rcdemo" in warning for warning in state["warnings"])
+        assert "could not install rcdemo" in pkg.path(f"jobs/{jobs[-1]['id']}/stdin.txt").read_text()
 
 
 def test_stopped_setup_needs_explicit_resume_and_renewed_consent(client, tmp_path):

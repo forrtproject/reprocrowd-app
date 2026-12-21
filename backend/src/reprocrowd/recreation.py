@@ -82,9 +82,10 @@ class Access:
                            f"expose. Set {key} to use it in Track B, or choose another profile.")
 
     def wrap(self, argv: list[str], *, scratch: Path | None = None, libraries: tuple[Path, ...] = (),
-             logs: tuple[Path, ...] = (), root: Path | None = None) -> list[str]:
+             logs: tuple[Path, ...] = (), readonly: tuple[Path, ...] = (), root: Path | None = None) -> list[str]:
         """``logs``: the files under jobs/ the child inherits as stdout and stderr. They stay unreadable; the child may only
-        stat them, which an older Python needs to keep its standard streams."""
+        stat them, which an older Python needs to keep its standard streams. ``readonly``: folders in the package the child may
+        read but not change (the package's isolated libraries)."""
         if self.backend not in ("macos_sandbox_exec", "linux_bwrap"):
             return argv
         root = root or self.hidden[0].parent
@@ -140,6 +141,8 @@ class Access:
                 rules.append(f"(allow file-read* file-read-data (literal {json.dumps(str(p), ensure_ascii=False)}))")
             for p in logs:
                 rules.append(f"(allow file-read-metadata (literal {json.dumps(str(p.resolve()), ensure_ascii=False)}))")
+            for p in readonly:
+                rules.append(f"(deny file-write* (subpath {json.dumps(str(p.resolve()), ensure_ascii=False)}))")
             return ["sandbox-exec", "-p", "\n".join(rules), *argv]
 
         cmd = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--proc", "/proc",
@@ -155,6 +158,9 @@ class Access:
         for p in [*state, root]:
             if p.exists():
                 cmd += ["--bind", str(p), str(p)]
+        for p in readonly:  # after the package's own bind, which would cover them
+            if p.is_dir():
+                cmd += ["--ro-bind", str(p.resolve()), str(p.resolve())]
         # bubblewrap resolves bind sources against the original host root,
         # independently of earlier mounts in the new namespace.
         for p in self.hidden:

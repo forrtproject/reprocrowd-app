@@ -195,11 +195,11 @@ class Workspace:
             raise not_found("package", "no registered original_code package" if authors else paper.path)
         return added
 
-    def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False, allow_install: bool = False,
+    def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False,
                   mode: Mode = "full", **options: str | None) -> dict[BadgeKind, dict]:
         """Run explicit checks, or selected execution workflows. Only explicit 'descriptive' authorises its model call.
-        Running code needs ``allow_execution``. For Computational, ``allow_install`` additionally permits the installer
-        to install detected R and Python packages outside the sandbox. Neither permission persists beyond this request.
+        For this request only, ``allow_execution`` permits installation of required R and Python packages outside
+        the sandbox, including those introduced by repairs or translations, and execution of the analysis.
         Wait for each pass and return each outcome independently, including pauses. Options are those of automate()."""
         paper = self.paper(path)
         if checks is None and paper.selected == ["descriptive"]:
@@ -224,12 +224,12 @@ class Workspace:
                 if state and state.status == "running":
                     pass
                 elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
-                    pkg.automate("resume", allow_execution=allow_execution, allow_install=allow_install, **options)
+                    pkg.automate("resume", allow_execution=allow_execution, **options)
                 elif record.current:
                     results[kind] = {"status": "current", "report": record.report}
                     continue
                 else:
-                    pkg.automate(mode=mode, allow_execution=allow_execution, allow_install=allow_install, **options)
+                    pkg.automate(mode=mode, allow_execution=allow_execution, **options)
                 state = pkg.wait_for_automation()
                 results[kind] = state.model_dump(mode="json") if state else {"status": "discarded"}
             except ApiError as e:
@@ -502,14 +502,13 @@ class PackageHandle:
     # ---------- the automated workflow ----------
 
     @_changes
-    def automate(self, action: Literal["start", "resume"] = "start", *, mode: Mode = "full", allow_execution: bool = False, allow_install: bool = False,
+    def automate(self, action: Literal["start", "resume"] = "start", *, mode: Mode = "full", allow_execution: bool = False,
                  **options: str | None) -> AutomationState:
         """Start the automated workflow, or resume a stopped one: every step up to the local report, pausing where a person is
-        needed. May call models. Running the analysis requires ``allow_execution``. For Computational, ``allow_install``
-        additionally permits installation of detected R and Python packages outside the sandbox. Both permissions
-        apply only to this request and must be renewed on resume. ``options`` are those of
+        needed. May call models. For this request only, ``allow_execution`` permits installing required R and Python
+        packages outside the sandbox and running the analysis. Renew consent on resume. ``options`` are those of
         ``schemas.automation.AutomationOptions``. Returns at once; see ``wait_for_automation``."""
-        return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, "allow_install": allow_install, **options}))
+        return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, **options}))
 
     @_reads
     def automation(self) -> AutomationState | None:

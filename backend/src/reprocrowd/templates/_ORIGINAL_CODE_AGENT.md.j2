@@ -42,7 +42,8 @@ Outputs shipped by the authors (never a source of results): {{ report.preexistin
 {% endif %}
 
 {% if feedback %}
-{% if feedback.failures %}Extraction failures and scripts to fix (both repeats)
+{% for warning in feedback.unavailable %}Installer warning: {{ warning|oneline }}
+{% endfor %}{% if feedback.failures %}Extraction failures and scripts to fix (both repeats)
 {% for problem in feedback.failures %}- {{ problem|oneline }}
 {% endfor %}{% endif %}
 {% if feedback.paths %}Read the actual logs and fresh artifacts here before correcting any selectors. Use paths relative to the entrypoint artifact folder for artifact_relpath.

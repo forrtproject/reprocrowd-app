@@ -589,7 +589,7 @@ class RunJobCreate(Req):
 
 
 class InstallDepsJobCreate(Req):
-    """Install R and Python packages an original-code package needs."""
+    """Install R and Python packages a package's scripts need (the authors' code, or a recreation's)."""
 
     type: Literal["install_deps"]
     r: list[str] = Field(default_factory=list, description="R package names (CRAN) or exact historical versions (CRAN Archive), e.g. car@3.1-2")
@@ -599,7 +599,8 @@ class InstallDepsJobCreate(Req):
     python: list[str] = Field(default_factory=list, description="Python distributions (PyPI), each with at most one version condition, e.g. pandas or numpy==1.26.4")
     scope: Literal["isolated", "global"] | None = Field(default=None, description="isolated: the package's own library; global: the user's libraries; "
                                                                                    "default: dependency_install_scope of the service config")
-    from_discovery: bool = Field(default=False, description="also install what a scan of the inputs reports as missing")
+    from_discovery: bool = Field(default=False, description="also install what the scripts need and isn't installed: in original code, what a scan of the inputs reports as missing; "
+                                                         "in a recreation, what its scripts load and its install.R / requirements.txt declare (only read, never run)")
 
     @model_validator(mode="after")
     def _names(self):

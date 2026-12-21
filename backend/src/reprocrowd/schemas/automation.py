@@ -11,7 +11,7 @@ DEFAULT_TEMPLATE = "python"
 
 Mode = Literal["full", "review_targets"]
 Status = Literal["running", "paused", "completed", "failed", "cancelled", "interrupted"]
-Stage = Literal["prerequisites", "targets", "review", "actions", "script", "codegen", "setup", "mappings", "consent", "run", "report", "done"]
+Stage = Literal["prerequisites", "targets", "review", "actions", "script", "codegen", "setup", "mappings", "consent", "dependencies", "run", "report", "done"]
 #: Where a client takes the person to act on a pause.
 Place = Literal["inputs", "targets", "actions", "script", "codegen", "original_code", "run", "report", "settings"]
 
@@ -55,7 +55,8 @@ class AutomationOptions(BaseModel):
 
 
 class AutomationState(BaseModel):
-    schema_version: Literal["1"] = "1"
+    schema_version: Literal["3"] = "3"
+    installed_packages: dict[str, dict[str, str]] = Field(default_factory=dict, description="R and Python package versions installed by this workflow, including after setup")
     mode: Mode
     status: Status
     stage: Stage

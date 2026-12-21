@@ -76,8 +76,8 @@ rc validate phacking                             # validate package integrity, s
 # Track A (original-code verification)
 rc package create ~/papers/orig --id <doi> --track original_code --fetch
 rc original-code discover orig                   # inspect authors' scripts and dependencies
-rc original-code install-deps orig --from-discovery   # install missing R/Python packages
-rc original-code install-deps orig --r car@3.1-2 --r-forge carEx   # install an exact CRAN Archive version and an R-Forge package
+rc install-deps orig --from-discovery   # install missing R/Python packages
+rc install-deps orig --r car@3.1-2 --r-forge carEx   # install an exact CRAN Archive version and an R-Forge package
 rc repairs list orig                             # review proposed portability/code repairs
 rc verdict orig                                  # deterministic Track A verdict; its second line names the run (JOB)
 shasum -a 256 outputs/figures/T005.png           # the reproduced figure you reviewed (and targets/figures/T005.png, if there is a crop)
@@ -118,8 +118,8 @@ remembers the source, template and profiles, and accepts new choices on resume.
 Computational starts with the paper and the authors' inputs. Self-contained scripts need no separate data file. It freezes the targets, scans the inputs and invokes the
 editing-only assistant up to three times to configure scripts, repair or translate them, and fix mappings against
 fresh outputs. The app runs each attempt twice and records automatic changes as applied by AI without human
-review. Use `--allow-install` alongside `--allow-execution` to install discovered R and Python dependencies
-outside the sandbox, including those introduced by repairs or translations. Without that flag the workflow names missing packages in its warnings. Use manual setup for
+review. Execution consent also covers installing packages required by repairs and translations outside
+the sandbox. The workflow records their versions in `installed_packages`. Use manual setup for
 review before execution. Interpretation, archives and deposits stay manual.
 
 To use the same commands from an agent, copy or link the

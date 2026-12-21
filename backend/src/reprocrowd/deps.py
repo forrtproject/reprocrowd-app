@@ -1,4 +1,4 @@
-"""R and Python packages an original-code package's scripts need: where they live, and the job that installs them.
+"""R and Python packages a package's scripts need (the authors' code, or a recreation's): where they live, and the job that installs them.
 
 Scope ``isolated`` (the default): a library in the package folder, .reprocrowd/libs/{r,python}. It is bookkeeping, like jobs/:
 never a resource, never in git, never archived; a run may read it but not write to it. Scope ``global``: the user's own libraries.
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal, Mapping
 
-from . import childenv, discovery, jobs, lint
+from . import childenv, discovery, jobs, lint, sandbox
 from .config import settings
 from .errors import conflict, invalid
 from .package import Package
@@ -125,6 +125,19 @@ def with_libs(env: Mapping[str, str], libs: Mapping[str, Path]) -> dict[str, str
     for lang, name in (("r", "R_LIBS"), ("python", "PYTHONPATH")):
         if lang in libs:
             out[name] = os.pathsep.join(p for p in (str(libs[lang]), out.get(name, "")) if p)
+    return out
+
+
+def run_env(env: Mapping[str, str], libs: Mapping[str, Path]) -> dict[str, str]:
+    """A run's environment with the package's isolated libraries. R: after the empty scratch library a script may install into
+    (the first entry of R_LIBS) and ahead of the user's and the system's. Python: on PYTHONPATH."""
+    out = dict(env)
+    if "r" in libs:
+        scratch_lib, _, rest = out.get("R_LIBS", "").partition(os.pathsep)
+        out["R_LIBS"] = os.pathsep.join(p for p in (scratch_lib, str(libs["r"]), rest) if p)
+        out["R_LIBS_USER"] = os.pathsep.join(p for p in (str(libs["r"]), out.get("R_LIBS_USER", "")) if p)
+    if "python" in libs:
+        out["PYTHONPATH"] = os.pathsep.join(p for p in (str(libs["python"]), out.get("PYTHONPATH", "")) if p)
     return out
 
 
@@ -502,47 +515,116 @@ def install_python(program: list[str], specs: list[str], lib: Path | None, env: 
 # ---------- the job ----------
 
 
-def distribution(language: str, name: str) -> str:
-    """Map a statically discovered import to an ordinary CRAN or PyPI name."""
-    if language == "python":
-        name = lint._PY_IMPORT_TO_DIST.get(name, lint._PY_IMPORT_TO_DIST.get(name.lower(), name))
-    return check_names(language, [name])[0]
+def _installer_env(cwd: str, libs: Mapping[str, Path]) -> dict[str, str]:
+    """The environment of the installers and of their checks: the user's own R start-up files left out, the isolated R library first."""
+    none = Path(cwd) / "none"
+    env = jobs.job_env(base={k: v for k, v in childenv.for_script().items() if k != "PYTHONPATH"})
+    env |= {"R_PROFILE_USER": str(none), "R_ENVIRON_USER": str(none), "PYTHONUNBUFFERED": "1"}  # also of the R processes R starts
+    return with_libs(env, {"r": libs["r"]} if "r" in libs else {})
+
+
+def _installed(pkg: Package, names: Mapping[str, list[str]], programs: Mapping[str, list[str]]) -> dict[str, set[str] | None]:
+    """Which of ``names`` are installed where a run looks (the isolated library first), asked as the installers ask it, so a check
+    and the job that follows can't disagree. None for a language whose program couldn't say."""
+    libs = isolated_libs(pkg)
+    out: dict[str, set[str] | None] = {}
+    with tempfile.TemporaryDirectory(prefix="reprocrowd-deps-") as cwd:
+        env = _installer_env(cwd, libs)
+        for lang, program in programs.items():
+            if not names.get(lang):
+                continue
+            argv = ([*program, "--vanilla", "-e", _R_STATE, *names[lang]] if lang == "r" else
+                    [*program, "-c", _PY_STATE, json.dumps([names[lang], str(libs.get("python", ""))])])
+            code, text = _check(argv, cwd, env)
+            if code:
+                out[lang] = None
+            elif lang == "r":
+                out[lang] = {x[0] for x in _lines(text, "RC-VERSION") if x}
+            else:
+                found = _lines(text, "RC-STATE")
+                out[lang] = set(json.loads(found[0][0])[0]) if found else None
+    return out
+
+
+def _check(argv: list[str], cwd: str, env: dict[str, str]) -> tuple[int, str]:
+    """Run an installer's state check (no job, no network): its exit code and output."""
+    try:
+        r = sandbox.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=env, cwd=cwd, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+    return r.returncode, r.stdout
+
+
+def _recreation_scan(pkg: Package) -> tuple[dict[str, list[str]], dict[str, list[str]], set[str]]:
+    """A recreation's packages: those its scripts load and those its install.R / requirements.txt declare (Python as distributions),
+    the ones of them not installed, and the programs found. Only names are read from those files: they are never run."""
+    from .run import find_program
+
+    rep = lint.check_package(pkg)
+    dist = lambda n: python_name(lint._PY_IMPORT_TO_DIST.get(n, lint._PY_IMPORT_TO_DIST.get(n.lower(), n)))  # noqa: E731
+    detected = {"r": sorted({*rep.detected_libraries.get("r", []), *rep.declared_libraries.get("r", [])}),
+                "python": sorted({*map(dist, rep.detected_libraries.get("python", [])), *map(python_name, rep.declared_libraries.get("python", []))})}
+    programs = {lang: program for lang, name in (("r", "Rscript"), ("python", "python3")) if (program := find_program(name)) is not None}
+    valid = {}
+    for lang, names in detected.items():
+        valid[lang] = []
+        for n in names:
+            try:
+                valid[lang] += check_names(lang, [n])
+            except ValueError:
+                pass  # listed as invalid by _discovered
+    have = _installed(pkg, valid, programs)
+    missing = {lang: [n for n in detected[lang] if have.get(lang) is None or n not in (have[lang] or set())] for lang in detected}
+    return detected, missing, {name for lang, name in (("r", "Rscript"), ("python", "python3")) if lang in programs}
 
 
 def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
-    """The missing packages a scan of the inputs names. Their names come from the authors' code, so they are checked as well.
-    Without the language's runtime nothing can say which are missing: each is listed as unavailable, with the reason."""
-    found = discovery.discover(pkg)
-    missing = found.missing_libraries
-    available = {r.name for r in found.runtimes if r.available}
+    """The missing packages the scripts need: in original code, those a scan of the inputs names; in a recreation, those its scripts
+    load or its install.R / requirements.txt declare. Their names come from code, so they are checked as well. Without the
+    language's runtime nothing can say which are missing: each is listed as unavailable, with the reason."""
+    if pkg.load().reprocrowd.track == "original_code":
+        found = discovery.discover(pkg)
+        detected, missing, available = found.detected_libraries, found.missing_libraries, {r.name for r in found.runtimes if r.available}
+        from .original_code import load_spec
+
+        if spec := load_spec(pkg):
+            for lang, names in discovery.missing_for_run(pkg, spec).items():
+                missing[lang] = sorted(set(missing[lang]) | set(names))
+    else:
+        detected, missing, available = _recreation_scan(pkg)
     out: dict[str, list[str]] = {"r": [], "python": []}
     for lang, program in (("r", "Rscript"), ("python", "python3")):
         absent = program not in available
-        for n in found.detected_libraries.get(lang, []) if absent else missing.get(lang, []):
+        for n in detected.get(lang, []) if absent else missing.get(lang, []):
+            n = lint._PY_IMPORT_TO_DIST.get(n, lint._PY_IMPORT_TO_DIST.get(n.lower(), n)) if lang == "python" else n
             try:
-                name = distribution(lang, n)
+                names = check_names(lang, [n])
             except ValueError:
                 report.missing(lang, n, "not a valid package name")
                 continue
             if absent:
-                name = python_name(name) if lang == "python" else name
+                name = python_name(names[0]) if lang == "python" else names[0]
                 if name not in out[lang]:  # two imports of one distribution are listed once
                     report.missing(lang, name, f"{program} isn't installed, or ReproCrowd can't find it")
                     out[lang].append(name)
             else:
-                out[lang].append(name)
+                out[lang] += [x for x in names if x not in out[lang]]
         if absent:
             out[lang] = []  # nothing to install without the runtime
     return out
 
 
+def missing(pkg: Package) -> dict[str, list[str]]:
+    """What an install job with ``from_discovery`` would install now (language → names): the packages the scripts need that
+    aren't installed where runs look. Starts no job and needs no network."""
+    return _discovered(pkg, Report(settings().run_dependency_install_scope))
+
+
 def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] | None = None,
           r_github: list[str] | None = None, allow_github: bool = False,
           scope: Scope | None = None, from_discovery: bool = False) -> Job:
-    from . import original_code
     from .run import INSTALL_HINTS, find_program
 
-    original_code.require_track(pkg)
     jobs.ensure_idle(pkg)
     report = Report(scope or settings().run_dependency_install_scope)
     found = _discovered(pkg, report) if from_discovery else {"r": [], "python": []}
@@ -575,10 +657,7 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] |
 
     def worker(ctx: jobs.JobContext) -> tuple[JobStatus, int | None]:
         with tempfile.TemporaryDirectory(prefix="reprocrowd-deps-") as cwd:
-            none = Path(cwd) / "none"
-            env = jobs.job_env(base={k: v for k, v in childenv.for_script().items() if k != "PYTHONPATH"})
-            env |= {"R_PROFILE_USER": str(none), "R_ENVIRON_USER": str(none), "PYTHONUNBUFFERED": "1"}  # also of the R processes R starts
-            env = with_libs(env, {"r": libs["r"]} if "r" in libs else {})
+            env = _installer_env(cwd, libs)
 
             def run(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
                 if status := ctx.stop_status():

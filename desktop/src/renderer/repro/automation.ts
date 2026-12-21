@@ -13,7 +13,8 @@ const STEP: Partial<Record<AutomationPlace, number>> = { inputs: 0, targets: 1, 
 const STAGES: Record<AutomationState["stage"], string> = {
   prerequisites: "checking the package", targets: "extracting targets", review: "targets ready", actions: "extracting the analysis plan",
   script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "preparing the authors' code and checking mappings",
-  mappings: "checking the mappings", consent: "ready to run", run: "running the analysis", report: "writing the report", done: "done",
+  mappings: "checking the mappings", consent: "ready to run", dependencies: "installing the packages the scripts need",
+  run: "running the analysis", report: "writing the report", done: "done",
 };
 const STATUS: Record<AutomationState["status"], [string, string]> = {
   running: ["running", "job-running"], paused: ["needs you", "warn-badge"], completed: ["completed", "ok-badge"],
@@ -61,14 +62,13 @@ export class AutomationPanel {
     return this.w.render();
   }
 
-  private request(action: AutomationRequest["action"], choice: string): AutomationRequest {
+  private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
     const st = this.w.app.state;
     const problem = this.state?.problem?.code;
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
-      action, ...(action === "start" ? { mode: this.mode, template: st.template || undefined } : {}), allow_execution: choice === "run" || choice === "install",
-      allow_install: choice === "install",
+      action, ...(action === "start" ? { mode: this.mode, template: st.template || undefined } : {}), allow_execution: allow,
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
         llm_profile: st.llmProfile || null, llm_model: st.llmModel ? cliModel(st.llmModel) : null,
@@ -80,29 +80,29 @@ export class AutomationPanel {
   }
 
   /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */
-  private async consent(atRun: boolean): Promise<string | null> {
+  private async consent(atRun: boolean): Promise<boolean | null> {
     const what = this.w.originalCode
-      ? "can call the setup assistant up to three times, apply AI repairs and translations without human review, and run the code twice per attempt. It uses the OS sandbox when available. Otherwise it runs in a staged copy with access to other files on this computer"
+      ? "may call the setup assistant three times, install additional packages outside the sandbox for its repairs or translations and run the code twice per attempt without human review. It enforces available OS isolation. Otherwise, a staged copy can still access other files on this computer"
       : "runs the generated analysis script twice on this computer. The script can access files outside the package";
+    const need = (this.state?.problem?.data.packages ?? {}) as Partial<Record<"r" | "python", string[]>>;
+    const names = [...(need.r ?? []), ...(need.python ?? [])];
+    const install = atRun && names.length
+      ? `<p>First it installs what the scripts need and this computer doesn't have: ${names.map((n) => `<code>${esc(n)}</code>`).join(", ")}. They are downloaded from CRAN or PyPI and installed outside the sandbox, into the package's own library unless ⚙ Settings say otherwise.</p>`
+      : atRun ? "" : "<p>Before that, it installs any packages the scripts need and this computer doesn't have (downloaded from CRAN or PyPI, outside the sandbox).</p>";
     const text = atRun
-      ? `<p>The workflow is ready to run the analysis. It ${what}.</p><p>Only continue if you trust the inputs.</p>`
+      ? `<p>The workflow is ready to run the analysis. It ${what}.</p>${install}<p>Only continue if you trust the inputs.</p>`
       : `<p>The workflow uses the configured profiles and ends with the local report. Sharing and deposits stay with you.</p>
-         <p>When it reaches the analysis, it ${what}. Allow that now, or have it stop there and ask you.</p>`;
-    const buttons: [string, string, string?][] = [["cancel", "Cancel"]];
-    if (!atRun) buttons.push(["ask", "Ask before running", "llm-action"]);
-    const install = this.w.originalCode
-      ? "<p>“Install and run” also installs detected R and Python packages outside the sandbox using your dependency settings.</p>"
-      : "";
-    if (install) buttons.push(["install", "Install and run", "llm-action"]);
-    buttons.push(["run", atRun ? "Allow and run" : "Allow running", this.w.originalCode || !atRun ? "primary llm-action" : "primary"]);
-    const choice = await choose("Automated workflow", text + install, buttons);
-    return ["run", "install", "ask"].includes(choice) ? choice : null;
+         <p>When it reaches the analysis, it ${what}.</p>${install}<p>Allow that now, or have it stop there and ask you.</p>`;
+    const choice = await choose("Automated workflow", text, atRun
+      ? [["cancel", "Cancel"], ["run", "Allow and run", this.w.originalCode ? "primary llm-action" : "primary"]]
+      : [["cancel", "Cancel"], ["ask", "Ask before running", "llm-action"], ["run", "Allow running", "primary llm-action"]]);
+    return choice === "run" ? true : choice === "ask" ? false : null;
   }
 
   private async submit(action: AutomationRequest["action"]) {
     const atRun = action === "resume" && this.state?.problem?.code === "execution_consent_required";
     const needsAsk = !(action === "start" && this.mode === "review_targets");
-    const allow = needsAsk ? await this.consent(atRun) : "ask";
+    const allow = needsAsk ? await this.consent(atRun) : false;
     if (allow === null) return;
     this.pending = action;
     await this.act(action === "start" ? "Starting the automated workflow" : "Resuming the automated workflow", async () => {
@@ -135,7 +135,8 @@ export class AutomationPanel {
     const off = this.busy || inputsBusy ? "disabled" : "";
     if (s?.status === "running") {
       const job = s.job ? ` <span class="muted small">job ${esc(s.job)}</span>` : "";
-      const where = s.stage === "codegen" ? 4 : s.stage === "run" ? 5 : undefined;
+      // the installation shows in the Run step, or for the authors' code in the Original code step
+      const where = s.stage === "codegen" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
       return `<div class="card auto-card" id="auto-card">${head}
         <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
         <div class="auto-actions">${where !== undefined ? `<button id="auto-show">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>

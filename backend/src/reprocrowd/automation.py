@@ -45,8 +45,7 @@ class AutomationRequest(AutomationOptions):
     action: Literal["start", "resume"] = Field(description="start: a new pass (refused while one is running or paused); resume: continue a paused, "
                                                            "interrupted, failed or cancelled pass")
     mode: Mode = Field(default="full", description="start only. full: up to the local report; review_targets: prepare the targets and stop for review")
-    allow_install: bool = Field(default=False, description="also install discovered R and Python dependencies for this Computational pass")
-    allow_execution: bool = Field(default=False, description="consent to run the analysis in this pass (never stored); without it the pass "
+    allow_execution: bool = Field(default=False, description="consent to install missing packages outside the sandbox and run the analysis in this pass (never stored); without it the pass "
                                                              "pauses before the run")
 
 
@@ -78,8 +77,11 @@ def _load(pkg: Package) -> AutomationState | None:
     if not p.is_file():
         return None
     try:
-        return AutomationState.model_validate_json(p.read_bytes())
-    except ValueError:
+        record = pkg.read_json(FILE)
+        if isinstance(record, dict) and record.get("schema_version") in ("1", "2"):
+            record["schema_version"] = "3"
+        return AutomationState.model_validate(record)
+    except (ValueError, ApiError):
         return None
 
 
@@ -162,7 +164,7 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
         if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
             state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
     _save(pkg, state)
-    p = _Pass(pkg, state, req.allow_execution, req.allow_install, key, slot)
+    p = _Pass(pkg, state, req.allow_execution, key, slot)
     _passes[key] = p
     initial = state.model_copy(deep=True)
     threading.Thread(target=copy_context().run, args=(p.drive,), daemon=True, name=f"automation-{pkg.id}").start()
@@ -222,9 +224,10 @@ def _dump(state: AutomationState | None) -> dict | None:
 
 
 class _Pass:
-    def __init__(self, pkg: Package, state: AutomationState, allow_execution: bool, allow_install: bool, key: str, slot: locks.Held):
+    def __init__(self, pkg: Package, state: AutomationState, allow_execution: bool, key: str, slot: locks.Held):
         self.pkg, self.state, self.allow_execution = pkg, state, allow_execution
-        self.allow_install = allow_install
+        self.attempted: set[tuple[str, str]] = set()
+        self.unavailable: list[str] = []
         self.retry_report = state.stage == "report"
         self.key, self.slot = key, slot  # kept, not looked up again: the folder may be renamed meanwhile
         self.cancelled = threading.Event()
@@ -348,13 +351,41 @@ class _Pass:
                          "the edited targets are used from here on.", place="targets",
                          hint=f"Review: rc target list {self.pkg.id}; then rc automation resume {self.pkg.id}")
 
-    def consent(self) -> None:
+    def consent(self) -> dict[str, list[str]]:
+        """Asks for consent to run (and to install what the scripts need first); returns what is to be installed."""
+        need = deps.missing(self.pkg)
         if not self.allow_execution:
-            what = ("the authors' code, including AI repairs and translations without human review, twice per attempt. "
-                    "Without an OS sandbox, a staged copy still permits access to files on this computer"
-                    if self.state.track == "original_code" else "the generated analysis twice")
-            raise _pause("execution_consent_required", f"Ready to run {what}. Starting it needs your explicit consent.", place="run",
-                         hint=f"Resume with consent: rc automation resume {self.pkg.id} --allow-execution")
+            what = ("the authors' code twice per attempt, including AI repairs and translations without human review. "
+                    "This may install further dependencies outside the sandbox. Without OS isolation, staged code can read other files"
+                    if self.state.track == "original_code" else "the generated analysis (twice)")
+            names = [*need["r"], *need["python"]]
+            install = (f"install the {'package' if len(names) == 1 else 'packages'} the scripts need and this computer doesn't have "
+                       f"({', '.join(names)}; downloaded, outside the sandbox), then " if names else "")
+            raise _pause("execution_consent_required", f"Ready to {install}run {what} on this computer. Starting it needs your explicit consent.",
+                         place="run", hint=f"Resume with consent: rc automation resume {self.pkg.id} --allow-execution", packages=need)
+        return need
+
+    def dependencies(self, need: dict[str, list[str]]) -> None:
+        """Install what the scripts need and this computer doesn't have, where the setting says (by default the package's own
+        library). A package that can't be installed is a warning, not a stop: the run shows whether it was needed."""
+        need = {lang: [n for n in names if (lang, n) not in self.attempted] for lang, names in need.items()}
+        if not any(need.values()):
+            return
+        self.attempted.update((lang, n) for lang, names in need.items() for n in names)
+        job = self.start_job("dependencies", lambda: deps.start(self.pkg, r=need["r"], python=need["python"]))
+        self.check_cancel()
+        if job.status != "succeeded":
+            raise _pause("dependency_install_failed", f"Installing the packages the scripts need ({job.id}) ended with status {job.status}"
+                         + (f": {job.error}" if job.error else "") + ".", status="failed", place="run", job=job.id,
+                         hint=f"Look at its log (rc job log {self.pkg.id} {job.id}), then resume.")
+        res = job.result
+        if isinstance(res, InstallDepsResult):
+            for lang, packages in res.installed.items():
+                self.state.installed_packages.setdefault(lang, {}).update(packages)
+            if res.unavailable:
+                warning = "could not install " + "; ".join(f"{u.package} ({u.reason})" for u in res.unavailable)
+                self.state.warnings.append(warning)
+                self.unavailable.append(warning)
 
     def finished_run(self) -> Job | None:
         """Reuse a completed attempt on report retry only while its inputs and outputs still match."""
@@ -416,7 +447,7 @@ class _Pass:
         job = self.finished_run()
         if job is None:
             self.stage("consent")
-            self.consent()
+            self.dependencies(self.consent())
 
             def launch() -> Job:
                 with self.pkg.locked():
@@ -529,7 +560,7 @@ class _Pass:
         job = self.finished_run() if self.retry_report else None
         if job is None:
             self.stage("consent")
-            self.consent()
+            self.dependencies(self.consent())
             job = self.computational_run(spec, targets)
         spec = original_code.get_spec(self.pkg)
         unconfirmed = [x.target_id for x in spec.mappings if (x.author == "llm" or x.outputs_seen or x.kind in COMPOUND_KINDS)
@@ -544,31 +575,6 @@ class _Pass:
             raise _pause(e.code, f"The run {job.id} ended ({job.status}), but its report could not be written: {e.message}", status="failed",
                          place=PLACES.get(e.code, "run"), run_job=job.id, run_status=job.status)
 
-    def dependencies(self, missing: dict[str, list[str]], attempted: set[tuple[str, str]]) -> None:
-        """Handle each package once per pass, even when installation failed or consent was withheld."""
-        wanted: dict[str, list[str]] = {"r": [], "python": []}
-        for lang, imports in missing.items():
-            for module in imports:
-                try:
-                    name = deps.distribution(lang, module)
-                except ValueError as exc:
-                    self.state.warnings.append(str(exc))
-                    continue
-                if (lang, name) not in attempted:
-                    attempted.add((lang, name))
-                    wanted[lang].append(name)
-        if not any(wanted.values()):
-            return
-        names = ", ".join([*wanted["r"], *wanted["python"]])
-        if not self.allow_install:
-            self.state.warnings.append(f"Missing packages include {names}. Installation was not authorised.")
-            return
-        job = self.start_job("setup", lambda: deps.start(self.pkg, r=wanted["r"], python=wanted["python"]))
-        if job.status != "succeeded":
-            self.state.warnings.append(f"Installation of {names} {job.status}. See {job.id} for details.")
-        if isinstance(job.result, InstallDepsResult):
-            self.state.warnings.extend(f"{d.package}: {d.reason}" for d in job.result.unavailable)
-
     def computational_run(self, spec: OriginalCodeSpec | None, targets: set[str]) -> Job:
         self.stage("setup")
         scan = discovery.discover(self.pkg)
@@ -581,8 +587,6 @@ class _Pass:
             spec = original_code.save_spec(self.pkg, OriginalCodeSpec(
                 source_bundle={}, author_root=scan.author_root_candidates[0], entrypoints=native,
                 quarantine_preexisting=scan.preexisting_outputs))
-        attempted: set[tuple[str, str]] = set()
-        self.dependencies(scan.missing_libraries, attempted)
         enabled = [e for e in spec.entrypoints if e.enabled]
         unmapped = targets - {m.target_id for m in spec.mappings}
         untranslated = translate - {e.ported_from for e in enabled}
@@ -591,6 +595,7 @@ class _Pass:
         assists = 0
         while True:
             if need_setup or feedback.job:
+                feedback.unavailable = self.unavailable
                 opts = self.state.options
                 assistant = self.start_job("setup", lambda: original_code_agent.start(
                     self.pkg, profile=opts.agent_profile, model=opts.agent_model, feedback=feedback))
@@ -615,7 +620,7 @@ class _Pass:
                         continue
                     self.state.warnings.append("The setup assistant made no further changes. Some scripts or extractions remain unresolved.")
                     return feedback.job
-            self.dependencies(discovery.missing_for_run(self.pkg, spec), attempted)
+            self.dependencies(deps.missing(self.pkg))
             job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True))
             if job.status in ("cancelled", "interrupted"):
                 raise _pause("run_stopped", f"The run {job.id} was {job.status}. No report was written.",

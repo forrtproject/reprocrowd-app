@@ -49,6 +49,7 @@ class RunFeedback:
     """Only execution and extraction diagnostics. Never feed comparison results back to the assistant."""
     job: Job | None = None
     failures: list[str] = field(default_factory=list)
+    unavailable: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
     rejected: list[str] = field(default_factory=list)
 

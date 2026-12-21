@@ -317,10 +317,21 @@
   },
   "properties": {
     "schema_version": {
-      "const": "1",
-      "default": "1",
+      "const": "3",
+      "default": "3",
       "title": "Schema Version",
       "type": "string"
+    },
+    "installed_packages": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "description": "R and Python package versions installed by this workflow, including after setup",
+      "title": "Installed Packages",
+      "type": "object"
     },
     "mode": {
       "enum": [
@@ -353,6 +364,7 @@
         "setup",
         "mappings",
         "consent",
+        "dependencies",
         "run",
         "report",
         "done"
