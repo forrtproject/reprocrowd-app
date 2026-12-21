@@ -1018,18 +1018,20 @@ def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
     _auto_report(_auto_drive(pkg, body))
 
 
-def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, llm_profile, llm_model, agent_profile, agent_model) -> dict:
-    return {"action": action, "mode": mode, "allow_execution": allow_execution, "extraction": extraction, "template": template,
+def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, llm_profile, llm_model, agent_profile, agent_model, allow_install) -> dict:
+    return {"action": action, "mode": mode, "allow_execution": allow_execution, "allow_install": allow_install, "extraction": extraction, "template": template,
             "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model}
 
 
-_EXEC_HELP = "consent to run the analysis (twice; original code in the OS sandbox) in this pass; without it the workflow pauses before the run " \
-             "(and asks, in a terminal)"
+_EXEC_HELP = ("Run the analysis twice per attempt. Computational can retry and apply unreviewed AI repairs and translations. "
+              "Without an OS sandbox, staged code can still access files on this computer.")
+_INSTALL_HELP = "Also install detected R and Python dependencies outside the sandbox for this Computational pass."
 
 
 @auto.command("start")
 def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to the local report) or review-targets (stop after the targets)"),
                      allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
+                     allow_install: bool = typer.Option(False, "--allow-install", help=_INSTALL_HELP),
                      extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
                      template: Optional[str] = typer.Option(None, help="master-script template for a new script (default python)"),
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
@@ -1037,16 +1039,17 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
     """Start the automated workflow on a package that has its paper (parsed) and inputs."""
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model), follow_)
+    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model, allow_install), follow_)
 
 
 @auto.command("resume")
 def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
+                      allow_install: bool = typer.Option(False, "--allow-install", help=_INSTALL_HELP),
                       extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
                       agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                       follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
-    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model), follow_)
+    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model, allow_install), follow_)
 
 
 @auto.command("status")
@@ -1212,7 +1215,8 @@ def _paper_exit(result: dict) -> int:
 @paper_app.command("run")
 def paper_run(paths: list[str] = typer.Argument(..., help="one or more paper folders"),
               allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
-              descriptive: bool = typer.Option(False, "--descriptive", help="also run the opt-in descriptive check (an LLM call) on Track A"),
+              allow_install: bool = typer.Option(False, "--allow-install", help=_INSTALL_HELP),
+              descriptive: bool = typer.Option(False, "--descriptive", help="also run the opt-in Descriptive check (an LLM call)"),
               check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + ". Naming descriptive opts in to its model call."),
               only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
@@ -1228,7 +1232,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more paper fol
         raise typer.BadParameter(CHECK_HELP)
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model)
+    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, llm_profile, llm_model, agent_profile, agent_model, allow_install)
     tracks = (only,) if only else None
     if check:
         descriptive = "descriptive" in check

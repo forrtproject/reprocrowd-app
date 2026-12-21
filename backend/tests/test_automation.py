@@ -597,7 +597,6 @@ def sandboxed(monkeypatch):
     from reprocrowd import original_code_run
     from reprocrowd.config import settings
 
-    monkeypatch.setattr(automation, "isolation_ready", lambda: (True, "test"))
     monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
     real = original_code_run._isolation
     monkeypatch.setattr(original_code_run, "_isolation", lambda meta, clean: real(meta, clean).model_copy(update={"confined": True}))
@@ -624,7 +623,7 @@ def test_original_code_full_run_writes_report_and_verdict(client, tmp_path, sand
     assert s["status"] == "completed", s
     assert (s["outcome"]["package_status"], s["outcome"]["run_status"]) == ("reproduced_original", "succeeded")
     run = client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()
-    assert run["request"]["runs"] == 2 and not run["request"].get("allow_unconfined")
+    assert run["request"]["runs"] == 2 and run["request"]["code_context"] in {"macos_sandbox_exec", "linux_bwrap", "staged"}
     assert json.loads(pkg.path("verdict.json").read_text())["package_status"] == "reproduced_original"
     assert runs(client, url, "targets") == []  # manual targets were kept, nothing extracted
 
@@ -715,7 +714,7 @@ def test_original_code_setup_review_and_mapping_approval(client, tmp_path, sandb
     assert s["problem"]["code"] == "targets_review"
     post(client, url, action="resume")
     s = settle(client, url)
-    assert (s["status"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "original_code_setup_required", "original_code")
+    assert (s["status"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "execution_consent_required", "run")
     assert pkg.path("results_schema.json").exists()  # targets frozen and ready
     put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")]))
     assert put.status_code == 201 and put.json()["mappings"][0]["confirmed_by"] == "Tester"
@@ -737,25 +736,10 @@ def test_original_code_setup_review_and_mapping_approval(client, tmp_path, sandb
     assert v["claims"][0]["status"] == "unverifiable_blocked" and v["claims"][0]["blocker_code"] == "unconfirmed_mapping"
 
 
-def test_original_code_refuses_without_enforced_sandbox(client, tmp_path, monkeypatch):
-    from reprocrowd import sandbox
+def test_original_code_in_a_real_sandbox(client, tmp_path, monkeypatch):
     from reprocrowd.config import settings
 
-    url, pkg = original(client, tmp_path)
     monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
-    post(client, url, action="start", allow_execution=True)
-    s = settle(client, url)
-    assert (s["status"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "isolation_unavailable", "run")
-    assert "enforce_sandbox" in s["problem"]["detail"] and job_types(client, url) == []
-    monkeypatch.setattr(settings(), "run_enforce_sandbox", True)
-    unavailable = sandbox.SandboxCapability("windows", "none", False, False, "Windows has no OS sandbox yet.")
-    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: unavailable)
-    post(client, url, action="resume", allow_execution=True)
-    s = settle(client, url)
-    assert s["problem"]["code"] == "isolation_unavailable" and "Windows" in s["problem"]["detail"] and job_types(client, url) == []
-
-
-def test_original_code_in_a_real_sandbox(client, tmp_path):
     from reprocrowd import sandbox
 
     if not sandbox.probe_sandbox().available:

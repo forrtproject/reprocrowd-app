@@ -195,7 +195,7 @@ class Workspace:
             raise not_found("package", "no registered original_code package" if authors else paper.path)
         return added
 
-    def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False,
+    def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False, allow_install: bool = False,
                   mode: Mode = "full", **options: str | None) -> dict[BadgeKind, dict]:
         """Run explicit checks, or selected execution workflows. Only explicit 'descriptive' authorises its model call.
         Wait for each pass and return each outcome independently, including pauses. Options are those of automate()."""
@@ -222,12 +222,12 @@ class Workspace:
                 if state and state.status == "running":
                     pass
                 elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
-                    pkg.automate("resume", allow_execution=allow_execution, **options)
+                    pkg.automate("resume", allow_execution=allow_execution, allow_install=allow_install, **options)
                 elif record.current:
                     results[kind] = {"status": "current", "report": record.report}
                     continue
                 else:
-                    pkg.automate(mode=mode, allow_execution=allow_execution, **options)
+                    pkg.automate(mode=mode, allow_execution=allow_execution, allow_install=allow_install, **options)
                 state = pkg.wait_for_automation()
                 results[kind] = state.model_dump(mode="json") if state else {"status": "discarded"}
             except ApiError as e:
@@ -500,12 +500,12 @@ class PackageHandle:
     # ---------- the automated workflow ----------
 
     @_changes
-    def automate(self, action: Literal["start", "resume"] = "start", *, mode: Mode = "full", allow_execution: bool = False,
+    def automate(self, action: Literal["start", "resume"] = "start", *, mode: Mode = "full", allow_execution: bool = False, allow_install: bool = False,
                  **options: str | None) -> AutomationState:
         """Start the automated workflow, or resume a stopped one: every step up to the local report, pausing where a person is
         needed. Calls models; runs the analysis only with ``allow_execution``. ``options`` are those of
         ``schemas.automation.AutomationOptions``. Returns at once; see ``wait_for_automation``."""
-        return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, **options}))
+        return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, "allow_install": allow_install, **options}))
 
     @_reads
     def automation(self) -> AutomationState | None:

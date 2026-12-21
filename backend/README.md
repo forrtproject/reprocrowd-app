@@ -113,9 +113,15 @@ rc automation discard phacking                       # forget a stopped pass and
 
 `--mode full` proceeds through the workflow without a target-review pause. Analysis execution requires
 `--allow-execution` or a yes to the `rc` prompt in a terminal. Each resume needs its own consent. The workflow
-remembers the source, template and profiles, and accepts new choices on resume. Original-code packages require a
-configuration (`rc original-code …`) and an enforced, verified OS sandbox. The workflow freezes the targets, runs the
-configured author scripts twice and writes the report and verdict. Interpretation, archives and deposits stay manual.
+remembers the source, template and profiles, and accepts new choices on resume.
+
+Computational starts with the paper, code and data. It freezes the targets, scans the inputs and invokes the
+editing-only assistant up to three times to configure scripts, repair or translate them, and fix mappings against
+fresh outputs. The app runs each attempt twice and records automatic changes as applied by AI without human
+review. Use `--allow-install` alongside `--allow-execution` to install discovered R and Python dependencies
+outside the sandbox. Without that flag the assistant can only use installed packages. Use manual setup for
+review before execution. Interpretation, archives and deposits stay manual.
+
 To use the same commands from an agent, copy or link the
 [reprocrowd skill folder](../.agents/skills/reprocrowd/) into your agent's skills folder.
 See the [workflow contract](../docs/contracts.md#automated-workflow).
@@ -162,9 +168,8 @@ print(ws.paper(root).checks)
 
 `rc paper run` skips a track whose result is current, and resumes a paused pass. It exits 0 when everything is
 completed or current, 3 when something paused, and 1 when something failed. Without a working OS
-sandbox, including on Windows, Track B runs in a temporary copy excluding its Track A sibling.
-The sibling remains readable elsewhere on disk. Blinding is unverified. Automated Track A still
-requires a verified OS sandbox and pauses with `isolation_unavailable` without one.
+sandbox, including on Windows, Computational and Recreation run in separate temporary copies.
+Each copy excludes other projects, which remain readable elsewhere on disk. Blinding is unverified.
 See the [paper folder contract](../docs/contracts.md#one-paper-both-tracks-paper-folders).
 
 `rc --help` lists all commands. `REPROCROWD_URL` and `REPROCROWD_TOKEN` point the client at another service; with a service on

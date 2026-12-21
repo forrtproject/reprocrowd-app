@@ -21,7 +21,7 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 
 1. Create the package with the requested track if it does not exist. Add the supplied paper with `rc fulltext add` and parse it with `rc extract parse`.
 2. Find the data deposit linked in the paper or supplied by the user. Follow the repository's file listings to the individual files, download the public inputs to a working directory, and check that they are the expected files (for example, a CSV instead of a login or preview page). Report access restrictions and unavailable files.
-3. For recreation, register the deposited data and supporting materials with `rc input add`. For original-code verification, keep the scripts, data, and supporting files in their original directory layout. Register the project directory or ZIP with a single `rc input add` call so relative paths survive. For a remote service, use a ZIP with `--upload`. Then use `rc original-code discover` to inspect the entry points and identify missing inputs. Ask before installing dependencies or approving changes to the authors' code.
+3. For recreation, register the deposited data and supporting materials with `rc input add`. For original-code verification, keep the scripts, data, and supporting files in their original directory layout. Register the project directory or ZIP with a single `rc input add` call so relative paths survive. For a remote service, use a ZIP with `--upload`. Then use `rc original-code discover` to inspect the entry points and identify missing inputs. Computational can run unreviewed AI repairs and translations with execution consent. Only add `--allow-install` with permission to install detected packages outside the sandbox.
 
 ### Run the workflow
 
@@ -32,7 +32,7 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 
 ### Checks for one paper
 
-When the user wants a combination of checks for a paper, or a batch of papers, use a paper folder: `rc paper create PATH --id DOI`, then `rc paper fulltext`, `rc paper input` (`--role code` for Track A only), and `rc paper run PATH...` with a `--check` for each requested check (`computational`, `descriptive`, `recreation`). Only include `--check descriptive` when asked. It can run alone without study data or execution permission. Read each requested check's `status` and `problem` under `computational`, `descriptive` or `recreation` in each paper's JSON entry. Use `rc paper show PATH` for package IDs. Computational and descriptive share Track A (`original_code`). Recreation uses Track B (`recreation`). Without a working OS sandbox, including on Windows, Track B uses a staged copy that excludes the Track A folder. Report blinding as unverified because other files remain readable on the host. Automated Track A still requires a verified OS sandbox. Report an isolation pause without changing settings. Contract: `docs/contracts.md#one-paper-both-tracks-paper-folders`.
+When the user wants a combination of checks for a paper, or a batch of papers, use a paper folder: `rc paper create PATH --id DOI`, then `rc paper fulltext`, `rc paper input` (`--role code` for Computational and Descriptive only), and `rc paper run PATH...` with a `--check` for each requested check (`computational`, `descriptive`, `recreation`). Only include `--check descriptive` when asked. It can run alone without study data or execution permission. Read each requested check's `status` and `problem` under `computational`, `descriptive` or `recreation` in each paper's JSON entry. Use `rc paper show PATH` for package IDs. Computational and Descriptive share `original_code`. Recreation uses `recreation`. Without a working OS sandbox, including on Windows, the execution workflows use staged copies that exclude other projects. Report blinding as unverified because other files remain readable on the host. Contract: `docs/contracts.md#one-paper-both-tracks-paper-folders`.
 
 ## Statuses
 
@@ -45,8 +45,9 @@ When the user wants a combination of checks for a paper, or a batch of papers, u
 | `exec_restriction_unsupported` | the agent profile cannot run editing-only; the user picks another profile |
 | `codegen_failed`, `todo_remaining`, `run_failed`, `outputs_invalid` | a stage failed; show the job id and hints; resume retries |
 | `execution_consent_required` | ask for consent, then resume with `--allow-execution` |
-| `original_code_setup_required`, `mapping_review_required` | the person sets up or re-confirms the authors' code in step 4 / `rc original-code` |
-| `isolation_unavailable` | no enforced OS sandbox; original code then runs only through the manual workflow |
+| `original_code_setup_required`, `original_code_blocked` | check for missing scripts or a failed translation, then report the recorded reason |
+| `mapping_review_required` | review confirmations invalidated by edits to targets |
+| `isolation_unavailable` | report the specific workspace or provider restriction without changing settings |
 | `automation_interrupted`, `automation_cancelled`, `run_stopped` | stopped; resume when the user wants |
 
 An original-code attempt can finish with a report and verdict even when the run failed or was blocked. Check whether

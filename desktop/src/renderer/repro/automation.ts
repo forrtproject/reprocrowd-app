@@ -12,7 +12,7 @@ import type { Wizard } from "./wizard";
 const STEP: Partial<Record<AutomationPlace, number>> = { inputs: 0, targets: 1, actions: 2, script: 3, original_code: 3, codegen: 4, run: 5, report: 6 };
 const STAGES: Record<AutomationState["stage"], string> = {
   prerequisites: "checking the package", targets: "extracting targets", review: "targets ready", actions: "extracting the analysis plan",
-  script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "checking the authors' code set-up",
+  script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "preparing the authors' code and checking mappings",
   mappings: "checking the mappings", consent: "ready to run", run: "running the analysis", report: "writing the report", done: "done",
 };
 const STATUS: Record<AutomationState["status"], [string, string]> = {
@@ -61,13 +61,14 @@ export class AutomationPanel {
     return this.w.render();
   }
 
-  private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
+  private request(action: AutomationRequest["action"], choice: string): AutomationRequest {
     const st = this.w.app.state;
     const problem = this.state?.problem?.code;
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
-      action, ...(action === "start" ? { mode: this.mode, template: st.template || undefined } : {}), allow_execution: allow,
+      action, ...(action === "start" ? { mode: this.mode, template: st.template || undefined } : {}), allow_execution: choice === "run" || choice === "install",
+      allow_install: choice === "install",
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
         llm_profile: st.llmProfile || null, llm_model: st.llmModel ? cliModel(st.llmModel) : null,
@@ -79,24 +80,29 @@ export class AutomationPanel {
   }
 
   /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */
-  private async consent(atRun: boolean): Promise<boolean | null> {
+  private async consent(atRun: boolean): Promise<string | null> {
     const what = this.w.originalCode
-      ? "runs the configured author scripts, including any approved repairs or ports, twice in the OS sandbox"
+      ? "can call the setup assistant up to three times, apply AI repairs and translations without human review, and run the code twice per attempt. It uses the OS sandbox when available. Otherwise it runs in a staged copy with access to other files on this computer"
       : "runs the generated analysis script twice on this computer. The script can access files outside the package";
     const text = atRun
       ? `<p>The workflow is ready to run the analysis. It ${what}.</p><p>Only continue if you trust the inputs.</p>`
       : `<p>The workflow uses the configured profiles and ends with the local report. Sharing and deposits stay with you.</p>
          <p>When it reaches the analysis, it ${what}. Allow that now, or have it stop there and ask you.</p>`;
-    const choice = await choose("Automated workflow", text, atRun
-      ? [["cancel", "Cancel"], ["run", "Allow and run", "primary"]] // the run itself: local, no provider
-      : [["cancel", "Cancel"], ["ask", "Ask before running", "llm-action"], ["run", "Allow running", "primary llm-action"]]);
-    return choice === "run" ? true : choice === "ask" ? false : null;
+    const buttons: [string, string, string?][] = [["cancel", "Cancel"]];
+    if (!atRun) buttons.push(["ask", "Ask before running", "llm-action"]);
+    const install = this.w.originalCode
+      ? "<p>“Install and run” also installs detected R and Python packages outside the sandbox using your dependency settings.</p>"
+      : "";
+    if (install) buttons.push(["install", "Install and run", "llm-action"]);
+    buttons.push(["run", atRun ? "Allow and run" : "Allow running", this.w.originalCode || !atRun ? "primary llm-action" : "primary"]);
+    const choice = await choose("Automated workflow", text + install, buttons);
+    return ["run", "install", "ask"].includes(choice) ? choice : null;
   }
 
   private async submit(action: AutomationRequest["action"]) {
     const atRun = action === "resume" && this.state?.problem?.code === "execution_consent_required";
     const needsAsk = !(action === "start" && this.mode === "review_targets");
-    const allow = needsAsk ? await this.consent(atRun) : false;
+    const allow = needsAsk ? await this.consent(atRun) : "ask";
     if (allow === null) return;
     this.pending = action;
     await this.act(action === "start" ? "Starting the automated workflow" : "Resuming the automated workflow", async () => {
@@ -164,7 +170,7 @@ export class AutomationPanel {
     return `<div class="card auto-card" id="auto-card">${head}${done}
       <fieldset class="track-choices auto-modes"><legend class="small">${s ? "Run it again" : "Let ReproCrowd do the steps for you, up to the local report"}</legend>
         ${radio("full", "Full run", original
-          ? "Extracts the targets if there are none, freezes them, then runs the authors' code twice in the OS sandbox and writes the report and verdict. Set up the authors' code in step 4 first; the workflow stops there if it isn't."
+          ? "Extracts and freezes targets, sets up the authors' code, checks mappings against actual outputs and retries failed steps before writing the report. AI repairs and translations can run without human review."
           : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report.")}
         ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
       </fieldset>

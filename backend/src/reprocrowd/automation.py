@@ -1,10 +1,8 @@
 """Automated workflow: one coordinator that takes a package from its paper and inputs to a local report.
 
-It strings together the existing steps (target and action extraction, master script, editing-only code generation, the
-run, the report; for original code: freezing the targets, the authors' run and the verdict) and never adds its own. Each
-pass works out from the package's files and job records what is done, does the next step, and stops where a person is
-needed: missing prerequisites, a target review, original-code set-up, mappings to review, the sandbox, or consent to
-run the analysis. Sharing, interpretation and deposits are never automated.
+Recreation generates a master script. Computational discovers the authors' scripts and lets an editing assistant
+configure and repair them, then checks the extractions after both repeats. Consent to execute or install packages
+applies to a single request. Sharing, interpretation and deposits are never automated.
 
 A pass runs in a thread of the process that started it (the service, a script), so a client may disconnect, poll or come
 back after a reload. At most one pass runs per package, in any process: the one running it holds the package's
@@ -23,8 +21,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import codegen, curation, evidence, jobs, locks, original_code, recreation, report, run, sandbox, scripts
-from .config import settings
+from . import codegen, curation, deps, discovery, evidence, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
@@ -33,12 +30,13 @@ from .schemas.automation import (DEFAULT_TEMPLATE, AutomationOptions, Automation
                                  Mode, Place, Stage, Status)
 from .schemas.comparison import CompareSettings
 from .schemas.common import now
-from .schemas.jobs import Job
-from .schemas.original_code import COMPOUND_KINDS
+from .schemas.jobs import Job, OriginalCodeAssistResult, RunResult
+from .schemas.original_code import COMPOUND_KINDS, OriginalCodeSpec
 
 log = logging.getLogger("reprocrowd.automation")
 
 FILE = "jobs/automation.json"
+MAX_ASSISTS = 3
 
 
 class AutomationRequest(AutomationOptions):
@@ -47,6 +45,7 @@ class AutomationRequest(AutomationOptions):
     action: Literal["start", "resume"] = Field(description="start: a new pass (refused while one is running or paused); resume: continue a paused, "
                                                            "interrupted, failed or cancelled pass")
     mode: Mode = Field(default="full", description="start only. full: up to the local report; review_targets: prepare the targets and stop for review")
+    allow_install: bool = Field(default=False, description="also install discovered R and Python dependencies for this Computational pass")
     allow_execution: bool = Field(default=False, description="consent to run the analysis in this pass (never stored); without it the pass "
                                                              "pauses before the run")
 
@@ -163,7 +162,7 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
         if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
             state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
     _save(pkg, state)
-    p = _Pass(pkg, state, req.allow_execution, key, slot)
+    p = _Pass(pkg, state, req.allow_execution, req.allow_install, key, slot)
     _passes[key] = p
     initial = state.model_copy(deep=True)
     threading.Thread(target=copy_context().run, args=(p.drive,), daemon=True, name=f"automation-{pkg.id}").start()
@@ -222,18 +221,11 @@ def _dump(state: AutomationState | None) -> dict | None:
 # ---------- one pass ----------
 
 
-def isolation_ready() -> tuple[bool, str]:
-    """An automated original-code run needs enforcement on and a verified OS sandbox, on every platform. (The manual run
-    may go unconfined where there is none, e.g. on Windows; that stays a person's choice.)"""
-    if not settings().run_enforce_sandbox:
-        return False, "Sandbox enforcement is turned off in the settings ([run] enforce_sandbox = false)."
-    cap = sandbox.probe_sandbox()
-    return cap.available, cap.detail
-
-
 class _Pass:
-    def __init__(self, pkg: Package, state: AutomationState, allow_execution: bool, key: str, slot: locks.Held):
+    def __init__(self, pkg: Package, state: AutomationState, allow_execution: bool, allow_install: bool, key: str, slot: locks.Held):
         self.pkg, self.state, self.allow_execution = pkg, state, allow_execution
+        self.allow_install = allow_install
+        self.retry_report = state.stage == "report"
         self.key, self.slot = key, slot  # kept, not looked up again: the folder may be renamed meanwhile
         self.cancelled = threading.Event()
         self.interrupted = False
@@ -358,8 +350,10 @@ class _Pass:
 
     def consent(self) -> None:
         if not self.allow_execution:
-            what = "the authors' code (twice, in the OS sandbox)" if self.state.track == "original_code" else "the generated analysis (twice)"
-            raise _pause("execution_consent_required", f"Ready to run {what} on this computer. Starting it needs your explicit consent.", place="run",
+            what = ("the authors' code, including AI repairs and translations without human review, twice per attempt. "
+                    "Without an OS sandbox, a staged copy still permits access to files on this computer"
+                    if self.state.track == "original_code" else "the generated analysis twice")
+            raise _pause("execution_consent_required", f"Ready to run {what}. Starting it needs your explicit consent.", place="run",
                          hint=f"Resume with consent: rc automation resume {self.pkg.id} --allow-execution")
 
     def finished_run(self) -> Job | None:
@@ -513,7 +507,7 @@ class _Pass:
                          status="failed", place="codegen", hint="Implement them (step 5 or by hand), or resume to let the agent try again.",
                          job=job.id, remaining=left)
 
-    # ----- track A: original code -----
+    # ----- Computational check -----
 
     def original_code(self) -> None:
         self.items("targets")
@@ -524,47 +518,94 @@ class _Pass:
             spec = original_code.load_spec(self.pkg)
         except ValueError as e:
             raise _pause("package_invalid", f"{original_code.FILE} can't be read: {e}", place="original_code")
-        confirmed = {x.target_id for x in spec.mappings if (x.confirmed_by or "").strip()} if spec else set()
-        curation.freeze_targets(self.pkg)  # the targets as edited now; confirmations given for other targets are cleared
-        if spec is None or not any(e.enabled for e in spec.entrypoints):
-            code = [r.path for r in self.pkg.load().by_kind("input") if r.reprocrowd.used and r.reprocrowd.role == "code"]
-            detail = ("Set up the authors' code: entrypoints and where each target's value is in their outputs." if code else
-                      "Add the authors' code to the inputs, then set up its entrypoints and mappings.")
-            raise _pause("original_code_setup_required", detail + " The targets are frozen and ready.", place="original_code" if code else "inputs",
-                         hint=f"rc original-code discover {self.pkg.id}; rc original-code set {self.pkg.id} SPEC.json (or step 4 in the app); then resume.",
-                         code_inputs=code)
+        confirmed = {x.target_id for x in spec.mappings if x.confirmed_by} if spec else set()
+        targets = {t.id for t in curation.freeze_targets(self.pkg).results}
         self.stage("mappings")
         spec = original_code.load_spec(self.pkg)
-        lost = sorted(x.target_id for x in spec.mappings if x.target_id in confirmed and not (x.confirmed_by or "").strip())
+        lost = sorted(x.target_id for x in spec.mappings if x.target_id in confirmed and not x.confirmed_by) if spec else []
         if lost:
-            raise _pause("mapping_review_required", "The targets changed, so the confirmations of these mappings no longer hold; review and confirm "
-                         "them again (or leave them unconfirmed, which the verdict reports), then resume.", place="original_code",
-                         hint="Confirm mappings in step 5, or rc original-code set with confirmed_by; then resume.", targets=lost)
+            raise _pause("mapping_review_required", "The targets changed, so the confirmations of these mappings no longer hold.",
+                         place="original_code", hint="Review the mappings in step 5 or resume with unconfirmed mappings.", targets=lost)
+        job = self.finished_run() if self.retry_report else None
+        if job is None:
+            self.stage("consent")
+            self.consent()
+            job = self.computational_run(spec, targets)
+        spec = original_code.get_spec(self.pkg)
         unconfirmed = [x.target_id for x in spec.mappings if (x.author == "llm" or x.outputs_seen or x.kind in COMPOUND_KINDS)
                        and not (x.confirmed_by or "").strip()]
         if unconfirmed:
-            self.state.warnings.append(f"unconfirmed mappings stay unverified in the verdict: {', '.join(unconfirmed)}")
-        job = self.finished_run()
-        if job is None:
-            ready, detail = isolation_ready()
-            if not ready:
-                raise _pause("isolation_unavailable", f"The automated workflow runs the authors' code only in a verified OS sandbox. {detail}",
-                             place="run", hint="Use the manual run (step 6), where an unconfined run is your explicit choice and the verdict is at most "
-                                               "inconclusive.")
-            self.stage("consent")
-            self.consent()
-            job = self.start_job("run", lambda: run.start(self.pkg, runs=2, allow_unconfined=False))
-        if job.status in ("cancelled", "interrupted"):
-            raise _pause("run_stopped", f"The run {job.id} was {job.status}; no report was written.", status="cancelled" if job.status == "cancelled" else "failed",
-                         place="run", job=job.id)
-        if job.status != "succeeded" and not (job.result and getattr(job.result, "entrypoints", None)):
-            raise _pause("run_failed", f"The run {job.id} ended ({job.status}) before any of the authors' scripts ran" + (f": {job.error}" if job.error else "")
-                         + "; no report was written.", status="failed", place="run", job=job.id, error=job.error)
+            self.state.warnings.append(f"{len(unconfirmed)} mappings remain unconfirmed by a person.")
+        if job.request.get("code_context") == "staged":
+            self.state.warnings.append("The Computational check ran in a staged copy without OS isolation. Other files on this computer remained readable.")
         try:
             self.report(job)  # a finished attempt, even a failed or blocked one, gets its report and verdict
         except ApiError as e:
             raise _pause(e.code, f"The run {job.id} ended ({job.status}), but its report could not be written: {e.message}", status="failed",
                          place=PLACES.get(e.code, "run"), run_job=job.id, run_status=job.status)
+
+    def computational_run(self, spec: OriginalCodeSpec | None, targets: set[str]) -> Job:
+        self.stage("setup")
+        scan = discovery.discover(self.pkg)
+        if not (scan.executable_entrypoints or scan.unsupported_language_files or (spec and spec.entrypoints)):
+            raise _pause("original_code_setup_required", "Add the authors' scripts or syntax to the inputs.", place="inputs")
+        translate = set(discovery.translation_candidates(scan))
+        if spec is None:
+            # Give unavailable native runners the same starting point as syntax with no runner.
+            native = [e for e in scan.executable_entrypoints if e.path not in translate]
+            spec = original_code.save_spec(self.pkg, OriginalCodeSpec(
+                source_bundle={}, author_root=scan.author_root_candidates[0], entrypoints=native,
+                quarantine_preexisting=scan.preexisting_outputs))
+        if self.allow_install and any(scan.missing_libraries.values()):
+            install = self.start_job("setup", lambda: deps.start(self.pkg, r=[], python=[], from_discovery=True))
+            if install.status != "succeeded":
+                self.state.warnings.append(f"Dependency installation {install.status}. See {install.id} for details.")
+        enabled = [e for e in spec.entrypoints if e.enabled]
+        unmapped = targets - {m.target_id for m in spec.mappings}
+        untranslated = translate - {e.ported_from for e in enabled}
+        need_setup = not enabled or bool(unmapped or untranslated)
+        feedback = original_code_agent.RunFeedback()
+        assists = 0
+        while True:
+            if need_setup or feedback.job:
+                opts = self.state.options
+                assistant = self.start_job("setup", lambda: original_code_agent.start(
+                    self.pkg, profile=opts.agent_profile, model=opts.agent_model, feedback=feedback))
+                assists += 1
+                self.check_cancel()
+                if assistant.status != "succeeded" or not isinstance(assistant.result, OriginalCodeAssistResult):
+                    raise _pause("original_code_blocked", f"Setup assistant {assistant.id} {assistant.status}: {assistant.error or 'see its log'}",
+                                 place="original_code", status="failed", job=assistant.id)
+                feedback.rejected = assistant.result.rejected
+                self.state.warnings.extend(feedback.rejected)
+                spec = original_code.get_spec(self.pkg)
+                if not any(e.enabled and e.path not in translate for e in spec.entrypoints):
+                    reason = next((b.detail for b in spec.suggested_blockers if b.code == "unsupported_language" and b.detail.strip()), None)
+                    if not reason and assists < MAX_ASSISTS:
+                        feedback.failures.append("No enabled entrypoint. Translate the script or explain why translation failed.")
+                        continue
+                    raise _pause("original_code_blocked", reason or "The assistant could not configure a runnable script.",
+                                 place="original_code", job=assistant.id)
+                # A suggestion alone does not change the launch basis. Keep the existing evidence.
+                if feedback.job and isinstance(feedback.job.result, RunResult) and feedback.job.result.snapshot == evidence.snapshot(self.pkg):
+                    if feedback.rejected and assists < MAX_ASSISTS:
+                        continue
+                    self.state.warnings.append("The setup assistant made no further changes. Some scripts or extractions remain unresolved.")
+                    return feedback.job
+            job = self.start_job("run", lambda: original_code_run.start(self.pkg, runs=2, automated=True))
+            if job.status in ("cancelled", "interrupted"):
+                raise _pause("run_stopped", f"The run {job.id} was {job.status}. No report was written.",
+                             status="cancelled" if job.status == "cancelled" else "failed", place="run", job=job.id)
+            if not isinstance(job.result, RunResult) or not job.result.entrypoints:
+                raise _pause("run_failed", f"The run {job.id} ended ({job.status}) before any author scripts ran. {job.error or ''}",
+                             status="failed", place="run", job=job.id, error=job.error)
+            current = original_code_agent.run_feedback(self.pkg, job, targets)
+            if not current.failures or assists >= MAX_ASSISTS:
+                if current.failures:
+                    self.state.warnings.append(f"Reached the limit of {MAX_ASSISTS} setup calls. Some scripts or extractions still failed.")
+                return job
+            current.rejected = feedback.rejected
+            feedback = current
 
 
 PLACES: dict[str, Place] = {

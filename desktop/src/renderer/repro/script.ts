@@ -439,7 +439,7 @@ export class OriginalCodeStep implements Step {
       && this.portDigests.get(e.path) === e.port_sha256 && this.portDigests.get(e.ported_from!) === e.port_source_sha256;
     return `<div class="original-repair">
       <p><b>${esc(e.id)}</b> <code>${esc(e.path)}</code> from <code>${esc(e.ported_from)}</code>
-        <span class="badge ${approved ? "ok-badge" : "warn-badge"}">${approved ? `Approved by ${esc(e.port_approved_by)}` : "Needs review"}</span></p>
+        <span class="badge ${approved ? "ok-badge" : "warn-badge"}">${approved ? e.port_approved_by === "Applied by AI (unreviewed)" ? esc(e.port_approved_by) : `Approved by ${esc(e.port_approved_by)}` : "Needs review"}</span></p>
       <p>${esc(e.port_rationale)}</p>
       ${!approved && e.port_approved_by ? `<p class="hint">A file changed or is missing since the previous approval.</p>` : ""}
       ${approved ? "" : `<button data-port="${esc(e.id)}" ${disabled}>Approve translation…</button>`}
@@ -535,7 +535,7 @@ export class OriginalCodeStep implements Step {
       infoPopup("Coding assistant permissions", `
         <p><b>Editing-only (default):</b> the agent reads scripts, discovery findings, and run errors; flags missing packages or runtimes; proposes repairs in <code>repairs.json</code>; and drafts translated scripts under <code>ports/</code>.</p>
         <p><b>Allow package installation:</b> grants shell access outside the sandbox so the agent can install R/Python packages and check availability.</p>
-        <p>In both modes, <code>inputs/</code> is protected and restored if touched, and a human reviewer must explicitly approve every repair or translation before it can run.</p>`);
+        <p>In both modes, <code>inputs/</code> is protected and restored if touched, and manual setup requires review of translations and changes that may affect results.</p>`);
     });
     instructions.addEventListener("input", () => { this.instructions = instructions.value; });
     const request = (): OriginalCodeAssistJobCreate => ({
@@ -653,8 +653,8 @@ function discoveryHtml(d: DiscoveryReport, disabled: string) {
   return `<div class="original-discovery">
     <h4>Scripts found</h4>
     ${d.executable_entrypoints.length ? `<ul class="original-findings">${d.executable_entrypoints.map((e) =>
-      `<li><b>${esc(e.id)}</b> <code>${esc(e.path)}</code> <span class="muted">(${esc(runnerLabel(e.runner))}${e.enabled ? "" : ", disabled"})</span></li>`).join("")}</ul>` : "<p>No runnable scripts found.</p>"}
-    ${d.unsupported_language_files.length ? `<h4>Unsupported files</h4><ul class="original-findings">${d.unsupported_language_files.map((path) => `<li><code>${esc(path)}</code></li>`).join("")}</ul>` : ""}
+      `<li><b>${esc(e.id)}</b> <code>${esc(e.path)}</code> <span class="muted">(${esc(runnerLabel(e.runner))}${e.enabled ? "" : ", disabled"})</span></li>`).join("")}</ul>` : "<p>No scripts with a native runner found.</p>"}
+    ${d.unsupported_language_files.length ? `<h4>Scripts to translate</h4><ul class="original-findings">${d.unsupported_language_files.map((path) => `<li><code>${esc(path)}</code></li>`).join("")}</ul>` : ""}
     <h4>Pre-existing outputs to quarantine</h4>
     ${d.preexisting_outputs.length ? `<ul class="original-findings">${d.preexisting_outputs.map((path) => `<li><code>${esc(path)}</code></li>`).join("")}</ul>` : "<p>None found.</p>"}
     <details><summary>All runtime checks</summary>
@@ -694,11 +694,12 @@ function patchDetails(p: RepairPatch) {
 
 function patchHtml(p: RepairPatch, disabled: string) {
   const autoApproved = p.status === "approved" && !p.output_changing && p.attested_by === "auto:technical_adaptation";
-  const badge = autoApproved ? "auto-approved" : p.status;
+  const ai = p.attested_by === "Applied by AI (unreviewed)";
+  const badge = ai ? "AI · unreviewed" : autoApproved ? "auto-approved" : p.status;
   return `<details class="original-repair">
     <summary><b>${esc(p.id)}</b> <code>${esc(p.target_file)}</code> <span class="badge">${esc(badge)}</span></summary>
     ${patchDetails(p)}
-    ${p.attested_by ? `<p class="small">${autoApproved ? "Auto-approved technical adaptation" : `Reviewed by ${esc(p.attested_by)}`} · ${esc(when(p.attested_at))}</p>` : ""}
+    ${p.attested_by ? `<p class="small">${ai ? esc(p.attested_by) : autoApproved ? "Auto-approved technical adaptation" : `Reviewed by ${esc(p.attested_by)}`} · ${esc(when(p.attested_at))}</p>` : ""}
     <div class="actions">${p.status === "proposed" ? `<button data-repair="${esc(p.id)}" data-action="approve" ${disabled || !p.composed_plan_fingerprint ? "disabled" : ""}>${p.output_changing ? "Approve change…" : "Approve technical adaptation…"}</button>` : ""}
       <button data-repair="${esc(p.id)}" data-action="reject" ${disabled}>${p.status === "approved" ? "Withdraw approval" : "Reject"}</button></div>
     ${p.status === "proposed" && !p.composed_plan_fingerprint ? `<p class="hint">This proposal no longer applies to the current file and approved repairs.</p>` : ""}

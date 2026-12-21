@@ -976,6 +976,7 @@ export interface AutomationRequest extends AutomationOptions {
   action: "start" | "resume";
   mode?: AutomationMode;
   allow_execution?: boolean;
+  allow_install?: boolean;
 }
 
 export type Check = "computational" | "descriptive" | "recreation";
