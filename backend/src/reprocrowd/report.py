@@ -12,7 +12,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict, versions
+from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict, versions
 from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .package import Package, atomic_write, dump_json
@@ -613,6 +613,7 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> t
     return nodes, {"spec": spec, "status_label": verdict.STATUS_LABEL, "package_label": verdict.PACKAGE_LABEL, "provenance_label": verdict.PROVENANCE_LABEL,
                    "directions": original_code.directions(spec),
                    "table_sources": {m.target_id: table_artifacts(m) for m in spec.mappings if m.kind == "table_cells"} if spec else {},
+                   "review": attestations.current_review(attestations.load(pkg), v) if v.judged_by == "Judged by a person" else None,
                    "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
                    "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 

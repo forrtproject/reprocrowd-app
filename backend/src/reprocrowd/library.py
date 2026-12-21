@@ -31,7 +31,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 
 from pydantic import BaseModel, ValidationError
 
-from . import (activity, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, fulltexts, inputs,
+from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, fulltexts, inputs,
                interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, recipes, report, run, scripts, usage,
                validation, verdict, versions)
 from .config import Settings
@@ -51,7 +51,7 @@ from .schemas.exports import ResultsSchema
 from .schemas.interpretation import Interpretation
 from .schemas.jobs import Job, JobEvent
 from .schemas.manifest import DocumentRole, Manifest, Resource, Role
-from .schemas.original_code import DiscoveryReport, OriginalCodeSpec, PackageVerdict
+from .schemas.original_code import DiscoveryReport, OriginalCodeSpec, PackageVerdict, VerdictReview
 
 PathLike = str | os.PathLike[str]
 P = ParamSpec("P")
@@ -546,6 +546,11 @@ class PackageHandle:
         """The Computational verdict with counts, attribution and repeat findings for each claim."""
         original_code.require_track(self._pkg)
         return verdict.evaluate(self._pkg)
+
+    @_changes
+    def endorse_verdict(self, expected: PackageVerdict, *, reviewed_by: str) -> VerdictReview:
+        """Endorse the Computational assessment you reviewed. Regenerate the report to include the review."""
+        return attestations.endorse(self._pkg, expected=expected, reviewed_by=reviewed_by)
 
     @_reads
     def evidence(self) -> ExecutionEvidence:

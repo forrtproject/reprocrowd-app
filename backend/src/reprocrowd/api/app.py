@@ -30,7 +30,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
-from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
+from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
 from .. import attempts, attestations, automation, evidence, extractor, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import resolve_effort, resolve_model, settings
@@ -1254,10 +1254,18 @@ def get_verdict(pkg: Pkg):
     return verdict.evaluate(pkg)
 
 
+@api.put("/packages/{pkg}/verdict/review", tags=["original-code"], response_model=VerdictReview,
+         summary="Endorse the current Computational verdict after reviewing its method and exceptions",
+         description="Changes package attribution only. Regenerate the report to include the review. A newer run or changed assessment invalidates it.",
+         responses=errors("track_mismatch", "review_stale", "schema_invalid", "job_running"))
+def put_verdict_review(pkg: Pkg, body: M.VerdictReviewCreate):
+    return attestations.endorse(pkg, expected=body.expected, reviewed_by=body.reviewed_by)
+
+
 # ---------- figure attestations (before the figure crops: …/figures/attestations is not a crop) ----------
 
 
-@api.get("/packages/{pkg}/figures/attestations", tags=["original-code"], response_model=AttestationsFile, summary="How people judged the reproduced figures",
+@api.get("/packages/{pkg}/figures/attestations", tags=["original-code"], response_model=AttestationsFile, summary="Reviews of the Computational verdict and individual figures",
          description="Including attestations of earlier runs and figures, which no longer count.", responses=errors("track_mismatch"))
 def get_attestations(pkg: Pkg):
     return attestations.get(pkg)
