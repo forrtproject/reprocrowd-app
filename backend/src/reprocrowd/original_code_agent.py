@@ -62,6 +62,7 @@ class RunFeedback:
 
 def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
     feedback = RunFeedback(job, mapping_only=job.status == "succeeded")
+    failed = set()
     # Check both repeats, including failures hidden by a successful second run.
     attempt = pkg.read_json(f"jobs/{job.id}/attempt.json")
     for repeat in attempt["runs"]:
@@ -69,6 +70,7 @@ def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
         for step in repeat["entrypoints"]:
             eid = step["id"]
             if step["status"] != "succeeded":
+                failed.add(eid)
                 feedback.failures.append(f"Run {number}, {eid}: {step['status']} ({step.get('blocker_code') or 'see log'})")
             if step.get("log_path"):
                 feedback.paths.append(f"jobs/{job.id}/logs/run{number}_{eid}.log")
@@ -91,6 +93,12 @@ def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
             if match := re.match(r"(?:results\[\d+\] \()?(T\d+)\)?:", error):
                 feedback.unread.add(match[1])
                 feedback.failures.append(f"{match[1]}: the extracted field does not supply a usable value.")
+    if feedback.mapping_only and failed and feedback.unread:
+        # A failed optional script need not block the job, but it can block a selected target.
+        spec = original_code.get_spec(pkg)
+        if (any(m.entrypoint in failed and m.target_id in feedback.unread for m in spec.mappings)
+                or any(e.id in failed and feedback.unread.intersection(e.produces_targets) for e in spec.entrypoints)):
+            feedback.mapping_only = False
     return feedback
 
 

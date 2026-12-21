@@ -14,12 +14,10 @@ _NUMBER = re.compile(r"(?:\d{1,3}(?:[, '’\u2009\u202f\u00a0]\d{3})+(?:[.,]\d+)
 _IN_TEXT = re.compile(r"(?<![\w.])" + _NUMBER.pattern + r"(?![\d_]|\.\d)")
 _PREFIX = re.compile(r"(?:[<>]=?|[=~≈≤≥])?[+−–—-]?$")
 _ANNOTATION = re.compile(r"\b(?:p|F|t|z|SE|SD|CI|df|N|M|to)\b", re.I)
-_LEVEL = re.compile(r"(?:condition|(?:age )?group|study|wave|factor(?: level)?|level|angle|dose|year|phase|model|item|arm|visit|"
-                    r"orientation|label|variable|category|stimulus|subject|participant|id|degree|rotation|position)s?(?:\s*\([^)]*\))?", re.I)
+_LEVEL = re.compile(r"(?:condition|(?:age )?group|study|wave|factor(?: level)?|level|angle|dose|year|phase|model|"
+                    r"(?:repeated )?item|trial|block|arm|visit|"
+                    r"orientation|label|variable|category|stimulus|subject|participant|id|degree|rotation|position)s?", re.I)
 _NUMERIC_HEADER = re.compile(r"(?:angle|factor level|level|wave)s?", re.I)
-_MEASUREMENT = re.compile(r"%|\b(?:n|m|sd|se|df|p|t|z|f|r|ci|or|b|beta|sample size|counts?|frequenc(?:y|ies)|"
-                          r"percent(?:age)?|means?|averages?|medians?|standard (?:deviation|error)|variance|"
-                          r"estimates?|scores?|totals?|values?|results?|min(?:imum)?|max(?:imum)?|differences?)\b", re.I)
 _COMPARISON = re.compile(r"[=<>≈~≤≥±]\s*[+−-]?\s*$")
 _CONFIDENCE = re.compile(r"\s*%\s*(?:CI\b|confidence|credible|prediction interval)", re.I)
 _CUES = re.compile(r"[*†‡⁎]+|(?:[~≈=<>≤≥±+−–—-]\s*)+(?=#)")
@@ -80,10 +78,12 @@ def _axes(rows: list[list[str]]) -> tuple[int, set[int]]:
         headers += 1
     labels = {j for row in rows[:headers] for j, s in enumerate(row[1:-1], 1) if _LEVEL.fullmatch(s.strip())}
     # Side-by-side readings ("Method X T1", "Method X T2") have no leading factor.
-    first = [row[0].strip() for row in rows[:headers] if len(row) > 1]
+    first = [row[0].strip() for row in rows[:headers] if len(row) > 1 and row[0].strip()]
     paired = any(row[0].strip() and re.sub(r"\d+", "#", row[0]) == re.sub(r"\d+", "#", row[1])
                  for row in rows[:headers] if len(row) > 1)
-    if first and not paired and not any(_MEASUREMENT.search(s) for s in first):
+    # A first column is not necessarily a factor. Require evidence in the heading, even when
+    # every value is a bare integer. Unclear headings (e.g. "Age") get neutral row markers.
+    if first and not paired and all(_LEVEL.fullmatch(s) for s in first):
         labels.add(0)
     # A phase can span several rows, each named in the next column. Stop at the first observation.
     body = rows[headers:]

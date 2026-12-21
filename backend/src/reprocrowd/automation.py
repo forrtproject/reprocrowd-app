@@ -651,15 +651,15 @@ class _Pass:
         setup_rounds = mapping_rounds = 0
         while True:
             reuse = feedback.job if feedback.mapping_only else None
-            if reuse:
-                mapping_rounds += 1
-            else:
-                setup_rounds += 1
             if need_setup or feedback.job:
                 feedback.unavailable = self.unavailable
                 opts = self.state.options
                 assistant = self.start_job("mappings" if reuse else "setup", lambda: original_code_agent.start(
                     self.pkg, profile=opts.agent_profile, model=opts.agent_model, feedback=feedback, preview_warnings=self.state.warnings))
+                if reuse:
+                    mapping_rounds += 1
+                else:
+                    setup_rounds += 1
                 self.check_cancel()
                 if assistant.status != "succeeded" or not isinstance(assistant.result, OriginalCodeAssistResult):
                     if reuse and assistant.status != "interrupted" and reuse.result.snapshot == evidence.snapshot(self.pkg):
@@ -673,7 +673,7 @@ class _Pass:
                 staged = original_code.staging_map(self.pkg, spec)
                 if not any(e.enabled and original_code.resolve_script(staged, e) not in translate for e in spec.entrypoints):
                     reason = next((b.detail for b in spec.suggested_blockers if b.code == "unsupported_language" and b.detail.strip()), None)
-                    if not reason and setup_rounds < MAX_ASSISTS:
+                    if not reuse and not reason and setup_rounds < MAX_ASSISTS:
                         feedback.failures.append("No enabled entrypoint. Translate the script or explain why translation failed.")
                         continue
                     raise _pause("original_code_blocked", reason or "The assistant could not configure a runnable script.",
@@ -700,6 +700,11 @@ class _Pass:
             current.rejected = feedback.rejected
             current.ai_ports = feedback.ai_ports
             feedback = current
+            if not current.mapping_only and job.status == "succeeded" and setup_rounds >= MAX_ASSISTS:
+                # Optional scripts may still have failed. Give the surviving outputs their own mapping budget.
+                if not reuse:
+                    self.state.warnings.append("A script still failed after the setup assistant reached its limit.")
+                current.mapping_only = True
             if current.mapping_only:
                 if not current.unread:
                     return job
@@ -708,9 +713,9 @@ class _Pass:
                     break
             elif not current.failures or setup_rounds >= MAX_ASSISTS:
                 if current.failures:
-                    self.state.warnings.append(f"Reached the limit of {MAX_ASSISTS} setup rounds. Some scripts still failed.")
+                    self.state.warnings.append(f"Reached the limit of {MAX_ASSISTS} setup assistant calls. Some scripts still failed.")
                 return job
-        if feedback.mapping_only and feedback.unread:
+        if feedback.job.status == "succeeded" and feedback.unread:
             n = len(feedback.unread)
             self.state.warnings.append(f"The code ran, but {n} result{'' if n == 1 else 's'} could not be read from its output.")
         return feedback.job

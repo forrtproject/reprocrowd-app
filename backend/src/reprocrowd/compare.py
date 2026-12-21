@@ -229,6 +229,8 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                     matched += combined.status == "match"
                     out_row.append(combined)
                     continue
+                if (rv is None or not _norm(rv)) and combined_tokens(e):
+                    total += 1
             if given:
                 rv = e if printed is None else None
             reason = None
@@ -385,7 +387,7 @@ def _fmt_decimal(x: Decimal) -> str:
 def prints_number(text: str) -> bool:
     """Whether a manuscript cell prints a number, as the cell comparison reads it ("0.52", "(0.07)", "< .001")."""
     token = str(text).strip()
-    if _bracketed_number(token):
+    if _bracketed_number(token) or combined_tokens(token):
         return True
     try:
         parse_printed(token)
@@ -409,19 +411,27 @@ def unchecked_text(cells: list[list[Cell]]) -> str:
     return f"{len(skipped)} {kind}{'' if len(skipped) == 1 else 's'} not checked"
 
 
-def text_differences(cells: list[list[Cell]]) -> str:
-    """Explain a table deviation even when all its numeric cells match."""
-    issues = [(i, j, c) for i, row in enumerate(cells, 1) for j, c in enumerate(row, 1)
-              if not c.parts and c.printed is None and c.status in ("deviation", "missing")]
+def _differences(issues: list[tuple[int, int, Cell]], kind: str) -> str:
     if not issues:
         return ""
     i, j, first = issues[0]
     if len(issues) == 1:
         detail = "is missing" if first.status == "missing" else "differs"
-        return f"1 text cell {detail} (row {i}, column {j})"
+        return f"1 {kind} cell {detail} (row {i}, column {j})"
     missing = sum(c.status == "missing" for _, _, c in issues)
     detail = "are missing" if missing == len(issues) else "differ" if not missing else "are missing or different"
-    return f"{len(issues)} text cells {detail} (first at row {i}, column {j})"
+    return f"{len(issues)} {kind} cells {detail} (first at row {i}, column {j})"
+
+
+def cell_differences(cells: list[list[Cell]]) -> str:
+    """Distinguish unmatched labels from combined results without comparable parts."""
+    labels, combined = [], []
+    for i, row in enumerate(cells, 1):
+        for j, c in enumerate(row, 1):
+            if not c.parts and c.printed is None and c.status in ("deviation", "missing"):
+                destination = combined if combined_tokens(c.expected) else labels
+                destination.append((i, j, c))
+    return "; ".join(filter(None, (_differences(labels, "text"), _differences(combined, "combined"))))
 
 
 def not_produced_text(absent: int, cells: int) -> str:
@@ -487,7 +497,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         if notes := table_direction_notes(cells):
             base["note"] = " ".join(filter(None, [base["note"], *notes]))
         text = f"{matched}/{total} numeric cells match" if total or absent else "No numeric cells compared"
-        if differences := text_differences(cells):
+        if differences := cell_differences(cells):
             text += f"; {differences}"
         if absent:
             text += f"; {not_produced_text(absent, total + absent)}"

@@ -16,7 +16,7 @@ from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
 from .compare import (SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
-                      comparison_number, table_direction_notes, target_exponent, text_differences, unbracket, unchecked_text, undecided, unit_ambiguous)
+                      comparison_number, table_direction_notes, target_exponent, cell_differences, unbracket, unchecked_text, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Passages
@@ -691,7 +691,7 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
         if d.status in {"verified", "verified_within_rounding"}:
             reason = "The checked cells match at the printed precision."
         reason = f"{reason} {unchecked.capitalize()}."
-    if row and row.cells and (differences := text_differences(row.cells)):
+    if row and row.cells and (differences := cell_differences(row.cells)):
         reason = f"{reason} {differences.capitalize()}."
     if derivation and d.status != "unverifiable_blocked":
         reason = f"{reason} Derived from the authors' output: {derivation}."

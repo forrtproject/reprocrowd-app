@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .compare import prints_number
+from .compare import prints_number, unchecked_text
 from .schemas.comparison import Comparison
 from .schemas.exports import ResultsSchema, TargetSelection
 from .schemas.original_code import PackageVerdict
@@ -119,7 +119,7 @@ def _cells(cmp: Comparison | None) -> list[dict[str, Any]]:
         unchecked = [c.reason for c in flat if c.status == "not_checked"]
         if unchecked or (row.status != "missing" and (missing or not_produced)):
             out.append({"id": row.target, "description": row.description, "missing": missing, "not_produced": not_produced,
-                        "reasons": reasons, "unchecked": unchecked})
+                        "reasons": reasons, "unchecked": unchecked, "unchecked_text": unchecked_text(row.cells)})
     return out
 
 

@@ -233,6 +233,13 @@ class TableCellParts(Model):
     """Source cells in the order of the numbers printed together in one manuscript cell."""
     parts: list[CellAddress] = Field(min_length=2)
 
+    @field_validator("parts")
+    @classmethod
+    def _distinct_addresses(cls, parts: list[CellAddress]) -> list[CellAddress]:
+        if len({(p.row, p.col) for p in parts}) != len(parts):
+            raise ValueError("Each part must read a different source cell.")
+        return parts
+
 
 class DelimitedSelector(Model):
     format: Literal["csv", "tsv"] = "csv"

@@ -347,9 +347,15 @@ def _table_keys(grid: list[list[str | None]], header: bool, row_labels: bool) ->
     return row_keys, col_keys
 
 
-def _cell_token(grid: list[list[str | None]], row: Any, col: Any, keys: tuple[list, list], header: bool) -> str:
+def _cell_token(grid: list[list[str | None]], row: Any, col: Any, keys: tuple[list, list], header: bool,
+                seen: set[tuple[int, int]] | None = None) -> str:
     r = _index(row, keys[0], axis="row", skip_label=header)
     c = _index(col, keys[1], axis="column")
+    if seen is not None:
+        # A label and an index can address the same cell despite passing static validation.
+        if (r, c) in seen:
+            raise _ExtractionError("invalid_selector", "Each part must read a different source cell.")
+        seen.add((r, c))
     token = grid[r][c] if c < len(grid[r]) else None
     if token is None:
         raise _ExtractionError("missing_match", "The selected table cell has no cached value.")
@@ -540,12 +546,12 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
     """Cells of the mapping's CSV/TSV (parsed only if a cell is read) and, for predicates and derived values, console values."""
     parsed: list = []
 
-    def read(cell: CellAddress) -> str:
+    def read(cell: CellAddress, seen: set[tuple[int, int]] | None = None) -> str:
         if not parsed:
             grid = _delimited(data, selector.format)
             parsed.append((grid, _table_keys(grid, selector.header, selector.row_labels)))
         grid, keys = parsed[0]
-        return _cell_token(grid, cell.row, cell.col, keys, selector.header)
+        return _cell_token(grid, cell.row, cell.col, keys, selector.header, seen)
 
     if isinstance(selector, TableCellsSelector):
         def result(cell: CellAddress | TableCellParts | None) -> Cell:
@@ -553,8 +559,9 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
                 return _number(read(cell)) if cell is not None else None
             # Keep full decimal precision and unambiguous boundaries in the ordinary string output cell.
             tokens = []
+            seen = set()
             for index, part in enumerate(cell.parts, 1):
-                token = read(part).strip()
+                token = read(part, seen).strip()
                 if token.startswith("(") and token.endswith(")"):
                     token = token[1:-1]
                 try:

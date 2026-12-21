@@ -127,11 +127,24 @@ def test_mapping_prompt_keeps_nested_labels_and_unfamiliar_design_levels(confine
         assert all(value not in section for value in row[-2:])
 
 
-@pytest.mark.parametrize("heading", ["Age", "Dose", "Trial", "Block", "Repeated items"])
-def test_headed_integer_levels_need_no_list_of_factor_names(heading):
+@pytest.mark.parametrize("heading", ["Age group", "Dose", "Trial", "Block", "Repeated items"])
+def test_identifiable_integer_design_levels_stay_visible(heading):
     rows = [[heading, "N"], ["18", "23"], ["25", "36"]]
     assert blinded_grid(rows) == [rows[0], ["18", "#"], ["25", "#"]]
     assert blinded_grid([[heading, "%"], ["18", "67"], ["−25", "33"]])[1:] == [["18", "#"], ["#", "#"]]
+
+
+@pytest.mark.parametrize("heading", ["Age", "Mean age", "Rate", "Group (rate)", "Unfamiliar outcome", ""])
+def test_unclear_integer_column_is_hidden_and_rows_remain_distinct(heading):
+    rows = [[heading, "N"], ["18", "23"], ["25", "36"]]
+    assert blinded_grid(rows)[1:] == [["# [row 2]", "#"], ["# [row 3]", "#"]]
+    t = Target.model_validate(target(rows, type="table") | {"id": "T001"})
+    assert {v.value for v in blinding.withheld_values([t], mapping=True)} == {18, 23, 25, 36}
+
+
+def test_a_stacked_heading_must_unambiguously_name_a_level():
+    rows = [["Group", "Sample"], ["Rate", "N"], ["18", "23"], ["25", "36"]]
+    assert blinded_grid(rows)[2:] == [["# [row 3]", "#"], ["# [row 4]", "#"]]
 
 
 @pytest.mark.parametrize("heading", ["n", "N", "Count", "M", "Mean", "SD", "SE", "%", "Estimate", "Sample size", "Score"])
@@ -180,13 +193,13 @@ def test_dynamic_type_mismatch_only_reports_structure():
 
 def test_combined_cell_and_undirected_wording(confined, pkg_a, tmp_path):
     grid = [["Measure", "Mean", "F (p)"], ["Reading", "15.8", "4.21 (.03)"]]
-    why = "The script writes F and p in separate columns."
+    why = "The script writes F but omits the p-value."
     selector = {"omit_header": True, "omit_row_labels": True, "cells": [[SCORE, None]],
                 "not_checked": [{"row": 0, "col": 1, "reason": why}]}
     mappings = [mapping(kind="table_cells", artifact_relpath="res.csv", selector=selector, author="llm"),
                 mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "difference"},
                         undirected_difference=WORDS, author="llm")]
-    code = writes(res__csv="term,mean,F,p,difference\nreading,15.8,4.21,.03,-3.2\n")
+    code = writes(res__csv="term,mean,F,difference\nreading,15.8,4.21,-3.2\n")
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, entrypoints=[py()], mappings=mappings,
                        targets=[target(grid, type="table", description="Reading by group"), target("3.2", description=DIFFERENCE)])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
@@ -205,6 +218,7 @@ def test_combined_cell_and_undirected_wording(confined, pkg_a, tmp_path):
     assert pkg_a.read_json("outputs/results.json")["results"][1]["value"] == -3.2
     html = pkg_a.path("report.html").read_text()
     assert why in html and "1 combined cell not checked" in html and "not produced by the code" not in html
+    assert "1 combined cell not checked" in html.split("Table cells not compared")[1].split("</ul>")[0]
     assert "Compared magnitudes" in html and "-3.2" in html
 
 
@@ -345,6 +359,17 @@ def test_combined_estimate_and_label_mismatch_reach_the_report(confined, pkg_a, 
     assert claim(v)["match_basis"] == "rounded" and "1 text cell differs" in claim(v, "T002")["reason"]
 
 
+def test_combined_parts_must_address_distinct_cells_even_when_selectors_differ():
+    with pytest.raises(ValidationError, match="different source cell"):
+        TableCellsSelector(cells=[[{"parts": [SCORE, SCORE]}]])
+    data = b"task,mean,se\nreading,10,10\n"
+    mixed = TableCellsSelector(cells=[[{"parts": [SCORE, {"row": 1, "col": 1}]}]])
+    with pytest.raises(ValueError, match="different source cell"):
+        extractor._compound_table(data, mixed)
+    distinct = TableCellsSelector(cells=[[{"parts": [SCORE, {"row": 1, "col": 2}]}]])
+    assert extractor._compound_table(data, distinct) == {"table": [["10, 10"]]}
+
+
 def test_ordered_source_parts_and_ambiguous_df_are_handled_without_guessing(confined, assist, pkg_a, tmp_path):
     rows = [["Task", "Mean (SE)", "Effect [CI]", "df pair", "df"], ["Reading", "572 (22)", ".53 [.33, .68]", "2, 18", "18"]]
     code = writes(scores__csv="Task,mean,SE,estimate,low,high,DFn,DFd\nreading,571.92,(22.1),0.5291,0.3310,0.6826,2,18\n")
@@ -387,3 +412,4 @@ def test_ordered_source_parts_and_ambiguous_df_are_handled_without_guessing(conf
     assert c["match_basis"] == "rounded" and "1 cell not checked" in c["reason"]
     html = pkg_a.path("report.html").read_text()
     assert "DFn or DFd" in html and "1 combined cell not checked" not in html
+    assert "1 cell not checked" in html.split("Table cells not compared")[1].split("</ul>")[0]
