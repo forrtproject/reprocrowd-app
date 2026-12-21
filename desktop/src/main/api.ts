@@ -473,7 +473,7 @@ export function makeApi(wc: WebContents) {
         const target = path.resolve(opts.folder);
         const existed = fs.existsSync(target);
         p.to("create");
-        const paper = await post<Paper>("/v1/papers", { path: target, identifier: doi || undefined, checks: opts.checks, starts_over: opts.startsOver }, 60_000);
+        const paper = await post<Paper>("/v1/papers", { path: target, identifier: doi || undefined, checks: [], starts_over: opts.startsOver }, 60_000);
         const packages = Object.values(paper.packages);
         const notes = new Set<string>();
         try {

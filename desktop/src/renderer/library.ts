@@ -7,14 +7,14 @@ import { brandHtml } from "./brand";
 import { llmButton } from "./llm";
 import { withProgress } from "./progress";
 import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
-import { choices, chosen, openPaper } from "./paper-home";
-import type { Check, PackageAccess, PackageTrack, PackageVersion, ZenodoDeposit } from "./types";
+import { openPaper } from "./paper-home";
+import type { PackageAccess, PackageTrack, PackageVersion, ZenodoDeposit } from "./types";
 import { $, choose, confirmDialog, esc, modal, pilotLabel, showError, trackBadge } from "./util";
 import type { DoclingStatus } from "./api";
 import sticker from "../../resources/hex-sticker.gif";
 
 const STEPS: [string, string][] = [
-  ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file (published only with your declaration that you may share the results). Choose any combination of checks."],
+  ["Choose an article", "Start from a DOI (fetches metadata and JATS XML from Europe PMC or PLOS) or a local PDF, DOCX, or Markdown file (published only with your declaration that you may share the results). Then choose which checks to run on the paper’s page."],
   ["Run the check", "Extract reported results, then either run the authors' scripts in an OS sandbox where available or rebuild the analysis with a coding agent, and compare outputs."],
   ["Review the report", "Inspect every target, its provenance, and any caveats or repairs in report.html. Publishing on Zenodo names you, with your ORCID iD, as the responsible submitter."],
   ["Share the reproduction", "Submit a public pilot on GitHub for feedback, or deposit the reproduction package on Zenodo. A paper from a local file needs your declaration first; GitHub pilots need its DOI."],
@@ -511,7 +511,6 @@ function newDialog(earlier?: EarlierReproduction) {
     <div id="nd-work" class="work-box" hidden></div>
     <div id="nd-jats" hidden></div>
     <div id="nd-records" hidden></div>
-    ${choices(earlier?.track === "original_code" ? ["computational"] : undefined)}
     <label>Paper folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nd-folder">Choose…</button></span></label>
     <p class="hint">Choose a new or empty folder for this paper and its evidence.</p>
     <div class="nd-progress" hidden></div>
@@ -542,9 +541,8 @@ function newDialog(earlier?: EarlierReproduction) {
   folderIn.addEventListener("input", () => (folderTouched = true));
 
   const useFile = (doi: string) => {
-    const checks = chosen(dlg);
     dlg.close("cancel");
-    newFileDialog({ doi, checks, earlier });
+    newFileDialog({ doi, earlier });
   };
   /** The way on when OpenAlex can't be asked: the DOI of an earlier reproduction's paper can't be edited. */
   const offerFile = (box: HTMLElement, doi: string) => {
@@ -602,7 +600,7 @@ function newDialog(earlier?: EarlierReproduction) {
       return;
     }
     jbox.innerHTML = `<p class="ok small">✓ JATS XML available from ${esc(jats.source ?? "Europe PMC")}${jats.pmcid ? ` (${esc(jats.pmcid)})` : ""}.</p>`;
-    create.disabled = !chosen(dlg).length;
+    create.disabled = false;
     const [records, pilots] = await Promise.all([
       host.zenodoRecords(work.doi).catch(() => [] as ZenodoRecord[]),
       host.pilotRecords(work.doi).catch(() => [] as PilotRecord[]),
@@ -623,9 +621,6 @@ function newDialog(earlier?: EarlierReproduction) {
       }),
     );
   }
-  q(".track-choices").addEventListener("change", () => {
-    create.disabled = !chosen(dlg).length || !jats?.available || doiIn.value.trim() !== lookedUp;
-  });
   q("#nd-lookup").addEventListener("click", () => {
     lookedUp = "";
     lookup();
@@ -656,9 +651,7 @@ function newDialog(earlier?: EarlierReproduction) {
     create.textContent = "Creating…";
     err("");
     try {
-      const checks = chosen(dlg);
-      if (!checks.length) throw new Error("Choose at least one check.");
-      const r = await creating(dlg, () => host.createPaper({ doi: work!.doi, folder: folderIn.value.trim(), checks, startsOver: earlier?.id }));
+      const r = await creating(dlg, () => host.createPaper({ doi: work!.doi, folder: folderIn.value.trim(), startsOver: earlier?.id }));
       dlg.close("create");
       openPaper(r.folder);
     } catch (e2) {
@@ -729,7 +722,7 @@ function doclingPanel(p: HTMLElement, dlg: HTMLDialogElement) {
 }
 
 /** A reproduction from a paper the user already has on disk: a PDF, DOCX or Markdown file. Auto-detects a DOI when present. */
-function newFileDialog(initial?: { doi?: string; checks?: Check[]; earlier?: EarlierReproduction }) {
+function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }) {
   const earlier = initial?.earlier;
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>${earlier ? "Start a new reproduction of this paper" : "New from file"}</h3>
@@ -741,7 +734,6 @@ function newFileDialog(initial?: { doi?: string; checks?: Check[]; earlier?: Ear
     <p id="nf-doi-note" class="hint" hidden></p>
     <div id="nf-work" class="work-box" hidden></div>
     <div id="nf-records" hidden></div>
-    ${choices(initial?.checks ?? (earlier?.track === "original_code" ? ["computational"] : undefined))}
     <label>Paper folder <span class="row"><input name="folder" spellcheck="false" /><button type="button" id="nf-folder">Choose…</button></span></label>
     <p class="hint">Choose a new or empty folder for this paper and its evidence.</p>
     <div class="nf-pdf-wrap" hidden><div class="nf-pdf" hidden></div></div>
@@ -773,7 +765,7 @@ function newFileDialog(initial?: { doi?: string; checks?: Check[]; earlier?: Ear
     doiNote.hidden = !msg;
   };
   const canCreate = () => {
-    create.disabled = !(fileIn.value.trim() && folderIn.value.trim() && chosen(dlg).length);
+    create.disabled = !(fileIn.value.trim() && folderIn.value.trim());
     q(".nf-pdf-wrap").hidden = !/\.pdf$/i.test(fileIn.value.trim());
   };
   const suggestFrom = async (seed: string) => {
@@ -860,7 +852,6 @@ function newFileDialog(initial?: { doi?: string; checks?: Check[]; earlier?: Ear
       if (n === detectSeq && !doiTouched) setDoiNote("");
     }
   }
-  q(".track-choices").addEventListener("change", canCreate);
   fileIn.addEventListener("input", canCreate);
   fileIn.addEventListener("change", () => {
     const p = fileIn.value.trim();
@@ -924,10 +915,8 @@ function newFileDialog(initial?: { doi?: string; checks?: Check[]; earlier?: Ear
     create.textContent = "Creating…";
     err("");
     try {
-      const checks = chosen(dlg);
-      if (!checks.length) throw new Error("Choose at least one check.");
       const doi = (work?.doi ?? doiIn.value.trim()) || undefined;
-      const r = await creating(dlg, () => host.createPaper({ path: fileIn.value.trim(), folder: folderIn.value.trim(), checks, doi, startsOver: earlier?.id }));
+      const r = await creating(dlg, () => host.createPaper({ path: fileIn.value.trim(), folder: folderIn.value.trim(), doi, startsOver: earlier?.id }));
       dlg.close("create");
       // Before opening it: opening reloads the window.
       if (r.notes?.length) await choose("The paper’s text", r.notes.map((n) => `<p>${esc(n)}</p>`).join(""), [["ok", "Open the paper", "primary"]]);
