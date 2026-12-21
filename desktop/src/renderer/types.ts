@@ -594,7 +594,7 @@ export interface AssessmentCitations {
 }
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
-  provenance: { profile: string; model: string; model_used?: string | null; vetting?: ModelVetting | null; generated_at: string };
+  provenance: { profile: string; model: string; model_used?: string | null; sub_call_ids?: string[]; vetting?: ModelVetting | null; generated_at: string };
   coverage: { dropped: string[]; dropped_questions: number; omitted_citations: number; repaired_citations: number;
     paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;

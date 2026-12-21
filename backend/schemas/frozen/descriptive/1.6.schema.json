@@ -1,0 +1,1662 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/descriptive.schema.json",
+  "title": "Descriptive (descriptive.json (opt-in Descriptive reproducibility check for Computational packages))",
+  "$defs": {
+    "BenchmarkSource": {
+      "additionalProperties": false,
+      "description": "The single extract behind a published ReproCrowd recommendation.",
+      "properties": {
+        "source": {
+          "const": "Artificial Analysis Intelligence Index",
+          "title": "Source",
+          "type": "string"
+        },
+        "index_version": {
+          "pattern": "^[0-9]+(?:\\.[0-9]+)*$",
+          "title": "Index Version",
+          "type": "string"
+        },
+        "extract_date": {
+          "format": "date",
+          "title": "Extract Date",
+          "type": "string"
+        },
+        "reference": {
+          "const": "gpt-6.2-sol",
+          "title": "Reference",
+          "type": "string"
+        },
+        "reference_effort": {
+          "const": "medium",
+          "title": "Reference Effort",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "index_version",
+        "extract_date",
+        "reference",
+        "reference_effort"
+      ],
+      "title": "BenchmarkSource",
+      "type": "object"
+    },
+    "CodeCitation": {
+      "additionalProperties": false,
+      "description": "Stored script citation bound to the file's SHA-256 and exact lines; quote text is stored only when redistribution is allowed.",
+      "properties": {
+        "path": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA-256 of the cited script file as inspected",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "line_start": {
+          "description": "1-based start line in the file (or within the code cell for notebooks)",
+          "minimum": 1,
+          "title": "Line Start",
+          "type": "integer"
+        },
+        "line_end": {
+          "description": "Inclusive end line in the file or notebook cell. Consumers must validate line_start <= line_end < line_start + 200 separately.",
+          "minimum": 1,
+          "title": "Line End",
+          "type": "integer"
+        },
+        "cell": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1-based notebook cell index for Jupyter notebooks (.ipynb); null for plain-text scripts",
+          "title": "Cell"
+        },
+        "verbatim": {
+          "description": "true if the model's quote matched the cited lines of this file word for word before any withholding",
+          "title": "Verbatim",
+          "type": "boolean"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "verbatim code snippet when source licence allows redistribution (redistribution_allowed == 'yes'); null when withheld",
+          "title": "Quote"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "line_start",
+        "line_end",
+        "verbatim"
+      ],
+      "title": "CodeCitation",
+      "type": "object"
+    },
+    "CodeOnlyItem": {
+      "additionalProperties": false,
+      "description": "Stored item implemented in author code but not described in the paper.",
+      "properties": {
+        "id": {
+          "pattern": "^C\\d{2,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "analysis",
+            "variant",
+            "step"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "dimension": {
+          "anyOf": [
+            {
+              "enum": [
+                "variable",
+                "coding",
+                "test",
+                "parameter_model",
+                "inference",
+                "transformation",
+                "sample"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dimension"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitation"
+          },
+          "minItems": 1,
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "description",
+        "code_evidence"
+      ],
+      "title": "CodeOnlyItem",
+      "type": "object"
+    },
+    "DataCorrection": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "paper_disclosure": {
+          "const": "Not described in the supplied paper text.",
+          "default": "Not described in the supplied paper text.",
+          "title": "Paper Disclosure",
+          "type": "string"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitation"
+          },
+          "minItems": 1,
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "description",
+        "question",
+        "code_evidence"
+      ],
+      "title": "DataCorrection",
+      "type": "object"
+    },
+    "DescriptiveBasis": {
+      "additionalProperties": false,
+      "description": "Inputs and quote-redistribution policy this check was generated from; any drift makes descriptive.json stale.",
+      "properties": {
+        "policy": {
+          "default": "reprocrowd-descriptive/1",
+          "enum": [
+            "reprocrowd-descriptive/5",
+            "reprocrowd-descriptive/4",
+            "reprocrowd-descriptive/3",
+            "reprocrowd-descriptive/2",
+            "reprocrowd-descriptive/1"
+          ],
+          "title": "Policy",
+          "type": "string"
+        },
+        "track": {
+          "const": "original_code",
+          "default": "original_code",
+          "title": "Track",
+          "type": "string"
+        },
+        "paper_sha256": {
+          "description": "canonical digest of the paper sources (extractions or text fulltexts) inspected",
+          "title": "Paper Sha256",
+          "type": "string"
+        },
+        "code_sha256": {
+          "description": "canonical digest of the sorted (path, sha256) set of inspected scripts plus omitted (path, reason) pairs",
+          "title": "Code Sha256",
+          "type": "string"
+        },
+        "code_quotes": {
+          "description": "'included' iff license_info.redistribution_allowed == 'yes', else 'withheld'",
+          "enum": [
+            "included",
+            "withheld"
+          ],
+          "title": "Code Quotes",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "paper_sha256",
+        "code_sha256",
+        "code_quotes",
+        "created_at"
+      ],
+      "title": "DescriptiveBasis",
+      "type": "object"
+    },
+    "DescriptiveBudgets": {
+      "additionalProperties": false,
+      "description": "Character budgets the prompt was built with (service config [descriptive], or the request's override).",
+      "properties": {
+        "paper": {
+          "description": "characters of paper text",
+          "minimum": 1,
+          "title": "Paper",
+          "type": "integer"
+        },
+        "code": {
+          "description": "characters of numbered author scripts in total",
+          "minimum": 1,
+          "title": "Code",
+          "type": "integer"
+        },
+        "script": {
+          "description": "characters of one numbered author script",
+          "minimum": 1,
+          "title": "Script",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "paper",
+        "code",
+        "script"
+      ],
+      "title": "DescriptiveBudgets",
+      "type": "object"
+    },
+    "DescriptiveCoverage": {
+      "additionalProperties": false,
+      "description": "Which paper sources and author scripts were actually inspected vs omitted due to size or budget limits.",
+      "else": {
+        "properties": {
+          "complete": {
+            "const": false
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "paper_complete": {
+            "const": true
+          },
+          "omitted": {
+            "maxItems": 0
+          },
+          "dropped": {
+            "maxItems": 0
+          }
+        }
+      },
+      "properties": {
+        "paper_sources": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paper Sources",
+          "type": "array"
+        },
+        "paper_complete": {
+          "title": "Paper Complete",
+          "type": "boolean"
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/InspectedScript"
+          },
+          "title": "Scripts",
+          "type": "array"
+        },
+        "omitted": {
+          "items": {
+            "$ref": "#/$defs/OmittedScript"
+          },
+          "title": "Omitted",
+          "type": "array"
+        },
+        "dropped": {
+          "description": "Reasons for discarding analysis or code-only findings",
+          "items": {
+            "type": "string"
+          },
+          "title": "Dropped",
+          "type": "array"
+        },
+        "dropped_questions": {
+          "default": 0,
+          "description": "Malformed or unverified author questions omitted separately from scoring",
+          "minimum": 0,
+          "title": "Dropped Questions",
+          "type": "integer"
+        },
+        "repaired_citations": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Repaired Citations",
+          "type": "integer"
+        },
+        "omitted_citations": {
+          "default": 0,
+          "description": "Individual citations that failed grounding",
+          "minimum": 0,
+          "title": "Omitted Citations",
+          "type": "integer"
+        },
+        "complete": {
+          "description": "Full sources and no discarded analysis or code-only findings",
+          "title": "Complete",
+          "type": "boolean"
+        },
+        "budgets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DescriptiveBudgets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "character budgets used; null: written before they were recorded, with paper 120,000, code 200,000, per script 80,000"
+        }
+      },
+      "required": [
+        "paper_complete",
+        "complete"
+      ],
+      "then": {
+        "properties": {
+          "complete": {
+            "const": true
+          }
+        }
+      },
+      "title": "DescriptiveCoverage",
+      "type": "object"
+    },
+    "DescriptiveProvenance": {
+      "additionalProperties": false,
+      "description": "Which LLM profile, model, prompt template, and context digest produced this check.",
+      "properties": {
+        "llm_call_id": {
+          "description": "id under llm-calls/ for full prompt/output audit trail (local only, never archived)",
+          "title": "Llm Call Id",
+          "type": "string"
+        },
+        "sub_call_ids": {
+          "description": "additional ids under llm-calls/ for parallel map-reduce phase calls (local only, never archived)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Sub Call Ids",
+          "type": "array"
+        },
+        "profile": {
+          "title": "Profile",
+          "type": "string"
+        },
+        "model": {
+          "description": "requested model, passed to the CLI; runs without one are refused, so it is empty only in records made before that",
+          "title": "Model",
+          "type": "string"
+        },
+        "model_used": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "primary model identified from the CLI's modelUsage, if known",
+          "title": "Model Used"
+        },
+        "effort": {
+          "title": "Effort",
+          "type": "string"
+        },
+        "vetting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelBenchmark"
+            },
+            {
+              "$ref": "#/$defs/ModelVetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "advisory decision recorded at the time, absent in older records",
+          "title": "Vetting"
+        },
+        "template": {
+          "enum": [
+            "default",
+            "custom"
+          ],
+          "title": "Template",
+          "type": "string"
+        },
+        "instructions": {
+          "default": "",
+          "title": "Instructions",
+          "type": "string"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "context_sha256": {
+          "description": "SHA-256 of the prompt context sent to the model (for audit)",
+          "title": "Context Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "llm_call_id",
+        "profile",
+        "model",
+        "effort",
+        "template",
+        "generated_at",
+        "duration_ms",
+        "context_sha256"
+      ],
+      "title": "DescriptiveProvenance",
+      "type": "object"
+    },
+    "DimensionCheck": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "differs",
+                  "unclear"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "paper_evidence": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "paper_evidence"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "differs"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "code_evidence": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "code_evidence"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unverified"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "note": {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "code_evidence": {
+                "maxItems": 0
+              },
+              "paper_evidence": {
+                "maxItems": 0
+              }
+            },
+            "required": [
+              "note"
+            ]
+          }
+        }
+      ],
+      "description": "Only the backend can mark a dimension unverified.",
+      "properties": {
+        "status": {
+          "anyOf": [
+            {
+              "enum": [
+                "consistent",
+                "differs",
+                "unclear"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "unverified",
+              "type": "string"
+            }
+          ],
+          "title": "Status"
+        },
+        "dimension": {
+          "enum": [
+            "variable",
+            "coding",
+            "test",
+            "parameter_model",
+            "inference",
+            "transformation",
+            "sample"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "paper_says": {
+          "title": "Paper Says",
+          "type": "string"
+        },
+        "code_does": {
+          "title": "Code Does",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "paper_evidence": {
+          "items": {
+            "$ref": "#/$defs/PaperQuote"
+          },
+          "title": "Paper Evidence",
+          "type": "array"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitation"
+          },
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "dimension",
+        "paper_says",
+        "code_does"
+      ],
+      "title": "DimensionCheck",
+      "type": "object"
+    },
+    "InspectedScript": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "language": {
+          "title": "Language",
+          "type": "string"
+        },
+        "lines": {
+          "minimum": 0,
+          "title": "Lines",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "language",
+        "lines"
+      ],
+      "title": "InspectedScript",
+      "type": "object"
+    },
+    "ModelBenchmark": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "list_version": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "list_version"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "benchmark"
+            ]
+          },
+          "then": {
+            "properties": {
+              "list_version": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "list_version"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "meets",
+                  "below"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "effort": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "effort",
+              "benchmark"
+            ]
+          }
+        }
+      ],
+      "description": "Snapshot for a release at the effort passed to the CLI. Never recomputed on read.",
+      "properties": {
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mismatch"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
+        "status": {
+          "enum": [
+            "meets",
+            "below",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "list_version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "List Version"
+        },
+        "benchmark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BenchmarkSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ModelBenchmark",
+      "type": "object"
+    },
+    "ModelVetting": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "entry": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "entry"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "vetted": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "entry"
+            ]
+          }
+        }
+      ],
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
+      "properties": {
+        "list_version": {
+          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "title": "List Version",
+          "type": "string"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model passed to the CLI",
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model identified from the CLI output: named by Claude's stream-json and Antigravity's init event, inferred from Claude's modelUsage. None when the output does not identify it (Codex, OpenCode, ambiguous modelUsage)",
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "whether the reported model differs from the requested one. Case, a bracketed CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias ('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known",
+          "title": "Mismatch"
+        },
+        "vetted": {
+          "description": "whether the checked model matched an entry of that list version",
+          "title": "Vetted",
+          "type": "boolean"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the list entry it matched, exactly when vetted",
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "list_version",
+        "vetted"
+      ],
+      "title": "ModelVetting",
+      "type": "object"
+    },
+    "OmittedScript": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "reason"
+      ],
+      "title": "OmittedScript",
+      "type": "object"
+    },
+    "PaperQuote": {
+      "additionalProperties": false,
+      "description": "Stored paper citation verified against the excerpts sent to the model.",
+      "properties": {
+        "extraction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extraction"
+        },
+        "passage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Passage"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the paper's words; null in the shareable ZIP's copy, which doesn't redistribute the paper's text (extraction and passage still locate it)",
+          "title": "Quote"
+        },
+        "verbatim": {
+          "description": "true if every part of quote matched the cited passage word for word (ignoring case, spacing, quote/dash style)",
+          "title": "Verbatim",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "verbatim"
+      ],
+      "title": "PaperQuote",
+      "type": "object"
+    },
+    "ReportedAnalysis": {
+      "additionalProperties": false,
+      "description": "Stored row for one paper-reported analysis; id, status, and differing_dimensions are derived by the backend.",
+      "else": {
+        "properties": {
+          "paper_evidence": {
+            "minItems": 1
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "evidence_unverified": {
+            "const": true
+          }
+        },
+        "required": [
+          "evidence_unverified"
+        ]
+      },
+      "properties": {
+        "id": {
+          "pattern": "^D\\d{2,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "paper_description": {
+          "title": "Paper Description",
+          "type": "string"
+        },
+        "status": {
+          "description": "backend-derived from found_in_code and dimension statuses",
+          "enum": [
+            "consistent",
+            "differs",
+            "not_found_in_code",
+            "unclear"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "differing_dimensions": {
+          "description": "backend-derived list of dimensions judged 'differs'",
+          "items": {
+            "enum": [
+              "variable",
+              "coding",
+              "test",
+              "parameter_model",
+              "inference",
+              "transformation",
+              "sample"
+            ],
+            "type": "string"
+          },
+          "title": "Differing Dimensions",
+          "type": "array"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "shared_difference_ids": {
+          "items": {
+            "maximum": 40,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 40,
+          "title": "Shared Difference Ids",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "dimensions": {
+          "items": {
+            "$ref": "#/$defs/DimensionCheck"
+          },
+          "title": "Dimensions",
+          "type": "array"
+        },
+        "evidence_unverified": {
+          "default": false,
+          "description": "A primary citation side failed, but a dimension remains supported",
+          "title": "Evidence Unverified",
+          "type": "boolean"
+        },
+        "paper_evidence": {
+          "items": {
+            "$ref": "#/$defs/PaperQuote"
+          },
+          "title": "Paper Evidence",
+          "type": "array"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitation"
+          },
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "paper_description",
+        "status",
+        "summary",
+        "paper_evidence"
+      ],
+      "title": "ReportedAnalysis",
+      "type": "object"
+    },
+    "SharedDifference": {
+      "additionalProperties": false,
+      "description": "A verified difference in a common step, with links to the analyses that use it.",
+      "properties": {
+        "id": {
+          "maximum": 40,
+          "minimum": 1,
+          "title": "Id",
+          "type": "integer"
+        },
+        "dimension": {
+          "enum": [
+            "variable",
+            "coding",
+            "test",
+            "parameter_model",
+            "inference",
+            "transformation",
+            "sample"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "paper_says": {
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Paper Says",
+          "type": "string"
+        },
+        "code_does": {
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Code Does",
+          "type": "string"
+        },
+        "affected_analyses": {
+          "items": {
+            "pattern": "^D\\d{2,}$",
+            "type": "string"
+          },
+          "maxItems": 40,
+          "minItems": 2,
+          "title": "Affected Analyses",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "paper_evidence": {
+          "items": {
+            "$ref": "#/$defs/PaperQuote"
+          },
+          "minItems": 1,
+          "title": "Paper Evidence",
+          "type": "array"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitation"
+          },
+          "minItems": 1,
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "dimension",
+        "paper_says",
+        "code_does",
+        "affected_analyses",
+        "paper_evidence",
+        "code_evidence"
+      ],
+      "title": "SharedDifference",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "else": {
+        "properties": {
+          "shared_differences": {
+            "maxItems": 0
+          },
+          "reported_analyses": {
+            "items": {
+              "properties": {
+                "shared_difference_ids": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          "counts": {
+            "properties": {
+              "shared_differences": {
+                "const": 0
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "policy": {
+            "const": "reprocrowd-descriptive/5"
+          },
+          "basis": {
+            "properties": {
+              "policy": {
+                "const": "reprocrowd-descriptive/5"
+              }
+            },
+            "required": [
+              "policy"
+            ]
+          }
+        },
+        "required": [
+          "policy"
+        ]
+      }
+    }
+  ],
+  "description": "descriptive.json: opt-in Descriptive reproducibility check (paper narrative vs authors' scripts).",
+  "if": {
+    "properties": {
+      "policy": {
+        "enum": [
+          "reprocrowd-descriptive/3",
+          "reprocrowd-descriptive/4",
+          "reprocrowd-descriptive/5"
+        ]
+      }
+    },
+    "required": [
+      "policy"
+    ]
+  },
+  "properties": {
+    "schema_version": {
+      "const": "1.6",
+      "default": "1.6",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "policy": {
+      "default": "reprocrowd-descriptive/1",
+      "enum": [
+        "reprocrowd-descriptive/5",
+        "reprocrowd-descriptive/4",
+        "reprocrowd-descriptive/3",
+        "reprocrowd-descriptive/2",
+        "reprocrowd-descriptive/1"
+      ],
+      "title": "Policy",
+      "type": "string"
+    },
+    "taxonomy": {
+      "const": "cummins-elson-devito-2026",
+      "default": "cummins-elson-devito-2026",
+      "title": "Taxonomy",
+      "type": "string"
+    },
+    "advisory_notice": {
+      "default": "Opt-in LLM-assisted descriptive reproducibility check comparing the paper's methods narrative against the authors' scripts in inputs/ along the seven dimensions of Cummins, Elson & DeVito (2026). Decision support for a human reviewer; does not alter comparison.json, verdict.json, or interpretation.json, and is not peer review or a certificate of scientific validity.",
+      "title": "Advisory Notice",
+      "type": "string"
+    },
+    "basis": {
+      "$ref": "#/$defs/DescriptiveBasis"
+    },
+    "provenance": {
+      "$ref": "#/$defs/DescriptiveProvenance"
+    },
+    "coverage": {
+      "$ref": "#/$defs/DescriptiveCoverage"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Counts",
+      "type": "object"
+    },
+    "shared_differences": {
+      "items": {
+        "$ref": "#/$defs/SharedDifference"
+      },
+      "maxItems": 40,
+      "title": "Shared Differences",
+      "type": "array"
+    },
+    "reported_analyses": {
+      "items": {
+        "$ref": "#/$defs/ReportedAnalysis"
+      },
+      "title": "Reported Analyses",
+      "type": "array"
+    },
+    "data_corrections": {
+      "items": {
+        "$ref": "#/$defs/DataCorrection"
+      },
+      "maxItems": 10,
+      "title": "Data Corrections",
+      "type": "array"
+    },
+    "code_only": {
+      "items": {
+        "$ref": "#/$defs/CodeOnlyItem"
+      },
+      "title": "Code Only",
+      "type": "array"
+    }
+  },
+  "required": [
+    "basis",
+    "provenance",
+    "coverage",
+    "summary",
+    "counts"
+  ],
+  "then": {
+    "properties": {
+      "reported_analyses": {
+        "items": {
+          "else": {
+            "else": {
+              "properties": {
+                "code_evidence": {
+                  "minItems": 1
+                },
+                "paper_evidence": {
+                  "minItems": 1
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "evidence_unverified": {
+                  "const": true
+                }
+              },
+              "required": [
+                "evidence_unverified"
+              ]
+            },
+            "properties": {
+              "dimensions": {
+                "items": {
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "status": {
+                            "enum": [
+                              "differs",
+                              "unclear"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "paper_evidence": {
+                            "minItems": 1
+                          },
+                          "code_evidence": {
+                            "minItems": 1
+                          }
+                        },
+                        "required": [
+                          "paper_evidence",
+                          "code_evidence"
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "status": {
+                            "const": "unclear"
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "note": {
+                            "pattern": "\\S",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "note"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "dimensions",
+              "code_evidence"
+            ],
+            "then": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "differs",
+                    "unclear"
+                  ]
+                }
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "status": {
+                "const": "not_found_in_code"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "dimensions": {
+                "maxItems": 0
+              },
+              "code_evidence": {
+                "maxItems": 0
+              },
+              "shared_difference_ids": {
+                "maxItems": 0
+              },
+              "paper_evidence": {
+                "minItems": 1
+              },
+              "evidence_unverified": {
+                "const": false
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "type": "object"
+}

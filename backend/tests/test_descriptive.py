@@ -477,11 +477,15 @@ def test_staleness_damaged_file_revision_race_and_zenodo_gate(pkg_a, tmp_path, m
     # 3. Revision race: deletion during generation fails with 409 descriptive_changed and writes nothing.
     assert client.put(p + "/descriptive", json={"profile": "desc-ok"}).status_code == 201
     orig_run = descriptive.llm.run
+    deleted = False
 
     def _race_run(*args, **kwargs):
+        nonlocal deleted
         res = orig_run(*args, **kwargs)
         # Simulate another request removing descriptive.json while the model was running
-        descriptive.delete(pkg_a)
+        if not deleted:
+            deleted = True
+            descriptive.delete(pkg_a)
         return res
 
     monkeypatch.setattr(descriptive.llm, "run", _race_run)
@@ -628,6 +632,8 @@ def test_cli_descriptive_commands(client, tmp_path, monkeypatch):
 
 
 def _custom_profile(monkeypatch, name: str, payload: dict):
+    # Monolithic DescriptiveLlmOutput fixtures exercise single-call grounding directly.
+    monkeypatch.setattr(settings(), "descriptive_max_workers", 1)
     script = f"import sys; sys.stdin.read(); print({json.dumps(json.dumps(payload))})"
     monkeypatch.setitem(
         settings().llm_profiles,
@@ -1249,11 +1255,11 @@ def test_descriptive_budget_settings(client, tmp_path):
     from reprocrowd.config import load_settings
 
     cfg = tmp_path / "budgets.toml"
-    cfg.write_text("[descriptive]\npaper_budget = 250000\ncode_budget = 150000\nscript_budget = 50000\n")
+    cfg.write_text("[descriptive]\npaper_budget = 250000\ncode_budget = 150000\nscript_budget = 50000\nmax_workers = 4\n")
     s = load_settings(cfg)
-    assert (s.descriptive_paper_budget, s.descriptive_code_budget, s.descriptive_script_budget) == (250_000, 150_000, 50_000)
+    assert (s.descriptive_paper_budget, s.descriptive_code_budget, s.descriptive_script_budget, s.descriptive_max_workers) == (250_000, 150_000, 50_000, 4)
     d = load_settings(tmp_path / "missing.toml")
-    assert (d.descriptive_paper_budget, d.descriptive_code_budget, d.descriptive_script_budget) == (400_000, 250_000, 250_000)
+    assert (d.descriptive_paper_budget, d.descriptive_code_budget, d.descriptive_script_budget, d.descriptive_max_workers) == (400_000, 250_000, 250_000, 6)
     assert client.get("/v1/descriptive-budgets").json() == {"paper": 400_000, "code": 250_000, "script": 250_000}
     _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "budget-limits")
     assert client.post(p + "/descriptive:preview", json={"paper_budget": 10}).status_code == 422
@@ -1261,6 +1267,10 @@ def test_descriptive_budget_settings(client, tmp_path):
     too_big.write_text("[descriptive]\npaper_budget = 6000000\n")
     with pytest.raises(ValidationError, match="paper_budget|descriptive_paper_budget"):
         load_settings(too_big)
+    bad_workers = tmp_path / "bad-workers.toml"
+    bad_workers.write_text("[descriptive]\nmax_workers = 20\n")
+    with pytest.raises(ValidationError, match="max_workers|descriptive_max_workers"):
+        load_settings(bad_workers)
 
 
 def test_archive_scan_says_how_to_fix_a_descriptive_summary_that_repeats_the_paper():

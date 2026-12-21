@@ -217,6 +217,10 @@ class Settings(BaseModel):
                                          "check sends in total; scripts that don't fit are omitted whole and listed")
     descriptive_script_budget: int = Field(default=250_000, ge=1_000, le=5_000_000, description="characters of one numbered author script; a longer "
                                            "script is omitted whole and listed")
+    descriptive_max_workers: int = Field(
+        default=6, ge=1, le=12,
+        description="maximum parallel LLM calls during the descriptive check's map-reduce phase (1 forces single-call mode)",
+    )
 
     def path_allowed(self, p: Path) -> bool:
         if not self.allowed_roots:
@@ -271,7 +275,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     for k in ("timeout_s", "enforce_sandbox", "dependency_install_scope"):
         if k in raw.get("run", {}):
             data[f"run_{k}"] = raw["run"][k]
-    for k in ("paper_budget", "code_budget", "script_budget"):
+    for k in ("paper_budget", "code_budget", "script_budget", "max_workers"):
         if k in raw.get("descriptive", {}):
             data[f"descriptive_{k}"] = raw["descriptive"][k]
     agent = raw.get("agent", {})

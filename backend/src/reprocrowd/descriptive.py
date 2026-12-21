@@ -15,14 +15,19 @@ Decoupled from execution, targets, comparison.json, verdict.json, and interpreta
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
+import math
 import posixpath
 import re
 import tempfile
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from pydantic import ValidationError
@@ -57,25 +62,34 @@ from .schemas.descriptive import (
     DIMENSION_ORDER,
     DIMENSIONS,
     MAX_CITED_LINES,
+    BatchReportedAnalysisLlm,
     CodeCitation,
     CodeCitationLlm,
     CodeOnlyItem,
+    CodeOnlyItemLlm,
     CodeQuotesPolicy,
     DataCorrection,
+    DataCorrectionLlm,
     Descriptive,
     DescriptiveBasis,
+    DescriptiveBatchLlmOutput,
     DescriptiveBudgets,
     DescriptiveCoverage,
+    DescriptiveExtrasLlmOutput,
+    DescriptiveInventoryLlmOutput,
     DescriptiveLlmOutput,
     DescriptiveProvenance,
     DimensionCheck,
     InspectedScript,
+    InventoryAnalysisLlm,
     LEGACY_BUDGETS,
     OmittedScript,
     PaperQuote,
     PaperQuoteLlm,
     ReportedAnalysis,
+    ReportedAnalysisLlm,
     SharedDifference,
+    SharedDifferenceExtrasLlm,
     derive_row_status,
 )
 from .schemas.manifest import OtherMeta
@@ -84,7 +98,14 @@ FILE = "descriptive.json"
 RESOURCE = "descriptive"
 SCHEMA = "descriptive"
 LLM_OUTPUT_SCHEMA = "descriptive-llm-output"
+INVENTORY_LLM_OUTPUT_SCHEMA = "descriptive-inventory-llm-output"
+BATCH_LLM_OUTPUT_SCHEMA = "descriptive-batch-llm-output"
+EXTRAS_LLM_OUTPUT_SCHEMA = "descriptive-extras-llm-output"
 PROMPT_NAME = "descriptive"
+INVENTORY_PROMPT_NAME = "descriptive_inventory"
+BATCH_PROMPT_NAME = "descriptive_batch"
+EXTRAS_PROMPT_NAME = "descriptive_extras"
+_BATCH_SIZE = 5
 
 #: Author script suffixes inspected by the descriptive check (derived from discovery constants).
 SCRIPT_SUFFIXES: frozenset[str] = (
@@ -130,13 +151,51 @@ _METHODS_RESULTS_RE = re.compile(
     r"preregist\w*)\b",
     re.I,
 )
-_BACKMATTER_RE = re.compile(
-    r"\b(?:reference\w*|bibliograph\w*|acknowledg\w*|funding|author\s+contribution\w*|conflict\w*|"
-    r"competing\s+interest\w*|declaration\w*|ethic\w*|consent|data\s+availability|code\s+availability|"
-    r"open\s+practices?)\b",
+_HEADING_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"\((?:\d+|[a-z])\)\s+"
+    r"|(?:\d+(?:\.\d+)*|x{1,3}(?:ix|iv|v?i{0,3})|ix|iv|v?i{1,3}|v|[a-z])[\.\)]\s+"
+    r"|\d+(?:\.\d+)*\s+"
+    r")",
+    re.I,
+)
+_BACKMATTER_TERM = (
+    r"(?:"
+    r"references"
+    r"|bibliography"
+    r"|works\s+cited"
+    r"|literature\s+cited"
+    r"|acknowledg(?:e)?ments?"
+    r"|funding(?:\s+(?:information|statement|sources?|support|disclosures?))?"
+    r"|author(?:s'?)?\s+contributions?"
+    r"|contributions?"
+    r"|conflicts?\s+of\s+interest"
+    r"|competing\s+(?:financial\s+)?interests?"
+    r"|declarations?\s+of\s+(?:competing\s+|conflicting\s+)?interests?"
+    r"|declarations?"
+    r"|ethics(?:\s+(?:statement|approval|considerations?|committee))?"
+    r"|ethical\s+(?:approval|considerations?|statement|standards?)"
+    r"|informed\s+consent"
+    r"|consent(?:\s+(?:to\s+participate|for\s+publication|statement))?"
+    r"|data\s+availability(?:\s+statement)?"
+    r"|code\s+availability(?:\s+statement)?"
+    r"|data(?:\s+(?:and|&)\s+|\s*/\s*)code\s+availability(?:\s+statement)?"
+    r"|code(?:\s+(?:and|&)\s+|\s*/\s*)data\s+availability(?:\s+statement)?"
+    r"|availability\s+of\s+data\s+(?:and|&)\s+(?:materials?|code)"
+    r"|open\s+(?:practices?|research(?:\s+statement)?)"
+    r")"
+)
+_BACKMATTER_JOIN = r"(?:\s*,\s*(?:and\s+|&\s*)?|\s+(?:and|&)\s+|\s*/\s*)"
+_BACKMATTER_HEADING_RE = re.compile(
+    rf"^{_BACKMATTER_TERM}(?:{_BACKMATTER_JOIN}{_BACKMATTER_TERM})*$",
     re.I,
 )
 _CELL_MARKER_RE = re.compile(r"^# --- cell \d+ ---$")
+_RETRYABLE_WORKER_ERROR_CODES: frozenset[str] = frozenset({
+    "llm_timeout",
+    "llm_call_failed",
+    "llm_output_invalid",
+})
 
 
 @dataclass
@@ -334,8 +393,20 @@ def _paper_digest(pkg: Package) -> str | None:
     return canonical_sha256({"mode": mode, "files": pairs})
 
 
+def _is_backmatter_heading(title: str) -> bool:
+    """True only for standalone bibliography/administrative headings (never substantive analysis or appendix headings)."""
+    cleaned = " ".join(title.strip().split())
+    if not cleaned:
+        return False
+    cleaned = _HEADING_PREFIX_RE.sub("", cleaned)
+    cleaned = cleaned.rstrip(" .:;-\u2013\u2014").strip()
+    if not cleaned:
+        return False
+    return bool(_BACKMATTER_HEADING_RE.match(cleaned))
+
+
 def _section_tier(title: str) -> int:
-    if _BACKMATTER_RE.search(title):
+    if _is_backmatter_heading(title):
         return 3
     if _METHODS_RESULTS_RE.search(title):
         return 0
@@ -392,24 +463,37 @@ def _collect_paper_context(pkg: Package, budget: int) -> tuple[str, list[str], b
         units: list[_PaperUnit] = []
         order = 0
         for ex_name, doc in docs.items():
+            doc_units: list[_PaperUnit] = []
+            doc_backmatter: list[_PaperUnit] = []
             for sec in doc.sections:
-                units.append(_PaperUnit(order, _section_tier(sec.title), ex_name, section_entries(ex_name, sec)))
+                tier = _section_tier(sec.title)
+                unit = _PaperUnit(order, tier, ex_name, section_entries(ex_name, sec))
+                # Standalone backmatter sections (References, Acknowledgments, Funding, COI, Ethics, etc.)
+                # do not report statistical analyses; skipping them avoids ~20% prompt bloat without marking
+                # coverage incomplete, unless this extraction has no other sections, tables, or figures.
+                if _is_backmatter_heading(sec.title):
+                    doc_backmatter.append(unit)
+                else:
+                    doc_units.append(unit)
                 order += 1
             for tab in doc.tables:
                 raw_text = table_passage_text(tab)
                 line = format_passage_line(ex_name, tab.id, raw_text)
-                units.append(_PaperUnit(order, 1, ex_name, [(line, (ex_name, tab.id), raw_text)], table_rows=len(tab.rows)))
+                doc_units.append(_PaperUnit(order, 1, ex_name, [(line, (ex_name, tab.id), raw_text)], table_rows=len(tab.rows)))
                 order += 1
             for fig in doc.figures:
                 raw_text = figure_passage_text(fig)
-                units.append(_PaperUnit(order, 1, ex_name, [(format_figure_line(ex_name, fig), (ex_name, fig.id), raw_text)]))
+                doc_units.append(_PaperUnit(order, 1, ex_name, [(format_figure_line(ex_name, fig), (ex_name, fig.id), raw_text)]))
                 order += 1
+            units.extend(doc_units if doc_units else doc_backmatter)
 
         headers = {ex_name: extraction_header(ex_name, doc) for ex_name, doc in docs.items()}
         full_blocks: dict[str, str] = {}
         all_passages: dict[tuple[str, str], str] = {}
         for ex_name in docs:
             ex_units = [u for u in units if u.ex_name == ex_name]
+            if not ex_units:
+                continue
             full_blocks[ex_name] = "\n".join([headers[ex_name], *(u.text for u in ex_units)])
             for u in ex_units:
                 all_passages.update(u.passages)
@@ -551,12 +635,16 @@ def same_basis(a: DescriptiveBasis, b: DescriptiveBasis) -> bool:
 
 def for_export(d: Descriptive) -> Descriptive:
     """The copy the shareable ZIP carries, and its report shows: the paper's words are left out of every paper citation (the
-    ZIP doesn't redistribute the paper's text; extraction and passage still locate each one). Code quotes follow
-    ``code_quotes_policy`` already."""
+    ZIP doesn't redistribute the paper's text; extraction and passage still locate each one) and local ``sub_call_ids`` are
+    cleared. Code quotes follow ``code_quotes_policy`` already."""
     def rows(items):
         return [row.model_copy(update={"paper_evidence": [q.model_copy(update={"quote": None}) for q in row.paper_evidence],
                                        **({"dimensions": rows(row.dimensions)} if hasattr(row, "dimensions") else {})}) for row in items]
-    return d.model_copy(update={"reported_analyses": rows(d.reported_analyses), "shared_differences": rows(d.shared_differences)})
+    return d.model_copy(update={
+        "provenance": d.provenance.model_copy(update={"sub_call_ids": []}),
+        "reported_analyses": rows(d.reported_analyses),
+        "shared_differences": rows(d.shared_differences),
+    })
 
 
 def load(pkg: Package) -> Descriptive | None:
@@ -663,6 +751,7 @@ def _dimensions_prompt_block() -> str:
 @dataclass
 class _BuiltContext:
     text: str
+    paper_only_context: str
     coverage: DescriptiveCoverage
     basis: DescriptiveBasis
     has_structured_extractions: bool
@@ -685,9 +774,12 @@ def build_context(pkg: Package, limits: DescriptiveBudgets | None = None) -> _Bu
         note = " (Jupyter notebook — code cells rendered sequentially; cite within one cell)" if entry.line_map is not None else ""
         script_blocks.append(f"### Script: {entry.path} ({entry.language}, {len(entry.lines)} lines){note}\n{entry.rendered_text}")
 
-    coverage_lines = [
+    paper_coverage_line = (
         f"- Paper sources ({len(paper_sources)}, {'complete' if paper_complete else f'excerpted to the {limits.paper:,}-character budget'}): "
-        f"{', '.join(paper_sources)}",
+        f"{', '.join(paper_sources)}"
+    )
+    coverage_lines = [
+        paper_coverage_line,
         f"- Author scripts included ({len(included)}): {', '.join(s.path for s in included)}",
     ]
     if omitted:
@@ -696,9 +788,19 @@ def build_context(pkg: Package, limits: DescriptiveBudgets | None = None) -> _Bu
             + "; ".join(f"{o.path} ({o.reason})" for o in omitted)
         )
 
+    paper_section = (
+        "### Paper text"
+        + (" (cite using exact extraction and passage IDs shown in `[extraction:passage_id]`)" if has_structured else " (plain text fallback)")
+        + "\n"
+        + paper_text
+    )
+    paper_only_context = "\n\n".join([
+        "### Coverage summary\n" + paper_coverage_line,
+        paper_section,
+    ])
     sections = [
         "### Coverage summary\n" + "\n".join(coverage_lines),
-        "### Paper text" + (" (cite using exact extraction and passage IDs shown in `[extraction:passage_id]`)" if has_structured else " (plain text fallback)") + "\n" + paper_text,
+        paper_section,
         "### Author scripts (cite using exact script path and 1-based `L<n>` line numbers)\n" + "\n\n".join(script_blocks),
     ]
     full_text = "\n\n".join(sections)
@@ -713,6 +815,7 @@ def build_context(pkg: Package, limits: DescriptiveBudgets | None = None) -> _Bu
     )
     return _BuiltContext(
         text=full_text,
+        paper_only_context=paper_only_context,
         coverage=coverage,
         basis=current_basis,
         has_structured_extractions=has_structured,
@@ -722,18 +825,101 @@ def build_context(pkg: Package, limits: DescriptiveBudgets | None = None) -> _Bu
     )
 
 
+def _use_map_reduce(prompt: str | None) -> bool:
+    return prompt is None and settings().descriptive_max_workers > 1
+
+
+def _extra_instructions(instructions: str) -> str:
+    return f"\nAdditional instructions from the user:\n{instructions.strip()}\n" if instructions.strip() else ""
+
+
 def _render(context_text: str, *, instructions: str = "", prompt: str | None = None) -> str:
     tpl = prompt if prompt is not None else llm.load_prompt(PROMPT_NAME)
-    extra = f"\nAdditional instructions from the user:\n{instructions.strip()}\n" if instructions.strip() else ""
     return llm.render(
         tpl,
         {
             "dimensions": _dimensions_prompt_block(),
-            "instructions": extra,
+            "instructions": _extra_instructions(instructions),
             "schema": json_schema_text(LLM_OUTPUT_SCHEMA),
             "context": context_text,
         },
         required=("schema", "context"),
+    )
+
+
+def _format_assigned_analyses(items: list[tuple[int, InventoryAnalysisLlm]]) -> str:
+    if not items:
+        return "(No analyses assigned.)"
+    blocks: list[str] = []
+    for idx, item in items:
+        ev_lines = []
+        for q in item.paper_evidence:
+            loc = f"{q.extraction}:{q.passage}" if q.extraction and q.passage else "plain-text"
+            ev_lines.append(f"  - [{loc}] {q.quote}")
+        blocks.append(
+            f"- `inventory_index: {idx}` — **{item.title}**\n"
+            f"  Paper description: {item.paper_description}\n"
+            + "\n".join(ev_lines)
+        )
+    return "\n".join(blocks)
+
+
+def _format_inventory_summary(items: list[InventoryAnalysisLlm]) -> str:
+    if not items:
+        return "(No statistical analyses were inventoried from the paper.)"
+    return "\n".join(
+        f"- `inventory_index: {idx}` — **{item.title}**: {item.paper_description}"
+        for idx, item in enumerate(items)
+    )
+
+
+def _render_inventory(paper_only_context: str, *, instructions: str = "") -> str:
+    return llm.render(
+        llm.load_prompt(INVENTORY_PROMPT_NAME),
+        {
+            "instructions": _extra_instructions(instructions),
+            "schema": json_schema_text(INVENTORY_LLM_OUTPUT_SCHEMA),
+            "context": paper_only_context,
+        },
+        required=("schema", "context"),
+    )
+
+
+def _render_batch(
+    context_text: str,
+    assigned: list[tuple[int, InventoryAnalysisLlm]],
+    *,
+    instructions: str = "",
+) -> str:
+    return llm.render(
+        llm.load_prompt(BATCH_PROMPT_NAME),
+        {
+            "context": context_text,
+            "dimensions": _dimensions_prompt_block(),
+            "instructions": _extra_instructions(instructions),
+            "schema": json_schema_text(BATCH_LLM_OUTPUT_SCHEMA),
+            "assigned_analyses": _format_assigned_analyses(assigned),
+        },
+        required=("schema", "context", "assigned_analyses"),
+    )
+
+
+def _render_extras(
+    context_text: str,
+    inventory: list[InventoryAnalysisLlm],
+    *,
+    instructions: str = "",
+) -> str:
+    return llm.render(
+        llm.load_prompt(EXTRAS_PROMPT_NAME),
+        {
+            "context": context_text,
+            "dimensions": _dimensions_prompt_block(),
+            "instructions": _extra_instructions(instructions),
+            "schema": json_schema_text(EXTRAS_LLM_OUTPUT_SCHEMA),
+            "inventory": _format_inventory_summary(inventory),
+        },
+        required=("schema", "context", "inventory"),
     )
 
 
@@ -749,6 +935,16 @@ def preview(
 ) -> tuple[str, _BuiltContext, str, Any, list[str], str | None]:
     ctx = build_context(pkg, budgets(paper=paper_budget, code=code_budget))
     text = _render(ctx.text, instructions=instructions, prompt=prompt)
+    if _use_map_reduce(prompt):
+        workers = settings().descriptive_max_workers
+        header = (
+            f"Execution mode: 3-phase parallel map-reduce (up to {workers} workers). "
+            "Phase 1 sends only the paper text below to inventory reported analyses; "
+            "Phase 2 fans out balanced batches and a cross-cutting pass (shared differences, "
+            "code-only items, data corrections) in parallel, each prefixed with the exact paper "
+            "and author scripts below for prompt caching.\n\n"
+        )
+        text = header + text
     name, prof, argv, structured = llm.command(profile, read_files=False, schema=LLM_OUTPUT_SCHEMA, model=model)
     return text, ctx, name, prof, argv, structured
 
@@ -765,7 +961,19 @@ def _dim_severity(check: dict) -> int:
     return _DIM_SEVERITY.get(status, -1) if isinstance(status, str) else -1
 
 
-def _merge_repeated_dimensions(raw: Any, coverage: DescriptiveCoverage) -> Any:
+@dataclass
+class _ParseNotes:
+    dropped: list[str] = field(default_factory=list)
+    dropped_questions: int = 0
+    omitted_citations: int = 0
+
+    def merge_into(self, coverage: DescriptiveCoverage) -> None:
+        coverage.dropped.extend(self.dropped)
+        coverage.dropped_questions += self.dropped_questions
+        coverage.omitted_citations += self.omitted_citations
+
+
+def _merge_repeated_dimensions(raw: Any, coverage: DescriptiveCoverage | _ParseNotes) -> Any:
     """Keep the most serious check of a dimension the model assessed twice, instead of dropping the analysis."""
     rows = raw.get("reported_analyses") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
@@ -790,6 +998,28 @@ def _merge_repeated_dimensions(raw: Any, coverage: DescriptiveCoverage) -> Any:
     return raw | {"reported_analyses": merged}
 
 
+def _prune_invalid_citations(raw: Any, exc: ValidationError) -> tuple[Any, int]:
+    """Remove only malformed sibling citations, never turning a wholly invalid side into an empty list."""
+    invalid: dict[tuple, set[int]] = {}
+    for error in exc.errors():
+        loc = error["loc"]
+        for i, key in enumerate(loc[:-1]):
+            if key in ("paper_evidence", "code_evidence") and isinstance(loc[i + 1], int):
+                invalid.setdefault(loc[:i + 1], set()).add(loc[i + 1])
+    if not invalid:
+        return raw, 0
+    filtered = deepcopy(raw)
+    removed = 0
+    for path, indices in invalid.items():
+        citations = filtered
+        for key in path:
+            citations = citations[key]
+        if isinstance(citations, list) and len(indices) < len(citations):
+            citations[:] = [citation for i, citation in enumerate(citations) if i not in indices]
+            removed += len(indices)
+    return filtered, removed
+
+
 def _parse_output(raw: Any, coverage: DescriptiveCoverage) -> DescriptiveLlmOutput:
     """Keep the provider schema strict, but isolate malformed list entries in free-text responses."""
     raw = _merge_repeated_dimensions(raw, coverage)
@@ -797,27 +1027,10 @@ def _parse_output(raw: Any, coverage: DescriptiveCoverage) -> DescriptiveLlmOutp
     try:
         return DescriptiveLlmOutput.model_validate(raw, context=context)
     except ValidationError as exc:
-        # Invalid citation shapes (for example a missing field) fail before grounding.
-        # Remove only bad siblings, never turn a wholly invalid side into an optional empty list.
-        invalid: dict[tuple, set[int]] = {}
-        for error in exc.errors():
-            loc = error["loc"]
-            for i, key in enumerate(loc[:-1]):
-                if key in ("paper_evidence", "code_evidence") and isinstance(loc[i + 1], int):
-                    invalid.setdefault(loc[:i + 1], set()).add(loc[i + 1])
-        if invalid:
-            filtered = deepcopy(raw)
-            removed = 0
-            for path, indices in invalid.items():
-                citations = filtered
-                for key in path:
-                    citations = citations[key]
-                if len(indices) < len(citations):
-                    citations[:] = [citation for i, citation in enumerate(citations) if i not in indices]
-                    removed += len(indices)
-            if removed:
-                coverage.omitted_citations += removed
-                return _parse_output(filtered, coverage)
+        filtered, removed = _prune_invalid_citations(raw, exc)
+        if removed:
+            coverage.omitted_citations += removed
+            return _parse_output(filtered, coverage)
 
         clean = raw.copy() if isinstance(raw, dict) else {}
         bad: dict[str, set[int]] = {}
@@ -837,16 +1050,115 @@ def _parse_output(raw: Any, coverage: DescriptiveCoverage) -> DescriptiveLlmOutp
                     coverage.dropped.append("A malformed list of findings was omitted.")
                 continue
             bad.setdefault(loc[0], set()).add(loc[1])
-        for field, indices in bad.items():
-            clean[field] = [item for i, item in enumerate(raw[field]) if i not in indices]
-            if field == "data_corrections":
+        for field_name, indices in bad.items():
+            clean[field_name] = [item for i, item in enumerate(raw[field_name]) if i not in indices]
+            if field_name == "data_corrections":
                 coverage.dropped_questions += len(indices)
             else:
-                label = {"reported_analyses": "analyses", "shared_differences": "shared differences"}.get(field, "additional observations")
+                label = {"reported_analyses": "analyses", "shared_differences": "shared differences"}.get(field_name, "additional observations")
                 coverage.dropped.append(f"Malformed {label} omitted · {len(indices)}")
         if not any(clean.get(k) for k in ("reported_analyses", "code_only", "data_corrections")):
             raise
         return DescriptiveLlmOutput.model_validate(clean, context=context)
+
+
+def _parse_inventory_output(raw: Any, notes: _ParseNotes) -> DescriptiveInventoryLlmOutput:
+    """Validate Phase-1 inventory output, isolating individual malformed list entries while keeping root schema strict."""
+    context = {"ground_citations": True}
+    try:
+        return DescriptiveInventoryLlmOutput.model_validate(raw, context=context)
+    except ValidationError as exc:
+        filtered, removed = _prune_invalid_citations(raw, exc)
+        if removed:
+            notes.omitted_citations += removed
+            return _parse_inventory_output(filtered, notes)
+        if not isinstance(raw, dict) or not isinstance(raw.get("reported_analyses"), list):
+            raise
+        bad: set[int] = set()
+        for error in exc.errors():
+            loc = error["loc"]
+            if len(loc) < 2 or loc[0] != "reported_analyses" or not isinstance(loc[1], int):
+                raise
+            bad.add(loc[1])
+        kept = [item for i, item in enumerate(raw["reported_analyses"]) if i not in bad]
+        if raw["reported_analyses"] and not kept:
+            raise
+        notes.dropped.append(f"Malformed inventory analyses omitted · {len(bad)}")
+        return DescriptiveInventoryLlmOutput.model_validate({"reported_analyses": kept}, context=context)
+
+
+def _parse_batch_output(raw: Any, notes: _ParseNotes, *, allow_partial: bool) -> DescriptiveBatchLlmOutput:
+    """Validate a Phase-2 batch output. On the first attempt allow citation pruning only; on retry isolate malformed rows."""
+    raw = _merge_repeated_dimensions(raw, notes)
+    context = {"ground_citations": True}
+    try:
+        return DescriptiveBatchLlmOutput.model_validate(raw, context=context)
+    except ValidationError as exc:
+        filtered, removed = _prune_invalid_citations(raw, exc)
+        if removed:
+            notes.omitted_citations += removed
+            return _parse_batch_output(filtered, notes, allow_partial=allow_partial)
+        if not allow_partial or not isinstance(raw, dict) or not isinstance(raw.get("reported_analyses"), list):
+            raise
+        bad: set[int] = set()
+        for error in exc.errors():
+            loc = error["loc"]
+            if len(loc) < 2 or loc[0] != "reported_analyses" or not isinstance(loc[1], int):
+                raise
+            bad.add(loc[1])
+        kept = [item for i, item in enumerate(raw["reported_analyses"]) if i not in bad]
+        if not kept:
+            raise
+        notes.dropped.append(f"Malformed analyses omitted · {len(bad)}")
+        return DescriptiveBatchLlmOutput.model_validate({"reported_analyses": kept}, context=context)
+
+
+def _parse_extras_output(raw: Any, notes: _ParseNotes, *, allow_partial: bool) -> DescriptiveExtrasLlmOutput:
+    """Validate the Phase-2 extras output (shared differences, code-only items, data corrections, overview)."""
+    if isinstance(raw, dict) and isinstance(raw.get("summary"), str) and not raw["summary"].strip():
+        raw = raw | {"summary": ""}
+    context = {"ground_citations": True}
+    try:
+        return DescriptiveExtrasLlmOutput.model_validate(raw, context=context)
+    except ValidationError as exc:
+        filtered, removed = _prune_invalid_citations(raw, exc)
+        if removed:
+            notes.omitted_citations += removed
+            return _parse_extras_output(filtered, notes, allow_partial=allow_partial)
+        if not allow_partial or not isinstance(raw, dict):
+            raise
+        clean = raw.copy()
+        bad: dict[str, set[int]] = {}
+        missing_summary = False
+        for error in exc.errors():
+            loc = error["loc"]
+            if loc == ("summary",):
+                missing_summary = True
+                clean["summary"] = "The model supplied no usable summary."
+                continue
+            if not loc or loc[0] not in ("shared_differences", "code_only", "data_corrections"):
+                raise
+            if len(loc) == 1:
+                items = raw[loc[0]]
+                clean[loc[0]] = []
+                if loc[0] == "data_corrections":
+                    notes.dropped_questions += len(items) if isinstance(items, list) else 1
+                else:
+                    notes.dropped.append("A malformed list of findings was omitted.")
+                continue
+            bad.setdefault(loc[0], set()).add(loc[1])
+        for field_name, indices in bad.items():
+            clean[field_name] = [item for i, item in enumerate(raw[field_name]) if i not in indices]
+            if field_name == "data_corrections":
+                notes.dropped_questions += len(indices)
+            else:
+                label = {"shared_differences": "shared differences"}.get(field_name, "additional observations")
+                notes.dropped.append(f"Malformed {label} omitted · {len(indices)}")
+        if missing_summary and not any(clean.get(k) for k in ("shared_differences", "code_only", "data_corrections")):
+            raise
+        if missing_summary:
+            notes.dropped.append("Cross-cutting summary was missing or malformed.")
+        return DescriptiveExtrasLlmOutput.model_validate(clean, context=context)
 
 
 def _paper_evidence(pkg: Package, quotes: list[PaperQuoteLlm], ctx: _BuiltContext,
@@ -1001,6 +1313,99 @@ def _clean_prose(pkg: Package, text: str, redactor: _CodeRedactor | None) -> str
     return sanitize_paths(pkg, cleaned)
 
 
+def _ground_analysis(
+    pkg: Package,
+    label_idx: int,
+    row_id: str,
+    item: ReportedAnalysisLlm,
+    ctx: _BuiltContext,
+    redactor: _CodeRedactor | None,
+) -> ReportedAnalysis | None:
+    """Verify citations for one reported analysis, preserving independently supported dimensions on partial failure."""
+    coverage = ctx.coverage
+
+    def clean(text: str) -> str:
+        return _clean_prose(pkg, text, redactor)
+
+    paper = _paper_evidence(pkg, item.paper_evidence, ctx, redactor)
+    code, error, repairs = _code_evidence(pkg, item.code_evidence, ctx)
+    if not paper:
+        error = "No paper citation could be verified."
+    stored_dims: list[DimensionCheck] = []
+    for d in sorted(item.dimensions, key=lambda x: DIMENSION_ORDER.index(x.dimension)):
+        dim_paper = _paper_evidence(pkg, d.paper_evidence, ctx, redactor)
+        dim_code, reason, dim_repairs = _code_evidence(pkg, d.code_evidence, ctx)
+        # Consistent dimensions may rely on row citations only on sides they did not cite.
+        if not dim_paper and (d.paper_evidence or not paper):
+            reason = "No paper citation could be verified."
+        if not dim_code and not code:
+            reason = reason or error
+        if reason:
+            stored_dims.append(DimensionCheck(
+                dimension=d.dimension, status="unverified", note=reason, paper_says="—", code_does="—",
+            ))
+            continue
+        repairs += dim_repairs
+        stored_dims.append(DimensionCheck(
+            dimension=d.dimension, status=d.status, paper_says=clean(d.paper_says), code_does=clean(d.code_does),
+            note=clean(d.note) if d.note else None, paper_evidence=dim_paper, code_evidence=dim_code,
+        ))
+    if error and not any(d.status != "unverified" for d in stored_dims):
+        coverage.dropped.append(f"Analysis {label_idx} omitted. {error}")
+        return None
+    if error:
+        coverage.dropped.append(f"Analysis {label_idx} has unverified analysis-level evidence. {error}")
+    unverified = [d for d in stored_dims if d.status == "unverified"]
+    for dim in unverified:
+        coverage.dropped.append(f"Analysis {label_idx}, {dim.dimension} unverified. {dim.note}")
+    summary = "Some evidence could not be verified. See the individual dimensions." if error or unverified else clean(item.summary)
+    row_status, differing = derive_row_status(item.found_in_code, stored_dims, evidence_unverified=bool(error))
+    coverage.repaired_citations += repairs
+    return ReportedAnalysis(
+        id=row_id, title=clean(item.title), paper_description=clean(item.paper_description),
+        status=row_status, differing_dimensions=differing, summary=summary, dimensions=stored_dims,
+        shared_difference_ids=sorted(set(item.shared_difference_ids)),
+        paper_evidence=paper, code_evidence=code, evidence_unverified=bool(error),
+    )
+
+
+def _ground_code_only_and_corrections(
+    pkg: Package,
+    raw_code_only: list[CodeOnlyItemLlm],
+    raw_corrections: list[DataCorrectionLlm],
+    ctx: _BuiltContext,
+    redactor: _CodeRedactor | None,
+) -> tuple[list[CodeOnlyItem], list[DataCorrection]]:
+    coverage = ctx.coverage
+
+    def clean(text: str) -> str:
+        return _clean_prose(pkg, text, redactor)
+
+    code_only = []
+    for idx, extra in enumerate(raw_code_only, 1):
+        code, error, repairs = _code_evidence(pkg, extra.code_evidence, ctx)
+        if error:
+            coverage.dropped.append(f"Additional observation {idx} omitted. {error}")
+            continue
+        coverage.repaired_citations += repairs
+        code_only.append(CodeOnlyItem(
+            id=f"C{idx:02d}", title=clean(extra.title), kind=extra.kind, dimension=extra.dimension,
+            description=clean(extra.description), code_evidence=code,
+        ))
+
+    corrections = []
+    for correction in raw_corrections:
+        code, error, repairs = _code_evidence(pkg, correction.code_evidence, ctx)
+        if error:
+            coverage.dropped_questions += 1
+            continue
+        coverage.repaired_citations += repairs
+        corrections.append(DataCorrection(
+            description=clean(correction.description), question=clean(correction.question), code_evidence=code,
+        ))
+    return code_only, corrections
+
+
 def _ground_findings(pkg: Package, parsed: DescriptiveLlmOutput, ctx: _BuiltContext, redactor: _CodeRedactor | None):
     """Check all citations before deciding which claims can still be assessed."""
     coverage = ctx.coverage
@@ -1011,47 +1416,11 @@ def _ground_findings(pkg: Package, parsed: DescriptiveLlmOutput, ctx: _BuiltCont
     reported: list[ReportedAnalysis] = []
     counts = {"consistent": 0, "differs": 0, "not_found_in_code": 0, "unclear": 0}
     for idx, item in enumerate(parsed.reported_analyses, 1):
-        paper = _paper_evidence(pkg, item.paper_evidence, ctx, redactor)
-        code, error, repairs = _code_evidence(pkg, item.code_evidence, ctx)
-        if not paper:
-            error = "No paper citation could be verified."
-        stored_dims: list[DimensionCheck] = []
-        for d in sorted(item.dimensions, key=lambda x: DIMENSION_ORDER.index(x.dimension)):
-            dim_paper = _paper_evidence(pkg, d.paper_evidence, ctx, redactor)
-            dim_code, reason, dim_repairs = _code_evidence(pkg, d.code_evidence, ctx)
-            # Consistent dimensions may rely on row citations only on sides they did not cite.
-            if not dim_paper and (d.paper_evidence or not paper):
-                reason = "No paper citation could be verified."
-            if not dim_code and not code:
-                reason = reason or error
-            if reason:
-                stored_dims.append(DimensionCheck(
-                    dimension=d.dimension, status="unverified", note=reason, paper_says="—", code_does="—",
-                ))
-                continue
-            repairs += dim_repairs
-            stored_dims.append(DimensionCheck(
-                dimension=d.dimension, status=d.status, paper_says=clean(d.paper_says), code_does=clean(d.code_does),
-                note=clean(d.note) if d.note else None, paper_evidence=dim_paper, code_evidence=dim_code,
-            ))
-        if error and not any(d.status != "unverified" for d in stored_dims):
-            coverage.dropped.append(f"Analysis {idx} omitted. {error}")
+        row = _ground_analysis(pkg, idx, f"D{idx:02d}", item, ctx, redactor)
+        if row is None:
             continue
-        if error:
-            coverage.dropped.append(f"Analysis {idx} has unverified analysis-level evidence. {error}")
-        unverified = [d for d in stored_dims if d.status == "unverified"]
-        for dim in unverified:
-            coverage.dropped.append(f"Analysis {idx}, {dim.dimension} unverified. {dim.note}")
-        summary = "Some evidence could not be verified. See the individual dimensions." if error or unverified else clean(item.summary)
-        row_status, differing = derive_row_status(item.found_in_code, stored_dims, evidence_unverified=bool(error))
-        counts[row_status] += 1
-        coverage.repaired_citations += repairs
-        reported.append(ReportedAnalysis(
-            id=f"D{idx:02d}", title=clean(item.title), paper_description=clean(item.paper_description),
-            status=row_status, differing_dimensions=differing, summary=summary, dimensions=stored_dims,
-            shared_difference_ids=sorted(set(item.shared_difference_ids)),
-            paper_evidence=paper, code_evidence=code, evidence_unverified=bool(error),
-        ))
+        counts[row.status] += 1
+        reported.append(row)
 
     # Resolve explicit links only after grounding the analyses. A common line or
     # paper passage can support several distinct claims and never groups them.
@@ -1081,71 +1450,531 @@ def _ground_findings(pkg: Package, parsed: DescriptiveLlmOutput, ctx: _BuiltCont
     if shared:
         counts["shared_differences"] = len(shared)
 
-    code_only = []
-    for idx, extra in enumerate(parsed.code_only, 1):
-        code, error, repairs = _code_evidence(pkg, extra.code_evidence, ctx)
-        if error:
-            coverage.dropped.append(f"Additional observation {idx} omitted. {error}")
-            continue
-        coverage.repaired_citations += repairs
-        code_only.append(CodeOnlyItem(
-            id=f"C{idx:02d}", title=clean(extra.title), kind=extra.kind, dimension=extra.dimension,
-            description=clean(extra.description), code_evidence=code,
-        ))
-
-    corrections = []
-    for correction in parsed.data_corrections:
-        code, error, repairs = _code_evidence(pkg, correction.code_evidence, ctx)
-        if error:
-            coverage.dropped_questions += 1
-            continue
-        coverage.repaired_citations += repairs
-        corrections.append(DataCorrection(
-            description=clean(correction.description), question=clean(correction.question), code_evidence=code,
-        ))
+    code_only, corrections = _ground_code_only_and_corrections(pkg, parsed.code_only, parsed.data_corrections, ctx, redactor)
     if coverage.dropped:
         coverage.complete = False
     return reported, counts, code_only, corrections, shared
 
 
-# ---------- generate / delete ----------
+def _citations_overlap(a: CodeCitation, b: CodeCitation) -> bool:
+    return a.path == b.path and a.cell == b.cell and a.line_start <= b.line_end and b.line_start <= a.line_end
 
 
-def generate(
+def _paper_citations_match(a: PaperQuote, b: PaperQuote) -> bool:
+    if a.extraction != b.extraction or a.passage != b.passage:
+        return False
+    qa, qb = norm(a.quote or ""), norm(b.quote or "")
+    if not qa or not qb:
+        return False
+    return qa in qb or qb in qa
+
+
+def _same_upstream_claim(dim: DimensionCheck, rule: SharedDifference) -> bool:
+    """True only when a local differing dimension affirmatively identifies the same upstream claim as a shared rule."""
+    if rule.dimension != dim.dimension or not dim.code_evidence or not rule.code_evidence:
+        return False
+    if not all(any(_citations_overlap(c, sc) for sc in rule.code_evidence) for c in dim.code_evidence):
+        return False
+    if not dim.paper_evidence or not rule.paper_evidence:
+        return False
+    if all(any(_paper_citations_match(p, sp) for sp in rule.paper_evidence) for p in dim.paper_evidence):
+        return True
+    return norm(dim.paper_says) == norm(rule.paper_says) and norm(dim.code_does) == norm(rule.code_does)
+
+
+def _deduplicate_shared_row_dimensions(reported: list[ReportedAnalysis], shared: list[SharedDifference]) -> None:
+    """Drop local 'differs' dimensions already covered by a verified shared difference when the row retains its own assessment."""
+    if not shared:
+        return
+    shared_by_id = {rule.id: rule for rule in shared}
+    for row in reported:
+        if not row.shared_difference_ids:
+            continue
+        row_rules = [shared_by_id[k] for k in row.shared_difference_ids if k in shared_by_id]
+        if not row_rules:
+            continue
+        kept: list[DimensionCheck] = list(row.dimensions)
+        changed = False
+        for dim in list(kept):
+            if dim.status != "differs" or not dim.code_evidence:
+                continue
+            covered = any(_same_upstream_claim(dim, rule) for rule in row_rules)
+            if not covered:
+                continue
+            candidate = [d for d in kept if d is not dim]
+            if not any(d.status != "unverified" for d in candidate):
+                continue  # keep at least one supported local assessment on the row
+            kept = candidate
+            changed = True
+        if changed:
+            row.dimensions = kept
+            row.status, row.differing_dimensions = derive_row_status(
+                bool(row.code_evidence) or row.evidence_unverified,
+                row.dimensions,
+                evidence_unverified=row.evidence_unverified,
+            )
+
+
+def _ground_map_reduce(
     pkg: Package,
+    ordered_analyses: list[tuple[int, BatchReportedAnalysisLlm]],
+    extras: DescriptiveExtrasLlmOutput | None,
+    ctx: _BuiltContext,
+    redactor: _CodeRedactor | None,
+) -> tuple[list[ReportedAnalysis], dict[str, int], list[CodeOnlyItem], list[DataCorrection], list[SharedDifference]]:
+    """Phase 3 deterministic merge & grounding of parallel map-reduce batch and extras outputs."""
+    coverage = ctx.coverage
+
+    def clean(text: str) -> str:
+        return _clean_prose(pkg, text, redactor)
+
+    reported: list[ReportedAnalysis] = []
+    inv_to_row: dict[int, ReportedAnalysis] = {}
+    for inv_idx, item in ordered_analyses:
+        # Clear any stray batch-supplied shared_difference_ids; Phase 3 links verified shared differences deterministically.
+        base_item = item.model_copy(update={"shared_difference_ids": []})
+        row_id = f"D{len(reported) + 1:02d}"
+        row = _ground_analysis(pkg, inv_idx + 1, row_id, base_item, ctx, redactor)
+        if row is None:
+            continue
+        reported.append(row)
+        inv_to_row[inv_idx] = row
+
+    shared: list[SharedDifference] = []
+    if extras is not None and extras.shared_differences:
+        by_id: dict[int, list[SharedDifferenceExtrasLlm]] = {}
+        for rule in extras.shared_differences:
+            by_id.setdefault(rule.id, []).append(rule)
+        for key in sorted(by_id):
+            rules = by_id[key]
+            if len(rules) != 1:
+                coverage.dropped.append(f"Shared difference {key} unverified. Expected one rule linked to at least two analyses found in the code.")
+                continue
+            rule = rules[0]
+            matched_rows: list[ReportedAnalysis] = []
+            rejected_links: list[str] = []
+            seen_ids: set[str] = set()
+            for inv_idx in sorted(set(rule.affected_inventory_indices)):
+                row = inv_to_row.get(inv_idx)
+                if row is None:
+                    rejected_links.append(f"#{inv_idx + 1} (missing or unverified)")
+                elif row.status == "not_found_in_code":
+                    rejected_links.append(f"{row.id} (not found in code)")
+                elif row.id not in seen_ids:
+                    matched_rows.append(row)
+                    seen_ids.add(row.id)
+            affected = ", ".join(r.id for r in matched_rows) or "no linked analyses"
+            if len(matched_rows) < 2:
+                extra = f" Unverified link(s): {', '.join(rejected_links)}." if rejected_links else ""
+                coverage.dropped.append(
+                    f"Shared difference {key} ({affected}) unverified. Expected one rule linked to at least two analyses found in the code.{extra}"
+                )
+                continue
+            paper = _paper_evidence(pkg, rule.paper_evidence, ctx, redactor)
+            code, reason, repairs = _code_evidence(pkg, rule.code_evidence, ctx)
+            if not paper:
+                reason = "No paper citation could be verified."
+            if reason:
+                coverage.dropped.append(f"Shared difference {key} ({affected}) unverified. {reason}")
+                continue
+            if rejected_links:
+                coverage.dropped.append(
+                    f"Shared difference {key} omitted unverified link(s): {', '.join(rejected_links)}."
+                )
+            coverage.repaired_citations += repairs
+            shared.append(SharedDifference(
+                id=key,
+                dimension=rule.dimension,
+                affected_analyses=[r.id for r in matched_rows],
+                paper_says=clean(rule.paper_says),
+                code_does=clean(rule.code_does),
+                paper_evidence=paper,
+                code_evidence=code,
+            ))
+            for row in matched_rows:
+                if key not in row.shared_difference_ids:
+                    row.shared_difference_ids = sorted([*row.shared_difference_ids, key])
+
+    _deduplicate_shared_row_dimensions(reported, shared)
+
+    counts: dict[str, int] = {
+        status_name: sum(r.status == status_name for r in reported)
+        for status_name in ("consistent", "differs", "not_found_in_code", "unclear")
+    }
+    if shared:
+        counts["shared_differences"] = len(shared)
+
+    code_only, corrections = _ground_code_only_and_corrections(
+        pkg,
+        extras.code_only if extras is not None else [],
+        extras.data_corrections if extras is not None else [],
+        ctx,
+        redactor,
+    )
+    if coverage.dropped:
+        coverage.complete = False
+    return reported, counts, code_only, corrections, shared
+
+
+def _synthesize_summary(
+    pkg: Package,
+    reported: list[ReportedAnalysis],
+    shared: list[SharedDifference],
+    code_only: list[CodeOnlyItem],
+    counts: dict[str, int],
+    extras_summary: str | None,
+    coverage: DescriptiveCoverage,
+    redactor: _CodeRedactor | None,
+) -> str:
+    """Synthesize a plain-language summary deterministically from merged results and any cleaned extras overview."""
+    if coverage.dropped or coverage.dropped_questions:
+        return "Only verified findings are shown."
+    if reported:
+        tally_parts: list[str] = []
+        for key, one, many in (
+            ("consistent", "consistent", "consistent"),
+            ("differs", "differs", "differ"),
+            ("not_found_in_code", "not found in code", "not found in code"),
+            ("unclear", "unclear", "unclear"),
+        ):
+            n = counts.get(key, 0)
+            if n:
+                tally_parts.append(f"{n} {one if n == 1 else many}")
+        lead = f"Checked {len(reported)} reported {'analysis' if len(reported) == 1 else 'analyses'}: {', '.join(tally_parts)}."
+        extra_bits: list[str] = []
+        if shared:
+            extra_bits.append(f"{len(shared)} shared difference{'s' if len(shared) != 1 else ''}")
+        if code_only:
+            extra_bits.append(f"{len(code_only)} additional code observation{'s' if len(code_only) != 1 else ''}")
+        if extra_bits:
+            lead = f"{lead[:-1]} ({'; '.join(extra_bits)})."
+    elif code_only:
+        lead = (
+            f"No reported analyses were inventoried from the paper; "
+            f"{len(code_only)} additional code observation{'s were' if len(code_only) != 1 else ' was'} noted."
+        )
+    else:
+        lead = "No reported analyses were inventoried from the paper."
+
+    cleaned_extras = _clean_prose(pkg, extras_summary.strip(), redactor) if extras_summary and extras_summary.strip() else ""
+    if cleaned_extras:
+        return f"{lead}\n\n{cleaned_extras}"
+
+    bullets: list[str] = []
+    for rule in shared[:5]:
+        bullets.append(
+            f"- Shared difference {rule.id} ({DIMENSIONS[rule.dimension][0].lower()}, affecting {', '.join(rule.affected_analyses)}): "
+            f"{rule.code_does}"
+        )
+    for row in [r for r in reported if r.status == "differs"][:5]:
+        dims = ", ".join(DIMENSIONS[d][0].lower() for d in row.differing_dimensions)
+        bullets.append(f"- {row.id} ({row.title}) differs on {dims}.")
+    for row in [r for r in reported if r.status == "not_found_in_code"][:5]:
+        bullets.append(f"- {row.id} ({row.title}) was not found in the supplied scripts.")
+    for item in code_only[:3]:
+        bullets.append(f"- {item.id} ({item.title}): additional {item.kind} present in code.")
+    if not bullets:
+        return lead
+    return f"{lead}\n\nKey findings:\n" + "\n".join(bullets)
+
+
+# ---------- map-reduce orchestration ----------
+
+
+class _CancelSignal(Event):
+    """Cancellation event mirroring an optional outer cancel event without polling threads."""
+
+    def __init__(self, parent: Event | None = None) -> None:
+        super().__init__()
+        self._parent = parent
+
+    def is_set(self) -> bool:
+        return super().is_set() or (self._parent is not None and self._parent.is_set())
+
+
+def _partition_indices(n: int, batch_size: int = _BATCH_SIZE) -> list[list[int]]:
+    """Split 0..n-1 into balanced contiguous batches of at most ``batch_size`` items."""
+    if n <= 0:
+        return []
+    k = math.ceil(n / batch_size)
+    base, rem = divmod(n, k)
+    batches: list[list[int]] = []
+    start = 0
+    for i in range(k):
+        size = base + (1 if i < rem else 0)
+        batches.append(list(range(start, start + size)))
+        start += size
+    return batches
+
+
+def _run_llm_call(
+    pkg: Package,
+    prompt_text: str,
     *,
-    instructions: str = "",
-    prompt: str | None = None,
-    profile: str | None = None,
-    model: str | None = None,
-    paper_budget: int | None = None,
-    code_budget: int | None = None,
-) -> tuple[Descriptive, bool, bool]:
-    """Run the opt-in Descriptive reproducibility check, save descriptive.json, and update report.html if current.
-
-    Returns ``(descriptive, created, in_report)``.
-    """
-    from . import report
-
-    original_code.require_track(pkg)
-    jobs.ensure_idle(pkg)
-    before = revision(pkg)
-    ctx = build_context(pkg, budgets(paper=paper_budget, code=code_budget))
-    prompt_text = _render(ctx.text, instructions=instructions, prompt=prompt)
-
+    profile: str | None,
+    template: str,
+    instructions: str,
+    schema: str,
+    model: str | None,
+    cancel: Event | None,
+):
     with tempfile.TemporaryDirectory(prefix="reprocrowd-descriptive-") as cwd:
-        call = llm.run(
+        return llm.run(
             pkg,
             "descriptive",
             prompt_text,
             profile_name=profile,
-            template="custom" if prompt is not None else "default",
+            template=template,
             instructions=instructions,
             read_files=False,
-            schema=LLM_OUTPUT_SCHEMA,
+            schema=schema,
             model=model,
             cwd=Path(cwd),
+            cancel=cancel,
         )
+
+
+def _check_cancelled(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.")
+
+
+def _worker_error_label(err: ApiError | None) -> str:
+    if err is None:
+        return "output error"
+    if err.code == "llm_timeout":
+        return "timeout"
+    if err.code == "llm_call_failed":
+        return "LLM call failed"
+    stage = err.details.get("stage") if isinstance(err.details, dict) else None
+    return f"{stage or 'output'} error"
+
+
+def _extract_error_call_id(err: ApiError) -> str | None:
+    if isinstance(err.details, dict):
+        cid = err.details.get("call")
+        if isinstance(cid, str) and cid:
+            return cid
+    return None
+
+
+@dataclass
+class _BatchWorkerResult:
+    indices: list[int]
+    calls: list[Any]
+    call_ids: list[str]
+    items: dict[int, BatchReportedAnalysisLlm]
+    notes: _ParseNotes
+    error: ApiError | None = None
+
+
+@dataclass
+class _ExtrasWorkerResult:
+    calls: list[Any]
+    call_ids: list[str]
+    parsed: DescriptiveExtrasLlmOutput | None
+    notes: _ParseNotes
+    error: ApiError | None = None
+
+
+def _run_batch_worker(
+    pkg: Package,
+    ctx: _BuiltContext,
+    inventory: list[InventoryAnalysisLlm],
+    batch_indices: list[int],
+    *,
+    instructions: str,
+    profile: str | None,
+    model: str | None,
+    stop: _CancelSignal,
+) -> _BatchWorkerResult:
+    assigned = [(i, inventory[i]) for i in batch_indices]
+    prompt_text = _render_batch(ctx.text, assigned, instructions=instructions)
+    expected = set(batch_indices)
+    calls: list[Any] = []
+    call_ids: list[str] = []
+    last_err: ApiError | None = None
+
+    for attempt in range(2):
+        _check_cancelled(stop)
+        try:
+            call = _run_llm_call(
+                pkg,
+                prompt_text,
+                profile=profile,
+                template="default",
+                instructions=instructions,
+                schema=BATCH_LLM_OUTPUT_SCHEMA,
+                model=model,
+                cancel=stop,
+            )
+        except ApiError as exc:
+            if stop.is_set() or exc.code == "llm_call_cancelled" or exc.code not in _RETRYABLE_WORKER_ERROR_CODES:
+                raise
+            last_err = exc
+            if (cid := _extract_error_call_id(exc)) is not None:
+                call_ids.append(cid)
+            continue
+        calls.append(call)
+        call_ids.append(call.id)
+        _check_cancelled(stop)
+        notes = _ParseNotes()
+        try:
+            raw = llm.output_json(call)
+        except ValueError as e:
+            last_err = llm.output_invalid(call, "json", [str(e)])
+            continue
+        try:
+            parsed = _parse_batch_output(raw, notes, allow_partial=(attempt == 1))
+        except ValidationError as e:
+            last_err = llm.output_invalid(call, "schema", pydantic_errors(e))
+            continue
+
+        grouped: dict[int, list[BatchReportedAnalysisLlm]] = {}
+        extra_indices: list[int] = []
+        for item in parsed.reported_analyses:
+            if item.inventory_index in expected:
+                grouped.setdefault(item.inventory_index, []).append(item)
+            else:
+                extra_indices.append(item.inventory_index)
+
+        duplicates = sorted(idx for idx, rows in grouped.items() if len(rows) > 1)
+        missing = [idx for idx in batch_indices if idx not in grouped]
+        if attempt == 0 and (duplicates or extra_indices or missing):
+            problems: list[str] = []
+            if duplicates:
+                problems.append(f"duplicate inventory_index values in batch output: {duplicates}")
+            if extra_indices:
+                problems.append(f"out-of-assignment inventory_index values in batch output: {sorted(set(extra_indices))}")
+            if missing:
+                problems.append(f"missing assigned inventory_index values in batch output: {missing}")
+            last_err = llm.output_invalid(call, "schema", problems)
+            continue
+
+        by_idx: dict[int, BatchReportedAnalysisLlm] = {}
+        for idx in batch_indices:
+            rows = grouped.get(idx, [])
+            if not rows:
+                notes.dropped.append(f"Analysis {idx + 1} omitted by model.")
+            elif len(rows) == 1:
+                by_idx[idx] = rows[0]
+            elif all(r == rows[0] for r in rows[1:]):
+                by_idx[idx] = rows[0]
+                notes.dropped.append(f"Duplicate batch entry omitted for analysis {idx + 1}.")
+            else:
+                notes.dropped.append(f"Analysis {idx + 1} omitted due to conflicting duplicate batch entries.")
+        if extra_indices:
+            notes.dropped.append(f"Unexpected batch analyses omitted · {len(extra_indices)}")
+        if not by_idx:
+            last_err = llm.output_invalid(
+                call,
+                "schema",
+                ["batch output retained no unambiguous assigned inventory_index values"],
+            )
+            continue
+        return _BatchWorkerResult(
+            indices=batch_indices,
+            calls=calls,
+            call_ids=call_ids,
+            items=by_idx,
+            notes=notes,
+        )
+
+    span = f"analyses {batch_indices[0] + 1}–{batch_indices[-1] + 1}" if len(batch_indices) > 1 else f"analysis {batch_indices[0] + 1}"
+    notes = _ParseNotes(dropped=[f"Analysis batch ({span}) omitted after retry ({_worker_error_label(last_err)})."])
+    return _BatchWorkerResult(
+        indices=batch_indices,
+        calls=calls,
+        call_ids=call_ids,
+        items={},
+        notes=notes,
+        error=last_err,
+    )
+
+
+def _run_extras_worker(
+    pkg: Package,
+    ctx: _BuiltContext,
+    inventory: list[InventoryAnalysisLlm],
+    *,
+    instructions: str,
+    profile: str | None,
+    model: str | None,
+    stop: _CancelSignal,
+) -> _ExtrasWorkerResult:
+    prompt_text = _render_extras(ctx.text, inventory, instructions=instructions)
+    calls: list[Any] = []
+    call_ids: list[str] = []
+    last_err: ApiError | None = None
+
+    for attempt in range(2):
+        _check_cancelled(stop)
+        try:
+            call = _run_llm_call(
+                pkg,
+                prompt_text,
+                profile=profile,
+                template="default",
+                instructions=instructions,
+                schema=EXTRAS_LLM_OUTPUT_SCHEMA,
+                model=model,
+                cancel=stop,
+            )
+        except ApiError as exc:
+            if stop.is_set() or exc.code == "llm_call_cancelled" or exc.code not in _RETRYABLE_WORKER_ERROR_CODES:
+                raise
+            last_err = exc
+            if (cid := _extract_error_call_id(exc)) is not None:
+                call_ids.append(cid)
+            continue
+        calls.append(call)
+        call_ids.append(call.id)
+        _check_cancelled(stop)
+        notes = _ParseNotes()
+        try:
+            raw = llm.output_json(call)
+        except ValueError as e:
+            last_err = llm.output_invalid(call, "json", [str(e)])
+            continue
+        try:
+            parsed = _parse_extras_output(raw, notes, allow_partial=(attempt == 1))
+        except ValidationError as e:
+            last_err = llm.output_invalid(call, "schema", pydantic_errors(e))
+            continue
+        if attempt == 0 and len({r.id for r in parsed.shared_differences}) != len(parsed.shared_differences):
+            last_err = llm.output_invalid(call, "schema", ["shared_differences must have unique ids"])
+            continue
+        return _ExtrasWorkerResult(calls=calls, call_ids=call_ids, parsed=parsed, notes=notes)
+
+    notes = _ParseNotes(
+        dropped=[f"Cross-cutting pass (shared differences and additional observations) omitted after retry ({_worker_error_label(last_err)})."]
+    )
+    return _ExtrasWorkerResult(calls=calls, call_ids=call_ids, parsed=None, notes=notes, error=last_err)
+
+
+def _generate_single(
+    pkg: Package,
+    ctx: _BuiltContext,
+    *,
+    instructions: str,
+    prompt: str | None,
+    profile: str | None,
+    model: str | None,
+    cancel: Event | None,
+) -> Descriptive:
+    _check_cancelled(cancel)
+    prompt_text = _render(ctx.text, instructions=instructions, prompt=prompt)
+    call = _run_llm_call(
+        pkg,
+        prompt_text,
+        profile=profile,
+        template="custom" if prompt is not None else "default",
+        instructions=instructions,
+        schema=LLM_OUTPUT_SCHEMA,
+        model=model,
+        cancel=cancel,
+    )
+    _check_cancelled(cancel)
     try:
         raw = llm.output_json(call)
     except ValueError as e:
@@ -1157,17 +1986,18 @@ def generate(
         raise llm.output_invalid(call, "schema", pydantic_errors(e))
 
     redactor = None if ctx.basis.code_quotes == "included" else _build_redactor(ctx)
-
     reported, counts, code_only, corrections, shared = _ground_findings(pkg, parsed, ctx, redactor)
+    _check_cancelled(cancel)
     if not (reported or code_only or corrections):
         raise llm.output_invalid(call, "references", coverage.dropped or ["No verified items remain."])
 
-    desc = Descriptive(
+    return Descriptive(
         advisory_notice=ADVISORY_NOTICE,
         policy=ctx.basis.policy,
         basis=ctx.basis,
         provenance=DescriptiveProvenance(
             llm_call_id=call.id,
+            sub_call_ids=[],
             profile=call.profile,
             model=call.model,
             model_used=call.model_used,
@@ -1188,8 +2018,215 @@ def generate(
         code_only=code_only,
     )
 
+
+def _generate_map_reduce(
+    pkg: Package,
+    ctx: _BuiltContext,
+    *,
+    instructions: str,
+    profile: str | None,
+    model: str | None,
+    cancel: Event | None,
+) -> Descriptive:
+    t0 = time.monotonic()
+    stop = _CancelSignal(cancel)
+    coverage = ctx.coverage
+
+    # Phase 1: paper-only inventory (no author scripts — fast TTFT + methodological blinding).
+    _check_cancelled(stop)
+    inv_prompt = _render_inventory(ctx.paper_only_context, instructions=instructions)
+    inv_call = _run_llm_call(
+        pkg,
+        inv_prompt,
+        profile=profile,
+        template="default",
+        instructions=instructions,
+        schema=INVENTORY_LLM_OUTPUT_SCHEMA,
+        model=model,
+        cancel=stop,
+    )
+    _check_cancelled(stop)
+    try:
+        inv_raw = llm.output_json(inv_call)
+    except ValueError as e:
+        raise llm.output_invalid(inv_call, "json", [str(e)])
+    inv_notes = _ParseNotes()
+    try:
+        inv_parsed = _parse_inventory_output(inv_raw, inv_notes)
+    except ValidationError as e:
+        raise llm.output_invalid(inv_call, "schema", pydantic_errors(e))
+    inv_notes.merge_into(coverage)
+
+    inventory = inv_parsed.reported_analyses
+    batch_slices = _partition_indices(len(inventory), _BATCH_SIZE)
+    max_workers = max(1, min(settings().descriptive_max_workers, len(batch_slices) + 1))
+
+    # Phase 2: parallel fan-out across analysis batches + cross-cutting extras worker.
+    _check_cancelled(stop)
+    batch_futures: list[Future[_BatchWorkerResult]] = []
+    extras_future: Future[_ExtrasWorkerResult]
+    all_futures: list[Future[Any]] = []
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for batch_indices in batch_slices:
+            cctx = contextvars.copy_context()
+            fut = pool.submit(
+                cctx.run,
+                _run_batch_worker,
+                pkg,
+                ctx,
+                inventory,
+                batch_indices,
+                instructions=instructions,
+                profile=profile,
+                model=model,
+                stop=stop,
+            )
+            batch_futures.append(fut)
+            all_futures.append(fut)
+        extras_ctx = contextvars.copy_context()
+        extras_future = pool.submit(
+            extras_ctx.run,
+            _run_extras_worker,
+            pkg,
+            ctx,
+            inventory,
+            instructions=instructions,
+            profile=profile,
+            model=model,
+            stop=stop,
+        )
+        all_futures.append(extras_future)
+
+        try:
+            for done in as_completed(all_futures):
+                done.result()
+        except BaseException:
+            stop.set()
+            for f in all_futures:
+                f.cancel()
+            raise
+        batch_results = [f.result() for f in batch_futures]
+        extras_result = extras_future.result()
+
+    _check_cancelled(stop)
+
+    # Phase 3: deterministic merge, grounding, shared-difference linking, and summary synthesis.
+    phase2_calls: list[Any] = []
+    phase2_call_ids: list[str] = []
+    ordered_analyses: list[tuple[int, BatchReportedAnalysisLlm]] = []
+    first_worker_error: ApiError | None = None
+    for br in batch_results:
+        phase2_calls.extend(br.calls)
+        phase2_call_ids.extend(br.call_ids)
+        br.notes.merge_into(coverage)
+        if br.error is not None and first_worker_error is None:
+            first_worker_error = br.error
+        for inv_idx in br.indices:
+            if inv_idx in br.items:
+                ordered_analyses.append((inv_idx, br.items[inv_idx]))
+    phase2_calls.extend(extras_result.calls)
+    phase2_call_ids.extend(extras_result.call_ids)
+    extras_result.notes.merge_into(coverage)
+    if extras_result.error is not None and first_worker_error is None:
+        first_worker_error = extras_result.error
+
+    redactor = None if ctx.basis.code_quotes == "included" else _build_redactor(ctx)
+    reported, counts, code_only, corrections, shared = _ground_map_reduce(
+        pkg, ordered_analyses, extras_result.parsed, ctx, redactor,
+    )
+    _check_cancelled(stop)
+    if not (reported or code_only or corrections):
+        if first_worker_error is not None:
+            raise first_worker_error
+        raise llm.output_invalid(inv_call, "references", coverage.dropped or ["No verified items remain."])
+
+    model_used = inv_call.model_used
+    vetting = inv_call.vetting
+    if model_used is None:
+        for sub_call in phase2_calls:
+            if sub_call.model_used is not None:
+                model_used = sub_call.model_used
+                vetting = sub_call.vetting
+                break
+
+    summary = _synthesize_summary(
+        pkg,
+        reported,
+        shared,
+        code_only,
+        counts,
+        extras_result.parsed.summary if extras_result.parsed is not None else None,
+        coverage,
+        redactor,
+    )
+    return Descriptive(
+        advisory_notice=ADVISORY_NOTICE,
+        policy=ctx.basis.policy,
+        basis=ctx.basis,
+        provenance=DescriptiveProvenance(
+            llm_call_id=inv_call.id,
+            sub_call_ids=phase2_call_ids,
+            profile=inv_call.profile,
+            model=inv_call.model,
+            model_used=model_used,
+            effort=inv_call.effort,
+            vetting=vetting,
+            template="default",
+            instructions=instructions,
+            generated_at=now(),
+            duration_ms=max(0, int((time.monotonic() - t0) * 1000)),
+            context_sha256=context_digest(ctx.text),
+        ),
+        coverage=coverage,
+        summary=summary,
+        data_corrections=corrections,
+        counts=counts,
+        reported_analyses=reported,
+        shared_differences=shared,
+        code_only=code_only,
+    )
+
+
+# ---------- generate / delete ----------
+
+
+def generate(
+    pkg: Package,
+    *,
+    instructions: str = "",
+    prompt: str | None = None,
+    profile: str | None = None,
+    model: str | None = None,
+    paper_budget: int | None = None,
+    code_budget: int | None = None,
+    cancel: Event | None = None,
+) -> tuple[Descriptive, bool, bool]:
+    """Run the opt-in Descriptive reproducibility check, save descriptive.json, and update report.html if current.
+
+    Returns ``(descriptive, created, in_report)``.
+    """
+    from . import report
+
+    original_code.require_track(pkg)
+    jobs.ensure_idle(pkg)
+    before = revision(pkg)
+    ctx = build_context(pkg, budgets(paper=paper_budget, code=code_budget))
+
+    _check_cancelled(cancel)
+    if _use_map_reduce(prompt):
+        desc = _generate_map_reduce(
+            pkg, ctx, instructions=instructions, profile=profile, model=model, cancel=cancel,
+        )
+    else:
+        desc = _generate_single(
+            pkg, ctx, instructions=instructions, prompt=prompt, profile=profile, model=model, cancel=cancel,
+        )
+
+    _check_cancelled(cancel)
     in_report = False
     with pkg.locked():
+        _check_cancelled(cancel)
         jobs.ensure_idle(pkg)
         if revision(pkg) != before:
             raise conflict("descriptive_changed", "the descriptive check was removed or replaced while this one was being generated; nothing was saved")
@@ -1208,6 +2245,7 @@ def generate(
 
         schema_copy = f"schemas/{SCHEMA}.schema.json"
         tracked = [FILE, schema_copy] + ([report.REPORT] if pkg.path(report.REPORT).is_file() else [])
+        _check_cancelled(cancel)
         with atomic_package_update(pkg, tracked):
             if can_render_report:
                 with pkg.edit() as m:  # first descriptive.json so the report's file summary shows its hash
