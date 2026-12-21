@@ -279,7 +279,8 @@ def todo_status(pkg: Package, tpl: Template) -> TodoStatus:
     return TodoStatus(remaining=sum(f.remaining for f in files), files=files)
 
 
-def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_exec: bool = True, blind: bool = True) -> str:
+def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_exec: bool = True, blind: bool = True,
+                 inline_context: dict[str, Any] | None = None) -> str:
     """The coding agent's prompt. ``blind``: the first attempt, which reads the blinded files in jobs/blind/ instead of the
     targets, plan and extractions (blinding.py)."""
     from .blinding import FILES
@@ -288,7 +289,7 @@ def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_e
     used = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
     by_role = {role: [r for r in used if r.reprocrowd.role == role] for role in ("data", "code", "other")}
     text = _env().get_template("_AGENT_PROMPT.md.j2").render(tpl=tpl, inputs=by_role, marker=TODO_MARK, allow_exec=allow_exec,
-                                                              blind=blind, blind_files=FILES)
+                                                              blind=blind, blind_files=FILES, inline_context=inline_context)
     if instructions.strip():
         text += f"\nAdditional instructions:\n{instructions.strip()}\n"
     return text

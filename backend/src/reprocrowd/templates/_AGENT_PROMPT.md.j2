@@ -4,6 +4,9 @@ Goal: implement the analysis so that running `{{ tpl.command }}` from the packag
 
 {% if blind %}
 This is the first, blinded attempt. The values the paper reports are withheld from you, so there is nothing to compare against yet. The app compares the results with the paper only after this attempt is frozen.
+{% if inline_context %}
+The blinded targets{% if inline_context.previews %} and data previews{% endif %}{% if inline_context.master %} and current {{ tpl.master }}{% endif %} are already included inline below — do not spend turns reading {{ blind_files.targets }}, {{ blind_files.plan }}, or jobs/data-preview-*.txt separately. Only read {{ blind_files.paper }} or raw study data files if you need more detail.
+{% endif %}
 
 Read first:
 - {{ tpl.master }}: master {{ tpl.language }} script with one section per analysis step. Each section has the step summary and the text of the paper it implements; passages that report results are withheld.
@@ -55,4 +58,22 @@ Rules:
 {% else %}8. Do not run the analysis. The user or workflow may run it separately after consent.
 {% endif %}
 If a step fails, print "STEP_ERROR:" with the step id and a diagnostic, and include the reason in each affected result's note. If the required data are absent from the supplied inputs, instead start the note with "DATA_UNAVAILABLE:" and explain what is absent. Use that prefix only for confirmed absence, never for a failed read, uncertain coding or a mapping error. A run fails if any result it writes has no value (null, an empty table or a missing figure) or a step error, unless its note starts with "DATA_UNAVAILABLE:".
+{% if inline_context %}
 
+## Inline blinded targets ({{ blind_files.targets }})
+```json
+{{ inline_context.targets_json }}
+```
+{% if inline_context.master %}
+
+## Inline current {{ tpl.master }}
+```
+{{ inline_context.master }}
+```
+{% endif %}{% for dest, src, text in inline_context.previews %}
+
+## Inline data preview: {{ dest }} ({{ src }})
+```text
+{{ text }}
+```
+{% endfor %}{% endif %}

@@ -438,7 +438,7 @@ def plan(pkg: Package, *, profile: str | None = None, model: str | None = None, 
     if feedback and childenv.cli_name(argv) == "codex" and CODEX_FILES_ARGS in argv and f"mcp_servers.rc_files.command='{sys.executable}'" in argv:
         argv[argv.index(CODEX_FILES_ARGS)] = CODEX_FILES_ARGS[:-1] + ', "--edit-master", "original_code.json"]'
         files = "original_code.json" if feedback.mapping_only else "original_code.json, repairs.json and ports/<name>.R or .py"
-        prompt += f"\nUse rc_files.write_script for {files}. Supply complete contents.\n"
+        prompt += f"\nUse rc_files.patch_script for targeted edits or rc_files.write_script to save complete contents of {files}.\n"
     return Plan(name, prof, tools, argv, prompt, env)
 
 
