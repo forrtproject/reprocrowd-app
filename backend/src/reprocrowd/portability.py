@@ -213,12 +213,15 @@ _READ_CALLS = {
     "python": re.compile(r"""\b(?:""" + "|".join(re.escape(n) for n in sorted(PY_READS)) + r""")\s*\("""),
     "stata": re.compile(r"""^\s*(?:(?:quietly|qui|capture|cap)\s+)*(?:use|import\s+(?:excel|delimited|spss|sasxport\d*)|insheet\s+using|infile\b|do|run|include)\b"""),
 }
+# Stata permits stacked command prefixes, each abbreviated down to three letters.
+_STATA_PREFIX = "|".join(word[:n] for word in ("quietly", "capture", "noisily") for n in range(3, len(word) + 1))
+_STATA_CD = rf"^\s*(?:(?:{_STATA_PREFIX})(?:\s*:\s*|\s+))*cd\s+"
 _DIR_CALLS = {
     "r": re.compile(r"""\bsetwd\s*\("""),
     "python": re.compile(r"""\bchdir\s*\("""),
-    "stata": re.compile(r"""^\s*cd\s+"""),
+    "stata": re.compile(_STATA_CD, re.IGNORECASE),
 }
-_ANY_DIR_CALL = re.compile(r"""\b(?:setwd|chdir)\s*\(|^\s*cd\s+""")
+_ANY_DIR_CALL = re.compile(rf"\b(?:setwd|chdir|with_dir|local_dir)\s*\(|{_STATA_CD}", re.IGNORECASE)
 _SAFE_REL = re.compile(r"""^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$""")
 _BOOL_R = r"(?:TRUE|FALSE|T|F)"
 _BOOL_PY = r"(?:True|False)"

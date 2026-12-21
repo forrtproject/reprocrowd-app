@@ -181,3 +181,49 @@ else:
 s["mappings"] = [mapping]
 """)
     assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
+
+
+def test_moved_folder_reopens_later_human_approval(client, tmp_path):
+    url, pkg = package(client, tmp_path, {"code/main.R": "x <- 1\ny <- x\n"})
+    ep = entry(path="inputs/proj/code/main.R", working_dir="code")
+    assert client.put(url + "/original-code", json=spec(entrypoints=[ep])).status_code == 201
+    folder = repairs.propose_repair(pkg, {
+        "target_file": ep["path"], "category": "output_dir_creation", "rationale": "create plots",
+        "edits": [{"start_line": 1, "end_line": 1, "expected_lines": ["x <- 1"],
+                   "replacement_lines": ['dir.create("../plots")', "x <- 1"]}]}, automated=True)
+    later = repairs.propose_repair(pkg, {
+        "target_file": ep["path"], "category": "bugfix", "rationale": "correct y",
+        "edits": [{"start_line": 2, "end_line": 2, "expected_lines": ["y <- x"], "replacement_lines": ["y <- x + 1"]}]})
+    repairs.approve_repair(pkg, later.id, expected_plan_fingerprint=later.plan_fingerprint,
+                           expected_composed_plan_fingerprint=later.composed_plan_fingerprint, attested_by="Reviewer")
+    ep["working_dir"] = "."
+    assert client.put(url + "/original-code", json=spec(entrypoints=[ep])).status_code == 200
+    messages = repairs.retire_moved_folders(pkg)
+    earlier, reopened = repairs.load(pkg).patches
+    assert earlier.status == "superseded" and earlier.id == folder.id
+    assert reopened.status == "proposed" and not reopened.attested_by and not reopened.attested_at
+    assert any(later.id in message and "review" in message for message in messages)
+    assert repairs.apply_approved(pkg) == {}
+
+
+def test_assistant_workspace_only_names_known_sandboxes(client, tmp_path, monkeypatch):
+    from reprocrowd import evidence
+
+    collect = evidence.collect
+
+    def legacy_contexts(pkg):
+        result = collect(pkg)
+        if result.run:
+            result.run["assistants"] = [{"id": context, "code_context": context} for context in
+                                        ("data_only", "unexpected", "macos_sandbox_exec", "linux_bwrap")]
+        return result
+
+    monkeypatch.setattr(evidence, "collect", legacy_contexts)
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": DATA})
+    state = automate(client, url, monkeypatch, 's["mappings"] = [mapping]')
+    assert state["status"] == "completed", state
+    html = pkg.path("report.html").read_text(encoding="utf-8")
+    assert "data_only · no excluded inputs" in html
+    assert "unexpected · isolation not recorded" in html
+    for context in ("macos_sandbox_exec", "linux_bwrap"):
+        assert f"{context} · OS sandbox" in html

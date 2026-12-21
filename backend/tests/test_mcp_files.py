@@ -88,7 +88,7 @@ def test_edit_master_is_opt_in_and_confined(tmp_path):
         args = {"name": "write_script", "arguments": {"path": path, "content": "print(1)\n"}}
         return handle(tmp_path, {"method": "tools/call", "id": 1, "params": args}, master)["result"].get("isError", False)
 
-    for path in ("original_code.json", "repairs.json", "ports/model.py", "ports/model.R", "ports/helper.r"):
+    for path in ("original_code.json", "repairs.json", "ports/model.py", "ports/model.R", "ports/helper.r", "ports/script.PY", "ports/mixed.Py"):
         assert not write(path, "original_code.json")
     for path in ("inputs/source.py", "outputs/results.json", "ports/../source.py", "analysis.R", "ports/model.exe"):
         assert write(path, "original_code.json")

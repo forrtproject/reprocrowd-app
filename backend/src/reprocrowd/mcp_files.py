@@ -50,7 +50,7 @@ def write_script(root: Path, master: str, path: str, content: str) -> str:
     deps = "install.R" if master.endswith(".R") else "requirements.txt"
     if master == COMPUTATIONAL:
         if path not in (COMPUTATIONAL, "repairs.json"):
-            if not re.fullmatch(r"ports/[A-Za-z0-9_-][A-Za-z0-9_.-]*[.](?:[Rr]|py)", path) or (root / "ports").resolve() != root / "ports":
+            if not re.fullmatch(r"ports/[A-Za-z0-9_-][A-Za-z0-9_.-]*[.](?i:r|py)", path) or (root / "ports").resolve() != root / "ports":
                 raise Refused("only setup files and translations under ports/ are editable")
             (root / "ports").mkdir(exist_ok=True)
     elif master not in MASTER_FILES or path not in (master, deps):

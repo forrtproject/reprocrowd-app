@@ -377,10 +377,14 @@ def retire_moved_folders(pkg: Package) -> list[str]:
             # one. Bind it to the reduced plan only if that earlier hash still holds.
             approved = _approved(f, p.target_file)
             _replace(f, p.model_copy(update={"status": "superseded"}))
+            for q in approved:
+                if q.attested_by != AI_ATTESTER and q.attested_at >= p.attested_at:
+                    _replace(f, q.model_copy(update={"status": "proposed", "attested_by": None, "attested_at": None}))
+                    messages.append(f"Repair {q.id} needs review again because it was approved together with superseded repair {p.id}.")
             remaining = _approved(f, p.target_file)
             if remaining and remaining[-1].attested_by == AI_ATTESTER:
                 data = pkg.path(p.target_file).read_bytes()
-                if composed_fingerprint(data, approved) == remaining[-1].composed_plan_fingerprint:
+                if composed_fingerprint(data, approved) in {q.composed_plan_fingerprint for q in approved}:
                     _replace(f, remaining[-1].model_copy(update={"composed_plan_fingerprint": composed_fingerprint(data, remaining)}))
             messages.append(f"Repair {p.id} superseded because the working directory changed. Propose it again if needed.")
     if messages:
