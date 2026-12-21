@@ -139,7 +139,8 @@ export class AutomationPanel {
       const p = s.problem;
       const step = p?.place ? STEP[p.place] : undefined;
       const consent = p?.code === "execution_consent_required";
-      // A failed model command: what it printed, which names the cause when the command never started properly.
+      // A failed model command: what it printed (a sandboxed CLI that couldn't start says why there). One that never started
+      // has no output; its detail names the cause.
       const output = [p?.data.stderr, p?.data.stdout].filter((x): x is string => typeof x === "string" && !!x.trim()).join("\n").trim();
       return `<div class="card auto-card" id="auto-card">${head}
         <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the profile is the cause, change" : "Change"} the profile in step 2 or 5, or in ⚙ Settings, then resume.</p>` : ""}</div>

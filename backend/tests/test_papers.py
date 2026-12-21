@@ -682,8 +682,12 @@ def test_read_only_paper_displays_recorded_evidence_and_preflights_fulltext(clie
 
 
 @pytest.mark.parametrize(("status", "problem", "shown", "detail"), [
-    ("failed", AutomationProblem(code="llm_call_failed", detail="the LLM command exited with 1", place="settings"), "failed",
-     "The LLM command exited with 1. Open the workflow for the command’s output; change the model profile if that is the cause, then resume."),
+    ("failed", AutomationProblem(code="llm_call_failed", detail="the LLM command exited with 1", place="settings",
+                                 data={"stderr": "bwrap: execvp claude: No such file or directory\n"}), "failed",
+     "The LLM command exited with 1. Open the workflow for the command’s output; change the profile if that is the cause, then resume."),
+    ("paused", AutomationProblem(code="exec_restriction_unsupported", detail="Profile 'x' cannot honor no-analysis mode.",
+                                 place="settings"), "paused",
+     "Profile 'x' cannot honor no-analysis mode. Change the profile in the workflow or in ⚙ Settings, then resume."),
     ("failed", AutomationProblem(code="run_failed", detail="The analysis run job-1 ended with status failed.", place="run"), "failed",
      "The analysis run job-1 ended with status failed. Open the workflow for the details, then resume to try again."),
     ("paused", AutomationProblem(code="targets_review", detail="Review the extracted targets", place="targets"), "paused",

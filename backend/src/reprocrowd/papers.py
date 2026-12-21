@@ -362,8 +362,10 @@ def _sentence(text: str) -> str:
 def _stopped(state: AutomationState) -> CheckResult:
     """A stopped workflow as its own status, why it stopped, and what to do next (its card in the workflow has the details)."""
     p = state.problem
-    if p and p.place == "settings":
-        then = "Open the workflow for the command’s output; change the model profile if that is the cause, then resume."
+    if p and p.place == "settings" and (p.data.get("stderr") or p.data.get("stdout")):  # a model command that ran and failed
+        then = "Open the workflow for the command’s output; change the profile if that is the cause, then resume."
+    elif p and p.place == "settings":  # a profile that can't do the job, before any command ran
+        then = "Change the profile in the workflow or in ⚙ Settings, then resume."
     elif state.status == "paused":
         then = "Open the workflow to continue."
     elif state.status == "failed":
