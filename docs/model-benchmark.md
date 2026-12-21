@@ -13,7 +13,7 @@ We checked the IDs against `codex debug models`, `agy models` and the [Claude Co
 
 ## Prepare a private candidate
 
-Use a private directory outside Git with restricted permissions. Keep the key, dated responses, mapping review and candidate there. The maintainer tool runs separately from the app. It uses only the paginated [free language models endpoint](https://artificialanalysis.ai/data-api/docs/reference). On first use, save just the API key in the file named `key` after securing the directory. Run from the repository root with a fresh destination each month.
+Run from the repository root. Keep the dated responses, mapping review and candidate in a private directory outside Git. Set up that directory in your shell, then choose one of the two workflows below.
 
 ```sh
 umask 077
@@ -21,15 +21,28 @@ private="$HOME/.local/share/reprocrowd-benchmark"
 mkdir -p "$private" && chmod 700 "$private"
 ```
 
-With the key in place, run the refresh in the same shell.
+### Check an existing extract offline
+
+Set `extract` to your authorised file. This path requires no key or network request.
+
+```sh
+extract="$private/2026-12-20.json"
+uv run --offline --project backend python backend/tests/refresh_benchmark.py "$extract"
+```
+
+### Download a fresh extract
+
+Only this workflow needs a key. Save just the key in `$private/key`. The maintainer tool uses the paginated [free language models endpoint](https://artificialanalysis.ai/data-api/docs/reference) and refuses to overwrite an existing extract.
 
 ```sh
 extract="$private/$(date -u +%F).json"
-chmod 700 "$private" && chmod 600 "$private/key" &&
+chmod 600 "$private/key" &&
   uv run --project backend python backend/tests/refresh_benchmark.py "$extract" --key-file "$private/key"
 ```
 
-For an existing authorised extract, run the same command without `--key-file`. The JSON object contains `source` (the exact free endpoint URL), `extract_date` (UTC date in `YYYY-MM-DD` format) and `pages` (the original ordered response objects, preserving decimal precision). Never join pages from different captures. Use the endpoint’s numeric index version. It identifies the major and minor version only. If the endpoint changes the version format, pause for review. Check the capture date, final page, row count and any changes in coverage against the original source. Pagination alone cannot establish that the last page contains every row.
+### Review either extract
+
+The JSON object contains `source` (the exact free endpoint URL), `extract_date` (UTC date in `YYYY-MM-DD` format) and `pages` (the original ordered response objects, preserving decimal precision). Never join pages from different captures. Use the endpoint’s numeric index version. It identifies the major and minor version only. If the endpoint changes the version format, pause for review. Check the capture date, final page, row count and any changes in coverage against the original source. Pagination alone cannot establish that the last page contains every row.
 
 Review all rows privately. Verify the creator, release, variant, effort and exact provider spellings against provider documentation. Record the support for each mapping and unresolved configurations alongside the private review. Include all verified configurations, including ones below the reference. Never infer effort from a family, transfer a score to a different snapshot, or treat the high default as medium. Unresolved identities stay unknown. A score of zero is a score. A missing or null score is unknown.
 
