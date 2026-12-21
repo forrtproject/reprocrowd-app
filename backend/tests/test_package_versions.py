@@ -718,7 +718,7 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
     assert _snapshot(root) == before
 
 
-@pytest.mark.parametrize("name,version", [("attestations", "1.0"), ("verdict", "1.0"), ("verdict", "2.0"), ("other-track", "1")])
+@pytest.mark.parametrize("name,version", [("attestations", "1.0"), ("verdict", "1.0"), ("verdict", "2.0"), ("verdict", "2.1"), ("other-track", "1")])
 def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, version):
     root = tmp_path / "historical"
     pkg = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
@@ -749,10 +749,13 @@ def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, vers
     assert client.get(f"/v1/packages/{pkg}").json()["version"]["access"] == "read_only"
     validation = client.get(f"/v1/packages/{pkg}/validation").json()
     assert validation["valid"], validation
+    if name == "verdict":
+        live = client.get(f"/v1/packages/{pkg}/verdict")
+        assert live.status_code == 409 and live.json()["code"] == "package_read_only"
     assert before == _snapshot(root)
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1"])
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2"])
 def test_old_comparisons_open_read_only_and_keep_the_recorded_result(tmp_path, version):
     root = _with_current_curation(shutil.copytree(VERSIONS / "datapackage-1.0", tmp_path / "old"))
     _set(root / "datapackage.json", lambda d: d["reprocrowd"].update(version="1.1"))
@@ -768,14 +771,14 @@ def test_old_comparisons_open_read_only_and_keep_the_recorded_result(tmp_path, v
     before = _snapshot(root)
     assert versions.check(root).access == "read_only"
     shown = versions.read("comparison", json.loads((root / sample.name).read_bytes()))
-    assert shown.schema_version == "1.2"
+    assert shown.schema_version == "1.3"
     recorded, = json.loads(sample.read_bytes())["rows"]
     row, = shown.rows
     assert row.model_dump(mode="json", include=set(recorded)) == recorded
     assert _snapshot(root) == before
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3"])
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3", "1.4"])
 def test_historical_mappings_open_without_a_direction_change(client, tmp_path, version):
     root = tmp_path / "historical"
     pid = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
@@ -792,4 +795,6 @@ def test_historical_mappings_open_without_a_direction_change(client, tmp_path, v
     assert client.get(f"/v1/packages/{pid}").json()["version"]["access"] == "read_only"
     spec = client.get(f"/v1/packages/{pid}/original-code").json()
     assert spec["mappings"][0].get("reversed_contrast") == json.loads(sample.read_bytes())["mappings"][0].get("reversed_contrast")
+    live = client.get(f"/v1/packages/{pid}/verdict")
+    assert live.status_code == 409 and live.json()["code"] == "package_read_only"
     assert _snapshot(root) == before

@@ -586,7 +586,8 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
                 spec_lines.append(ep_s)
             diff_maps = [mp for mp in spec.mappings if mp.specification_status == "different" or mp.uses_shipped_intermediate]
             if diff_maps:
-                spec_lines.append("- Extraction mappings with specification differences or shipped intermediates:")
+                spec_lines.append("- Extraction mappings with specification differences or shipped intermediates. "
+                                  "A shipped intermediate alone describes the starting data and does not change the verdict.")
                 for mp in diff_maps:
                     spec_lines.append(
                         f"  - {mp.target_id} ({mp.entrypoint}:{mp.artifact_relpath}): "

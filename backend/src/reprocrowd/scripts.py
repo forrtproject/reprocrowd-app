@@ -72,24 +72,37 @@ def _env() -> Environment:
 
 
 def resolve_plan(pkg: Package) -> AnalysisPlan:
-    """Load steps (one per used data input) → enabled actions in order → the results step."""
+    """Data needed by the actions → enabled actions in order → the results step."""
     m = pkg.load()
     for r in m.by_kind("input"):
         if r.reprocrowd.used and not recreation.author_code(r) and not pkg.path(r.path).is_file():
             raise conflict("package_invalid", f"Restore the selected input {r.path} or deselect it before creating a plan.")
     used_inputs = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
     data = [r for r in used_inputs if r.reprocrowd.role == "data"]
-    loads = [PlanStep(id=f"L{i:02d}", kind="load", summary=f"Load {r.path}", inputs=[r.path]) for i, r in enumerate(data, 1)]
-    load_of = {r.name: s.id for r, s in zip(data, loads)}
-    path_of = {r.name: r.path for r in used_inputs}
     actions = _ordered([a for a, _ in Curation(pkg, "actions").effective()])
+    named = {n for a in actions for n in a.inputs}
+    sources = [r for r in data if r.name in named or len(data) == 1]
+    choice = ("Inspect the selected inputs and start from the least processed data. Rebuild the paper's processing "
+              "from raw observations. Use a processed file only for missing information and document why.")
+    loads, load_of = [], {}
+    for i, r in enumerate(sources, 1):
+        load_of[r.name] = f"L{i:02d}"
+        summary = f"Load {r.path}" if len(data) == 1 else f"Consider {r.path}. {choice}"
+        loads.append(PlanStep(id=load_of[r.name], kind="load", summary=summary, inputs=[r.path]))
+    # The planner can pick a processed copy before the agent sees the observations.
+    other = [r.path for r in data if r.name not in load_of]
+    if other:
+        loads.append(PlanStep(id=f"L{len(loads) + 1:02d}", kind="load", inputs=other,
+                              summary="Also supplied. No action names these files. " + choice))
+    initial = list(load_of.values()) or [s.id for s in loads]
+    path_of = {r.name: r.path for r in used_inputs}
     targets = {t.id for t, _ in Curation(pkg, "targets").effective()}
     enabled = {a.id for a in actions}
     mid: list[PlanStep] = []
     for i, a in enumerate(actions):
         deps = [d for d in a.depends_on if d in enabled] + [load_of[n] for n in a.inputs if n in load_of]
         if not deps:
-            deps = [s.id for s in loads] if i == 0 else [actions[i - 1].id]
+            deps = initial if i == 0 else [actions[i - 1].id]
         mid.append(PlanStep(id=a.id, kind=a.kind, summary=a.summary, refs=a.refs, note=a.note,
                             inputs=[path_of[n] for n in a.inputs if n in path_of], depends_on=list(dict.fromkeys(deps)),
                             produces=[t for t in a.produces if t in targets]))
@@ -98,7 +111,7 @@ def resolve_plan(pkg: Package) -> AnalysisPlan:
     out = PlanStep(id="OUT", kind="results",
                    summary="Collect all reproduced results and write outputs/results.json (format: schemas/results-output.schema.json); "
                            "save figures to outputs/figures/<target id>.png",
-                   depends_on=sinks or [s.id for s in loads], produces=sorted(targets))
+                   depends_on=sinks or initial, produces=sorted(targets))
     return AnalysisPlan(steps=[*loads, *mid, out])
 
 

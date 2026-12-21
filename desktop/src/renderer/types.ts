@@ -394,7 +394,7 @@ export interface CompareRow {
 }
 export interface CompareSettings { rounding: "reported" | number; threshold: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
-export type ComparePolicy = "reprocrowd-compare/10" | "reprocrowd-compare/9" | "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
+export type ComparePolicy = "reprocrowd-compare/11" | "reprocrowd-compare/10" | "reprocrowd-compare/9" | "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
 export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }
@@ -699,12 +699,18 @@ export interface Blocker {
   accepted_at?: string | null;
 }
 export interface OriginalCodeSpec {
-  schema_version: "1.4";
+  schema_version: "1.5";
   author_root: string;
   staged_paths: Record<string, string>;
   source_bundle: SourceBundle;
   entrypoints: EntrypointSpec[];
   quarantine_preexisting: string[];
+  preparation?: Record<string, {
+    added_dependencies: string[];
+    quarantined: string[];
+    supplied_to: string[];
+    failed_run?: string | null;
+  }>;
   mappings: ExtractionMapping[];
   blockers: Blocker[];
   suggested_blockers?: Blocker[];
@@ -840,8 +846,8 @@ export interface ClaimVerdict {
   figure_attestation: FigureAttestation | null;
 }
 export interface PackageVerdict {
-  schema_version: "2.1";
-  policy: "reprocrowd-verdict/3";
+  schema_version: "2.2";
+  policy: "reprocrowd-verdict/4";
   judged_by?: Judgement | null;
   run_complete: boolean;
   required_scripts: number;
@@ -851,7 +857,7 @@ export interface PackageVerdict {
   package_status: PackageStatus;
   reason: string;
   basis: {
-    policy: "reprocrowd-verdict/3";
+    policy: "reprocrowd-verdict/4";
     compare_policy: string;
     results_schema_sha256: string | null;
     target_set_sha256: string | null;
@@ -956,11 +962,11 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "4";
+  schema_version: "5";
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;
-  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
+  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
   track: PackageTrack | null;
   options: AutomationOptions;
   job: string | null;

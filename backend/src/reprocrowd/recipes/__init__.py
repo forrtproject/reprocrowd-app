@@ -81,10 +81,12 @@ _ALL = (
     Recipe("targets", "linen-lantern", "flat list, one call", _prompt("targets-flat"), "target-llm-output", flat_targets.convert),
     Recipe("targets", "coastal-island", "nested: findings as bundles holding their numbers, tables and figures apart; one call",
            _prompt("targets-nested"), "target-nested-llm-output", nested_targets.convert, derived_from="targets/linen-lantern"),
-    Recipe("actions", "mossy-lantern", "ordered list of steps, one call", _prompt("actions"), "action-llm-output", flat_actions.convert),
+    Recipe("actions", "mossy-lantern", "ordered list of steps, one call", _prompt("actions-mossy-lantern"), "action-llm-output", flat_actions.convert),
+    Recipe("actions", "foggy-linen-hare", "rebuild preparation from the least processed data, one call",
+           _prompt("actions"), "action-llm-output", flat_actions.convert, derived_from="actions/mossy-lantern"),
 )
 RECIPES: dict[str, Recipe] = {r.name: r for r in _ALL}
-DEFAULTS: dict[Task, str] = {"targets": "targets/linen-lantern", "actions": "actions/mossy-lantern"}
+DEFAULTS: dict[Task, str] = {"targets": "targets/linen-lantern", "actions": "actions/foggy-linen-hare"}
 
 #: Where the records of published recipes are, from the backend's root.
 PUBLISHED = Path("src") / "reprocrowd" / "recipes" / "published"

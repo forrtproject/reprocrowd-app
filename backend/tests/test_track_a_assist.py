@@ -9,6 +9,7 @@ import pytest
 
 from reprocrowd import deps, discovery, files, gitrepo, repairs
 from reprocrowd.config import AgentProfile, settings
+from reprocrowd.package import sha256_file
 from test_api import problem
 from test_jobs import wait
 from test_original_code_e2e import cell, claim, confined, py, report, verdict_of, writes  # noqa: F401
@@ -187,6 +188,16 @@ print('done')
 def test_an_agent_that_does_nothing(assist, study, pkg_a):
     res = ok(assist())
     assert res["changed_files"] == [] and res["ports_created"] == [] and res.get("commit_after") is None
+
+
+def test_manual_assistant_drops_previews_after_deselection(confined, assist, study, pkg_a):
+    url, names = study
+    preview = "jobs/data-preview-1.txt"
+    first = assist(f"assert Path({preview!r}).is_file() and {preview!r} in prompt")
+    ok(first)
+    assert first["request"]["data_previews"] == {preview: sha256_file(pkg_a.path(preview))}
+    assert confined.patch(url + "/inputs/" + names["data.dta"], json={"used": False}).status_code == 200
+    ok(assist("assert not list(Path('jobs').glob('data-preview-*.txt')) and 'data-preview-' not in prompt"))
 
 
 def test_settings_from_nothing(confined, assist, pkg_a, tmp_path):

@@ -16,8 +16,8 @@ Status = Literal["match", "within", "deviation", "missing", "figure", "unparsabl
 # no relative tolerance for bounds and likelihood-based criteria.
 # /3: decimal reading of reproduced values; a tie matches either neighbour.
 # /2 (recorded by earlier reports): exact binary value, half-even rounding.
-Policy = Literal["reprocrowd-compare/10", "reprocrowd-compare/9", "reprocrowd-compare/8", "reprocrowd-compare/7", "reprocrowd-compare/6", "reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
-CURRENT_POLICY: Policy = "reprocrowd-compare/10"
+Policy = Literal["reprocrowd-compare/11", "reprocrowd-compare/10", "reprocrowd-compare/9", "reprocrowd-compare/8", "reprocrowd-compare/7", "reprocrowd-compare/6", "reprocrowd-compare/5", "reprocrowd-compare/4", "reprocrowd-compare/3", "reprocrowd-compare/2"]
+CURRENT_POLICY: Policy = "reprocrowd-compare/11"
 RoundingMode = Literal["either_direction_at_ties", "half_even_exact_binary"]
 STATUS_LABEL: dict[str, str] = {
     "match": "✓ match",
@@ -99,7 +99,7 @@ class ComparisonBasis(Model):
 class Comparison(Model):
     """GET …/comparison, and comparison.json written with the report."""
 
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.3"] = "1.3"
     policy: Policy | None = Field(default=None, description="null: an older comparison.json that recorded no policy")
     rounding_mode: RoundingMode | None = None
     basis: ComparisonBasis | None = None

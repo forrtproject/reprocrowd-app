@@ -524,23 +524,29 @@ def decide_suggested_blocker(pkg: Package, index: int, *, expected_spec_sha256: 
         return spec
 
 
-def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False) -> OriginalCodeSpec:
+def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False,
+              available: list[EntrypointSpec] | None = None, failed: dict[str, str] | None = None) -> OriginalCodeSpec:
     """``within_job``: called by the package's own running job (the assistant), which may not freeze the targets."""
-    from . import jobs, repairs
+    from . import data_sources, jobs, repairs
 
     require_track(pkg)
     if not within_job:
         jobs.ensure_idle(pkg)
     with pkg.locked():
+        before = load_spec(pkg)
+        if before and failed is None and available is None and before.entrypoints == spec.entrypoints:
+            # A mapping-only correction must keep the actual launch configuration.
+            failed = {k: v.failed_run for k, v in before.preparation.items() if v.failed_run}
+        spec = data_sources.reset(spec, before)
         staged = staging_map(pkg, spec)
         frozen = load_frozen(pkg)
         known = known_targets(pkg, frozen)
-        before = load_spec(pkg)
         # before anything is written: a refused save doesn't freeze the targets either
         by_id = mapping_targets(pkg, frozen)
         errors = _reference_errors(pkg, spec, staged, known) + _mapping_errors(spec, by_id, before, Passages(pkg))
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
+        spec = data_sources.configure(pkg, spec, staged, available or (), failed or {})
         if frozen is None and known and not within_job:
             frozen = freeze_targets(pkg)
         frozen_sha = target_set_sha256(frozen.results) if frozen else None

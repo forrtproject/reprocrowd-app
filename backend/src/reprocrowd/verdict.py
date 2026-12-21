@@ -1,4 +1,4 @@
-"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/3``).
+"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/4``).
 
 Independent of the exploratory comparison: it compares again, strictly (reported rounding, no tolerance), and takes everything
 else from the backend's own records of the latest run. ``decide_claim`` and ``decide_package`` hold the two decision tables as
@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
-from . import attestations, evidence, extractor, original_code, repairs
+from . import attestations, evidence, extractor, original_code, repairs, versions
 from .compare import (LABEL_NOTE, SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
                       comparison_number, table_direction_notes, target_exponent, cell_differences, unbracket, unchecked_text, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
@@ -80,7 +80,6 @@ class ClaimFacts:
     unverified: tuple[str, str] | None = None
     provenance: str | None = "unmodified_author_code"
     spec_changing_patch: bool = False
-    shipped_intermediate: bool = False
     different: str | None = None
     figure: str | None = None  # figure targets: pending, match, mismatch
     row: str | None = "match"  # the strict comparison's status; tables: without missing cells
@@ -112,8 +111,6 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return blocked(3, f.row or "missing", "The output holds no comparable value.")
     if f.spec_changing_patch:
         return Decision("different_specification", 4, "A patch upstream of this value changes the estimator or data filter.")
-    if f.shipped_intermediate:
-        return Decision("different_specification", 4, "The value depends on an intermediate file shipped by the authors.")
     if f.different:
         return Decision("different_specification", 5, f"Computed differently from the paper: {f.different}")
     if f.provenance not in _VALID_PROVENANCE:
@@ -266,6 +263,8 @@ def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     exponent = target_exponent(t)
     if (outcome := coarse_outcome(t, out, exponent)) and outcome[0] == "within_rounding":
         return "rounded"
+    if _is_bound(out.value):  # Called only for a match, so the bound implies the paper's.
+        return "bound_satisfied"
     value = reproduced_decimal(out.value)
     if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
         value = _as_percent(value)
@@ -290,7 +289,7 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
             wrong |= cell.status in ("deviation", "within") and cell.reason != LABEL_NOTE
             if cell.parts:
                 if cell.status == "match":
-                    numeric.extend(numeric_basis(parse_printed(p.printed).value, reproduced_decimal(p.reproduced),
+                    numeric.extend(numeric_basis(parse_printed(p.printed).value, parse_printed(p.reproduced).value,
                                                  p.comparator or "=", p.quantum) for p in cell.parts)
                 continue
             if cell.printed is None:
@@ -300,9 +299,10 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
             if cell.status in ("missing", "unparsable"):
                 continue
             raw = unbracket(rep[i - row_off][j - col_off])
-            if _is_bound(raw):
-                missing = True
-            elif cell.status == "match":
+            if cell.status == "match":
+                if _is_bound(raw):
+                    numeric.append("bound_satisfied")
+                    continue
                 p = parse_printed(cell.printed, cell.comparator)
                 value = reproduced_decimal(raw)
                 if layout and (address := layout.address(i - row_off, j - col_off)) and address.reversed_contrast:
@@ -625,8 +625,8 @@ def _unverified_value(c: _Context, t: Target) -> tuple[str, str] | None:
         return "missing", NOTHING_COMPARED
     if row is None or out is None or row.status == "missing":
         return "missing", "The output holds no value."
-    if t.type == "number" and _is_bound(out.value):
-        return "bound_in_output", "The output gives a bound or an approximation, not a value."
+    if t.type == "number" and _is_bound(out.value) and row.status != "match":
+        return "bound_in_output", "The output bound or approximation cannot establish the reported result."
     if t.type == "number" and unit_ambiguous(t, out):
         return "unparsable", row.note or "The output can't be compared."
     if t.type == "number" and (problem := undecided(t, out, target_exponent(t))):
@@ -665,7 +665,6 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     unverified, mapped = _unverified(c, t)
     facts = ClaimFacts(blocker=blocker, unverified=unverified, provenance=provenance,
                        spec_changing_patch=spec_changing,
-                       shipped_intermediate=bool(m and m.uses_shipped_intermediate),
                        different=(m.specification_note or "no reason recorded") if m and m.specification_status == "different" else None,
                        row=row.status if row else None, basis=None)
     attestation, bound = None, False
@@ -763,6 +762,10 @@ def _read(read, errors: list[str]):
 def evaluate(pkg: Package) -> PackageVerdict:
     """The verdict on the package as it is now. Writes nothing."""
     with pkg.locked():
+        # Older setups lack preparation records. Leave historical grades in their saved reports.
+        version = versions.ensure_readable(pkg.root)
+        if any(f.schema_name in {original_code.RESOURCE, RESOURCE} for f in version.files):
+            raise versions.refusal(version)
         return _evaluate(pkg)
 
 

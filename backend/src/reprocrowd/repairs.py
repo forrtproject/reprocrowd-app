@@ -346,7 +346,7 @@ def _checked(pkg: Package, *, target_file: str, edits: list[LineEdit], category:
     if target_input is not None:
         target = next((r for r in used_inputs(pkg.load()) if r.name == target_input), None)
         if target is None or not pkg.path(target.path).is_file():
-            raise invalid("invalid_reference", f"no used input {target_input!r}")
+            raise invalid("invalid_reference", f"no used input {target_input!r}. Give the input's resource name or its package path.")
     if not output_changing and category not in MECHANICAL:
         raise _requires(f"a {category} patch can change results")
     if category == "path_portability" and not output_changing:
@@ -413,6 +413,8 @@ def propose_repair(pkg: Package, data: dict[str, Any], *, automated: bool = Fals
                 "created_at": now(), "file_sha256": zero, "bundle_fingerprint": zero, "resulting_sha256": zero, "plan_fingerprint": zero})
         except ValidationError as e:
             raise invalid("schema_invalid", "invalid repair", {"errors": pydantic_errors(e)})
+        if p.target_input_resource and (named := next((r.name for r in used_inputs(pkg.load()) if r.path == p.target_input_resource), None)):
+            p = p.model_copy(update={"target_input_resource": named})  # a package path is as exact as the name; store the name
         if category == "output_dir_creation" and p.working_dir == "." and not output_changing:
             dirs = _working_dirs(pkg, p.target_file)
             if len(dirs) == 1:

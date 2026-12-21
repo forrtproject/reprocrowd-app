@@ -480,6 +480,14 @@ def test_discover_python(client, pkg_a, tmp_path):
     assert [h.file for h in r.hazards if h.rule == "unparsed_script"] == [I + "broken.py"]
 
 
+def test_discovery_keeps_an_input_updated_in_place(client, pkg_a, tmp_path):
+    add_inputs(client, pkg_a, tmp_path, {
+        "prepare.py": 'from pathlib import Path\np = Path("raw.csv")\np.write_text(p.read_text().strip())',
+        "raw.csv": "x\n1\n",
+    })
+    assert not discovery.discover(pkg_a, FakeProbe()).preexisting_outputs
+
+
 def test_discover_python_package_imports(client, pkg_a, tmp_path):
     add_inputs(client, pkg_a, tmp_path, {
         "main.py": "import pkg.nested.tools as tools\nfrom pkg import stats, CONSTANT\nfrom pkg.stats import mean\n",
@@ -631,6 +639,17 @@ def test_path_portability_accepted(rep, file, line, text, resource, kw):
     assert r.status_code == 201, r.text
     p = r.json()
     assert p["output_changing"] is False and p["status"] == "approved" and p["attested_by"] == repairs.AUTO_ATTESTER and p["target_input_sha256"].startswith("sha256:")
+
+
+def test_path_portability_names_the_input_by_its_package_path(rep):
+    client, url, names, pkg = rep
+    r = client.post(url, json={"target_file": "inputs/proj/main.R", "category": "path_portability", "rationale": "absolute path",
+                               "edits": [edit_line(pkg, "main.R", 3, GOOD)], "target_input_resource": "inputs/proj/data/survey.csv"})
+    assert r.status_code == 201, r.text
+    assert r.json()["target_input_resource"] == names["data/survey.csv"] and r.json()["status"] == "approved"
+    wrong = client.post(url, json={"target_file": "inputs/proj/main.R", "category": "path_portability", "rationale": "absolute path",
+                                   "edits": [edit_line(pkg, "main.R", 3, GOOD)], "target_input_resource": "inputs/proj/data/none.csv"})
+    assert wrong.status_code == 422 and wrong.json()["code"] == "invalid_reference" and "resource name or its package path" in wrong.json()["detail"]
 
 
 @pytest.mark.parametrize("file,line,text,resource,kw", [

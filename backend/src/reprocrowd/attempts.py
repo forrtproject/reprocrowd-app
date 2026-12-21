@@ -26,6 +26,7 @@ from .schemas.common import now
 from .schemas.manifest import OtherMeta
 
 FILE = "attempts.json"
+CORRECTION = "jobs/blind/correction.txt"  # its digest in blinding.provided identifies the pre-reveal correction
 COPIES = "jobs/attempts"  # local copies of each attempt's code, for the next attempt's diff
 DIFF_LIMIT = 200_000
 RESULTS = "outputs/results.json"
@@ -68,6 +69,10 @@ def _new_file(pkg: Package, ignore: str | None = None) -> AttemptsFile:
 def _agent_jobs(a: Attempt) -> list[AgentJob]:
     """The agent jobs that started (one that failed to start never touched the code)."""
     return [j for j in a.agent_jobs if j.status != "not_started"]
+
+
+def is_correction(job: AgentJob) -> bool:
+    return any(f.path == CORRECTION for f in job.blinding.provided)
 
 
 def _blinding_status(a: Attempt, f: AttemptsFile) -> str:

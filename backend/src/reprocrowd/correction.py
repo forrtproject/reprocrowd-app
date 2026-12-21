@@ -1,0 +1,144 @@
+"""One editing turn based only on what the blinded analysis failed to compute."""
+from __future__ import annotations
+
+import re
+
+from pydantic import ValidationError
+
+from . import evidence
+from .compare import figure_problem, unbracket
+from .numbers import parse_printed, reproduced_decimal
+from .package import Package
+from .schemas.exports import OutputResult, ReproducedOutput
+from .schemas.jobs import Job, RunResult
+from .table_layout import combined_tokens
+
+# The prompt requests an explicit marker. Also recognise plain explanations from existing scripts.
+_UNAVAILABLE = re.compile(r"^data_unavailable:|\b(?:data|inputs?|dataset) (?:are |is |were )?(?:not (?:available|provided|shared)|"
+                          r"unavailable|(?:do|does) not (?:include|contain))\b|\bnot (?:in|provided in) the (?:supplied |available )?(?:data|inputs?)\b", re.I)
+_STEP_ERROR = re.compile(r"^(?:STEP_ERROR:|(?:step\s+)?[A-Z]\d+\s*[:\-]?\s*(?:failed|error)\b)", re.I | re.M)
+_LIMIT = 32_768
+
+# Neither the ordinary numeric scan nor string substitution can safely blind arbitrary script output.
+# Persist codes for each repeat. Only these messages and already blinded target ids go to the editor.
+_MESSAGES = {
+    "interval": "Omit the interval and compute the unrounded value",
+    "figure": "Missing, empty or invalid figure file",
+    "table": "Empty or incomplete table",
+    "bound": "Replace table bounds or approximations with measured values",
+    "missing": "No value",
+    "number": "Needs an unrounded number",
+    "schema": "Check outputs/results.json against the required format",
+    "unreadable": "Missing or unreadable outputs/results.json",
+    "unknown": "Remove unknown result IDs",
+    "duplicate": "Duplicate result",
+    "step": "Step error",
+    "omitted": "Omitted targets",
+}
+_EXCEPTIONS = {"KeyError", "IndexError", "NameError", "TypeError", "ValueError", "AttributeError", "FileNotFoundError",
+               "ModuleNotFoundError", "ZeroDivisionError", "SyntaxError", "RuntimeError", "PermissionError"}
+_ERROR_LINE = re.compile(r"^(?:STEP_ERROR:\s*)?(\w+Error)(?::|$)", re.M)
+
+
+def _exceptions(text: str) -> set[str]:
+    return _EXCEPTIONS.intersection(_ERROR_LINE.findall(text))
+
+
+def _non_measured(value: str) -> bool:
+    for token in combined_tokens(value) or [unbracket(value)]:
+        try:
+            if parse_printed(token).comparator not in (None, "="):
+                return True
+        except ValueError:  # text cells are allowed
+            pass
+    return False
+
+
+def _problem(pkg: Package, kind: str, row: OutputResult, layout: list[list[str | None]]) -> str | None:
+    if row.interval is not None:
+        return "interval"
+    if kind == "figure":
+        return "figure" if not row.file or figure_problem(pkg.root, row.file) else None
+    if kind == "table":
+        if not row.table or not any(row.table):
+            return "table"
+        for i, line in enumerate(layout):
+            for j, slot in enumerate(line):
+                if slot is not None and not slot.strip():
+                    continue
+                if i >= len(row.table) or j >= len(row.table[i]):
+                    return "table"
+                value = row.table[i][j]
+                if value is None or not str(value).strip():
+                    return "table"
+                if isinstance(value, str) and _non_measured(value):
+                    return "bound"
+    elif row.value is None or row.value == "":
+        return "missing"
+    elif kind == "number":
+        try:
+            reproduced_decimal(row.value)
+        except ValueError:
+            return "number"
+    return None
+
+
+def problems(pkg: Package, kinds: dict[str, str], layouts: dict[str, list[list[str | None]]]) -> dict[str, list[str]]:
+    """Inspect one repeat while its files exist. Never use comparison rows or comparison-based validation messages."""
+    try:
+        output = ReproducedOutput.model_validate(pkg.read_json("outputs/results.json"))
+    except ValidationError:
+        return {"schema": []}
+    except (OSError, ValueError):
+        return {"unreadable": []}
+    issues: dict[str, list[str]] = {}
+    remaining = set(kinds)
+    for row in output.results:
+        if row.id not in kinds:
+            issues["unknown"] = []
+            continue
+        if row.id not in remaining:
+            issues.setdefault("duplicate", []).append(row.id)
+            continue
+        remaining.remove(row.id)
+        note = (row.note or "").strip()
+        problem = _problem(pkg, kinds[row.id], row, layouts.get(row.id, []))
+        if (problem or _STEP_ERROR.search(note)) and not _UNAVAILABLE.search(note):
+            issues.setdefault(problem or "step", []).append(row.id)
+            for error in sorted(_exceptions(note)):
+                issues.setdefault(error, []).append(row.id)
+    if remaining:
+        issues["omitted"] = sorted(remaining)
+    return issues
+
+
+def feedback(pkg: Package, job: Job, target_ids: set[str]) -> str | None:
+    """Return only structured facts, including on resume. The verified log combines both streams and repeats."""
+    res = job.result
+    if not isinstance(res, RunResult) or job.status not in ("failed", "timeout", "succeeded"):
+        return None
+    lines = []
+    diagnostics = f"jobs/{job.id}/problems.json"
+    if pkg.path(diagnostics).is_file():
+        for label, issues in zip(("First", "Second"), pkg.read_json(diagnostics)):
+            for code, ids in issues.items():
+                message = _MESSAGES.get(code) or (code if code in _EXCEPTIONS else None)
+                if message:
+                    known = ", ".join(t for t in ids if t in target_ids)
+                    lines.append(f"{label} run: {message}" + (f": {known}" if known else ""))
+    errors = set()
+    if res.log_sha256 and evidence.digest(pkg, job.stdout) == res.log_sha256:
+        with pkg.path(job.stdout).open("rb") as stream:
+            # Even an early error followed by a verbose second run matters.
+            for raw in iter(lambda: stream.readline(_LIMIT), b""):
+                line = raw.decode(errors="replace")
+                if _STEP_ERROR.search(line):
+                    errors.add("Step error")
+                errors.update(_exceptions(line))
+        errors.update(h.kind for h in res.failure_hints)
+    if job.status == "succeeded" and not lines and "Step error" not in errors:
+        return None
+    if errors:
+        lines.append("Run log: " + ", ".join(sorted(errors)))
+    text = "\n".join([f"Run {job.status}", *lines])
+    return text if len(text) <= _LIMIT else text[:_LIMIT] + "\n[truncated]"
