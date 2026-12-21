@@ -372,6 +372,7 @@ class _Pass:
         if not any(need.values()):
             return
         self.attempted.update((lang, n) for lang, names in need.items() for n in names)
+        # exactly what the consent named, not a new scan that could have grown since
         job = self.start_job("dependencies", lambda: deps.start(self.pkg, r=need["r"], python=need["python"]))
         self.check_cancel()
         if job.status != "succeeded":
