@@ -23,9 +23,10 @@ Sharing (Zenodo, GitHub pilots, the package database) isn't offered here; use th
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import os
+import threading
 import time
 from functools import wraps
 from pathlib import Path
@@ -212,6 +213,19 @@ class Workspace:
             raise invalid("request_invalid", "Opt in with checks=['descriptive'] to run the model assessment.")
         requested = papers.selection(checks if checks is not None else [k for k in paper.selected or () if k != "descriptive"])
 
+        stop = threading.Event()
+
+        def wait_package(pkg: PackageHandle) -> AutomationState | None:
+            while (state := pkg.automation()) is not None and state.status == "running":
+                if stop.is_set():
+                    try:
+                        pkg.cancel_automation()
+                    except ApiError:
+                        pass
+                    return pkg.automation()
+                stop.wait(0.1)
+            return state
+
         def run_check(kind: BadgeKind) -> dict:
             record = paper.packages[papers.CHECKS[kind]]
             if not record:
@@ -232,7 +246,7 @@ class Workspace:
                     return {"status": "current", "report": record.report}
                 else:
                     pkg.automate(mode=mode, allow_execution=allow_execution, **options)
-                state = pkg.wait_for_automation()
+                state = wait_package(pkg)
                 return state.model_dump(mode="json") if state else {"status": "discarded"}
             except ApiError as e:
                 return {"status": "error", "problem": {"code": e.code, "detail": e.message}}
@@ -242,13 +256,31 @@ class Workspace:
         outcomes: dict[BadgeKind, dict] = {}
         if track_a and track_b:
             def run_lane(lane: list[BadgeKind]) -> list[tuple[BadgeKind, dict]]:
-                return [(kind, run_check(kind)) for kind in lane]
+                lane_out: list[tuple[BadgeKind, dict]] = []
+                for kind in lane:
+                    if stop.is_set():
+                        break
+                    lane_out.append((kind, run_check(kind)))
+                return lane_out
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
                 fa = pool.submit(copy_context().run, run_lane, track_a)
                 fb = pool.submit(copy_context().run, run_lane, track_b)
+                pending = {fa, fb}
+                while pending:
+                    done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        if fut.exception() is not None:
+                            stop.set()
+                            fut.result()
                 for kind, outcome in [*fa.result(), *fb.result()]:
                     outcomes[kind] = outcome
+            except BaseException:
+                stop.set()
+                raise
+            finally:
+                pool.shutdown(wait=not stop.is_set(), cancel_futures=stop.is_set())
         else:
             for kind in requested:
                 outcomes[kind] = run_check(kind)

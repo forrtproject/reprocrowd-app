@@ -12,6 +12,7 @@ symlinks out of ROOT are refused). The messages are MCP's newline-delimited JSON
 from __future__ import annotations
 
 from collections import OrderedDict
+import io
 import json
 import os
 import re
@@ -23,7 +24,8 @@ MAX_SEARCH_BYTES = 5_000_000  # files larger than this are not searched
 MAX_ENTRIES = 500
 MAX_PDF_TEXT_BYTES = 8 * 1024**2
 _PDF_CACHE_MAX = 8
-_PDF_CACHE: OrderedDict[tuple[str, int, int], list[str]] = OrderedDict()
+_PDF_CACHE_MAX_BYTES = 32 * 1024**2
+_PDF_CACHE: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
 SKIP = {".git", ".reprocrowd", "__pycache__", "node_modules", ".venv"}
 
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
@@ -90,13 +92,21 @@ def patch_script(root: Path, master: str, path: str, old_text: str, new_text: st
         raise Refused(f"{path!r} does not exist; use write_script to create it")
     if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
         raise Refused("expected non-empty old_text and string new_text")
-    current = dest.read_text(encoding="utf-8")
-    count = current.count(old_text)
+    with dest.open("r", encoding="utf-8", newline="") as f:
+        current = f.read()
+    nl = "\r\n" if "\r\n" in current else "\n" if "\n" in current else "\r" if "\r" in current else "\n"
+    old_norm = old_text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", nl)
+    new_norm = new_text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", nl)
+    if current.count(old_norm) > 0:
+        match_old, match_new = old_norm, new_norm
+    else:
+        match_old, match_new = old_text, new_text
+    count = current.count(match_old)
     if count == 0:
         raise Refused(f"old_text was not found in {path}")
     if count > 1:
         raise Refused(f"old_text matched {count} places in {path}; include more context so it matches once")
-    updated = current.replace(old_text, new_text, 1)
+    updated = current.replace(match_old, match_new, 1)
     if not updated.strip() or len(updated.encode("utf-8")) > 2_000_000:
         raise Refused("expected a non-empty script up to 2 MB")
     from .package import atomic_write
@@ -126,8 +136,8 @@ def files(root: Path, base: Path):
                 yield p, p.relative_to(root).as_posix()
 
 
-def _pdf_text(path: Path) -> list[str]:
-    """Extract PDF text in an isolated subprocess once and cache by (resolved path, mtime_ns, size)."""
+def _pdf_text(path: Path) -> bytes:
+    """Extract PDF text in an isolated subprocess once and cache compact UTF-8 bytes by (resolved path, mtime_ns, size)."""
     st = path.stat()
     if st.st_size > 32 * 1024**2:
         raise Refused("PDF text extraction requires a file no larger than 32 MiB")
@@ -145,17 +155,22 @@ def _pdf_text(path: Path) -> list[str]:
         raise Refused("PDF text extraction timed out") from None
     if proc.returncode:
         raise Refused("PDF could not be read within the extraction limits")
-    lines = proc.stdout.decode("utf-8").splitlines(keepends=True)
-    _PDF_CACHE[key] = lines
-    while len(_PDF_CACHE) > _PDF_CACHE_MAX:
-        _PDF_CACHE.popitem(last=False)
-    return lines
+    data = proc.stdout
+    if len(data) <= _PDF_CACHE_MAX_BYTES:
+        _PDF_CACHE[key] = data
+        _PDF_CACHE.move_to_end(key)
+        total = sum(len(v) for v in _PDF_CACHE.values())
+        while len(_PDF_CACHE) > _PDF_CACHE_MAX or total > _PDF_CACHE_MAX_BYTES:
+            _, evicted = _PDF_CACHE.popitem(last=False)
+            total -= len(evicted)
+    return data
 
 
 def read(path: Path, offset: int | None, limit: int | None) -> str:
     start = (offset or 1) - 1
     if path.suffix.lower() == ".pdf":
-        return _bounded(_pdf_text(path), start, limit)
+        with io.TextIOWrapper(io.BytesIO(_pdf_text(path)), encoding="utf-8", errors="replace", newline="\n") as f:
+            return _bounded(f, start, limit)
     with path.open(encoding="utf-8", errors="replace") as f:
         return _bounded(f, start, limit)
 

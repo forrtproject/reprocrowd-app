@@ -6,7 +6,7 @@ token: --token / $REPROCROWD_TOKEN.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 import json
 import math
@@ -954,18 +954,26 @@ app.add_typer(auto, name="automation")
 AUTO_EXIT = {"completed": 0, "paused": 3, "running": 4}
 
 
-def _auto_wait(pkg: str, state: dict) -> dict:
+def _auto_wait(pkg: str, state: dict, *, stop: threading.Event | None = None) -> dict:
     """Print stage changes to stderr until the pass stops running."""
     seen = None
     try:
         while state and state["status"] == "running":
+            if stop is not None and stop.is_set():
+                raise KeyboardInterrupt
             mark = (state["stage"], state.get("job"))
             if mark != seen:
                 seen = mark
                 typer.echo(f"… {state['stage']}" + (f" (job {state['job']}: rc job events {pkg} {state['job']} --follow)" if state.get("job") else ""), err=True)
-            time.sleep(1)
+            if stop is not None:
+                if stop.wait(1):
+                    raise KeyboardInterrupt
+            else:
+                time.sleep(1)
             state = call("GET", f"/packages/{pkg}/automation")
     except KeyboardInterrupt:
+        if stop is not None:
+            raise
         typer.echo(f"\ndetached; the workflow keeps running in the service (rc automation status {pkg}; rc automation cancel {pkg})", err=True)
         raise typer.Exit(130)
     return state
@@ -1006,12 +1014,14 @@ def _consent_asked(state: dict) -> bool:
         return typer.confirm("Run it now?", default=False, err=True)
 
 
-def _auto_drive(pkg: str, body: dict, state: dict | None = None) -> dict | None:
+def _auto_drive(pkg: str, body: dict, state: dict | None = None, *, stop: threading.Event | None = None) -> dict | None:
     """Submit a pass (or follow the running ``state``) until it stops, asking for consent in a terminal; the final state
     (None if its record was discarded meanwhile)."""
     body = {k: v for k, v in body.items() if v is not None}
     state = state or call("POST", f"/packages/{pkg}/automation", body)
-    while _consent_asked(state := _auto_wait(pkg, state)):
+    while _consent_asked(state := _auto_wait(pkg, state, stop=stop)):
+        if stop is not None and stop.is_set():
+            raise KeyboardInterrupt
         state = call("POST", f"/packages/{pkg}/automation", body | {"action": "resume", "allow_execution": True})
     return state
 
@@ -1163,19 +1173,19 @@ def paper_input(path: str, file: str, role: Optional[str] = typer.Option(None, h
 _PAPER_EXIT = {"completed": 0, "current": 0, "paused": 3}
 
 
-def _paper_track(pid: str, current: dict | None, body: dict) -> dict:
+def _paper_track(pid: str, current: dict | None, body: dict, *, stop: threading.Event | None = None) -> dict:
     """One track's automated workflow: wait for a running pass, resume a stopped one, otherwise start one unless the
     recorded result is current."""
     try:
         state = call("GET", f"/packages/{pid}/automation")
         if state and state["status"] == "running":
-            state = _auto_drive(pid, body | {"action": "resume", "mode": None}, state)
+            state = _auto_drive(pid, body | {"action": "resume", "mode": None}, state, stop=stop)
         elif state and state["status"] in ("paused", "failed", "cancelled", "interrupted"):
-            state = _auto_drive(pid, body | {"action": "resume", "mode": None})
+            state = _auto_drive(pid, body | {"action": "resume", "mode": None}, stop=stop)
         elif current and current["current"]:
             return {"package": pid, "status": "current", "report": current["report"]}
         else:
-            state = _auto_drive(pid, body | {"action": "start"})
+            state = _auto_drive(pid, body | {"action": "start"}, stop=stop)
     except ProblemExit as e:
         return {"package": pid, "status": "error", "problem": e.problem}
     if state is None:
@@ -1210,29 +1220,52 @@ def _paper_run(path: str, body: dict, tracks: tuple[str, ...] | None, descriptiv
     track_a = [t for t in tracks if t == "original_code"]
     track_b = [t for t in tracks if t == "recreation"]
 
-    def run_track_a() -> dict[str, dict]:
+    def run_track_a(stop: threading.Event | None = None) -> dict[str, dict]:
         lane: dict[str, dict] = {}
         if track_a:
             current = paper["packages"].get("original_code")
-            lane["computational"] = _paper_track(current["id"], current, body) if current else {"status": "missing", "detail": "no registered original_code package"}
-        if descriptive:
+            if current:
+                lane["computational"] = _paper_track(current["id"], current, body, stop=stop) if stop is not None else _paper_track(current["id"], current, body)
+            else:
+                lane["computational"] = {"status": "missing", "detail": "no registered original_code package"}
+        if descriptive and not (stop is not None and stop.is_set()):
             a = paper["packages"].get("original_code")
             lane["descriptive"] = _paper_descriptive(a["id"], a, profile, model) if a else {"status": "missing", "detail": "no registered original_code package"}
         return lane
 
-    def run_track_b() -> dict[str, dict]:
+    def run_track_b(stop: threading.Event | None = None) -> dict[str, dict]:
         if not track_b:
             return {}
         current = paper["packages"].get("recreation")
-        return {"recreation": _paper_track(current["id"], current, body) if current else {"status": "missing", "detail": "no registered recreation package"}}
+        if current:
+            return {"recreation": _paper_track(current["id"], current, body, stop=stop) if stop is not None else _paper_track(current["id"], current, body)}
+        return {"recreation": {"status": "missing", "detail": "no registered recreation package"}}
 
     has_a = bool(track_a or descriptive)
     has_b = bool(track_b)
     if has_a and has_b:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fa = pool.submit(run_track_a)
-            fb = pool.submit(run_track_b)
+        stop = threading.Event()
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            fa = pool.submit(run_track_a, stop)
+            fb = pool.submit(run_track_b, stop)
+            pending = {fa, fb}
+            while pending:
+                done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    if fut.exception() is not None:
+                        stop.set()
+                        fut.result()
             res_a, res_b = fa.result(), fb.result()
+        except KeyboardInterrupt:
+            stop.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            pids = [paper["packages"][t]["id"] for t in ("original_code", "recreation") if paper["packages"].get(t)]
+            cmds = "; ".join(f"rc automation status {pid}" for pid in pids)
+            typer.echo(f"\ndetached; workflows keep running in the service ({cmds})", err=True)
+            raise typer.Exit(130)
+        finally:
+            pool.shutdown(wait=not stop.is_set(), cancel_futures=stop.is_set())
     else:
         res_a = run_track_a() if has_a else {}
         res_b = run_track_b() if has_b else {}

@@ -204,4 +204,54 @@ def test_pdf_pagination_caches_extraction_by_stat(tmp_path, monkeypatch):
     pdf.write_bytes(b"%PDF-1.4 updated content")
     m.read(pdf, offset=1, limit=2)
     assert spawns == 2
+    # Cache stores compact UTF-8 bytes rather than list[str] line objects.
+    assert all(isinstance(v, bytes) for v in m._PDF_CACHE.values())
+
+
+def test_patch_script_preserves_crlf_line_endings(tmp_path):
+    script = tmp_path / "analysis.py"
+    script.write_bytes(b"x = 1\r\ny = 2\r\nz = 3\r\n")
+
+    def patch(old_text, new_text):
+        args = {"name": "patch_script", "arguments": {"path": "analysis.py", "old_text": old_text, "new_text": new_text}}
+        r = handle(tmp_path, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": args}, "analysis.py")["result"]
+        return r["content"][0]["text"], r.get("isError", False)
+
+    # Multi-line patch passed with LF newlines matches CRLF file and preserves CRLF everywhere.
+    text, err = patch("x = 1\ny = 2", "x = 10\ny = 20")
+    assert not err and text == "Patched analysis.py"
+    assert script.read_bytes() == b"x = 10\r\ny = 20\r\nz = 3\r\n"
+
+    # Single-line edit also preserves CRLF endings across the whole file.
+    text, err = patch("z = 3", "z = 30")
+    assert not err
+    assert script.read_bytes() == b"x = 10\r\ny = 20\r\nz = 30\r\n"
+
+
+def test_pdf_cache_enforces_total_byte_cap(tmp_path, monkeypatch):
+    import os
+    import pytest
+    import reprocrowd.mcp_files as m
+
+    if os.name != "posix":
+        pytest.skip("PDF subprocess extraction is POSIX-only")
+
+    m._PDF_CACHE.clear()
+    monkeypatch.setattr(m, "_PDF_CACHE_MAX_BYTES", 200)
+    monkeypatch.setattr(m, "_PDF_CACHE_MAX", 8)
+    pdfs = []
+    for i in range(3):
+        p = tmp_path / f"p{i}.pdf"
+        p.write_bytes(f"%PDF-1.4 #{i}".encode())
+        pdfs.append(p)
+
+    class FakeProc:
+        returncode = 0
+        stdout = (b"a" * 89 + b"\n")  # 90 bytes each -> at most 2 fit in 200 bytes
+
+    monkeypatch.setattr("subprocess.run", lambda argv, **kw: FakeProc())
+    for p in pdfs:
+        m.read(p, offset=1, limit=1)
+    assert len(m._PDF_CACHE) == 2
+    assert sum(len(v) for v in m._PDF_CACHE.values()) <= 200
 

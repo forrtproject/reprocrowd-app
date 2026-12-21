@@ -7,6 +7,8 @@ markers are counted.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 from typing import Any, NamedTuple
 
@@ -69,19 +71,43 @@ def _prompt_suffix(pkg: Package, tpl: Template, argv: list[str], *, allow_exec: 
     return suffix
 
 
+def _safe_inline_master(pkg: Package, rel: str) -> str:
+    """Read the master script for inlining only when it is a regular unlinked file inside pkg.root."""
+    root = pkg.root.resolve()
+    master_path = pkg.path(rel)
+    if not master_path.is_relative_to(pkg.root):
+        return ""
+    for part in (master_path, *master_path.parents):
+        if part == pkg.root or not part.is_relative_to(pkg.root):
+            break
+        if part.is_symlink() or os.path.isjunction(part):
+            return ""
+    try:
+        st = master_path.lstat()
+    except OSError:
+        return ""
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        return ""
+    if not master_path.resolve().is_relative_to(root):
+        return ""
+    try:
+        return master_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def _inline_blind_context(pkg: Package, tpl: Template, previews: dict[str, str], extra: dict[str, str],
                           *, include_master: bool) -> tuple[dict[str, Any], str] | None:
     """Build compact inline blinded targets, previews, and master script when they fit within INLINE_CONTEXT_BUDGET."""
     view = blinding.BlindView(pkg)
     targets_json = json.dumps(view.blind_targets(), separators=(",", ":"), ensure_ascii=False)
     redacted_previews = [(dest, previews[dest], view.redact(extra[dest])) for dest in previews if dest in extra]
-    master_path = pkg.path(tpl.master)
-    master_text = master_path.read_text(encoding="utf-8", errors="replace") if master_path.is_file() else ""
-    total = len(master_text) + len(targets_json) + sum(len(text) for _, _, text in redacted_previews)
+    master_text = _safe_inline_master(pkg, tpl.master) if include_master else ""
+    # Only inline tpl.master if it contains no distinctive withheld value (file-level leaks stay recorded as partial).
+    master_inlined = master_text if (master_text and not view.redact.find(master_text)) else None
+    total = len(targets_json) + sum(len(text) for _, _, text in redacted_previews) + (len(master_inlined) if master_inlined else 0)
     if total > INLINE_CONTEXT_BUDGET:
         return None
-    # Only inline tpl.master if it contains no distinctive withheld value (file-level leaks stay recorded as partial).
-    master_inlined = master_text if (include_master and master_text and not view.redact.find(master_text)) else None
     written_parts = [targets_json, *(text for _, _, text in redacted_previews)]
     if master_inlined:
         written_parts.append(master_inlined)

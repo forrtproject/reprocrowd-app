@@ -5,7 +5,9 @@ Goal: implement the analysis so that running `{{ tpl.command }}` from the packag
 {% if blind %}
 This is the first, blinded attempt. The values the paper reports are withheld from you, so there is nothing to compare against yet. The app compares the results with the paper only after this attempt is frozen.
 {% if inline_context %}
-The blinded targets{% if inline_context.previews %} and data previews{% endif %}{% if inline_context.master %} and current {{ tpl.master }}{% endif %} are already included inline below — do not spend turns reading {{ blind_files.targets }}, {{ blind_files.plan }}, or jobs/data-preview-*.txt separately. Only read {{ blind_files.paper }} or raw study data files if you need more detail.
+{%- set inlined_desc = ['blinded targets'] + (['data previews'] if inline_context.previews else []) + (['current ' ~ tpl.master] if inline_context.master else []) -%}
+{%- set inlined_paths = [blind_files.targets] + (['jobs/data-preview-*.txt'] if inline_context.previews else []) + ([tpl.master] if inline_context.master else []) -%}
+The {{ inlined_desc[0] }}{% if inlined_desc|length == 2 %} and {{ inlined_desc[1] }}{% elif inlined_desc|length == 3 %}, {{ inlined_desc[1] }}, and {{ inlined_desc[2] }}{% endif %} are already included inline below — do not spend turns reading {{ inlined_paths[0] }}{% if inlined_paths|length == 2 %} or {{ inlined_paths[1] }}{% elif inlined_paths|length == 3 %}, {{ inlined_paths[1] }}, or {{ inlined_paths[2] }}{% endif %} separately. Read {{ blind_files.plan }}, {{ blind_files.paper }}, or raw study data files as needed.
 {% endif %}
 
 Read first:

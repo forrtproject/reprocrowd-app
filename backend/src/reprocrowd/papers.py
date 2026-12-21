@@ -304,7 +304,10 @@ def copy_matching_targets(pkg: Package, extraction: str) -> bool:
 
         copied = TargetsFile(manual=copied_manual, llm_runs=copied_runs, bundles=copied_bundles)
         cur._mark_issued(copied)
-        if not cur._effective_of(copied, include_disabled=False):
+        expected_ids = {item.id for item, _ in effective}
+        copied_effective = cur._effective_of(copied, include_disabled=False)
+        copied_ids = {item.id for item, _ in copied_effective}
+        if not copied_effective or copied_ids != expected_ids:
             return False
 
     with pkg.locked():
