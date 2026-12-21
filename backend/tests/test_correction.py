@@ -124,20 +124,20 @@ def test_absent_data_and_disagreement_do_not_trigger_correction(client, tmp_path
     assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == 1
 
 
-def test_readable_withheld_value_skips_correction_and_reports(client, tmp_path):
+def test_readable_withheld_value_skips_correction_and_stops(client, tmp_path):
     url = setup(client, tmp_path, "null")
     (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
-    post(client, url, action="start", allow_execution=True, max_revisions=0)
+    post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
-    assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
+    assert (state["status"], state["problem"]["code"]) == ("failed", "run_failed"), state
+    assert "T001" in state["problem"]["detail"] and "an error instead of a value" in state["problem"]["detail"]
     assert any("Skipped the correction" in w for w in state["warnings"])
     assert "512.4" not in str(state["warnings"])
-    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")]
     first, = client.get(url + "/attempts").json()["record"]["attempts"]
     agent, = first["agent_jobs"]
-    assert first["frozen"] and any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"])
-    assert (tmp_path / "pkg/comparison.json").is_file()
-    assert "one turn to correct the script" not in (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
+    assert any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"])
+    assert not (tmp_path / "pkg/report.html").exists()
 
 
 @pytest.mark.parametrize("mode", ["wrong", "null"])
@@ -174,6 +174,44 @@ def test_table_diagnostics_use_only_blinded_positions(tmp_path, row, missing):
     assert bool(notes) == missing and "314.159" not in str(notes)
 
 
+@pytest.mark.parametrize("table,code", [
+    ([["", ""], [None, " "]], "empty_table"),  # rows, but no cell holds anything
+    ([["Group", "M", "SD"], ["A", None, ""]], "empty_table"),  # labels only: no value slot holds a value
+    ([["Group", "M", "SD"], ["A", 1.5, None]], "blank_cells"),  # the paper's layout with a value left out
+    ([["A", 1.5, 0.2]], "table"),  # another layout: coverage, not an error
+    ([["Group", "M", "SD"], ["A", 1.5, 0.2]], None),
+])
+def test_tables_without_values_are_told_apart_from_other_layouts(tmp_path, table, code):
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    pkg.path("outputs/results.json").write_text(json.dumps({"results": [{"id": "T001", "table": table}]}))
+    layout = [["Group", "M", "SD"], ["A", None, None]]
+    assert correction.problems(pkg, {"T001": "table"}, {"T001": layout}) == ({code: ["T001"]} if code else {})
+
+
+@pytest.mark.parametrize("note,issues", [
+    ("KeyError: 'mo_adm'", {"step": ["T001"], "KeyError": ["T001"]}),  # a value next to an exception is not a result
+    ("STEP_ERROR: A01 failed; the data are not available", {"step": ["T001"]}),  # an error is never excused
+    ("DATA_UNAVAILABLE: item scores are not in the shared data", {}),
+])
+def test_a_reported_error_is_never_excused(tmp_path, note, issues):
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    pkg.path("outputs/results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 2.5, "note": note}]}))
+    assert correction.problems(pkg, {"T001": "number"}, {}) == issues
+
+
+def test_a_reported_error_counts_next_to_a_table_in_another_layout(tmp_path):
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    row = {"id": "T001", "table": [["A", 1.5, 0.2]], "note": "A02 failed; data not available for the SD"}
+    pkg.path("outputs/results.json").write_text(json.dumps({"results": [row]}))
+    issues = correction.problems(pkg, {"T001": "table"}, {"T001": [["Group", "M", "SD"], ["A", None, None]]})
+    assert issues == {"table": ["T001"], "step": ["T001"]}
+    from reprocrowd import run
+    assert run.no_value([issues]) == ["T001"]
+
+
 @pytest.mark.parametrize("cell,invalid", [
     ("<0.08", True), ("≥ 8", True), ("≈9", True), ("~1.23", True), ("(≤0.07)", True),
     ("3.2 (<0.7)", True), ("3.2 (0.7)", False), ("= 8", False), ("Group <20", False),
@@ -187,18 +225,37 @@ def test_complete_table_requires_measured_values(tmp_path, cell, invalid):
     assert correction.problems(pkg, {"T001": "table"}, {"T001": layout}) == ({"bound": ["T001"]} if invalid else {})
 
 
-def test_failed_correction_needs_manual_repair_before_resume(client, tmp_path):
+def test_failed_correction_is_not_retried_and_a_manual_repair_is_not_automatic(client, tmp_path):
     url = setup(client, tmp_path, "editor_failed")
     for action in ("start", "resume"):
         post(client, url, action=action, allow_execution=True)
         state = settle(client, url)
         assert state["stage"] == "correction" and state["problem"]["code"] == "codegen_failed", state
-        assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded"), ("codegen", "failed")]
+        assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "failed")]
         assert not (tmp_path / "pkg/report.html").exists()
-    (tmp_path / "pkg/analysis.py").write_text(Path(__file__).with_name("scenario_analysis.py").read_text())
+    repaired = Path(__file__).with_name("scenario_analysis.py").read_text()
+    (tmp_path / "pkg/analysis.py").write_text(repaired)
     post(client, url, action="resume", allow_execution=True)
-    assert settle(client, url)["outcome"]["matched"] == 3
-    assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
+    state = settle(client, url)
+    assert (state["stage"], state["problem"]["code"], state["problem"]["place"]) == ("script", "script_modified", "script"), state
+    assert (tmp_path / "pkg/analysis.py").read_text() == repaired and not (tmp_path / "pkg/report.html").exists()
+    assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
+
+
+def test_a_new_pass_continues_from_an_earlier_pass_s_code_and_corrects_it(client, tmp_path, monkeypatch):
+    """A pass that stopped after code generation (here: discarded at the consent pause) leaves the agent's code. A new start
+    reuses it as this pass's code generation, so the one correction before the reveal still applies."""
+    unconfined(monkeypatch)
+    url = setup(client, tmp_path, "null")
+    post(client, url, action="start")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    assert client.delete(url + "/automation").status_code == 204
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+    jobs = client.get(url + "/jobs").json()
+    assert [j["type"] for j in jobs] == ["codegen", "run"] * 2
+    assert (state["jobs"]["codegen"], state["jobs"]["correction"]) == (jobs[0]["id"], jobs[2]["id"])
 
 
 def test_one_turn_even_if_run_still_fails_after_resume(client, tmp_path):
@@ -214,7 +271,7 @@ def test_one_turn_even_if_run_still_fails_after_resume(client, tmp_path):
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")] * 2 + [("run", "failed")]
 
 
-@pytest.mark.parametrize("mode,matched", [("null", 3), ("unchanged", 2)])
+@pytest.mark.parametrize("mode,matched", [("null", 3), ("unchanged", None)])
 def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch, mode, matched):
     url = setup(client, tmp_path, mode)
     start = codegen.start
@@ -225,7 +282,7 @@ def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch, m
         return start(pkg, **kwargs)
 
     monkeypatch.setattr(codegen, "start", pause)
-    post(client, url, action="start", allow_execution=True, max_revisions=0)
+    post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
     assert state["stage"] == "correction" and state["problem"]["code"] == "model_missing", state
     monkeypatch.setattr(codegen, "start", start)
@@ -234,7 +291,11 @@ def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch, m
     assert state["problem"]["code"] == "execution_consent_required", state
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
     post(client, url, action="resume", allow_execution=True)
-    assert settle(client, url)["outcome"]["matched"] == matched
+    state = settle(client, url)
+    if matched is None:  # the correction left the value out again: the run fails, no report
+        assert (state["problem"]["code"], state["problem"]["detail"].count("an error instead of a value")) == ("run_failed", 1), state
+    else:
+        assert state["outcome"]["matched"] == matched
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
 
 
@@ -251,4 +312,4 @@ def test_reveal_cannot_turn_correction_into_informed_job(client, tmp_path, monke
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
     assert state["problem"]["code"] == "blinding_leak", state
-    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded")]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")]

@@ -24,7 +24,9 @@ _LIMIT = 32_768
 _MESSAGES = {
     "interval": "Omit the interval and compute the unrounded value",
     "figure": "Missing, empty or invalid figure file",
-    "table": "Empty or incomplete table",
+    "empty_table": "Empty table",
+    "blank_cells": "Empty cells where values go",
+    "table": "Incomplete table",
     "bound": "Replace table bounds or approximations with measured values",
     "missing": "No value",
     "number": "Needs an unrounded number",
@@ -35,13 +37,13 @@ _MESSAGES = {
     "step": "Step error",
     "omitted": "Omitted targets",
 }
-_EXCEPTIONS = {"KeyError", "IndexError", "NameError", "TypeError", "ValueError", "AttributeError", "FileNotFoundError",
+EXCEPTIONS = {"KeyError", "IndexError", "NameError", "TypeError", "ValueError", "AttributeError", "FileNotFoundError",
                "ModuleNotFoundError", "ZeroDivisionError", "SyntaxError", "RuntimeError", "PermissionError"}
 _ERROR_LINE = re.compile(r"^(?:STEP_ERROR:\s*)?(\w+Error)(?::|$)", re.M)
 
 
 def _exceptions(text: str) -> set[str]:
-    return _EXCEPTIONS.intersection(_ERROR_LINE.findall(text))
+    return EXCEPTIONS.intersection(_ERROR_LINE.findall(text))
 
 
 def _non_measured(value: str) -> bool:
@@ -54,25 +56,28 @@ def _non_measured(value: str) -> bool:
     return False
 
 
+def _blank(value) -> bool:
+    return value is None or not str(value).strip()
+
+
 def _problem(pkg: Package, kind: str, row: OutputResult, layout: list[list[str | None]]) -> str | None:
     if row.interval is not None:
         return "interval"
     if kind == "figure":
         return "figure" if not row.file or figure_problem(pkg.root, row.file) else None
     if kind == "table":
-        if not row.table or not any(row.table):
-            return "table"
-        for i, line in enumerate(layout):
-            for j, slot in enumerate(line):
-                if slot is not None and not slot.strip():
-                    continue
-                if i >= len(row.table) or j >= len(row.table[i]):
-                    return "table"
-                value = row.table[i][j]
-                if value is None or not str(value).strip():
-                    return "table"
-                if isinstance(value, str) and _non_measured(value):
-                    return "bound"
+        table = row.table or []
+        # value slots are null in the layout, labels are text, structural blanks ""
+        slots = [(i, j, slot) for i, line in enumerate(layout) for j, slot in enumerate(line) if slot is None or slot.strip()]
+        inside = [(i, j) for i, j, slot in slots if slot is None and i < len(table) and j < len(table[i])]
+        if all(_blank(c) for r in table for c in r) or (inside and all(_blank(table[i][j]) for i, j in inside)):
+            return "empty_table"
+        if any(i >= len(table) or j >= len(table[i]) or slot is not None and _blank(table[i][j]) for i, j, slot in slots):
+            return "table"  # another layout: rows, columns or labels where the paper has none
+        if any(_blank(table[i][j]) for i, j in inside):
+            return "blank_cells"
+        if any(isinstance(table[i][j], str) and _non_measured(table[i][j]) for i, j, _ in slots):
+            return "bound"
     elif row.value is None or row.value == "":
         return "missing"
     elif kind == "number":
@@ -103,8 +108,11 @@ def problems(pkg: Package, kinds: dict[str, str], layouts: dict[str, list[list[s
         remaining.remove(row.id)
         note = (row.note or "").strip()
         problem = _problem(pkg, kinds[row.id], row, layouts.get(row.id, []))
-        if (problem or _STEP_ERROR.search(note)) and not _UNAVAILABLE.search(note):
-            issues.setdefault(problem or "step", []).append(row.id)
+        reported = bool(_STEP_ERROR.search(note) or _exceptions(note))  # an error is never excused, whatever else the note says
+        if problem and (reported or not _UNAVAILABLE.search(note)):
+            issues.setdefault(problem, []).append(row.id)
+        if reported:  # also next to another problem, e.g. a table in another layout, which alone is only coverage
+            issues.setdefault("step", []).append(row.id)
             for error in sorted(_exceptions(note)):
                 issues.setdefault(error, []).append(row.id)
     if remaining:
@@ -122,7 +130,7 @@ def feedback(pkg: Package, job: Job, target_ids: set[str]) -> str | None:
     if pkg.path(diagnostics).is_file():
         for label, issues in zip(("First", "Second"), pkg.read_json(diagnostics)):
             for code, ids in issues.items():
-                message = _MESSAGES.get(code) or (code if code in _EXCEPTIONS else None)
+                message = _MESSAGES.get(code) or (code if code in EXCEPTIONS else None)
                 if message:
                     known = ", ".join(t for t in ids if t in target_ids)
                     lines.append(f"{label} run: {message}" + (f": {known}" if known else ""))

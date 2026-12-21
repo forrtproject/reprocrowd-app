@@ -27,9 +27,12 @@ def test_informed_recovery(client, tmp_path, mode, first_count):
     assert [j["type"] for j in jobs] == ["codegen", "run"] * 2
     assert all(j["request"]["runs"] == 2 for j in jobs[1::2])
     assert jobs[2]["request"]["blind"] == "not_blinded" and not jobs[2]["request"]["allow_exec"]
+    assert not jobs[2]["request"]["instructions"]
+    assert state["jobs"]["revision"] == jobs[2]["id"]
     first, revision = client.get(url + "/attempts").json()["record"]["attempts"]
     assert first["frozen"] and first["outcome"]["matched"] == first_count
     assert revision["outcome"]["matched"] == 3 and revision["rationale"]
+    assert revision["agent_jobs"][0]["scripts_after"]["analysis.py"] == jobs[3]["result"]["snapshot"]["analysis.py"]
     change, = revision["changes"]
     if mode == "shared":
         assert change["basis"] == "ambiguity" and change["refs"][0]["id"] == "sec2.p1.s1"
@@ -65,7 +68,8 @@ def test_revision_stopping_rules(client, tmp_path, mode, limit, edits, runs):
         assert "Departs from a method" in (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
 
 
-def test_resume_after_editor_before_run(client, tmp_path, monkeypatch):
+@pytest.mark.parametrize("hand_edit", [False, True])
+def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, hand_edit):
     run = automation._Pass.recreation_run
 
     def stop(self, tpl):
@@ -77,12 +81,38 @@ def test_resume_after_editor_before_run(client, tmp_path, monkeypatch):
         patch.setattr(automation._Pass, "recreation_run", stop)
         url, state = start(client, tmp_path, "two", max_revisions=1)
     assert state["status"] == "interrupted", state
+    editor = state["jobs"]["revision"]
+    if hand_edit:
+        master = tmp_path / "pkg/analysis.py"
+        edited = master.read_text() + "\n# edited after revision\n"
+        master.write_text(edited)
+        post(client, url, action="resume", allow_execution=True)
+        state = settle(client, url)
+        assert (state["status"], state["problem"]["code"]) == ("paused", "script_modified"), state
+        assert master.read_text() == edited
+        assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
+        return
     post(client, url, action="resume")
     assert settle(client, url)["problem"]["code"] == "execution_consent_required"
     post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
+    assert state["revision_jobs"] == [editor] and state["jobs"]["revision"] == editor
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
+
+
+def test_edit_during_revision_dependency_check_is_not_run(client, tmp_path, monkeypatch):
+    dependencies = automation._Pass.dependencies
+
+    def edit_after_check(self, scan):
+        dependencies(self, scan)
+        if self.state.revision_jobs:
+            self.pkg.path("helper.py").write_text("# added outside the workflow")
+
+    monkeypatch.setattr(automation._Pass, "dependencies", edit_after_check)
+    url, state = start(client, tmp_path, "shared")
+    assert (state["status"], state["problem"]["code"]) == ("paused", "script_modified"), state
+    assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
 
 
 def test_literal_search_in_compact_lists_and_short_values():

@@ -505,7 +505,19 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
                             summary=f"Two runs produced different outputs ({len(diffs)} {'difference' if len(diffs) == 1 else 'differences'}). Check for unseeded randomness or timestamps.")
 
 
-def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagnostics: bool = False) -> Job:
+#: correction.problems codes for a result the script wrote with an error instead of its value (exception names in a note count
+#: too). A target left out of the output, or a table in another layout, is coverage (output_warnings, the comparison's
+#: missing rows), and format problems (unknown ids, bounds …) are output_errors already.
+NO_VALUE = {"missing", "empty_table", "blank_cells", "figure", "step"}
+
+
+def no_value(problems: list[dict[str, list[str]]]) -> list[str]:
+    """Target ids that some repeat left without a proper value. A note starting DATA_UNAVAILABLE (confirmed absence) is a
+    proper outcome and is not listed by correction.problems."""
+    return sorted({t for issues in problems for code, ids in issues.items() if code in NO_VALUE or code in correction.EXCEPTIONS for t in ids})
+
+
+def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     if pkg.load().reprocrowd.track == "original_code":
         return start_original_code(pkg, runs=runs, allow_unconfined=allow_unconfined)
     tpl = current_template(pkg)
@@ -514,7 +526,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
     jobs.ensure_idle(pkg)
     targets = frozen_targets(pkg)
     layouts = {}
-    if diagnostics and any(t.type == "table" for t in targets):
+    if any(t.type == "table" for t in targets):
         blinded = blinding.BlindView(pkg).blind_targets()["results"]
         layouts = {t["id"]: t["table_layout"] for t in blinded if "table_layout" in t}
     # An analysis never reads the expected values: the targets, the article, the comparison and the report are hidden too.
@@ -561,10 +573,11 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
 
         run1_state: dict[str, Any] = {"captured": False, "results_bytes": None, "outputs": {}, "t_end": 0.0}
         refused: list[str] = []
-        problems = []
+        problems: list[dict[str, list[str]]] = []  # per repeat: what stood in for a value, as codes and target ids only
+        stopped = {"after_run1": False}
 
         def check_repeat() -> None:
-            if diagnostics and not refused:
+            if not refused:
                 problems.append(correction.problems(pkg, {t.id: t.type for t in targets}, layouts))
 
         def bring_outputs() -> None:
@@ -584,6 +597,9 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
             res_path = pkg.path(RESULTS)
             run1_state["results_bytes"] = res_path.read_bytes() if res_path.is_file() else None
             check_repeat()
+            if no_value(problems):  # an error instead of a value: run 2 would only repeat it
+                stopped["after_run1"] = True
+                return False
             # Validate run 1 now, while its figures and other outputs still exist: run 2 replaces them.
             try:
                 run1_state["errors"] = check_results(pkg, targets)[0] if res_path.is_file() else [NO_RESULTS]
@@ -607,12 +623,19 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
                 bring_outputs()
             if refused:
                 job.status, job.error = "failed", f"the run's outputs were not copied into the project: {staging.StagingRefused(refused)}"
-            files.sync(pkg)
+            files.sync(pkg, made_by_run=True)  # scratch files the analysis wrote (Rplots.pdf …) are products, not code
             errors: list[str] = []
             warnings: list[str] = []
             exists = pkg.path(RESULTS).exists()
             if exists:
                 errors, warnings = check_results(pkg, targets)
+            if job.status in ("succeeded", "failed", "timeout") and not stopped["after_run1"]:  # run 1 was checked already
+                check_repeat()
+            exited = job.status  # the processes' own outcome, for the determinism check
+            if (job.status == "succeeded" or stopped["after_run1"]) and (missing := no_value(problems)):
+                job.status = "failed"
+                job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
+                             f"(not marked DATA_UNAVAILABLE): {', '.join(missing)}")
             new_caches = sorted(set(_runtime_caches(stage.root if stage else pkg.root)) - pre_caches)
             final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
             if new_caches:
@@ -630,19 +653,20 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
             if runs >= 2:
                 if not run1_state["captured"]:
                     det = DeterminismCheck(runs=runs, status="failed",
-                                           summary="Run 1's outputs could not be copied into the project, so run 2 did not start."
-                                           if refused else "Run 1 failed before the second run could start.")
+                                           summary="Run 1's outputs could not be copied into the project, so run 2 did not start." if refused else
+                                           "Run 1 gave errors instead of values, so run 2 did not start." if stopped["after_run1"] else
+                                           "Run 1 failed before the second run could start.")
                 else:
                     r2_bytes = pkg.path(RESULTS).read_bytes() if exists else None
                     r2_outputs = _snapshot_outputs(pkg.root)
                     elapsed = max(0.0, time.monotonic() - run1_state["t_end"])
                     run1_errors = run1_state["errors"]
                     invalid = [n for n, problems in ((1, run1_errors), (2, errors if exists else [NO_RESULTS])) if problems]
-                    if job.status == "succeeded" and invalid:
+                    if exited == "succeeded" and invalid:
                         det = _invalid_runs(invalid, run1_errors, run1_state["results_bytes"], r2_bytes)
                     else:
                         det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
-                                            elapsed, job.status == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
+                                            elapsed, exited == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
             result = RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
                                log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
                                output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
@@ -650,7 +674,6 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
                                environment_snapshot={"dependency_install_scope": settings().run_dependency_install_scope,
                                                      "isolated_libraries": {lang: deps.library_versions(lang, p) for lang, p in libs.items()}})
             if job.status in ("succeeded", "failed", "timeout"):  # a cancelled or interrupted run is no attempt's outcome
-                check_repeat()
                 if any(problems):
                     atomic_write(pkg.path(f"jobs/{jid}/problems.json"), dump_json(problems))
                 attempts.record_run(pkg, job, result)
