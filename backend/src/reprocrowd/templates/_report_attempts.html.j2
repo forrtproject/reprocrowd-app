@@ -8,7 +8,7 @@ attempts_file (AttemptsFile), attempts_blinding (the first attempt's weakest age
 <p class="src-note">Provenance record · <code>attempts.json</code> · policy reprocrowd-attempts/1 · it does not change the comparison above</p>
 <p class="verdict-line">{{ attempts.headline }}</p>
 {% if corrected %}<p class="prose">The agent had one turn to correct the script using run diagnostics before the comparison was revealed.</p>{% endif %}
-<p class="prose">The first attempt is what was coded from the article's methods, the data and the target descriptions before the comparison with the paper was revealed; revealing it froze the attempt. Each later run of changed code, inputs, plan or targets is an informed revision, made after seeing the comparison. Running unchanged code again is a repeat run of the same attempt. Together they show how far the article's description goes on its own and how much a best-effort reading recovers.</p>
+<p class="prose">Revealing the comparison with the paper froze the first attempt. Each later run of changed code, inputs, plan or targets is an informed revision, made after seeing the comparison. Running unchanged code again is a repeat run of the same attempt.</p>
 {% if not attempts_file.recorded_from_start %}<p class="prose warn">Code generation or runs happened before ReproCrowd recorded attempts, so the first attempt's blinding is not recorded.</p>{% endif %}
 {% if first_rec.edited_outside_agent %}<p class="prose warn">The frozen first-attempt code is not the code any of its coding-agent jobs left: a person edited it before the comparison was revealed.</p>{% endif %}
 {% if attempts.scope_changed %}<p class="prose warn">The targets changed between the first attempt and the latest: {% if attempts.added %}added {{ rm.tid_links(attempts.added) }}{% endif %}{% if attempts.added and attempts.removed %}; {% endif %}{% if attempts.removed %}removed {{ attempts.removed|join(", ") }}{% endif %}. The two counts have different denominators.</p>{% endif %}
@@ -16,7 +16,7 @@ attempts_file (AttemptsFile), attempts_blinding (the first attempt's weakest age
 {% for b in attempts.attempts %}<tr><td>{{ "First" if b.kind == "first" else "Revision " ~ (b.number - 1) }}{% if not b.frozen and b.kind == "first" %} <span class="sub">(open)</span>{% endif %}{% if b.repeat_runs %}<div class="sub">{{ b.repeat_runs }} repeat run{{ "s" if b.repeat_runs != 1 }}</div>{% endif %}</td>
 <td>{{ blinding_labels[b.blinding_status] }}</td><td>{{ (run_labels[b.run_status] if b.run_status else "—") }}</td>
 <td>{% if b.matched is not none %}{{ b.matched }} of {{ b.total }}{% if b.within %} <span class="sub">(+{{ b.within }} within tolerance)</span>{% endif %}{% else %}—{% endif %}</td>
-<td>{% if b.kind == "first" %}<span class="sub">what the article gave</span>{% elif b.rationale %}{{ b.rationale }}{% else %}<span class="warn">No rationale recorded</span>{% endif %}</td></tr>
+<td>{% if b.kind == "first" %}<span class="sub">before comparison</span>{% elif b.rationale %}{{ b.rationale }}{% else %}<span class="warn">No rationale recorded</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table>
 {% set moved = attempts.changes|selectattr("change", "ne", "unchanged")|list + attempts.changes|selectattr("change", "equalto", "unchanged")|selectattr("lost_in")|list %}
 {% if moved %}<h3>Results that changed after the first attempt or regressed in a revision ({{ moved|length }})</h3>

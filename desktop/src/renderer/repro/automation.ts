@@ -86,9 +86,10 @@ export class AutomationPanel {
   /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */
   private async consent(atRun: boolean, action: AutomationRequest["action"]): Promise<boolean | null> {
     const limit = action === "start" ? this.maxRevisions : this.state?.options.max_revisions ?? 2;
+    const informed = limit ? ` After seeing the comparison, the agent may edit the analysis up to ${limit} time${limit === 1 ? "" : "s"}. The workflow applies these revisions without human review.` : "";
     const what = this.w.originalCode
       ? "may call the setup assistant three times, install additional packages outside the sandbox for its repairs or translations and run the code twice per attempt without human review. It enforces available OS isolation. Otherwise, a staged copy can still access other files on this computer"
-      : `runs the generated script twice. It may ask the agent for one blinded correction${limit ? ` and up to ${limit} informed revision${limit === 1 ? "" : "s"} after comparison` : ""}. After each change it can install new dependencies outside the sandbox and repeat both runs. The script can access files outside the package`;
+      : `runs the generated script twice. It may ask the agent for one blinded correction.${informed} After each change it can install new dependencies outside the sandbox and repeat both runs. The script can access files outside the package`;
     const need = (this.state?.problem?.data.packages ?? {}) as Partial<Record<"r" | "python", string[]>>;
     const names = [...(need.r ?? []), ...(need.python ?? [])];
     const install = atRun && names.length
@@ -184,7 +185,7 @@ export class AutomationPanel {
           ? "Extracts and freezes targets, sets up the authors' code, checks mappings against actual outputs and retries failed steps before writing the report. AI repairs and translations can run without human review."
           : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report. The agent can fix failed or incomplete runs once before seeing any comparison.")}
         ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
-        ${original ? "" : `<label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
+        ${original ? "" : `<label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
         <p id="auto-revisions-help" class="hint">After the first report, the agent can use the comparison to try justified changes. Each revision runs twice. Set 0 to stop at the first report.</p>`}
       </fieldset>
       <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : "Start"}</button></div>

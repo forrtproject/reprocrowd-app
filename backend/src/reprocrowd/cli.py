@@ -1034,7 +1034,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
                      allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                      extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
                      template: Optional[str] = typer.Option(None, help="master-script template for a new script (default python)"),
-                     max_revisions: Optional[int] = typer.Option(None, min=0, help=_REVISION_HELP),
+                     max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Start the automated workflow on a package that has its paper (parsed) and inputs."""
@@ -1046,7 +1046,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
 @auto.command("resume")
 def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                       extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
-                      max_revisions: Optional[int] = typer.Option(None, min=0, help=_REVISION_HELP),
+                      max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                       agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                       follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
@@ -1223,7 +1223,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
               only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
               extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
-              max_revisions: Optional[int] = typer.Option(None, min=0, help=_REVISION_HELP),
+              max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
               agent_profile: Optional[str] = None, agent_model: Optional[str] = None):
     """Run chosen checks or the saved execution workflows. Descriptive needs explicit opt-in on each invocation.
     Reuses current results. Exit 3 on pauses, 1 on failures, 2 if unreachable."""

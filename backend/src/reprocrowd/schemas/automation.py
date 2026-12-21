@@ -48,7 +48,7 @@ class AutomationOutcome(BaseModel):
 
 
 class AutomationOptions(BaseModel):
-    max_revisions: int = Field(default=2, ge=0, strict=True, description="Recreation: maximum informed revisions after the first report (0 disables them)")
+    max_revisions: int = Field(default=2, ge=0, le=5, strict=True, description="Recreation: maximum informed revisions after the first report (0 disables them)")
     extraction: str | None = Field(default=None, description="the extraction to use for targets and actions when there are several")
     template: str | None = Field(default=None, description=f"master-script template for a new script (default {DEFAULT_TEMPLATE})")
     llm_profile: str | None = None

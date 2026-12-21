@@ -11,7 +11,7 @@ globalThis.window = { reprocrowd: {} };
 {
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
   const panel = new AutomationPanel({ originalCode: false, app: { state: {}, jats: () => null } });
-  assert.match(panel.html(), /id="auto-revisions".*value="2"/);
+  assert.match(panel.html(), /id="auto-revisions".*min="0" max="5".*value="2"/);
   panel.maxRevisions = 0;
   assert.equal(panel.request('start', true).max_revisions, 0);
   assert.equal(panel.request('resume', true).max_revisions, undefined);

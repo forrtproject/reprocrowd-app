@@ -1,12 +1,13 @@
 """Offline informed editing after the first Recreation report."""
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from reprocrowd import automation, blinding, revision as informed
 from reprocrowd.config import settings
-from test_automation import client, job_types, new_package, post, settle
+from test_automation import as_agent_output, client, job_types, new_package, post, settle
 
 
 def start(client, tmp_path, mode, **options):
@@ -44,7 +45,7 @@ def test_informed_recovery(client, tmp_path, mode, first_count):
     assert state["outcome"]["headline"] in html and "No rationale recorded" not in html
 
 
-@pytest.mark.parametrize("mode,reason", [("missing", "rationale"), ("uncited", "passage"), ("literal", "literal expected value")])
+@pytest.mark.parametrize("mode,reason", [("missing", "rationale"), ("todo", "unfinished"), ("uncited", "passage"), ("literal", "literal expected value")])
 def test_refused_edit_preserves_first_report_and_code(client, tmp_path, mode, reason):
     url, state = start(client, tmp_path, mode)
     assert state["status"] == "failed" and state["stage"] == "revision", state
@@ -57,7 +58,7 @@ def test_refused_edit_preserves_first_report_and_code(client, tmp_path, mode, re
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded"), ("codegen", "failed")]
 
 
-@pytest.mark.parametrize("mode,limit,edits,runs", [("shared", 0, 0, 1), ("noop", 2, 1, 1), ("same", 2, 1, 2),
+@pytest.mark.parametrize("mode,limit,edits,runs", [("shared", 0, 0, 1), ("noop", 5, 1, 1), ("same", 2, 1, 2),
                                                    ("two", 1, 1, 2), ("two", 2, 2, 3)])
 def test_revision_stopping_rules(client, tmp_path, mode, limit, edits, runs):
     url, state = start(client, tmp_path, mode, max_revisions=limit)
@@ -68,8 +69,8 @@ def test_revision_stopping_rules(client, tmp_path, mode, limit, edits, runs):
         assert "Departs from a method" in (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("hand_edit", [False, True])
-def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, hand_edit):
+@pytest.mark.parametrize("edit", [None, "hand", "todo"])
+def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, edit):
     run = automation._Pass.recreation_run
 
     def stop(self, tpl):
@@ -82,13 +83,16 @@ def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, hand_edit
         url, state = start(client, tmp_path, "two", max_revisions=1)
     assert state["status"] == "interrupted", state
     editor = state["jobs"]["revision"]
-    if hand_edit:
+    if edit:
         master = tmp_path / "pkg/analysis.py"
-        edited = master.read_text() + "\n# edited after revision\n"
+        edited = master.read_text() + "\n# TODO(LLM): implement remaining steps\n"
         master.write_text(edited)
+        if edit == "todo":
+            as_agent_output(client, url)  # simulate a previously accepted unfinished script
         post(client, url, action="resume", allow_execution=True)
         state = settle(client, url)
-        assert (state["status"], state["problem"]["code"]) == ("paused", "script_modified"), state
+        expected = ("failed", "todo_remaining") if edit == "todo" else ("paused", "script_modified")
+        assert (state["status"], state["problem"]["code"]) == expected, state
         assert master.read_text() == edited
         assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
         return
@@ -124,7 +128,20 @@ def test_literal_search_in_compact_lists_and_short_values():
     assert not informed._check_literals(values, "sample = records[1:]")
 
 
-@pytest.mark.parametrize("limit", [-1, 0.5, True])
-def test_revision_limit_requires_a_nonnegative_integer(client, tmp_path, limit):
+@pytest.mark.parametrize("status", ["within", "unparsable", "missing", "deviation", "figure", "match"])
+def test_revision_gate_and_prompt_agree(monkeypatch, status):
+    state = SimpleNamespace(track="recreation", options=automation.AutomationOptions(), revision_jobs=[], stage="report")
+    workflow = automation._Pass(None, state, False, "", None)
+    step = SimpleNamespace(id="A01", produces=["T002"])
+    monkeypatch.setattr(automation.run, "load_plan", lambda pkg: SimpleNamespace(steps=[step]))
+    comparison = SimpleNamespace(rows=[SimpleNamespace(target="T002", status=status)])
+    expected = status not in ("match", "figure")
+    assert workflow.needs_revision({status: 1}) is expected
+    prompt = informed.instructions(None, comparison, None)
+    assert ('"A01": ["T002"]' in prompt) is expected
+
+
+@pytest.mark.parametrize("limit", [-1, 6, 0.5, True])
+def test_revision_limit_requires_an_integer_from_zero_to_five(client, tmp_path, limit):
     url = new_package(client, tmp_path, paper=False, data=False)
     post(client, url, expect=422, action="start", max_revisions=limit)

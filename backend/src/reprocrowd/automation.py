@@ -21,7 +21,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, files, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, run, scripts
+from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, files, jobs, locks, original_code, original_code_agent, original_code_run, recreation, report, revision, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
@@ -371,11 +371,13 @@ class _Pass:
         """Asks for consent to run (and to install what the scripts need first); returns what is to be installed."""
         need = deps.missing(self.pkg)
         if not self.allow_execution:
+            limit = self.state.options.max_revisions
+            informed = (f"After seeing the comparison, the agent may edit the analysis up to {limit} time{'s' if limit != 1 else ''}. "
+                        "The workflow applies these revisions without human review. " if limit else "")
             what = ("the authors' code twice per attempt, including AI repairs and translations without human review. "
                     "This may install further dependencies outside the sandbox. Without OS isolation, staged code can read other files"
                     if self.state.track == "original_code" else
-                    "the generated analysis twice. The agent may make one blinded correction. "
-                    f"The limit on informed revisions after comparison is {self.state.options.max_revisions}. "
+                    f"the generated analysis twice. The agent may make one blinded correction. {informed}"
                     "Each change can install new dependencies outside the sandbox and repeat both runs")
             names = [*need.install["r"], *need.install["python"]]
             install = (f"install the {'package' if len(names) == 1 else 'packages'} the scripts need and this computer doesn't have "
@@ -499,7 +501,7 @@ class _Pass:
         """Count applied edits from this pass, including one resumed between editing and running."""
         if self.state.track != "recreation" or not self.state.options.max_revisions:
             return False
-        if not (counts.get("deviation") or counts.get("missing")):
+        if not any(counts.get(status) for status in revision.REVIEW_STATUSES):
             return False
         if not self.state.revision_jobs:
             return True
@@ -605,10 +607,16 @@ class _Pass:
         stale_targets = frozen is None or target_set_sha256(frozen.results) != target_set_sha256(targets)
         return self.missing_template_files(tpl), stale_targets, plan is None or plan.steps != scripts.resolve_plan(self.pkg).steps
 
+    def check_finished_edit(self, tpl: scripts.Template, stage: str) -> None:
+        if scripts.todo_status(self.pkg, tpl).remaining:
+            raise _pause("todo_remaining", f"The {stage} left unimplemented steps.", status="failed", place="codegen",
+                         hint="Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
+
     def code(self, tpl: scripts.Template, *, correction: str | None = None, revise: Job | None = None) -> None:
         if correction is None and revise is None and (author := self.script_author()) is not None:
             if author.job in self.state.revision_jobs:
-                # A validated revision already belongs to this pass. Keep its original codegen and correction history.
+                # Keep this pass's original codegen and correction history, but check all template files on resume.
+                self.check_finished_edit(tpl, "revision")
                 return
             # Agent work, possibly from an earlier pass: this pass continues from that job, so its correction rules apply.
             with _lock:
@@ -621,9 +629,7 @@ class _Pass:
                 if author.status != "succeeded":
                     self.stage("correction", author.job)
                     raise self.correction_failed(jobs.load(self.pkg, author.job))
-                if scripts.todo_status(self.pkg, tpl).remaining:
-                    raise _pause("todo_remaining", "The correction left unimplemented steps.", status="failed", place="codegen",
-                                 hint="Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
+                self.check_finished_edit(tpl, "correction")
                 return
             if author.status == "succeeded" and not scripts.todo_status(self.pkg, tpl).remaining:
                 return

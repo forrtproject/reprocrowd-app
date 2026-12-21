@@ -8,8 +8,11 @@ from test_api import problem
 from test_jobs import wait
 from test_run import REF, package_with_targets
 
-from reprocrowd import blinding, recreation
+from reprocrowd import blinding, recreation, report
+from reprocrowd.attempts import record_revision
 from reprocrowd.package import Registry
+from reprocrowd.schemas.attempts import AgentJob, Blinding, RevisionChange
+from reprocrowd.schemas.common import now
 from reprocrowd.schemas.curation import Target
 
 MASKED = ("macos_sandbox_exec", "linux_bwrap")
@@ -396,11 +399,26 @@ def test_bubblewrap_hides_single_files(tmp_path):
     assert argv[i - 2:i + 1] == ["--ro-bind", "/dev/null", str(secret)]
 
 
+def test_automated_revision_after_a_report_that_predates_attempts(client, pkg):
+    root = package_with_targets(client, pkg)
+    (root / "report.html").write_text("<html>an older version's report</html>")
+    agent = AgentJob(job="editor", started_at=now(), allow_exec=False, status="succeeded",
+                     blinding=Blinding(status="not_blinded", summary="After comparison"))
+    change = RevisionChange(basis="correction", targets=["T001"], note="Correct the subtraction order.")
+    record_revision(Registry().get(pkg), agent, change.note, [change])
+    rec = attempts(client, pkg)["record"]
+    first, latest = rec["attempts"]
+    assert not rec["recorded_from_start"] and first["frozen"] and first["blinding_status"] == "not_recorded"
+    assert latest["kind"] == "revision" and latest["rationale"] == change.note and latest["agent_jobs"][0]["job"] == agent.job
+
+
 def test_a_package_reported_before_the_record_has_no_blinded_first_attempt(client, pkg):
     root = package_with_targets(client, pkg)
     (root / "outputs").mkdir(exist_ok=True)
     (root / "outputs" / "results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 2.31}]}))
-    (root / "report.html").write_text("<html>an older version's report</html>")
+    package = Registry().get(pkg)
+    with package.edit() as manifest:
+        report._put_report(package, manifest, "<html>an older version's report</html>")
     assert client.get(P(pkg) + "/comparison").is_success
     assert not (root / "attempts.json").exists()  # viewing it changes nothing, so the older report stays current
     rec = attempts(client, pkg)
@@ -414,6 +432,10 @@ def test_a_package_reported_before_the_record_has_no_blinded_first_attempt(clien
     run(client, pkg)  # the revision's outcome is reported, with no first-attempt counts to compare against
     s = attempts(client, pkg)["summary"]
     assert s["revisions"] == 1 and "After 1 informed revision: 3 of 3 matched." in s["headline"] and not s["changes"]
+    assert client.put(P(pkg) + "/report", json={}).is_success
+    html = (root / "report.html").read_text(encoding="utf-8")
+    assert "does not establish that the first attempt was fully blinded" in html
+    assert "what the description alone supports" not in html
 
 
 def test_a_cli_refused_inside_the_sandbox_is_refused_before_blinding(client, pkg, monkeypatch):

@@ -119,6 +119,8 @@ def test_recreation_full_run_needs_consent_and_reaches_the_report(client, tmp_pa
     assert first["status"] == "running" and first["mode"] == "full"
     s = settle(client, url)
     assert (s["status"], s["stage"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "consent", "execution_consent_required", "run")
+    assert "After seeing the comparison, the agent may edit the analysis up to 2 times" in s["problem"]["detail"]
+    assert "applies these revisions without human review" in s["problem"]["detail"]
     # targets, actions, script and editing-only code generation happened; nothing was run
     assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1
     assert job_types(client, url) == [("codegen", "succeeded")]
@@ -925,6 +927,8 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     runner = CliRunner()
     r = runner.invoke(cli.app, ["automation", "status", pid])
     assert r.exit_code == 1 and r.stdout.strip() == "null" and "no automated workflow" in r.stderr
+    r = runner.invoke(cli.app, ["automation", "start", pid, "--max-revisions", "6"])
+    assert r.exit_code == 2 and "--max-revisions" in r.output
     r = runner.invoke(cli.app, ["automation", "start", pid, "--mode", "review-targets", "--max-revisions", "0"])
     assert r.exit_code == 3, r.output
     state = json.loads(r.stdout)
@@ -935,6 +939,7 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     assert r.exit_code == 1 and "automation_paused" in r.stderr
     r = runner.invoke(cli.app, ["automation", "resume", pid])  # not a terminal: no question, pauses for consent
     assert r.exit_code == 3 and json.loads(r.stdout)["problem"]["code"] == "execution_consent_required"
+    assert "After seeing the comparison" not in json.loads(r.stdout)["problem"]["detail"]
     r = runner.invoke(cli.app, ["automation", "resume", pid, "--allow-execution"])
     assert r.exit_code == 0, r.output
     assert json.loads(r.stdout)["outcome"]["report"] == "report.html" and "completed: report.html; 3/3 reproduced" in r.stderr

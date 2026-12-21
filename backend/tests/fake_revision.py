@@ -36,6 +36,8 @@ else:
         change.update(basis="departure", note="Explicit aggregation instead of the stated estimator.")
     elif mode == "literal":
         script = script.replace('means["A"],', '512.400,')
+    elif mode == "todo":
+        script += "\n# TODO(LLM): implement remaining steps\n"
     elif mode == "uncited":
         change["refs"] = []
     elif mode == "noop":

@@ -148,7 +148,7 @@ def record_agent_start(pkg: Package, job: str, *, allow_exec: bool, blinding: Bl
 def record_revision(pkg: Package, agent: AgentJob, rationale: str, changes: list[RevisionChange]) -> None:
     """Record the finished editor and its validated rationale together. Rejected proposals stay local jobs."""
     with pkg.locked():
-        f = load(pkg)
+        f = load(pkg) or _new_file(pkg)
         a = _joining(f)
         a.agent_jobs.append(agent)
         a.rationale, a.changes, a.rationale_recorded_at = rationale, changes, now()
