@@ -16,7 +16,6 @@ from contextvars import copy_context
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
-import re
 from threading import Event
 import time
 from typing import Any, Mapping
@@ -26,7 +25,7 @@ from pydantic import BaseModel, ValidationError
 from .. import llm
 from ..cycles import find_cycle
 from ..errors import ApiError, invalid, pydantic_errors
-from ..extractions import Scope, check_scope, effective_scope, float_number, listing_with_ids, mentions
+from ..extractions import Scope, backmatter_sections, check_scope, effective_scope, float_number, listing_with_ids, mentions
 from ..package import Package
 from ..schemas.common import LlmCall
 from ..schemas.curation import ActionLlmItem, BundledTargetLlmItem, BundleLlmItem, Rejected, TargetLlmItem
@@ -44,11 +43,6 @@ CHUNK_MIN_CHARS = 15_000
 CHUNK_MIN_GROUPS = 3
 CHUNK_MAX_WORKERS = 4
 _FLOAT_UNIT_CHARS = 4_000
-_BACKMATTER = re.compile(
-    r"^\s*(?:[\dIVX]+(?:\.\d+)*\.?\s*)?(?:references|bibliography|works\s+cited|acknowledg(?:e)?ments?|"
-    r"funding|competing\s+interests?|conflicts?\s+of\s+interest|author\s+contributions?|declarations?|ethics\s+statement)\s*$",
-    re.I,
-)
 
 
 @dataclass(frozen=True)
@@ -109,12 +103,13 @@ class _CombinedCancel:
 
 
 def _non_backmatter_sections(doc: Document):
+    skip = backmatter_sections(doc)
     kept = []
     skip_level: int | None = None
     for sec in doc.sections:
         if skip_level is not None and sec.level <= skip_level:
             skip_level = None
-        if skip_level is None and _BACKMATTER.match(sec.title or ""):
+        if skip_level is None and sec.id in skip:
             skip_level = sec.level
         if skip_level is None:
             kept.append(sec)

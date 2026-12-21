@@ -162,9 +162,11 @@ def _no_tools(argv: list[str]) -> tuple[list[str], dict[str, str]]:
     """CLI flags and environment that disable tool/command invocation for pure-text structured calls."""
     cli = childenv.cli_name(argv)
     if cli == "claude":
-        return ([*argv, "--tools", ""], {})
+        return (argv if "--tools" in argv else [*argv, "--tools", ""], {})
     if cli == "codex":
-        return ([*argv, "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent"], {})
+        existing = {argv[i + 1] for i, a in enumerate(argv) if a == "--disable" and i + 1 < len(argv)}
+        extra = [tok for feat in ("shell_tool", "unified_exec", "multi_agent") if feat not in existing for tok in ("--disable", feat)]
+        return ([*argv, *extra], {})
     if cli == "opencode":
         return (argv, {"OPENCODE_PERMISSION": '{"*":"deny"}'})
     if cli == "agy":

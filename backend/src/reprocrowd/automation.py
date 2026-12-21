@@ -436,7 +436,7 @@ class _Pass:
             if t_err is not None:
                 raise t_err
             assert t_res is not None
-            cur_t._save_run(t_res[0], source, Scope(), t_res[1], self.cancelled)
+            cur_t._save_run(t_res[0], source, t_res[0].scope, t_res[1], self.cancelled)
             self.check_cancel()
             targets = self._require_items(cur_t, "targets", fresh=True)
             self.stage("actions")
@@ -446,7 +446,7 @@ class _Pass:
             linked = curation.link_actions_to_targets(
                 self.pkg, source, a_res[0], targets, profile=opts.llm_profile, model=opts.llm_model, cancel=self.cancelled,
             )
-            cur_a._save_run(linked, source, Scope(), a_res[1], self.cancelled)
+            cur_a._save_run(linked, source, linked.scope, a_res[1], self.cancelled)
         self.check_cancel()
         self._require_items(cur_a, "actions", fresh=True)
 

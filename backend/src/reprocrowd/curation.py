@@ -676,7 +676,7 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
     if not changed:
         return actions_result
     return extract.Extracted(actions_result.recipe, actions_result.call, actions_result.answer, updated,
-                             actions_result.bundles, actions_result.chunks)
+                             actions_result.bundles, scope=actions_result.scope, chunks=actions_result.chunks)
 
 
 def left_out_reason(run, entry) -> str | None:
