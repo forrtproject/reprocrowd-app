@@ -1,11 +1,12 @@
 """Starting data for both checks. Synthetic observations and scripts only."""
 import pytest
 
-from reprocrowd import blinding, curation, original_code_agent, scripts
+from reprocrowd import blinding, curation, data_sources, discovery, original_code_agent, original_code_run, scripts
 from reprocrowd.extractions import Scope
 from reprocrowd.package import Registry
 from test_api import add_fulltexts
 from test_automation import post, settle
+from test_computational_revisions import automate
 from test_original_code_e2e import cell, confined, py, report, verdict_of
 from test_original_code_run import configure, run_job
 from test_original_code_stage1 import entry, pkg_a, target
@@ -162,3 +163,101 @@ def test_unattended_setup_recovers_the_missing_producer(confined, pkg_a, tmp_pat
     assert spec["entrypoints"][0]["depends_on"] == ["E02"]
     assert not spec["mappings"][0]["uses_shipped_intermediate"]
     assert "Starts from the raw data." in pkg_a.path("report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("reason", ["missing", "failed", "unchanged", "timeout"])
+def test_unavailable_preparation_uses_supplied_data_and_counts_failure(confined, pkg_a, tmp_path, monkeypatch, reason):
+    # A broken producer leaves a plausible, but unusable, partial file in its workspace.
+    tree = {"a.py": ANALYSIS, "z.py": PREP + "raise RuntimeError('incomplete')\n", "clean.csv": SWAPPED}
+    if reason != "missing":
+        tree["raw.csv"] = RAW
+    url, _ = configure(confined, pkg_a, tmp_path, tree, targets=[target("9")],
+                       entrypoints=[py(), py("z.py", id="E02")], mappings=[cell()])
+    before = pkg_a.read_json("original_code.json")
+    assert bool(before["quarantine_preexisting"]) == (reason != "missing")
+    if reason == "timeout":
+        run = original_code_run._run_step
+
+        def timeout(ctx, cmd, argv, env, log_path, scratch):
+            if log_path.name.endswith("_E02.log"):
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_path.write_text("Starting preparation")
+                return 1, "timeout"
+            return run(ctx, cmd, argv, env, log_path, scratch)
+
+        monkeypatch.setattr(original_code_run, "_run_step", timeout)
+    # Exercise both the full setup budget and an assistant with no further changes.
+    change = 's["entrypoints"][1]["args"].append("retry")' if reason == "failed" else ""
+    state = automate(confined, url, monkeypatch, change)
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
+    spec = pkg_a.read_json("original_code.json")
+    assert not spec["quarantine_preexisting"] and spec["mappings"][0]["uses_shipped_intermediate"]
+    jobs = [j for j in confined.get(url + "/jobs").json() if j["type"] == "run"]
+    assert len(jobs) == {"missing": 1, "failed": 5, "unchanged": 2, "timeout": 2}[reason]
+    if reason != "missing":
+        assert jobs[0]["status"] == "failed"
+        assert spec["preparation"]["E02"]["failed_run"] == jobs[-2]["id"]
+    assert "clean.csv" in jobs[-1]["result"]["staged_sha256"]
+    runs = pkg_a.read_json(jobs[-1]["result"]["attempt_file"])["runs"]
+    assert len(runs) == 2
+    assert all([e["status"] for e in r["entrypoints"]] == ["blocked", "succeeded"] for r in runs)
+    verdict = verdict_of(confined, url)
+    assert verdict["failed_required_scripts"] == 1 and verdict["required_scripts"] == 2
+    assert verdict["claims"][0]["status"] == "verified" and verdict["package_status"] == "partial_reproduction"
+    html = pkg_a.path("report.html").read_text(encoding="utf-8")
+    assert "Starts from the authors’ processed data." in html
+    assert ("preparation script was missing" if reason == "missing" else "The preparation script failed.") in html
+
+
+def test_disabling_preparation_restores_only_inferred_exclusions(client, pkg_a, tmp_path):
+    manual = "inputs/proj/other.csv"
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": ANALYSIS.replace("clean.csv", "x.csv"),
+        "z.py": PREP.replace("clean.csv", "x.csv"), "raw.csv": RAW, "x.csv": SWAPPED, "other.csv": RAW},
+        entrypoints=[py(), py("z.py", id="E02")], quarantine_preexisting=[manual])
+    spec = pkg_a.read_json("original_code.json")
+    assert spec["quarantine_preexisting"] == [manual, "inputs/proj/x.csv"]
+    spec["entrypoints"][1]["enabled"] = False
+    spec["preparation"]["E02"]["quarantined"].append(manual)  # client cannot authorize its removal
+    result = client.put(url + "/original-code", json=spec)
+    assert result.status_code == 200, result.text
+    saved = result.json()
+    assert saved["quarantine_preexisting"] == [manual] and not saved["entrypoints"][0]["depends_on"]
+    assert saved["mappings"][0]["uses_shipped_intermediate"]
+
+
+def test_explicit_quarantine_of_an_intermediate_is_preserved(client, pkg_a, tmp_path):
+    manual = ["inputs/proj/clean.csv"]
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": ANALYSIS, "z.py": PREP, "clean.csv": SWAPPED},
+                       entrypoints=[py(), py("z.py", id="E02")], quarantine_preexisting=manual)
+    spec = pkg_a.read_json("original_code.json")
+    assert not spec["preparation"]["E02"]["quarantined"] and not spec["preparation"]["E02"]["supplied_to"]
+    spec["entrypoints"][1]["enabled"] = False
+    result = client.put(url + "/original-code", json=spec)
+    assert result.status_code == 200 and result.json()["quarantine_preexisting"] == manual
+
+
+def test_explicit_order_wins_over_a_cyclic_inference(client, pkg_a, tmp_path):
+    configure(client, pkg_a, tmp_path, {"a.py": ANALYSIS, "z.py": PREP, "raw.csv": RAW, "clean.csv": SWAPPED},
+              entrypoints=[py(), py("z.py", id="E02", depends_on=["E01"])])
+    spec = pkg_a.read_json("original_code.json")
+    assert [e["depends_on"] for e in spec["entrypoints"]] == [[], ["E01"]]
+    assert not spec["quarantine_preexisting"]
+
+
+def test_literal_directory_changes_and_path_variables(client, pkg_a, tmp_path):
+    configure(client, pkg_a, tmp_path, {
+        "a.R": 'read.csv("first.csv")\nsetwd("data")\nread.csv("clean.csv")',
+        "prepare.py": 'from pathlib import Path\nimport os\nos.chdir("data")\nraw = Path("raw.csv")\n'
+                      'clean = Path("clean.csv")\nclean.write_text(raw.read_text())',
+        "study/data/raw.csv": RAW, "study/data/clean.csv": SWAPPED, "study/first.csv": RAW,
+    }, entrypoints=[entry(working_dir="study"), py("prepare.py", id="E02", working_dir="study")])
+    assert discovery.data_paths(pkg_a, "inputs/proj/a.R", "study")[0] == {"study/first.csv", "study/data/clean.csv"}
+    spec = pkg_a.read_json("original_code.json")
+    assert spec["quarantine_preexisting"] == ["inputs/proj/study/data/clean.csv"]
+    assert spec["entrypoints"][0]["depends_on"] == ["E02"]
+
+
+def test_ambiguous_notes_do_not_determine_origin():
+    assert data_sources.source_kind("Raw, not processed") == "unknown"
+    assert data_sources.source_kind("Raw observations before cleaning") == "unknown"
+    assert data_sources.source_kind("Cleaned from raw inputs") == "unknown"

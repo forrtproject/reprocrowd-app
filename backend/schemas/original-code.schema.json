@@ -669,6 +669,51 @@
       "title": "OmittedCell",
       "type": "object"
     },
+    "PreparationStep": {
+      "additionalProperties": false,
+      "description": "Backend records for a preparation script. Only inferred links and exclusions are reversible.",
+      "properties": {
+        "added_dependencies": {
+          "description": "consumers the backend made dependent on this script",
+          "items": {
+            "type": "string"
+          },
+          "title": "Added Dependencies",
+          "type": "array"
+        },
+        "quarantined": {
+          "description": "supplied copies the backend excluded",
+          "items": {
+            "type": "string"
+          },
+          "title": "Quarantined",
+          "type": "array"
+        },
+        "supplied_to": {
+          "description": "consumers using supplied files because this script cannot run",
+          "items": {
+            "type": "string"
+          },
+          "title": "Supplied To",
+          "type": "array"
+        },
+        "failed_run": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "earlier run where preparation failed, absent for missing inputs",
+          "title": "Failed Run"
+        }
+      },
+      "title": "PreparationStep",
+      "type": "object"
+    },
     "ReversedContrast": {
       "additionalProperties": false,
       "description": "The two labels establish opposite directions. Only signed statistics can change sign.\nFor separate interval endpoints, select the code's upper bound for the paper's lower one and vice versa.",
@@ -1028,8 +1073,8 @@
   "description": "original_code.json",
   "properties": {
     "schema_version": {
-      "const": "1.3",
-      "default": "1.3",
+      "const": "1.4",
+      "default": "1.4",
       "title": "Schema Version",
       "type": "string"
     },
@@ -1064,6 +1109,14 @@
       },
       "title": "Quarantine Preexisting",
       "type": "array"
+    },
+    "preparation": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PreparationStep"
+      },
+      "description": "server-managed preparation by entrypoint id",
+      "title": "Preparation",
+      "type": "object"
     },
     "mappings": {
       "items": {

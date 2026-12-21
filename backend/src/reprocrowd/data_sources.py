@@ -5,37 +5,52 @@ import re
 from collections import defaultdict
 from collections.abc import Sequence
 
-from . import discovery, original_code, recreation
+from . import discovery, original_code, recreation, repairs
+from .cycles import find_cycle
+from .errors import ApiError
 from .package import Package
 from .schemas.evidence import ExecutionEvidence
-from .schemas.original_code import EntrypointSpec, OriginalCodeSpec
+from .schemas.original_code import EntrypointSpec, OriginalCodeSpec, PreparationStep
 
-_PROCESSED = re.compile(r"(?:^|[\W_])(?:processed|preprocessed|clean(?:ed)?|derived|scored|aggregated|analysis[ _-]?ready)(?:$|[\W_])", re.I)
+_PROCESSED = re.compile(r"(?:^|[\W_])(?:processed|preprocessed|clean(?:ed|ing)?|derived|scored|aggregated|analysis[ _-]?ready)(?:$|[\W_])", re.I)
 _RAW = re.compile(r"(?:^|[\W_])(?:raw|unprocessed)(?:$|[\W_])", re.I)
 
 
 def source_kind(description: str) -> str:
-    if _PROCESSED.search(description):
-        return "processed"
-    return "raw" if _RAW.search(description) else "unknown"
+    raw, processed = bool(_RAW.search(description)), bool(_PROCESSED.search(description))
+    if raw == processed:
+        return "unknown"
+    return "raw" if raw else "processed"
 
 
 def _paths(pkg: Package, steps: list[EntrypointSpec], staged: dict[str, str]):
+    try:
+        patched = repairs.apply_approved(pkg)
+    except ApiError:
+        # A stale patch is rejected at launch. It must not prevent editing the configuration.
+        patched = {}
     reads = {}
     writers = defaultdict(set)
+    available = set(staged.values())
     for e in steps:
         src = original_code.resolve_script(staged, e)
         if not e.enabled or not src:
             continue
-        reads[e.id], writes = discovery.data_paths(pkg, src, e.working_dir)
+        reads[e.id], writes = discovery.data_paths(pkg, src, e.working_dir, patched.get(src))
+        available.update(writes)
         for dest in writes - reads[e.id]:  # never remove the input of an in-place transformation
             writers[dest].add(e.id)
-    return reads, writers
+    missing = {eid for eid, paths in reads.items() if not paths <= available}
+    return reads, writers, missing
 
 
 def _sources(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str], reads: dict[str, set[str]]):
     """Trace literal input reads upstream. A file merely present in the deposit is not evidence."""
     shipped = {d.path for d in spec.source_bundle.disclosures if d.kind == "shipped_intermediate"}
+    for e in spec.entrypoints:
+        if not e.enabled and (src := original_code.resolve_script(staged, e)):
+            inputs, outputs = discovery.data_paths(pkg, src, e.working_dir)
+            shipped.update(outputs - inputs)
     roles = {}
     for r in original_code.used_inputs(pkg.load()):
         if r.path not in staged or r.reprocrowd.role != "data":
@@ -47,12 +62,29 @@ def _sources(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str], reads
     for e in original_code.execution_order(spec):
         sources[e.id] = {roles[p] for p in reads.get(e.id, ()) if p in roles}
         for dep in e.depends_on:
-            sources[e.id].update(sources.get(dep, ()))
+            step = spec.preparation.get(dep)
+            if step and e.id in step.supplied_to:
+                sources[e.id].add("processed")
+                sources[e.id].add("failed" if step.failed_run else "missing")
+            else:
+                sources[e.id].update(sources.get(dep, ()))
     return sources
 
 
+def reset(spec: OriginalCodeSpec, before: OriginalCodeSpec | None) -> OriginalCodeSpec:
+    """Rebuild only what the backend added. Never trust a client to identify a user's exclusions."""
+    prior = before.preparation if before else {}
+    automatic = {p for step in prior.values() for p in step.quarantined}
+    entries = []
+    for e in spec.entrypoints:
+        deps = [d for d in e.depends_on if d not in prior or e.id not in prior[d].added_dependencies]
+        entries.append(e.model_copy(update={"depends_on": deps}))
+    return spec.model_copy(update={"preparation": {}, "entrypoints": entries,
+                                  "quarantine_preexisting": [p for p in spec.quarantine_preexisting if p not in automatic]})
+
+
 def configure(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str],
-              available: Sequence[EntrypointSpec] = ()) -> OriginalCodeSpec:
+              available: Sequence[EntrypointSpec], failed: dict[str, str]) -> OriginalCodeSpec:
     """Connect unambiguous producer → consumer paths before the runner freezes its launch snapshot."""
     entries = {e.id: e for e in spec.entrypoints}
     active = {e.id for e in entries.values() if e.enabled}
@@ -66,28 +98,48 @@ def configure(pkg: Package, spec: OriginalCodeSpec, staged: dict[str, str],
             number = max(int(i[1:]) for i in entries) + 1
             e = e.model_copy(update={"id": f"E{number:02}"})
         entries[e.id] = e
-    reads, writers = _paths(pkg, list(entries.values()), staged)
+    reads, writers, missing = _paths(pkg, list(entries.values()), staged)
     files = {staged[r.path]: r.path for r in original_code.used_inputs(pkg.load())
              if r.path in staged and r.reprocrowd.role == "data"}
     quarantine = list(spec.quarantine_preexisting)
+    graph = {e.id: list(e.depends_on) for e in entries.values()}
+    preparation = {}
     steps = {e.id: e for e in spec.entrypoints}
     pending = sorted(active)
     while pending:
         e = entries[pending.pop()]
-        deps = list(e.depends_on)
+        deps = graph[e.id]
+        inputs = defaultdict(list)
         for path in sorted(reads.get(e.id, ())):
-            if len(writers.get(path, ())) != 1:
-                continue
-            producer, = writers[path]
+            if len(writers.get(path, ())) == 1:
+                producer, = writers[path]
+                inputs[producer].append(path)
+        for producer, paths in inputs.items():
+            added = producer not in deps
+            if added:
+                deps.append(producer)
+                if find_cycle(graph):
+                    deps.pop()
+                    continue
+            step = preparation.setdefault(producer, PreparationStep())
+            if added:
+                step.added_dependencies.append(e.id)
             if producer not in active:
                 active.add(producer)
                 pending.append(producer)
-            if producer not in deps:
-                deps.append(producer)
-            if path in files and files[path] not in quarantine:
-                quarantine.append(files[path])
+            if producer in missing or producer in failed:
+                # Only release a consumer if every file it needs from this producer was supplied.
+                if all(p in files for p in paths):
+                    step.supplied_to.append(e.id)
+                    step.failed_run = failed.get(producer)
+                continue
+            for path in paths:
+                if path in files and files[path] not in quarantine:
+                    quarantine.append(files[path])
+                    step.quarantined.append(files[path])
         steps[e.id] = e.model_copy(update={"depends_on": deps})
-    updated = spec.model_copy(update={"entrypoints": list(steps.values()), "quarantine_preexisting": quarantine})
+    updated = spec.model_copy(update={"entrypoints": list(steps.values()), "quarantine_preexisting": quarantine,
+                                      "preparation": preparation})
     sources = _sources(pkg, updated, {p: d for p, d in staged.items() if p not in quarantine}, reads)
     mappings = []
     for m in spec.mappings:
@@ -140,13 +192,20 @@ def statement(pkg: Package, execution: ExecutionEvidence, spec: OriginalCodeSpec
         mappings = [m for m in spec.mappings if m.target_id in targets and m.entrypoint in done]
         if not mappings:
             return _UNKNOWN
+        staged = original_code.staging_map(pkg, spec)
+        reads, _, _ = _paths(pkg, spec.entrypoints, staged)
+        sources = _sources(pkg, spec, staged, reads)
         if any(m.uses_shipped_intermediate for m in mappings):
             start = "Some results start" if not all(m.uses_shipped_intermediate for m in mappings) else "Starts"
-            return (f"{start} from the authors’ processed data. No shared script rebuilt the file from raw data, "
-                    "so that step was not checked.")
-        staged = original_code.staging_map(pkg, spec)
-        reads, _ = _paths(pkg, spec.entrypoints, staged)
-        sources = _sources(pkg, spec, staged, reads)
+            upstream = {k for m in mappings for k in sources.get(m.entrypoint, ())}
+            why = []
+            if "failed" in upstream:
+                why.append("The preparation script failed.")
+            if "missing" in upstream:
+                why.append("A required input for the preparation script was missing.")
+            if not why:
+                why.append("No shared script rebuilt the file from raw data, so that step was not checked.")
+            return " ".join([f"{start} from the authors’ processed data.", *why])
         if all(sources.get(m.entrypoint) == {"raw"} for m in mappings):
             return "Starts from the raw data."
     elif master and pkg.path(master).is_file() and execution.run["status"] == "succeeded":

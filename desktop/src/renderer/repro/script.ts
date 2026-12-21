@@ -121,7 +121,7 @@ export class ScriptStep implements Step {
 }
 
 const EMPTY_SPEC = {
-  schema_version: "1.3", author_root: "inputs", staged_paths: {},
+  schema_version: "1.4", author_root: "inputs", staged_paths: {},
   source_bundle: { license_info: { redistribution_allowed: "unknown" } },
   entrypoints: [], quarantine_preexisting: [], mappings: [], blockers: [], allow_localhost: false,
 };
@@ -642,6 +642,7 @@ function scriptChoices(spec: OriginalCodeSpec, disabled: string) {
         <label><input type="checkbox" data-script="${i}" name="required" ${e.required !== false ? "checked" : ""}
           ${disabled || !enabled.has(e.id) ? "disabled" : ""}> Required</label>
         ${e.depends_on?.length ? `<div class="small muted">After ${esc(e.depends_on.join(", "))}</div>` : ""}
+        ${spec.preparation?.[e.id]?.supplied_to.length ? '<div class="small muted">Preparation unavailable. The analysis uses the supplied data.</div>' : ""}
         ${enabled.has(e.id) && missing.length ? `<div class="warn">Blocked until you enable ${esc(missing.join(", "))}.</div>` : ""}
       </div>`;
     }).join("")}

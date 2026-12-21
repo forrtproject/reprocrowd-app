@@ -598,15 +598,25 @@ class Blocker(Model):
         return self
 
 
+class PreparationStep(Model):
+    """Backend records for a preparation script. Only inferred links and exclusions are reversible."""
+
+    added_dependencies: list[str] = Field(default_factory=list, description="consumers the backend made dependent on this script")
+    quarantined: list[str] = Field(default_factory=list, description="supplied copies the backend excluded")
+    supplied_to: list[str] = Field(default_factory=list, description="consumers using supplied files because this script cannot run")
+    failed_run: str | None = Field(default=None, description="earlier run where preparation failed, absent for missing inputs")
+
+
 class OriginalCodeSpec(Model):
     """original_code.json"""
 
-    schema_version: Literal["1.3"] = "1.3"
+    schema_version: Literal["1.4"] = "1.4"
     author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
     staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
     source_bundle: SourceBundle
     entrypoints: list[EntrypointSpec] = Field(default_factory=list)
     quarantine_preexisting: list[str] = Field(default_factory=list, description="package-relative paths of author outputs shipped with the code; never staged")
+    preparation: dict[str, PreparationStep] = Field(default_factory=dict, description="server-managed preparation by entrypoint id")
     mappings: list[ExtractionMapping] = Field(default_factory=list)
     blockers: list[Blocker] = Field(default_factory=list, description="declared by a person: they stop the claims they cover at tier 2")
     suggested_blockers: list[Blocker] = Field(default_factory=list, description="suggested by the assistant, including blockers used for unmapped results")

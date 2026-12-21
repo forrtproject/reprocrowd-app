@@ -575,13 +575,23 @@ def _run_repeat(
     for ep, source in ordered:
         dest = staged[source]
         record = EntrypointRunRecord(id=ep.id, path=source, staged_path=dest, runner=ep.runner, status="skipped")
-        _provenance(record, ep, repeat.entrypoints, patches, shared_patches)
+        # A supplied file breaks the link to the failed producer, including its patches.
+        prior = {k: v for k, v in repeat.entrypoints.items() if k not in spec.preparation or not spec.preparation[k].supplied_to}
+        _provenance(record, ep, prior, patches, shared_patches)
         repeat.entrypoints[ep.id] = record
         if status := ctx.stop_status():
             record.status = "timeout" if status == "timeout" else "cancelled"
             record.blocker_code, record.error = "entrypoint_failed", f"The job {status} before this entrypoint started."
             continue
-        if any(d not in repeat.entrypoints or repeat.entrypoints[d].status != "succeeded" for d in ep.depends_on):
+        step = spec.preparation.get(ep.id)
+        if step and step.supplied_to:
+            record.status = "blocked"
+            record.blocker_code = "entrypoint_failed" if step.failed_run else "missing_input"
+            record.error = (f"Preparation failed in {step.failed_run}. Using the supplied data." if step.failed_run else
+                            "A preparation input is missing. Using the supplied data.")
+            continue
+        if any((d not in repeat.entrypoints or repeat.entrypoints[d].status != "succeeded")
+               and not (d in spec.preparation and ep.id in spec.preparation[d].supplied_to) for d in ep.depends_on):
             record.blocker_code, record.error = "entrypoint_failed", "An upstream entrypoint did not succeed."
             continue
         name = {"r_script": "Rscript", "r_markdown": "Rscript", "python_script": "python3", "stata_do": "stata"}.get(ep.runner, ep.runner)

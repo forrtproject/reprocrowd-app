@@ -693,12 +693,18 @@ export interface Blocker {
   accepted_at?: string | null;
 }
 export interface OriginalCodeSpec {
-  schema_version: "1.3";
+  schema_version: "1.4";
   author_root: string;
   staged_paths: Record<string, string>;
   source_bundle: SourceBundle;
   entrypoints: EntrypointSpec[];
   quarantine_preexisting: string[];
+  preparation?: Record<string, {
+    added_dependencies: string[];
+    quarantined: string[];
+    supplied_to: string[];
+    failed_run?: string | null;
+  }>;
   mappings: ExtractionMapping[];
   blockers: Blocker[];
   suggested_blockers?: Blocker[];

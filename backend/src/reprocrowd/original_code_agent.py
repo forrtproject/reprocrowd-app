@@ -53,6 +53,7 @@ class RunFeedback:
     job: Job | None = None
     mapping_only: bool = False
     unread: set[str] = field(default_factory=set)
+    failed_preparation: set[str] = field(default_factory=set)
     failures: list[str] = field(default_factory=list)
     unavailable: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
@@ -62,14 +63,16 @@ class RunFeedback:
 
 def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
     feedback = RunFeedback(job, mapping_only=job.status == "succeeded")
-    failed = set()
+    failed, succeeded = set(), set()
     # Check both repeats, including failures hidden by a successful second run.
     attempt = pkg.read_json(f"jobs/{job.id}/attempt.json")
     for repeat in attempt["runs"]:
         number = repeat["run"]
         for step in repeat["entrypoints"]:
             eid = step["id"]
-            if step["status"] != "succeeded":
+            if step["status"] == "succeeded":
+                succeeded.add(eid)
+            else:
                 failed.add(eid)
                 feedback.failures.append(f"Run {number}, {eid}: {step['status']} ({step.get('blocker_code') or 'see log'})")
             if step.get("log_path"):
@@ -93,9 +96,13 @@ def run_feedback(pkg: Package, job: Job, targets: set[str]) -> RunFeedback:
             if match := re.match(r"(?:results\[\d+\] \()?(T\d+)\)?:", error):
                 feedback.unread.add(match[1])
                 feedback.failures.append(f"{match[1]}: the extracted field does not supply a usable value.")
-    if feedback.mapping_only and failed and feedback.unread:
-        # A failed optional script need not block the job, but it can block a selected target.
+    if failed and feedback.unread:
         spec = original_code.get_spec(pkg)
+        # Preserve a good repeat. Use a supplied copy only if preparation never succeeded.
+        feedback.failed_preparation = {e.id for e in job.result.entrypoints
+                                       if e.id not in succeeded and e.id in spec.preparation and spec.preparation[e.id].quarantined
+                                       and e.status in ("failed", "blocked", "timeout")}
+        # A failed optional script need not block the job, but it can block a selected target.
         if (any(m.entrypoint in failed and m.target_id in feedback.unread for m in spec.mappings)
                 or any(e.id in failed and feedback.unread.intersection(e.produces_targets) for e in spec.entrypoints)):
             feedback.mapping_only = False
