@@ -123,7 +123,7 @@ class Workspace:
 
     def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False,
                      checks: list[BadgeKind] | None = None, starts_over: str | None = None) -> PaperSummary:
-        """A paper folder with a package for each track."""
+        """A reproduction folder with a package for each track."""
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
@@ -131,7 +131,7 @@ class Workspace:
             return papers.create(Path(path), ident, fetch_metadata=fetch_metadata, checks=checks, starts_over=starts_over)
 
     def paper(self, path: PathLike) -> PaperSummary:
-        """A paper folder: its packages, and whether each one's recorded result is current."""
+        """A reproduction folder: its packages, and whether each one's recorded result is current."""
         with config.using(self.settings):
             return papers.summary(Path(path))
 
@@ -202,9 +202,13 @@ class Workspace:
         the sandbox, including those introduced by repairs or translations, and execution of the analysis.
         Wait for each pass and return each outcome independently, including pauses. Options are those of automate()."""
         paper = self.paper(path)
+        if checks is None and paper.selected is None:
+            raise invalid("request_invalid", "The saved checks can't be read. Choose them with select_checks() or pass checks.")
+        if checks is None and not paper.selected:
+            raise invalid("request_invalid", "No checks chosen yet. Choose them with select_checks() or pass checks.")
         if checks is None and paper.selected == ["descriptive"]:
             raise invalid("request_invalid", "Opt in with checks=['descriptive'] to run the model assessment.")
-        requested = papers.selection(checks if checks is not None else [k for k in paper.selected if k != "descriptive"])
+        requested = papers.selection(checks if checks is not None else [k for k in paper.selected or () if k != "descriptive"])
         results = {}
         for kind in requested:
             record = paper.packages[papers.CHECKS[kind]]

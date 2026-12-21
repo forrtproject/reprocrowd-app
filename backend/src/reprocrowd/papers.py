@@ -1,10 +1,10 @@
-"""A paper folder: one paper's Track A (original code) and Track B (recreation) packages, side by side.
+"""A reproduction folder: one paper's Track A (original code) and Track B (recreation) packages, side by side.
 
     <paper>/paper.json        which sub-folder holds which track (this module's PaperFile)
     <paper>/original_code/    an ordinary Track A package
     <paper>/recreation/       an ordinary Track B package
 
-The paper folder is not a package, and each package stays an ordinary, separately registered package with its own
+The reproduction folder is not a package, and each package stays an ordinary, separately registered package with its own
 manifest, targets, runs, report and archive. ``paper.json`` is the only link: packages are never paired by their DOI.
 ``other_track(pkg)`` gives the other track's package for the same paper and whether its recorded result is current;
 ``snapshot(pkg)`` turns it into the badges a report shows for that track (other_track.json). ``update_other(pkg)`` refreshes the
@@ -37,7 +37,7 @@ from .schemas.paper_folder import PaperChecks, PaperFile
 log = logging.getLogger("reprocrowd.papers")
 FILE = "paper.json"
 CHOICES = "paper-checks.json"
-_create_lock = threading.Lock()  # one paper folder is created at a time, so a rollback never removes another request's folders
+_create_lock = threading.Lock()  # one reproduction folder is created at a time, so a rollback never removes another request's folders
 TRACKS: tuple[Track, ...] = ("original_code", "recreation")
 OTHER: dict[str, Track] = {"original_code": "recreation", "recreation": "original_code"}
 
@@ -78,9 +78,10 @@ class PaperSummary(BaseModel):
     scripts: int = 0
     data_files: int = 0
     folders: dict[Track, str]
-    selected: list[BadgeKind]
+    selected: list[BadgeKind] | None = Field(description="the checks of interest (none yet in a new paper); null when paper-checks.json "
+                                                        "can't be read, which chooses nothing")
     checks: dict[BadgeKind, CheckResult]
-    path: str = Field(description="paper folder")
+    path: str = Field(description="reproduction folder")
     identifier: Identifier | None = None
     packages: dict[Track, TrackResult | None] = Field(description="track → its package; null when its folder holds no registered package of that track")
 
@@ -180,7 +181,7 @@ def _sibling(pkg: Package) -> Package | None:
 
 
 def other_track(pkg: Package) -> TrackResult | None:
-    """The other track's package for the same paper, with its current result; None when the package isn't in a paper folder
+    """The other track's package for the same paper, with its current result; None when the package isn't in a reproduction folder
     (``paper.json`` in its parent folder, listing it for its own track), the paper lists no other track, or that folder holds
     no registered package of the other track. Packages without a track are never paired."""
     other = _sibling(pkg)
@@ -410,12 +411,17 @@ def summary(root: Path) -> PaperSummary:
         if versions.regular_stat(root, root / CHOICES) is None:
             (root / CHOICES).lstat()  # absent is a legacy folder, a link or other special file is invalid
             raise ValueError("invalid choices file")
-        selected = PaperChecks.model_validate_json((root / CHOICES).read_bytes()).checks
+        data = json.loads((root / CHOICES).read_bytes())
+        if isinstance(data, dict) and data.get("schema_version") == "1":
+            if not data.get("checks"):
+                raise ValueError("a version 1 choices file names at least one check")
+            data = {**data, "schema_version": "2"}  # version 1 is version 2 with at least one check
+        selected: list[BadgeKind] | None = PaperChecks.model_validate(data).checks
     except FileNotFoundError:
-        selected = PaperChecks().checks  # existing paper folders
+        selected = PaperChecks().checks  # existing reproduction folders
     except (OSError, ValueError):
         # Never choose execution workflows on the strength of unreadable state.
-        selected = []
+        selected = None
     from . import automation, recreation
 
     title = None
@@ -450,7 +456,7 @@ def summary(root: Path) -> PaperSummary:
                 data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
             packages[track] = record = result(pkg)
             for kind in kinds:
-                check = _status(pkg, record, kind, kind in selected, state)
+                check = _status(pkg, record, kind, kind in (selected or ()), state)
                 if version and version.access == "read_only":
                     if check.status in ("completed", "stale", "blocked") and (check.evidence or check.status == "stale"):
                         check.detail = f"Read-only. {check.detail}".strip()
@@ -461,8 +467,8 @@ def summary(root: Path) -> PaperSummary:
                         scripts=scripts, data_files=data_files)
 
 
-def selection(checks: list[BadgeKind]) -> list[BadgeKind]:
-    if not checks or any(k not in CHECKS for k in checks):
+def selection(checks: list[BadgeKind], *, allow_none: bool = False) -> list[BadgeKind]:
+    if (not checks and not allow_none) or any(k not in CHECKS for k in checks):
         raise invalid("request_invalid", "Choose computational, descriptive or recreation.")
     return list(dict.fromkeys(checks))
 
@@ -477,7 +483,7 @@ def select(root: Path, checks: list[BadgeKind]) -> PaperSummary:
 
 def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = False, *, checks: list[BadgeKind] | None = None,
            starts_over: str | None = None) -> PaperSummary:
-    """A new paper folder with paper.json and an empty, registered package per track (ids ``<slug of folder>-original-code``
+    """A new reproduction folder with paper.json and an empty, registered package per track (ids ``<slug of folder>-original-code``
     and ``<slug of folder>-recreation``, the slug cut to 34 characters). Refused unless the folder is new or empty; if a
     package or paper.json can't be made, what this call made is unregistered and removed again. A failed metadata fetch keeps
     the paper (its error names the packages to fetch the metadata for)."""
@@ -486,7 +492,7 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
         raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
     registry = Registry()
     earlier = registry.get(starts_over) if starts_over else None
-    chosen = PaperChecks(checks=selection(checks)) if checks is not None else PaperChecks()
+    chosen = PaperChecks(checks=selection(checks, allow_none=True)) if checks is not None else PaperChecks()
     made: list[Package] = []
     ours: list[Path] = []  # what this call creates (track folders, paper.json); only these are removed on failure
 
@@ -501,13 +507,13 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
 
     with _create_lock:  # the check, both packages and paper.json; not the network calls below
         if (root / FILE).exists():
-            raise conflict("paper_exists", f"{root} is already a paper folder")
+            raise conflict("paper_exists", f"{root} is already a reproduction folder")
         if root.exists() and (not root.is_dir() or any(root.iterdir())):
             raise conflict("folder_not_empty", f"{root} exists and is not empty")
         try:
             for track in TRACKS:  # 34 + len("-original-code") = 48, the longest id slug() keeps
                 if (root / track).exists():
-                    raise conflict("folder_not_empty", f"{root / track} appeared while the paper folder was being made")
+                    raise conflict("folder_not_empty", f"{root / track} appeared while the reproduction folder was being made")
                 ours.append(root / track)
                 made.append(registry.create(root / track, identifier, track=track, starts_over=earlier, pid=f"{slug(root.name, 34)}-{track.replace('_', '-')}"))
             ours.append(root / CHOICES)
@@ -524,6 +530,6 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
                 metadata.fetch(pkg, None, overwrite=False)
             except ApiError as e:
                 retry = "; ".join(f"rc metadata fetch {p.id}" for p in made)
-                raise ApiError(e.status, e.code, f"{e.message}. The paper folder {root} was created without metadata; fetch it with {retry}",
+                raise ApiError(e.status, e.code, f"{e.message}. The reproduction folder {root} was created without metadata; fetch it with {retry}",
                                {"paper": str(root), "packages": [p.id for p in made]}) from e
     return summary(root)

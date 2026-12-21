@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reprocrowd.example/schemas/other-track.schema.json",
-  "title": "OtherTrack (other_track.json (written with the report of a package in a paper folder: the other track's badges))",
+  "title": "OtherTrack (other_track.json (written with the report of a package in a reproduction folder: the other track's badges))",
   "$defs": {
     "Badge": {
       "additionalProperties": false,
@@ -49,7 +49,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "other_track.json: the other track's package of the same paper (from paper.json in the parent folder) and its badges,\nas they stood when this package's report was written. Absent when the package is not in a paper folder with another track.",
+  "description": "other_track.json: the other track's package of the same paper (from paper.json in the parent folder) and its badges,\nas they stood when this package's report was written. Absent when the package is not in a reproduction folder with another track.",
   "else": {
     "properties": {
       "badges": {
@@ -94,7 +94,7 @@
       "type": "string"
     },
     "folder": {
-      "description": "its sub-folder in the paper folder (one path component)",
+      "description": "its sub-folder in the reproduction folder (one path component)",
       "not": {
         "enum": [
           ".",

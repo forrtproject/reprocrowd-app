@@ -15,7 +15,7 @@ const checks: { key: Check; title: string; question: string; needs: string }[] =
 /** Statuses that ask the person to act (paused, failed and interrupted are the automated workflow's, named as its card names them). */
 const WARN = new Set(["blocked", "stale", "paused", "failed", "interrupted"]);
 
-export function choices(selected: Check[] = ["recreation"]) {
+export function choices(selected: Check[]) {
   return `<fieldset class="track-choices"><legend>What would you like to check?</legend>
     ${checks.map(({ key, title, question, needs }) => `<label class="inline"><input name="check" type="checkbox" value="${key}" aria-describedby="hint-${key}" ${selected.includes(key) ? "checked" : ""} />
       <b>${title}</b> · ${question}</label><p class="hint" id="hint-${key}">${needs}</p>`).join("")}
@@ -33,7 +33,7 @@ export function openPaper(folder: string) {
 
 function checkCard(paper: Paper, { key, title, question, needs }: typeof checks[number]) {
   const { status, detail, badge, attempts, evidence, coverage } = paper.checks[key];
-  const selected = paper.selected.includes(key);
+  const selected = !!paper.selected?.includes(key);
   const pkg = paper.packages[key === "recreation" ? "recreation" : "original_code"];
   const action = key === "descriptive" ? evidence ? "Review assessment" : "Open assessment" : "Open workflow";
   const addScripts = key === "descriptive" && status === "blocked" && pkg && paper.checks[key].needs_scripts;
@@ -79,7 +79,8 @@ export async function start(folder: string) {
         ${materials("code", "Author scripts", "For computational and descriptive checks only. Include mixed projects here.")}
         ${materials("data", "Study data", "Shared between workflows. Add only study data here.")}
       </section>
-      <p class="small" role="status" id="paper-notice">${esc(notice || (!paper.selected.length ? "Saved choices could not be read. Choose checks again." : ""))}</p>
+      <p class="small" role="status" id="paper-notice">${esc(notice || (!paper.selected ? "Saved choices could not be read. Choose checks again."
+        : !paper.selected.length ? "Add the checks you want below. Adding one starts no models or scripts." : ""))}</p>
       <div class="paper-header"><h2>Checks</h2><button id="choose-checks">Change checks</button></div>
       <section class="check-list">${checks.map((c) => checkCard(paper, c)).join("")}</section>
       <p class="hint">Choose individual results inside each workflow. See “What was not checked” in each report for omissions. Interpretation is a separate, optional assessment.</p>`;
@@ -106,7 +107,7 @@ export async function start(folder: string) {
     }, key);
     $("#refresh-paper").onclick = () => void update(async () => "Status refreshed.");
     $("#choose-checks").onclick = () => {
-      const dlg = modal("dlg-new", `<form method="dialog">${choices(paper.selected)}
+      const dlg = modal("dlg-new", `<form method="dialog">${choices(paper.selected ?? [])}
         <menu><button value="cancel">Cancel</button><button class="primary" value="save">Save checks</button></menu></form>`);
       const save = dlg.querySelector<HTMLButtonElement>("[value=save]")!;
       const validate = () => { save.disabled = !chosen(dlg).length; };
@@ -124,7 +125,7 @@ export async function start(folder: string) {
     main.querySelectorAll<HTMLButtonElement>("[data-manage]").forEach((b) => b.onclick = () => work(b.dataset.manage as Check, false, true));
     main.querySelectorAll<HTMLButtonElement>("[data-add]").forEach((b) => b.onclick = () => {
       const key = b.dataset.add as Check;
-      void select([...paper.selected, key], key);
+      void select([...paper.selected ?? [], key], key);
     });
     main.querySelectorAll<HTMLButtonElement>("[data-work]").forEach((b) => b.onclick = () => work(b.dataset.work as Check));
     main.querySelectorAll<HTMLButtonElement>("[data-report]").forEach((b) => b.onclick = () => work(b.dataset.report as Check, true));

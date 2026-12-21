@@ -165,7 +165,8 @@ try {
   await win.click("#nd-lookup");
   await win.waitForSelector("#nd-jats .refusal", { timeout: 60_000 });
   assert.match(await win.locator("#nd-jats").innerText(), /Starting from a DOI requires JATS XML/);
-  assert.ok(await win.locator("#nd-create").isDisabled());
+  await win.click("#nd-create", { force: true }); // greyed out but pressable: says why
+  assert.match(await win.locator(".dlg-new .nd-error").innerText(), /No JATS XML is available for this DOI/);
   await shot("02a-refused");
 
   step("new reproduction: a PLOS paper outside PubMed Central has JATS XML from PLOS");
@@ -173,7 +174,7 @@ try {
   await win.click("#nd-lookup");
   await win.waitForSelector("#nd-jats .ok", { timeout: 60_000 });
   assert.match(await win.locator("#nd-jats").innerText(), /available from PLOS\./);
-  assert.ok(await win.locator("#nd-create").isEnabled());
+  assert.ok(await win.locator(".dlg-new .nd-error").isHidden(), "the reason goes once it no longer applies");
 
   step("new reproduction: DOI lookup, JATS available");
   await win.fill(".dlg-new [name=doi]", `https://doi.org/${DOI}`);
@@ -189,7 +190,7 @@ try {
 
   step("new reproduction: cancelling the creation undoes it");
   const cancelledFolder = await win.inputValue(".dlg-new [name=folder]");
-  await win.click("#nd-create:not([disabled])");
+  await win.click("#nd-create");
   await win.click(".dlg-new button[value=cancel]");
   await win.waitForSelector(".dlg-new", { state: "detached", timeout: 120_000 });
   assert.equal((await call("listPackages")).length, 0, "no package after cancelling");
@@ -202,7 +203,8 @@ try {
   await win.click("#nd-lookup");
   await win.waitForSelector("#nd-jats .ok", { timeout: 60_000 });
   // Creating downloads the paper; Europe PMC sometimes takes most of a minute to send it.
-  await Promise.all([win.waitForEvent("load", { timeout: 120_000 }), win.click("#nd-create:not([disabled])")]);
+  await Promise.all([win.waitForEvent("load", { timeout: 120_000 }), win.click("#nd-create")]);
+  await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
   await win.waitForFunction(() => document.querySelector("#paper-title")?.textContent?.match(/p-hacking/i));
@@ -434,7 +436,8 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.match(await win.locator(".dlg-new").innerText(), /declare that you may share its results/);
   await win.fill(".dlg-new [name=file]", paperMd);
   await win.fill(".dlg-new [name=folder]", path.join(packagesRoot, "local-paper"));
-  await Promise.all([win.waitForEvent("load"), win.click("#nf-create:not([disabled])")]);
+  await Promise.all([win.waitForEvent("load"), win.click("#nf-create")]);
+  await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
   const local = (await call("connect")).jats;
@@ -447,7 +450,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.equal(checklists.length, 2, "the Zenodo and the GitHub pilot checklists");
   for (const t of checklists) assert.match(t, /Your declaration for the paper file/);
   assert.match(await win.locator(".submit-card", { hasText: "Paper source" }).innerText(), /permission to share this reproduction's results/);
-  assert.equal(await win.locator("#rp-deposit:not([disabled]), #rp-pilot:not([disabled])").count(), 0);
+  assert.equal(await win.locator("#rp-deposit:not([disabled]), #rp-pilot").count(), 0);
   await assert.rejects(call("depositPreview", { note: "" }), /paper_sharing_undeclared/);
   await shot("09-local-file-needs-declaration");
 

@@ -388,7 +388,7 @@ def _put_other_track(pkg: Package, m, other: OtherTrack | None) -> None:
     if other is not None:
         pkg.write_json(m, "other-track", OTHER_TRACK, other, schema="other-track", meta=OtherMeta(kind="report", added_at=now()))
         return
-    if m.get("other-track"):  # the paper folder no longer lists another track
+    if m.get("other-track"):  # the reproduction folder no longer lists another track
         pkg.remove(m, "other-track")
     pkg.path(OTHER_TRACK).unlink(missing_ok=True)
 
@@ -760,8 +760,8 @@ def _checks(context: dict[str, Any], cmp: Comparison | None) -> list[dict[str, A
                     check(badges.not_assessed("descriptive", "The saved check is out of date; regenerate it."), "descriptive-reproducibility")
                     if desc_stale else check(badges.not_assessed("descriptive", "Not run."), None))
         return [check(badges.computational(v), "computational"), own_desc,
-                from_other("recreation", "recreation", "This paper's folder has no Recreation package.")]
-    return [from_other("computational", "computational", "This paper's folder has no Computational package."),
+                from_other("recreation", "recreation", "This reproduction's folder has no Recreation package.")]
+    return [from_other("computational", "computational", "This reproduction's folder has no Computational package."),
             from_other("descriptive", "descriptive", "It checks the authors' code, so it needs a Computational package."),
             check(badges.recreation(cmp), "recreation")]
 

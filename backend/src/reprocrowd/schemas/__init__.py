@@ -6,7 +6,7 @@ Kinds, and how each is versioned:
 
 - ``package``: a file in a package. Part of the reproduction record, never rewritten to fit a newer format; its version is the
   model's ``schema_version`` (``datapackage.json``: ``reprocrowd.version``). A file without the field is at the first version.
-- ``paper``: ``paper.json`` in a paper folder, versioned like a package file.
+- ``paper``: ``paper.json`` in a reproduction folder, versioned like a package file.
 - ``state``: the program's own state kept in a package (``jobs/automation.json``). Versioned, but not part of the record: a
   record this version can't read counts as absent and is replaced.
 - ``prompt``: the answer format a prompt asks a model for. Not a file of its own (the raw answer stays in llm-calls/<id>/stdout.txt,
@@ -95,8 +95,8 @@ SCHEMAS: dict[str, Schema] = {
     "interpretation-llm-output": Schema(InterpretationLlmOutput, "output of the interpretive-reporting prompt", "prompt", "1"),
     "descriptive": Schema(Descriptive, "descriptive.json (opt-in Descriptive reproducibility check for Computational packages)"),
     "descriptive-llm-output": Schema(DescriptiveLlmOutput, "output of the descriptive-reproducibility prompt", "prompt", "2"),
-    "other-track": Schema(OtherTrack, "other_track.json (written with the report of a package in a paper folder: the other track's badges)"),
-    "paper": Schema(PaperFile, "paper.json (in a paper folder: one package per track)", "paper"),
+    "other-track": Schema(OtherTrack, "other_track.json (written with the report of a package in a reproduction folder: the other track's badges)"),
+    "paper": Schema(PaperFile, "paper.json (in a reproduction folder: one package per track)", "paper"),
 }
 
 

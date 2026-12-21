@@ -1,4 +1,4 @@
-"""Paper folders (POST/GET /papers, GET …/other-track, rc paper): one paper's Track A and Track B packages side by side.
+"""Reproduction folders (POST/GET /papers, GET …/other-track, rc paper): one paper's Track A and Track B packages side by side.
 Offline: the fake LLM and agent of the automation tests, synthetic author code."""
 import json
 from pathlib import Path
@@ -76,7 +76,7 @@ def test_create_makes_two_linked_packages(client, tmp_path):
         got = client.get(f"/v1/packages/{pid}").json()
         assert got["track"] == track and got["identifier"] == {"scheme": "doi", "value": DOI}
     assert client.get("/v1/papers", params={"path": str(root)}).json() == paper
-    # the paper folder is not a package, and a second paper there is refused
+    # the reproduction folder is not a package, and a second paper there is refused
     assert not (root / "datapackage.json").exists()
     assert client.post("/v1/papers", json={"path": str(root)}).json()["code"] == "paper_exists"
     (tmp_path / "busy").mkdir()
@@ -218,7 +218,7 @@ def test_a_report_written_before_the_other_track_has_one_links_nothing(client, t
 
 def test_track_b_in_a_paper_runs_staged_without_the_os_sandbox(client, tmp_path, monkeypatch):
     """Without the OS mask Track B no longer pauses for its Track A sibling: each step runs in a staged copy of the recreation
-    folder alone, outside the paper folder (test_recreation_access checks what the child can read)."""
+    folder alone, outside the reproduction folder (test_recreation_access checks what the child can read)."""
     paper = make_paper(client, tmp_path)
     b = paper["packages"]["recreation"]["id"]
     url = f"/v1/packages/{b}"
@@ -434,6 +434,32 @@ def test_rc_paper_waits_for_a_running_pass_before_trusting_a_current_report(monk
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
     got = cli._paper_track("p", {"current": True, "report": "/r"}, {"action": "start"})
     assert got["status"] == "discarded" and calls == [("GET", "/packages/p/automation")] * 2
+
+
+def test_a_new_paper_can_start_without_checks(client, tmp_path, rc):
+    """The app creates papers with no checks and adds them on the paper's page; an unreadable choice is told apart (null)."""
+    from reprocrowd import Workspace
+
+    root = tmp_path / "study"
+    r = client.post("/v1/papers", json={"path": str(root), "identifier": DOI, "checks": []})
+    assert r.status_code == 201, r.text
+    assert r.json()["selected"] == []
+    assert {c["status"] for c in r.json()["checks"].values()} == {"skipped"}
+    assert json.loads((root / "paper-checks.json").read_text()) == {"schema_version": "2", "checks": []}
+    out = rc("paper", "run", str(root), "--allow-execution")
+    assert out.exit_code == 1 and "No checks chosen yet" in out.stdout
+    with pytest.raises(ApiError, match="No checks chosen yet"):
+        Workspace().run_paper(root)
+    assert not list(root.rglob("automation.json"))
+    assert client.put("/v1/papers/checks", json={"path": str(root), "checks": []}).status_code == 422  # choosing is adding
+    (root / "paper-checks.json").write_text(json.dumps({"schema_version": "1", "checks": ["recreation"]}))
+    assert papers.summary(root).selected == ["recreation"]  # version 1 reads as version 2
+    (root / "paper-checks.json").write_text(json.dumps({"schema_version": "1", "checks": []}))
+    assert papers.summary(root).selected is None  # version 1 named at least one: an empty one is unreadable, not none
+    (root / "paper-checks.json").write_text("bad choices")
+    assert papers.summary(root).selected is None
+    with pytest.raises(ApiError, match="can't be read"):
+        Workspace().run_paper(root)
 
 
 def test_paper_check_selection_and_independent_freshness(client, tmp_path, rc):

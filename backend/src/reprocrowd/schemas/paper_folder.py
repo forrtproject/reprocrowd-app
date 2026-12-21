@@ -13,7 +13,7 @@ from .manifest import unsafe_parts
 
 
 class PaperFile(BaseModel):
-    """``paper.json`` in a paper folder."""
+    """``paper.json`` in a reproduction folder."""
 
     model_config = {"extra": "forbid"}
 
@@ -31,8 +31,13 @@ class PaperFile(BaseModel):
 
 
 class PaperChecks(BaseModel):
-    """Local preferences beside paper.json. Never part of either package or consent for a run."""
+    """Local preferences beside paper.json. Never part of either package or consent for a run. Version 2 allows no checks: the
+    desktop app creates a paper with an empty list, and its checks are added on its page. Leaving ``checks`` out, or a folder
+    without this file, gives the default. ``papers.summary`` reads a version 1 file, which names at least one check, as
+    version 2; this model itself accepts only version 2."""
 
     model_config = {"extra": "forbid"}
-    schema_version: Literal["1"] = "1"
-    checks: list[BadgeKind] = Field(default=["computational", "recreation"], min_length=1)
+    schema_version: Literal["2"] = "2"
+    checks: list[BadgeKind] = Field(default=["computational", "recreation"],
+                                    description="the checks of interest; may be empty (what the desktop app sends for a new paper). "
+                                                "Left out, or a folder without this file, gives the default")

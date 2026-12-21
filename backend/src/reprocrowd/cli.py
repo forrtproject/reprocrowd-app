@@ -1070,7 +1070,7 @@ def automation_discard(pkg: str):
 
 # ---------- papers: both tracks of one paper ----------
 
-paper_app = typer.Typer(help="A paper folder holds one paper's Track A (original code) and Track B (recreation) packages side by side, linked by its "
+paper_app = typer.Typer(help="A reproduction folder holds one paper's Track A (original code) and Track B (recreation) packages side by side, linked by its "
                              "paper.json. Add the paper and inputs to both at once, and run both tracks (and the opt-in descriptive check) in one "
                              "command, also over many papers. Each package stays an ordinary package: every other rc command works on it by id.",
                         no_args_is_help=True)
@@ -1191,9 +1191,11 @@ def _paper_run(path: str, body: dict, tracks: tuple[str, ...] | None, descriptiv
         return {"paper": abspath(path), "error": e.problem}
     out_: dict[str, Any] = {"paper": paper["path"]}
     if tracks is None:
-        tracks = tuple("original_code" if k == "computational" else k for k in paper["selected"] if k != "descriptive")
-    if not tracks and not descriptive and not paper["selected"]:
+        tracks = tuple("original_code" if k == "computational" else k for k in paper["selected"] or () if k != "descriptive")
+    if not tracks and not descriptive and paper["selected"] is None:
         return out_ | {"error": {"code": "choose_checks", "detail": "Saved choices unreadable. Use paper select or pass --check."}}
+    if not tracks and not descriptive and not paper["selected"]:
+        return out_ | {"error": {"code": "choose_checks", "detail": "No checks chosen yet. Use paper select or pass --check."}}
     if not tracks and not descriptive:
         return out_ | {"error": {"code": "choose_checks", "detail": "Use --check descriptive to opt in to the model call."}}
     for track in tracks:
@@ -1211,7 +1213,7 @@ def _paper_exit(result: dict) -> int:
 
 
 @paper_app.command("run")
-def paper_run(paths: list[str] = typer.Argument(..., help="one or more paper folders"),
+def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduction folders"),
               allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
               descriptive: bool = typer.Option(False, "--descriptive", help="also run the opt-in descriptive check (an LLM call) on Track A"),
               check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + ". Naming descriptive opts in to its model call."),

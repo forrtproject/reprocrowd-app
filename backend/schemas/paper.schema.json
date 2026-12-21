@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reprocrowd.example/schemas/paper.schema.json",
-  "title": "PaperFile (paper.json (in a paper folder: one package per track))",
+  "title": "PaperFile (paper.json (in a reproduction folder: one package per track))",
   "$defs": {
     "Identifier": {
       "additionalProperties": false,
@@ -33,7 +33,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "``paper.json`` in a paper folder.",
+  "description": "``paper.json`` in a reproduction folder.",
   "properties": {
     "schema_version": {
       "const": "1",
