@@ -159,6 +159,30 @@
           "description": "original code: the verdict's package status",
           "title": "Package Status"
         },
+        "judged_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Judged By"
+        },
+        "headline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Headline"
+        },
         "claim_counts": {
           "anyOf": [
             {
@@ -353,7 +377,6 @@
         "setup",
         "mappings",
         "consent",
-        "dependencies",
         "run",
         "report",
         "done"

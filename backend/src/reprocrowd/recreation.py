@@ -145,8 +145,9 @@ class Access:
                 rules.append(f"(deny file-write* (subpath {json.dumps(str(p.resolve()), ensure_ascii=False)}))")
             return ["sandbox-exec", "-p", "\n".join(rules), *argv]
 
+        system = sandbox.linux_runtime_mounts()  # --ro-bind src dst triples
         cmd = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--proc", "/proc",
-               "--dev", "/dev", "--tmpfs", "/tmp", *sandbox.linux_runtime_mounts()]
+               "--dev", "/dev", "--tmpfs", "/tmp", *system]
         if scratch is not None:
             cmd.append("--unshare-net")
         else:
@@ -155,6 +156,13 @@ class Access:
                     cmd += ["--ro-bind", name, name]
         for p in dict.fromkeys(runtime):
             cmd += ["--ro-bind", str(p), str(p)]
+        # A CLI installed as a link (Claude Code's ~/.local/bin/claude → its versioned binary): the target is bound above
+        # (the bound paths are resolved), so the link the PATH lookup finds is made again, pointing at it, unless a bound
+        # folder already holds it (a virtual environment's bin/python, an npm global install's /usr/bin/claude).
+        bound = [*runtime, *(Path(d) for d in system[2::3])]
+        if (program and Path(program).is_symlink() and Path(program).resolve() in runtime
+                and not any(Path(program).is_relative_to(p) for p in bound)):
+            cmd += ["--symlink", str(Path(program).resolve()), program]
         for p in [*state, root]:
             if p.exists():
                 cmd += ["--bind", str(p), str(p)]
