@@ -614,10 +614,14 @@ def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
     return out
 
 
-def missing(pkg: Package) -> dict[str, list[str]]:
+def missing(pkg: Package, *, unavailable: list[UnavailableDependency] | None = None) -> dict[str, list[str]]:
     """What an install job with ``from_discovery`` would install now (language → names): the packages the scripts need that
     aren't installed where runs look. Starts no job and needs no network."""
-    return _discovered(pkg, Report(settings().run_dependency_install_scope))
+    report = Report(settings().run_dependency_install_scope)
+    names = _discovered(pkg, report)
+    if unavailable is not None:
+        unavailable.extend(report.unavailable)
+    return names
 
 
 def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] | None = None,

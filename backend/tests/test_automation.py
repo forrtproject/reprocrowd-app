@@ -508,6 +508,20 @@ def test_recreation_installs_what_the_scripts_need_after_consent(client, tmp_pat
     assert install["request"]["python"] == ["rcdemo"] and install["result"]["installed"]["python"] == {"rcdemo": "3.0"}
 
 
+@pytest.mark.parametrize("available", [[], ["rcdemo"]])
+def test_consent_scan_warnings_survive_with_or_without_an_install_job(client, tmp_path, monkeypatch, available):
+    url = new_package(client, tmp_path)
+    _needs_rcdemo(client, url, monkeypatch, Installer(pypi=available))
+    scan = Mock(return_value=({"r": ["rcstats"], "python": available}, {"r": [], "python": available}, {"python3"}))
+    monkeypatch.setattr(deps, "_recreation_scan", scan)
+    post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed", state
+    assert len(state["warnings"]) == 1 and "could not install rcstats (Rscript" in state["warnings"][0]
+    assert [t for t, _ in job_types(client, url)] == ["codegen", *(["install_deps"] if available else []), "run"]
+    scan.assert_called_once()
+
+
 def test_a_package_that_cant_be_installed_is_a_warning_and_the_run_goes_on(client, tmp_path, monkeypatch):
     url = new_package(client, tmp_path)
     _needs_rcdemo(client, url, monkeypatch, Installer())  # no such package on its PyPI

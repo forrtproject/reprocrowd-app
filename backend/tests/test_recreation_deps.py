@@ -70,7 +70,10 @@ def test_the_install_job_takes_a_recreation(client, pkg, fake):
     assert not any("install.R" in " ".join(argv) for argv, _ in i.calls)  # install.R itself never runs
 
 
-def test_a_run_reads_the_package_library_and_records_it(client, pkg):
+@pytest.mark.parametrize("staged", [False, True])
+def test_a_run_reads_the_package_library_and_records_it(client, pkg, monkeypatch, staged):
+    if staged:
+        monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "No sandbox"))
     root = package_with_targets(client, pkg)
     lib = python_library(Registry().get(pkg))
     (root / "analysis.py").write_text(
@@ -85,9 +88,11 @@ def test_a_run_reads_the_package_library_and_records_it(client, pkg):
         "import os\n"
         "try:\n"
         f"    os.rename({str(lib.parent)!r}, {str(lib.parent.with_name('old'))!r})\n"
-        "    print('RENAMED')\n"
         "except OSError:\n"
-        "    print('KEPT')\n")
+        "    print('KEPT')\n"
+        "else:\n"
+        f"    os.rename({str(lib.parent.with_name('old'))!r}, {str(lib.parent)!r})\n"
+        "    print('RENAMED')\n")
     client.post(f"/v1/packages/{pkg}:sync")
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"])
     log = (root / job["stdout"]).read_text()
