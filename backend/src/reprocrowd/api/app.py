@@ -753,7 +753,7 @@ def acquire_preview(pkg: Pkg, body: M.AcquireCreate):
 def curation_routes(kind: str, fields: type, view: type, patch_model: type, blinded_view: type | None = None) -> None:
     noun = kind[:-1]
     base = f"/packages/{{pkg}}/{kind}"
-    run_errors = errors("not_found", "unknown_ids", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
+    run_errors = errors("not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
     FileModel = curation.CURATIONS[kind].file_model
     Views = Literal["effective", "raw", "blinded"] if blinded_view else Literal["effective", "raw"]
@@ -784,22 +784,24 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
         return page(curation.Curation(pkg, kind).load().llm_runs)
 
     @api.post(base + "/runs", tags=[kind], status_code=201, response_model=LlmRunModel, summary=f"Extract {kind} with an LLM",
-              description="Runs the default (or a custom) prompt over the extraction (or a scope of it) with a configured profile. "
+              description="Runs a recipe's prompt (the task's default recipe unless `recipe` names another), or a custom one, over the extraction (or a scope of it) with a configured profile. "
                           "Items that fail validation are kept in the run's `rejected` list; the call itself fails only if the "
                           "output has no usable JSON (`llm_output_invalid`).", responses=run_errors)
     def create_run(pkg: Pkg, body: M.RunCreate, response: Response):
         run = curation.Curation(pkg, kind).generate(body.extraction, Scope(body.scope.sections, body.scope.items),
-                                                    instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model)
+                                                    instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
+                                                    recipe=body.recipe)
         created(response, f"/v1/packages/{pkg.id}/{kind}/runs/{run.id}")
         return run
 
     @api.post(base + "/runs:preview", tags=[kind], response_model=M.PromptPreview, summary=f"Show the prompt of a {noun} extraction",
               description=f"Takes the body of `POST …/{kind}/runs` and returns what would be sent. Runs nothing and stores nothing.",
-              responses=errors("not_found", "unknown_ids", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
+              responses=errors("not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
     def preview_run(pkg: Pkg, body: M.RunCreate):
         c = curation.Curation(pkg, kind)
-        text = c.render_prompt(body.extraction, Scope(body.scope.sections, body.scope.items), instructions=body.instructions, prompt=body.prompt)
-        return _llm_preview(text, body.profile, schema=c.recipe.schema, model=body.model)
+        text = c.render_prompt(body.extraction, Scope(body.scope.sections, body.scope.items), instructions=body.instructions, prompt=body.prompt,
+                               recipe=body.recipe)
+        return _llm_preview(text, body.profile, schema=c.recipe(body.recipe).schema, model=body.model)
 
     @api.get(base + "/runs/{run}", tags=[kind], response_model=LlmRunModel, summary="Get an LLM run", responses=errors("not_found"))
     def get_run(pkg: Pkg, run: str):

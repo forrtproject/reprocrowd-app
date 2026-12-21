@@ -89,7 +89,7 @@ def test_unknown_recipes_and_missing_context_are_refused(ws, paper, tmp_path):
     _, doc_path = paper
     with pytest.raises(ApiError) as e:
         ws.extract(doc_path, tmp_path / "experiment", recipe="targets/no-such-recipe")
-    assert e.value.code == "not_found"
+    assert e.value.code == "unknown_recipe"
     with pytest.raises(ApiError) as e:  # an action prompt lists the package's inputs and targets
         ws.extract(doc_path, tmp_path / "experiment", recipe="actions/mossy-lantern")
     assert e.value.code == "request_invalid" and e.value.details == {"missing": ["inputs", "targets"]}
