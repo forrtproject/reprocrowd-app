@@ -354,7 +354,7 @@ def test_different_specifications_show_their_deviation(confined, pkg_a, tmp_path
         cell(specification_status="different", specification_note="other exclusions"), cell("T002", "two.csv", uses_shipped_intermediate=True)])
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
-    assert [c["status"] for c in v["claims"]] == ["different_specification"] * 2 and v["package_status"] == "inconclusive"
+    assert [c["status"] for c in v["claims"]] == ["different_specification", "verified"] and v["package_status"] == "reproduced_original"
     assert claim(v)["deviation"] == pytest.approx(21.95, abs=0.01) and "other exclusions" in claim(v)["reason"]
 
 
@@ -505,7 +505,7 @@ def test_other_specification_rules_hold_for_patched_code(confined, pkg_a, tmp_pa
     approve(confined, url, propose((confined, url + "/repairs", names, pkg_a), "a.py", (1, "x = 2"), category="bugfix"))
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
-    assert [c["status"] for c in v["claims"]] == ["different_specification"] * 2 and v["package_status"] == "inconclusive"
+    assert [c["status"] for c in v["claims"]] == ["verified", "different_specification"] and v["package_status"] == "reproduced_with_approved_changes"
 
 
 @pytest.mark.parametrize("category", ["estimator_change", "data_filter_change"])
@@ -942,7 +942,7 @@ def test_pilot_of_a_run_without_results(gh, confined, tmp_path):  # noqa: F811
 def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
     v = {"required_scripts": 1, "failed_required_scripts": 0,
-         "policy": "reprocrowd-verdict/3", "run_complete": True, "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
+         "policy": "reprocrowd-verdict/4", "run_complete": True, "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
          "claim_determinism_status": "identical", "counts": {s: int(s == "verified") for s in statuses},
          "basis": {"run": "j1"}, "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
     v["claims"] = [c if "target_id" in c else {"target_id": f"T{i + 1:03}", **c} for i, c in enumerate(v["claims"])]  # unless a test sets it

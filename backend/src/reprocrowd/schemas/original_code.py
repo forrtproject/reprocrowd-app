@@ -853,7 +853,7 @@ class AttestationsFile(Model):
 
 # ---------- verdict ----------
 
-VerdictPolicy = Literal["reprocrowd-verdict/3"]
+VerdictPolicy = Literal["reprocrowd-verdict/4"]
 ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
 MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "categorical_predicate", "figure_attested"]
 PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
@@ -891,7 +891,7 @@ class ClaimVerdict(Model):
 class VerdictBasis(Model):
     """What the verdict was computed from. A verdict whose basis no longer matches the package is out of date."""
 
-    policy: VerdictPolicy = "reprocrowd-verdict/3"
+    policy: VerdictPolicy = "reprocrowd-verdict/4"
     compare_policy: str = "reprocrowd-compare/4"
     results_schema_sha256: str | None = None
     target_set_sha256: str | None = None
@@ -906,8 +906,8 @@ class PackageVerdict(Model):
     """verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the
     exploratory comparison is kept apart from it, in comparison.json."""
 
-    schema_version: Literal["2.1"] = "2.1"
-    policy: VerdictPolicy = "reprocrowd-verdict/3"
+    schema_version: Literal["2.2"] = "2.2"
+    policy: VerdictPolicy = "reprocrowd-verdict/4"
     track: Literal["original_code"] = "original_code"
     judged_by: Judgement | None = None
     run_complete: bool = Field(description="The requested runs finished, even if individual scripts failed")

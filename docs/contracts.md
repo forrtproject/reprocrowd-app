@@ -364,14 +364,14 @@ Delimited cells preserve numeric-looking category codes as text. A decimal that 
 
 The verdict checks each successful extraction’s copy flag against the hashes of the files staged at launch, including approved repairs and enabled translations. Quarantined outputs and unpacked archive containers do not count as staged files. A conflicting flag makes the run record invalid. Several targets can share one output file, whose bytes are checked once per verdict. Each new request checks the files again.
 
-### Computational verdict (`reprocrowd-verdict/3`)
+### Computational verdict (`reprocrowd-verdict/4`)
 
 `GET …/verdict` computes it; `PUT …/report` also writes `verdict.json`. It always compares with `reprocrowd-compare/10`, rounding as reported and tolerance 0, whatever the report's settings, and takes provenance only from the backend's run and patch records. Each claim stops at the first tier that applies:
 
 1. the package doesn't validate, the run is stale, or its records or results were changed → `unverifiable_blocked` (`stale_or_invalid`)
 2. no entrypoint can be run, the claim's entrypoint didn't succeed, or a declared `private_data`, `license_restricted`, `missing_input`, `inaccessible_output` or `not_computed_by_code` covers it → `unverifiable_blocked` (including applicable suggestions on unmapped targets)
 3. no mapping, a failed extraction, a file copied from the workspace, a missing or incomparable value, a table with such a cell (`incomplete_table_extraction`), an output that states a bound where a value is needed (`bound_in_output`), a bound, or a value the paper prints more coarsely than the output, that the output's interval can't decide, or a predicate a console operand's precision can't decide (`insufficient_precision`), or whose `outcomes` single out no answer (`unresolved_outcome`) → `unverifiable_blocked`
-4. an approved `estimator_change` or `data_filter_change` patch upstream of the claim, or an intermediate file shipped by the authors → `different_specification`
+4. an approved `estimator_change` or `data_filter_change` patch upstream of the claim → `different_specification`
 5. a mapping that declares a different specification → `different_specification` (the deviation is reported)
 6. a figure without a valid attestation or a sign-only difference with unclear direction → `unverifiable_blocked` (`figure_pending_visual` or `contrast_direction_unclear`)
 7. a deviation, or a figure attested as a mismatch → `failed_verification` ("Did not reproduce in this environment."); the exploratory `within` never verifies

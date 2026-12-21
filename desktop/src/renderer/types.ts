@@ -834,8 +834,8 @@ export interface ClaimVerdict {
   figure_attestation: FigureAttestation | null;
 }
 export interface PackageVerdict {
-  schema_version: "2.1";
-  policy: "reprocrowd-verdict/3";
+  schema_version: "2.2";
+  policy: "reprocrowd-verdict/4";
   judged_by?: Judgement | null;
   run_complete: boolean;
   required_scripts: number;
@@ -845,7 +845,7 @@ export interface PackageVerdict {
   package_status: PackageStatus;
   reason: string;
   basis: {
-    policy: "reprocrowd-verdict/3";
+    policy: "reprocrowd-verdict/4";
     compare_policy: string;
     results_schema_sha256: string | null;
     target_set_sha256: string | null;

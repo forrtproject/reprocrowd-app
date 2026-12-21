@@ -709,7 +709,7 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
     assert _snapshot(root) == before
 
 
-@pytest.mark.parametrize("name,version", [("verdict", "1.0"), ("verdict", "2.0"), ("other-track", "1")])
+@pytest.mark.parametrize("name,version", [("verdict", "1.0"), ("verdict", "2.0"), ("verdict", "2.1"), ("other-track", "1")])
 def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, version):
     root = tmp_path / "historical"
     pkg = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
