@@ -643,7 +643,7 @@ export function scriptChoices(spec: OriginalCodeSpec, disabled: string) {
         <label><input type="checkbox" data-script="${i}" name="required" ${e.required !== false ? "checked" : ""}
           ${disabled || !enabled.has(e.id) ? "disabled" : ""}> Required</label>
         ${e.depends_on?.length ? `<div class="small muted">After ${esc(e.depends_on.join(", "))}</div>` : ""}
-        ${enabled.has(e.id) && prep?.supplied_to.length ? `<div class="small muted">
+        ${enabled.has(e.id) && prep?.supplied_to.some(id => enabled.has(id)) ? `<div class="small muted">
           ${prep.failed_run ? "Preparation failed." : "An input needed for preparation is missing."}
           The analysis uses the supplied data.${e.required !== false ? " This still counts as a failed required script." : ""}</div>` : ""}
         ${enabled.has(e.id) && missing.length ? `<div class="warn">Blocked until you enable ${esc(missing.join(", "))}.</div>` : ""}

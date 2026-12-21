@@ -618,8 +618,8 @@ console.log('Activity log, problem reports and banner texts passed.');
 
 {
   const { OriginalCodeStep, scriptChoices } = await load('src/renderer/repro/script.ts');
-  const choices = (failed_run, required = true, enabled = true, supplied_to = ['E02']) => scriptChoices({
-    entrypoints: [{ id: 'E01', path: 'prepare.py', enabled, required }],
+  const choices = (failed_run, required = true, enabled = true, supplied_to = ['E02'], consumer = true) => scriptChoices({
+    entrypoints: [{ id: 'E01', path: 'prepare.py', enabled, required }, { id: 'E02', path: 'analyse.py', enabled: consumer }],
     preparation: { E01: { failed_run, supplied_to } },
   }, '');
   assert.match(choices('run-1'), /Preparation failed\.\s+The analysis uses the supplied data\. This still counts as a failed required script\./);
@@ -627,6 +627,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.doesNotMatch(choices('run-1', false), /failed required script/);
   assert.doesNotMatch(choices('run-1', true, false), /Preparation failed/);
   assert.doesNotMatch(choices(null, true, true, []), /supplied data/);
+  assert.doesNotMatch(choices('run-1', true, true, ['E02'], false), /supplied data/);  // only disabled analyses used it
 
   const step = new OriginalCodeStep({});
   const port = { id: 'E01', path: 'ports/model.py', ported_from: 'inputs/model.sps', port_rationale: 'Equivalent calculation',
