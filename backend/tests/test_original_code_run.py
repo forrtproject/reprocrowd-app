@@ -333,6 +333,8 @@ def test_cancel_custom_step_records_partial_attempt_and_releases_package(portabl
     assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
     job = wait(portable, pkg_a.id, jid)
     assert job["status"] == "cancelled" and job["result"]["entrypoints"][0]["status"] == "cancelled"
+    verdict = portable.get(url + "/verdict").json()
+    assert not verdict["run_complete"] and verdict["package_status"] == "inconclusive"
     assert not pkg_a.path("outputs/results.json").exists()
     assert portable.get("/v1/jobs").json() == []
     problem(portable.put(url + "/report", json={}), 409, "results_missing")  # a cancelled run gets no report, although it blocks every target

@@ -1,6 +1,6 @@
-// Track A, step 5. Keep reported values out of the editor and preserve advanced selectors on the server.
+// Computational check, step 5. Keep reported values out of the editor and preserve advanced selectors on the server.
 import { ApiError, pkg } from "../api";
-import type { ExtractionMapping, Job, OriginalCodeSpec, Target as FrozenTarget } from "../types";
+import type { ExtractionMapping, Job, OriginalCodeSpec, ReversedContrast, Target as FrozenTarget } from "../types";
 import { $, confirmDialog, esc, modal, showError } from "../util";
 import type { OriginalCodeStep } from "./script";
 import type { Step, Wizard } from "./wizard";
@@ -22,7 +22,7 @@ const choices = (t: Target): Format[] => t.type === "figure" ? ["figure_file"] :
   t.type === "table" ? ["csv_table", "tsv_table"] : ["csv_cell", "tsv_cell", "json_pointer"];
 
 function simple(t: Target, m: ExtractionMapping) {
-  if (!choices(t).includes(m.kind as Format)) return false;
+  if (m.reversed_contrast || !choices(t).includes(m.kind as Format)) return false;
   const s = m.selector;
   if (m.kind.endsWith("_cell")) return Object.keys(s).length === 2 &&
     [s.row, s.col].every(v => typeof v === "string" || Number.isSafeInteger(v));
@@ -39,9 +39,21 @@ function address(axis: "row" | "col", value: unknown) {
 
 function location(m: ExtractionMapping) {
   const { row, col, pointer } = m.selector;
+  const direction = (rev: ReversedContrast) =>
+    `Reversed ${esc(rev.statistic)} · Code “${esc(rev.code_label)}”, paper “${esc(rev.paper_wording)}”`;
+  const notes = m.reversed_contrast ? [direction(m.reversed_contrast)] : [];
+  if (m.kind === "table_cells") {
+    const cells = m.selector.cells as ({ reversed_contrast?: ReversedContrast } | null)[][];
+    cells.forEach((line, i) => line.forEach((cell, j) => {
+      if (!cell?.reversed_contrast) return;
+      const r = i + (m.selector.omit_header ? 2 : 1), c = j + (m.selector.omit_row_labels ? 2 : 1);
+      notes.push(`Paper row ${r}, column ${c} · ${direction(cell.reversed_contrast)}`);
+    }));
+  }
   const at = row !== undefined && col !== undefined ? ` · row ${JSON.stringify(row)}, column ${JSON.stringify(col)}` :
     pointer !== undefined ? ` · ${pointer || "(root)"}` : "";
   return `<code>${esc(m.entrypoint)} → ${esc(m.artifact_relpath)}</code> · ${esc(formats[m.kind as Format] ?? m.kind)}${esc(at)}
+    ${notes.length ? " · " + notes.join(" · ") : ""}
     ${m.unit ? " · " + esc(m.unit) : ""}${m.confirmed_by ? " · Confirmed by " + esc(m.confirmed_by) : ""}`;
 }
 
@@ -83,9 +95,7 @@ export class LookupMappingsStep implements Step {
     const rows = targets.map((t, i) => {
       const m = mappings.get(t.id);
       const warning = !m ? "Unmapped" : t.incompatible ? "Incompatible output" : !enabled.has(m.entrypoint) ? "Script disabled" :
-        m.uses_shipped_intermediate ? "Shipped intermediate" : m.specification_status === "different" ? "Different specification" :
-        !m.confirmed_by && (m.author === "llm" || m.outputs_seen || ["table_cells", "categorical_predicate", "derived_value"].includes(m.kind)) ?
-          "Needs review" : "";
+        m.uses_shipped_intermediate ? "Shipped intermediate" : m.specification_status === "different" ? "Different specification" : "";
       if (!warning) ready++;
       return `<div class="map-row"><div>
         <div class="card-head"><b>${esc(t.id)}</b><span class="muted small">${esc(t.type)}</span>
@@ -146,7 +156,7 @@ export class LookupMappingsStep implements Step {
       ${m?.uses_shipped_intermediate ? "<b>Uses a shipped intermediate</b>" : ""}
       ${m?.specification_status === "different" ? `<b>Different specification · ${esc(m.specification_note)}</b>` : ""}
       <label>Confirm this selection with your name${advanced ? "" : " (optional)"}<input name="reviewer" autocomplete="off" ${advanced ? "required" : ""}></label>
-      <div class="hint">Model suggestions and selections made with values visible need confirmation to count.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
+      <div class="hint">Unreviewed model selections count as “Judged by AI”. After confirming a mapping, run the code again.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
       <menu><button type="button">Cancel</button><button class="primary" type="submit">${advanced ? "Confirm" : "Save mapping"}</button></menu></form>`);
     const form = $("form", dlg) as HTMLFormElement;
     const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;

@@ -592,8 +592,8 @@
       "type": "file",
       "format": "html",
       "mediatype": "text/html",
-      "bytes": 161848,
-      "hash": "sha256:829a2a2da16fff1327b8530b99776d8eb2cef159307299e68b4897d663b1fff4",
+      "bytes": 161534,
+      "hash": "sha256:ca52297a3ece62e143635e55e5b8b2c588aa29f57f01032300d956658ee9cbc5",
       "reprocrowd": {
         "kind": "report",
         "added_at": "2026-12-20T17:21:51Z"

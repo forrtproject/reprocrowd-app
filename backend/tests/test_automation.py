@@ -783,9 +783,9 @@ def test_original_code_setup_review_and_mapping_approval(client, tmp_path, sandb
     # resuming without re-confirming runs, and the verdict reports the unconfirmed mapping honestly
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
-    assert s["status"] == "completed" and any("unconfirmed" in w for w in s["warnings"])
+    assert s["status"] == "completed" and s["outcome"]["judged_by"] == "Judged by AI"
     v = json.loads(pkg.path("verdict.json").read_text())
-    assert v["claims"][0]["status"] == "unverifiable_blocked" and v["claims"][0]["blocker_code"] == "unconfirmed_mapping"
+    assert v["claims"][0]["judged_by"] == "Judged by AI"
 
 
 def test_original_code_in_a_real_sandbox(client, tmp_path, monkeypatch):

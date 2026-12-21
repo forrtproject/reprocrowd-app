@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://reprocrowd.example/schemas/provisional.schema.json",
-  "title": "ProvisionalVerdict (provisional.json (written with the report of an original-code package; archived and submitted, labelled as machine-confirmed; also GET …/verdict/provisional))",
+  "$id": "https://reprocrowd.example/schemas/verdict.schema.json",
+  "title": "PackageVerdict (verdict.json (written with the report; also GET …/verdict))",
   "$defs": {
     "Blocker": {
       "additionalProperties": false,
-      "description": "Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the\ncoding assistant and not yet accepted by a person (in ``suggested_blockers``, where it changes no verdict).",
+      "description": "Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the\ncoding assistant and not yet accepted by a person (in ``suggested_blockers``, where it can explain an unmapped result).",
       "if": {
         "properties": {
           "code": {
@@ -114,18 +114,27 @@
       "title": "Blocker",
       "type": "object"
     },
-    "FigureAttestation": {
+    "ClaimVerdict": {
       "additionalProperties": false,
       "properties": {
-        "target_id": {
-          "title": "Target Id",
-          "type": "string"
+        "judged_by": {
+          "anyOf": [
+            {
+              "enum": [
+                "Judged by AI",
+                "Judged by a person"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who decided the mapping, blocker or figure. Absent when none decided the claim.",
+          "title": "Judged By"
         },
-        "attempt_job_id": {
-          "title": "Attempt Job Id",
-          "type": "string"
-        },
-        "original_figure_sha256": {
+        "repeat_note": {
           "anyOf": [
             {
               "type": "string"
@@ -135,49 +144,8 @@
             }
           ],
           "default": null,
-          "title": "Original Figure Sha256"
+          "title": "Repeat Note"
         },
-        "reproduced_figure_sha256": {
-          "title": "Reproduced Figure Sha256",
-          "type": "string"
-        },
-        "verdict": {
-          "enum": [
-            "match",
-            "mismatch"
-          ],
-          "title": "Verdict",
-          "type": "string"
-        },
-        "attested_by": {
-          "title": "Attested By",
-          "type": "string"
-        },
-        "attested_at": {
-          "format": "date-time",
-          "title": "Attested At",
-          "type": "string"
-        },
-        "note": {
-          "default": "",
-          "title": "Note",
-          "type": "string"
-        }
-      },
-      "required": [
-        "target_id",
-        "attempt_job_id",
-        "reproduced_figure_sha256",
-        "verdict",
-        "attested_by",
-        "attested_at"
-      ],
-      "title": "FigureAttestation",
-      "type": "object"
-    },
-    "ProvisionalClaim": {
-      "additionalProperties": false,
-      "properties": {
         "target_id": {
           "title": "Target Id",
           "type": "string"
@@ -386,7 +354,7 @@
             }
           ],
           "default": null,
-          "description": "unverifiable claims: the code of an assistant's suggested blocker that covers the claim and that no person has accepted; it changes nothing",
+          "description": "unverifiable claims: the code of an assistant's suggested blocker that covers the claim but did not determine its status",
           "title": "Suggested Blocker"
         },
         "figure_attestation": {
@@ -399,23 +367,6 @@
             }
           ],
           "default": null
-        },
-        "confirmation": {
-          "anyOf": [
-            {
-              "enum": [
-                "person",
-                "machine"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "set only when a mapping (with its exclusions) or a blocker decided the claim. machine: a model's mapping no person confirmed or a blocker the assistant suggested; person: a mapping a person wrote or confirmed, or a blocker a person declared or accepted; null: the claim stopped before that step (a stale or invalid package, no mapping, no run, a failed or backend-blocked entrypoint, a failed extraction, a copied file, a stale or unconfirmed mapping, a figure awaiting a person's attestation)",
-          "title": "Confirmation"
         }
       },
       "required": [
@@ -424,7 +375,68 @@
         "status",
         "reason"
       ],
-      "title": "ProvisionalClaim",
+      "title": "ClaimVerdict",
+      "type": "object"
+    },
+    "FigureAttestation": {
+      "additionalProperties": false,
+      "properties": {
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "attempt_job_id": {
+          "title": "Attempt Job Id",
+          "type": "string"
+        },
+        "original_figure_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Figure Sha256"
+        },
+        "reproduced_figure_sha256": {
+          "title": "Reproduced Figure Sha256",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "match",
+            "mismatch"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "attested_by": {
+          "title": "Attested By",
+          "type": "string"
+        },
+        "attested_at": {
+          "format": "date-time",
+          "title": "Attested At",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_id",
+        "attempt_job_id",
+        "reproduced_figure_sha256",
+        "verdict",
+        "attested_by",
+        "attested_at"
+      ],
+      "title": "FigureAttestation",
       "type": "object"
     },
     "VerdictBasis": {
@@ -432,8 +444,8 @@
       "description": "What the verdict was computed from. A verdict whose basis no longer matches the package is out of date.",
       "properties": {
         "policy": {
-          "const": "reprocrowd-verdict/2",
-          "default": "reprocrowd-verdict/2",
+          "const": "reprocrowd-verdict/3",
+          "default": "reprocrowd-verdict/3",
           "title": "Policy",
           "type": "string"
         },
@@ -528,17 +540,17 @@
     }
   },
   "additionalProperties": false,
-  "description": "provisional.json (written with the report of an original-code package; also GET …/verdict/provisional). A preliminary result,\ncomputed by the same code as verdict.json but counting what no person has confirmed: a model's mappings (with their table\nexclusions) as if confirmed and the assistant's suggested blockers as if accepted. Never certified: it changes nothing in\nverdict.json. The shareable ZIP, and so Zenodo deposits, pilots and the package database, carry it next to verdict.json,\nlabelled as machine-confirmed and not reviewed by a person.",
+  "description": "verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the\nexploratory comparison is kept apart from it, in comparison.json.",
   "properties": {
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "2.1",
+      "default": "2.1",
       "title": "Schema Version",
       "type": "string"
     },
     "policy": {
-      "const": "reprocrowd-provisional/2",
-      "default": "reprocrowd-provisional/2",
+      "const": "reprocrowd-verdict/3",
+      "default": "reprocrowd-verdict/3",
       "title": "Policy",
       "type": "string"
     },
@@ -548,8 +560,48 @@
       "title": "Track",
       "type": "string"
     },
+    "judged_by": {
+      "anyOf": [
+        {
+          "enum": [
+            "Judged by AI",
+            "Judged by a person"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Judged By"
+    },
+    "run_complete": {
+      "description": "The requested runs finished, even if individual scripts failed",
+      "title": "Run Complete",
+      "type": "boolean"
+    },
+    "required_scripts": {
+      "description": "Enabled required scripts",
+      "minimum": 0,
+      "title": "Required Scripts",
+      "type": "integer"
+    },
+    "failed_required_scripts": {
+      "description": "Distinct required scripts that did not succeed in every run",
+      "minimum": 0,
+      "title": "Failed Required Scripts",
+      "type": "integer"
+    },
+    "ai_blockers": {
+      "description": "Suggestions that decided an unmapped claim",
+      "items": {
+        "$ref": "#/$defs/Blocker"
+      },
+      "title": "Ai Blockers",
+      "type": "array"
+    },
     "package_status": {
-      "description": "the preliminary status, machine-confirmed items counted",
       "enum": [
         "reproduced_original",
         "reproduced_with_technical_adaptations",
@@ -569,37 +621,27 @@
       "title": "Reason",
       "type": "string"
     },
-    "official_status": {
-      "description": "package_status of the official verdict on the same basis",
-      "enum": [
-        "reproduced_original",
-        "reproduced_with_technical_adaptations",
-        "reproduced_with_translation",
-        "reproduced_with_approved_changes",
-        "reproduced_with_translation_and_approved_changes",
-        "partial_reproduction",
-        "blocked",
-        "failed_reproduction",
-        "inconclusive",
-        "stale_or_invalid"
-      ],
-      "title": "Official Status",
-      "type": "string"
-    },
     "basis": {
-      "$ref": "#/$defs/VerdictBasis",
-      "description": "the same basis as the official verdict computed with it"
+      "$ref": "#/$defs/VerdictBasis"
     },
     "total_targets": {
       "title": "Total Targets",
       "type": "integer"
+    },
+    "disabled_targets": {
+      "description": "targets disabled when the targets were frozen; not in the total",
+      "items": {
+        "type": "string"
+      },
+      "title": "Disabled Targets",
+      "type": "array"
     },
     "counts": {
       "additionalProperties": {
         "minimum": 0,
         "type": "integer"
       },
-      "description": "number of targets per preliminary status, all five listed",
+      "description": "number of targets per status, all five listed",
       "minProperties": 5,
       "propertyNames": {
         "enum": [
@@ -620,59 +662,75 @@
       "title": "Counts",
       "type": "object"
     },
-    "machine_confirmed": {
-      "description": "claims whose preliminary status rests on a model's unconfirmed work",
-      "minimum": 0,
-      "title": "Machine Confirmed",
+    "figures_pending_visual": {
+      "default": 0,
+      "title": "Figures Pending Visual",
       "type": "integer"
     },
-    "person_confirmed": {
-      "description": "claims whose status rests on a person's mapping, confirmation or blocker",
-      "minimum": 0,
-      "title": "Person Confirmed",
-      "type": "integer"
-    },
-    "machine_mappings": {
-      "description": "targets whose claim a model-written mapping no person confirmed decided, counted as confirmed",
-      "items": {
-        "type": "string"
+    "provenance_counts": {
+      "additionalProperties": {
+        "type": "integer"
       },
-      "title": "Machine Mappings",
-      "type": "array"
+      "title": "Provenance Counts",
+      "type": "object"
     },
-    "machine_exclusions": {
-      "description": "table targets among them whose mapping leaves out cells the code doesn't produce",
-      "items": {
-        "type": "string"
-      },
-      "title": "Machine Exclusions",
-      "type": "array"
-    },
-    "machine_blockers": {
-      "description": "the assistant's suggested blockers that decided a claim, counted as accepted; each once",
+    "blockers": {
       "items": {
         "$ref": "#/$defs/Blocker"
       },
-      "title": "Machine Blockers",
+      "title": "Blockers",
       "type": "array"
+    },
+    "suggested_blockers": {
+      "description": "Unreviewed suggestions, including any counted in ai_blockers",
+      "items": {
+        "$ref": "#/$defs/Blocker"
+      },
+      "title": "Suggested Blockers",
+      "type": "array"
+    },
+    "confined": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "every step of the run was confined by an OS sandbox; null: no run",
+      "title": "Confined"
+    },
+    "claim_determinism_status": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Claim Determinism Status"
     },
     "claims": {
       "items": {
-        "$ref": "#/$defs/ProvisionalClaim"
+        "$ref": "#/$defs/ClaimVerdict"
       },
       "title": "Claims",
       "type": "array"
     }
   },
   "required": [
+    "run_complete",
+    "required_scripts",
+    "failed_required_scripts",
     "package_status",
     "reason",
-    "official_status",
     "basis",
     "total_targets",
-    "counts",
-    "machine_confirmed",
-    "person_confirmed"
+    "counts"
   ],
   "type": "object"
 }

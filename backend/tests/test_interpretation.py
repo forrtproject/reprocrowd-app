@@ -211,7 +211,7 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
 
     pv = confined.post(url + "/interpretation:preview", json={})
     assert pv.status_code == 200, pv.text
-    assert "Track A verdict status:" in pv.json()["prompt"]
+    assert "Computational verdict status:" in pv.json()["prompt"]
 
     r = confined.put(url + "/interpretation", json={})
     assert r.status_code == 201, r.text
@@ -434,7 +434,7 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
     )
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     assert confined.put(url + "/report", json={}).status_code == 201
-    kept = [f for f in ("verdict.json", "provisional.json", "comparison.json", "evidence/execution.json") if pkg_a.path(f).is_file()]
+    kept = [f for f in ("verdict.json", "comparison.json", "evidence/execution.json") if pkg_a.path(f).is_file()]
     hashes = {f: _sha(pkg_a.path(f)) for f in kept}
     assert confined.put(url + "/interpretation", json={}).status_code == 201
     assert "verdict.json" in kept and {f: _sha(pkg_a.path(f)) for f in kept} == hashes

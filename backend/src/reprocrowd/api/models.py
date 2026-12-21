@@ -19,7 +19,7 @@ from ..schemas.interpretation import Interpretation
 from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
-from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
+from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, Judgement, LineEdit, OriginalCodeSpec, PackageStatus, PatchCategory
 
 
 class Req(Model):
@@ -665,19 +665,16 @@ class ReportResult(BaseModel):
     path: str
     comparison: str | None = Field(description="null: a blocked original-code package, which has no results to compare")
     summary: dict[str, int]
-    reproduced: str = Field(description="non-figure targets with status match, of all of them, e.g. 12/20; targets within tolerance are not counted")
+    reproduced: str = Field(description="Computational: reproduced out of checked results. Recreation: matches out of non-figure targets.")
     verdict: str | None = Field(default=None, description="original code: path of verdict.json")
-    package_status: PackageStatus | None = Field(default=None, description="original code: the fail-closed verdict, independent of the comparison's settings")
+    package_status: PackageStatus | None = Field(default=None, description="Computational verdict, independent of the comparison's settings")
     claim_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per verdict status, not comparison counts")
-    provisional: str | None = Field(default=None, description="original code: path of provisional.json, the preliminary machine-confirmed layer; archived, deposited and submitted with the report, labelled as not reviewed by a person")
-    provisional_status: PackageStatus | None = Field(default=None, description="original code: the preliminary status, counting a model's unconfirmed "
-                                                     "mappings and suggested blockers; never certified")
-    provisional_counts: dict[ClaimStatus, int] | None = Field(default=None, description="original code: targets per preliminary status")
-    machine_confirmed: int | None = Field(default=None, description="original code: claims whose preliminary status rests on a model's unconfirmed work")
+    judged_by: Judgement | None = None
+    headline: str | None = None
     table_cells: TableCellCounts | None = Field(default=None, description="numeric table cells over all table targets (comparison)")
     interpretation: str | None = Field(default=None, description="path of interpretation.json if an opt-in interpretation exists and is current")
     interpretation_stale: bool = Field(default=False, description="true when an earlier interpretation.json exists but is out of date")
-    descriptive: str | None = Field(default=None, description="path of descriptive.json if an opt-in Track A descriptive check exists and is current")
+    descriptive: str | None = Field(default=None, description="path of descriptive.json if an opt-in Descriptive check exists and is current")
     descriptive_stale: bool = Field(default=False, description="true when an earlier descriptive.json exists but is out of date")
     attempts: AttemptsSummary | None = Field(default=None, description="recreation: the first attempt and the informed revisions (attempts.json)")
 

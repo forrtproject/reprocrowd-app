@@ -126,9 +126,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     sits inside another registered package. External editors operate outside these controls.
   - **Computational** discovers the authors' scripts, installs missing R/Python packages outside
     the sandbox (into an isolated per-package library by default), runs scripts inside an OS sandbox
-    on macOS and Linux (Windows has no OS sandbox yet; unconfined runs cap the verdict at
-    inconclusive), records approved repairs or script translations, and computes a deterministic
-    reproducibility verdict.
+    on macOS and Linux, and discloses runs without one alongside the verdict. The grade counts
+    only checked results and shows how many could not be checked. The report also records
+    approved repairs and script translations.
 
   Computational and recreation each have seven steps, from inputs and target selection through execution,
   comparison and reporting. You approve execution separately. Each report explains what was left unchecked.
@@ -165,8 +165,8 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
 - **Step 7 (Report, interpretive assessment & sharing)**:
   - **Report & archive**: builds a working `report.html` and a validated Frictionless ZIP.
     Keep the report alongside its linked files. Numerical comparisons go in `comparison.json`.
-    Original-code reports record `verdict.json` and a separate `provisional.json` for the
-    preliminary verdict. You can add an advisory
+    The Computational verdict in `verdict.json` says **Judged by AI** when it relies on a
+    model’s mapping or blocker that no person has reviewed. You can add an advisory
     **Interpretive assessment** explaining discrepancies and flagging potential false assurances.
     Open **Descriptive** directly from the paper or from the computational report to compare the
     reported methods with the authors' scripts in `inputs/`. When the paper has a structured extraction,

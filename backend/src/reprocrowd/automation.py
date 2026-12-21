@@ -412,7 +412,8 @@ class _Pass:
         self.stage("report")
         out = report.write_report(self.pkg, CompareSettings())
         outcome = AutomationOutcome(report=out["path"], run_job=run_job.id, run_status=run_job.status, matched=out.get("matched"),
-                                    reproduced=out.get("reproduced"), package_status=out.get("package_status"), claim_counts=out.get("claim_counts"))
+                                    reproduced=out.get("reproduced"), package_status=out.get("package_status"), claim_counts=out.get("claim_counts"),
+                                    judged_by=out.get("judged_by"), headline=out.get("headline"))
         if self.state.track == "original_code":
             from . import verdict
 

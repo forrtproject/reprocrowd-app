@@ -121,7 +121,7 @@ export class ScriptStep implements Step {
 }
 
 const EMPTY_SPEC = {
-  schema_version: "1.0", author_root: "inputs", staged_paths: {},
+  schema_version: "1.2", author_root: "inputs", staged_paths: {},
   source_bundle: { license_info: { redistribution_allowed: "unknown" } },
   entrypoints: [], quarantine_preexisting: [], mappings: [], blockers: [], allow_localhost: false,
 };
@@ -285,7 +285,7 @@ export class OriginalCodeStep implements Step {
       </div>
       <section class="card">
         <h3>Repairs to the authors' code</h3>
-        ${this.patches.length ? this.patches.map((p) => patchHtml(p, busy)).join("") : `<p class="hint">No proposed or approved repairs.</p>`}
+        ${this.patches.length ? this.patches.map((p) => patchHtml(p, busy)).join("") : `<p class="hint">No proposed or applied repairs.</p>`}
         ${this.notes ? `<details><summary><code>REPRODUCTION-NOTES.txt</code></summary><pre class="code-view">${esc(this.notes)}</pre></details>` : ""}
       </section>
       <section class="card">
@@ -395,7 +395,7 @@ export class OriginalCodeStep implements Step {
     if (!suggested.length) return "";
     return `<section class="card">
       <h3>Suggested blockers</h3>
-      <p class="hint">The machine-generated verdict can count a suggestion of a blocker a person may declare, for an unmapped target, and only such a suggestion can be accepted. Accept it only if the blocker really prevents verification. An accepted blocker stops official checks for the targets it covers. After either decision, regenerate the report. Older runs may need repeating if marked stale.</p>
+      <p class="hint">For unmapped results, the Computational check counts eligible suggestions as Judged by AI. Accept a blocker only if it prevents verification of every result it covers, including any mapped results. After either decision, regenerate the report. Older runs may need repeating if marked stale.</p>
       ${suggested.map((b, i) => `<div class="map-row"><div>${blockersHtml([b])}</div><div class="actions">
         <button data-suggestion="${i}" data-action="accept" ${busy}>Accept…</button>
         <button data-suggestion="${i}" data-action="dismiss" ${busy}>Dismiss</button></div></div>`).join("")}
@@ -633,7 +633,7 @@ function scriptChoices(spec: OriginalCodeSpec, disabled: string) {
   const enabled = new Set(spec.entrypoints.filter(e => e.enabled !== false).map(e => e.id));
   const quarantine = spec.quarantine_preexisting ?? [];
   return `<h4>Scripts to run · ${enabled.size} of ${spec.entrypoints.length}</h4>
-    <p class="hint">Every enabled script marked Required must succeed in both runs for a positive verdict.</p>
+    <p class="hint">Every enabled script marked Required must succeed each time it runs for a positive verdict.</p>
     ${spec.entrypoints.map((e, i) => {
       const missing = e.depends_on?.filter(id => !enabled.has(id)) ?? [];
       return `<div class="oc-choice">
@@ -702,7 +702,7 @@ function patchHtml(p: RepairPatch, disabled: string) {
     ${patchDetails(p)}
     ${p.attested_by ? `<p class="small">${ai ? esc(p.attested_by) : autoApproved ? "Auto-approved technical adaptation" : `Reviewed by ${esc(p.attested_by)}`} · ${esc(when(p.attested_at))}</p>` : ""}
     <div class="actions">${p.status === "proposed" ? `<button data-repair="${esc(p.id)}" data-action="approve" ${disabled || !p.composed_plan_fingerprint ? "disabled" : ""}>${p.output_changing ? "Approve change…" : "Approve technical adaptation…"}</button>` : ""}
-      <button data-repair="${esc(p.id)}" data-action="reject" ${disabled}>${p.status === "approved" ? "Withdraw approval" : "Reject"}</button></div>
-    ${p.status === "proposed" && !p.composed_plan_fingerprint ? `<p class="hint">This proposal no longer applies to the current file and approved repairs.</p>` : ""}
+      <button data-repair="${esc(p.id)}" data-action="reject" ${disabled}>${ai ? "Withdraw change" : p.status === "approved" ? "Withdraw approval" : "Reject"}</button></div>
+    ${p.status === "proposed" && !p.composed_plan_fingerprint ? `<p class="hint">This proposal no longer applies to the current file and applied repairs.</p>` : ""}
   </details>`;
 }

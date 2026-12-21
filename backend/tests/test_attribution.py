@@ -46,7 +46,7 @@ def test_only_a_successful_code_generation_job_before_the_run_counts():
 ])
 def test_the_statement_follows_the_track_and_the_evidence(track, origin, says, never):
     text = pilot_copy.disclaimer(track, origin)
-    assert "Every match is machine-confirmed" in text and "no person confirmed" in text  # the comparison, apart from authorship
+    assert "The app compared the submitted values" in text and "no person confirmed" in text  # the comparison, apart from authorship
     for s in says:
         assert s in text, s
     for s in never:

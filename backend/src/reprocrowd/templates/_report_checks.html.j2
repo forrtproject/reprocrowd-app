@@ -8,10 +8,10 @@ This package's own descriptive badge sits between rc:descriptive markers, so tak
 {% import "_report_coverage.html.j2" as cov with context %}
 {%- macro tag(b) -%}<span class="level lv-{{ b.level }}">{{ badge_level[b.level] }}</span>{%- endmacro -%}
 
-{%- macro source(c) -%}{% if c.other %}<span class="from">From this paper's {{ "recreation (Track B)" if other.track == "recreation" else "original-code (Track A)" }} package <code>{{ other.package_id }}</code>, as of {{ other.taken_at|shortdate }}{% if not other.has_report %}{% elif paper_export %} · details in that package's own report{% else %} · <a href="../{{ other.folder|urlencode }}/report.html">its report</a>{% endif %}</span>{% endif %}{%- endmacro -%}
+{%- macro source(c) -%}{% if c.other %}<span class="from">From this paper's {{ "Recreation" if other.track == "recreation" else "Computational" }} package <code>{{ other.package_id }}</code>, as of {{ other.taken_at|shortdate }}{% if not other.has_report %}{% elif paper_export %} · details in that package's own report{% else %} · <a href="../{{ other.folder|urlencode }}/report.html">its report</a>{% endif %}</span>{% endif %}{%- endmacro -%}
 
 {#- Under this package's own badge: what was left out before the check and the link to What was not checked. The badge line
-gives the selected and checked counts (Track B's badge line treats a result it could not check as a non-match, so this line adds that count); the full scope line stays by the check's headline (_report_coverage.html.j2). -#}
+gives the selected and checked counts (The Recreation badge line treats a result it could not check as a non-match, so this line adds that count); the full scope line stays by the check's headline (_report_coverage.html.j2). -#}
 {%- macro scope_brief() -%}{% set c = coverage %}{% if c is not none %}
 <p class="scope-line">Scope: {% if c.recorded %}{% if c.left_out %}{{ cov.plural(c.left_out, "extracted result was", "extracted results were") }} left out before checking · {% elif c.selection.extraction_runs %}every extracted result was selected · {% else %}every selected result was added by hand or imported · {% endif %}
 {%- elif c.left_out %}{{ cov.plural(c.left_out, "result was", "results were") }} left out before checking · {% else %}whether any results were left out was not recorded · {% endif %}
@@ -21,23 +21,9 @@ gives the selected and checked counts (Track B's badge line treats a result it c
 
 {%- macro row(c) -%}
 <li class="check">{% if c.anchor %}<a class="badge" href="#{{ c.anchor }}">{{ badge_svg(c.badge) }}</a>{% else %}<span class="badge">{{ badge_svg(c.badge) }}</span>{% endif %}
-<div><p class="check-name">{% if c.anchor %}<a href="#{{ c.anchor }}">{{ badge_kind[c.badge.kind] }}</a>{% else %}{{ badge_kind[c.badge.kind] }}{% endif %} · {{ tag(c.badge) }}</p>
+<div><p class="check-name">{% if c.anchor %}<a href="#{{ c.anchor }}">{{ badge_kind[c.badge.kind] }}</a>{% else %}{{ badge_kind[c.badge.kind] }}{% endif %} · {{ tag(c.badge) }}{% if c.badge.machine and c.badge.kind != "computational" %} · Machine assessed{% endif %}</p>
 <p class="check-line">{{ c.badge.line }}</p>{{ source(c) }}
 {%- if c.badge.kind == ("computational" if verdict is not none else "recreation") and coverage is defined %}{{ scope_brief() }}{% endif %}</div></li>
-{%- endmacro -%}
-
-{#- The report's one caveat about AI work: which checks rest on an AI model's work no person has reviewed, and, while the
-computational verdict is machine-generated, what that verdict rests on and which certified verdict stands. This package's own
-descriptive check is named between rc:descriptive markers (a paragraph that names only it is marked whole), so a withdrawn check
-leaves the caveat as well. -#}
-{%- macro caveat() -%}
-{% set ms = checks|selectattr("badge.machine")|list %}
-{% set comp = (checks|selectattr("badge.kind", "equalto", "computational")|first).badge %}
-{% set P = provisional if provisional is not none and provisional.machine_confirmed else none %}
-{% set only_marked = ms|length == 1 and ms[0].marked %}
-{% if ms %}{% if only_marked %}<!--rc:descriptive-->{% endif %}<p class="machine-caveat"><b>Machine-generated, not reviewed by a person:</b> {% for c in ms %}{% set name = badge_kind[c.badge.kind]|lower %}{% if c.marked and not only_marked %}<!--rc:descriptive-->{% if loop.first %}{{ name }} · {% else %} · {{ name }}{% endif %}<!--/rc:descriptive-->{% else %}{% if not loop.first and not (loop.index0 == 1 and loop.previtem.marked) %} · {% endif %}{{ name }}{% endif %}{% endfor %}.
-{%- if P %} In the computational verdict, {{ P.machine_confirmed }} of {{ P.total_targets }} result{{ "s" if P.total_targets != 1 }} rest{{ "s" if P.machine_confirmed == 1 }} on an AI model's work{% if P.machine_mappings or P.machine_blockers %} ({% if P.machine_mappings %}finding the result in the code's output{% endif %}{% if P.machine_mappings and P.machine_blockers %}; {% endif %}{% if P.machine_blockers %}judging why a result can't be checked{% endif %}){% endif %}{% if P.person_confirmed %}; the {{ P.person_confirmed }} result{{ "s" if P.person_confirmed != 1 }} a person confirmed {{ "are" if P.person_confirmed != 1 else "is" }} marked in the <a href="#targets">results</a>{% endif %}.{% endif %}
-{%- if comp.certified %}{% set certified = package_label.get(comp.certified, comp.certified|replace("_", " "))|lower %} {% if P %}Until a person reviews that work, the certified verdict is <b>{{ certified }}</b>.{% else %}Until a person reviews the AI model's work in the computational verdict, its certified verdict is <b>{{ certified }}</b>; that package's report gives the details.{% endif %}{% endif %}</p>{% if only_marked %}<!--/rc:descriptive-->{% endif %}{% endif %}
 {%- endmacro -%}
 
 {%- macro summary(ns) -%}
@@ -45,8 +31,7 @@ leaves the caveat as well. -#}
 <ul class="checks">
 {% for c in checks %}{% if c.marked %}<!--rc:descriptive-->{{ row(c) }}<!--/rc:descriptive-->{% else %}{{ row(c) }}{% endif %}
 {% endfor %}</ul>
-{{ caveat() }}
-<p class="src-note">The badges follow ReproCrowd's provisional award rules. A badge is not a certificate and says nothing about the study's validity.</p>
+<p class="src-note">A badge is not a certificate and says nothing about the study's validity.</p>
 </section>
 {%- endmacro -%}
 
@@ -58,6 +43,6 @@ leaves the caveat as well. -#}
 {#- A check the other track's package reports: its badge, its line and where the details are. -#}
 {%- macro stub(kind, ns) -%}{% set c = checks|selectattr("badge.kind", "equalto", kind)|first %}
 {% if c.other and c.anchor %}<section id="{{ c.anchor }}" class="check-stub"><h2>{{ rm.num(ns) }}{{ badge_kind[kind] }}</h2>
-<div class="check-head"><span class="badge">{{ badge_svg(c.badge) }}</span><div><p>{{ tag(c.badge) }}</p><p class="check-line">{{ c.badge.line }}</p>{{ source(c) }}</div></div>
+<div class="check-head"><span class="badge">{{ badge_svg(c.badge) }}</span><div><p>{{ tag(c.badge) }}{% if c.badge.machine and c.badge.kind != "computational" %} · Machine assessed{% endif %}</p><p class="check-line">{{ c.badge.line }}</p>{{ source(c) }}</div></div>
 </section>{% endif %}
 {%- endmacro -%}

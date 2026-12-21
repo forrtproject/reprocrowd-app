@@ -9,7 +9,7 @@ import unicodedata
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 
-from . import extractor
+from . import extractor, versions
 from .cycles import find_cycle
 from .curation import Curation, canonical_sha256, freeze_targets, load_frozen, target_set_sha256
 from .errors import conflict, invalid, not_found
@@ -17,13 +17,22 @@ from .package import Package, dump_json, sha256_file
 from .schemas.common import now
 from .schemas.curation import Target, answer_key
 from .schemas.exports import ResultsSchema
-from .schemas.jobs import DeterminismCheck, DeterminismDiff
+from .schemas.jobs import DeterminismCheck, DeterminismDiff, EntrypointRunRecord
 from .schemas.manifest import Manifest, OtherMeta, Resource
-from .schemas.original_code import (Blocker, CategoricalPredicateSelector, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle,
+from .schemas.original_code import (Blocker, CategoricalPredicateSelector, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, ReversedContrast, SourceBundle,
                                     TableCellsSelector, safe_relative)
 
 FILE = "original_code.json"
 RESOURCE = "original-code"
+
+
+def comparison_entries(extractions: list[list[dict]], latest: list[EntrypointRunRecord]) -> list[dict]:
+    """Use run 1 only when the script failed in run 2. Never choose by value or retry a failed lookup."""
+    failed = {e.id for e in latest if e.status in {"failed", "blocked", "skipped", "timeout"}}
+    if len(extractions) != 2 or not failed:
+        return extractions[-1] if extractions else []
+    earlier = {x["target_id"]: x for x in extractions[0] if x["ok"] and x["entrypoint"] in failed}
+    return [earlier[x["target_id"]] | {"source_run": 1} if x["target_id"] in earlier else x for x in extractions[1]]
 
 
 def claim_determinism(extractions: list[list[dict]], runs: int) -> DeterminismCheck | None:
@@ -80,6 +89,8 @@ def mapping_fingerprint(x: ExtractionMapping) -> str:
     """Everything a confirmation covers: the frozen targets, where the value is, its unit and the specification."""
     covered = {"target_id", "entrypoint", "artifact_relpath", "kind", "selector", "unit", "specification_status", "specification_note",
                "uses_shipped_intermediate", "target_freeze_sha256"}
+    if x.reversed_contrast:
+        covered.add("reversed_contrast")
     return canonical_sha256(x.model_dump(mode="json", include=covered))
 
 
@@ -242,7 +253,11 @@ def approve_port(pkg: Package, entrypoint_id: str, *, expected_port_sha256: str,
 
 
 def load_spec(pkg: Package) -> OriginalCodeSpec | None:
-    return OriginalCodeSpec.model_validate(pkg.read_json(FILE), context={"stored": True}) if pkg.path(FILE).exists() else None
+    return versions.read(RESOURCE, pkg.read_json(FILE)) if pkg.path(FILE).exists() else None
+
+
+def reversals(spec: OriginalCodeSpec | None) -> dict[str, ReversedContrast]:
+    return {m.target_id: m.reversed_contrast for m in spec.mappings if m.reversed_contrast} if spec else {}
 
 
 def table_layouts(spec: OriginalCodeSpec | None) -> dict[str, TableCellsSelector]:
@@ -270,12 +285,24 @@ def known_targets(pkg: Package, frozen: ResultsSchema | None) -> set[str]:
             {t.id for t, _ in Curation(pkg, "targets").effective()})
 
 
-def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list[str]]:
-    """The answers each categorical target chooses among, if it lists them: the frozen ones, or before freezing the curated
-    ones. The frozen results leave disabled targets out, which keep their mappings, so theirs come from the curation."""
+def mapping_targets(pkg: Package, frozen: ResultsSchema | None) -> dict[str, Target]:
+    """Frozen targets when available. Disabled targets keep their mappings, so read theirs from the curation."""
     curated = [t for t, _ in Curation(pkg, "targets").effective(include_disabled=True)]
     targets = [*frozen.results, *(t for t in curated if t.id in set(frozen.disabled_targets))] if frozen else curated
-    return {t.id: t.options for t in targets if t.options}
+    return {t.id: t for t in targets}
+
+
+def target_options(pkg: Package, frozen: ResultsSchema | None) -> dict[str, list[str]]:
+    return {t.id: t.options for t in mapping_targets(pkg, frozen).values() if t.options}
+
+
+def contrast_errors(x: ExtractionMapping, target: Target | None) -> list[str]:
+    """Check declared statistics against the target, without returning any reported values to the assistant."""
+    if target and (x.reversed_contrast or (x.kind == "table_cells" and any(
+            cell and cell.get("reversed_contrast") for row in x.selector["cells"] for cell in row))):
+        if not extractor.compatible(target, x):
+            return [f"mapping {x.target_id}: reverse only signed estimates, t, z or interval limits with compatible labels"]
+    return []
 
 
 def option_errors(x: ExtractionMapping, options: list[str] | None) -> list[str]:
@@ -500,7 +527,10 @@ def save_spec(pkg: Package, spec: OriginalCodeSpec, *, within_job: bool = False)
         known = known_targets(pkg, frozen)
         before = load_spec(pkg)
         # before anything is written: a refused save doesn't freeze the targets either
-        errors = _reference_errors(pkg, spec, staged, known) + label_errors(spec, target_options(pkg, frozen), before)
+        by_id = mapping_targets(pkg, frozen)
+        options = {t.id: t.options for t in by_id.values() if t.options}
+        errors = _reference_errors(pkg, spec, staged, known) + label_errors(spec, options, before)
+        errors += [error for x in spec.mappings for error in contrast_errors(x, by_id.get(x.target_id))]
         if errors:
             raise invalid("invalid_reference", f"{FILE}: references don't resolve", {"errors": errors})
         if frozen is None and known and not within_job:

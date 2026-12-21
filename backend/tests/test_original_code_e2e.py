@@ -163,26 +163,22 @@ def test_report_settings_never_reach_the_verdict(confined, pkg_a, tmp_path):
         assert claim(read(pkg_a, "verdict.json"))["status"] == "failed_verification"
 
 
-def test_unconfined_single_and_unstable_runs_are_inconclusive(client, pkg_a, tmp_path, monkeypatch):
+def test_unconfined_runs_can_reproduce(client, pkg_a, tmp_path, monkeypatch):
     monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
     url = one(client, pkg_a, tmp_path, 1.23, "1.23")
     v = verdict_of(client, url)
-    assert (v["package_status"], v["reason"], v["confined"], claim(v)["status"]) == (
-        "inconclusive",
-        "Unconfined execution: results are shown, but reproduction cannot be certified without an OS sandbox.",
-        False,
-        "verified",
-    )
+    assert (v["package_status"], v["confined"], claim(v)["status"]) == ("reproduced_original", False, "verified")
     html = report(client, url) and pkg_a.path("report.html").read_text()
     assert "outside a sandbox" in html
 
 
-def test_different_repeats_are_inconclusive(confined, pkg_a, tmp_path):
+def test_different_repeats_are_disclosed(confined, pkg_a, tmp_path):
     code = "from pathlib import Path\nfrom random import random\nPath('res.csv').write_text(f'n\\n{0.1 + random() / 1e6}\\n')\n"
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[target("0.10")], mappings=[cell()])
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
-    assert (v["package_status"], v["claim_determinism_status"], claim(v)["status"]) == ("inconclusive", "different", "verified_within_rounding")
+    assert (v["package_status"], v["claim_determinism_status"], claim(v)["status"]) == ("reproduced_original", "different", "verified_within_rounding")
+    assert "differed between runs" in claim(v)["repeat_note"]
 
 
 def test_percentages(confined, pkg_a, tmp_path):
@@ -194,7 +190,7 @@ def test_percentages(confined, pkg_a, tmp_path):
     assert (claim(v)["status"], claim(v)["blocker_code"]) == ("unverifiable_blocked", "unparsable")
     assert (claim(v, "T002")["status"], claim(v, "T002")["match_basis"]) == ("verified", "exact")
     assert claim(v, "T003")["status"] == "failed_verification" and claim(v, "T003")["deviation"] > 99
-    assert v["package_status"] == "failed_reproduction"
+    assert v["package_status"] == "partial_reproduction"
 
 
 def test_tables_and_text(confined, pkg_a, tmp_path):
@@ -208,7 +204,7 @@ def test_tables_and_text(confined, pkg_a, tmp_path):
     assert [(c["status"], c.get("blocker_code"), c.get("match_basis")) for c in v["claims"]] == [
         ("verified", None, "exact"), ("unverifiable_blocked", "incomplete_table_extraction", None), ("failed_verification", None, None),
         ("verified", None, "categorical_exact")]
-    assert v["package_status"] == "failed_reproduction"
+    assert v["package_status"] == "partial_reproduction"
 
 
 def test_wide_table_maps_to_stacked_estimates_and_standard_errors(confined, pkg_a, tmp_path):
@@ -264,7 +260,7 @@ def test_reviewed_predicates_distinguish_contradictions_from_unusable_evidence(c
     v = verdict_of(confined, url)
     assert [(c["status"], c["blocker_code"]) for c in v["claims"]] == [
         ("verified", None), ("failed_verification", None), ("unverifiable_blocked", "invalid_predicate_operand"),
-        ("unverifiable_blocked", "ambiguous_match"), ("unverifiable_blocked", "unconfirmed_mapping"),
+        ("unverifiable_blocked", "ambiguous_match"), ("verified", None),
     ]
     assert claim(v)["match_basis"] == "categorical_predicate"
     report(confined, url)
@@ -291,7 +287,8 @@ Path('res.tsv').write_text(f'contrast\tp\\nhuman-model\t{p}\\n')
     job = run_job(confined, pkg_a, url, runs=2)
     det = job["result"]["claim_determinism"]
     assert det["status"] == "different" and [x["detail"] for x in det["differences"]] == ["Extracted operand_values changed."]
-    assert verdict_of(confined, url)["package_status"] == "inconclusive"
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "reproduced_original" and claim(v)["repeat_note"]
 
 
 def test_a_bound_in_the_output_verifies_nothing(confined, pkg_a, tmp_path):
@@ -309,8 +306,7 @@ def test_copied_files_verify_nothing(confined, pkg_a, tmp_path):
     v = verdict_of(confined, url)
     assert (claim(v)["status"], claim(v)["blocker_code"], claim(v)["copied_from_workspace"]) == ("unverifiable_blocked", "copied_from_workspace", True)
     assert v["package_status"] == "inconclusive"
-    p = confined.get(url + "/verdict/provisional").json()  # the model's mapping can't count: the run didn't compute the file
-    assert (claim(p)["blocker_code"], claim(p)["confirmation"], p["machine_confirmed"], p["machine_mappings"]) == ("copied_from_workspace", None, 0, [])
+    assert claim(v)["judged_by"] is None and v["judged_by"] is None
 
 
 def test_copied_files_cannot_be_certified_by_editing_copy_flags(confined, pkg_a, tmp_path):
@@ -337,7 +333,8 @@ def test_quarantined_bytes_are_not_staged(confined, pkg_a, tmp_path):
 def test_unconfirmed_mappings(confined, pkg_a, tmp_path, flags):
     url = one(confined, pkg_a, tmp_path, 1.23, "1.23", m=cell(**flags))
     v = verdict_of(confined, url)
-    assert (claim(v)["status"], claim(v)["blocker_code"], v["package_status"]) == ("unverifiable_blocked", "unconfirmed_mapping", "inconclusive")
+    assert (claim(v)["status"], v["package_status"]) == ("verified", "reproduced_original")
+    assert v["judged_by"] == claim(v)["judged_by"] == ("Judged by AI" if flags.get("author") else "Judged by a person")
     s = confined.get(url + "/original-code").json()
     s["mappings"][0]["confirmed_by"] = "LW"
     assert confined.put(url + "/original-code", json=s).status_code == 200
@@ -358,26 +355,37 @@ def test_different_specifications_show_their_deviation(confined, pkg_a, tmp_path
     assert claim(v)["deviation"] == pytest.approx(21.95, abs=0.01) and "other exclusions" in claim(v)["reason"]
 
 
-def test_partial_with_a_blocked_entrypoint(confined, pkg_a, tmp_path):
+def test_a_blocked_optional_entrypoint_leaves_its_results_unchecked(confined, pkg_a, tmp_path):
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": "raise SystemExit(3)\n"},
                        entrypoints=[py(), py("b.py", id="E02", required=False, produces_targets=["T003"])],
                        targets=[target(42), target(42), target(42)], mappings=[cell(), cell("T002", entrypoint="E02")])
     run_job(confined, pkg_a, url, runs=2)
     v = verdict_of(confined, url)
     assert [c["status"] for c in v["claims"]] == ["verified", "unverifiable_blocked", "unverifiable_blocked"]
-    assert v["package_status"] == "partial_reproduction"
+    assert v["package_status"] == "reproduced_original"
     assert claim(v, "T002")["blocker_code"] == claim(v, "T003")["blocker_code"] == "entrypoint_failed"
     b, = v["blockers"]
     assert (b["origin"], b["entrypoint"], b["target_ids"]) == ("backend", "E02", ["T002", "T003"])
 
 
-def test_a_run_that_computes_nothing_is_blocked_with_a_report(confined, pkg_a, tmp_path):
+def test_failed_script_without_comparable_results_explains_why(confined, pkg_a, tmp_path):
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "raise SystemExit(3)\n"}, mappings=[cell()])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "failed"
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["blocker_code"]) == ("blocked", "entrypoint_failed")
-    assert report(confined, url)["comparison"] is None and confined.put(url + "/archive").status_code == 201
+    assert "a.py" in v["reason"] and "status 3" in v["reason"] and v["run_complete"]
+    assert report(confined, url)["comparison"] is None
+    assert confined.put(url + "/archive").status_code == 201
     assert not pkg_a.path("outputs/results.json").exists() and not pkg_a.path("comparison.json").exists()
+
+
+def test_inconclusive_run_names_the_failing_script(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "pass", "b.py": "raise SystemExit(3)"},
+                       entrypoints=[py(), py("b.py", id="E02")], targets=[target(42), target(10)],
+                       mappings=[cell(), cell("T002", entrypoint="E02")])
+    assert run_job(confined, pkg_a, url, runs=1)["status"] == "failed"
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "inconclusive" and "b.py" in v["reason"] and "status 3" in v["reason"]
 
 
 def test_a_blocked_run_replaces_an_earlier_comparison(confined, pkg_a, tmp_path):
@@ -440,6 +448,7 @@ def test_all_failed_entrypoints_block_unmapped_targets(confined, pkg_a, tmp_path
     assert run_job(confined, pkg_a, url, runs=1)["status"] == "failed"
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["status"], claim(v)["blocker_code"]) == ("blocked", "unverifiable_blocked", "entrypoint_failed")
+    assert "a.py" in v["reason"]
     assert report(confined, url)["comparison"] is None
     assert confined.put(url + "/archive").status_code == 201
 
@@ -473,7 +482,7 @@ def test_semantic_patch_is_verified_as_a_documented_fix(confined, pkg_a, tmp_pat
     r = report(confined, url)
     assert r["package_status"] == "reproduced_with_approved_changes"
     html = pkg_a.path("report.html").read_text()
-    assert "Reproduced (with approved changes that may affect results)" in html and "correction" not in html.lower()
+    assert "Reproduced (with changes that may affect results)" in html and "correction" not in html.lower()
     assert confined.put(url + "/archive").status_code == 201
 
 
@@ -769,7 +778,7 @@ def test_blocked_package_without_code(client, pkg_a, tmp_path, tree, blockers, c
     assert r.status_code == 201, r.text
     assert (r.json()["package_status"], r.json()["comparison"], r.json()["summary"], r.json()["verdict"]) == ("blocked", None, {}, "verdict.json")
     html = pkg_a.path("report.html").read_text()
-    assert "T001" in html and "Track B" in html and code in html
+    assert "T001" in html and "Recreation" in html and code in html
     archive = client.put(url + "/archive")
     assert archive.status_code == 201, archive.text
     names = set(zipfile.ZipFile(pkg_a.path(archive.json()["path"])).namelist())
@@ -886,20 +895,18 @@ def test_pilot_is_submitted_and_copied(gh, confined, published):  # noqa: F811
     assert "failed_reproduction" in pilots.find(DOI)[0]["latest_summary"]
 
 
-def test_a_machine_confirmed_run_is_submitted_labelled_as_such(gh, confined, published):  # noqa: F811
+def test_an_ai_judged_run_is_submitted_labelled_as_such(gh, confined, published):  # noqa: F811
     pkg, url = published(author="llm")
     pv = confined.post(url + "/pilots:preview", json={}).json()
-    assert "verdict **inconclusive** (`inconclusive`)" in pv["summary"] and "provisional.json" in {a["name"] for a in pv["assets"]}
-    assert "**Preliminary, machine-confirmed — not reviewed by a person:** **reproduced with the authors' unmodified code** (`reproduced_original`)" in pv["summary"]
+    assert "Judged by AI" in pv["summary"] and "provisional.json" not in {a["name"] for a in pv["assets"]}
     rec = confined.post(url + "/pilots", json={"github_token": TOKEN}).json()
     pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
-    assert (pilot["verdict"]["package_status"], pilot["provisional"]["package_status"], pilot["provisional"]["machine_confirmed"]) == (
-        "inconclusive", "reproduced_original", 1) and "not reviewed by a person" in pilot["provisional"]["statement"]
+    assert (pilot["verdict"]["package_status"], pilot["verdict"]["judged_by"]) == ("reproduced_original", "Judged by AI")
     assert "is copied" in gh.run_action()[0]
     notes = gh.releases[REPO][0]["body"]
-    assert "verdict **inconclusive**" in notes and "machine-confirmed — not reviewed by a person:** **reproduced with the authors' unmodified code** (`reproduced_original`)" in notes
+    assert "reproduced_original" in notes and "Judged by AI" in notes
     labels = lambda: {lb["name"] for lb in gh.issues[0]["labels"]}  # noqa: E731
-    assert "machine-confirmed" in labels() and "Preliminary, machine-confirmed" in gh.issues[0]["body"]
+    assert "Judged by AI" in labels() and "Judged by AI" in gh.issues[0]["body"]
     # a person confirms the mapping: blockers and confirmations aside, original_code.json changed, so run again
     shas = confined.get(url + "/original-code/mappings").json()
     r = confined.put(url + "/original-code/mappings/T001", json={"expected_spec_sha256": shas["spec_sha256"],
@@ -910,7 +917,7 @@ def test_a_machine_confirmed_run_is_submitted_labelled_as_such(gh, confined, pub
     rec = confined.post(url + "/pilots", json={"github_token": TOKEN}).json()
     pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
     assert "provisional" not in pilot and "Run **v2** is copied" in gh.run_action()[0]
-    assert "machine-confirmed" not in labels() and "Preliminary" not in gh.releases[REPO][-1]["body"]
+    assert "Judged by AI" not in labels() and pilot["verdict"]["judged_by"] == "Judged by a person"
 
 
 def test_pilot_of_a_run_without_results(gh, confined, tmp_path):  # noqa: F811
@@ -931,16 +938,21 @@ def test_pilot_of_a_run_without_results(gh, confined, tmp_path):  # noqa: F811
 
 def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-    v = {"policy": "reprocrowd-verdict/2", "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
+    v = {"required_scripts": 1, "failed_required_scripts": 0,
+         "policy": "reprocrowd-verdict/3", "run_complete": True, "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
          "claim_determinism_status": "identical", "counts": {s: int(s == "verified") for s in statuses},
          "basis": {"run": "j1"}, "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
     v["claims"] = [c if "target_id" in c else {"target_id": f"T{i + 1:03}", **c} for i, c in enumerate(v["claims"])]  # unless a test sets it
+    for c in v["claims"]:
+        if c.get("status") != "unverifiable_blocked":
+            c.setdefault("judged_by", "Judged by a person")
+    v.setdefault("judged_by", next((c["judged_by"] for c in v["claims"] if c.get("judged_by")), None))
     members = {"datapackage.json": {"reprocrowd": {"track": track}}, "original_code.json": {}, **(extra or {})}
     if comparison:
         members["comparison.json"] = {"policy": "reprocrowd-compare/4", "settings": {"threshold": 5, "rounding": "reported"}, "summary": {"match": 1}, "rows": [{"type": "number"}]}
     if v.get("policy"):
         members["verdict.json"] = v
-    kinds = {"datapackage.json": "manifest", "original_code.json": "curation", "comparison.json": "report", "verdict.json": "report", "provisional.json": "report",
+    kinds = {"datapackage.json": "manifest", "original_code.json": "curation", "comparison.json": "report", "verdict.json": "report",
              "other_track.json": "report", "licenses.json": "export"}
     files = [{"path": p, "kind": kinds[p], "rights": "ours", "license": "CC-BY-4.0" if kinds[p] == "report" else "CC0-1.0"} for p in [*members, "licenses.json"]]
     members["licenses.json"] = {"policy": "reprocrowd-licensing/1", "files": files}
@@ -976,138 +988,15 @@ def test_the_action_pins_the_kind_of_the_other_tracks_badges(track):
             _from_zip(_relicensed(with_badges, "other_track.json", **relabel))
 
 
-def test_the_action_checks_the_preliminary_verdict_against_the_official_one():
-    from reprocrowd.pilot_copy import Refused, _from_zip, summary_line
-    statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-    official = {"package_status": "inconclusive", "reason": "No target could be verified.", "counts": {s: int(s == "unverifiable_blocked") for s in statuses},
-                "basis": {"run": "j1"},
-                "claims": [{"target_id": "T001", "status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping", "provenance": "unmodified_author_code"}]}
-    prov = {"policy": "reprocrowd-provisional/2", "track": "original_code", "package_status": "reproduced_original", "official_status": "inconclusive",
-            "basis": {"run": "j1"}, "total_targets": 1, "counts": {s: int(s == "verified") for s in statuses}, "machine_confirmed": 1, "person_confirmed": 0,
-            "claims": [{"target_id": "T001", "status": "verified", "provenance": "unmodified_author_code", "confirmation": "machine"}]}
-    s, _ = _from_zip(pilot_zip(v=official, extra={"provisional.json": prov}))
-    assert s["provisional"]["package_status"] == "reproduced_original" and "not reviewed by a person" in summary_line(s)
-    # all confirmed by a person: nothing preliminary to say
-    missing = official | {"claims": [official["claims"][0] | {"blocker_code": "missing"}]}  # a person's mapping found no value
-    person = prov | {"package_status": "inconclusive", "machine_confirmed": 0, "person_confirmed": 1, "counts": official["counts"],
-                     "claims": [missing["claims"][0] | {"confirmation": "person"}]}
-    assert "provisional" not in _from_zip(pilot_zip(v=missing, extra={"provisional.json": person}))[0]
-    with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):  # a mapping no person confirmed is never a person's
-        _from_zip(pilot_zip(v=official, extra={"provisional.json": person | {"claims": [official["claims"][0] | {"confirmation": "person"}]}}))
-    for bad in ({"policy": "reprocrowd-provisional/9"}, {"official_status": "blocked"}, {"basis": {"run": "j2"}}, {"machine_confirmed": 0},
-                {"person_confirmed": 1}, {"package_status": "partial_reproduction"}, {"counts": official["counts"]},
-                {"claims": [prov["claims"][0] | {"target_id": "T002"}]}, {"claims": [prov["claims"][0] | {"confirmation": "model"}]},
-                {"claims": [prov["claims"][0] | {"provenance": "approved_change"}]}):  # a fact of the run, not the model's to decide
-        with pytest.raises(Refused, match="provisional"):
-            _from_zip(pilot_zip(v=official, extra={"provisional.json": prov | bad}))
-    # an unmapped target that a suggested blocker covers: blocked by it, labelled machine; the suggestion must be a code
-    unmapped = official | {"claims": [official["claims"][0] | {"blocker_code": "no_mapping", "suggested_blocker": "private_data"}]}
-    suggested = prov | {"package_status": "blocked", "counts": official["counts"], "claims": [
-        {"target_id": "T001", "status": "unverifiable_blocked", "blocker_code": "private_data", "provenance": "unmodified_author_code", "confirmation": "machine"}]}
-    assert _from_zip(pilot_zip(v=unmapped, extra={"provisional.json": suggested}))[0]["provisional"]["package_status"] == "blocked"
-    for code in (["private_data"], {"code": "private_data"}, ""):
-        odd = unmapped | {"claims": [unmapped["claims"][0] | {"suggested_blocker": code}]}
-        with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):
-            _from_zip(pilot_zip(v=odd, extra={"provisional.json": suggested}))
+def test_pilot_checks_judgement_and_completion():
+    from reprocrowd.pilot_copy import Refused, _from_zip
+    for bad in ({"judged_by": "Judged by AI"}, {"run_complete": False}, {"run_complete": 1}, {"judged_by": "unknown"}):
+        with pytest.raises(Refused, match="verdict"):
+            _from_zip(pilot_zip(v=bad))
+
 
 
 STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-
-
-def verdict_pair(official, preliminary, status, preliminary_status, reason=""):
-    """A ZIP with this verdict.json and provisional.json, their counts and totals following from their claims (T001, T002, …)."""
-    def numbered(claims):
-        return [{"target_id": f"T{i + 1:03}", "provenance": "unmodified_author_code"} | c for i, c in enumerate(claims)]
-    official, preliminary = numbered(official), numbered(preliminary)
-    def counts(claims):
-        return {s: sum(c["status"] == s for c in claims) for s in STATUSES}
-    v = {"package_status": status, "reason": reason, "total_targets": len(official), "counts": counts(official), "claims": official}
-    p = {"policy": "reprocrowd-provisional/2", "track": "original_code", "package_status": preliminary_status, "official_status": status,
-         "basis": {"run": "j1"}, "total_targets": len(preliminary), "counts": counts(preliminary), "claims": preliminary,
-         "machine_confirmed": sum(c.get("confirmation") == "machine" for c in preliminary),
-         "person_confirmed": sum(c.get("confirmation") == "person" for c in preliminary)}
-    return pilot_zip(v=v, extra={"provisional.json": p})
-
-
-def test_the_preliminary_status_keeps_what_the_official_one_says_about_the_package():
-    """Both verdicts are computed on the same package and run: a fact about them that kept the official verdict from a positive
-    status (a problem with the package, an incomplete run) holds for the preliminary one too. Only the claims differ."""
-    from reprocrowd.pilot_copy import NO_TARGET_VERIFIED, Refused, _from_zip
-    ok, person = {"status": "verified", "match_basis": "exact"}, {"status": "verified", "match_basis": "exact", "confirmation": "person"}
-    unconfirmed = {"status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping"}
-    machine_ok = ok | {"confirmation": "machine"}
-    machine_failed = {"status": "failed_verification", "confirmation": "machine"}
-    stale = {"status": "unverifiable_blocked", "blocker_code": "stale_or_invalid"}
-    declared = {"status": "unverifiable_blocked", "blocker_code": "private_data"}
-    incomplete = "Required entrypoint a did not run in run 2."
-    accepted = [  # (official claims, preliminary claims, official status, preliminary status, official reason)
-        ([ok, unconfirmed], [person, machine_ok], "partial_reproduction", "reproduced_original", ""),
-        ([ok, unconfirmed], [person, machine_failed], "partial_reproduction", "failed_reproduction", ""),
-        ([unconfirmed], [machine_ok], "inconclusive", "reproduced_original", NO_TARGET_VERIFIED),
-        ([unconfirmed, unconfirmed], [machine_ok, unconfirmed], "inconclusive", "partial_reproduction", NO_TARGET_VERIFIED),
-        ([ok, unconfirmed], [person, machine_ok], "inconclusive", "inconclusive", incomplete),  # the run is incomplete: still
-        ([unconfirmed], [machine_ok], "inconclusive", "inconclusive", incomplete),
-        ([unconfirmed], [machine_failed], "inconclusive", "failed_reproduction", incomplete),  # a failed claim comes first
-    ]
-    for official, preliminary, status, preliminary_status, reason in accepted:
-        assert _from_zip(verdict_pair(official, preliminary, status, preliminary_status, reason))[0]["provisional"]["package_status"] == preliminary_status
-    refused = [
-        # a required entrypoint failed: the official claims would be partial, so the package is inconclusive for a fact
-        # verdict.json doesn't record as a claim, and the preliminary verdict can't step past it
-        ([ok, unconfirmed], [person, machine_ok], "inconclusive", "reproduced_original", incomplete),
-        ([ok, unconfirmed], [person, machine_ok], "inconclusive", "partial_reproduction", incomplete),
-        ([unconfirmed], [machine_ok], "inconclusive", "reproduced_original", incomplete),  # no claim verified officially, either
-        ([ok, unconfirmed], [person, unconfirmed], "inconclusive", "partial_reproduction", incomplete),  # the same claims, another status
-        ([ok, unconfirmed], [person, machine_ok], "partial_reproduction", "inconclusive", ""),  # nothing else stops it
-        ([ok, unconfirmed], [person, machine_ok], "partial_reproduction", "partial_reproduction", ""),  # every claim verified
-        ([unconfirmed], [machine_ok], "stale_or_invalid", "reproduced_original", ""),  # stale stays stale ...
-        ([stale], [stale], "stale_or_invalid", "inconclusive", ""),
-        ([stale], [stale], "inconclusive", "inconclusive", ""),  # ... and only a stale package stops a claim at tier 1
-        ([declared], [declared], "blocked", "inconclusive", ""),
-        ([declared, {"status": "different_specification"}], [declared, {"status": "different_specification"}], "blocked", "blocked", ""),
-        ([], [], "blocked", "blocked", ""),
-        ([unconfirmed], [unconfirmed], "blocked", "blocked", ""),  # a stop at tier 3 isn't a blocker
-        ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "missing", "confirmation": "machine"}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
-        # unverified_extraction is also a tier-2 code, but a claim the model's mapping decided is past tier 2: never blocked
-        ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "unverified_extraction", "confirmation": "machine"}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
-        ([unconfirmed], [{"status": "unverifiable_blocked", "blocker_code": "unverified_extraction", "confirmation": "machine"}], "inconclusive", "blocked", incomplete),
-        # the same claims but for a null field the official one leaves out: the same claims, so the same status
-        ([declared], [declared | {"suggested_blocker": None}], "inconclusive", "blocked", NO_TARGET_VERIFIED),
-    ]
-    for official, preliminary, status, preliminary_status, reason in refused:
-        with pytest.raises(Refused):
-            _from_zip(verdict_pair(official, preliminary, status, preliminary_status, reason))
-            pytest.fail(f"{status} -> {preliminary_status}: {preliminary}")
-
-
-def test_a_machine_label_needs_a_claim_the_models_mapping_decided():
-    from reprocrowd.pilot_copy import NO_TARGET_VERIFIED, Refused, _from_zip
-    unconfirmed = {"status": "unverifiable_blocked", "blocker_code": "unconfirmed_mapping"}
-    def pair(claim, official=unconfirmed):
-        return verdict_pair([official], [claim], "inconclusive", "reproduced_original" if claim["status"] == "verified" else "inconclusive", NO_TARGET_VERIFIED)
-    # counted, the mapping found no value to compare: it decided the claim, which keeps its label
-    assert _from_zip(pair({"status": "unverifiable_blocked", "blocker_code": "missing", "confirmation": "machine"}))[0]["provisional"]["machine_confirmed"] == 1
-    figure = unconfirmed | {"type": "figure"}
-    for claim, official in (
-        ({**unconfirmed, "confirmation": "machine"}, unconfirmed),  # still awaiting a person's confirmation
-        ({"type": "figure", "status": "unverifiable_blocked", "blocker_code": "figure_pending_visual", "confirmation": "machine"}, figure),  # awaiting attestation
-        ({"status": "unverifiable_blocked", "blocker_code": "no_mapping", "confirmation": "machine"}, unconfirmed),  # stopped before the mapping
-        ({"status": "verified", "blocker_code": "missing", "match_basis": "exact", "confirmation": "machine"}, unconfirmed)):  # a code on a decided claim
-        with pytest.raises(Refused, match="claim `T001` of the archived `provisional.json` differs"):
-            _from_zip(pair(claim, official))
-    # an unchanged claim stopped before any mapping is nobody's: not a person's either
-    no_mapping = {"status": "unverifiable_blocked", "blocker_code": "no_mapping"}
-    machine_ok = {"status": "verified", "match_basis": "exact", "confirmation": "machine"}
-    for label in ("person", None):
-        pair2 = verdict_pair([unconfirmed, no_mapping], [machine_ok, no_mapping | {"confirmation": label}], "inconclusive", "partial_reproduction", NO_TARGET_VERIFIED)
-        if label is None:
-            assert _from_zip(pair2)[0]["provisional"]["machine_confirmed"] == 1
-        else:
-            with pytest.raises(Refused, match="claim `T002` of the archived `provisional.json` differs"):
-                _from_zip(pair2)
-    # awaiting attestation, unlabelled, is accepted (no one stands behind it)
-    unlabelled = {"type": "figure", "status": "unverifiable_blocked", "blocker_code": "figure_pending_visual"}
-    assert "provisional" not in _from_zip(pair(unlabelled, figure))[0]
 
 
 def test_the_actions_package_rules_are_the_apps():
@@ -1117,7 +1006,7 @@ def test_the_actions_package_rules_are_the_apps():
 
     from reprocrowd import pilot_copy, verdict
     from reprocrowd.schemas.original_code import BlockerCode
-    provenances = ("unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change", "reconstructed")
+    provenances = ("unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change")
     for n in (1, 2):
         for claims in itertools.product(itertools.product(STATUSES, provenances), repeat=n):
             for confined, determinism in itertools.product((True, False), ("identical", "different")):
@@ -1125,13 +1014,12 @@ def test_the_actions_package_rules_are_the_apps():
                 status, _ = verdict.decide_package(verdict.PackageFacts(
                     total=n, verified=sum(s == "verified" for s, _ in claims), rounded=sum(s == "verified_within_rounding" for s, _ in claims),
                     different=sum(s == "different_specification" for s, _ in claims), unverifiable=sum(s == "unverifiable_blocked" for s, _ in claims),
-                    failed=sum(s == "failed_verification" for s, _ in claims), confined=confined, determinism=determinism,
-                    compat="technical_adaptation" in good, other_provenance=any(p == "reconstructed" for p in good),
+                    failed=sum(s == "failed_verification" for s, _ in claims),
+                    compat="technical_adaptation" in good,
                     translated=any(p in ("translated", "translated_with_approved_change") for p in good),
                     changed=any(p in ("approved_change", "translated_with_approved_change") for p in good)))
                 v = {"claims": [{"status": s, "provenance": p} for s, p in claims], "counts": {s: sum(c == s for c, _ in claims) for s in STATUSES}}
-                assert pilot_copy._implied(v, {"confined": confined, "claim_determinism_status": determinism}) == status, (claims, confined, determinism)
-    assert verdict.decide_package(verdict.PackageFacts(total=1, unverifiable=1)) == ("inconclusive", pilot_copy.NO_TARGET_VERIFIED)
+                assert pilot_copy._implied(v | {"run_complete": True, "failed_required_scripts": 0, "confined": confined, "claim_determinism_status": determinism}) == status, (claims, confined, determinism)
     assert set(pilot_copy.BLOCKERS) == {*get_args(BlockerCode), "no_enabled_entrypoint"}
 
 
@@ -1155,12 +1043,12 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
                                ("technical_adaptation", "reproduced_with_technical_adaptations"), ("unmodified_author_code", "reproduced_original")):
         s, _ = _from_zip(pilot_zip(v={"package_status": status, "claims": [{"status": "verified", "provenance": provenance}]}))
         assert s["verdict"]["package_status"] == status and f"(`{status}`)" in summary_line(s) and "correction" not in summary_line(s)
-    # a translation on one claim and an approved change on another: both facts
+    # a translation on one claim and a change on another: both facts
     mixed = {"package_status": "reproduced_with_translation_and_approved_changes", "total_targets": 2,
              "counts": {"verified": 2, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 0, "failed_verification": 0},
              "claims": [{"status": "verified", "provenance": "translated"}, {"status": "verified", "provenance": "approved_change"}]}
     s, _ = _from_zip(pilot_zip(v=mixed))
-    assert "approved translation and approved changes that may affect results" in summary_line(s)
+    assert "translation and changes that may affect results" in summary_line(s)
     for status in ("reproduced_with_translation", "reproduced_with_approved_changes"):  # either alone hides the other fact
         with pytest.raises(Refused):
             _from_zip(pilot_zip(v=mixed | {"package_status": status}))
@@ -1168,8 +1056,6 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
     with pytest.raises(Refused, match="regenerate the report"):
         _from_zip(pilot_zip(v={"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections",
                                "claims": [{"status": "verified", "provenance": "translated"}]}))
-    with pytest.raises(Refused, match="regenerate the report"):  # a provisional.json of the earlier policy next to a current verdict
-        _from_zip(pilot_zip(v=mixed, extra={"provisional.json": {"policy": "reprocrowd-provisional/1"}}))
     for policy in ([], {}, 1):  # an unhashable or odd policy is refused, never a crash of the Action
         with pytest.raises(Refused):
             _from_zip(pilot_zip(v=mixed | {"policy": policy}))
@@ -1178,15 +1064,14 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
                        "counts": {"verified": 1, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 0, "failed_verification": 0}}}
     assert "doesn't tell them apart" in summary_line(old) and "(`reproduced_with_code_corrections`)" in summary_line(old)
     claims = {"verified": 0, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 0}
-    blocked = {"package_status": "blocked", "counts": claims, "claims": [{"status": "unverifiable_blocked", "blocker_code": "private_data"}], "confined": None,
+    blocked = {"package_status": "blocked", "run_complete": False, "counts": claims, "claims": [{"status": "unverifiable_blocked", "blocker_code": "private_data"}], "confined": None,
                "claim_determinism_status": None}
     s, _ = _from_zip(pilot_zip(v=blocked, comparison=False))
     assert s["verdict"]["package_status"] == "blocked" and "no results" in summary_line(s)
-    for bad in ({"v": {"policy": None}}, {"comparison": False}, {"track": "recreation", "comparison": False}, {"v": {"confined": False}}, {"v": {"claim_determinism_status": None}},
-                {"v": {"total_targets": 2}}, {"v": {"counts": {"verified": 1}}}, {"v": {"package_status": "certified"}}, {"v": {"package_status": "blocked"}},
+    for bad in ({"v": {"policy": None}}, {"comparison": False}, {"track": "recreation", "comparison": False}, {"v": {"confined": None}}, {"v": {"confined": 1}},
+                {"v": {"total_targets": 2}}, {"v": {"counts": {"verified": 1}}}, {"v": {"package_status": "unknown"}}, {"v": {"package_status": "blocked"}},
                 {"v": {"claims": [{"status": "verified", "provenance": "approved_change"}]}}, {"v": {"claims": [{"status": "verified", "provenance": "translated"}]}},
-                {"v": {"package_status": "reproduced_with_translation"}}, {"v": {"package_status": "reproduced_with_translation", "confined": False, "claims": [{"status": "verified", "provenance": "translated"}]}},
-                {"v": {"package_status": "reproduced_with_translation", "claim_determinism_status": "different", "claims": [{"status": "verified", "provenance": "translated"}]}},
+                {"v": {"package_status": "reproduced_with_translation"}},
                 {"v": {"package_status": "reproduced_with_approved_changes", "claims": [{"status": "verified", "provenance": "reconstructed"}]}},
                 {"v": {"package_status": "reproduced_with_translation", "claims": [{"status": "verified", "provenance": ["translated"]}]}},
                 {"v": {"package_status": "reproduced_with_technical_adaptations", "claims": [{"status": "verified", "provenance": "translated"}]}},
@@ -1249,8 +1134,8 @@ def test_cli(confined, tmp_path, monkeypatch):
     from test_jobs import wait
     assert wait(confined, pkg.id, job["id"], timeout=55)["status"] == "succeeded"
     text = rc("verdict", pkg.id)
-    assert text.startswith("partial_reproduction:") and "figure_pending_visual" in text
-    run_id = text.splitlines()[1].removeprefix("run ")
+    assert "1 not checked" in text and "figure_pending_visual" in text and "Judged by a person" in text
+    run_id = text.splitlines()[2].removeprefix("run ")
     assert run_id == rc("verdict", pkg.id, "--json")["basis"]["attempt_job_id"]
     reproduced = evidence.digest(pkg, "outputs/figures/T002.png")
     attest_args = ("figures", "attest", pkg.id, "T002", "--verdict", "match", "--by", "LW", "--run", run_id, "--reproduced-sha256", reproduced)
@@ -1305,23 +1190,80 @@ def test_one_run_cannot_claim_repeatability(confined, pkg_a, tmp_path):
     assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
 
 
-def test_failed_required_script_cannot_certify_the_package(confined, pkg_a, tmp_path):
+@pytest.mark.parametrize(("expected", "grade"), [(42, "partial_reproduction"), (41, "failed_reproduction")])
+def test_required_failure_grades_the_results_that_ran(confined, pkg_a, tmp_path, expected, grade):
+    from reprocrowd import pilot_copy
+
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": "raise SystemExit(3)"},
-                       entrypoints=[py(), py("b.py", id="E02")])
+                       entrypoints=[py(), py("b.py", id="E02")], targets=[target(expected), target(10)],
+                       mappings=[cell(author="llm"), cell("T002", entrypoint="E02")])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "failed"
     v = verdict_of(confined, url)
-    assert claim(v)["status"] == "verified" and v["package_status"] == "inconclusive"
-    assert "E02" in v["reason"]
+    assert v["run_complete"] and v["package_status"] == grade
+    assert (v["required_scripts"], v["failed_required_scripts"]) == (2, 1)
+    assert v["judged_by"] == "Judged by AI" and "1 of 2 required scripts failed" in v["reason"]
+    assert claim(v, "T002")["blocker_code"] == "entrypoint_failed" and "b.py" in claim(v, "T002")["reason"]
+    out = report(confined, url)
+    assert "1 of 2 required scripts failed" in out["headline"] and "1 not checked" in out["headline"]
+    assert "1 of 2 required scripts failed" in pkg_a.path("report.html").read_text()
+    assert confined.put(url + "/archive").status_code == 201
+    pilot = pilot_copy._verdict(v)
+    assert "1 of 2 required scripts failed" in pilot_copy.summary_line({"verdict": pilot})
+    for changes in ({"failed_required_scripts": 3}, {"required_scripts": True}, {"run_complete": False},
+                    {"package_status": "reproduced_original"}):
+        with pytest.raises(pilot_copy.Refused):
+            pilot_copy._verdict(v | changes)
 
 
-def test_copy_in_first_repeat_is_not_independent(confined, pkg_a, tmp_path):
+@pytest.mark.parametrize("failed", [1, 2])
+def test_one_failed_repeat_uses_the_successful_script(confined, pkg_a, tmp_path, monkeypatch, failed):
+    original = original_code_run._run_step
+
+    def choose(ctx, cmd, argv, env, log_path, scratch):
+        return original(ctx, cmd, argv, env | {"FAIL": str(int(log_path.name == f"run{failed}_E02.log"))}, log_path, scratch)
+
+    monkeypatch.setattr(original_code_run, "_run_step", choose)
+    side = "import os\nif os.environ['FAIL'] == '1': raise SystemExit(3)\n" + writes(side__csv="n\n17\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": side},
+                       entrypoints=[py(), py("b.py", id="E02")], targets=[target(42), target(17), target(10)],
+                       mappings=[cell(), cell("T002", entrypoint="E02", file="side.csv"),
+                                 cell("T003", entrypoint="E02", file="missing.csv")])
+    job = run_job(confined, pkg_a, url, runs=2)
+    assert job["status"] == "failed"
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "partial_reproduction" and v["counts"]["verified"] == 2
+    assert not claim(v).get("repeat_note")
+    note = claim(v, "T002")["repeat_note"]
+    assert f"failed in run {failed}" in note and f"uses run {3 - failed}" in note
+    missing = claim(v, "T003")
+    assert missing["status"] == "unverifiable_blocked" and "uses run" not in missing["repeat_note"]
+    if failed == 2:
+        assert missing["blocker_code"] == "entrypoint_failed" and not missing.get("provenance")
+        assert v["blockers"][0]["target_ids"] == ["T003"]
+    assert report(confined, url)["reproduced"] == "2/2"
+    assert note in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
+    result = job["result"]
+    assert result["entrypoints"][1]["status"] == ("failed" if failed == 2 else "succeeded")
+    assert pkg_a.read_json(result["extraction_file"])["entries"][1]["ok"]
+    if failed == 1:  # Editing the first script status must not lift the cap.
+        attempt = pkg_a.path(result["attempt_file"])
+        raw = attempt.read_bytes()
+        edit_json(pkg_a, result["attempt_file"], _set(["runs", 0, "entrypoints", 1, "status"], "succeeded"))
+        assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+        attempt.write_bytes(raw)
+    pkg_a.path(f"jobs/{job['id']}/artifacts/run{3 - failed}/E02/side.csv").write_text("n\n12\n")
+    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+
+
+def test_a_copy_in_the_first_repeat_is_disclosed(confined, pkg_a, tmp_path):
     # Different file bytes but identical selected cell. Only the first run copied a supplied output.
     code = "from pathlib import Path\np = Path('shipped.csv')\nPath('res.csv').write_bytes(p.read_bytes() + (b'' if 'run1-' in str(p.resolve()) else b'\\n'))\n"
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code, "shipped.csv": "n\n42\n"})
     job = run_job(confined, pkg_a, url, runs=2)
     runs = read(pkg_a, job["result"]["attempt_file"])["runs"]
     assert [r["extractions"][0]["copied_from_workspace"] for r in runs] == [True, False]
-    assert verdict_of(confined, url)["package_status"] == "inconclusive"
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "reproduced_original" and "copied" in claim(v)["repeat_note"]
 
 
 def test_review_one_mapping_against_both_snapshots(client, pkg_a, tmp_path):
@@ -1358,7 +1300,7 @@ def test_exact_tokens_survive_lookup_and_comparison(confined, pkg_a, tmp_path):
     v = verdict_of(confined, url)
     assert [x["status"] for x in v["claims"]] == ["failed_verification", "verified", "verified", "failed_verification"]
     assert claim(v, "T002")["bound_satisfied"]
-    assert report(confined, url)["package_status"] == "failed_reproduction"
+    assert report(confined, url)["package_status"] == "partial_reproduction"
 
 
 def test_archived_evidence_must_match_actual_run(confined, pkg_a, tmp_path):
@@ -1442,3 +1384,21 @@ def test_refreeze_does_not_strand_mapping_edits(confined, pkg_a, tmp_path, monke
     confined.post(url + "/targets:freeze")
     restored = confined.get(path).json()["spec"]["mappings"][1]
     assert restored["target_id"] == "T003" and not restored.get("confirmed_by")
+
+
+def test_ai_verdict_survives_figure_byte_changes(client, pkg_a, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
+    code = writes(res__csv="n\n42\n") + f"import os\nPath('fig.png').write_bytes({PNG} + os.urandom(8))\n"
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": code}, targets=[target("42"), target(None, type="figure")],
+                       mappings=[cell(author="llm"), mapping("T002", artifact_relpath="fig.png", kind="figure_file", selector={}, author="llm")])
+    assert run_job(client, pkg_a, url, runs=2)["status"] == "succeeded"
+    v = verdict_of(client, url)
+    assert v["claim_determinism_status"] == "different" and v["confined"] is False
+    assert v["package_status"] == "reproduced_original"
+    assert v["judged_by"] == claim(v)["judged_by"] == "Judged by AI"
+    figure = claim(v, "T002")
+    assert figure["judged_by"] is None and figure["blocker_code"] == "figure_pending_visual"
+    assert "bytes" in figure["repeat_note"]
+    assert report(client, url)["judged_by"] == "Judged by AI"
+    html = pkg_a.path("report.html").read_text()
+    assert "Judged by AI" in html and "1 not checked" in html and "No OS sandbox" in html

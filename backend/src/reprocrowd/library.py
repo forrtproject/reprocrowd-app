@@ -543,7 +543,7 @@ class PackageHandle:
 
     @_reads
     def verdict(self) -> PackageVerdict:
-        """The verdict on the authors' code (original-code packages)."""
+        """The Computational verdict with counts, attribution and repeat findings for each claim."""
         original_code.require_track(self._pkg)
         return verdict.evaluate(self._pkg)
 

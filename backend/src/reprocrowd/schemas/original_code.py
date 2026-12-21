@@ -190,7 +190,7 @@ class EntrypointSpec(Model):
 
 ExtractionKind = Literal["csv_cell", "tsv_cell", "csv_table", "tsv_table", "json_pointer", "xlsx_cell", "xlsx_table", "html_table",
                          "log_regex", "rds_path", "figure_file", "table_cells", "categorical_predicate", "derived_value"]
-#: Kinds whose result a person must confirm even when a person wrote the mapping: they combine or judge several values.
+#: Selectors that combine or judge several values.
 COMPOUND_KINDS: frozenset[str] = frozenset({"table_cells", "categorical_predicate", "derived_value"})
 
 
@@ -199,7 +199,21 @@ class CellAddress(Model):
     col: Annotated[int, Field(strict=True, ge=0)] | str
 
 
+class ReversedContrast(Model):
+    """The two labels establish opposite directions. Only signed statistics can change sign.
+    For separate interval endpoints, select the code's upper bound for the paper's lower one and vice versa."""
+
+    code_label: str = Field(pattern=r"\S", max_length=250)
+    paper_wording: str = Field(pattern=r"\S", max_length=500)
+    statistic: Literal["estimate", "t", "z", "lower", "upper"]
+
+    @property
+    def note(self) -> str:
+        return f"The code prints this contrast the other way round ({self.code_label})."
+
+
 class TableCellAddress(CellAddress):
+    reversed_contrast: ReversedContrast | None = None
     parenthesized: StrictBool = False
 
 
@@ -243,6 +257,11 @@ class TableCellsSelector(DelimitedSelector):
                 raise ValueError(f"not_produced cell ({x.row}, {x.col}) is listed twice")
             seen.add((x.row, x.col))
         return self
+
+    def address(self, row: int, col: int) -> TableCellAddress | None:
+        if 0 <= row < len(self.cells) and 0 <= col < len(self.cells[row]):
+            return self.cells[row][col]
+        return None
 
     def excluded(self) -> dict[tuple[int, int], str]:
         """Manuscript position (header row and label column included) → reason, for every cell the code doesn't produce."""
@@ -441,6 +460,9 @@ def console_selections(kind: str, selector: dict[str, Any]) -> list[ConsoleSelec
     return found
 
 
+_NON_SCALAR_KINDS = ("csv_table", "tsv_table", "xlsx_table", "table_cells", "categorical_predicate", "figure_file")
+
+
 class ExtractionMapping(Model):
     """How to extract a target from an entrypoint's output using selectors or a fixed predicate."""
 
@@ -454,6 +476,7 @@ class ExtractionMapping(Model):
     artifact_relpath: str = Field(description="file the entrypoint writes, relative to the staged workspace")
     kind: ExtractionKind
     selector: dict[str, Any]
+    reversed_contrast: ReversedContrast | None = None
     unit: Literal["%", "proportion"] | None = None
     specification_status: Literal["same", "different"] = "same"
     specification_note: str | None = Field(default=None, description="required when the specification differs from the article's")
@@ -464,6 +487,18 @@ class ExtractionMapping(Model):
     confirmed_at: datetime | None = None
     target_freeze_sha256: str | None = Field(default=None, description="set by the server: the frozen targets the confirmation was given for")
     mapping_fingerprint: str | None = Field(default=None, description="set by the server: hash of everything a confirmation covers")
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
+        schema = handler(core_schema)
+        mapping = handler.resolve_ref_schema(schema)
+        mapping["allOf"] = [
+            {"if": {"properties": {"kind": {"enum": list(_NON_SCALAR_KINDS)}}},
+             "then": {"properties": {"reversed_contrast": {"type": "null"}}}},
+            {"if": {"properties": {"kind": {"const": "table_cells"}}},
+             "then": {"properties": {"selector": handler(TableCellsSelector.__pydantic_core_schema__)}}},
+        ]
+        return schema
 
     @field_validator("artifact_relpath")
     @classmethod
@@ -478,6 +513,8 @@ class ExtractionMapping(Model):
 
     @model_validator(mode="after")
     def _selector_and_specification(self):
+        if self.reversed_contrast and self.kind in _NON_SCALAR_KINDS:
+            raise ValueError("reversed_contrast belongs on a numeric mapping or individual table_cells addresses")
         if self.kind in SELECTOR_MODELS:
             SELECTOR_MODELS[self.kind].model_validate(self.selector)
         if self.specification_status == "different" and not (self.specification_note or "").strip():
@@ -499,7 +536,7 @@ SELECTOR_MODELS: dict[str, type[Model]] = {"table_cells": TableCellsSelector, "c
 
 class Blocker(Model):
     """Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the
-    coding assistant and not yet accepted by a person (in ``suggested_blockers``, where it changes no verdict)."""
+    coding assistant and not yet accepted by a person (in ``suggested_blockers``, where it can explain an unmapped result)."""
 
     model_config = ConfigDict(json_schema_extra={
         "if": {"required": ["code"], "properties": {"code": {"const": "not_computed_by_code"}}},
@@ -524,7 +561,7 @@ class Blocker(Model):
 class OriginalCodeSpec(Model):
     """original_code.json"""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.2"] = "1.2"
     author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
     staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
     source_bundle: SourceBundle
@@ -532,7 +569,7 @@ class OriginalCodeSpec(Model):
     quarantine_preexisting: list[str] = Field(default_factory=list, description="package-relative paths of author outputs shipped with the code; never staged")
     mappings: list[ExtractionMapping] = Field(default_factory=list)
     blockers: list[Blocker] = Field(default_factory=list, description="declared by a person: they stop the claims they cover at tier 2")
-    suggested_blockers: list[Blocker] = Field(default_factory=list, description="suggested by the assistant and not yet accepted: they change no claim's tier")
+    suggested_blockers: list[Blocker] = Field(default_factory=list, description="suggested by the assistant, including blockers used for unmapped results")
     allow_localhost: bool = False
 
     @field_validator("author_root")
@@ -776,7 +813,7 @@ class AttestationsFile(Model):
 
 # ---------- verdict ----------
 
-VerdictPolicy = Literal["reprocrowd-verdict/2"]
+VerdictPolicy = Literal["reprocrowd-verdict/3"]
 ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
 MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "categorical_predicate", "figure_attested"]
 PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
@@ -784,7 +821,12 @@ PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adapta
                         "inconclusive", "stale_or_invalid"]
 
 
+Judgement = Literal["Judged by AI", "Judged by a person"]
+
+
 class ClaimVerdict(Model):
+    judged_by: Judgement | None = Field(default=None, description="Who decided the mapping, blocker or figure. Absent when none decided the claim.")
+    repeat_note: str | None = None
     target_id: str
     external_id: str | None = None
     type: Literal["number", "categorical", "table", "figure"]
@@ -802,14 +844,14 @@ class ClaimVerdict(Model):
     deviation: float | None = Field(default=None, description="% deviation from the printed value, whatever the status")
     derivation: str | None = Field(default=None, description="derived_value claims: the arithmetic on the authors' output that gave the value")
     suggested_blocker: BlockerCode | None = Field(default=None, description="unverifiable claims: the code of an assistant's suggested blocker "
-                                                  "that covers the claim and that no person has accepted; it changes nothing")
+                                                  "that covers the claim but did not determine its status")
     figure_attestation: FigureAttestation | None = None
 
 
 class VerdictBasis(Model):
     """What the verdict was computed from. A verdict whose basis no longer matches the package is out of date."""
 
-    policy: VerdictPolicy = "reprocrowd-verdict/2"
+    policy: VerdictPolicy = "reprocrowd-verdict/3"
     compare_policy: str = "reprocrowd-compare/4"
     results_schema_sha256: str | None = None
     target_set_sha256: str | None = None
@@ -824,9 +866,14 @@ class PackageVerdict(Model):
     """verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the
     exploratory comparison is kept apart from it, in comparison.json."""
 
-    schema_version: Literal["1.0"] = "1.0"
-    policy: VerdictPolicy = "reprocrowd-verdict/2"
+    schema_version: Literal["2.1"] = "2.1"
+    policy: VerdictPolicy = "reprocrowd-verdict/3"
     track: Literal["original_code"] = "original_code"
+    judged_by: Judgement | None = None
+    run_complete: bool = Field(description="The requested runs finished, even if individual scripts failed")
+    required_scripts: int = Field(ge=0, description="Enabled required scripts")
+    failed_required_scripts: int = Field(ge=0, description="Distinct required scripts that did not succeed in every run")
+    ai_blockers: list[Blocker] = Field(default_factory=list, description="Suggestions that decided an unmapped claim")
     package_status: PackageStatus
     reason: str
     basis: VerdictBasis
@@ -839,50 +886,7 @@ class PackageVerdict(Model):
     figures_pending_visual: int = 0
     provenance_counts: dict[str, int] = Field(default_factory=dict)
     blockers: list[Blocker] = Field(default_factory=list)
-    suggested_blockers: list[Blocker] = Field(default_factory=list, description="the assistant's suggestions no person has accepted; they change no claim")
+    suggested_blockers: list[Blocker] = Field(default_factory=list, description="Unreviewed suggestions, including any counted in ai_blockers")
     confined: bool | None = Field(default=None, description="every step of the run was confined by an OS sandbox; null: no run")
     claim_determinism_status: str | None = None
     claims: list[ClaimVerdict] = Field(default_factory=list)
-
-
-# ---------- provisional verdict ----------
-
-ProvisionalPolicy = Literal["reprocrowd-provisional/2"]
-#: Who stands behind what a claim's provisional status rests on: a person (who wrote, confirmed or declared it) or a model.
-Confirmation = Literal["person", "machine"]
-
-
-class ProvisionalClaim(ClaimVerdict):
-    confirmation: Confirmation | None = Field(default=None, description=(
-        "set only when a mapping (with its exclusions) or a blocker decided the claim. machine: a model's mapping no person "
-        "confirmed or a blocker the assistant suggested; person: a mapping a person wrote or confirmed, or a blocker a person "
-        "declared or accepted; null: the claim stopped before that step (a stale or invalid package, no mapping, no run, a failed "
-        "or backend-blocked entrypoint, a failed extraction, a copied file, a stale or unconfirmed mapping, a figure awaiting a "
-        "person's attestation)"))
-
-
-class ProvisionalVerdict(Model):
-    """provisional.json (written with the report of an original-code package; also GET …/verdict/provisional). A preliminary result,
-    computed by the same code as verdict.json but counting what no person has confirmed: a model's mappings (with their table
-    exclusions) as if confirmed and the assistant's suggested blockers as if accepted. Never certified: it changes nothing in
-    verdict.json. The shareable ZIP, and so Zenodo deposits, pilots and the package database, carry it next to verdict.json,
-    labelled as machine-confirmed and not reviewed by a person."""
-
-    schema_version: Literal["1.0"] = "1.0"
-    policy: ProvisionalPolicy = "reprocrowd-provisional/2"
-    track: Literal["original_code"] = "original_code"
-    package_status: PackageStatus = Field(description="the preliminary status, machine-confirmed items counted")
-    reason: str
-    official_status: PackageStatus = Field(description="package_status of the official verdict on the same basis")
-    basis: VerdictBasis = Field(description="the same basis as the official verdict computed with it")
-    total_targets: int
-    counts: dict[ClaimStatus, Annotated[int, Field(ge=0)]] = Field(
-        min_length=len(get_args(ClaimStatus)), description="number of targets per preliminary status, all five listed",
-        json_schema_extra={"required": list(get_args(ClaimStatus))},
-    )
-    machine_confirmed: int = Field(ge=0, description="claims whose preliminary status rests on a model's unconfirmed work")
-    person_confirmed: int = Field(ge=0, description="claims whose status rests on a person's mapping, confirmation or blocker")
-    machine_mappings: list[str] = Field(default_factory=list, description="targets whose claim a model-written mapping no person confirmed decided, counted as confirmed")
-    machine_exclusions: list[str] = Field(default_factory=list, description="table targets among them whose mapping leaves out cells the code doesn't produce")
-    machine_blockers: list[Blocker] = Field(default_factory=list, description="the assistant's suggested blockers that decided a claim, counted as accepted; each once")
-    claims: list[ProvisionalClaim] = Field(default_factory=list)

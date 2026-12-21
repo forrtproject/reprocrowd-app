@@ -204,6 +204,10 @@ section.ai>h2{padding-top:0}
 .passages q{display:block}
 td.n{white-space:normal;max-width:11rem}
 .tw>table>tbody>tr>td:nth-child(2){width:44%;min-width:14rem}
+@media screen and (max-width:720px){
+ #targets .tw>table>tbody>tr>td:nth-child(2){width:31%;min-width:0;overflow-wrap:anywhere}
+ #targets td .why{overflow-wrap:anywhere}
+}
 @media print{details.trace{display:none}.tw{overflow:visible}.tw table{font-size:8.5pt;width:100%;table-layout:fixed}.tw td,.tw th{overflow-wrap:anywhere}.tw .st{white-space:normal}.tw table>thead th:first-child{width:3.4rem}.tw table>thead th:nth-child(2){width:40%}table.cells{font-size:6.5pt}td.n{max-width:none}}
 @media print{.figpair img{max-height:9cm;width:auto}}
 @media print{article.finding{break-inside:auto}.finding h4,.finding .meta,.finding .tids{break-after:avoid}}
@@ -227,10 +231,9 @@ td.n{white-space:normal;max-width:11rem}
 .muted{color:var(--faint)}
 @media print{.desc-counts .dc{border-color:#999}.desc-detail tbody tr td:nth-child(2){width:32%}}
 
-/* machine-generated verdict (Track A) and who confirmed a claim */
-.machine-caveat{font:.86rem/1.45 var(--sans);color:#6f5212;background:#fdf9ef;border-left:3px solid #b98a2e;padding:.45rem .7rem;margin:.7rem 0 0}
+/* Attribution in the results table */
 .who{display:inline-block;font:500 .7rem/1.2 var(--sans);padding:.1em .45em;border-radius:3px;border:1px solid currentColor;margin-left:.3em;vertical-align:.1em;white-space:nowrap}
-.who-machine{color:#8a6413;border-style:dashed}.who-person{color:#3f6a35}
+.who-machine{color:var(--muted);border-style:dashed}
 .cells td.st-not_produced{background:#f1f1f1;color:var(--muted)}
 
 /* scope of the check under the headline, and what it did not check */
@@ -253,4 +256,4 @@ td.n{white-space:normal;max-width:11rem}
 .check-stub .check-line{margin:.2rem 0 0}
 .check .scope-line{font-size:.8rem;color:var(--muted);margin:.2rem 0 0}
 @media print{.badge svg,.check-head .badge svg{width:3.2rem}}
-#summary .machine-caveat{margin:0 0 .8rem}#summary .src-note{margin:0}
+#summary .src-note{margin:0}

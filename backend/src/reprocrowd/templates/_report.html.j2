@@ -24,10 +24,10 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%91%3C/text%3E%3C/svg%3E">
 <style>{{ css }}</style></head><body><main>
 <header>
-<p class="kicker">{% if track_a and provisional is not none and provisional.machine_confirmed %}Machine-generated reproduction report · not reviewed by a person{% else %}Reproduction report{% endif %}</p>
+<p class="kicker">Reproduction report</p>
 <h1>{{ title }}</h1>
 <p class="byline">{% if authors %}<span>{{ authors }}</span>{% endif %}{% for k, v in identifiers.items() %}<span>{{ k }} {% if k == "doi" %}<a href="https://doi.org/{{ v }}">{{ v }}</a>{% else %}{{ v }}{% endif %}</span>{% endfor %}</p>
-<p class="byline"><span>{% if track_a %}Authors' original code{% elif evidence.track == "recreation" %}Track B · recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}{% if descriptive is not none %}<!--rc:descriptive--><span>Includes a machine-assessed (LLM) descriptive reproducibility check</span><!--/rc:descriptive-->{% endif %}</p>
+<p class="byline"><span>{% if track_a %}Computational · authors' original code{% elif evidence.track == "recreation" %}Recreation from the paper{% else %}Track unspecified (older package){% endif %}</span><span>Generated {{ generated_at|shortdate }} by ReproCrowd</span>{% if interpretation is not none %}<!--rc:interpretation--><span>Includes an LLM-assisted interpretive assessment</span><!--/rc:interpretation-->{% endif %}{% if descriptive is not none %}<!--rc:descriptive--><span>Includes a machine-assessed (LLM) descriptive reproducibility check</span><!--/rc:descriptive-->{% endif %}</p>
 {% if paper_export %}<p class="prose src-note">{% if paper_export.pdf %}Open-access package · <a href="{{ paper_export.pdf.path }}">Annotated paper PDF</a> ({{ paper_export.pdf.source_license }}){% else %}Closed-access package · {% if paper_export.pdf_status == "pdf_unavailable" %}The licensed PDF could not be retrieved or read.{% else %}No PDF with a confirmed redistribution licence was found.{% endif %}{% endif %}</p>{% endif %}
 <nav class="toc" aria-label="Contents"><ol>{% for a, l, c in toc %}<li{% if c %} class="{{ c }}"{% endif %}><a href="#{{ a }}">{{ l }}</a></li>{% endfor %}</ol></nav>
 </header>
@@ -52,7 +52,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
 {% if attempts %}<li>{{ attempts.headline }} <a href="#attempts">See the attempts.</a></li>{% endif %}
-{% if evidence.track == "recreation" %}<li>Machine-confirmed means the app compared the submitted values with their targets. It records no human confirmation that each value belongs to the right target.</li>{% endif %}
+{% if evidence.track == "recreation" %}<li>The app compared the submitted values with their targets. It records no human confirmation that each value belongs to the right target.</li>{% endif %}
 <li>{% if cmp.output_errors %}<span class="warn"><code>outputs/results.json</code> does not have the required format</span> (see below).{% else %}<code>outputs/results.json</code> has the required format.{% endif %}</li>
 <li>Package validation {% if validation.valid %}passed{% else %}<span class="warn">found {{ validation.errors|length }} error{{ "s" if validation.errors|length != 1 }}</span>{% endif %}{% if validation.warnings %}, with {{ validation.warnings|length }} warning{{ "s" if validation.warnings|length != 1 }}{% endif %}.</li>
 </ul>
@@ -66,13 +66,13 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 </section>
 {% include "_report_attempts.html.j2" %}
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
-<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged{% if evidence.track == "recreation" %} · matches are machine-confirmed{% endif %}</p>
+<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged{% if evidence.track == "recreation" %} · automated comparison{% endif %}</p>
 {% if cmp.rows %}{{ rm.cmp_table(cmp.rows, who="machine" if evidence.track == "recreation" else none) }}{% else %}<p>There are no results to compare.</p>{% endif %}
 </section>
 
 <section id="method" class="appendix"><h2>{{ rm.num(ns) }}How it was run</h2>
 <dl class="facts">
-<dt>Track</dt><dd>{% if evidence.track == "recreation" %}Recreation (Track B) — analysis rebuilt from the paper and released data.
+<dt>Track</dt><dd>{% if evidence.track == "recreation" %}Recreation — analysis rebuilt from the paper and released data.
 <div class="sub">
 {% if codegen and codegen.request.get("code_context") in ("macos_sandbox_exec", "linux_bwrap") %}The OS restricted the coding agent to selected study inputs.
 {% elif codegen and codegen.request.get("code_context") == "staged" %}The coding agent worked in a staged copy holding only the selected study inputs and the files it was allowed to see. OS isolation was unavailable, so other files on this computer stayed readable to it.

@@ -19,6 +19,7 @@ from typing import Any, Iterator, Mapping
 from . import childenv, deps, discovery, drivers, evidence, extractor, files, gitrepo, jobs, lint, original_code, repairs, sandbox, staging
 from .compare import check_output
 from .config import private_folders, settings
+from .curation import canonical_sha256
 from .errors import conflict
 from .package import Package, atomic_write, dump_json, sha256_file
 from .run import RESULTS, _prepare_clean_env, interpreter_first, _preserve_user_libs, _RUNTIME_CACHE_NAMES, _RUNTIME_CACHE_DIRS, classify_failure, find_program, frozen_targets
@@ -41,8 +42,11 @@ class Repeat:
     extractions: list[dict[str, Any]] = field(default_factory=list)
     figures: dict[str, tuple[Path, str]] = field(default_factory=dict)
 
+    def records(self) -> list[dict]:
+        return [e.model_dump(mode="json", exclude_none=True) for e in self.entrypoints.values()]
+
     def extraction(self) -> dict[str, Any]:
-        return {"run": self.number, "entries": self.extractions}
+        return {"run": self.number, "entries": self.extractions, "entrypoints_sha256": canonical_sha256(self.records())}
 
 
 @dataclass
@@ -420,15 +424,16 @@ def _matches_type(target: Target, outcome: extractor.ExtractionOutcome, mapping:
     return isinstance(outcome.value, (str, int, float)) and not isinstance(outcome.value, bool)
 
 
-def _publish(pkg: Package, repeat: Repeat) -> None:
+def _publish(pkg: Package, entries: list[dict], repeats: list[Repeat]) -> None:
     outputs = []
-    for row in repeat.extractions:
+    for row in entries:
         if not row["ok"]:
             continue
         target_id = row["target_id"]
         figure = None
-        if target_id in repeat.figures:
-            source, suffix = repeat.figures[target_id]
+        figures = repeats[row.get("source_run", len(repeats)) - 1].figures
+        if target_id in figures:
+            source, suffix = figures[target_id]
             data = source.read_bytes()
             if "sha256:" + hashlib.sha256(data).hexdigest() != row["figure_sha256"]:
                 raise ValueError(f"Copied figure for {target_id} changed after extraction.")
@@ -686,11 +691,12 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
             isolations = [r.isolation for r in repeats if r.isolation is not None]
             isolation = next((i for i in isolations if not i.confined), isolations[-1] if isolations else None)
             extraction_file, attempt_file = f"jobs/{jid}/extraction.json", f"jobs/{jid}/attempt.json"
-            atomic_write(pkg.path(extraction_file), dump_json(latest.extraction()))
+            entries = original_code.comparison_entries([r.extractions for r in repeats], list(latest.entrypoints.values()))
+            atomic_write(pkg.path(extraction_file), dump_json({"run": latest.number, "entries": entries}))
             output_errors, output_warnings = [], []
             try:
                 if job.status not in {"cancelled", "interrupted", "timeout"}:
-                    _publish(pkg, latest)
+                    _publish(pkg, entries, repeats)
                 if pkg.path(RESULTS).is_file():
                     output_errors, output_warnings, _ = check_output(pkg.read_json(RESULTS), list(targets.values()), root=pkg.root,
                                                                      table_layouts=original_code.table_layouts(spec), trusted_intervals=True)
@@ -706,8 +712,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                     "isolation": isolation.model_dump(mode="json", exclude_none=True) if isolation else None,
                     "environment_snapshot": attempt.environment, "quarantined_preexisting": quarantined, "applied_patches": applied,
                     "staged_sha256": attempt.staged_sha256,
-                    "runs": [{"run": r.number, "entrypoints": [ep.model_dump(mode="json", exclude_none=True)
-                                                               for ep in r.entrypoints.values()],
+                    "runs": [{"run": r.number, "entrypoints": r.records(),
                               "extractions": r.extractions, "extraction_file": f"jobs/{jid}/extraction_run{r.number}.json",
                               "isolation": r.isolation.model_dump(mode="json", exclude_none=True) if r.isolation else None} for r in repeats],
                     "claim_determinism": det.model_dump(mode="json", exclude_none=True) if det else None,

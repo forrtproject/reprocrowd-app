@@ -443,7 +443,7 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
         return None
     ids = {e.id for e in base.entrypoints}
     frozen = curation.load_frozen(pkg)
-    targets, options = original_code.known_targets(pkg, frozen), original_code.target_options(pkg, frozen)
+    targets, by_id = original_code.known_targets(pkg, frozen), original_code.mapping_targets(pkg, frozen)
     stored = {x.target_id: x for x in old.mappings} if old else {}
 
     mappings: dict[str, ExtractionMapping] = {}
@@ -452,9 +452,11 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
         try:
             x = ExtractionMapping.model_validate(entry)
             problems = original_code.mapping_reference_errors(x, ids, targets)
+            target = by_id.get(x.target_id)
+            problems += original_code.contrast_errors(x, target)
             before = stored.get(x.target_id)
             if not (before and before.kind == x.kind and before.selector == x.selector):  # a stored predicate stays as it is
-                problems += original_code.option_errors(x, options.get(x.target_id))
+                problems += original_code.option_errors(x, target.options if target else None)
             if x.target_id in mappings:
                 problems.append("a second mapping for the same target")
         except ValidationError as e:

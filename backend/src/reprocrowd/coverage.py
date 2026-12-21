@@ -12,8 +12,7 @@ from typing import Any
 from .compare import prints_number
 from .schemas.comparison import Comparison
 from .schemas.exports import ResultsSchema, TargetSelection
-from .schemas.original_code import PackageVerdict, ProvisionalVerdict
-from .verdict import DECLARABLE
+from .schemas.original_code import PackageVerdict
 
 #: Track B: comparison statuses that leave a selected target unchecked. A deviation was checked, so it isn't one of them.
 RECREATION_UNCHECKED = {
@@ -25,12 +24,12 @@ RECREATION_UNCHECKED = {
 #: Why a result could not be checked (a Track A blocker code), in plain words: shared by the Track A results and the coverage
 #: section. Unknown codes are shown with their underscores replaced.
 WHY_NOT = {
+    "different_specification": "Computed differently from the paper",
     "not_computed_by_code": "Not computed by the authors' code",
     "bound_in_output": "The code prints an inequality (such as < .001), not a value",
     "insufficient_precision": "The code's output is too rounded to check",
     "unresolved_outcome": "The code's output doesn't single out one of the claim's answers",
     "no_mapping": "Not located in the code's output",
-    "unconfirmed_mapping": "Located in the output, awaiting a person's review",
     "figure_pending_visual": "Figure awaiting a person's visual comparison",
     "missing_input": "A required input file is missing",
     "private_data": "The data are not public",
@@ -56,12 +55,7 @@ WHY_NOT = {
     "copied_from_workspace": "Copied from the authors' files, not recomputed",
 }
 
-#: Unchecked because a person has yet to act (confirm a mapping, compare a figure, review a suggested blocker), not because the
-#: computation could not settle it.
-#: A suggested blocker, once a person accepts it, decides only claims nothing else blocks: those without a confirmed mapping.
-SUGGESTION_DECIDES = {"no_mapping", "not_run", "not_configured"}
-
-AWAITING_PERSON = {"unconfirmed_mapping", "figure_pending_visual", "figure", "suggested_blocker"}
+AWAITING_PERSON = {"figure_pending_visual", "figure"}
 
 
 @dataclass
@@ -127,18 +121,15 @@ def _cells(cmp: Comparison | None) -> list[dict[str, Any]]:
     return out
 
 
-def build(frozen: ResultsSchema, cmp: Comparison | None, verdict: PackageVerdict | ProvisionalVerdict | None) -> Coverage:
-    """``verdict``: for Track A, the verdict the report leads with (the provisional one while it does), so the section counts the
-    same unchecked results as the headline."""
+def build(frozen: ResultsSchema, cmp: Comparison | None, verdict: PackageVerdict | None) -> Coverage:
+    """Count the same unchecked results as the headline."""
     groups: dict[str, Group] = {}
     descriptions = {t.id: t.description for t in frozen.results}
     if verdict is not None:
         for c in verdict.claims:
-            if c.status == "unverifiable_blocked":
-                # a suggested blocker waits on a person only where a person could accept it and it would decide the claim
-                code = ("suggested_blocker" if c.suggested_blocker in DECLARABLE and c.blocker_code in SUGGESTION_DECIDES
-                        else c.blocker_code or "unknown")
-                label = "A suggested blocker awaiting a person's review" if code == "suggested_blocker" else WHY_NOT.get(code, code.replace("_", " ").capitalize())
+            if c.status in ("different_specification", "unverifiable_blocked"):
+                code = c.status if c.status == "different_specification" else c.blocker_code or "unknown"
+                label = WHY_NOT.get(code, code.replace("_", " ").capitalize())
                 groups.setdefault(code, Group(code, label)).items.append({"id": c.target_id, "description": descriptions.get(c.target_id, "")})
     elif cmp is not None:
         for row in cmp.rows:

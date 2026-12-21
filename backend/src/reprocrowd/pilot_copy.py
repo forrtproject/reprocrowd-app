@@ -16,13 +16,7 @@ Before anything is copied:
   datapackage.json, comparison.json and licenses.json, and licenses.json follows the licence policy for every file; each
   JSON file is read from the ZIP only up to MAX_JSON bytes unpacked, and one that can't be read is refused, not a crash;
 - a ZIP of an original-code package (track in its datapackage.json) also holds verdict.json, whose status follows from its
-  claims; only a blocked one may lack comparison.json. A provisional.json next to it (the preliminary verdict, which counts
-  a model's unconfirmed mappings and suggested blockers) is checked the same way and against verdict.json: its status may
-  differ only as the claims do, never past a fact about the package that kept the official one from a positive status; a
-  claim may differ from the official one only where a model's unconfirmed mapping or a suggested blocker for an unmapped
-  target decided it, labelled machine (or a model-mapped figure awaits a person's attestation); a run whose
-  preliminary result rests on such machine-confirmed claims carries it, labelled, in the notes, and its issue is labelled
-  machine-confirmed while it is the latest run.
+  claims and run completion. Only a blocked one may lack comparison.json.
 The release notes describe how the run was made only from the ZIP: its recorded track (a missing one stays unknown) and, for
 other tracks than original code, what its execution evidence records about the code (``code_origin``), never who wrote it.
 A refused run gets one reply with the reason; nothing is copied. Only this Action's own replies mark a run as answered.
@@ -65,49 +59,34 @@ UNREADABLE = (KeyError, ValueError, EOFError, OSError, RuntimeError, zipfile.Bad
 CODE_ORIGINS = ("authors_code", "coding_agent_job", "not_recorded")
 ORIGINAL_CODE_DISCLAIMER = (
     "**Pilot record — unreviewed.** Made with ReproCrowd by running the authors' own code on their published data. "
-    "The verdict records which reported results reproduced in one environment, disclosing any approved repairs, "
+    "The verdict records which reported results reproduced in one environment, disclosing any applied repairs, "
     "translations, result provenance, and blockers. It is not peer review, a certificate of the study's validity, or an endorsement.")
-VERDICT_POLICY = "reprocrowd-verdict/2"
-PROVISIONAL_POLICY = "reprocrowd-provisional/2"
-#: Policies of ZIPs made by earlier app versions, refused with a request to regenerate: reprocrowd-verdict/1 gave a translation and an
-#: approved change one status.
-OLD_VERDICT_POLICY, OLD_PROVISIONAL_POLICY = "reprocrowd-verdict/1", "reprocrowd-provisional/1"
+VERDICT_POLICY = "reprocrowd-verdict/3"
+
 OLD_POLICY_HINT = "update ReproCrowd, regenerate the report and submit the run again"
-MACHINE_LABEL = "machine-confirmed"
+MACHINE_LABEL = "Judged by AI"
 CLAIM_STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
 POSITIVE = ("reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
             "reproduced_with_translation_and_approved_changes", "partial_reproduction")
 #: How the release notes name a package status (verdict.PACKAGE_LABEL). An approved change records a change to the code, not an error by its authors.
 PACKAGE_LABEL = {
     "reproduced_original": "reproduced with the authors' unmodified code", "reproduced_with_technical_adaptations": "reproduced with technical adaptations only",
-    "reproduced_with_translation": "reproduced with an approved translation of the authors' code",
-    "reproduced_with_approved_changes": "reproduced with approved changes that may affect results",
-    "reproduced_with_translation_and_approved_changes": "reproduced with an approved translation and approved changes that may affect results",
+    "reproduced_with_translation": "reproduced with a translation of the authors' code",
+    "reproduced_with_approved_changes": "reproduced with changes that may affect results",
+    "reproduced_with_translation_and_approved_changes": "reproduced with a translation and changes that may affect results",
     "partial_reproduction": "partially reproduced", "blocked": "blocked", "failed_reproduction": "did not reproduce", "inconclusive": "inconclusive",
     "stale_or_invalid": "stale or invalid",
     # runs copied under reprocrowd-verdict/1, which gave both one status
-    "reproduced_with_code_corrections": "reproduced with approved changes or an approved translation (this policy doesn't tell them apart)"}
+    "reproduced_with_code_corrections": "reproduced with changes or a translation (this policy doesn't tell them apart)"}
 PACKAGE_STATUSES = (*POSITIVE, "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid")
-#: verdict.decide_package's reason for a package that ran completely, confined and repeatably, with no verified claim.
-NO_TARGET_VERIFIED = "No target could be verified."
 #: The codes of a blocker that stops a claim at tier 2 (verdict._blocker_for: a person's declaration, the backend's finding about
 #: the code or the run, an accepted suggestion, or no runnable code): a blocked package's claims all stop at one. Some also
 #: occur at tier 3, so this is necessary, not sufficient.
 BLOCKERS = ("no_author_code", "unsupported_language", "missing_runtime", "missing_dependency", "missing_input", "private_data",
             "license_restricted", "entrypoint_failed", "inaccessible_output", "isolation_unavailable", "rds_requires_sandbox",
             "unverified_extraction", "not_computed_by_code", "no_enabled_entrypoint")
-#: Blockers a person can declare: the only suggested blockers the preliminary verdict counts as accepted.
-DECLARABLE = ("private_data", "license_restricted", "missing_input", "inaccessible_output", "not_computed_by_code")
-#: What a model's unconfirmed mapping may change in a preliminary claim: how it is decided, never the facts of the run.
-DECIDED = {"status", "reason", "match_basis", "bound_satisfied", "blocker_code", "suggested_blocker", "figure_attestation"}
-#: Where a claim stops once the run's value was extracted by the mapping a person confirmed (or, provisionally, counted) but
-#: can't be compared: verdict._unverified_value, the table check of verdict._claim and decide_claim's later tier-3 rules.
-#: Every other code of a blocked claim (unconfirmed_mapping, figure_pending_visual, and the stops before the mapping is
-#: reached) means the mapping didn't decide it.
-AFTER_CONFIRMATION = ("missing", "bound_in_output", "unparsable", "insufficient_precision", "incomplete_table_extraction", "provenance_unknown",
-                      "unverified_extraction")
 #: Provenance a verified claim may have, by what a package that holds only claims up to it may be called; a translation that also rests
-#: on an approved change counts as both.
+#: on a change counts as both.
 VERBATIM, TECHNICAL = ("unmodified_author_code",), ("technical_adaptation",)
 TRANSLATED, CHANGED = ("translated", "translated_with_approved_change"), ("approved_change", "translated_with_approved_change")
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -119,12 +98,12 @@ GENERATED = {"datapackage.json": "manifest", "licenses.json": "export", "report.
 #: a recreation's record of its blinded first attempt and informed revisions: optional (older and hand-coded packages lack it), and
 #: its kind, so its licence (CC0), fixed when present
 GENERATED_RECREATION = {**GENERATED, "attempts.json": "export"}
-GENERATED_ORIGINAL_CODE = {**GENERATED, "verdict.json": "report", "provisional.json": "report", "original_code.json": "curation",
+GENERATED_ORIGINAL_CODE = {**GENERATED, "verdict.json": "report", "original_code.json": "curation",
                            "attestations.json": "curation", "REPRODUCTION-NOTES.txt": "export"}
 LABELS = {"reprocrowd-pilot": ("1d76db", "A ReproCrowd pilot record (one issue per reproduction)"),
           "unreviewed": ("fbca04", "Not reviewed: a numeric match is not a scientific certificate"),
           "synthetic": ("cccccc", "Synthetic test fixture of the publication workflow, not research"),
-          MACHINE_LABEL: ("d4c5f9", "Latest run's preliminary result rests on a model's mappings or blockers no person has reviewed")}
+          MACHINE_LABEL: ("d4c5f9", "Latest verdict rests on a model's mappings or blockers no person has reviewed")}
 
 
 def doi_tag(doi: str) -> str:
@@ -178,7 +157,7 @@ def disclaimer(track: str | None, code_origin: str | None = None) -> str:
     code = ("An AI coding agent's job worked on the analysis code before the app ran it; the record doesn't show who wrote each line."
             if agent else "The record doesn't show who wrote the analysis code that the app ran (by hand, outside the app, or before such records were kept).")
     blinding = " Author code was excluded from the agent's context, which is not verified blinding." if agent and track == "recreation" else ""
-    return (f"**Pilot record — unreviewed, machine-run.** Made with ReproCrowd {method}. {code} Every match is machine-confirmed: the "
+    return (f"**Pilot record — unreviewed, machine-run.** Made with ReproCrowd {method}. {code} The "
             "app compared the submitted values with their targets, and no person confirmed that each value belongs to the right target. "
             "Agreement shows that this code reproduced the reported values under the recorded comparison settings. It is not peer review, "
             f"a certificate of the study's validity, or an endorsement.{blinding}")
@@ -201,14 +180,15 @@ def summary_line(s: dict[str, Any]) -> str:
     counts = v["counts"]
     line = (f"verdict **{_status_label(v['package_status'])}** (`{v['package_status']}`): of {v['total']} targets {counts['verified'] + counts['verified_within_rounding']} verified "
             f"({counts['verified_within_rounding']} within rounding), {counts['failed_verification']} failed, "
-            f"{counts['different_specification']} of a different specification, {counts['unverifiable_blocked']} unverifiable or blocked "
+            f"{counts['different_specification'] + counts['unverifiable_blocked']} not checked ({counts['different_specification']} computed differently) "
             f"(`{v['policy']}`)")
-    if p := s.get("provisional"):
-        pc = p["counts"]
-        line += (f". **Preliminary, machine-confirmed — not reviewed by a person:** **{_status_label(p['package_status'])}** (`{p['package_status']}`): "
-                 f"{pc['verified'] + pc['verified_within_rounding']} verified, {pc['failed_verification']} failed, "
-                 f"{pc['different_specification']} of a different specification, {pc['unverifiable_blocked']} unverifiable or blocked; "
-                 f"{p['machine_confirmed']} of {p['total']} rest{'s' if p['machine_confirmed'] == 1 else ''} on a model's unconfirmed mappings or suggested blockers (`{p['policy']}`)")
+    if v.get("judged_by"):
+        line += f" · **{v['judged_by']}**"
+    if v.get("failed_required_scripts"):
+        n = v["required_scripts"]
+        line += f" · {v['failed_required_scripts']} of {n} required script{'s' if n != 1 else ''} failed"
+    if v.get("confined") is False:
+        line += " · No OS sandbox"
     return f"{line}. Exploratory comparison, not part of the verdict: {_comparison_line(s) if s.get('policy') else 'none, there are no results'}"
 
 
@@ -423,14 +403,12 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
         members = set(z.namelist())
         track = _track(_json_member(z, "datapackage.json")) if "datapackage.json" in members else None
         original = track == "original_code"
-        verdict = provisional = None
+        verdict = None
         if original:
             if "verdict.json" not in members:
                 raise Refused("the ZIP of an original-code package lacks a readable `verdict.json`")
             raw = _json_member(z, "verdict.json")
             verdict = _verdict(raw)
-            if "provisional.json" in members:
-                provisional = provisional_summary(_json_member(z, "provisional.json"), raw)
         if "licenses.json" not in members or ("comparison.json" not in members and not (verdict and verdict["package_status"] == "blocked")):
             raise Refused("the ZIP lacks a readable `comparison.json` or `licenses.json`")
         cmp = _json_member(z, "comparison.json") if "comparison.json" in members else {"summary": {}, "rows": []}
@@ -464,8 +442,6 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
         summary |= {"track": "original_code", "verdict": verdict}
     else:  # any other track counts as not recorded
         summary |= {"track": "recreation" if track == "recreation" else None, "code_origin": origin or "not_recorded"}
-    if provisional is not None:
-        summary["provisional"] = provisional
     return summary, code[0] if len(code) == 1 else ("none in this package" if not code else "per file, see `licenses.json`")
 
 
@@ -498,9 +474,8 @@ def _track(manifest: Any) -> Any:
     return meta.get("track") if isinstance(meta, dict) else None
 
 
-def _follows(v: dict[str, Any], run: dict[str, Any]) -> bool:
-    """Whether a verdict's status and counts follow from its claims (verdict.json, or provisional.json with the run facts,
-    confinement and repeatability, of the verdict.json it sits next to)."""
+def _follows(v: dict[str, Any]) -> bool:
+    """Check attribution, totals and the grade against the archived claims."""
     claims, counts = v.get("claims"), v.get("counts")
     if not (isinstance(claims, list) and all(isinstance(c, dict) and c.get("status") in CLAIM_STATUSES for c in claims)
             and all(isinstance(c.get("target_id"), str) and c["target_id"] for c in claims) and len({c["target_id"] for c in claims}) == len(claims)
@@ -509,31 +484,38 @@ def _follows(v: dict[str, Any], run: dict[str, Any]) -> bool:
             and type(v.get("total_targets")) is int and v["total_targets"] == len(claims)
             and all(counts[s] == sum(c["status"] == s for c in claims) for s in CLAIM_STATUSES)):
         return False
+    required, failures = v.get("required_scripts"), v.get("failed_required_scripts")
+    if type(required) is not int or type(failures) is not int or not 0 <= failures <= required:
+        return False
+    judges = [c.get("judged_by") for c in claims]
+    if any(j not in (None, MACHINE_LABEL, "Judged by a person") for j in judges):
+        return False
+    judge = MACHINE_LABEL if MACHINE_LABEL in judges else next((j for j in judges if j), None)
+    if (v.get("judged_by") != judge or type(v.get("run_complete")) is not bool
+            or ((v["run_complete"] or v.get("confined") is not None) and type(v.get("confined")) is not bool)
+            or any(c["status"] != "unverifiable_blocked" and not c.get("judged_by") for c in claims)):
+        return False
     status = v["package_status"]
     stale = [c.get("blocker_code") == "stale_or_invalid" for c in claims]
     if status == "stale_or_invalid" or any(stale):  # a problem with the package stops every claim at tier 1, and only it does
         return status == "stale_or_invalid" and all(stale) and all(c["status"] == "unverifiable_blocked" for c in claims)
     if status == "blocked":  # a blocker on every target (or no code to run, which a submitted run can't have)
         return bool(claims) and all(c["status"] == "unverifiable_blocked" and c.get("blocker_code") in BLOCKERS for c in claims)
-    implied = _implied(v, run)
-    if status == "inconclusive":  # facts verdict.json records only in its reason (no run, an incomplete run) make any package so
-        return implied != "failed_reproduction"
-    return status == implied
+    return status == _implied(v)
 
 
-def _implied(v: dict[str, Any], run: dict[str, Any]) -> str:
-    """The status verdict.decide_package gives a package that ran (completely) on these claims, from its rule on failed claims
-    on, with the confinement and repeatability of ``run``: what the claims imply when no fact verdict.json records only in its
-    reason decides it."""
-    claims = v["claims"]
-    verified = [c for c in claims if c["status"] in ("verified", "verified_within_rounding")]
-    if v["counts"]["failed_verification"]:
-        return "failed_reproduction"
-    if not (verified and run.get("confined") is True and run.get("claim_determinism_status") == "identical"
-            and all(c.get("provenance") in VERBATIM + TECHNICAL + TRANSLATED + CHANGED for c in verified)):
+def _implied(v: dict[str, Any]) -> str:
+    """Grade comparable results as verdict.decide_package does."""
+    verified = [c for c in v["claims"] if c["status"] in ("verified", "verified_within_rounding")]
+    failed = v["counts"]["failed_verification"]
+    if not v["run_complete"] or not (verified or failed):
         return "inconclusive"
-    if len(verified) < len(claims):
+    if failed > len(verified):
+        return "failed_reproduction"
+    if failed or v["failed_required_scripts"]:
         return "partial_reproduction"
+    if not all(c.get("provenance") in VERBATIM + TECHNICAL + TRANSLATED + CHANGED for c in verified):
+        return "inconclusive"
     translated, changed = (any(c.get("provenance") in kind for c in verified) for kind in (TRANSLATED, CHANGED))
     if translated or changed:
         return ("reproduced_with_translation_and_approved_changes" if translated and changed else
@@ -541,95 +523,16 @@ def _implied(v: dict[str, Any], run: dict[str, Any]) -> str:
     return "reproduced_with_technical_adaptations" if any(c.get("provenance") in TECHNICAL for c in verified) else "reproduced_original"
 
 
-def _status_as_official(p: dict[str, Any], v: dict[str, Any]) -> bool:
-    """Whether the preliminary status differs from the official one only as their claims do. Both are computed on the same
-    package and run, so every fact about them is shared: a validation problem, the code, the run and whether it completed,
-    confinement and repeatability. Only claims the model decided differ."""
-    ps, vs = p["package_status"], v["package_status"]
-    same_claims = all(not _differ(c, o) for c, o in zip(p["claims"], v["claims"]))
-    # a claim the model's mapping decided is past the confirmation step, so never blocked at tier 2: nor is its package
-    may_block = not any(o.get("blocker_code") == "unconfirmed_mapping" for o in v["claims"])
-    if vs in ("stale_or_invalid", "blocked", "failed_reproduction") or ps == "stale_or_invalid" or same_claims:
-        return ps == vs
-    if vs in POSITIVE:  # nothing but its claims decided the official status: so the claims alone decide the preliminary one
-        return ps == _implied(p, v)
-    if v.get("reason") == NO_TARGET_VERIFIED and not any(c["status"] in ("verified", "verified_within_rounding") for c in v["claims"]):
-        # inconclusive only because no claim verified: the preliminary claims decide it (blocked if a blocker covers each)
-        return ps == _implied(p, v) or (ps == "blocked" and may_block)
-    return ps not in POSITIVE and (ps != "blocked" or may_block)  # inconclusive for a fact the claims don't show (an incomplete run): the preliminary one is too
-
-
-def _differ(c: dict[str, Any], official: dict[str, Any]) -> set[str]:
-    """The fields in which a preliminary claim differs from the official one, but for its ``confirmation``; a missing field
-    counts as null."""
-    return {k for k in (set(c) | set(official)) - {"confirmation"} if c.get(k) != official.get(k)}
-
-
 def _verdict(v: Any) -> dict[str, Any]:
     """The status and counts of verdict.json, refused unless they follow from its claims. Nothing else of it reaches the notes."""
-    if isinstance(v, dict) and v.get("policy") == OLD_VERDICT_POLICY:
-        raise Refused(f"the archived `verdict.json` follows `{OLD_VERDICT_POLICY}`; {OLD_POLICY_HINT}")
-    if not (isinstance(v, dict) and v.get("policy") == VERDICT_POLICY and _follows(v, v)):
+    if isinstance(v, dict) and v.get("policy") in ("reprocrowd-verdict/1", "reprocrowd-verdict/2"):
+        raise Refused(f"the archived `verdict.json` is out of date. Please {OLD_POLICY_HINT}")
+    if not (isinstance(v, dict) and v.get("policy") == VERDICT_POLICY and _follows(v)):
         raise Refused("the archived `verdict.json` has values this repository doesn't accept")
     return {"policy": VERDICT_POLICY, "package_status": v["package_status"], "total": len(v["claims"]),
+            "judged_by": v.get("judged_by"), "confined": v.get("confined"),
+            "required_scripts": v["required_scripts"], "failed_required_scripts": v["failed_required_scripts"],
             "counts": {s: v["counts"][s] for s in CLAIM_STATUSES}}
-
-
-def provisional_summary(p: Any, v: dict[str, Any]) -> dict[str, Any] | None:
-    """The preliminary status and counts of provisional.json, refused unless they follow from its claims and it sits next to
-    this verdict.json (``v``, already checked): same basis, official status and targets, and each claim the official one
-    except where the preliminary layer may decide it (_as_official). None when no claim rests on a model's unconfirmed work,
-    as the preliminary result is then the official one. Nothing else of it reaches the notes."""
-    if isinstance(p, dict) and p.get("policy") == OLD_PROVISIONAL_POLICY:
-        raise Refused(f"the archived `provisional.json` follows `{OLD_PROVISIONAL_POLICY}`; {OLD_POLICY_HINT}")
-    claims = p.get("claims") if isinstance(p, dict) else None
-    ok = (isinstance(claims, list) and p.get("policy") == PROVISIONAL_POLICY and _follows(p, v)
-          and p.get("official_status") == v.get("package_status") and p.get("basis") == v.get("basis")
-          and [c.get("target_id") for c in claims] == [c.get("target_id") for c in v["claims"]] and _status_as_official(p, v)
-          and all(c.get("confirmation") in ("person", "machine", None) for c in claims)
-          and all(type(p.get(f"{who}_confirmed")) is int and p[f"{who}_confirmed"] == sum(c.get("confirmation") == who for c in claims)
-                  for who in ("machine", "person")))
-    if not ok:
-        raise Refused("the archived `provisional.json` has values this repository doesn't accept")
-    for i, (c, official) in enumerate(zip(claims, v["claims"])):
-        if not _as_official(c, official):
-            tid = c.get("target_id")
-            name = f"`{tid}`" if isinstance(tid, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tid) else f"number {i + 1}"
-            raise Refused(f"claim {name} of the archived `provisional.json` differs from the official one in `verdict.json` beyond what "
-                          "a model's unconfirmed mapping or a suggested blocker may decide")
-    if not p["machine_confirmed"]:
-        return None
-    return {"policy": PROVISIONAL_POLICY, "package_status": p["package_status"], "total": len(claims),
-            "counts": {s: p["counts"][s] for s in CLAIM_STATUSES}, "machine_confirmed": p["machine_confirmed"],
-            "person_confirmed": p["person_confirmed"]}
-
-
-def _as_official(c: dict[str, Any], official: dict[str, Any]) -> bool:
-    """Whether a preliminary claim may stand next to the official claim on its target. It is the official claim (but for its
-    ``confirmation``) unless the official claim stopped at
-    - a model's mapping no person confirmed (``unconfirmed_mapping``): counted, labelled machine, it may decide the claim
-      differently (DECIDED), but not the facts of the run, and a claim it decided either has a status of its own or stops
-      at a value that can't be compared (AFTER_CONFIRMATION); or, for a figure, it may leave the claim awaiting a person's
-      attestation (``figure_pending_visual``), unlabelled, as no one stands behind it;
-    - a target without a mapping (``no_mapping``) that a suggested blocker covers: counted as accepted, labelled machine, the
-      claim is blocked by that suggestion, which must be one a person could declare."""
-    differ = _differ(c, official)
-    machine = c.get("confirmation") == "machine"
-    if official.get("status") == "unverifiable_blocked" and official.get("blocker_code") == "unconfirmed_mapping":
-        if machine:  # the model's mapping decided it: past the confirmation step, so not stopped before or at it
-            code = c.get("blocker_code")
-            return differ <= DECIDED and (code in AFTER_CONFIRMATION if c.get("status") == "unverifiable_blocked" else code is None)
-        return c.get("confirmation") is None and (not differ or (
-            differ <= {"reason", "blocker_code"} and c.get("type") == "figure" and c.get("blocker_code") == "figure_pending_visual"))
-    suggested = official.get("suggested_blocker")
-    if official.get("status") == "unverifiable_blocked" and official.get("blocker_code") == "no_mapping" and isinstance(suggested, str) and suggested and machine:
-        return differ <= {"reason", "blocker_code", "suggested_blocker"} and c.get("blocker_code") in DECLARABLE and c.get("suggested_blocker") is None
-    if differ or machine:
-        return False
-    # unchanged: labelled person only if a person's mapping or declaration could have decided it, never for a stop before
-    # the mapping is reached (no mapping, no run, a failed entrypoint, a figure awaiting attestation, ...)
-    code = c.get("blocker_code")
-    return c.get("confirmation") is None or c.get("status") != "unverifiable_blocked" or code in AFTER_CONFIRMATION or code in DECLARABLE
 
 
 def _version(release: dict[str, Any]) -> int | None:
@@ -703,10 +606,9 @@ def owner_issue(releases: Iterable[dict[str, Any]], rid: str) -> int | None:
 
 
 def _machine_label(api: Api, repo: str, issue: dict[str, Any], latest: dict[str, Any] | None) -> None:
-    """The issue carries MACHINE_LABEL while its latest copied run's preliminary result rests on machine-confirmed claims. GitHub
-    label names ignore case, so the label counts in any case and is removed by the name the issue gives it."""
-    want = bool(latest and latest.get("provisional"))
-    have = [n for label in issue.get("labels") or [] if isinstance(label, dict) and isinstance(n := label.get("name"), str) and n.lower() == MACHINE_LABEL]
+    """Label an issue according to the latest copied verdict."""
+    want = bool(latest and (latest.get("verdict") or {}).get("judged_by") == MACHINE_LABEL)
+    have = [n for label in issue.get("labels") or [] if isinstance(label, dict) and isinstance(n := label.get("name"), str) and n.lower() == MACHINE_LABEL.lower()]
     if want == bool(have):
         return
     number = issue["number"]
