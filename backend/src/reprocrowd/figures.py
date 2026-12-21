@@ -10,8 +10,6 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-import pypdfium2 as pdfium
-
 from .coordinates import Source, find_caption, normalize, pdfs, sources
 from .curation import Curation
 from .errors import conflict, invalid, not_found
@@ -19,6 +17,7 @@ from .extractions import Passages, float_number, mentions
 from .extractions import get as get_extraction
 from .formats.base import Located
 from .package import Package
+from .pdfium import open_pdf
 from .published import Gallery, Unavailable
 from .schemas.common import Box, now
 from .schemas.document import Figure
@@ -82,15 +81,12 @@ def _save(pkg: Package, target_id: str, image: Any) -> str:
 
 def _render(pkg: Package, target_id: str, pdf: str, page_no: int, boxes: list[Box] | None, scale: float) -> tuple[str, Any]:
     src = _on_pdf(pkg, pdf)
-    doc = pdfium.PdfDocument(str(pkg.path(src.path)))
-    try:
+    with open_pdf(pkg.path(src.path)) as doc:
         if page_no > len(doc):
             raise invalid("no_coordinates", f"page {page_no} doesn't exist: {pdf} has {len(doc)} pages")
         page = doc[page_no - 1]
         w, h = page.get_size()
         image = page.render(scale=scale, crop=_crop_margins(boxes, w, h) if boxes else (0, 0, 0, 0)).to_pil()
-    finally:
-        doc.close()
     return _save(pkg, target_id, image), image
 
 
@@ -112,14 +108,11 @@ def _page_of_caption(pkg: Package, fig: Figure, pdf: str | None) -> tuple[str, i
     """The one page, of the given PDF or of all the package's, with the figure's caption."""
     pages = []
     for name in [pdf] if pdf else [r.name for r in pdfs(pkg.load())]:
-        doc = pdfium.PdfDocument(str(pkg.path(pkg.load().get(name).path)))
-        try:
+        with open_pdf(pkg.path(pkg.load().get(name).path)) as doc:
             for n in range(len(doc)):
                 text = doc[n].get_textpage()
                 pages.append((name, n + 1, normalize(text.get_text_range())))
                 text.close()
-        finally:
-            doc.close()
     i = find_caption(" ".join(s.text for s in fig.caption), [t for _, _, t in pages])
     return None if i is None else pages[i][:2]
 

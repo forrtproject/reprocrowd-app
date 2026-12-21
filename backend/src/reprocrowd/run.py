@@ -551,7 +551,9 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
                               for p in clean_env.get(key, "").split(os.pathsep) if p)
             if Path(argv[0]).name.lower().startswith("python"):
                 libraries += tuple(python_runtime(argv[:1])[1])  # the interpreter's own standard library
-            exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries, readonly=tuple(libs.values()),
+            # All of .reprocrowd, which holds only the libraries: with just libs/r read-only, the run could rename its writable
+            # parent away and leave a libs/r of its own for later runs. A mount point itself can't be renamed.
+            exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries, readonly=(pkg.root / deps.FOLDER,) if libs else (),
                                       logs=tuple(pkg.path(f"jobs/{jid}/{name}.log") for name in ("stdout", "stderr")))
             isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
         else:

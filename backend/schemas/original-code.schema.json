@@ -114,39 +114,65 @@
       "title": "Blocker",
       "type": "object"
     },
-    "CellAddress": {
+    "ConsoleOperand": {
       "additionalProperties": false,
+      "description": "A value printed to a console or log: ``{\"console\": {\"pattern\": …, \"after\": …}}``.",
       "properties": {
-        "row": {
-          "anyOf": [
-            {
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "string"
-            }
-          ],
-          "title": "Row"
-        },
-        "col": {
-          "anyOf": [
-            {
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "string"
-            }
-          ],
-          "title": "Col"
+        "console": {
+          "$ref": "#/$defs/ConsoleSelection"
         }
       },
       "required": [
-        "row",
-        "col"
+        "console"
       ],
-      "title": "CellAddress",
+      "title": "ConsoleOperand",
+      "type": "object"
+    },
+    "ConsoleSelection": {
+      "additionalProperties": false,
+      "description": "A number printed to a console or log by the mapping's entrypoint, as an operand: a ``log_regex`` selection in\n``artifact_relpath`` (default: the step's own stdout.log). Its rounding to the printed decimals, or a printed bound such as\n``< 2.2e-16``, is carried into the decision.",
+      "properties": {
+        "pattern": {
+          "description": "whole-line regex with one capture group or a group named 'value'",
+          "title": "Pattern",
+          "type": "string"
+        },
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogAnchor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "within_lines": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "with after: search only this many lines after the anchor",
+          "title": "Within Lines"
+        },
+        "artifact_relpath": {
+          "default": "stdout.log",
+          "description": "the log the entrypoint wrote, relative to its artifacts",
+          "title": "Artifact Relpath",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "ConsoleSelection",
       "type": "object"
     },
     "EntrypointSpec": {
@@ -639,6 +665,35 @@
       "title": "InputDisclosure",
       "type": "object"
     },
+    "LogAnchor": {
+      "additionalProperties": false,
+      "description": "A line that comes before the value: unique in the log, or its ``occurrence``-th match.",
+      "properties": {
+        "pattern": {
+          "title": "Pattern",
+          "type": "string"
+        },
+        "occurrence": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1-based; required if the anchor matches more than one line",
+          "title": "Occurrence"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "LogAnchor",
+      "type": "object"
+    },
     "OmittedCell": {
       "additionalProperties": false,
       "description": "A manuscript cell excluded from comparison with a reason. It must be a\nnull slot of ``cells``, by its zero-based position in that grid.",
@@ -879,6 +934,33 @@
           ],
           "title": "Col"
         },
+        "artifact_relpath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A table written by the same entrypoint. Defaults to the mapping’s file.",
+          "title": "Artifact Relpath"
+        },
+        "table_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Zero-based index of an HTML table.",
+          "title": "Table Index"
+        },
         "reversed_contrast": {
           "anyOf": [
             {
@@ -909,7 +991,14 @@
       "properties": {
         "parts": {
           "items": {
-            "$ref": "#/$defs/CellAddress"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TableSource"
+              },
+              {
+                "$ref": "#/$defs/ConsoleOperand"
+              }
+            ]
           },
           "minItems": 2,
           "title": "Parts",
@@ -970,6 +1059,9 @@
                   "$ref": "#/$defs/TableCellAddress"
                 },
                 {
+                  "$ref": "#/$defs/TableConsoleAddress"
+                },
+                {
                   "$ref": "#/$defs/TableCellParts"
                 },
                 {
@@ -1006,6 +1098,97 @@
       "title": "TableCellsSelector",
       "type": "object"
     },
+    "TableConsoleAddress": {
+      "additionalProperties": false,
+      "properties": {
+        "console": {
+          "$ref": "#/$defs/ConsoleSelection"
+        },
+        "reversed_contrast": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReversedContrast"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parenthesized": {
+          "default": false,
+          "title": "Parenthesized",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "console"
+      ],
+      "title": "TableConsoleAddress",
+      "type": "object"
+    },
+    "TableSource": {
+      "additionalProperties": false,
+      "properties": {
+        "row": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Row"
+        },
+        "col": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Col"
+        },
+        "artifact_relpath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A table written by the same entrypoint. Defaults to the mapping’s file.",
+          "title": "Artifact Relpath"
+        },
+        "table_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Zero-based index of an HTML table.",
+          "title": "Table Index"
+        }
+      },
+      "required": [
+        "row",
+        "col"
+      ],
+      "title": "TableSource",
+      "type": "object"
+    },
     "UndirectedDifference": {
       "additionalProperties": false,
       "description": "The paper describes a difference without giving the subtraction order.",
@@ -1028,8 +1211,8 @@
   "description": "original_code.json",
   "properties": {
     "schema_version": {
-      "const": "1.3",
-      "default": "1.3",
+      "const": "1.4",
+      "default": "1.4",
       "title": "Schema Version",
       "type": "string"
     },

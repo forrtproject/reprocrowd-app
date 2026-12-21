@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .compare import prints_number, unchecked_text
+from .compare import not_produced_numbers, unchecked_text
 from .schemas.comparison import Comparison
 from .schemas.exports import ResultsSchema, TargetSelection
 from .schemas.original_code import PackageVerdict
@@ -114,7 +114,7 @@ def _cells(cmp: Comparison | None) -> list[dict[str, Any]]:
         flat = [c for line in row.cells for c in line]
         missing = sum(c.status == "missing" for c in flat)
         # as the comparison counts them: printed numbers only (a label declared not produced is not a result left out)
-        numbers = [c for c in flat if c.status == "not_produced" and prints_number(c.expected)]
+        numbers = not_produced_numbers(row.cells)
         not_produced = row.not_produced if row.not_produced is not None else len(numbers)
         reasons = sorted({c.reason for c in numbers if c.reason}) if not_produced else []
         unchecked = [c.reason for c in flat if c.status == "not_checked"]

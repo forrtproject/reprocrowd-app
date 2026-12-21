@@ -16,8 +16,9 @@ _PREFIX = re.compile(r"(?:[<>]=?|[=~≈≤≥])?[+−–—-]?$")
 _ANNOTATION = re.compile(r"\b(?:p|F|t|z|SE|SD|CI|df|N|M|to)\b", re.I)
 _LEVEL = re.compile(r"(?:condition|(?:age )?group|study|wave|factor(?: level)?|level|angle|dose|year|phase|model|"
                     r"(?:repeated )?item|trial|block|arm|visit|"
-                    r"orientation|label|variable|category|stimulus|subject|participant|id|degree|rotation|position)s?", re.I)
+                    r"orientation|label|variable|category|cue|stimulus|subject|participant|id|degree|rotation|position)s?", re.I)
 _NUMERIC_HEADER = re.compile(r"(?:angle|factor level|level|wave)s?", re.I)
+_FINDING = re.compile(r"(?:finding|significance|decision|conclusion|result|interpretation)s?", re.I)
 _COMPARISON = re.compile(r"[=<>≈~≤≥±]\s*[+−-]?\s*$")
 _CONFIDENCE = re.compile(r"\s*%\s*(?:CI\b|confidence|credible|prediction interval)", re.I)
 _CUES = re.compile(r"[*†‡⁎]+|(?:[~≈=<>≤≥±+−–—-]\s*)+(?=#)")
@@ -88,18 +89,24 @@ def _axes(rows: list[list[str]]) -> tuple[int, set[int]]:
     # A phase can span several rows, each named in the next column. Stop at the first observation.
     body = rows[headers:]
     for j in range(max(map(len, body), default=0) - 1):
+        if any(j < len(row) and _FINDING.fullmatch(row[j].strip()) for row in rows[:headers]):
+            break
         if j not in labels and any(j < len(row) and _NUMBER.search(row[j]) for row in body):
             break
+        if j and j not in labels and all(len(row) > j and row[j].strip() for row in rows[:headers]) and not any(
+                len(row) >= j and not row[j - 1].strip() for row in body):
+            break  # an ordinary interior text column can report findings
         labels.add(j)
     return headers, labels
 
 
 def _cells(rows: list[list[str]], headers: int, labels: set[int]) -> Iterator[tuple[int, int, str, bool]]:
+    first_label = not any(_FINDING.fullmatch(r[0].strip()) for r in rows[:headers] if r)
     for i, row in enumerate(rows):
         section = sum(bool(s.strip()) for s in row) == 1
         for j, raw in enumerate(row):
             s = unicodedata.normalize("NFKC", raw).strip()
-            named = (j == 0 or section) and re.match(r"[^\W\d_]", s)
+            named = (section or (j == 0 and first_label)) and re.match(r"[^\W\d_]", s)
             yield i, j, s, i < headers or j in labels or bool(named)
 
 
@@ -117,6 +124,13 @@ def reported_cells(rows: list[list[str]]) -> Iterator[str]:
     """Collect answers before masking labels. A factor level must not put itself on the withheld list."""
     for _, _, text, label in _cells(rows, *_axes(rows)):
         yield from (_token(m[0]) for m in _NUMBER.finditer(text) if not label or _result(m))
+
+
+def label_positions(rows: list[list[str]]) -> set[tuple[int, int]]:
+    """Axes and sections without a reported value, using the same classification as the blinded grid."""
+    return {(i, j) for i, j, text, label in _cells(rows, *_axes(rows))
+            if label and (text.isdigit() or any(c.isalpha() for c in text)) and not combined_tokens(text)
+            and not any(_result(m) for m in _NUMBER.finditer(text))}
 
 
 def _mark_duplicates(grid: list[list[str | None]], headers: int, labels: set[int]) -> None:

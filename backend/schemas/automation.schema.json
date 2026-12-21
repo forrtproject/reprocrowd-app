@@ -341,8 +341,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "4",
-      "default": "4",
+      "const": "5",
+      "default": "5",
       "title": "Schema Version",
       "type": "string"
     },
