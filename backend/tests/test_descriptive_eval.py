@@ -275,3 +275,36 @@ def test_unverified_dimension_is_unassessed():
     pairs_ = pairing(pairs("alpha", ("A1", "D01")))
     result = evaluate(ref, pairs_, {"alpha": check([prediction], complete=False)}, "held_out")
     assert result["by_paper"]["alpha"]["dimensions"]["test"]["matrix"] == {"consistent": {"not_assessed": 1}}
+
+
+def test_shared_difference_scores_each_affected_reference_once():
+    raw = check([
+        row("D01", {"test": "consistent"}),
+        row("D02", {"sample": "consistent"}),
+        row("D03", {"sample": "unclear", "test": "differs"}),
+        row("D04", {"sample": "consistent"}),
+    ]).model_dump()
+    raw["policy"] = raw["basis"]["policy"] = "reprocrowd-descriptive/5"
+    raw["counts"]["shared_differences"] = 1
+    raw["shared_differences"] = [{
+        "id": 1, "dimension": "sample", "affected_analyses": ["D01", "D02", "D03"],
+        "paper_says": "All visits", "code_does": "First visits only",
+        "paper_evidence": [quote() | {"quote": "We analysed all visits."}], "code_evidence": [code()],
+    }]
+    for analysis in raw["reported_analyses"][:3]:
+        analysis["shared_difference_ids"] = [1]
+    pred = Descriptive.model_validate(raw)
+    before = pred.model_dump()
+    ref = Reference.model_validate({"dimensions": ["sample", "test"], "papers": [{"paper": "visits", "items": [
+        item("A1", sample="differs", test="consistent"), item("A2", sample="differs", test="differs"),
+        item("A3", sample="consistent"),
+    ]}]})
+    links = pairing(pairs("visits", ("A1", "D01"), ("A2", "D02"), ("A2", "D03"), ("A3", "D04")))
+    result = evaluate(ref, links, {"visits": pred}, "held_out")
+    for metrics in (result["by_paper"]["visits"], result["pooled"]):
+        sample = metrics["dimensions"]["sample"]
+        assert sample["matrix"] == {"differs": {"differs": 2}, "consistent": {"consistent": 1}}
+        assert sample["differs"]["recall"]["value"] == sample["differs"]["precision"]["value"] == 1
+        assert metrics["dimensions"]["test"]["matrix"] == {"consistent": {"consistent": 1}, "differs": {"differs": 1}}
+        assert metrics["citations"]["total"] == 20  # 4 rows, 5 local dimensions and 1 shared rule
+    assert pred.model_dump() == before

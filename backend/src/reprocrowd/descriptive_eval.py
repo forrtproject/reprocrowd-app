@@ -201,8 +201,14 @@ def _rows(d: Descriptive) -> dict[str, dict]:
     if dup := sorted({i for i in ids if ids.count(i) > 1}):
         raise ValueError(f"descriptive.json repeats row ids {dup}")
     # An unverified citation leaves no judgement to compare with the human rating.
-    return {r.id: {"status": r.status, "dims": {c.dimension: c.status for c in r.dimensions if c.status != "unverified"}}
+    rows = {r.id: {"status": r.status, "dims": {c.dimension: c.status for c in r.dimensions if c.status != "unverified"}}
             for r in d.reported_analyses}
+    # The reference rates each analysis including upstream steps. A verified
+    # contradiction takes precedence over any local rating on that dimension.
+    for rule in d.shared_differences:
+        for rid in rule.affected_analyses:
+            rows[rid]["dims"][rule.dimension] = "differs"
+    return rows
 
 
 def _citations(d: Descriptive) -> dict[tuple, bool]:

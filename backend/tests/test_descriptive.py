@@ -1641,3 +1641,33 @@ def test_identical_citations_do_not_create_a_shared_difference(client, tmp_path,
     output["reported_analyses"].pop()
     d = _shared_result(client, monkeypatch, p, output)
     assert d.coverage.complete and d.counts["differs"] == 2 and not d.shared_differences
+
+
+def test_shared_links_agree_in_schema_and_python(client, tmp_path, monkeypatch):
+    from jsonschema import Draft202012Validator
+
+    from reprocrowd.schemas import json_schema
+
+    _, _, p, output = _shared_example(client, tmp_path)
+    saved = _shared_result(client, monkeypatch, p, output).model_dump(mode="json")
+    validator = Draft202012Validator(json_schema("descriptive"))
+    validator.validate(saved)
+
+    def rejected(record):
+        with pytest.raises(ValidationError):
+            Descriptive.model_validate(record)
+        assert not validator.is_valid(record)
+
+    [rule] = saved["shared_differences"]
+    for ids in (["D01", "D01"], ["D01", "X02"], ["D01", "D2"], [f"D{i:02}" for i in range(1, 42)]):
+        rejected(saved | {"shared_differences": [rule | {"affected_analyses": ids}]})
+    for version in range(1, 5):
+        old = f"reprocrowd-descriptive/{version}"
+        rejected(saved | {"policy": old, "basis": saved["basis"] | {"policy": old}})
+    rejected({k: v for k, v in saved.items() if k != "policy"})
+
+    first, *others = saved["reported_analyses"]
+    rejected(saved | {"reported_analyses": [first | {"shared_difference_ids": [1, 1]}, *others]})
+    missing = first | {"status": "not_found_in_code", "dimensions": [], "code_evidence": []}
+    rejected(saved | {"reported_analyses": [missing, *others],
+                      "counts": saved["counts"] | {"consistent": 1, "not_found_in_code": 1}})

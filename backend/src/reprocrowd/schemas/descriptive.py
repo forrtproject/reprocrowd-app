@@ -106,6 +106,7 @@ DIMENSION_LABEL: dict[str, str] = {k: v[0] for k, v in DIMENSIONS.items()}
 DIMENSION_SHORT_LABEL: dict[str, str] = {k: v[1] for k, v in DIMENSIONS.items()}
 
 RowStatus = Literal["consistent", "differs", "not_found_in_code", "unclear"]
+AnalysisId = Annotated[str, Field(pattern=r"^D\d{2,}$")]
 DifferenceId = Annotated[int, Field(strict=True, ge=1, le=40)]
 DimStatus = Literal["consistent", "differs", "unclear"]
 CodeOnlyKind = Literal["analysis", "variant", "step"]
@@ -423,9 +424,15 @@ def derive_row_status(found_in_code: bool, dims: list[DimensionCheck], *, eviden
 
 class SharedDifference(_SharedRule):
     """A verified difference in a common step, with links to the analyses that use it."""
-    affected_analyses: list[str] = Field(min_length=2)
+    affected_analyses: list[AnalysisId] = Field(min_length=2, max_length=40, json_schema_extra={"uniqueItems": True})
     paper_evidence: list[PaperQuote] = Field(min_length=1)
     code_evidence: list[CodeCitation] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _distinct_analyses(self):
+        if len(set(self.affected_analyses)) != len(self.affected_analyses):
+            raise ValueError("a shared difference must link to distinct analyses")
+        return self
 
 
 class ReportedAnalysis(Model):
@@ -436,13 +443,13 @@ class ReportedAnalysis(Model):
         "else": {"properties": {"paper_evidence": {"minItems": 1}}},
     })
 
-    id: str = Field(pattern=r"^D\d{2,}$")
+    id: AnalysisId
     title: str
     paper_description: str
     status: RowStatus = Field(description="backend-derived from found_in_code and dimension statuses")
     differing_dimensions: list[DescriptiveDimension] = Field(default_factory=list, description="backend-derived list of dimensions judged 'differs'")
     summary: str
-    shared_difference_ids: list[DifferenceId] = Field(default_factory=list)
+    shared_difference_ids: list[DifferenceId] = Field(default_factory=list, max_length=40, json_schema_extra={"uniqueItems": True})
     dimensions: list[DimensionCheck] = Field(default_factory=list)
     evidence_unverified: bool = Field(default=False, description="A primary citation side failed, but a dimension remains supported")
     paper_evidence: list[PaperQuote]
@@ -571,11 +578,22 @@ class Descriptive(Model):
     """descriptive.json: opt-in Descriptive reproducibility check (paper narrative vs authors' scripts)."""
 
     model_config = ConfigDict(json_schema_extra={
+        "allOf": [{
+            "if": {"required": ["policy"], "properties": {
+                "policy": {"const": "reprocrowd-descriptive/5"},
+                "basis": {"required": ["policy"], "properties": {"policy": {"const": "reprocrowd-descriptive/5"}}},
+            }},
+            "else": {"properties": {
+                "shared_differences": {"maxItems": 0},
+                "reported_analyses": {"items": {"properties": {"shared_difference_ids": {"maxItems": 0}}}},
+                "counts": {"properties": {"shared_differences": {"const": 0}}},
+            }},
+        }],
         "if": {"required": ["policy"], "properties": {"policy": {"enum": ["reprocrowd-descriptive/3", "reprocrowd-descriptive/4", "reprocrowd-descriptive/5"]}}},
         "then": {"properties": {"reported_analyses": {"items": {
             "if": {"properties": {"status": {"const": "not_found_in_code"}}},
             "then": {"properties": {"dimensions": {"maxItems": 0}, "code_evidence": {"maxItems": 0},
-                                    "paper_evidence": {"minItems": 1}, "evidence_unverified": {"const": False}}},
+                                    "shared_difference_ids": {"maxItems": 0}, "paper_evidence": {"minItems": 1}, "evidence_unverified": {"const": False}}},
             "else": {"required": ["dimensions", "code_evidence"], "properties": {
                 "dimensions": {"minItems": 1, "items": _CURRENT_DIMENSION_RULES},
             }, "if": {"required": ["evidence_unverified"], "properties": {"evidence_unverified": {"const": True}}},
@@ -623,7 +641,7 @@ class Descriptive(Model):
                 raise ValueError("invalid shared difference reference")
         for key, finding in shared.items():
             affected = [row.id for row in self.reported_analyses if key in row.shared_difference_ids]
-            if len(set(affected)) != len(affected) or affected != finding.affected_analyses:
+            if affected != finding.affected_analyses:
                 raise ValueError("shared difference must list exactly the analyses that reference it")
         claims = [*self.reported_analyses, *dimensions, *self.shared_differences]
         citations = [ev for item in [*claims, *self.code_only, *self.data_corrections] for ev in item.code_evidence]

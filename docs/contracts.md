@@ -202,13 +202,13 @@ Badges have four levels: earned, partial, not earned and not assessed. The award
 
 - **Computational**, from the verdict the report leads with: any `reproduced_*` status earns it; `partial_reproduction` is partial; `failed_reproduction` is not earned; `blocked`, `inconclusive` and `stale_or_invalid` are not assessed.
 - **Recreation**, from `comparison.json` without figures: every result matching earns it; at least half matching is partial; fewer is not earned; nothing to compare is not assessed. A result within a tolerance is not a match.
-- **Descriptive**, from a current `descriptive.json`: every reported analysis consistent, no unreported analysis or variant in the code, and complete coverage earn it; at least one consistent analysis is partial; none is not earned.
+- **Descriptive** earns the badge when the check is current, coverage is complete, every reported analysis is consistent, there is no shared difference and the code contains no unreported analysis or variant. Otherwise, at least one consistent analysis earns partial credit. If none are consistent, the badge is not earned. An empty inventory or one where every analysis could be in an omitted script is not assessed.
 
 The Computational badge and headline include the verdict, its attribution, the number reproduced out of those checked, the number that differed and the number left unchecked. They also disclose execution without an OS sandbox. Recreation compares submitted values automatically. Descriptive is a model assessment. Withdrawing it removes its badge and assessment together.
 
 ## Interpretive assessment (opt-in, advisory)
 
-The current policies are version 2 for interpretation and version 4 for Descriptive reproducibility. Missing policy fields retain their version 1 meaning. The assessment and its basis must agree on the version. Earlier versions remain readable and are marked stale. Regenerate or remove them before archiving. This does not rerun the analysis or change a deterministic verdict.
+The current policies are version 2 for interpretation and version 5 for Descriptive reproducibility. Missing policy fields retain their version 1 meaning. The assessment and its basis must agree on the version. Earlier versions remain readable and are marked stale. Regenerate or remove them before archiving. This does not rerun the analysis or change a deterministic verdict.
 
 `PUT …/interpretation` (`rc interpret run`) asks an LLM profile for a reading of the evidence: which claims did not reproduce and why, which deviations matter for the paper's conclusions, which matches may be false assurances, and possible errors in the paper. It writes `interpretation.json` (schema `interpretation`, policy `reprocrowd-interpretation/2`) and never changes `comparison.json`, `verdict.json` or other deterministic files. `report.html` places it right after the summary of badges on both tracks and ahead of the checks' sections, labelled as LLM-assisted and advisory and linking back to the summary. The deterministic sections read the same with the assessment absent, present or removed.
 

@@ -55,6 +55,7 @@ The harness rejects inconsistent inputs instead of guessing. It refuses duplicat
 - **Split.** `DEVELOPMENT = {"bloy", "radtke"}`, the two papers #162 reserves, matched regardless of case. These papers, and any paper with `development_use` recorded, are never part of `held_out` estimates. `development` scores only them. Papers with unavailable or changed materials, papers with no check or pairing, and papers with rows awaiting review are listed as excluded, with the reason.
 - **Reference states stay distinct.** A rated dimension is scored. A dimension with no rating is counted as `no_rating` and never treated as a match. An item that is missing from code enters only the missing-from-code detection table.
 - **Dimensions.** The thesis's four dimensions map to `test`, `variable`, `transformation` and `inference`. `sample`, `coding` and `parameter_model` are reported as `not_annotated` until separate annotations exist.
+- **Shared differences.** For scoring, each affected analysis receives `differs` on the shared rule's dimension, even if its own step on that dimension is consistent or unclear. Each rated reference item contributes once per dimension, including when several affected rows map to it. This leaves the report's local statuses and single count for the shared rule unchanged.
 - **Predicted columns.** These are the row's status on that dimension (`consistent`, `differs`, `unclear`), plus three more:
   - `not_assessed`: the paired row has no check on that dimension
   - `not_found_in_code`: the paired row says the analysis is missing from code

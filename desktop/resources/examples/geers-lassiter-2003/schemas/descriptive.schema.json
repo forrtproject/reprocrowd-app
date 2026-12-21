@@ -1254,8 +1254,10 @@
             "minimum": 1,
             "type": "integer"
           },
+          "maxItems": 40,
           "title": "Shared Difference Ids",
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         },
         "dimensions": {
           "items": {
@@ -1333,11 +1335,14 @@
         },
         "affected_analyses": {
           "items": {
+            "pattern": "^D\\d{2,}$",
             "type": "string"
           },
+          "maxItems": 40,
           "minItems": 2,
           "title": "Affected Analyses",
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         },
         "paper_evidence": {
           "items": {
@@ -1370,6 +1375,53 @@
     }
   },
   "additionalProperties": false,
+  "allOf": [
+    {
+      "else": {
+        "properties": {
+          "shared_differences": {
+            "maxItems": 0
+          },
+          "reported_analyses": {
+            "items": {
+              "properties": {
+                "shared_difference_ids": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          "counts": {
+            "properties": {
+              "shared_differences": {
+                "const": 0
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "policy": {
+            "const": "reprocrowd-descriptive/5"
+          },
+          "basis": {
+            "properties": {
+              "policy": {
+                "const": "reprocrowd-descriptive/5"
+              }
+            },
+            "required": [
+              "policy"
+            ]
+          }
+        },
+        "required": [
+          "policy"
+        ]
+      }
+    }
+  ],
   "description": "descriptive.json: opt-in Descriptive reproducibility check (paper narrative vs authors' scripts).",
   "if": {
     "properties": {
@@ -1581,6 +1633,9 @@
                 "maxItems": 0
               },
               "code_evidence": {
+                "maxItems": 0
+              },
+              "shared_difference_ids": {
                 "maxItems": 0
               },
               "paper_evidence": {
