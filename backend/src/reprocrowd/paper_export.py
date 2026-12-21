@@ -14,7 +14,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-import pypdfium2 as pdfium
 from pypdf import PdfWriter
 from pypdf.annotations import Highlight, Text
 from pypdf.generic import ArrayObject, FloatObject, NameObject, TextStringObject
@@ -24,6 +23,7 @@ from .config import settings
 from .errors import ApiError, conflict
 from .extractions import Passages, item_text
 from .package import Package, sha256_file
+from .pdfium import open_pdf
 from .schemas.common import now
 from .schemas.document import Table, ref_kind
 from .schemas.manifest import CheckResult, FulltextMeta, UrlOrigin
@@ -94,7 +94,7 @@ def _annotate(path: Path, rows: list[PaperPassage], texts: dict[tuple[str, str],
               attribution: str) -> tuple[bytes, dict[tuple[str, str], tuple[int, str | None]]]:
     """Annotate only a unique PDFium text-layer match. Keep an attribution note even without text coordinates."""
     matches = defaultdict(list)
-    with pdfium.PdfDocument(str(path)) as pdf:
+    with open_pdf(path) as pdf:
         for index in range(len(pdf)):
             with closing(pdf[index]) as page, closing(page.get_textpage()) as text:
                 for query in set(texts.values()) - {""}:

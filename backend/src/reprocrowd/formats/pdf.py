@@ -10,6 +10,7 @@ from pathlib import Path
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from ..pdfium import open_pdf
 from ..schemas.document import DocumentDraft, DraftSection
 from .base import CheckReport, Format
 from .builder import paragraph_from_text
@@ -50,10 +51,7 @@ def check(path: Path) -> CheckReport:
 
 def page_texts(path: Path) -> list[str]:
     """The text layer of each page (PDFium, through pypdfium2), with plain newlines."""
-    import pypdfium2 as pdfium
-
-    pdf = pdfium.PdfDocument(str(path))
-    try:
+    with open_pdf(path) as pdf:
         out = []
         for page in pdf:
             tp = page.get_textpage()
@@ -61,8 +59,6 @@ def page_texts(path: Path) -> list[str]:
             tp.close()
             page.close()
         return out
-    finally:
-        pdf.close()
 
 
 def parse(path: Path) -> DocumentDraft:
