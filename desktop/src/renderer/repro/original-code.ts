@@ -2,8 +2,8 @@ import type { Blocker, ClaimCounts, ClaimStatus, PackageStatus, ProvenanceClass 
 import { esc, modal } from "../util";
 
 const CLAIM_LABELS: Record<ClaimStatus, string> = {
-  verified: "Verified",
-  verified_within_rounding: "Verified within rounding",
+  verified: "Reproduced",
+  verified_within_rounding: "Within rounding",
   different_specification: "Different specification",
   unverifiable_blocked: "Not checked",
   failed_verification: "Did not reproduce",

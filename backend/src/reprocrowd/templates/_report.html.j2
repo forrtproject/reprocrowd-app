@@ -44,6 +44,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% set off = cmp.rows|rejectattr("status", "in", ["match", "figure"])|list %}{% set n_fig = cmp.rows|selectattr("status", "equalto", "figure")|list|length %}
 <section id="recreation"><h2>{{ rm.num(ns) }}Recreation</h2>
 {{ chk.head("recreation") }}
+<p class="prose data-start">{{ data_start }}</p>
 <p class="src-note">Deterministic comparison · <code>comparison.json</code> · policy {{ cmp.policy }} · rounding mode {{ cmp.rounding_mode }}</p>
 <div class="headline"><div>
 <p class="verdict-line">{% if numeric %}{{ n_match }} of {{ numeric }} selected results compared automatically match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
@@ -101,8 +102,11 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 <section id="plan" class="appendix"><h2>{{ rm.num(ns) }}Analysis plan</h2>
 {% set loads = plan.steps|selectattr("kind", "equalto", "load")|rejectattr("refs")|rejectattr("note")|list %}
 {% set bulk = loads|length > 5 %}{% set load_ids = loads|map(attribute="id")|list %}
-{% if bulk %}<div class="group"><h4>{{ loads|length }} load steps</h4><p class="reason">Each reads one input file.</p><p class="ids">{{ (loads|map(attribute="id")|id_ranges)|join(", ") }}</p>
-<details class="print-collapse"><summary>Show the {{ loads|length }} load steps</summary><ul class="cols">{% for s in loads %}<li id="step-{{ s.id }}"><b>{{ s.id }}</b> {{ s.summary }}</li>{% endfor %}</ul></details></div>{% endif %}
+{% if bulk %}<div class="group"><h4>{{ loads|length }} load steps</h4><p class="ids">{{ (loads|map(attribute="id")|id_ranges)|join(", ") }}</p>
+<details class="print-collapse"><summary>Show the {{ loads|length }} load steps</summary><ul class="cols">
+{% for s in loads %}<li id="step-{{ s.id }}"><b>{{ s.id }}</b> {{ s.summary }}
+{% for path in s.inputs if path not in s.summary %}<div class="sub"><code>{{ path }}</code></div>{% endfor %}</li>{% endfor %}
+</ul></details></div>{% endif %}
 {% for s in plan.steps if not (bulk and s.id in load_ids) %}<div class="ep" id="step-{{ s.id }}"><h4>{{ s.id }} · {{ s.summary }}</h4>
 <p>{{ s.kind }}{% if s.depends_on %} · depends on {{ s.depends_on|join(", ") }}{% endif %}{% if s.produces %} · produces {{ rm.trunc((s.produces|id_ranges)|join(", "), 160) }}{% endif %}{% if s.refs %} · source {% for ref in s.refs %}{{ rm.passage_link(ref) }}{{ ", " if not loop.last }}{% endfor %}{% endif %}</p>
 {% if s.inputs %}<p>Inputs: <code>{{ s.inputs|join(", ") }}</code></p>{% endif %}

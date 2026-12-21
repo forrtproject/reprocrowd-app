@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
-from . import blinding, childenv, curation, deps, discovery, evidence, extractor, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
+from . import blinding, childenv, curation, data_preview, deps, discovery, evidence, extractor, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
 from .codegen import agent_profile, command
 from .compare import BOUND_NOTE, unit_ambiguous
 from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
@@ -56,6 +56,7 @@ class RunFeedback:
     job: Job | None = None
     mapping_only: bool = False
     unread: set[str] = field(default_factory=set)
+    failed_preparation: set[str] = field(default_factory=set)
     failures: list[str] = field(default_factory=list)
     unavailable: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
@@ -65,14 +66,16 @@ class RunFeedback:
 
 def run_feedback(pkg: Package, job: Job, targets: dict[str, Target]) -> RunFeedback:
     feedback = RunFeedback(job, mapping_only=job.status == "succeeded")
-    failed = set()
+    failed, succeeded = set(), set()
     # Check both repeats, including failures hidden by a successful second run.
     attempt = pkg.read_json(f"jobs/{job.id}/attempt.json")
     for repeat in attempt["runs"]:
         number = repeat["run"]
         for step in repeat["entrypoints"]:
             eid = step["id"]
-            if step["status"] != "succeeded":
+            if step["status"] == "succeeded":
+                succeeded.add(eid)
+            else:
                 failed.add(eid)
                 feedback.failures.append(f"Run {number}, {eid}: {step['status']} ({step.get('blocker_code') or 'see log'})")
             if step.get("log_path"):
@@ -105,9 +108,13 @@ def run_feedback(pkg: Package, job: Job, targets: dict[str, Target]) -> RunFeedb
             if match := re.match(r"(?:results\[\d+\] \()?(T\d+)\)?:", error):
                 feedback.unread.add(match[1])
                 feedback.failures.append(f"{match[1]}: the extracted field does not supply a usable value.")
-    if feedback.mapping_only and failed and feedback.unread:
-        # A failed optional script need not block the job, but it can block a selected target.
+    if failed and feedback.unread:
         spec = original_code.get_spec(pkg)
+        # Preserve a good repeat. Use a supplied copy only if preparation never succeeded.
+        feedback.failed_preparation = {e.id for e in job.result.entrypoints
+                                       if e.id not in succeeded and e.id in spec.preparation and spec.preparation[e.id].quarantined
+                                       and e.status in ("failed", "blocked", "timeout")}
+        # A failed optional script need not block the job, but it can block a selected target.
         if (any(m.entrypoint in failed and m.target_id in feedback.unread for m in spec.mappings)
                 or any(e.id in failed and feedback.unread.intersection(e.produces_targets) for e in spec.entrypoints)):
             feedback.mapping_only = False
@@ -138,7 +145,7 @@ def agent_prompt(pkg: Package, *, allow_install: bool, instructions: str = "", f
         r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=blinding.mapping_text(instructions.strip(), withheld),
         spec=_clip(spec.read_text(encoding="utf-8")) if spec.is_file() else "(none yet)",
         repairs=_clip(stored.read_text(encoding="utf-8")) if stored.is_file() else "(none yet)")
-    return prompt
+    return prompt + data_preview.instructions(data_preview.paths(original_code.staging_map(pkg, original_code.load_spec(pkg))))
 
 
 class Plan(NamedTuple):
@@ -550,6 +557,9 @@ def _parse_spec(pkg: Package, data: bytes, old: OriginalCodeSpec | None, b: Befo
             kept = " (the stored mapping is kept)" if label in stored and label not in mappings else ""
             b.rejected.append(f"{F}: mapping {label} dropped: {'; '.join(problems)}{kept}")
             continue
+        if (request is None and before and before.undirected_difference and not x.reversed_contrast
+                and all(getattr(before, k) == getattr(x, k) for k in ("entrypoint", "artifact_relpath", "kind", "selector"))):
+            request = True  # left out of an unchanged mapping: only an explicit false withdraws it
         if target and request is not None and request is not False and not extractor.absolute_column(x):
             wording = extractor.undirected_wording(target, x, passages) if request is True or isinstance(request, dict) else None
             if wording:
@@ -736,41 +746,47 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
 
 
 def start(pkg: Package, *, profile: str | None = None, model: str | None = None, allow_install: bool = False, instructions: str = "",
-          feedback: RunFeedback | None = None) -> Job:
+          feedback: RunFeedback | None = None, preview_warnings: list[str] | None = None) -> Job:
     """Only the automation coordinator passes feedback. The public job route always creates proposals for review."""
-    p = plan(pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions, feedback=feedback)
-    stage = None
-    argv = p.argv
-    jobs.ensure_idle(pkg)
-    if not gitrepo.available():
-        raise conflict("program_not_found", "git isn't installed or can't be found; without it, changes an agent may not make couldn't be undone", {"program": "git"})
-    scope = settings().run_dependency_install_scope
-    if allow_install and scope == "isolated":
-        for lang in deps.LIBS:
-            deps.make_isolated_lib(pkg, lang)
-    request: dict[str, Any] = {"profile": p.name, "model": resolve_model(p.name, p.profile, model), "effort": resolve_effort(p.name, p.profile), "allow_install": allow_install,
-                               "instructions": instructions, "tools": p.tools, "env": p.env, "scope": scope,
-                               "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
-    jid = jobs.new_id(pkg)
-    # The package lock, from the snapshot until the job holds the package's job slot: until then another process could
+    # The package lock, from planning until the job holds the package's job slot: until then another process could
     # change the manifest unrefused, and the check would take its change for the agent's.
     held = contextlib.ExitStack()
     with held:
         held.enter_context(pkg.locked())
-        jobs.ensure_idle(pkg)  # again: a job needs this lock to start, so none can start from here on, but one may have before
+        p = plan(pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions, feedback=feedback)
+        stage = None
+        argv = p.argv
+        jobs.ensure_idle(pkg)
+        if not gitrepo.available():
+            raise conflict("program_not_found", "git isn't installed or can't be found; without it, changes an agent may not make couldn't be undone", {"program": "git"})
+        scope = settings().run_dependency_install_scope
+        if allow_install and scope == "isolated":
+            for lang in deps.LIBS:
+                deps.make_isolated_lib(pkg, lang)
+        request: dict[str, Any] = {"profile": p.name, "model": resolve_model(p.name, p.profile, model), "effort": resolve_effort(p.name, p.profile), "allow_install": allow_install,
+                                   "instructions": instructions, "tools": p.tools, "env": p.env, "scope": scope,
+                                   "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
+        jid = jobs.new_id(pkg)
         files.sync(pkg)  # rewrites the manifest, so what the server trusts is the manifest as it is now, whoever wrote it last
         short = gitrepo.commit(pkg, f"Before the original-code assistant ({jid})", force=_TREES) or gitrepo.head(pkg)
         commit = gitrepo.full_head(pkg)
         if commit is None:
             raise conflict("package_invalid", "the package's git repository has no commit to return to")
         before = _snapshot(pkg, jid, commit)
+        inputs = original_code.staging_map(pkg, original_code.load_spec(pkg))
+        previews = data_preview.prepare(pkg, data_preview.paths(inputs), warnings=preview_warnings)
+        if previews:
+            redact = blinding.BlindView(pkg).redact
+            for dest, text in previews.items():
+                atomic_write(pkg.path(dest), redact(text).encode())
+            request["data_previews"] = {dest: sha256_file(pkg.path(dest)) for dest in previews}
         if feedback:
             cap = sandbox.probe_sandbox()
             root = pkg.root.resolve()
             hidden = [root, *recreation._paper_siblings(root), *(q.root.resolve() for q in Registry().list() if q.root != pkg.root)]
             boundary = recreation.Access(cap.backend if cap.available else "staged", [], hidden if cap.platform == "darwin" else [])
             boundary.require_login(argv, p.env)
-            allowed = [*original_code.staging_map(pkg, original_code.get_spec(pkg)), *before.ports, original_code.FILE, *feedback.paths]
+            allowed = [*inputs, *previews, *before.ports, original_code.FILE, *feedback.paths]
             if before.repairs is not None:
                 allowed.append(repairs.FILE)
             stage = staging.prepare(pkg, [], [pkg.path(rel) for rel in allowed], only_allowed=True)

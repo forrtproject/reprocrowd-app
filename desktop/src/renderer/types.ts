@@ -369,7 +369,8 @@ export interface Job {
 export interface JobEvent { seq: number; kind: "start" | "text" | "tool_use" | "tool_result" | "result" | "log"; text: string; tool?: string | null; is_error?: boolean | null }
 
 export type Status = "match" | "within" | "deviation" | "missing" | "figure" | "unparsable";
-/** A table cell may also be one the Track A mapping declares the authors' code doesn't produce: not counted, disclosed. */
+/** A table cell may also be one the Computational mapping declares the authors' code doesn't produce, or one that can't be checked because
+ *  parts are missing or its source is ambiguous. Neither counts towards the total, and both are disclosed. */
 export type CellStatus = Status | "not_produced" | "not_checked";
 export interface NumericPart { printed: string; comparator?: string | null; quantum: number; reproduced: string; status: Status }
 export interface Cell { parts?: NumericPart[] | null; expected: string; reproduced: string; status: CellStatus; deviation?: number | null; reason?: string | null }
@@ -695,12 +696,18 @@ export interface Blocker {
   accepted_at?: string | null;
 }
 export interface OriginalCodeSpec {
-  schema_version: "1.4";
+  schema_version: "1.5";
   author_root: string;
   staged_paths: Record<string, string>;
   source_bundle: SourceBundle;
   entrypoints: EntrypointSpec[];
   quarantine_preexisting: string[];
+  preparation?: Record<string, {
+    added_dependencies: string[];
+    quarantined: string[];
+    supplied_to: string[];
+    failed_run?: string | null;
+  }>;
   mappings: ExtractionMapping[];
   blockers: Blocker[];
   suggested_blockers?: Blocker[];
@@ -836,8 +843,8 @@ export interface ClaimVerdict {
   figure_attestation: FigureAttestation | null;
 }
 export interface PackageVerdict {
-  schema_version: "2.1";
-  policy: "reprocrowd-verdict/3";
+  schema_version: "2.2";
+  policy: "reprocrowd-verdict/4";
   judged_by?: Judgement | null;
   run_complete: boolean;
   required_scripts: number;
@@ -847,7 +854,7 @@ export interface PackageVerdict {
   package_status: PackageStatus;
   reason: string;
   basis: {
-    policy: "reprocrowd-verdict/3";
+    policy: "reprocrowd-verdict/4";
     compare_policy: string;
     results_schema_sha256: string | null;
     target_set_sha256: string | null;
@@ -952,11 +959,11 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "4";
+  schema_version: "5";
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;
-  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
+  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
   track: PackageTrack | null;
   options: AutomationOptions;
   job: string | null;

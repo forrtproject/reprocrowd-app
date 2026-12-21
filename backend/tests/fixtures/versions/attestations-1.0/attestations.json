@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "figures": [
+    {
+      "target_id": "T001",
+      "attempt_job_id": "example",
+      "reproduced_figure_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "verdict": "match",
+      "attested_by": "Example reviewer",
+      "attested_at": "2026-01-01T00:00:00Z",
+      "note": ""
+    }
+  ]
+}

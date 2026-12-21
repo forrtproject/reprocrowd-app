@@ -21,7 +21,7 @@ FACTS = dict(
     unverified=[None, ("copied_from_workspace", "copied"), ("incomplete_table_extraction", "cells")],
     provenance=["unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change", "reconstructed",
                 "code_correction", None],
-    shipped_intermediate=[False, True], different=[None, "other sample"], figure=[None, "pending", "match", "mismatch"],
+    spec_changing_patch=[False, True], different=[None, "other sample"], figure=[None, "pending", "match", "mismatch"],
     row=["match", "within", "deviation", "missing", "unparsable", "figure", None],
     basis=["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", None])
 
@@ -39,13 +39,14 @@ def test_every_claim_gets_the_first_tier_that_applies():
             assert (d.tier, d.status, d.code) == (3, "unverifiable_blocked", f.unverified[0])
         elif f.row in (None, "missing", "unparsable"):
             assert (d.tier, d.status) == (3, "unverifiable_blocked")
-        elif f.shipped_intermediate:
+        elif f.spec_changing_patch:
             assert (d.tier, d.status) == (4, "different_specification")
         elif f.different:
             assert (d.tier, d.status) == (5, "different_specification") and f.different in d.reason
         # whatever else is true, these can never come out verified
         if d.status in OK:
-            assert f.provenance in ("unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change") and not f.shipped_intermediate and not f.different
+            assert f.provenance in ("unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change")
+            assert not f.spec_changing_patch and not f.different
             assert f.row in ("match", "figure") and (f.figure == "match" if f.row == "figure" else f.basis is not None)
             assert (d.status == "verified_within_rounding") == (d.basis in ("rounded", "tie"))
         if d.status == "failed_verification":

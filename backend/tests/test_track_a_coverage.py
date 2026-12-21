@@ -383,7 +383,7 @@ def test_reviewing_a_suggested_blocker_changes_the_judge(confined, pkg_a, tmp_pa
     assert "Judged by AI" in html
     group = html[html.index('<h3 id="not-checked">'):]
     group = group[group.index("Not computed by the authors&#39; code"):]
-    assert 'id="target-T002"' in group[:group.index("</div>")] and "(suggested by the AI model, not reviewed)" in html
+    assert 'id="target-T002"' in group[:group.index("</div>")] and "(suggested by the AI model, not individually confirmed)" in html
 
     sha = confined.get(url + "/original-code/mappings").json()["spec_sha256"]
     problem(confined.post(url + "/original-code/suggested-blockers/0:accept", json={"expected_spec_sha256": "sha256:" + "0" * 64, "accepted_by": "LW"}),

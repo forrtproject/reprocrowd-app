@@ -1,4 +1,4 @@
-"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/3``).
+"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/4``).
 
 Independent of the exploratory comparison: it compares again, strictly (reported rounding, no tolerance), and takes everything
 else from the backend's own records of the latest run. ``decide_claim`` and ``decide_package`` hold the two decision tables as
@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
-from . import attestations, evidence, extractor, original_code, repairs
+from . import attestations, evidence, extractor, original_code, repairs, versions
 from .compare import (LABEL_NOTE, SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
                       comparison_number, table_direction_notes, target_exponent, cell_differences, unbracket, unchecked_text, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
@@ -42,7 +42,7 @@ GENERATED = {"report", "comparison", RESOURCE, "execution-evidence", "evidence-l
              "other-track"}
 STATUSES: tuple[ClaimStatus, ...] = get_args(ClaimStatus)
 STATUS_LABEL: dict[str, str] = {
-    "verified": "✓ verified", "verified_within_rounding": "✓ verified within rounding", "different_specification": "≠ different specification",
+    "verified": "✓ reproduced", "verified_within_rounding": "✓ within rounding", "different_specification": "≠ different specification",
     "unverifiable_blocked": "∅ not checked", "failed_verification": "✗ did not reproduce"}
 PACKAGE_LABEL: dict[str, str] = {
     "reproduced_original": "Reproduced (unmodified author code)", "reproduced_with_technical_adaptations": "Reproduced (technical adaptations only)",
@@ -80,7 +80,6 @@ class ClaimFacts:
     unverified: tuple[str, str] | None = None
     provenance: str | None = "unmodified_author_code"
     spec_changing_patch: bool = False
-    shipped_intermediate: bool = False
     different: str | None = None
     figure: str | None = None  # figure targets: pending, match, mismatch
     row: str | None = "match"  # the strict comparison's status; tables: without missing cells
@@ -112,8 +111,6 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return blocked(3, f.row or "missing", "The output holds no comparable value.")
     if f.spec_changing_patch:
         return Decision("different_specification", 4, "A patch upstream of this value changes the estimator or data filter.")
-    if f.shipped_intermediate:
-        return Decision("different_specification", 4, "The value depends on an intermediate file shipped by the authors.")
     if f.different:
         return Decision("different_specification", 5, f"Computed differently from the paper: {f.different}")
     if f.provenance not in _VALID_PROVENANCE:
@@ -668,7 +665,6 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     unverified, mapped = _unverified(c, t)
     facts = ClaimFacts(blocker=blocker, unverified=unverified, provenance=provenance,
                        spec_changing_patch=spec_changing,
-                       shipped_intermediate=bool(m and m.uses_shipped_intermediate),
                        different=(m.specification_note or "no reason recorded") if m and m.specification_status == "different" else None,
                        row=row.status if row else None, basis=None)
     attestation, bound = None, False
@@ -766,6 +762,10 @@ def _read(read, errors: list[str]):
 def evaluate(pkg: Package) -> PackageVerdict:
     """The verdict on the package as it is now. Writes nothing."""
     with pkg.locked():
+        # Older setups lack preparation records. Leave historical grades in their saved reports.
+        version = versions.ensure_readable(pkg.root)
+        if any(f.schema_name in {original_code.RESOURCE, RESOURCE} for f in version.files):
+            raise versions.refusal(version)
         return _evaluate(pkg)
 
 
@@ -910,7 +910,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
         script_failures=failure_count, script_error=script_error,
         compat=any(v.provenance == "technical_adaptation" for v in good),
         incomplete=incomplete, translated=any(v.provenance in _TRANSLATED for v in good), changed=any(v.provenance in _CHANGED for v in good)))
-    return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
+    assessed = PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),
                           provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers,
@@ -918,6 +918,9 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
                           confined=confined, run_complete=run is not None and not problem and incomplete is None,
                           required_scripts=required, failed_required_scripts=failed_required,
                           judged_by=judge, ai_blockers=ai_blockers, claim_determinism_status=determinism, claims=claims)
+    if judge == "Judged by AI" and attested and attestations.current_review(attested, assessed):
+        assessed.judged_by = "Judged by a person"
+    return assessed
 
 
 def strict_table_rows(pkg: Package, targets: list[Target], spec: OriginalCodeSpec | None) -> dict[str, CompareRow]:
@@ -959,7 +962,7 @@ def require_current(pkg: Package, ev: ExecutionEvidence) -> PackageVerdict:
     if saved is None:
         raise stale(f"there is no {FILE}")
     if not same_basis(saved.basis, basis(pkg)):
-        raise stale("the targets, original_code.json, the run, its results or the figure attestations changed since the report")
+        raise stale("the targets, original_code.json, the run, its results or the review record changed since the report")
     live = _evaluate(pkg, ev)
     if live.model_dump(exclude={"basis"}) != saved.model_dump(exclude={"basis"}):
         raise stale("the verdict is no longer the one in the report")

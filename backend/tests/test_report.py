@@ -25,6 +25,26 @@ def test_an_older_package_without_a_track_isnt_said_to_be_machine_confirmed(clie
     assert "The app compared" not in text and "recreation agent's code" not in text and 'who-machine">' not in text
 
 
+def test_collapsed_load_steps_list_all_supplied_files(client, pkg, tmp_path):
+    root = package_with_targets(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    for i in range(7):
+        path = tmp_path / f"set{i}.csv"
+        path.write_text("x\n1\n")
+        assert client.post(url + "/inputs", json={"path": str(path)}).status_code == 201
+    named = [f"in-set{i}.csv" for i in range(5)]
+    assert client.patch(url + "/actions/A01", json={"inputs": named}).status_code == 200
+    assert client.put(url + "/script", json={"template": "python"}).status_code == 200
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(url + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(url + "/report", json={}).is_success
+    html = (root / "report.html").read_text(encoding="utf-8")
+    group = html.split("Show the 6 load steps</summary>", 1)[1].split("</details>", 1)[0]
+    other = group.split('id="step-L06"', 1)[1].split("</li>", 1)[0]
+    assert "Also supplied" in other and "inputs/set5.csv" in other and "inputs/set6.csv" in other
+    assert group.count("inputs/set0.csv") == 1
+
+
 def test_report_and_archive(client, pkg, tmp_path):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"

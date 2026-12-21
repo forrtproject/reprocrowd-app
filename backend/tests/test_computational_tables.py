@@ -270,6 +270,20 @@ def test_agent_requests_magnitude_from_the_cited_clause_or_description(confined,
         "difference of", "differ by", None, None, "difference in", "difference between"]
     assert all("mapping kept" in r and "undirected_difference" in r for r in rejected)
     assert rejected[0].replace("T003", "T004") == rejected[1]
+    # A later round that leaves the request out of an unchanged mapping keeps it. A changed mapping needs a new request.
+    again = ("s = json.loads(Path('original_code.json').read_text())\n"
+             "for m in s['mappings']: m.pop('undirected_difference', None)\n"
+             "s['mappings'][1]['selector']['row'] = 5\nPath('original_code.json').write_text(json.dumps(s))")
+    ok(assist(again))
+    later = original_code.get_spec(pkg_a).mappings
+    assert later[0] == stored[0]
+    assert later[1].undirected_difference is None and later[1].selector["row"] == 5
+    withdrawn = ("s = json.loads(Path('original_code.json').read_text())\n"
+                 "s['mappings'][0]['undirected_difference'] = False\nPath('original_code.json').write_text(json.dumps(s))")
+    ok(assist(withdrawn))
+    assert original_code.get_spec(pkg_a).mappings[0].undirected_difference is None
+    ok(assist(edited))
+    assert original_code.get_spec(pkg_a).mappings == stored
     preview = original_code_agent.agent_prompt(pkg_a, allow_install=False, feedback=original_code_agent.RunFeedback(rejected=rejected))
     assert '"undirected_difference": true' in preview
     assert not any(t["expected"] in preview for t in targets)

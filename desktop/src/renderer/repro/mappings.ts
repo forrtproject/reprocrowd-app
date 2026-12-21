@@ -108,12 +108,13 @@ export class LookupMappingsStep implements Step {
     const rows = targets.map((t, i) => {
       const m = mappings.get(t.id);
       const warning = !m ? "Unmapped" : t.incompatible ? "Incompatible output" : !enabled.has(m.entrypoint) ? "Script disabled" :
-        m.uses_shipped_intermediate ? "Shipped intermediate" : m.specification_status === "different" ? "Different specification" : "";
+        m.specification_status === "different" ? "Different specification" : "";
       if (!warning) ready++;
       return `<div class="map-row"><div>
         <div class="card-head"><b>${esc(t.id)}</b><span class="muted small">${esc(t.type)}</span>
         <span class="badge ${warning ? "warn-badge" : "ok-badge"}">${warning || "Ready to run"}</span></div>
         ${esc(t.description)}${m ? `<div class="small muted">${location(m)}</div>` : ""}
+        ${m?.uses_shipped_intermediate ? '<div class="small muted">Starts from the authors’ processed data</div>' : ""}
         </div><div class="actions"><button data-map="${i}">${!m ? "Map output" : t.incompatible ? "Remap" : simple(t, m) ? "Edit" : "Review"}</button>
         ${m ? `<button data-remove="${i}">Remove</button>` : ""}</div></div>`;
     });
@@ -166,10 +167,10 @@ export class LookupMappingsStep implements Step {
       <fieldset id="map-json"><label>JSON pointer (blank selects the root)<input name="pointer" pattern="/.*" placeholder="/model/estimate" value="${esc(m?.selector.pointer)}"></label></fieldset>
       <label class="inline"><input name="seen" type="checkbox" ${seen ? "checked disabled" : ""}> Outputs or reported values were visible${this.hasRun ? " (code already run)" : ""}</label>`}
       ${m?.author === "llm" ? "<b>Proposed by a model</b>" : ""}
-      ${m?.uses_shipped_intermediate ? "<b>Uses a shipped intermediate</b>" : ""}
+      ${m?.uses_shipped_intermediate ? "<b>Starts from the authors’ processed data</b>" : ""}
       ${m?.specification_status === "different" ? `<b>Different specification · ${esc(m.specification_note)}</b>` : ""}
       <label>Confirm this selection with your name${advanced ? "" : " (optional)"}<input name="reviewer" autocomplete="off" ${advanced ? "required" : ""}></label>
-      <div class="hint">Unreviewed model selections count as “Judged by AI”. After confirming a mapping, run the code again.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
+      <div class="hint">Individual confirmation is optional. You can review the overall verdict in step 6. Confirming a mapping requires a new run.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
       <menu><button type="button">Cancel</button><button class="primary" type="submit">${advanced ? "Confirm" : "Save mapping"}</button></menu></form>`);
     const form = $("form", dlg) as HTMLFormElement;
     const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;

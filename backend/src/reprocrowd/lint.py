@@ -47,7 +47,6 @@ _PY_IMPORT_TO_DIST: dict[str, str] = {
     "bio": "biopython",
     "umap": "umap-learn",
     "pingouin": "pingouin",
-    "pyreadr": "pyreadr",
     "pyreadstat": "pyreadstat",
 }
 

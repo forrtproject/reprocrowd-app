@@ -81,7 +81,7 @@ def activity(pkg: Package) -> PackageActivity:
             recorded = pkg.read_json("verdict.json")
             status = recorded.get("package_status")
             out.verdict = status if status in get_args(PackageStatus) else None
-            if recorded.get("policy") == "reprocrowd-verdict/3":
+            if recorded.get("policy") == "reprocrowd-verdict/4":
                 out.verdict_headline = headline(PackageVerdict.model_validate(recorded))
         except Exception:
             log.warning("could not read verdict.json of %s", pkg.root, exc_info=True)

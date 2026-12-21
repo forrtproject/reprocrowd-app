@@ -162,11 +162,16 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
 - **Step 6 (Run & compare)**: in a recreation, the first reveal of a comparison freezes
   the first attempt. You can debug before revealing it. The history keeps unsuccessful
   runs, and the report distinguishes later revisions made with access to the comparison.
+  For a Computational check, **Review verdict** lets you endorse the overall assessment after
+  checking the method, discrepancies and unchecked results. Individual confirmations are
+  optional. Figures still need a separate visual check. Regenerate the report after review.
 - **Step 7 (Report, interpretive assessment & sharing)**:
   - **Report & archive**: builds a working `report.html` and a validated Frictionless ZIP.
     Keep the report alongside its linked files. Numerical comparisons go in `comparison.json`.
     The Computational verdict in `verdict.json` says **Judged by AI** when it relies on a
-    model’s mapping or blocker that no person has reviewed. You can add an advisory
+    model’s mapping, blocker, translation or result-affecting repair and the assessment
+    remains unreviewed. Attribution appears once in the summary. Each result keeps its provenance in the underlying records.
+    You can add an advisory
     **Interpretive assessment** explaining discrepancies and flagging potential false assurances.
     Open **Descriptive** directly from the paper or from the computational report to compare the
     reported methods with the authors' scripts in `inputs/`. When the paper has a structured extraction,
