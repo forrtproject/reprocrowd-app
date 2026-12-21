@@ -508,7 +508,7 @@ def _compare_runs(run1_bytes: bytes | None, run1_outputs: dict[str, str],
 #: correction.problems codes for a result the script wrote with an error instead of its value (exception names in a note count
 #: too). A target left out of the output, or a table in another layout, is coverage (output_warnings, the comparison's
 #: missing rows), and format problems (unknown ids, bounds …) are output_errors already.
-NO_VALUE = {"missing", "empty_table", "figure", "step"}
+NO_VALUE = {"missing", "empty_table", "blank_cells", "figure", "step"}
 
 
 def no_value(problems: list[dict[str, list[str]]]) -> list[str]:
@@ -631,6 +631,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                 errors, warnings = check_results(pkg, targets)
             if job.status in ("succeeded", "failed", "timeout") and not stopped["after_run1"]:  # run 1 was checked already
                 check_repeat()
+            exited = job.status  # the processes' own outcome, for the determinism check
             if (job.status == "succeeded" or stopped["after_run1"]) and (missing := no_value(problems)):
                 job.status = "failed"
                 job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
@@ -661,11 +662,11 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                     elapsed = max(0.0, time.monotonic() - run1_state["t_end"])
                     run1_errors = run1_state["errors"]
                     invalid = [n for n, problems in ((1, run1_errors), (2, errors if exists else [NO_RESULTS])) if problems]
-                    if job.status == "succeeded" and invalid:
+                    if exited == "succeeded" and invalid:
                         det = _invalid_runs(invalid, run1_errors, run1_state["results_bytes"], r2_bytes)
                     else:
                         det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
-                                            elapsed, job.status == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
+                                            elapsed, exited == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
             result = RunResult(commit_before=before, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
                                log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
                                output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,

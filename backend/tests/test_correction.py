@@ -171,6 +171,33 @@ def test_table_diagnostics_use_only_blinded_positions(tmp_path, row, missing):
     assert bool(notes) == missing and "314.159" not in str(notes)
 
 
+@pytest.mark.parametrize("table,code", [
+    ([["", ""], [None, " "]], "empty_table"),  # rows, but no cell holds anything
+    ([["Group", "M", "SD"], ["A", None, ""]], "empty_table"),  # labels only: no value slot holds a value
+    ([["Group", "M", "SD"], ["A", 1.5, None]], "blank_cells"),  # the paper's layout with a value left out
+    ([["A", 1.5, 0.2]], "table"),  # another layout: coverage, not an error
+    ([["Group", "M", "SD"], ["A", 1.5, 0.2]], None),
+])
+def test_tables_without_values_are_told_apart_from_other_layouts(tmp_path, table, code):
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    pkg.path("outputs/results.json").write_text(json.dumps({"results": [{"id": "T001", "table": table}]}))
+    layout = [["Group", "M", "SD"], ["A", None, None]]
+    assert correction.problems(pkg, {"T001": "table"}, {"T001": layout}) == ({code: ["T001"]} if code else {})
+
+
+@pytest.mark.parametrize("note,issues", [
+    ("KeyError: 'mo_adm'", {"step": ["T001"], "KeyError": ["T001"]}),  # a value next to an exception is not a result
+    ("STEP_ERROR: A01 failed; the data are not available", {"step": ["T001"]}),  # an error is never excused
+    ("DATA_UNAVAILABLE: item scores are not in the shared data", {}),
+])
+def test_a_reported_error_is_never_excused(tmp_path, note, issues):
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    pkg.path("outputs/results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 2.5, "note": note}]}))
+    assert correction.problems(pkg, {"T001": "number"}, {}) == issues
+
+
 @pytest.mark.parametrize("cell,invalid", [
     ("<0.08", True), ("≥ 8", True), ("≈9", True), ("~1.23", True), ("(≤0.07)", True),
     ("3.2 (<0.7)", True), ("3.2 (0.7)", False), ("= 8", False), ("Group <20", False),

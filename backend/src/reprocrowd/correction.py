@@ -25,6 +25,7 @@ _MESSAGES = {
     "interval": "Omit the interval and compute the unrounded value",
     "figure": "Missing, empty or invalid figure file",
     "empty_table": "Empty table",
+    "blank_cells": "Empty cells where values go",
     "table": "Incomplete table",
     "bound": "Replace table bounds or approximations with measured values",
     "missing": "No value",
@@ -55,25 +56,28 @@ def _non_measured(value: str) -> bool:
     return False
 
 
+def _blank(value) -> bool:
+    return value is None or not str(value).strip()
+
+
 def _problem(pkg: Package, kind: str, row: OutputResult, layout: list[list[str | None]]) -> str | None:
     if row.interval is not None:
         return "interval"
     if kind == "figure":
         return "figure" if not row.file or figure_problem(pkg.root, row.file) else None
     if kind == "table":
-        if not row.table or not any(row.table):
+        table = row.table or []
+        # value slots are null in the layout, labels are text, structural blanks ""
+        slots = [(i, j, slot) for i, line in enumerate(layout) for j, slot in enumerate(line) if slot is None or slot.strip()]
+        inside = [(i, j) for i, j, slot in slots if slot is None and i < len(table) and j < len(table[i])]
+        if all(_blank(c) for r in table for c in r) or (inside and all(_blank(table[i][j]) for i, j in inside)):
             return "empty_table"
-        for i, line in enumerate(layout):
-            for j, slot in enumerate(line):
-                if slot is not None and not slot.strip():
-                    continue
-                if i >= len(row.table) or j >= len(row.table[i]):
-                    return "table"
-                value = row.table[i][j]
-                if value is None or not str(value).strip():
-                    return "table"
-                if isinstance(value, str) and _non_measured(value):
-                    return "bound"
+        if any(i >= len(table) or j >= len(table[i]) or slot is not None and _blank(table[i][j]) for i, j, slot in slots):
+            return "table"  # another layout: rows, columns or labels where the paper has none
+        if any(_blank(table[i][j]) for i, j in inside):
+            return "blank_cells"
+        if any(isinstance(table[i][j], str) and _non_measured(table[i][j]) for i, j, _ in slots):
+            return "bound"
     elif row.value is None or row.value == "":
         return "missing"
     elif kind == "number":
@@ -104,7 +108,8 @@ def problems(pkg: Package, kinds: dict[str, str], layouts: dict[str, list[list[s
         remaining.remove(row.id)
         note = (row.note or "").strip()
         problem = _problem(pkg, kinds[row.id], row, layouts.get(row.id, []))
-        if (problem or _STEP_ERROR.search(note)) and not _UNAVAILABLE.search(note):
+        reported = bool(_STEP_ERROR.search(note) or _exceptions(note))  # an error is never excused, whatever else the note says
+        if reported or problem and not _UNAVAILABLE.search(note):
             issues.setdefault(problem or "step", []).append(row.id)
             for error in sorted(_exceptions(note)):
                 issues.setdefault(error, []).append(row.id)
