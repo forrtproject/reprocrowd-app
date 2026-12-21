@@ -813,3 +813,209 @@ def test_paper_fulltext_deduplicates_docling_conversion_and_parsing(client, tmp_
     added = ws.add_paper_fulltext(root2, FIXTURES / "scenario.jats.xml")
     assert set(added) == {"original_code", "recreation"}
     assert jats_checks == 1 and jats_parses == 1
+
+
+def test_copy_sibling_text_refuses_symlinks_traversal_and_stays_under_fulltext(client, tmp_path):
+    """P1 #2: copy_sibling_text refuses symlinked sources/destination dirs, path traversal, and non-fulltext destinations."""
+    import os
+    from reprocrowd import fulltexts
+    from reprocrowd.package import Registry, sha256_file
+
+    paper = make_paper(client, tmp_path)
+    src = Registry().get(paper["packages"]["original_code"]["id"])
+    dst = Registry().get(paper["packages"]["recreation"]["id"])
+    ft = fulltexts.add_local(src, str(FIXTURES / "scenario.jats.xml"))
+    src_file = src.path(ft.path)
+    original_bytes = src_file.read_bytes()
+
+    # 1. Symlinked source file (even with identical bytes/hash) is refused.
+    outside = tmp_path / "outside.jats.xml"
+    outside.write_bytes(original_bytes)
+    src_file.unlink()
+    src_file.symlink_to(outside)
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code == "package_invalid"
+    assert not dst.load().by_kind("fulltext")
+    src_file.unlink()
+
+    # 1b. Hard-linked source file (st_nlink > 1) is refused.
+    os.link(outside, src_file)
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code == "package_invalid"
+    assert not dst.load().by_kind("fulltext")
+    src_file.unlink()
+    src_file.write_bytes(original_bytes)
+
+    # 2. Symlinked destination fulltext/ directory is refused without writing outside dst.
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (dst.root / "fulltext").symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code == "package_invalid"
+    assert list(outside_dir.iterdir()) == []
+    assert not dst.load().by_kind("fulltext")
+    (dst.root / "fulltext").unlink()
+
+    # 3. Path traversal in sibling manifest (rejected at manifest load) and symlinked source subdir are both refused.
+    dp_src = src.root / "datapackage.json"
+    orig_manifest = dp_src.read_bytes()
+    tampered = json.loads(orig_manifest)
+    for r in tampered["resources"]:
+        if r["name"] == ft.name:
+            r["path"] = "../outside.jats.xml"
+    dp_src.write_text(json.dumps(tampered))
+    assert papers._link_free_regular(src, "../outside.jats.xml") is None
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code in ("package_invalid", "not_found")
+    assert not dst.load().by_kind("fulltext")
+
+    (outside_dir / "linked.jats.xml").write_bytes(original_bytes)
+    (src.root / "fulltext/sub").symlink_to(outside_dir, target_is_directory=True)
+    tampered = json.loads(orig_manifest)
+    for r in tampered["resources"]:
+        if r["name"] == ft.name:
+            r["path"] = "fulltext/sub/linked.jats.xml"
+    dp_src.write_text(json.dumps(tampered))
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst)
+    assert exc.value.code == "package_invalid"
+    assert not dst.load().by_kind("fulltext")
+    (src.root / "fulltext/sub").unlink()
+
+    # 4. Non-fulltext/ path in sibling manifest never writes outside dst/fulltext/.
+    non_ft_dir = src.root / "other_dir"
+    non_ft_dir.mkdir()
+    non_ft_file = non_ft_dir / "paper.jats.xml"
+    non_ft_file.write_bytes(original_bytes)
+    tampered = json.loads(orig_manifest)
+    for r in tampered["resources"]:
+        if r["name"] == ft.name:
+            r["path"] = "other_dir/paper.jats.xml"
+            r["hash"] = f"sha256:{sha256_file(non_ft_file)}"
+            r["bytes"] = non_ft_file.stat().st_size
+    dp_src.write_text(json.dumps(tampered))
+    copied_fts, _ = papers.copy_sibling_text(dst, copy_extractions=False)
+    assert len(copied_fts) == 1
+    assert copied_fts[0].path == "fulltext/paper.jats.xml"
+    assert not (dst.root / "other_dir").exists()
+
+
+def test_copy_sibling_text_preserves_local_conversion_provenance_on_name_collision(client, tmp_path):
+    """P1 #3: copying a converted fulltext transitively includes its ancestor and never aliases an unrelated dst resource."""
+    import sys
+    from reprocrowd import fulltexts, paper_sharing
+    from reprocrowd.config import settings
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.manifest import UrlOrigin
+
+    settings().docling_argv = [sys.executable, str(Path(__file__).parent / "fake_docling.py"), "--to", "json", "--output", "{outdir}", "{input}"]
+    paper = make_paper(client, tmp_path)
+    src = Registry().get(paper["packages"]["original_code"]["id"])
+    dst = Registry().get(paper["packages"]["recreation"]["id"])
+
+    # Source track has a locally added PDF and its Docling conversion.
+    src_pdf = fulltexts.add_local(src, str(FIXTURES / "paper.pdf"), name="ft-paper-pdf")
+    src_conv = fulltexts.convert(src, src_pdf.name, "docling", name="ft-paper-docling")
+    assert set(paper_sharing.local_fulltexts(src)) == {src_pdf.name, src_conv.name}
+
+    # Destination track ALREADY has an unrelated RETRIEVED (UrlOrigin) fulltext with the exact same name `ft-paper-pdf`.
+    dst_retrieved = fulltexts.add_local(dst, str(FIXTURES / "scenario.jats.xml"), name="ft-paper-pdf")
+    with dst.edit() as m:
+        r = m.get(dst_retrieved.name)
+        r.reprocrowd.origin = UrlOrigin(url="https://example.org/paper.xml", candidate="c1", label="OA")
+    assert paper_sharing.local_fulltexts(dst) == []
+
+    # Copy ONLY the converted fulltext by name: ancestor must be copied under a free name and origin.source remapped.
+    copied_fts, _ = papers.copy_sibling_text(dst, fulltext_names=[src_conv.name], copy_extractions=False)
+    assert len(copied_fts) == 2
+    copied_orig, copied_conv = copied_fts
+    assert copied_orig.name != dst_retrieved.name
+    assert copied_orig.reprocrowd.origin.type == "local"
+    assert copied_conv.reprocrowd.origin.type == "conversion"
+    assert copied_conv.reprocrowd.origin.source == copied_orig.name
+    # Local provenance is preserved: both the copied ancestor and conversion count as local, while the retrieved file does not.
+    local_in_dst = set(paper_sharing.local_fulltexts(dst))
+    assert {copied_orig.name, copied_conv.name} <= local_in_dst
+    assert dst_retrieved.name not in local_in_dst
+
+    # Missing conversion source in src manifest is refused.
+    paper2 = make_paper(client, tmp_path / "orphan")
+    src2 = Registry().get(paper2["packages"]["original_code"]["id"])
+    dst2 = Registry().get(paper2["packages"]["recreation"]["id"])
+    p2 = fulltexts.add_local(src2, str(FIXTURES / "paper.pdf"), name="ft-paper-pdf")
+    c2 = fulltexts.convert(src2, p2.name, "docling", name="ft-paper-docling")
+    with src2.edit() as m:
+        m.resources = [r for r in m.resources if r.name != p2.name]
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst2, fulltext_names=[c2.name])
+    assert exc.value.code == "package_invalid"
+
+
+def test_copy_sibling_text_verifies_extraction_integrity_and_destination_duplicates(client, tmp_path):
+    """P1 #4: edited/mismatched source extractions and corrupted destination duplicates are refused."""
+    from reprocrowd import extractions, fulltexts
+    from reprocrowd.package import Registry, sha256_file
+
+    # 1. Edited source extraction (hash mismatch on disk) is refused.
+    paper1 = make_paper(client, tmp_path / "case1")
+    src1 = Registry().get(paper1["packages"]["original_code"]["id"])
+    dst1 = Registry().get(paper1["packages"]["recreation"]["id"])
+    ft1 = fulltexts.add_local(src1, str(FIXTURES / "scenario.jats.xml"))
+    ex1 = extractions.parse(src1, ft1.name)
+    ex1_path = src1.path(ex1.path)
+    doc_data = json.loads(ex1_path.read_text(encoding="utf-8"))
+    doc_data["title"] = "Tampered title"
+    ex1_path.write_text(json.dumps(doc_data), encoding="utf-8")
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst1)
+    assert exc.value.code == "package_invalid"
+    assert not dst1.load().by_kind("extraction") and not dst1.load().by_kind("fulltext")
+
+    # 2. Source extraction whose doc.source.fulltexts mismatches manifest (even with matching hash) is refused.
+    paper2 = make_paper(client, tmp_path / "case2")
+    src2 = Registry().get(paper2["packages"]["original_code"]["id"])
+    dst2 = Registry().get(paper2["packages"]["recreation"]["id"])
+    ft2 = fulltexts.add_local(src2, str(FIXTURES / "scenario.jats.xml"))
+    ex2 = extractions.parse(src2, ft2.name)
+    ex2_path = src2.path(ex2.path)
+    doc2 = json.loads(ex2_path.read_text(encoding="utf-8"))
+    doc2["source"]["fulltexts"] = ["ft-other-unlisted"]
+    ex2_path.write_text(json.dumps(doc2, indent=2) + "\n", encoding="utf-8")
+    with src2.edit() as m:
+        src2.refresh(m, ex2.name)
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst2)
+    assert exc.value.code == "package_invalid"
+    assert not dst2.load().by_kind("extraction")
+
+    # 3. Corrupted destination duplicate fulltext (manifest hash matches source, bytes on disk tampered) is refused.
+    paper3 = make_paper(client, tmp_path / "case3")
+    src3 = Registry().get(paper3["packages"]["original_code"]["id"])
+    dst3 = Registry().get(paper3["packages"]["recreation"]["id"])
+    ft3_src = fulltexts.add_local(src3, str(FIXTURES / "scenario.jats.xml"))
+    extractions.parse(src3, ft3_src.name)
+    ft3_dst = fulltexts.add_local(dst3, str(FIXTURES / "scenario.jats.xml"))
+    dst3.path(ft3_dst.path).write_bytes(b"corrupted on disk")
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst3)
+    assert exc.value.code == "package_invalid"
+
+    # 4. Corrupted destination extraction (bytes overwritten to match doc while manifest hash differs) is refused.
+    paper4 = make_paper(client, tmp_path / "case4")
+    src4 = Registry().get(paper4["packages"]["original_code"]["id"])
+    dst4 = Registry().get(paper4["packages"]["recreation"]["id"])
+    ft4_src = fulltexts.add_local(src4, str(FIXTURES / "scenario.jats.xml"))
+    ex4_src = extractions.parse(src4, ft4_src.name)
+    ft4_dst = fulltexts.add_local(dst4, str(FIXTURES / "scenario.jats.xml"))
+    ex4_dst = extractions.parse(dst4, ft4_dst.name)
+    with dst4.edit() as m:
+        m.get(ex4_dst.name).hash = "sha256:" + "0" * 64
+    with pytest.raises(ApiError) as exc:
+        papers.copy_sibling_text(dst4)
+    assert exc.value.code == "package_invalid"
+    assert sha256_file(src4.path(ex4_src.path)) != "0" * 64
+

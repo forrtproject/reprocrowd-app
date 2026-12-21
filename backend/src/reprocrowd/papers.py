@@ -12,9 +12,13 @@ other track's report and other_track.json when those badges change; nothing else
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import shutil
+import stat
+import tempfile
 import threading
 from pathlib import Path
 from typing import Literal
@@ -433,12 +437,128 @@ def linked_root(pkg: Package, track: Track | None) -> str | None:
     return None
 
 
+def _is_link(path: Path, st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or os.path.isjunction(path)
+
+
+def _link_free_regular(pkg: Package, rel: str, *, require_single_link: bool = True) -> Path | None:
+    """Return resolved path when ``pkg.path(rel)`` is a link-free regular file inside ``pkg.root``."""
+    root = pkg.root.resolve()
+    try:
+        p = pkg.path(rel)
+    except ApiError:
+        return None
+    parts = p.relative_to(pkg.root).parts
+    cur = root
+    for part in parts[:-1]:
+        cur = cur / part
+        try:
+            st = cur.lstat()
+        except OSError:
+            return None
+        if _is_link(cur, st) or not stat.S_ISDIR(st.st_mode):
+            return None
+    target = cur / parts[-1]
+    try:
+        st = target.lstat()
+    except OSError:
+        return None
+    if _is_link(target, st) or not stat.S_ISREG(st.st_mode):
+        return None
+    if require_single_link and st.st_nlink != 1:
+        return None
+    try:
+        resolved = target.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root):
+        return None
+    return resolved
+
+
+def _link_free_dir(root: Path, rel_dir: str) -> Path | None:
+    """Return path when ``root / rel_dir`` (and every existing component under ``root``) is a link-free directory."""
+    root_resolved = root.resolve()
+    cur = root_resolved
+    for part in Path(rel_dir).parts:
+        cur = cur / part
+        if os.path.lexists(cur):
+            try:
+                st = cur.lstat()
+            except OSError:
+                return None
+            if _is_link(cur, st) or not stat.S_ISDIR(st.st_mode):
+                return None
+    try:
+        resolved = cur.resolve()
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root_resolved):
+        return None
+    return cur
+
+
+def _read_regular_bytes(path: Path, *, require_single_link: bool = True) -> bytes | None:
+    """Read bytes from an already-validated regular file without following a trailing symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (require_single_link and st.st_nlink != 1):
+            return None
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            return f.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _copy_verified_atomic(src_path: Path, dest_dir: Path, dest_path: Path, expected_hash: str, label: str) -> None:
+    """Copy a validated regular file atomically into ``dest_dir`` and verify SHA-256 before moving into place."""
+    if os.path.lexists(dest_path):
+        raise conflict("package_invalid", f"destination path {dest_path.name} already exists or is a link")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        src_fd = os.open(src_path, flags)
+    except OSError as e:
+        raise conflict("package_invalid", f"{label} is not a readable regular file") from e
+    tmp_path: Path | None = None
+    try:
+        st = os.fstat(src_fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise conflict("package_invalid", f"{label} is not a regular single-link file")
+        dst_fd, tmp_name = tempfile.mkstemp(dir=dest_dir, prefix=f".{dest_path.name}.")
+        tmp_path = Path(tmp_name)
+        h = hashlib.sha256()
+        with os.fdopen(src_fd, "rb") as src, os.fdopen(dst_fd, "wb") as dst:
+            src_fd = -1
+            for chunk in iter(lambda: src.read(1 << 20), b""):
+                h.update(chunk)
+                dst.write(chunk)
+        if f"sha256:{h.hexdigest()}" != expected_hash:
+            raise conflict("package_invalid", f"{label} changed while copying")
+        if os.path.lexists(dest_path):
+            raise conflict("package_invalid", f"destination path {dest_path.name} appeared while copying")
+        os.replace(tmp_path, dest_path)
+        tmp_path = None
+    finally:
+        if src_fd >= 0:
+            os.close(src_fd)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
 def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = None,
                       copy_extractions: bool = True) -> tuple[list, list]:
     """Copy already-checked/converted fulltexts and parsed extractions from this paper's other track so Docling/GROBID
     conversion, JATS download, and document parsing run once per paper instead of twice."""
     from . import extractions
-    from .schemas.manifest import ConvertedOrigin, ExtractionMeta
+    from .schemas.document import Document
+    from .schemas.manifest import ConvertedOrigin, ExtractionMeta, unsafe_parts
 
     src_pkg = _sibling(dst_pkg)
     if src_pkg is None:
@@ -447,55 +567,141 @@ def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = No
     first, second = sorted((src_pkg, dst_pkg), key=lambda p: str(p.root.resolve()))
     with first.locked(), second.locked():
         src_m = src_pkg.load()
-        src_order = {r.name: i for i, r in enumerate(src_m.by_kind("fulltext"))}
-        selected = [r for r in src_m.by_kind("fulltext") if fulltext_names is None or r.name in fulltext_names]
+        src_fts = {r.name: r for r in src_m.by_kind("fulltext")}
         if fulltext_names is not None:
-            missing = [n for n in fulltext_names if n not in src_order]
+            missing = [n for n in fulltext_names if n not in src_fts]
             if missing:
                 raise not_found("full text", missing[0])
-        # Copy originals before their conversions so ConvertedOrigin.source remaps cleanly.
-        selected.sort(key=lambda r: (r.reprocrowd.origin.type == "conversion", src_order[r.name]))
-        name_map: dict[str, str] = {}
-        copied_fts = []
-        with dst_pkg.edit() as dst_m:
-            for r in selected:
-                src_path = src_pkg.path(r.path)
-                if not src_path.is_file() or f"sha256:{sha256_file(src_path)}" != r.hash:
-                    raise conflict("package_invalid", f"{r.path} in {src_pkg.id} is missing or changed")
-                dup = next((x for x in dst_m.by_kind("fulltext") if x.hash == r.hash), None)
-                if dup is not None:
-                    name_map[r.name] = dup.name
-                    copied_fts.append(dup)
-                    continue
-                rel = dst_pkg.free_path(r.path)
-                dest_path = dst_pkg.path(rel)
-                dest_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src_path, dest_path)
-                rname = Package.free_name(dst_m, r.name)
-                meta = r.reprocrowd.model_copy(deep=True, update={"added_at": now()})
-                if isinstance(meta.origin, ConvertedOrigin) and meta.origin.source in name_map:
-                    meta.origin = meta.origin.model_copy(update={"source": name_map[meta.origin.source]})
-                copied = dst_pkg.put(dst_m, dst_pkg.describe(rname, rel, type=r.type, format=r.format,
-                                                             mediatype=r.mediatype, meta=meta))
-                name_map[r.name] = copied.name
-                copied_fts.append(copied)
-        copied_exs = []
+            requested_names = list(fulltext_names)
+        else:
+            requested_names = [r.name for r in src_m.by_kind("fulltext")]
+
+        # Transitively include conversion ancestors in topological order so ConvertedOrigin.source always remaps.
+        selected: list = []
+        seen_selected: set[str] = set()
+
+        def include_with_ancestors(name: str, stack: set[str]) -> None:
+            if name in stack:
+                raise conflict("package_invalid", f"cyclic conversion provenance for {name} in {src_pkg.id}")
+            if name in seen_selected:
+                return
+            r = src_fts.get(name)
+            if r is None:
+                raise conflict("package_invalid", f"conversion source {name} is missing in {src_pkg.id}")
+            if isinstance(r.reprocrowd.origin, ConvertedOrigin):
+                include_with_ancestors(r.reprocrowd.origin.source, stack | {name})
+            seen_selected.add(name)
+            selected.append(r)
+
+        for name in requested_names:
+            include_with_ancestors(name, set())
+
+        # Validate every selected source fulltext before touching the destination package.
+        validated_sources: list[tuple[object, Path, str]] = []
+        for r in selected:
+            src_path = _link_free_regular(src_pkg, r.path, require_single_link=True)
+            if src_path is None:
+                raise conflict("package_invalid", f"{r.path} in {src_pkg.id} is missing or not a regular file")
+            basename = Path(r.path).name
+            if not basename or basename in (".", "..") or "/" in basename or "\\" in basename or unsafe_parts([basename]):
+                raise conflict("package_invalid", f"{r.path} in {src_pkg.id} has an invalid filename")
+            if f"sha256:{sha256_file(src_path)}" != r.hash:
+                raise conflict("package_invalid", f"{r.path} in {src_pkg.id} is missing or changed")
+            validated_sources.append((r, src_path, basename))
+
+        # Validate every eligible source parse extraction before touching the destination package.
+        verified_extractions: list[tuple[object, Document]] = []
         if copy_extractions:
             for ex in src_m.by_kind("extraction"):
                 if ex.reprocrowd.method != "parse" or not ex.reprocrowd.fulltexts:
                     continue
-                if not all(n in name_map for n in ex.reprocrowd.fulltexts):
+                if not all(n in seen_selected for n in ex.reprocrowd.fulltexts):
                     continue
-                _, doc = extractions.get(src_pkg, ex.name)
+                ex_src_path = _link_free_regular(src_pkg, ex.path, require_single_link=True)
+                if ex_src_path is None:
+                    raise conflict("package_invalid", f"{ex.path} in {src_pkg.id} is missing or not a regular file")
+                ex_raw = _read_regular_bytes(ex_src_path, require_single_link=True)
+                if ex_raw is None or f"sha256:{hashlib.sha256(ex_raw).hexdigest()}" != ex.hash:
+                    raise conflict("package_invalid", f"{ex.path} in {src_pkg.id} changed since it was recorded")
+                try:
+                    doc = Document.model_validate_json(ex_raw)
+                except ValueError as e:
+                    raise conflict("package_invalid", f"{ex.path} in {src_pkg.id} is not a valid extraction: {e}") from e
+                if doc.source.method != "parse" or doc.source.fulltexts != ex.reprocrowd.fulltexts:
+                    raise conflict("package_invalid", f"{ex.path} in {src_pkg.id} does not match its recorded parse provenance")
+                verified_extractions.append((ex, doc))
+
+        name_map: dict[str, str] = {}
+        copied_fts = []
+        created_files: list[Path] = []
+        try:
+            with dst_pkg.edit() as dst_m:
+                for r, src_path, basename in validated_sources:
+                    dup = next((x for x in dst_m.by_kind("fulltext") if x.hash == r.hash), None)
+                    if dup is not None:
+                        dup_path = _link_free_regular(dst_pkg, dup.path, require_single_link=True)
+                        if dup_path is None or f"sha256:{sha256_file(dup_path)}" != dup.hash:
+                            raise conflict("package_invalid", f"{dup.path} in {dst_pkg.id} is missing or changed")
+                        name_map[r.name] = dup.name
+                        copied_fts.append(dup)
+                        continue
+                    fulltext_dir = _link_free_dir(dst_pkg.root, "fulltext")
+                    if fulltext_dir is None:
+                        raise conflict("package_invalid", f"fulltext directory in {dst_pkg.id} is not a regular directory")
+                    fulltext_dir.mkdir(parents=True, exist_ok=True)
+                    fulltext_dir = _link_free_dir(dst_pkg.root, "fulltext")
+                    if fulltext_dir is None:
+                        raise conflict("package_invalid", f"fulltext directory in {dst_pkg.id} is not a regular directory")
+                    rel = dst_pkg.free_path(f"fulltext/{basename}")
+                    dest_path = dst_pkg.path(rel)
+                    if dest_path.parent.resolve() != fulltext_dir.resolve() or os.path.lexists(dest_path):
+                        raise conflict("package_invalid", f"{rel} in {dst_pkg.id} is not a valid destination path")
+                    _copy_verified_atomic(src_path, fulltext_dir, dest_path, r.hash, f"{r.path} in {src_pkg.id}")
+                    created_files.append(dest_path)
+                    rname = Package.free_name(dst_m, r.name)
+                    meta = r.reprocrowd.model_copy(deep=True, update={"added_at": now()})
+                    if isinstance(meta.origin, ConvertedOrigin):
+                        if meta.origin.source not in name_map:
+                            raise conflict("package_invalid", f"conversion source {meta.origin.source} could not be mapped")
+                        meta.origin = meta.origin.model_copy(update={"source": name_map[meta.origin.source]})
+                    described = dst_pkg.describe(rname, rel, type=r.type, format=r.format,
+                                                 mediatype=r.mediatype, meta=meta)
+                    if described.hash != r.hash:
+                        raise conflict("package_invalid", f"{rel} in {dst_pkg.id} changed after copying")
+                    copied = dst_pkg.put(dst_m, described)
+                    name_map[r.name] = copied.name
+                    copied_fts.append(copied)
+        except BaseException:
+            for p in created_files:
+                p.unlink(missing_ok=True)
+            raise
+
+        copied_exs = []
+        if verified_extractions:
+            for ex, doc in verified_extractions:
                 mapped_fts = [name_map[n] for n in ex.reprocrowd.fulltexts]
                 if mapped_fts != doc.source.fulltexts:
                     doc = doc.model_copy(update={"source": doc.source.model_copy(update={"fulltexts": mapped_fts})})
+                expected_bytes = dump_json(doc)
                 dst_m = dst_pkg.load()
                 existing = dst_m.get(ex.name)
-                if existing is not None and existing.reprocrowd.kind == "extraction" and (p := dst_pkg.path(existing.path)).is_file() and p.read_bytes() == dump_json(doc):
-                    copied_exs.append(existing)
-                    continue
+                if existing is not None and existing.reprocrowd.kind == "extraction":
+                    ex_dst_path = _link_free_regular(dst_pkg, existing.path, require_single_link=True)
+                    if ex_dst_path is None:
+                        raise conflict("package_invalid", f"{existing.path} in {dst_pkg.id} is missing or not a regular file")
+                    dst_raw = _read_regular_bytes(ex_dst_path, require_single_link=True)
+                    if dst_raw is None or f"sha256:{hashlib.sha256(dst_raw).hexdigest()}" != existing.hash:
+                        raise conflict("package_invalid", f"{existing.path} in {dst_pkg.id} changed since it was recorded")
+                    if dst_raw == expected_bytes:
+                        copied_exs.append(existing)
+                        continue
+                ex_dir = _link_free_dir(dst_pkg.root, "extractions")
+                if ex_dir is None:
+                    raise conflict("package_invalid", f"extractions directory in {dst_pkg.id} is not a regular directory")
                 ex_name = ex.name if existing is None else Package.free_name(dst_m, ex.name)
+                dest_ex_path = dst_pkg.path(dst_pkg.free_path(f"extractions/{ex_name}.json"))
+                if os.path.lexists(dest_ex_path):
+                    raise conflict("package_invalid", f"{dest_ex_path.name} in {dst_pkg.id} is a symbolic link")
                 meta = ExtractionMeta(added_at=now(), method="parse", fulltexts=mapped_fts)
                 copied_exs.append(extractions._store(dst_pkg, ex_name, doc, meta, replace=False))
         return copied_fts, copied_exs
