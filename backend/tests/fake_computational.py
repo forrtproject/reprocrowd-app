@@ -14,6 +14,9 @@ def assist(prompt):
     path = Path("original_code.json")
     spec = json.loads(path.read_text())
     inputs = Path("inputs/proj")
+    if (inputs / "plots.xlsx").exists():
+        assert "jobs/data-preview-1.txt" in prompt
+        assert "plot 24" in Path("jobs/data-preview-1.txt").read_text(encoding="utf-8")
     log = next(Path("jobs").glob("*/logs/run1_E01.log"), None)
     if (inputs / "code/fit.R").exists():
         ep = spec["entrypoints"][0]

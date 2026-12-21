@@ -421,7 +421,7 @@ def write_files(pkg: Package) -> None:
 
 
 def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bool,
-            written: str | None = None) -> tuple[recreation.Access, Blinding]:
+            written: str | None = None, extra: dict[str, str] | None = None) -> tuple[recreation.Access, Blinding]:
     """Write the blinded files, mask the boundary, search what the agent can read. Raises 409 ``blinding_leak`` if the prompt
     or a blinded file holds a withheld value (the person can remove it, or start without blinding). ``written``: the parts of
     the prompt that come from the package or the person (instructions, input paths and notes), which are searched instead of the whole
@@ -431,18 +431,20 @@ def prepare(pkg: Package, boundary: recreation.Access, prompt: str, *, blind: bo
                                   summary="Started without blinding: the agent could read the expected values.",
                                   planner_saw_results=planner_saw_results(pkg))
     view, texts = _texts(pkg)
+    texts = {FILES[k]: v for k, v in texts.items()}
+    texts.update({path: view.redact(text) for path, text in (extra or {}).items()})
     searched = prompt if written is None else written
     leaks = [Leak(where="prompt", target=v.target, value=v.printed) for v in view.redact.find(searched)]
     for key, text in texts.items():
-        leaks += [Leak(where=FILES[key], target=v.target, value=v.printed) for v in view.redact.find(text)]
+        leaks += [Leak(where=key, target=v.target, value=v.printed) for v in view.redact.find(text)]
     if leaks:
         raise conflict("blinding_leak", "The first attempt's agent would see an expected value. Remove it, or start without blinding.",
                        {"leaks": [l.model_dump() for l in leaks]})
     provided = []
     for key, text in texts.items():
-        atomic_write(pkg.path(FILES[key]), text.encode())
-        provided.append(FileDigest(path=FILES[key], sha256=_digest(text)))
-    allowed = [pkg.path(FILES[k]) for k in texts]
+        atomic_write(pkg.path(key), text.encode())
+        provided.append(FileDigest(path=key, sha256=_digest(text)))
+    allowed = [pkg.path(k) for k in texts]
     access = masked(boundary, pkg, allowed)
     mask = access.backend in ("macos_sandbox_exec", "linux_bwrap")
     staged = access.backend == "staged"  # a copy without the originals, but no OS mask

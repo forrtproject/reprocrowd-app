@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
-from . import blinding, childenv, curation, deps, discovery, evidence, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
+from . import blinding, childenv, curation, data_preview, deps, discovery, evidence, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
 from .codegen import agent_profile, command
 from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
 from .errors import ApiError, conflict
@@ -96,7 +96,7 @@ def agent_prompt(pkg: Package, *, allow_install: bool, instructions: str = "", f
         r_lib=root / deps.LIBS["r"], py_lib=root / deps.LIBS["python"], instructions=redact(instructions.strip()),
         spec=_clip(spec.read_text(encoding="utf-8")) if spec.is_file() else "(none yet)",
         repairs=_clip(stored.read_text(encoding="utf-8")) if stored.is_file() else "(none yet)")
-    return prompt
+    return prompt + data_preview.instructions(data_preview.paths(original_code.staging_map(pkg, original_code.load_spec(pkg))))
 
 
 class Plan(NamedTuple):
@@ -667,13 +667,22 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
         if commit is None:
             raise conflict("package_invalid", "the package's git repository has no commit to return to")
         before = _snapshot(pkg, jid, commit)
+        inputs = original_code.staging_map(pkg, original_code.load_spec(pkg))
+        previews = data_preview.paths(inputs)
+        if previews:
+            redact = blinding.BlindView(pkg).redact
+            for dest, src in previews.items():
+                path = pkg.path(src)
+                if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+                    raise conflict("package_invalid", "Data previews require regular input files.")
+                atomic_write(pkg.path(dest), redact(data_preview.describe(path)).encode())
         if feedback:
             cap = sandbox.probe_sandbox()
             root = pkg.root.resolve()
             hidden = [root, *recreation._paper_siblings(root), *(q.root.resolve() for q in Registry().list() if q.root != pkg.root)]
             boundary = recreation.Access(cap.backend if cap.available else "staged", [], hidden if cap.platform == "darwin" else [])
             boundary.require_login(argv, p.env)
-            allowed = [*original_code.staging_map(pkg, original_code.get_spec(pkg)), *before.ports, original_code.FILE, *feedback.paths]
+            allowed = [*inputs, *previews, *before.ports, original_code.FILE, *feedback.paths]
             if before.repairs is not None:
                 allowed.append(repairs.FILE)
             stage = staging.prepare(pkg, [], [pkg.path(rel) for rel in allowed], only_allowed=True)
