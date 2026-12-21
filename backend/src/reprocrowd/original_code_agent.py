@@ -641,26 +641,25 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
 def start(pkg: Package, *, profile: str | None = None, model: str | None = None, allow_install: bool = False, instructions: str = "",
           feedback: RunFeedback | None = None) -> Job:
     """Only the automation coordinator passes feedback. The public job route always creates proposals for review."""
-    p = plan(pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions, feedback=feedback)
-    stage = None
-    argv = p.argv
-    jobs.ensure_idle(pkg)
-    if not gitrepo.available():
-        raise conflict("program_not_found", "git isn't installed or can't be found; without it, changes an agent may not make couldn't be undone", {"program": "git"})
-    scope = settings().run_dependency_install_scope
-    if allow_install and scope == "isolated":
-        for lang in deps.LIBS:
-            deps.make_isolated_lib(pkg, lang)
-    request: dict[str, Any] = {"profile": p.name, "model": resolve_model(p.name, p.profile, model), "effort": resolve_effort(p.name, p.profile), "allow_install": allow_install,
-                               "instructions": instructions, "tools": p.tools, "env": p.env, "scope": scope,
-                               "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
-    jid = jobs.new_id(pkg)
-    # The package lock, from the snapshot until the job holds the package's job slot: until then another process could
+    # The package lock, from planning until the job holds the package's job slot: until then another process could
     # change the manifest unrefused, and the check would take its change for the agent's.
     held = contextlib.ExitStack()
     with held:
         held.enter_context(pkg.locked())
-        jobs.ensure_idle(pkg)  # again: a job needs this lock to start, so none can start from here on, but one may have before
+        p = plan(pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions, feedback=feedback)
+        stage = None
+        argv = p.argv
+        jobs.ensure_idle(pkg)
+        if not gitrepo.available():
+            raise conflict("program_not_found", "git isn't installed or can't be found; without it, changes an agent may not make couldn't be undone", {"program": "git"})
+        scope = settings().run_dependency_install_scope
+        if allow_install and scope == "isolated":
+            for lang in deps.LIBS:
+                deps.make_isolated_lib(pkg, lang)
+        request: dict[str, Any] = {"profile": p.name, "model": resolve_model(p.name, p.profile, model), "effort": resolve_effort(p.name, p.profile), "allow_install": allow_install,
+                                   "instructions": instructions, "tools": p.tools, "env": p.env, "scope": scope,
+                                   "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
+        jid = jobs.new_id(pkg)
         files.sync(pkg)  # rewrites the manifest, so what the server trusts is the manifest as it is now, whoever wrote it last
         short = gitrepo.commit(pkg, f"Before the original-code assistant ({jid})", force=_TREES) or gitrepo.head(pkg)
         commit = gitrepo.full_head(pkg)
@@ -668,14 +667,12 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
             raise conflict("package_invalid", "the package's git repository has no commit to return to")
         before = _snapshot(pkg, jid, commit)
         inputs = original_code.staging_map(pkg, original_code.load_spec(pkg))
-        previews = data_preview.paths(inputs)
+        previews = data_preview.prepare(pkg, data_preview.paths(inputs))
         if previews:
             redact = blinding.BlindView(pkg).redact
-            for dest, src in previews.items():
-                path = pkg.path(src)
-                if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
-                    raise conflict("package_invalid", "Data previews require regular input files.")
-                atomic_write(pkg.path(dest), redact(data_preview.describe(path)).encode())
+            for dest, text in previews.items():
+                atomic_write(pkg.path(dest), redact(text).encode())
+            request["data_previews"] = {dest: sha256_file(pkg.path(dest)) for dest in previews}
         if feedback:
             cap = sandbox.probe_sandbox()
             root = pkg.root.resolve()

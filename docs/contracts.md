@@ -377,7 +377,9 @@ A blocked package gets a report, `verdict.json` and, when it has no results to c
 
 ### Reading binary data in coding jobs
 
-The Recreation agent and Computational setup assistant get local text previews of the binary study inputs each job may read. The prompt names each file under `jobs/data-preview-*.txt`. Excel and OpenDocument previews include each sheet and longer excerpts for codebooks. SPSS and Stata previews include labels and user-defined missing codes. R data frames are supported when the backend has pyreadr and pandas. The reader runs separately, without running any analysis or starting R. Each preview is limited to 160,000 characters, with types and distinct values sampled from up to 50,000 rows or a million cells. A notice identifies cuts and unreadable files. A blinded job redacts the previews and records their hashes. They stay out of the report and archive.
+The Recreation agent and Computational setup assistant get local text previews of the binary study inputs each job may read. Before each job the backend clears the old previews, even if the new selection is empty. The prompt names each current file under `jobs/data-preview-*.txt`. Excel and OpenDocument previews include each sheet and longer excerpts for codebooks. SPSS and Stata previews include labels and user-defined missing codes. The backend reads R data frames with pyreadr and pandas, without starting R or running analysis code.
+
+Each reader runs separately for at most 20 seconds, with 40 seconds shared across all inputs. It accepts files up to 128 MiB, checks expanded sizes for compressed workbooks (256 MiB) and R inputs (128 MiB), and writes up to 160,000 characters per input. Types and distinct values cover up to 50,000 rows or a million cells. A notice identifies cuts and unreadable files, including those skipped when time runs out. Blinded Recreation jobs and Computational setup jobs redact previews and record their SHA-256 digests in `blinding.provided` and `request.data_previews`, respectively. The files stay out of the report and archive.
 
 ## Automated workflow
 

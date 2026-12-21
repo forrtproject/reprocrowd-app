@@ -94,6 +94,13 @@ def agent_may_change(pkg: Package):
 
 def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None, blind: bool = True,
           correction: str | None = None) -> Job:
+    # Keep the prompt and its previews together until the job holds the package's job slot.
+    with pkg.locked():
+        return _start(pkg, profile, allow_exec, instructions, model, blind, correction)
+
+
+def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: str, model: str | None, blind: bool,
+           correction: str | None) -> Job:
     name, prof, tpl, tools, argv, prompt, env, blind = plan(pkg, profile=profile, allow_exec=allow_exec, instructions=instructions,
                                                             model=model, blind=blind)
     jobs.ensure_idle(pkg)
@@ -102,7 +109,7 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
     track_b = attempts.applies(pkg)
     first = track_b and attempts.stage(pkg) == "first"
     previews = data_preview.paths(p.relative_to(pkg.root).as_posix() for p in boundary.allowed)
-    extra = {dest: data_preview.describe(pkg.path(src)) for dest, src in previews.items()}
+    extra = data_preview.prepare(pkg, previews)
     if correction is not None:
         if not first or not blind or allow_exec:
             raise conflict("blinding_leak", "A correction requires an editing-only job before the comparison is revealed.")

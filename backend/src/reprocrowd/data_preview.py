@@ -9,14 +9,21 @@ import zipfile
 from collections.abc import Iterable
 from itertools import islice
 from pathlib import Path
+from time import monotonic
+from typing import TYPE_CHECKING
 
 from . import childenv
+
+if TYPE_CHECKING:
+    from .package import Package
 
 EXCEL = {".xlsx", ".xls", ".ods"}
 STAT = {".sav", ".zsav", ".dta"}
 R = {".rds", ".rda", ".rdata"}
 LIMIT = 160_000  # characters per input
 CELLS = 1_000_000
+MAX_BYTES = 128 * 1024**2
+UNREADABLE = "Could not parse this input within the reading limits.\n"
 CUT = "[truncated]"
 KEY = re.compile(r"code[\s_-]*book|dictionary|legend|labels|coding|key|metadata|readme|variables", re.I)
 
@@ -34,18 +41,38 @@ def instructions(previews: dict[str, str]) -> str:
             "Load the original files in the analysis.\n" + "".join(f"- {dest} for {src}\n" for dest, src in previews.items()))
 
 
-def describe(path: Path) -> str:
+def prepare(pkg: Package, previews: dict[str, str]) -> dict[str, str]:
+    """Replace the previous selection under the package lock, even if this job needs no previews."""
+    from .errors import conflict
+
+    folder = pkg.path("jobs")
+    if folder.is_symlink() or folder.is_junction():
+        raise conflict("package_invalid", "Data previews require an ordinary jobs directory.")
+    for old in folder.glob("data-preview-*.txt"):
+        old.unlink()
+    deadline = monotonic() + 40
+    texts = {}
+    for dest, src in previews.items():
+        path = pkg.path(src)
+        if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+            raise conflict("package_invalid", "Data previews require regular input files.")
+        remaining = deadline - monotonic()
+        texts[dest] = describe(path, timeout=min(20, remaining)) if remaining > 0 else UNREADABLE
+    return texts
+
+
+def describe(path: Path, *, timeout: float = 20) -> str:
     """Isolate native readers so a malformed input or a timeout cannot crash the service."""
     try:
-        if path.stat().st_size <= 128 * 1024**2:
+        if path.stat().st_size <= MAX_BYTES:
             proc = subprocess.run([sys.executable, "-I", "-m", "reprocrowd.data_preview", str(path)],
                                   env={**childenv.allowed(childenv.BASE), "OPENBLAS_NUM_THREADS": "1"},
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
             if proc.returncode == 0 and proc.stdout:
                 return proc.stdout.decode("utf-8")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
-    return "Could not parse this input within the reading limits.\n"
+    return UNREADABLE
 
 
 def _text(x) -> str:
@@ -129,6 +156,25 @@ def _sheets(path: Path):
                 yield "Could not parse this sheet.\n"
 
 
+def _check_r_size(path: Path) -> None:
+    """pyreadr loads whole objects. Check expanded size in chunks before giving it the file."""
+    import bz2
+    import gzip
+    import lzma
+
+    with path.open("rb") as stream:
+        magic = stream.read(6)
+    for signature, opener in ((b"\x1f\x8b", gzip.open), (b"BZh", bz2.open), (b"\xfd7zXZ\x00", lzma.open)):
+        if magic.startswith(signature):
+            with opener(path, "rb") as stream:
+                total = 0
+                while chunk := stream.read(1024**2):
+                    total += len(chunk)
+                    if total > MAX_BYTES:
+                        raise ValueError("expanded R data too large")
+            return
+
+
 def _tables(path: Path):
     ext = path.suffix.lower()
     if ext in EXCEL:
@@ -136,12 +182,9 @@ def _tables(path: Path):
     elif ext in STAT:
         yield from _stat(path)
     elif ext in R:
-        # Use a native reader when present. Never load an untrusted workspace in R.
-        try:
-            import pyreadr
-        except ImportError:
-            yield "Could not parse this R input. The optional pyreadr and pandas packages are required.\n"
-            return
+        _check_r_size(path)
+        import pyreadr
+
         for name, frame in pyreadr.read_r(path).items():
             yield f"Object {_text(name)}\n"
             details = [f"{dtype} | levels: {_text(list(dtype.categories))}" if hasattr(dtype, "categories") else str(dtype)

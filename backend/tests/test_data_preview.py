@@ -1,10 +1,12 @@
 """Synthetic workbook and statistical files, with no analysis code executed by the reader."""
+import gzip
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from reprocrowd import data_preview
+from reprocrowd.package import Package, sha256_file
 from test_automation import client, new_package, post, settle
 from test_computational_automation import complete, package
 
@@ -23,7 +25,7 @@ def workbook(path):
                       + ''.join(f'<Relationship Id="r{i}" Type="{rel}/worksheet" Target="worksheets/s{i}.xml"/>' for i in [1, 2])
                       + '</Relationships>')
         for n, rows in enumerate(([("zone", "plants"), ("A", 8), ("B", 3), ("B", 1)],
-                                  [("zone", "label")] + [(i, f"plot {i}") for i in range(25)] + [(25, "512.40")]), 1):
+                                  [("zone", "label")] + [(i, f"plot {i}") for i in range(25)] + [(25, "512.40"), (26, "987.654")]), 1):
             xml = ""
             for i, row in enumerate(rows, 1):
                 xml += f'<row r="{i}">'
@@ -54,6 +56,40 @@ def test_statistical_labels(ext):
         assert 'missing ranges: [{"lo": 9.0, "hi": 9.0}]' in text
 
 
+@pytest.mark.parametrize("ext", ["rds", "RData"])
+def test_r_data_frames(ext):
+    # saveRDS(x) and save(x, y), with a factor and an integer column, y = x[1, ].
+    text = data_preview.describe(Path(__file__).parent / "fixtures" / f"habitat.{ext}")
+    assert '2 data rows × 2 columns' in text and '["site", "n"]' in text
+    assert 'levels: ["Meadow", "Woodland"]' in text and '["Woodland", 2]' in text
+    if ext == "RData":
+        assert 'Object "x"' in text and 'Object "y"' in text and '1 data rows' in text
+
+
+def test_r_reader_checks_size_before_loading(tmp_path, monkeypatch):
+    path = tmp_path / "large.rds"
+    monkeypatch.setattr(data_preview, "MAX_BYTES", 100)
+    path.write_bytes(b"a" * 101)
+    monkeypatch.setattr(data_preview.subprocess, "run", lambda *a, **kw: pytest.fail("reader started"))
+    assert data_preview.describe(path) == data_preview.UNREADABLE
+    path.write_bytes(gzip.compress(path.read_bytes()))
+    assert path.stat().st_size < 100
+    with pytest.raises(ValueError, match="expanded R data"):
+        list(data_preview._tables(path))
+
+
+def test_previews_share_deadline(tmp_path, monkeypatch):
+    pkg = Package("test", tmp_path)
+    names = ["a.sav", "b.sav", "c.dta", "d.xlsx"]
+    for name in names:
+        pkg.path(name).touch()
+    ticks = iter([0, 0, 35, 40, 41])
+    monkeypatch.setattr(data_preview, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(data_preview, "describe", lambda path, timeout: f"{path.name} {timeout}")
+    texts = data_preview.prepare(pkg, data_preview.paths(names))
+    assert list(texts.values()) == ["a.sav 20", "b.sav 5", data_preview.UNREADABLE, data_preview.UNREADABLE]
+
+
 def test_selected_previews_are_local_and_blinded(client, tmp_path):
     url = new_package(client, tmp_path)
     broken = tmp_path / "broken.sav"
@@ -64,10 +100,14 @@ def test_selected_previews_are_local_and_blinded(client, tmp_path):
     unused.write_bytes(b"unused")
     entry, = client.post(url + "/inputs", json={"path": str(unused)}).json()
     assert client.patch(url + "/inputs/" + entry["name"], json={"used": False}).status_code == 200
+    root = tmp_path / "pkg"
+    (root / "jobs").mkdir(exist_ok=True)
+    old = root / "jobs/data-preview-3.txt"
+    old.write_text("obsolete")
     post(client, url, action="start")
     state = settle(client, url)
     assert state["stage"] == "consent", state
-    root = tmp_path / "pkg"
+    assert not old.exists()
     sent = (root / "jobs" / state["jobs"]["codegen"] / "stdin.txt").read_text()
     record = client.get(url + "/attempts").json()["record"]["attempts"][0]["agent_jobs"][0]
     previews = [p["path"] for p in record["blinding"]["provided"] if "data-preview-" in p["path"]]
@@ -81,4 +121,8 @@ def test_selected_previews_are_local_and_blinded(client, tmp_path):
 def test_setup_assistant_also_reads_the_preview(client, tmp_path):
     url, pkg = package(client, tmp_path, {"syntax.sps": "DESCRIPTIVES VARIABLES=x.", "data.csv": "x\n987.653\n987.655\n",
                                         "plots.xlsx": workbook(tmp_path / "plots.xlsx").read_bytes()})
-    complete(client, url, pkg)
+    jobs = complete(client, url, pkg)
+    dest = "jobs/data-preview-1.txt"
+    assert jobs[0]["request"]["data_previews"] == {dest: sha256_file(pkg.path(dest))}
+    text = pkg.path(dest).read_text(encoding="utf-8")
+    assert "[withheld]" in text and "987.654" not in text
