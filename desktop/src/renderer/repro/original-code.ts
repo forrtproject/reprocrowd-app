@@ -1,4 +1,4 @@
-import type { Blocker, ClaimCounts, ClaimStatus, PackageStatus, ProvenanceClass, ProvisionalVerdict } from "../types";
+import type { Blocker, ClaimCounts, ClaimStatus, PackageStatus, ProvenanceClass } from "../types";
 import { esc, modal } from "../util";
 
 const CLAIM_LABELS: Record<ClaimStatus, string> = {
@@ -79,31 +79,16 @@ export function infoPopup(title: string, bodyHtml: string) {
   </form>`);
 }
 
-/** "1 claim rests" or "3 claims rest": the subject and verb of the preliminary texts. */
-export const claimsRest = (n: number) => `${n} claim${n === 1 ? " rests" : "s rest"}`;
-
 export const verdictLabel = (status: PackageStatus) => PACKAGE_LABELS[status] ?? LEGACY_PACKAGE_LABELS[status] ?? status;
 
-/** The one caveat of a machine-generated verdict: what rests on a model's unreviewed work, the certified verdict until a person
- * reviews it, and where a person confirms each kind of item (a model's mappings in Lookup mappings, the assistant's suggested
- * blockers in Original code). */
-export function machineCaveat(p: Pick<ProvisionalVerdict, "machine_confirmed" | "machine_mappings" | "machine_blockers" | "official_status">): string {
-  const maps = p.machine_mappings.length, blocks = p.machine_blockers.length;
-  const counted = [
-    ...(maps ? [`${maps} model mapping${maps === 1 ? "" : "s"} counted as confirmed`] : []),
-    ...(blocks ? [`${blocks} suggested blocker${blocks === 1 ? "" : "s"} counted as accepted`] : []),
-  ].join(", ");
-  const steps = [
-    ...(maps ? [`confirm the mapping${maps === 1 ? "" : "s"} in Lookup mappings`] : []),
-    ...(blocks ? [`accept the suggested blocker${blocks === 1 ? "" : "s"} in Original code`] : []),
-  ].join(" and ");
-  return `Machine-generated: ${claimsRest(p.machine_confirmed)} on a model's work no person has reviewed${counted ? ` (${counted})` : ""}. ` +
-    `Certified verdict until a person reviews ${p.machine_confirmed === 1 ? "it" : "them"}: ${verdictLabel(p.official_status).toLowerCase()}.` +
-    (steps ? ` To review, ${steps} if correct.${maps ? " Run the authors’ code again after confirming mappings." : ""} Then regenerate the report.` : "");
+export function checkedCounts(counts: ClaimCounts) {
+  const ok = counts.verified + counts.verified_within_rounding;
+  const failed = counts.failed_verification;
+  return `${ok} of ${ok + failed} checked results reproduced · ${failed} did not reproduce · ${counts.unverifiable_blocked + counts.different_specification} not checked`;
 }
 
 export function claimCountsHtml(counts: ClaimCounts) {
-  return `<dl class="verdict-counts">${(Object.keys(CLAIM_LABELS) as ClaimStatus[]).map((status) =>
+  return `<p>${checkedCounts(counts)}</p><dl class="verdict-counts">${(Object.keys(CLAIM_LABELS) as ClaimStatus[]).map((status) =>
     `<div><dt>${esc(claimLabel(status))}</dt><dd>${counts[status] ?? 0}</dd></div>`).join("")}</dl>`;
 }
 export function verdictBadge(status: PackageStatus) {

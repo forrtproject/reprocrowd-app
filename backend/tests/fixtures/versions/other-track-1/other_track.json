@@ -1,0 +1,18 @@
+{
+  "schema_version": "1",
+  "package_id": "example",
+  "track": "original_code",
+  "folder": "original_code",
+  "taken_at": "2026-01-01T00:00:00Z",
+  "current": true,
+  "has_report": true,
+  "badges": [
+    {
+      "kind": "computational",
+      "level": "earned",
+      "line": "All results reproduced.",
+      "machine": true,
+      "certified": "inconclusive"
+    }
+  ]
+}

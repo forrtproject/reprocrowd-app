@@ -31,7 +31,7 @@ from .schemas.badges import Badge, BadgeKind, OtherTrack
 from .schemas.common import Identifier, now
 from .schemas.comparison import Comparison
 from .schemas.exports import ResultsSchema
-from .schemas.original_code import PackageVerdict, ProvisionalVerdict
+from .schemas.original_code import PackageVerdict
 from .schemas.paper_folder import PaperChecks, PaperFile
 
 log = logging.getLogger("reprocrowd.papers")
@@ -48,13 +48,12 @@ class TrackResult(BaseModel):
     id: str = Field(description="registered package id")
     path: str = Field(description="package folder")
     track: Track
-    current: bool = Field(description="the recorded result (comparison.json, and for Track A verdict.json and provisional.json) is what the "
+    current: bool = Field(description="the recorded result (comparison.json, and for Computational verdict.json) is what the "
                                       "package gives now: the checks archiving makes (report.recorded) pass")
     stale_reason: str | None = Field(default=None, description="why it is not current (no report yet, a newer run, changed inputs …)")
     report: str | None = Field(default=None, description="report.html")
     comparison: str | None = Field(default=None, description="comparison.json (absent from a blocked Track A package, which has no results)")
-    verdict: str | None = Field(default=None, description="Track A: verdict.json")
-    provisional: str | None = Field(default=None, description="Track A: provisional.json (the preliminary, machine-confirmed verdict)")
+    verdict: str | None = Field(default=None, description="Computational verdict.json")
     descriptive: str | None = Field(default=None, description="Track A: descriptive.json, only while present and current (advisory)")
     descriptive_stale: bool = Field(default=False, description="Track A: descriptive.json is present but out of date or unreadable")
 
@@ -115,7 +114,7 @@ def _track_package(paper: PaperFile, paper_root: Path, track: str) -> Package | 
 def _edited(pkg: Package, m) -> str | None:
     """A recorded file that isn't the one the report registered (edited or removed since)."""
     recorded = {r.path: r for r in m.resources}
-    for rel in (report.COMPARISON, verdict.FILE, verdict.PROVISIONAL_FILE):
+    for rel in (report.COMPARISON, verdict.FILE):
         p = pkg.path(rel)
         r = recorded.get(rel)
         if p.is_file() != (r is not None) or (r is not None and r.hash != f"sha256:{sha256_file(p)}"):
@@ -157,7 +156,7 @@ def result(pkg: Package) -> TrackResult:
     return TrackResult(id=pkg.id, path=str(pkg.root), track=track, current=reason is None, stale_reason=reason,
                        report=existing(report.REPORT), comparison=existing(report.COMPARISON),
                        verdict=existing(verdict.FILE) if track == "original_code" else None,
-                       provisional=existing(verdict.PROVISIONAL_FILE) if track == "original_code" else None, descriptive=desc,
+                       descriptive=desc,
                        descriptive_stale=track == "original_code" and desc is None and existing(descriptive.FILE) is not None)
 
 
@@ -212,11 +211,7 @@ def snapshot(pkg: Package) -> OtherTrack | None:
                 return badges.not_assessed(kind, "Its recorded result can't be read.")
 
         if other.track == "original_code":
-            def computational(v: PackageVerdict):
-                prov = ProvisionalVerdict.model_validate_json(Path(other.provisional).read_bytes()) if other.provisional else None
-                return badges.computational(v, prov)
-
-            bs = [read("computational", PackageVerdict, other.verdict, "Its recorded verdict isn't current.", computational)]
+            bs = [read("computational", PackageVerdict, other.verdict, "Its recorded verdict isn't current.", badges.computational)]
             # the descriptive check doesn't depend on the run or the report: current while descriptive.json is
             try:
                 bs.append(badges.descriptive(versions.read("descriptive", json.loads(Path(other.descriptive).read_bytes()))) if other.descriptive
@@ -308,12 +303,10 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         cmp = Comparison.model_validate(pkg.read_json(report.COMPARISON)) if record.comparison else None
         shown = None
         if kind == "computational":
-            v = PackageVerdict.model_validate(pkg.read_json(verdict.FILE))
-            prov = ProvisionalVerdict.model_validate(pkg.read_json(verdict.PROVISIONAL_FILE)) if record.provisional else None
-            shown = badges.shown_verdict(v, prov)
+            shown = PackageVerdict.model_validate(pkg.read_json(verdict.FILE))
             status = {"blocked": "blocked", "stale_or_invalid": "stale"}.get(shown.package_status, "completed")
-            check = CheckResult(status=status, badge=badges.computational(v, prov), evidence=record.report,
-                                detail=shown.reason or shown.package_status.replace("_", " "))
+            badge = badges.computational(shown)
+            check = CheckResult(status=status, badge=badge, evidence=record.report, detail=badge.line)
         else:
             check = CheckResult(status="completed", badge=badges.recreation(cmp), evidence=record.report)
         scope = coverage.build(frozen, cmp, shown)

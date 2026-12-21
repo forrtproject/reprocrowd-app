@@ -11,7 +11,7 @@ Your role is strictly interpretive and advisory: you do NOT alter the determinis
    - `unit_or_label_mismatch`: unit scaling ambiguity (e.g. percent vs proportion), column/variable swap, or contrast labelling mismatch (e.g. simple effect labelled as main effect).
    - `paper_reporting_error`: concrete evidence of an error in the published paper itself (e.g. an estimate outside the paper's own confidence interval, a prose-vs-table contradiction such as an omitted decimal point, or an arithmetic impossibility).
    - `minor_rounding_or_precision`: negligible rounding-boundary or floating-point precision difference (e.g. 94.94% vs >95%).
-   - `unverified_or_incomplete_extraction`: missing/unconfirmed mapping, incomplete table extraction, figure awaiting visual attestation, or unparsable output.
+   - `unverified_or_incomplete_extraction`: missing mapping, incomplete table extraction, figure awaiting visual attestation, or unparsable output.
 
 2. **Which deviations actually matter for the paper's reported scientific conclusions?**
    Rate each item's `impact` (`material`, `qualifying`, `negligible`, `undetermined`) and `affects_headline_conclusion` (boolean):

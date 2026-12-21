@@ -28,7 +28,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, RootModel, computed_field
 
 from .errors import conflict
 from .schemas import SCHEMAS, schema_path
@@ -55,6 +55,10 @@ def _read_vetting(name: str, *, legacy: bool) -> Reader:
 # schema name → older version → reader that shows a file of that version as the current model, in memory only
 READERS: dict[str, dict[str, Reader]] = {
     "datapackage": {"1.0": _datapackage_1_0},
+    # Historical report artifacts are shown verbatim with their archived HTML. Validation uses
+    # their bundled JSON Schemas. Never reinterpret an old grade under the current policy.
+    "verdict": {"1.0": RootModel[dict[str, Any]].model_validate},
+    "other-track": {"1": RootModel[dict[str, Any]].model_validate},
     **{name: {"1.1": _read_vetting(name, legacy=True), "1.2": _read_vetting(name, legacy=False)}
        for name in ("llm-call", "targets", "actions")},
     **{name: {"1.0": _read_vetting(name, legacy=True), "1.1": _read_vetting(name, legacy=False)}

@@ -395,7 +395,7 @@ export class OriginalCodeStep implements Step {
     if (!suggested.length) return "";
     return `<section class="card">
       <h3>Suggested blockers</h3>
-      <p class="hint">The machine-generated verdict can count a suggestion of a blocker a person may declare, for an unmapped target, and only such a suggestion can be accepted. Accept it only if the blocker really prevents verification. An accepted blocker stops official checks for the targets it covers. After either decision, regenerate the report. Older runs may need repeating if marked stale.</p>
+      <p class="hint">For unmapped results, the Computational check counts eligible suggestions as Judged by AI. Accept a blocker only if it prevents verification of every result it covers, including any mapped results. After either decision, regenerate the report. Older runs may need repeating if marked stale.</p>
       ${suggested.map((b, i) => `<div class="map-row"><div>${blockersHtml([b])}</div><div class="actions">
         <button data-suggestion="${i}" data-action="accept" ${busy}>Accept…</button>
         <button data-suggestion="${i}" data-action="dismiss" ${busy}>Dismiss</button></div></div>`).join("")}
@@ -632,7 +632,7 @@ function scriptChoices(spec: OriginalCodeSpec, disabled: string) {
   const enabled = new Set(spec.entrypoints.filter(e => e.enabled !== false).map(e => e.id));
   const quarantine = spec.quarantine_preexisting ?? [];
   return `<h4>Scripts to run · ${enabled.size} of ${spec.entrypoints.length}</h4>
-    <p class="hint">Every enabled script marked Required must succeed in both runs for a positive verdict.</p>
+    <p class="hint">Every enabled script marked Required must succeed each time it runs for a positive verdict.</p>
     ${spec.entrypoints.map((e, i) => {
       const missing = e.depends_on?.filter(id => !enabled.has(id)) ?? [];
       return `<div class="oc-choice">

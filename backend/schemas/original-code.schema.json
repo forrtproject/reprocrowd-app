@@ -5,7 +5,7 @@
   "$defs": {
     "Blocker": {
       "additionalProperties": false,
-      "description": "Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the\ncoding assistant and not yet accepted by a person (in ``suggested_blockers``, where it changes no verdict).",
+      "description": "Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the\ncoding assistant and not yet accepted by a person (in ``suggested_blockers``, where it can explain an unmapped result).",
       "if": {
         "properties": {
           "code": {
@@ -724,7 +724,7 @@
       "type": "array"
     },
     "suggested_blockers": {
-      "description": "suggested by the assistant and not yet accepted: they change no claim's tier",
+      "description": "suggested by the assistant, including blockers used for unmapped results",
       "items": {
         "$ref": "#/$defs/Blocker"
       },

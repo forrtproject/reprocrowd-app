@@ -5,7 +5,7 @@
   "$defs": {
     "Blocker": {
       "additionalProperties": false,
-      "description": "Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the\ncoding assistant and not yet accepted by a person (in ``suggested_blockers``, where it changes no verdict).",
+      "description": "Why claims can't be checked. ``declared``: by a person; ``backend``: the server's own checks; ``assistant``: suggested by the\ncoding assistant and not yet accepted by a person (in ``suggested_blockers``, where it can explain an unmapped result).",
       "if": {
         "properties": {
           "code": {
@@ -117,6 +117,35 @@
     "ClaimVerdict": {
       "additionalProperties": false,
       "properties": {
+        "judged_by": {
+          "anyOf": [
+            {
+              "enum": [
+                "Judged by AI",
+                "Judged by a person"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who decided the mapping, blocker or figure. Absent when none decided the claim.",
+          "title": "Judged By"
+        },
+        "repeat_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repeat Note"
+        },
         "target_id": {
           "title": "Target Id",
           "type": "string"
@@ -325,7 +354,7 @@
             }
           ],
           "default": null,
-          "description": "unverifiable claims: the code of an assistant's suggested blocker that covers the claim and that no person has accepted; it changes nothing",
+          "description": "unverifiable claims: the code of an assistant's suggested blocker that covers the claim but did not determine its status",
           "title": "Suggested Blocker"
         },
         "figure_attestation": {
@@ -415,8 +444,8 @@
       "description": "What the verdict was computed from. A verdict whose basis no longer matches the package is out of date.",
       "properties": {
         "policy": {
-          "const": "reprocrowd-verdict/2",
-          "default": "reprocrowd-verdict/2",
+          "const": "reprocrowd-verdict/3",
+          "default": "reprocrowd-verdict/3",
           "title": "Policy",
           "type": "string"
         },
@@ -514,14 +543,14 @@
   "description": "verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the\nexploratory comparison is kept apart from it, in comparison.json.",
   "properties": {
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "const": "2.0",
+      "default": "2.0",
       "title": "Schema Version",
       "type": "string"
     },
     "policy": {
-      "const": "reprocrowd-verdict/2",
-      "default": "reprocrowd-verdict/2",
+      "const": "reprocrowd-verdict/3",
+      "default": "reprocrowd-verdict/3",
       "title": "Policy",
       "type": "string"
     },
@@ -530,6 +559,34 @@
       "default": "original_code",
       "title": "Track",
       "type": "string"
+    },
+    "judged_by": {
+      "anyOf": [
+        {
+          "enum": [
+            "Judged by AI",
+            "Judged by a person"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Judged By"
+    },
+    "run_complete": {
+      "title": "Run Complete",
+      "type": "boolean"
+    },
+    "ai_blockers": {
+      "description": "Suggestions that decided an unmapped claim",
+      "items": {
+        "$ref": "#/$defs/Blocker"
+      },
+      "title": "Ai Blockers",
+      "type": "array"
     },
     "package_status": {
       "enum": [
@@ -612,7 +669,7 @@
       "type": "array"
     },
     "suggested_blockers": {
-      "description": "the assistant's suggestions no person has accepted; they change no claim",
+      "description": "Unreviewed suggestions, including any counted in ai_blockers",
       "items": {
         "$ref": "#/$defs/Blocker"
       },
@@ -653,6 +710,7 @@
     }
   },
   "required": [
+    "run_complete",
     "package_status",
     "reason",
     "basis",

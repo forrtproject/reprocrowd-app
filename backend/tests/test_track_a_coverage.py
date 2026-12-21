@@ -277,7 +277,7 @@ def test_a_console_print_with_fewer_decimals_is_checked_at_its_own_precision(con
     c = claim(v, "T004")  # 0.27 at the console's own precision
     assert c["status"] == "failed_verification" and "Differs at the precision the output prints" in c["reason"]
     assert (claim(v, "T005")["status"], claim(v, "T005")["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")  # 0.05 vs < 0.05
-    assert v["package_status"] == "failed_reproduction"
+    assert v["package_status"] == "partial_reproduction"
 
 
 # ---------- derived values ----------
@@ -332,7 +332,7 @@ def test_a_derived_value_is_disclosed_and_needs_confirmation(confined, pkg_a, tm
     c = claim(v)
     assert (c["status"], c["match_basis"], c["observed_raw"]) == ("verified", "exact", "1.70")  # every value from 1.69 to 1.71 rounds to 1.7
     assert c["derivation"] == "1×1.17 + 1×0.53 = 1.70 (cells of t.csv, known to lie in [1.69, 1.71])" and "Derived from the authors' output" in c["reason"]
-    assert (claim(v, "T002")["status"], claim(v, "T002")["blocker_code"]) == ("unverifiable_blocked", "unconfirmed_mapping")
+    assert claim(v, "T002")["judged_by"] == "Judged by a person"
     # 0.3 may stand for 0.25 to 0.35, so the sum for 1.415 to 1.525: the paper's 1.47 and ~1.5 are among those values
     for t in ("T003", "T004"):
         c = claim(v, t)
@@ -364,7 +364,7 @@ def suggest(confined, url, *blockers):
     return r.json()
 
 
-def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confined, pkg_a, tmp_path):
+def test_reviewing_a_suggested_blocker_changes_the_judge(confined, pkg_a, tmp_path):
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()],
                        mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"})], targets=[target("42"), target("0.08")])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
@@ -374,14 +374,13 @@ def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confin
     # blockers change no run: original_code.json stays the run's launch evidence apart from them
     assert confined.get(url + "/evidence").json()["stale"] == []
     v = verdict_of(confined, url)
-    keep = lambda x: [(c["target_id"], c["status"], c["blocker_code"]) for c in x["claims"]]  # noqa: E731
-    assert (v["package_status"], v["counts"], keep(v)) == (before["package_status"], before["counts"], keep(before))
-    t2 = claim(v, "T002")
-    assert (t2["blocker_code"], t2["suggested_blocker"]) == ("no_mapping", "not_computed_by_code") and "not reviewed" in t2["reason"]
+    assert v["package_status"] == before["package_status"] == "reproduced_original"
+    assert v["judged_by"] == "Judged by AI" and before["judged_by"] == "Judged by a person"
+    assert claim(v, "T002")["blocker_code"] == "not_computed_by_code"
     assert claim(v)["suggested_blocker"] is None and v["blockers"] == [] and len(v["suggested_blockers"]) == 1
     report(confined, url)
-    html = pkg_a.path("report.html").read_text()  # a model's mapping decides T001: the report leads with the machine-generated verdict,
-    assert "Machine-generated, not reviewed by a person:" in html  # which counts the suggestion: T002 is listed under it, as not reviewed
+    html = pkg_a.path("report.html").read_text()
+    assert "Judged by AI" in html
     group = html[html.index('<h3 id="not-checked">'):]
     group = group[group.index("Not computed by the authors&#39; code"):]
     assert 'id="target-T002"' in group[:group.index("</div>")] and "(suggested by the AI model, not reviewed)" in html
@@ -399,7 +398,7 @@ def test_a_suggested_blocker_changes_no_verdict_until_a_person_accepts_it(confin
     problem(confined.put(url + "/archive"), 409, "report_stale")
     v = verdict_of(confined, url)
     assert (claim(v, "T002")["status"], claim(v, "T002")["blocker_code"]) == ("unverifiable_blocked", "not_computed_by_code")
-    assert claim(v)["status"] == "verified"
+    assert claim(v)["status"] == "verified" and v["judged_by"] == "Judged by a person"
     # an acceptance survives a person's save of the same blocker, but can't be written by hand
     s = confined.get(url + "/original-code").json()
     assert confined.put(url + "/original-code", json=s).json()["blockers"][0]["accepted_by"] == "LW"

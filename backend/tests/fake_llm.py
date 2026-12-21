@@ -27,7 +27,7 @@ elif "interpretive assessment" in prompt.lower():
     paper_refs = [{"extraction": ref_match.group(1), "id": ref_match.group(2)}] if ref_match else []
     first = tids[0]
     second = tids[1] if len(tids) > 1 else first
-    blocked = "package_status: `blocked`" in prompt or "Track A verdict status: `blocked`" in prompt
+    blocked = "package_status: `blocked`" in prompt or "Computational verdict status: Blocked" in prompt
     out = {
         "overall_assessment": "unassessable_blocked" if blocked else "conclusions_supported_with_caveats",
         "executive_summary": (

@@ -213,7 +213,7 @@ def test_outcomes_verify_only_the_established_answer(confined, pkg_a, tmp_path):
 def test_a_two_label_mapping_run_before_the_check_credits_nothing(confined, pkg_a, tmp_path, monkeypatch):
     """A three-answer target mapped with when_true/when_false and run before such mappings were refused: the run's records hold
     "not significant" for a significant positive effect, the paper's answer. Package validation now reports the mapping, so the
-    verdict, the preliminary verdict and the report credit nothing until it is replaced."""
+    verdict and the report credit nothing until it is replaced."""
     checked = original_code.option_errors
     monkeypatch.setattr(original_code, "option_errors", lambda x, options: [])  # as before the check
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv=CSV)}, entrypoints=[py()],
@@ -229,8 +229,7 @@ def test_a_two_label_mapping_run_before_the_check_credits_nothing(confined, pkg_
     v = verdict_of(confined, url)
     assert v["package_status"] == "stale_or_invalid"
     assert (claim(v)["status"], claim(v)["blocker_code"]) == ("unverifiable_blocked", "stale_or_invalid")
-    p = confined.get(url + "/verdict/provisional").json()
-    assert claim(p)["status"] == "unverifiable_blocked" and p["counts"].get("verified", 0) == 0
+    assert v["judged_by"] is None and v["counts"].get("verified", 0) == 0
     errors = [e["message"] for e in confined.get(url + "/validation").json()["errors"]]
     assert any("can only decide between two answers" in e for e in errors)
     # the report's comparison counts the published "not significant" as missing, not as the paper's answer

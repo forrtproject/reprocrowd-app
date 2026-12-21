@@ -17,7 +17,8 @@ from markupsafe import Markup
 from .schemas.badges import Badge, BadgeKind, BadgeLevel
 from .schemas.comparison import Comparison
 from .schemas.descriptive import Descriptive
-from .schemas.original_code import PackageVerdict, ProvisionalVerdict
+from .schemas.original_code import PackageVerdict
+from .verdict import headline
 
 LEVEL_LABEL: dict[str, str] = {"earned": "Earned", "partial": "Partial", "not_earned": "Not earned", "not_assessed": "Not assessed"}
 KIND_LABEL: dict[str, str] = {"computational": "Computational reproducibility", "descriptive": "Descriptive reproducibility",
@@ -28,36 +29,14 @@ def _n(k: int, one: str, many: str | None = None) -> str:
     return f"{k} {one if k == 1 else (many or one + 's')}"
 
 
-def shown_verdict(v: PackageVerdict, prov: ProvisionalVerdict | None) -> PackageVerdict | ProvisionalVerdict:
-    """The verdict a report leads with: the machine-generated one while a model's unreviewed work decides some result."""
-    return prov if prov is not None and prov.machine_confirmed else v
-
-
-def computational(v: PackageVerdict, prov: ProvisionalVerdict | None) -> Badge:
-    shown = shown_verdict(v, prov)
-    s, k = shown.package_status, shown.counts
+def computational(v: PackageVerdict) -> Badge:
+    s = v.package_status
     level: BadgeLevel = ("earned" if s.startswith("reproduced_") else "partial" if s == "partial_reproduction"
                          else "not_earned" if s == "failed_reproduction" else "not_assessed")
-    if not shown.total_targets:
-        line = "No results reported in the paper were selected for checking."
-    elif s == "blocked":
-        line = "Blockers prevented checking any of the paper's results."
-    elif s == "stale_or_invalid":
-        line = "The run or the package changed since the verdict; run the code and regenerate the report."
-    else:
-        ok = k.get("verified", 0) + k.get("verified_within_rounding", 0)
-        parts = [f"{ok} of {shown.total_targets} selected results reproduced"]
-        if k.get("failed_verification"):
-            parts.append(f"{k['failed_verification']} did not")
-        if k.get("different_specification"):
-            parts.append(f"{k['different_specification']} computed differently from the paper")
-        if k.get("unverifiable_blocked"):
-            parts.append(f"{k['unverifiable_blocked']} could not be checked")
-        line = ", ".join(parts) + "."
-        if s == "inconclusive" and shown.reason:  # not assessed, though results reproduced: say why
-            line = f"Inconclusive: {shown.reason.rstrip('.')}. {line[0].upper()}{line[1:]}"
-    machine = shown is prov
-    return Badge(kind="computational", level=level, line=line, machine=machine, certified=v.package_status if machine else None)
+    line = headline(v)
+    if level == "not_assessed":
+        line += f". {v.reason}"
+    return Badge(kind="computational", level=level, line=line, machine=v.judged_by == "Judged by AI")
 
 
 def recreation(cmp: Comparison | None) -> Badge:

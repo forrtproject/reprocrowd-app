@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field
 from . import jobs
 from .package import Package
 from .schemas.jobs import JobStatus
-from .schemas.original_code import PackageStatus
+from .schemas.original_code import PackageStatus, PackageVerdict
+from .verdict import headline
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ class PackageActivity(BaseModel):
     runs_unreadable: bool = Field(default=False, description="some job records couldn't be read, so a later run may be missing from last_run")
     compared: ComparedCounts | None = Field(default=None, description="from the recorded comparison.json; None without one")
     verdict: PackageStatus | None = Field(default=None, description="original-code packages: package_status of the recorded verdict.json, as of the last report")
+    verdict_headline: str | None = None
     report_at: datetime | None = Field(default=None, description="when the report's results were recorded (comparison.json or verdict.json, "
                                        "written with it; report.html alone is rewritten when opt-in sections change); None without a report")
     deposit: LatestDeposit | None = Field(default=None, description="the most significant live Zenodo deposit: published on zenodo.org, else a zenodo.org draft, "
@@ -76,8 +78,11 @@ def activity(pkg: Package) -> PackageActivity:
             log.warning("could not read comparison.json of %s", pkg.root, exc_info=True)
     if verdict_rec := _recorded(m, "verdict.json"):
         try:
-            status = pkg.read_json("verdict.json").get("package_status")
+            recorded = pkg.read_json("verdict.json")
+            status = recorded.get("package_status")
             out.verdict = status if status in get_args(PackageStatus) else None
+            if recorded.get("policy") == "reprocrowd-verdict/3":
+                out.verdict_headline = headline(PackageVerdict.model_validate(recorded))
         except Exception:
             log.warning("could not read verdict.json of %s", pkg.root, exc_info=True)
     if (report := _recorded(m, "report.html")) and pkg.path("report.html").is_file():

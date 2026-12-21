@@ -1,4 +1,4 @@
-"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/2``).
+"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/3``).
 
 Independent of the exploratory comparison: it compares again, strictly (reported rounding, no tolerance), and takes everything
 else from the backend's own records of the latest run. ``decide_claim`` and ``decide_package`` hold the two decision tables as
@@ -28,18 +28,16 @@ from .schemas.curation import Target
 from .schemas.evidence import ExecutionEvidence
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
-from .schemas.original_code import (COMPOUND_KINDS, RUNNER_SUFFIXES, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
-                                    Confirmation, ExtractionMapping, FigureAttestation, MatchBasis, OriginalCodeSpec, PackageStatus, PackageVerdict,
-                                    ProvisionalClaim, ProvisionalVerdict, TableCellsSelector, VerdictBasis, console_artifacts)
+from .schemas.original_code import (RUNNER_SUFFIXES, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
+                                    Judgement, FigureAttestation, MatchBasis, OriginalCodeSpec, PackageStatus, PackageVerdict,
+                                    TableCellsSelector, VerdictBasis, console_artifacts)
 from .validation import Issue, validate_package
 
 FILE = "verdict.json"
 RESOURCE = "verdict"
 #: Resources the report step writes itself: out of date or damaged copies don't invalidate what they are computed from.
-GENERATED = {"report", "comparison", RESOURCE, "provisional", "execution-evidence", "evidence-log", "interpretation", "descriptive",
+GENERATED = {"report", "comparison", RESOURCE, "execution-evidence", "evidence-log", "interpretation", "descriptive",
              "other-track"}
-PROVISIONAL_FILE = "provisional.json"
-PROVISIONAL_RESOURCE = "provisional"
 STATUSES: tuple[ClaimStatus, ...] = get_args(ClaimStatus)
 STATUS_LABEL: dict[str, str] = {
     "verified": "✓ verified", "verified_within_rounding": "✓ verified within rounding", "different_specification": "≠ different specification",
@@ -51,7 +49,6 @@ PACKAGE_LABEL: dict[str, str] = {
     "reproduced_with_translation_and_approved_changes": "Reproduced (approved translation, and approved changes that may affect results)",
     "partial_reproduction": "Partially reproduced", "blocked": "Blocked", "failed_reproduction": "Did not reproduce", "inconclusive": "Inconclusive",
     "stale_or_invalid": "Stale or invalid"}
-NOT_REPRODUCED = "did not reproduce in this environment"
 #: Blockers a person declares because the code can't show it; the others follow from the inputs and the run.
 DECLARABLE = {"private_data", "license_restricted", "missing_input", "inaccessible_output", "not_computed_by_code"}
 _STRICT = CompareSettings(rounding="reported", threshold=0)
@@ -173,10 +170,7 @@ class PackageFacts:
     failed: int = 0
     blocked: int = 0
     has_run: bool = True
-    confined: bool | None = True
-    determinism: str | None = "identical"
     compat: bool = False  # a verified claim rests on a compatibility patch
-    other_provenance: bool = False  # a verified claim has no usable provenance
     translated: bool = False  # a verified claim rests on an approved translation
     changed: bool = False  # a verified claim rests on an approved patch that may change the output
     incomplete: str | None = None
@@ -190,37 +184,40 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
         return "blocked", f.no_code
     if f.total > 0 and f.blocked == f.total:
         return "blocked", "Every reported result is blocked; none of the authors' results could be computed."
-    noun = "reported result" if f.total == 1 else "reported results"
-    every = "The reported result" if f.total == 1 else f"All {f.total} reported results"
-    if f.failed:
-        return "failed_reproduction", f"{f.failed} of {f.total} {noun} {NOT_REPRODUCED}."
-    ok = f.verified + f.rounded
-    if f.total == 0:
+    if not f.total:
         return "inconclusive", "There are no reported results to check."
     if not f.has_run:
         return "inconclusive", "The authors' code has not been run."
     if f.incomplete:
         return "inconclusive", f.incomplete
-    if f.confined is not True:
-        return "inconclusive", "Unconfined execution: results are shown, but reproduction cannot be certified without an OS sandbox."
-    if f.determinism != "identical":
-        return "inconclusive", "Two independent runs with identical results are required" + (
-            f"; the repeat check status is {f.determinism}." if f.determinism else "; the code was run only once.")
-    if not ok:
-        return "inconclusive", "No target could be verified."
-    if f.other_provenance:
-        return "inconclusive", "The provenance of a verified target is not established."
-    if ok == f.total and f.translated and f.changed:
-        return ("reproduced_with_translation_and_approved_changes",
-                f"{every} verified, with an approved translation and approved changes that may affect results.")
-    if ok == f.total and f.translated:
-        return "reproduced_with_translation", f"{every} verified, with an approved translation of the authors' code."
-    if ok == f.total and f.changed:
-        return "reproduced_with_approved_changes", f"{every} verified, with approved changes to the code that may affect results."
-    if ok == f.total:
-        return (("reproduced_with_technical_adaptations", f"{every} verified, with technical adaptations only.") if f.compat
-                else ("reproduced_original", f"{every} verified with the authors' unmodified code."))
-    return "partial_reproduction", f"{ok} of {f.total} {noun} verified; the rest could not be verified."
+    ok = f.verified + f.rounded
+    if not ok and not f.failed:
+        return "inconclusive", "No result could be compared."
+    if f.failed > ok:
+        return "failed_reproduction", "Fewer than half of the checked results reproduced."
+    if f.failed:
+        return "partial_reproduction", "At least half of the checked results reproduced."
+    reason = "All checked results reproduced."
+    if f.translated and f.changed:
+        return "reproduced_with_translation_and_approved_changes", reason
+    if f.translated:
+        return "reproduced_with_translation", reason
+    if f.changed:
+        return "reproduced_with_approved_changes", reason
+    return ("reproduced_with_technical_adaptations" if f.compat else "reproduced_original"), reason
+
+
+def headline(v: PackageVerdict) -> str:
+    k = v.counts
+    ok = k["verified"] + k["verified_within_rounding"]
+    failed = k["failed_verification"]
+    parts = [PACKAGE_LABEL[v.package_status], v.judged_by, f"{ok} of {ok + failed} checked results reproduced",
+             f"{failed} did not reproduce", f"{v.total_targets - ok - failed} not checked"]
+    if k["different_specification"]:
+        parts[-1] += f" (including {k['different_specification']} computed differently)"
+    if v.confined is False:
+        parts.append("No OS sandbox")
+    return " · ".join(p for p in parts if p)
 
 
 # ---------- match basis ----------
@@ -269,7 +266,7 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
     missing = wrong = False
     for i, row in enumerate(cells):
         for j, cell in enumerate(row):
-            if cell.status == "not_produced":  # declared in the mapping, which a person confirms; disclosed, not counted
+            if cell.status == "not_produced":  # declared in the mapping and disclosed separately
                 continue
             missing |= cell.status in ("missing", "unparsable")
             wrong |= cell.status in ("deviation", "within")
@@ -524,18 +521,6 @@ class _Context:
     spec_changing_patch_ids: set[str]
     output_changing_patch_ids: set[str]
     table_layouts: dict[str, TableCellsSelector]
-    #: The provisional layer: a model's unconfirmed mappings count as confirmed, the assistant's suggested blockers as accepted.
-    machine: bool = False
-
-
-def _awaits_confirmation(m: ExtractionMapping) -> bool:
-    """A person must confirm this mapping before the official verdict counts it."""
-    return (m.kind in COMPOUND_KINDS or m.author == "llm" or m.outputs_seen) and not (m.confirmed_by or "").strip()
-
-
-def _machine_mapping(c: _Context, m: ExtractionMapping | None) -> bool:
-    """In the provisional layer, the model's mapping counts though no person confirmed it."""
-    return c.machine and m is not None and m.author == "llm" and _awaits_confirmation(m)
 
 
 def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[tuple[str, str], bool] | None:
@@ -563,8 +548,7 @@ def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[tuple[s
 
 
 def _unverified(c: _Context, t: Target) -> tuple[tuple[str, str] | None, bool]:
-    """Why the claim stops at tier 3 (None if it doesn't), and whether it got past the confirmation step: its mapping was run,
-    extracted as mapped and confirmed (or, provisionally, counted), so that the mapping decides the claim."""
+    """Why the claim stops at tier 3, and whether its mapping decided the claim."""
     m = next((x for x in c.spec.mappings if x.target_id == t.id), None) if c.spec else None
     if c.spec is None:
         return ("not_configured", "The authors' code is not configured."), False
@@ -592,17 +576,11 @@ def _unverified(c: _Context, t: Target) -> tuple[tuple[str, str] | None, bool]:
     fingerprint = original_code.mapping_fingerprint(m)
     if not (m.mapping_fingerprint == x["mapping_fingerprint"] == fingerprint) or m.target_freeze_sha256 != c.frozen_sha:
         return ("unverified_extraction", "The mapping is not the one the run used for these targets."), False
-    if _machine_mapping(c, m):
-        pass  # provisional: counted as if confirmed, and labelled machine-confirmed
-    elif m.kind in COMPOUND_KINDS and not (m.confirmed_by or "").strip():
-        return ("unconfirmed_mapping", "A reviewer must confirm how the extracted values support this target."), False
-    elif (m.author == "llm" or m.outputs_seen) and not (m.confirmed_by or "").strip():
-        return ("unconfirmed_mapping", "The mapping was written by a model or with the outputs visible, and no one has confirmed it."), False
     return _unverified_value(c, t), True
 
 
 def _unverified_value(c: _Context, t: Target) -> tuple[str, str] | None:
-    """Why the confirmed mapping's value can't be compared (tier 3), if it can't."""
+    """Why the mapping's value can't be compared (tier 3), if it can't."""
     row, out = c.rows.get(t.id), c.outputs.get(t.id)
     if t.type == "table" and row is not None and out is not None and row.status == "missing" and row.cells and nothing_compared(row.cells):
         return "missing", NOTHING_COMPARED
@@ -619,18 +597,12 @@ def _unverified_value(c: _Context, t: Target) -> tuple[str, str] | None:
     return None
 
 
-#: Who stands behind a claim's provisional status, and the model's work it counted (its mapping or suggested blocker), if any.
-Counted = tuple[Confirmation | None, ExtractionMapping | Blocker | None]
-
-
-def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, Decision, Counted]:
-    """The claim's verdict, its decision, and (for the provisional layer) who stands behind it: only a mapping, exclusion or
-    blocker that decided the claim, never one the claim stopped short of (an invalid package, a failed run or extraction, a
-    copied file, a stale or unconfirmed mapping)."""
+def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, Decision, Blocker | None]:
+    """The decision and any AI suggestion it used."""
     base: dict[str, Any] = {"target_id": t.id, "external_id": t.external_id, "type": t.type}
     if invalid:
         d = decide_claim(ClaimFacts(invalid=invalid))
-        return ClaimVerdict(**base, status=d.status, reason=d.reason, blocker_code=d.code), d, (None, None)
+        return ClaimVerdict(**base, status=d.status, reason=d.reason, blocker_code=d.code), d, None
     m = next((x for x in c.spec.mappings if x.target_id == t.id), None) if c.spec else None
     entrypoints = {m.entrypoint} if m else {e.id for e in c.spec.entrypoints if t.id in e.produces_targets} if c.spec else set()
     x, row, out = c.extractions.get(t.id), c.rows.get(t.id), c.outputs.get(t.id)
@@ -640,9 +612,9 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     found_blocker, suggested = _blocker_for(c, t, entrypoints), None
     blocker, declared = found_blocker or (None, False)
     # a suggestion never overrides a mapping: it could hide a claim the mapping shows failing
-    if blocker is None and c.machine and m is None and (suggested := _suggestion(c, t, entrypoints, declarable=True)):
+    if blocker is None and m is None and (suggested := _suggestion(c, t, entrypoints, declarable=True)):
         blocker = (suggested.code, public_text(c.pkg, suggested.detail))
-    unverified, confirmed = _unverified(c, t)
+    unverified, mapped = _unverified(c, t)
     facts = ClaimFacts(blocker=blocker, unverified=unverified, provenance=provenance,
                        spec_changing_patch=spec_changing,
                        shipped_intermediate=bool(m and m.uses_shipped_intermediate),
@@ -680,16 +652,17 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
         reason = f"{reason} Derived from the authors' output: {derivation}."
     if suggestion:
         reason = f"{reason} Suggested by the assistant, not reviewed: {suggestion.code} ({public_text(c.pkg, suggestion.detail)})."
-    counted: Counted = (None, None)
-    if d.tier == 2:  # a blocker decided it: the assistant's suggestion, a person's declaration, or the backend's finding (nobody's)
-        counted = ("machine", suggested) if suggested else ("person", None) if declared else (None, None)
-    elif m is not None and confirmed and d.code != "figure_pending_visual":  # a figure awaits a person's attestation
-        counted = ("machine", m) if _machine_mapping(c, m) else ("person", None)
+    judge: Judgement | None = None
+    if d.tier == 2:
+        judge = "Judged by AI" if suggested else "Judged by a person" if declared else None
+    elif m and mapped and d.code != "figure_pending_visual":
+        unreviewed = m.author == "llm" and not (m.confirmed_by or "").strip()
+        judge = "Judged by AI" if unreviewed and not attestation else "Judged by a person"
     return ClaimVerdict(**base, status=d.status, reason=reason, match_basis=d.basis, bound_satisfied=bound and d.basis is not None, provenance=provenance,
                         entrypoint=m.entrypoint if m else None, artifact_relpath=m.artifact_relpath if m else None,
                         artifact_sha256=x["artifact_sha256"] if x else None, copied_from_workspace=bool(x and x["copied_from_workspace"]),
                         blocker_code=d.code, observed_raw=observed, deviation=row.deviation if row else None, derivation=derivation,
-                        suggested_blocker=suggestion.code if suggestion else None, figure_attestation=attestation), d, counted
+                        suggested_blocker=suggestion.code if suggestion else None, figure_attestation=attestation, judged_by=judge), d, suggested
 
 
 def _derivation(m, x: dict[str, Any] | None) -> str | None:
@@ -705,8 +678,7 @@ def _derivation(m, x: dict[str, Any] | None) -> str | None:
 
 
 def _suggestion(c: _Context, t: Target, entrypoints: set[str], *, declarable: bool = False) -> Blocker | None:
-    """An assistant's suggested blocker that covers the claim. Officially only disclosed: it changes no tier. ``declarable``: only
-    one a person could declare, as the provisional layer counts it."""
+    """A suggestion covering the claim, optionally restricted to declarable blockers."""
     for b in c.spec.suggested_blockers if c.spec else []:
         if (b.code in DECLARABLE or not declarable) and _declared_covers(b, t.id, _upstream(c.spec, entrypoints)):
             return b
@@ -739,12 +711,6 @@ def _incomplete(spec: OriginalCodeSpec, job: Job, runs: list[dict[str, Any]]) ->
 
 
 def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdict:
-    return _compute(pkg, ev)[0]
-
-
-def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool = False
-             ) -> tuple[PackageVerdict, list[Counted]]:
-    """The verdict, and who stands behind each claim and what of the model's work it counted. ``machine``: the provisional layer."""
     problem = _validation_problem(pkg)
     bad: list[str] = []
     frozen: ResultsSchema | None = _read(lambda: load_frozen(pkg), bad)
@@ -797,51 +763,46 @@ def _compute(pkg: Package, ev: ExecutionEvidence | None = None, *, machine: bool
     if problem is None and run is not None and spec is not None:
         blockers += _run_blockers(pkg, spec, records)
     c = _Context(pkg, spec, target_set_sha256(targets) if frozen else None, run, no_code, records, extractions, rows, outputs,
-                 attested.figures if attested else [], spec_changing_patch_ids, output_changing_patch_ids, layouts, machine)
+                 attested.figures if attested else [], spec_changing_patch_ids, output_changing_patch_ids, layouts)
     decided = [_claim(c, t, problem) for t in targets]
     claims = [v for v, _, _ in decided]
+    ai_blockers = []
+    for _, _, suggestion in decided:
+        if suggestion and (safe := suggestion.model_copy(update={"detail": public_text(pkg, suggestion.detail)})) not in ai_blockers:
+            ai_blockers.append(safe)
+    judges = {v.judged_by for v in claims}
+    judge = "Judged by AI" if "Judged by AI" in judges else "Judged by a person" if "Judged by a person" in judges else None
+    if problem is None and result and result.claim_determinism:
+        by_target = {v.target_id: v for v in claims}
+        for diff in result.claim_determinism.differences:
+            if diff.target in by_target:
+                v = by_target[diff.target]
+                if diff.kind == "file_changed":
+                    note = "Figure file bytes differed between runs. Visual equivalence was not tested automatically."
+                elif diff.kind == "missing_in_run":
+                    note = "Extraction succeeded in only one run."
+                elif diff.detail == "Extracted copied_from_workspace changed.":
+                    note = "Only one run copied the supplied output."
+                else:
+                    note = "The extracted result differed between runs. The comparison uses the latest run."
+                if not v.repeat_note or note not in v.repeat_note:
+                    v.repeat_note = f"{v.repeat_note} {note}" if v.repeat_note else note
     count = Counter(v.status for v in claims)
     good = [v for v in claims if v.status in ("verified", "verified_within_rounding")]
     determinism = result.claim_determinism.status if problem is None and result and result.claim_determinism else None
     status, reason = decide_package(PackageFacts(
         problem=problem, no_code=no_code_reason, total=len(claims), verified=count["verified"], rounded=count["verified_within_rounding"],
         different=count["different_specification"], unverifiable=count["unverifiable_blocked"], failed=count["failed_verification"],
-        blocked=sum(d.tier == 2 for _, d, _ in decided), has_run=run is not None, confined=confined, determinism=determinism,
-        compat=any(v.provenance == "technical_adaptation" for v in good), other_provenance=any(v.provenance not in _VALID_PROVENANCE for v in good),
+        blocked=sum(d.tier == 2 for _, d, _ in decided), has_run=run is not None,
+        compat=any(v.provenance == "technical_adaptation" for v in good),
         incomplete=incomplete, translated=any(v.provenance in _TRANSLATED for v in good), changed=any(v.provenance in _CHANGED for v in good)))
     return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
                           disabled_targets=frozen.disabled_targets if frozen else [], counts={s: count[s] for s in STATUSES},
                           figures_pending_visual=sum(v.blocker_code == "figure_pending_visual" for v in claims),
                           provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers,
                           suggested_blockers=[b.model_copy(update={"detail": public_text(pkg, b.detail)}) for b in spec.suggested_blockers] if spec else [],
-                          confined=confined,
-                          claim_determinism_status=determinism, claims=claims), [x for _, _, x in decided]
-
-
-def provisional(pkg: Package, official: PackageVerdict | None = None) -> ProvisionalVerdict:
-    """The preliminary, machine-confirmed layer next to the official verdict (``official``, if just computed), as the package is
-    now. Writes nothing."""
-    with pkg.locked():
-        return _provisional(pkg, official)
-
-
-def _provisional(pkg: Package, official: PackageVerdict | None = None) -> ProvisionalVerdict:
-    official = official or _evaluate(pkg)
-    v, decided = _compute(pkg, machine=True)
-    confirmations = [x for x, _ in decided]
-    claims = [ProvisionalClaim(**c.model_dump(), confirmation=x) for c, x in zip(v.claims, confirmations)]
-    # only the model's work a claim counted: not what a stale package, a failed run or extraction, or a mapping left unused
-    mappings = [w for _, w in decided if isinstance(w, ExtractionMapping)]
-    exclusions = [m.target_id for m in mappings if m.kind == "table_cells" and TableCellsSelector.model_validate(m.selector).not_produced]
-    blockers: list[Blocker] = []
-    for _, w in decided:
-        if isinstance(w, Blocker) and (b := w.model_copy(update={"detail": public_text(pkg, w.detail)})) not in blockers:
-            blockers.append(b)  # once, though it covers several claims
-    return ProvisionalVerdict(package_status=v.package_status, reason=v.reason, official_status=official.package_status, basis=official.basis,
-                              total_targets=v.total_targets, counts=v.counts, machine_confirmed=confirmations.count("machine"),
-                              person_confirmed=confirmations.count("person"), machine_mappings=[m.target_id for m in mappings],
-                              machine_exclusions=exclusions, machine_blockers=blockers,
-                              claims=claims)
+                          confined=confined, run_complete=run is not None and not problem and incomplete is None,
+                          judged_by=judge, ai_blockers=ai_blockers, claim_determinism_status=determinism, claims=claims)
 
 
 def strict_table_rows(pkg: Package, targets: list[Target], spec: OriginalCodeSpec | None) -> dict[str, CompareRow]:
@@ -867,29 +828,7 @@ def recorded(pkg: Package) -> PackageVerdict | None:
 
 def summary(v: PackageVerdict) -> dict[str, Any]:
     return {"policy": v.policy, "package_status": v.package_status, "reason": v.reason, "total_targets": v.total_targets, "counts": dict(v.counts),
-            "figures_pending_visual": v.figures_pending_visual}
-
-
-def require_current_provisional(pkg: Package, official: PackageVerdict) -> ProvisionalVerdict | None:
-    """The preliminary verdict recorded with the report (None if there is none, as for a report made before it existed), if
-    the package still gives the same one next to ``official``; anything else, a recorded one gone missing included, is
-    ``report_stale``."""
-    stale = conflict("report_stale", f"{PROVISIONAL_FILE} isn't the preliminary verdict of the current report; regenerate the report and archive")
-    if not pkg.path(PROVISIONAL_FILE).is_file():
-        if pkg.load().get(PROVISIONAL_RESOURCE):
-            raise stale
-        return None
-    try:
-        saved = ProvisionalVerdict.model_validate(pkg.read_json(PROVISIONAL_FILE))
-    except ValueError:
-        raise stale
-    if not same_basis(saved.basis, official.basis):
-        raise stale
-    with pkg.locked():
-        live = _provisional(pkg, official)
-    if live.model_dump(exclude={"basis"}) != saved.model_dump(exclude={"basis"}):
-        raise stale
-    return saved
+            "figures_pending_visual": v.figures_pending_visual, "judged_by": v.judged_by, "confined": v.confined, "headline": headline(v)}
 
 
 def require_current(pkg: Package, ev: ExecutionEvidence) -> PackageVerdict:

@@ -6,16 +6,6 @@
     "Badge": {
       "additionalProperties": false,
       "description": "One check's badge. The award rules are provisional (see docs/contracts.md); a badge is never a certificate.",
-      "if": {
-        "properties": {
-          "certified": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "certified"
-        ]
-      },
       "properties": {
         "kind": {
           "description": "computational: the authors' code reproduces the paper's results; descriptive: the paper describes what the code does (advisory, machine-assessed); recreation: an analysis rebuilt from the paper reproduces them",
@@ -46,31 +36,6 @@
           "description": "rests on an AI model's work that no person has reviewed",
           "title": "Machine",
           "type": "boolean"
-        },
-        "certified": {
-          "anyOf": [
-            {
-              "enum": [
-                "reproduced_original",
-                "reproduced_with_technical_adaptations",
-                "reproduced_with_translation",
-                "reproduced_with_approved_changes",
-                "reproduced_with_translation_and_approved_changes",
-                "partial_reproduction",
-                "blocked",
-                "failed_reproduction",
-                "inconclusive",
-                "stale_or_invalid"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "computational, while machine-generated: the status of the certified verdict (verdict.json), which stands until a person reviews the model's work",
-          "title": "Certified"
         }
       },
       "required": [
@@ -79,16 +44,6 @@
         "line",
         "machine"
       ],
-      "then": {
-        "properties": {
-          "kind": {
-            "const": "computational"
-          },
-          "machine": {
-            "const": true
-          }
-        }
-      },
       "title": "Badge",
       "type": "object"
     }
@@ -121,8 +76,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "1",
-      "default": "1",
+      "const": "2",
+      "default": "2",
       "title": "Schema Version",
       "type": "string"
     },

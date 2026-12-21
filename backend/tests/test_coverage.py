@@ -187,7 +187,7 @@ def headline(html: str) -> str:
 
 @pytest.mark.parametrize("second", ["confirmed", "unmapped", "unconfirmed"])
 def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_path, second):
-    complete = second == "confirmed"
+    complete = second != "unmapped"
     url = f"/v1/packages/{pkg_a.id}"
     for t in (target("42"), target("7")):
         assert confined.post(url + "/targets", json=t).status_code == 201
@@ -219,12 +219,9 @@ def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_
     assert "<b>run1</b>: shown the whole of <code>ex-gone</code>" in s
     if complete:
         assert "None: every selected result was checked." in s
-    elif second == "unmapped":
+    else:
         assert "<h4>Could not be computed (1)</h4>" in s and "Awaiting a person" not in s
         assert 'Not located in the code&#39;s output (1): <a href="#target-T002">T002</a>' in s and 'href="#not-checked"' in s
-    else:
-        assert "<h4>Awaiting a person (1)</h4>" in s and "Could not be computed" not in s
-        assert 'awaiting a person&#39;s review (1): <a href="#target-T002">T002</a>' in s
     anchors_resolve(html)
 
     archived = confined.put(url + "/archive")
@@ -346,20 +343,6 @@ def test_one_rule_says_why_an_item_is_left_out():
     assert left_out_reason(run, entry) == "robustness check"  # the run gave none
     assert left_out_reason(NS(disabled=True, disabled_reason="wrong section"), entry) == "wrong section"
     assert left_out_reason(NS(disabled=False, disabled_reason="old"), NS(disabled=False, disabled_reason=None)) is None
-
-
-def test_a_suggestion_counts_as_awaiting_a_person_only_where_it_would_decide():
-    from types import SimpleNamespace as NS
-    from reprocrowd import coverage
-    from reprocrowd.schemas.exports import ResultsSchema
-
-    frozen = ResultsSchema.model_construct(results=[], selection=None, disabled_targets=[])
-    claim = lambda tid, code: NS(target_id=tid, status="unverifiable_blocked", blocker_code=code, suggested_blocker="private_data")
-    c = coverage.build(frozen, None, NS(claims=[claim("T001", "no_mapping"), claim("T002", "entrypoint_failed")]))
-    assert [g.key for g in c.awaiting_person] == ["suggested_blocker"] and [g.key for g in c.not_computed] == ["entrypoint_failed"]
-    undeclarable = NS(target_id="T003", status="unverifiable_blocked", blocker_code="no_mapping", suggested_blocker="missing_dependency")
-    c = coverage.build(frozen, None, NS(claims=[undeclarable]))  # a person can't accept it: the claim stays unmapped
-    assert c.awaiting_person == [] and [g.key for g in c.not_computed] == ["no_mapping"]
 
 
 def test_table_cells_count_as_the_comparison_counts_them():

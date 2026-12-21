@@ -398,14 +398,11 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
     v = p.verdict
     if v:
         based = "running the authors' own code."
-        counts = "; ".join(f"{n} {k.replace('_', ' ')}" for k, n in v.counts.items() if n) or "none"
-        noun = "target" if v.total_targets == 1 else "targets"
-        label = verdict_rules.PACKAGE_LABEL.get(v.package_status, v.package_status)
-        outcome = (f"<p><b>Verdict ({escape(v.policy)}):</b> {escape(label)} (<code>{escape(v.package_status)}</code>). "
-                   f"{escape(v.reason)} Of {v.total_targets} {noun}: {escape(counts)}. Not a certificate of the study's validity.</p>")
+        outcome = (f"<p><b>Computational verdict ({escape(v.policy)})</b> {escape(verdict_rules.headline(v))} "
+                   f"(<code>{escape(v.package_status)}</code>). {escape(v.reason)}</p>")
         holds = ("frozen targets, entrypoints (<code>original_code.json</code>), any disclosed repairs or translations "
-                 "(<code>REPRODUCTION-NOTES.txt</code>) with a patch any reader can apply to the authors' files (<code>repairs/patch.json</code>), outputs, verdict, any preliminary verdict that counts a model's unconfirmed mappings "
-                 "(<code>provisional.json</code>, machine-confirmed and not reviewed by a person), and <code>report.html</code>.")
+                 "(<code>REPRODUCTION-NOTES.txt</code>) with a patch any reader can apply to the authors' files (<code>repairs/patch.json</code>), "
+                 "outputs, <code>verdict.json</code> and <code>report.html</code>.")
     else:
         agent = p.code_origin == "coding_agent_job"
         based = ("rebuilding the analysis from its published data and reported methods." if p.m.reprocrowd.track == "recreation" else

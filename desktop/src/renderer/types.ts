@@ -115,6 +115,7 @@ export interface PackageActivity {
   runs_unreadable?: boolean;
   compared: { matched: number; total: number } | null;
   verdict: PackageStatus | null;
+  verdict_headline: string | null;
   report_at: string | null;
   deposit: { status: "draft" | "published"; sandbox: boolean } | null;
 }
@@ -407,10 +408,8 @@ export interface ReportResult {
   verdict?: string | null;
   package_status?: PackageStatus | null;
   claim_counts?: ClaimCounts | null;
-  provisional?: string | null;
-  provisional_status?: PackageStatus | null;
-  provisional_counts?: ClaimCounts | null;
-  machine_confirmed?: number | null;
+  judged_by?: Judgement | null;
+  headline?: string | null;
   table_cells?: TableCellCounts | null;
   interpretation?: string | null;
   interpretation_stale?: boolean;
@@ -803,7 +802,10 @@ export type ClaimCounts = Record<ClaimStatus, number>;
 export type PackageStatus = "reproduced_original" | "reproduced_with_technical_adaptations" | "reproduced_with_translation" | "reproduced_with_approved_changes" |
   "reproduced_with_translation_and_approved_changes" | "partial_reproduction" |
   "blocked" | "failed_reproduction" | "inconclusive" | "stale_or_invalid";
+export type Judgement = "Judged by AI" | "Judged by a person";
 export interface ClaimVerdict {
+  judged_by: Judgement | null;
+  repeat_note: string | null;
   target_id: string;
   external_id: string | null;
   type: ResultType;
@@ -824,13 +826,16 @@ export interface ClaimVerdict {
   figure_attestation: FigureAttestation | null;
 }
 export interface PackageVerdict {
-  schema_version: "1.0";
-  policy: "reprocrowd-verdict/2";
+  schema_version: "2.0";
+  policy: "reprocrowd-verdict/3";
+  judged_by: Judgement | null;
+  run_complete: boolean;
+  ai_blockers: Blocker[];
   track: "original_code";
   package_status: PackageStatus;
   reason: string;
   basis: {
-    policy: "reprocrowd-verdict/2";
+    policy: "reprocrowd-verdict/3";
     compare_policy: string;
     results_schema_sha256: string | null;
     target_set_sha256: string | null;
@@ -851,28 +856,6 @@ export interface PackageVerdict {
   claim_determinism_status: string | null;
   claims: ClaimVerdict[];
 }
-/** Who stands behind a claim's preliminary status: a person, or a model's unconfirmed work. */
-export type Confirmation = "person" | "machine";
-export interface ProvisionalClaim extends ClaimVerdict { confirmation: Confirmation | null }
-/** provisional.json / GET …/verdict/provisional: preliminary, machine-confirmed; never certified. */
-export interface ProvisionalVerdict {
-  schema_version: "1.0";
-  policy: "reprocrowd-provisional/2";
-  track: "original_code";
-  package_status: PackageStatus;
-  reason: string;
-  official_status: PackageStatus;
-  basis: PackageVerdict["basis"];
-  total_targets: number;
-  counts: ClaimCounts;
-  machine_confirmed: number;
-  person_confirmed: number;
-  machine_mappings: string[];
-  machine_exclusions: string[];
-  machine_blockers: Blocker[];
-  claims: ProvisionalClaim[];
-}
-
 export interface ArchiveInfo {
   path: string; bytes: number; sha256: string; created_at: string; manifest_sha256: string; files: number;
   source_manifest_sha256?: string | null;
@@ -944,6 +927,7 @@ export type AutomationPlace = "inputs" | "targets" | "actions" | "script" | "cod
 export interface AutomationProblem { code: string; detail: string; data: Record<string, unknown>; place: AutomationPlace | null; hint: string | null }
 export interface AutomationOutcome {
   report: string | null; run_job: string | null; run_status: string | null; matched: number | null; reproduced: string | null;
+  judged_by: Judgement | null; headline: string | null;
   package_status: string | null; claim_counts: Record<string, number> | null; figures_pending: string[];
   unmapped: string[]; not_extracted: { target_id: string; entrypoint: string | null; artifact_relpath: string | null }[]; hint: string | null;
 }
@@ -956,7 +940,7 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "1";
+  schema_version: "2";
   mode: AutomationMode;
   status: AutomationStatus;
   stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "setup" | "mappings" | "consent" | "run" | "report" | "done";
@@ -993,7 +977,7 @@ export interface Paper {
     detail: string;
     needs_scripts: boolean;
     coverage?: string | null;
-    badge?: { level: "earned" | "partial" | "not_earned" | "not_assessed"; line: string; machine: boolean; certified?: string | null } | null;
+    badge?: { level: "earned" | "partial" | "not_earned" | "not_assessed"; line: string; machine: boolean } | null;
     evidence?: string | null;
     attempts?: string | null;
   }>;

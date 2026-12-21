@@ -83,9 +83,7 @@ export class LookupMappingsStep implements Step {
     const rows = targets.map((t, i) => {
       const m = mappings.get(t.id);
       const warning = !m ? "Unmapped" : t.incompatible ? "Incompatible output" : !enabled.has(m.entrypoint) ? "Script disabled" :
-        m.uses_shipped_intermediate ? "Shipped intermediate" : m.specification_status === "different" ? "Different specification" :
-        !m.confirmed_by && (m.author === "llm" || m.outputs_seen || ["table_cells", "categorical_predicate", "derived_value"].includes(m.kind)) ?
-          "Needs review" : "";
+        m.uses_shipped_intermediate ? "Shipped intermediate" : m.specification_status === "different" ? "Different specification" : "";
       if (!warning) ready++;
       return `<div class="map-row"><div>
         <div class="card-head"><b>${esc(t.id)}</b><span class="muted small">${esc(t.type)}</span>
@@ -146,7 +144,7 @@ export class LookupMappingsStep implements Step {
       ${m?.uses_shipped_intermediate ? "<b>Uses a shipped intermediate</b>" : ""}
       ${m?.specification_status === "different" ? `<b>Different specification · ${esc(m.specification_note)}</b>` : ""}
       <label>Confirm this selection with your name${advanced ? "" : " (optional)"}<input name="reviewer" autocomplete="off" ${advanced ? "required" : ""}></label>
-      <div class="hint">Model suggestions and selections made with values visible need confirmation to count.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
+      <div class="hint">Unreviewed model selections count as “Judged by AI”. After confirming a mapping, run the code again.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
       <menu><button type="button">Cancel</button><button class="primary" type="submit">${advanced ? "Confirm" : "Save mapping"}</button></menu></form>`);
     const form = $("form", dlg) as HTMLFormElement;
     const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;

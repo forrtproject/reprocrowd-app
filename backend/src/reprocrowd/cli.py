@@ -632,8 +632,7 @@ def codegen(pkg: str, profile: Optional[str] = typer.Option(None, help="agent pr
 @app.command("run")
 def run_cmd(pkg: str, follow_: bool = typer.Option(True, "--follow/--detach", help="print the run log until it ends"),
             runs: int = typer.Option(1, "--runs", min=1, max=2, help="1 (default) or 2 (run twice and check determinism)"),
-            allow_unconfined: bool = typer.Option(False, "--allow-unconfined", help="original code: run without an OS sandbox if there is none; "
-                                                                                    "the verdict is then at most inconclusive")):
+            allow_unconfined: bool = typer.Option(False, "--allow-unconfined", help="Computational: allow a run without an OS sandbox and disclose it in the verdict")):
     """Run the master script with the template's command, or the authors' code (a job), then check outputs/results.json."""
     job = call("POST", f"/packages/{pkg}/jobs", {"type": "run", "runs": runs} | ({"allow_unconfined": True} if allow_unconfined else {}))
     if not follow_:
@@ -865,7 +864,7 @@ def _blocker_line(i: int, b: dict[str, Any]) -> str:
 
 @oc.command("suggested-blockers")
 def original_code_suggested_blockers(pkg: str):
-    """The blockers the assistant suggested. They change no verdict until a person accepts them."""
+    """The assistant's suggested blockers, including those used for unmapped results."""
     review = call("GET", f"/packages/{pkg}/original-code/mappings")
     suggested = (review.get("spec") or {}).get("suggested_blockers") or []
     for i, b in enumerate(suggested):
@@ -981,7 +980,7 @@ def _auto_report(state: dict | None) -> None:
         typer.echo(f"{state['status']} at {state['stage']}: [{p['code']}] {p['detail']}" + (f"\nnext: {p['hint']}" if p.get("hint") else ""), err=True)
     elif state and state["status"] == "completed":
         o = state.get("outcome") or {}
-        typer.echo(f"completed: {o.get('report')}" + (f"; verdict {o['package_status']}" if o.get("package_status") else f"; {o.get('reproduced')} reproduced")
+        typer.echo(f"completed: {o.get('report')}" + (f"; {o['headline']}" if o.get("headline") else f"; {o.get('reproduced')} reproduced")
                    + (f"; figures awaiting visual attestation: {', '.join(o['figures_pending'])}" if o.get("figures_pending") else ""), err=True)
         if o.get("unmapped"):
             typer.echo(f"no mapping: {', '.join(o['unmapped'])}", err=True)
@@ -1307,40 +1306,26 @@ def attempts_rationale(pkg: str, number: int, rationale: str = typer.Option(...,
 
 
 @app.command("verdict")
-def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="the whole verdict"),
-                provisional: bool = typer.Option(False, "--provisional", help="the preliminary, machine-confirmed verdict instead (never certified)")):
-    """Original code: the fail-closed verdict on the package as it is now, and the preliminary machine-confirmed one next to it."""
-    if provisional:
-        p = call("GET", f"/packages/{pkg}/verdict/provisional", timeout=300)
-        if as_json:
-            out(p)
-            return
-        typer.echo(f"PRELIMINARY, machine-confirmed (not certified): {p['package_status']}: {p['reason']}")
-        typer.echo(f"official: {p['official_status']} · {p['machine_confirmed']} machine-confirmed, {p['person_confirmed']} person-confirmed claims")
-        typer.echo("  ".join(f"{k}: {n}/{p['total_targets']}" for k, n in p["counts"].items()))
-        for c in p["claims"]:
-            who = f" ({c['confirmation']}-confirmed)" if c.get("confirmation") else ""
-            typer.echo(f"{c['target_id']:6} {c['status']}{who}  {c['reason']}")
-        return
+def verdict_cmd(pkg: str, as_json: bool = typer.Option(False, "--json", help="the whole verdict")):
+    """Computational verdict with attribution and coverage."""
     v = call("GET", f"/packages/{pkg}/verdict", timeout=300)
     if as_json:
         out(v)
         return
-    typer.echo(f"{v['package_status']}: {v['reason']}")
+    from .schemas.original_code import PackageVerdict
+    from .verdict import headline
+    typer.echo(headline(PackageVerdict.model_validate(v)))
+    typer.echo(v["reason"])
     if v["basis"].get("attempt_job_id"):
         typer.echo(f"run {v['basis']['attempt_job_id']}")
     typer.echo("  ".join(f"{k}: {n}/{v['total_targets']}" for k, n in v["counts"].items()))
     for c in v["claims"]:
         basis = f" [{c['match_basis']}]" if c.get("match_basis") else ""
-        typer.echo(f"{c['target_id']:6} {c['status']}{basis}  {c['reason']}")
+        typer.echo(" · ".join(filter(None, [f"{c['target_id']:6} {c['status']}{basis}", c.get("judged_by"), c.get("blocker_code"), c["reason"], c.get("repeat_note")])))
     for b in v["blockers"]:
         typer.echo(f"blocker {b['code']} ({b['origin']}): {b['detail']}")
     for b in v.get("suggested_blockers") or []:
         typer.echo(f"suggested, not accepted: {b['code']}: {b['detail']}")
-    if any(c["blocker_code"] == "unconfirmed_mapping" for c in v["claims"]) or v.get("suggested_blockers"):
-        p = call("GET", f"/packages/{pkg}/verdict/provisional", timeout=300)
-        typer.echo(f"preliminary, machine-confirmed (not certified): {p['package_status']} · "
-                   + "  ".join(f"{k}: {n}" for k, n in p["counts"].items()) + f" · {p['machine_confirmed']} machine-confirmed (rc verdict --provisional)")
 
 
 @app.command("coordinates")

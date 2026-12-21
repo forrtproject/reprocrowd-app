@@ -30,7 +30,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
-from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, ProvisionalVerdict, RepairPatch, RepairsFile
+from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile
 from .. import attempts, attestations, automation, evidence, extractor, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import resolve_effort, resolve_model, settings
@@ -1244,24 +1244,12 @@ def get_evidence(pkg: Pkg):
 
 
 @api.get("/packages/{pkg}/verdict", tags=["original-code"], response_model=PackageVerdict, summary="The verdict on an original-code package, as it is now",
-         description="Policy `reprocrowd-verdict/2`: every target's status from the latest run of the authors' code, and the package's. Always "
+         description="Policy `reprocrowd-verdict/3`: every target's status from the latest run of the authors' code, and the package's. Always "
                      "compares strictly (reported rounding, no tolerance). `PUT …/report` writes it to `verdict.json`.",
          responses=errors("track_mismatch"))
 def get_verdict(pkg: Pkg):
     original_code.require_track(pkg)
     return verdict.evaluate(pkg)
-
-
-@api.get("/packages/{pkg}/verdict/provisional", tags=["original-code"], response_model=ProvisionalVerdict,
-         summary="The preliminary, machine-confirmed verdict, next to the official one",
-         description="Policy `reprocrowd-provisional/2`: computed by the same code as the verdict, but a model's mappings no person has "
-                     "confirmed (with their table exclusions) count as confirmed and the assistant's suggested blockers as accepted. Each "
-                     "claim says whether a person or a model stands behind it (`confirmation`). Never certified: it changes nothing in "
-                     "`verdict.json`; `PUT …/report` writes it to `provisional.json`, which the shareable ZIP and submissions carry, labelled as machine-confirmed.",
-         responses=errors("track_mismatch"))
-def get_provisional_verdict(pkg: Pkg):
-    original_code.require_track(pkg)
-    return verdict.provisional(pkg)
 
 
 # ---------- figure attestations (before the figure crops: …/figures/attestations is not a crop) ----------

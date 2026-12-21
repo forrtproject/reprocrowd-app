@@ -282,7 +282,7 @@ function statusLine(p: LibraryEntry): string {
   const facts = [
     run ? `Last run ${RUN_ENDED[run.status] ?? run.status} ${day(run.at)}` : a.runs_unreadable ? "" : "Never run in ReproCrowd",
     a.runs_unreadable ? `<span class="warn-inline" title="A job record in the package's jobs folder couldn't be read, so the last run may be newer than shown">some job records are unreadable</span>` : "",
-    a.verdict || a.compared?.total ? `${reportOutdated(a) ? `<span class="warn-inline" title="Regenerate the report to compare the latest run">report predates the last run:</span> ` : ""}${a.verdict ? verdictBadge(a.verdict) : `${a.compared!.matched} of ${a.compared!.total} targets match`}` : "",
+    a.verdict || a.compared?.total ? `${reportOutdated(a) ? `<span class="warn-inline" title="Regenerate the report to compare the latest run">report predates the last run:</span> ` : ""}${a.verdict_headline ? esc(a.verdict_headline) : a.verdict ? verdictBadge(a.verdict) : `${a.compared!.matched} of ${a.compared!.total} targets match`}` : "",
   ].filter(Boolean);
   return `<p class="small pkg-status">${badge} <span class="muted">${facts.join(" · ")}</span></p>`;
 }
