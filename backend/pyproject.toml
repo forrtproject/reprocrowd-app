@@ -22,8 +22,7 @@ dependencies = [
     "typer>=0.27.3",
     "pyreadstat>=1.3.2",
     "python-calamine>=0.6",
-    "pyreadr>=0.5.9",
-    "pandas>=2.2.3",
+    "rdata>=1.1.0",
 ]
 
 [project.optional-dependencies]

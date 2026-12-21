@@ -7,6 +7,7 @@ import subprocess
 import sys
 import zipfile
 from collections.abc import Iterable
+from functools import partial
 from itertools import islice
 from pathlib import Path
 from time import monotonic
@@ -156,23 +157,77 @@ def _sheets(path: Path):
                 yield "Could not parse this sheet.\n"
 
 
-def _check_r_size(path: Path) -> None:
-    """pyreadr loads whole objects. Check expanded size in chunks before giving it the file."""
+def _r_bytes(path: Path) -> bytes:
+    """Bound decompression before importing the R reader. It would otherwise unpack nested streams too."""
     import bz2
     import gzip
     import lzma
 
     with path.open("rb") as stream:
         magic = stream.read(6)
-    for signature, opener in ((b"\x1f\x8b", gzip.open), (b"BZh", bz2.open), (b"\xfd7zXZ\x00", lzma.open)):
-        if magic.startswith(signature):
-            with opener(path, "rb") as stream:
-                total = 0
-                while chunk := stream.read(1024**2):
-                    total += len(chunk)
-                    if total > MAX_BYTES:
-                        raise ValueError("expanded R data too large")
+    codecs = {b"\x1f\x8b": gzip.open, b"BZh": bz2.open, b"\xfd7zXZ\x00": lzma.open}
+    opener = next((read for sig, read in codecs.items() if magic.startswith(sig)), open)
+    with opener(path, "rb") as stream:
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES or data.startswith(tuple(codecs)):
+        raise ValueError("expanded R data too large or nested compression")
+    return data
+
+
+def _r_tables(path: Path):
+    data = _r_bytes(path)
+    import rdata
+
+    # Compact sequences store just length, start and step. Bound their combined expansion too.
+    remaining = MAX_BYTES // 8
+
+    def bounded(expand, state):
+        nonlocal remaining
+        length = int(state.value[0])
+        if not 0 <= length <= remaining:
+            raise ValueError("expanded R sequence too large")
+        remaining -= length
+        return expand(state)
+
+    constructors = dict(rdata.parser.DEFAULT_ALTREP_MAP)
+    for kind in (b"compact_intseq", b"compact_realseq"):
+        constructors[kind] = partial(bounded, constructors[kind])
+
+    ext = path.suffix.lower()
+    parsed = rdata.parser.parse_data(data, extension=ext, altrep_constructor_dict=constructors)
+    del data
+    convert = rdata.conversion.SimpleConverter(default_encoding=parsed.extra.encoding).convert
+
+    def objects(root):
+        if ext == ".rds":
+            yield path.stem, root
             return
+        # R workspaces are tagged pairlists. Inspect each class before converting its contents.
+        while root.info.type == rdata.parser.RObjectType.LIST:
+            name = convert(root.tag)
+            obj, root = root.value
+            yield name, obj
+
+    types = {"INT": "integer", "REAL": "numeric", "LGL": "logical", "STR": "character", "VEC": "list",
+             "CPLX": "complex", "CLO": "function", "NILVALUE": "NULL"}
+    for name, obj in objects(parsed.object):
+        try:
+            attrs = rdata.conversion.convert_attrs(obj, convert)
+            default = types.get(obj.info.type.name, obj.info.type.name.lower())
+            if "dim" in attrs:
+                default = "matrix" if len(attrs["dim"]) == 2 else "array"
+            classes = list(attrs.get("class", [default]))
+            yield f"Object {_text(name)} | class: {_text(classes)}\n"
+            if "data.frame" not in classes:
+                continue
+            frame = convert(obj)
+            details = [f"{dtype} | levels: {_text(list(dtype.categories))}" if hasattr(dtype, "categories") else str(dtype)
+                       for dtype in frame.dtypes]
+            sample = frame.iloc[:_row_limit(len(frame.columns))]
+            rows = sample.to_numpy(dtype=object, na_value=None).tolist()
+            yield from _table(list(frame.columns), rows, len(frame), details)
+        except Exception:
+            yield f"Could not parse R object {_text(name)}.\n"
 
 
 def _tables(path: Path):
@@ -182,14 +237,7 @@ def _tables(path: Path):
     elif ext in STAT:
         yield from _stat(path)
     elif ext in R:
-        _check_r_size(path)
-        import pyreadr
-
-        for name, frame in pyreadr.read_r(path).items():
-            yield f"Object {_text(name)}\n"
-            details = [f"{dtype} | levels: {_text(list(dtype.categories))}" if hasattr(dtype, "categories") else str(dtype)
-                       for dtype in frame.dtypes]
-            yield from _table(list(frame.columns), frame.itertuples(index=False, name=None), len(frame), details)
+        yield from _r_tables(path)
 
 
 def _bounded(lines, limit=LIMIT) -> str:

@@ -66,6 +66,25 @@ def test_r_data_frames(ext):
         assert 'Object "x"' in text and 'Object "y"' in text and '1 data rows' in text
 
 
+def test_r_workspace_with_custom_objects_and_missing_values():
+    # An S3 list with a custom class, vectors, a matrix and a data frame with an unused level.
+    text = data_preview.describe(Path(__file__).parent / "fixtures" / "survey.rda")
+    assert 'Object "info" | class: ["survey_note"]' in text
+    assert 'Object "totals" | class: ["numeric"]' in text
+    assert 'Object "blocks" | class: ["matrix"]' in text
+    assert 'Object "visits" | class: ["integer"]' in text
+    assert 'Object "site_count" | class: ["data.frame"]' in text
+    assert 'category | levels: ["Meadow", "Woodland", "River"]' in text
+    assert '"n": Int32' in text and '["Meadow", 1]' in text and '[null, null]' in text
+
+
+def test_short_serialized_sequences_cannot_bypass_size_limit(monkeypatch):
+    # The uncompressed file is under 1 KiB, but visits = 1:500 expands to 500 elements.
+    monkeypatch.setattr(data_preview, "MAX_BYTES", 2048)
+    with pytest.raises(ValueError, match="expanded R sequence"):
+        list(data_preview._tables(Path(__file__).parent / "fixtures" / "survey.rda"))
+
+
 def test_r_reader_checks_size_before_loading(tmp_path, monkeypatch):
     path = tmp_path / "large.rds"
     monkeypatch.setattr(data_preview, "MAX_BYTES", 100)
@@ -76,6 +95,19 @@ def test_r_reader_checks_size_before_loading(tmp_path, monkeypatch):
     assert path.stat().st_size < 100
     with pytest.raises(ValueError, match="expanded R data"):
         list(data_preview._tables(path))
+
+
+def test_oversized_r_input_leaves_time_for_the_next_preview(tmp_path):
+    pkg = Package("test", tmp_path)
+    with pkg.path("large.rds").open("wb") as stream:
+        stream.truncate(data_preview.MAX_BYTES + 1)
+    # A nested stream would otherwise be decompressed again by the parser, bypassing the size check.
+    pkg.path("nested.rda").write_bytes(gzip.compress(gzip.compress(b"not data")))
+    workbook(pkg.path("plots.xlsx"))
+    previews = data_preview.paths(["large.rds", "nested.rda", "plots.xlsx"])
+    large, nested, plots = data_preview.prepare(pkg, previews).values()
+    assert large == nested == data_preview.UNREADABLE
+    assert 'Sheet "Counts"' in plots
 
 
 def test_previews_share_deadline(tmp_path, monkeypatch):
