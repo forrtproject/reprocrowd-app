@@ -11,7 +11,7 @@ Build `reported_analyses` from the paper alone, in order of first mention. Use t
 - Give every separately labelled model its own row, including subgroup and appendix models. Expand ranges of model labels even when specifications are similar. Give each distinct post-hoc contrast its own row.
 - Use one row per robustness question. Within that row group unlabelled repetitions across subgroups and check every specification claimed for the same factor.
 - Include reported power and diagnostic analyses. Give a shared statistical procedure such as imputation one row including its diagnostics. Group descriptive statistics by table. Give a statistical figure one row for the quantities plotted and their uncertainty. Attach fit comparisons to the model being compared with the baseline.
-- Merge repeated mentions across prose, tables and supplements. Exclude study design, stimulus construction, data collection, illustrative figures, incidental counts and prose restatements or arithmetic on reported coefficients. If over 40 rows, group parallel models with the same specification first and disclose any remaining omissions.
+- Merge repeated mentions across prose, tables and supplements. Exclude study design, stimulus construction, data collection, illustrative figures, incidental counts and prose restatements or arithmetic on reported coefficients. If over 40 rows, group parallel models with the same specification first and note any remaining omissions in the last grouped row's `paper_description`.
 - If the supplied paper text reports no statistical analyses, return an empty `reported_analyses` list.
 
 ### Plain-language descriptions
