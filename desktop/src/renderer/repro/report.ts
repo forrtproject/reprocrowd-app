@@ -378,10 +378,12 @@ export class ReportStep implements Step {
     const d = view?.descriptive;
     const busy = this.w.running.has("descriptive"); // checking (removing is local, and only disables)
     const removing = this.w.running.has("descriptive-rm");
+    const shared = d?.shared_differences ?? [];
     const counts = d
       ? [
-          `${d.counts.consistent ?? 0} consistent`,
-          `${d.counts.differs ?? 0} differ${d.counts.differs === 1 ? "s" : ""}`,
+          shared.length ? `${shared.length} shared difference${shared.length === 1 ? "" : "s"}` : "",
+          `${d.counts.consistent ?? 0} consistent${shared.length ? " on their own steps" : ""}`,
+          `${d.counts.differs ?? 0} differ${d.counts.differs === 1 ? "s" : ""}${shared.length ? " locally" : ""}`,
           d.counts.not_found_in_code ? `${d.counts.not_found_in_code} not found` : "",
           d.counts.unclear ? `${d.counts.unclear} unclear` : "",
         ].filter(Boolean).join(" · ")
@@ -393,15 +395,17 @@ export class ReportStep implements Step {
     const nUnclear = d?.counts.unclear ?? 0;
     const [badgeCls, badgeLabel] = !d
       ? ["", ""]
-      : nDiff > 0
-        ? ["warn-badge", "Reported analyses differ or were not found"]
-        : nUnclear > 0
-          ? ["warn-badge", "Unclear items need review"]
-          : nConsistent > 0
-            ? d.coverage.complete
-              ? ["ok-badge", "Reported analyses consistent"]
-              : ["warn-badge", "Consistent in the material inspected"]
-            : ["sandbox", "No reported analyses listed"];
+      : shared.length
+        ? ["warn-badge", "Shared differences need review"]
+        : nDiff > 0
+          ? ["warn-badge", "Reported analyses differ or were not found"]
+          : nUnclear > 0
+            ? ["warn-badge", "Unclear items need review"]
+            : nConsistent > 0
+              ? d.coverage.complete
+                ? ["ok-badge", "Reported analyses consistent"]
+                : ["warn-badge", "Consistent in the material inspected"]
+              : ["sandbox", "No reported analyses listed"];
     return `<section class="card">
       <h3>Descriptive reproducibility <span class="badge sandbox" title="Opt-in LLM-assisted check; never alters comparison.json, verdict.json, or interpretation.json">Opt-in · LLM-assisted</span></h3>
       <p class="hint">Checks whether the authors' scripts in <code>inputs/</code> implement what the paper reports. Uses the seven dimensions of <a href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)</a> and draws on Jamie Cummins’s <a href="https://github.com/JamieCummins/codebot">CodeBot</a>. Does not require running the code and never modifies <code>comparison.json</code>, <code>verdict.json</code>, or <code>interpretation.json</code>.</p>
@@ -422,11 +426,16 @@ export class ReportStep implements Step {
         ${d.coverage.omitted_citations ? `<p>Individual citations omitted · ${d.coverage.omitted_citations}</p>` : ""}
         ${d.coverage.repaired_citations ? `<p>Code citation ranges repaired · ${d.coverage.repaired_citations}</p>` : ""}
         ${d.coverage.dropped_questions ? `<p>Malformed or unverified questions omitted · ${d.coverage.dropped_questions}</p>` : ""}
+        ${shared.map((rule) => `<details open><summary>Shared difference ${rule.id} · ${esc(rule.dimension.replaceAll("_", " "))}</summary>
+          <p><b>Paper</b> ${esc(rule.paper_says)}</p><p><b>Code</b> ${esc(rule.code_does)}</p>
+          <p><b>Affects</b> ${d.reported_analyses.filter((row) => rule.affected_analyses.includes(row.id))
+            .map((row) => esc(row.title)).join(", ")}</p>${citations(rule)}</details>`).join("")}
         ${d.data_corrections?.length ? `<details open><summary>Questions for the authors about the data (${d.data_corrections.length})</summary>
           <p class="small muted">These questions do not affect the Descriptive badge or individual analysis results.</p>
           ${d.data_corrections.map((item) => `<h4>${esc(item.question)}</h4><p>${esc(item.description)}</p>
             <p class="small muted">${esc(item.paper_disclosure)}</p>${citations(item)}`).join("")}</details>` : ""}
-        ${this.assessmentOnly ? d.reported_analyses.map((row) => `<details><summary>${esc(row.title)} · ${esc(row.status.replaceAll("_", " "))}</summary>
+        ${this.assessmentOnly ? d.reported_analyses.map((row) => `<details><summary>${esc(row.title)} · ${esc(row.status.replaceAll("_", " "))}${row.shared_difference_ids?.length
+            ? (row.status === "consistent" ? " apart from " : " · also affected by ") + row.shared_difference_ids.map((id) => `shared difference ${id}`).join(", ") : ""}</summary>
           <p>${esc(row.summary)}</p>
           ${row.evidence_unverified ? "<p>Analysis-level evidence unverified.</p>" : ""}
           ${citations(row)}

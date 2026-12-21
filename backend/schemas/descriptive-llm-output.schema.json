@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reprocrowd.example/schemas/descriptive-llm-output.schema.json",
-  "title": "DescriptiveLlmOutput (output of the descriptive-reproducibility prompt; prompt format 2)",
+  "title": "DescriptiveLlmOutput (output of the descriptive-reproducibility prompt; prompt format 3)",
   "$defs": {
     "CodeCitationLlm": {
       "additionalProperties": false,
@@ -390,6 +390,16 @@
           "title": "Summary",
           "type": "string"
         },
+        "shared_difference_ids": {
+          "items": {
+            "maximum": 40,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 40,
+          "title": "Shared Difference Ids",
+          "type": "array"
+        },
         "dimensions": {
           "description": "dimensions actually assessed for this analysis (each dimension at most once; omit when found_in_code is false)",
           "items": {
@@ -440,6 +450,69 @@
       },
       "title": "ReportedAnalysisLlm",
       "type": "object"
+    },
+    "SharedDifferenceLlm": {
+      "additionalProperties": false,
+      "description": "One upstream contradiction. Reference its id from every affected analysis.",
+      "properties": {
+        "id": {
+          "maximum": 40,
+          "minimum": 1,
+          "title": "Id",
+          "type": "integer"
+        },
+        "dimension": {
+          "enum": [
+            "variable",
+            "coding",
+            "test",
+            "parameter_model",
+            "inference",
+            "transformation",
+            "sample"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "paper_says": {
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Paper Says",
+          "type": "string"
+        },
+        "code_does": {
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Code Does",
+          "type": "string"
+        },
+        "paper_evidence": {
+          "items": {
+            "$ref": "#/$defs/PaperQuoteLlm"
+          },
+          "minItems": 1,
+          "title": "Paper Evidence",
+          "type": "array"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitationLlm"
+          },
+          "minItems": 1,
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "dimension",
+        "paper_says",
+        "code_does",
+        "paper_evidence",
+        "code_evidence"
+      ],
+      "title": "SharedDifferenceLlm",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -451,6 +524,14 @@
       "minLength": 1,
       "title": "Summary",
       "type": "string"
+    },
+    "shared_differences": {
+      "items": {
+        "$ref": "#/$defs/SharedDifferenceLlm"
+      },
+      "maxItems": 40,
+      "title": "Shared Differences",
+      "type": "array"
     },
     "reported_analyses": {
       "items": {

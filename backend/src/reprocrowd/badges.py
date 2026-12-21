@@ -4,9 +4,10 @@ computational (from the verdict the report leads with): any reproduced_* status 
 failed_reproduction is not earned; blocked, inconclusive and stale_or_invalid are not assessed.
 recreation (from comparison.json, figures left out): every result matches earns it; at least half match is partial; fewer is
 not earned; nothing to compare is not assessed. Within a tolerance is not a match.
-descriptive (from a current descriptive.json): every reported analysis consistent, no unreported analysis or variant in the
-code and complete coverage earn it; at least one consistent is partial; none is not earned. An analysis not found while author
-scripts were left out may be in one of them, so it counts neither way; if that is every analysis, the check is not assessed.
+A current Descriptive check earns the badge when coverage is complete, every reported analysis is consistent, there is
+no shared difference and the code contains no unreported analysis or variant. Otherwise, at least one consistent analysis
+earns partial credit. With no consistent analysis the badge is not earned. An empty inventory or one where every analysis
+could be in an omitted script is not assessed.
 """
 from __future__ import annotations
 
@@ -67,9 +68,14 @@ def descriptive(d: Descriptive | None) -> Badge:
                 "hold them")
         return Badge(kind="descriptive", level="not_assessed", machine=True, line=line + (f"; {extra}." if unreported else "."))
     consistent = sum(r.status == "consistent" for r in rows)
-    level: BadgeLevel = ("earned" if consistent == len(rows) and not unreported and d.coverage.complete
+    shared = len(d.shared_differences)
+    level: BadgeLevel = ("earned" if consistent == len(rows) and not shared and not unreported and d.coverage.complete
                          else "partial" if consistent else "not_earned")
     parts = [f"{consistent} of {_n(len(rows), 'reported analysis', 'reported analyses')} described consistently with the code"]
+    if shared:
+        affected = len({a for rule in d.shared_differences for a in rule.affected_analyses})
+        parts = [f"{consistent} of {len(rows)} analyses consistent on their own steps",
+                 f"{_n(shared, 'shared difference')} affecting {_n(affected, 'analysis', 'analyses')}"]
     if unreported:
         parts.append(extra)
     if unseen:

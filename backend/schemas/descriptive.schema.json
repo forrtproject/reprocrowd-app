@@ -221,6 +221,7 @@
         "policy": {
           "default": "reprocrowd-descriptive/1",
           "enum": [
+            "reprocrowd-descriptive/5",
             "reprocrowd-descriptive/4",
             "reprocrowd-descriptive/3",
             "reprocrowd-descriptive/2",
@@ -1247,6 +1248,17 @@
           "title": "Summary",
           "type": "string"
         },
+        "shared_difference_ids": {
+          "items": {
+            "maximum": 40,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 40,
+          "title": "Shared Difference Ids",
+          "type": "array",
+          "uniqueItems": true
+        },
         "dimensions": {
           "items": {
             "$ref": "#/$defs/DimensionCheck"
@@ -1285,16 +1297,139 @@
       ],
       "title": "ReportedAnalysis",
       "type": "object"
+    },
+    "SharedDifference": {
+      "additionalProperties": false,
+      "description": "A verified difference in a common step, with links to the analyses that use it.",
+      "properties": {
+        "id": {
+          "maximum": 40,
+          "minimum": 1,
+          "title": "Id",
+          "type": "integer"
+        },
+        "dimension": {
+          "enum": [
+            "variable",
+            "coding",
+            "test",
+            "parameter_model",
+            "inference",
+            "transformation",
+            "sample"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "paper_says": {
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Paper Says",
+          "type": "string"
+        },
+        "code_does": {
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Code Does",
+          "type": "string"
+        },
+        "affected_analyses": {
+          "items": {
+            "pattern": "^D\\d{2,}$",
+            "type": "string"
+          },
+          "maxItems": 40,
+          "minItems": 2,
+          "title": "Affected Analyses",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "paper_evidence": {
+          "items": {
+            "$ref": "#/$defs/PaperQuote"
+          },
+          "minItems": 1,
+          "title": "Paper Evidence",
+          "type": "array"
+        },
+        "code_evidence": {
+          "items": {
+            "$ref": "#/$defs/CodeCitation"
+          },
+          "minItems": 1,
+          "title": "Code Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "dimension",
+        "paper_says",
+        "code_does",
+        "affected_analyses",
+        "paper_evidence",
+        "code_evidence"
+      ],
+      "title": "SharedDifference",
+      "type": "object"
     }
   },
   "additionalProperties": false,
+  "allOf": [
+    {
+      "else": {
+        "properties": {
+          "shared_differences": {
+            "maxItems": 0
+          },
+          "reported_analyses": {
+            "items": {
+              "properties": {
+                "shared_difference_ids": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          "counts": {
+            "properties": {
+              "shared_differences": {
+                "const": 0
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "policy": {
+            "const": "reprocrowd-descriptive/5"
+          },
+          "basis": {
+            "properties": {
+              "policy": {
+                "const": "reprocrowd-descriptive/5"
+              }
+            },
+            "required": [
+              "policy"
+            ]
+          }
+        },
+        "required": [
+          "policy"
+        ]
+      }
+    }
+  ],
   "description": "descriptive.json: opt-in Descriptive reproducibility check (paper narrative vs authors' scripts).",
   "if": {
     "properties": {
       "policy": {
         "enum": [
           "reprocrowd-descriptive/3",
-          "reprocrowd-descriptive/4"
+          "reprocrowd-descriptive/4",
+          "reprocrowd-descriptive/5"
         ]
       }
     },
@@ -1304,14 +1439,15 @@
   },
   "properties": {
     "schema_version": {
-      "const": "1.4",
-      "default": "1.4",
+      "const": "1.5",
+      "default": "1.5",
       "title": "Schema Version",
       "type": "string"
     },
     "policy": {
       "default": "reprocrowd-descriptive/1",
       "enum": [
+        "reprocrowd-descriptive/5",
         "reprocrowd-descriptive/4",
         "reprocrowd-descriptive/3",
         "reprocrowd-descriptive/2",
@@ -1348,16 +1484,16 @@
       "additionalProperties": {
         "type": "integer"
       },
-      "propertyNames": {
-        "enum": [
-          "consistent",
-          "differs",
-          "not_found_in_code",
-          "unclear"
-        ]
-      },
       "title": "Counts",
       "type": "object"
+    },
+    "shared_differences": {
+      "items": {
+        "$ref": "#/$defs/SharedDifference"
+      },
+      "maxItems": 40,
+      "title": "Shared Differences",
+      "type": "array"
     },
     "reported_analyses": {
       "items": {
@@ -1497,6 +1633,9 @@
                 "maxItems": 0
               },
               "code_evidence": {
+                "maxItems": 0
+              },
+              "shared_difference_ids": {
                 "maxItems": 0
               },
               "paper_evidence": {

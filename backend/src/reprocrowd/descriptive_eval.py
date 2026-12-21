@@ -162,7 +162,7 @@ class Pairing(_Input):
 
 class CitationReview(_Input):
     paper: str
-    row: str = Field(pattern=r"^[DC]\d{2,}$")
+    row: str = Field(pattern=r"^[DCS]\d{2,}$")
     kind: Literal["paper", "code"]
     dimension: DescriptiveDimension | None = Field(default=None, description="null: the row's own evidence")
     index: int = Field(ge=0, description="0-based position in that evidence list")
@@ -201,8 +201,14 @@ def _rows(d: Descriptive) -> dict[str, dict]:
     if dup := sorted({i for i in ids if ids.count(i) > 1}):
         raise ValueError(f"descriptive.json repeats row ids {dup}")
     # An unverified citation leaves no judgement to compare with the human rating.
-    return {r.id: {"status": r.status, "dims": {c.dimension: c.status for c in r.dimensions if c.status != "unverified"}}
+    rows = {r.id: {"status": r.status, "dims": {c.dimension: c.status for c in r.dimensions if c.status != "unverified"}}
             for r in d.reported_analyses}
+    # The reference rates each analysis including upstream steps. A verified
+    # contradiction takes precedence over any local rating on that dimension.
+    for rule in d.shared_differences:
+        for rid in rule.affected_analyses:
+            rows[rid]["dims"][rule.dimension] = "differs"
+    return rows
 
 
 def _citations(d: Descriptive) -> dict[tuple, bool]:
@@ -212,6 +218,9 @@ def _citations(d: Descriptive) -> dict[tuple, bool]:
         for kind, evs, dim in [("paper", r.paper_evidence, None), ("code", r.code_evidence, None),
                                *[(k, getattr(c, f"{k}_evidence"), c.dimension) for c in r.dimensions for k in ("paper", "code")]]:
             out |= {(r.id, kind, dim, i): ev.verbatim for i, ev in enumerate(evs)}
+    for rule in d.shared_differences:
+        for kind, citations in (("paper", rule.paper_evidence), ("code", rule.code_evidence)):
+            out |= {(f"S{rule.id:02d}", kind, None, i): ev.verbatim for i, ev in enumerate(citations)}
     for c in d.code_only:
         out |= {(c.id, "code", None, i): ev.verbatim for i, ev in enumerate(c.code_evidence)}
     return out
