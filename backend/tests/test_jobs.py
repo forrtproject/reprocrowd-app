@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from conftest import FIXTURES
 from reprocrowd import jobs
 from test_api import problem
@@ -188,6 +190,25 @@ def test_codegen_live_stream_cancel_and_timeout(client, pkg):
     assert job["status"] == "failed" and job["exit_code"] == 2 and job["model_used"] == "fake-agent-1"
     assert "agent crashed" in (Path(client.get(P).json()["path"]) / job["stderr"]).read_text()
     assert [j["status"] for j in client.get(P + "/jobs").json()] == ["cancelled", "timeout", "failed"]
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_interrupted_legacy_agent_job_is_shown_without_rewriting_the_record(client, pkg, version):
+    url = f"/v1/packages/{pkg}"
+    root = Path(client.get(url).json()["path"])
+    record = root / "jobs/job-old-3.json"
+    record.parent.mkdir(exist_ok=True)
+    data = json.loads((FIXTURES / f"versions/job-{version}/job-old-3.json").read_bytes())
+    data["status"] = "running"
+    data.pop("finished_at")
+    data.pop("vetting")
+    record.write_text(json.dumps(data))
+    before = record.read_bytes()
+    assert client.get(url).json()["version"]["access"] == "read_only"
+    job = client.get(url + "/jobs/job-old-3").json()
+    assert job["status"] == "interrupted" and job["finished_at"] == job["created_at"]
+    assert job.get("vetting") is None
+    assert record.read_bytes() == before
 
 
 def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path, monkeypatch, benchmark_provenance):
