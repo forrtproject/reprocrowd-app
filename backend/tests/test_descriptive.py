@@ -416,7 +416,11 @@ def test_grounding_errors_crossfile_and_nonverbatim(client, tmp_path, monkeypatc
         r = client.put(p + "/descriptive", json={"profile": f"desc-{mode}"})
         assert r.status_code in (200, 201), r.text
         d = r.json()["descriptive"]
-        assert [row["title"] for row in d["reported_analyses"]] == ["Unimplemented secondary check"]
+        partial, missing = d["reported_analyses"]
+        assert missing["title"] == "Unimplemented secondary check"
+        assert partial["evidence_unverified"] and partial["status"] == "differs"
+        assert partial["differing_dimensions"] == (["inference"] if mode == "crossfile" else ["variable", "inference"])
+        assert not partial["paper_evidence" if mode == "badref" else "code_evidence"]
         assert d["coverage"]["dropped"] and not d["coverage"]["complete"]
         assert not d["data_corrections"]
 
@@ -430,10 +434,13 @@ def test_grounding_errors_crossfile_and_nonverbatim(client, tmp_path, monkeypatc
     r_nv = client.put(p + "/descriptive", json={"profile": "desc-nonverbatim"})
     assert r_nv.status_code == 200, r_nv.text
     d_nv = r_nv.json()["descriptive"]
-    assert d_nv["coverage"]["dropped"] and len(d_nv["reported_analyses"]) == 1
+    assert d_nv["coverage"]["dropped"] and len(d_nv["reported_analyses"]) == 2
+    assert not d_nv["reported_analyses"][0]["paper_evidence"][0]["verbatim"]
     html = (root / "report.html").read_text()
     assert "Incomplete evidence" in html
-    assert "completely_invented_code_call" not in html and "Completely paraphrased" not in html
+    assert "completely_invented_code_call" not in html
+    assert "Completely paraphrased" in html and "paraphrased</i>" in html
+    assert "Analysis-level evidence unverified" in html
 
 
 def test_staleness_damaged_file_revision_race_and_zenodo_gate(pkg_a, tmp_path, monkeypatch, confined):  # noqa: F811
@@ -524,7 +531,7 @@ def test_notebook_cell_mapping_budget_omission_and_plain_fulltext(client, tmp_pa
 
     # Plain markdown fulltext (no structured extractions)
     md = tmp_path / "paper.md"
-    md.write_text("# Methods\nWe fitted a logistic regression predicting hospitalisation from vaccination, age, and region at alpha = .05.\n")
+    md.write_text("\nTitle\n\nWe fitted a logistic regression predicting hospitalisation from vaccination, age, and region at alpha = .05.\n")
     ft = client.post(p + "/fulltexts", json={"path": str(md)})
     assert ft.status_code == 201, ft.text
 
@@ -867,7 +874,7 @@ def test_redaction_all_fields_path_order_and_rmd_prose(client, tmp_path, monkeyp
                 "code_does": f"Code does leaks {chunk_code_line}",
                 "note": f"Note leaks {path_code_line}",
                 "paper_evidence": [
-                    {"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": "We examined the association"},
+                    {"extraction": "ex-paper-jats", "passage": "sec1.p1.s1", "quote": f"Smuggled code in paper quote: {chunk_code_line}"},
                 ],
                 "code_evidence": [{"path": "inputs/analysis.Rmd", "line_start": 6, "line_end": 7, "quote": chunk_code_line}],
             }],
@@ -906,7 +913,8 @@ def test_redaction_all_fields_path_order_and_rmd_prose(client, tmp_path, monkeyp
     assert "[code not shown]" in row["summary"]
     assert "[code not shown]" in dim["code_does"]
     assert "[code not shown]" in (dim["note"] or "")
-    assert dim["paper_evidence"][0]["verbatim"]
+    assert not dim["paper_evidence"][0]["verbatim"]
+    assert "[code not shown]" in dim["paper_evidence"][0]["quote"]
     question, = d["data_corrections"]
     assert "[code not shown]" in question["description"] and "[code not shown]" in question["question"]
     assert question["code_evidence"][0]["quote"] is None
@@ -1294,7 +1302,7 @@ def _correction_example(client, tmp_path):
 def test_partial_descriptive_evidence(client, tmp_path, monkeypatch):
     root, p, row, code = _correction_example(client, tmp_path)
     wide = code | {"line_start": 1, "line_end": 9}
-    ambiguous = wide | {"quote": "print(adults)"}
+    ambiguous = wide | {"line_end": 4, "quote": "print(adults)"}
     dim = {"dimension": "coding", "status": "differs", "paper_says": "Adults", "code_does": "Unsupported claim",
            "paper_evidence": row["paper_evidence"], "code_evidence": [ambiguous]}
     _custom_profile(monkeypatch, "partial", {
@@ -1309,7 +1317,7 @@ def test_partial_descriptive_evidence(client, tmp_path, monkeypatch):
     d = response.json()["descriptive"]
     assert [a["status"] for a in d["reported_analyses"]] == ["consistent", "unclear"]
     ev, = d["reported_analyses"][0]["code_evidence"]
-    assert ev["line_start"] == ev["line_end"] == 5 and ev["verbatim"]
+    assert (ev["line_start"], ev["line_end"]) == (3, 7) and ev["verbatim"]
     bad, good = d["reported_analyses"][1]["dimensions"]
     assert bad["status"] == "unverified" and "Markdown prose" in bad["note"]
     assert not bad["code_evidence"] and good["status"] == "consistent"
@@ -1397,3 +1405,94 @@ def test_invalid_ranges_are_local_and_verified_differences_still_count(client, t
     assert checked["status"] == "differs" and checked["differing_dimensions"] == ["sample"]
     assert checked["dimensions"][0]["status"] == "unverified"
     assert not d["code_only"] and len(d["coverage"]["dropped"]) == 3
+
+
+def test_mixed_citations_survive_on_every_item(client, tmp_path, monkeypatch):
+    _, p, row, code = _correction_example(client, tmp_path)
+    paper = row["paper_evidence"][0] | {"quote": "The participants were adults."}
+    papers = [paper | {"passage": "missing"}, paper]
+    codes = [{"path": "incomplete.R"}, code | {"quote": "Prepare the cohort.", "line_start": 1, "line_end": 9}, code]
+    dim = row["dimensions"][0] | {"paper_evidence": papers, "code_evidence": codes}
+    _custom_profile(monkeypatch, "mixed", {
+        "summary": "The age threshold matches.",
+        "reported_analyses": [row | {"dimensions": [dim], "code_evidence": codes, "paper_evidence": papers}],
+        "code_only": [{"kind": "step", "title": "Filter", "description": "Filters records.", "code_evidence": codes}],
+        "data_corrections": [{"question": "Which ages?", "description": "Recalculated.", "code_evidence": codes}],
+    })
+    response = client.put(p + "/descriptive", json={"profile": "mixed"})
+    assert response.status_code == 201, response.text
+    d = response.json()["descriptive"]
+    assert d["coverage"]["complete"] and d["coverage"]["omitted_citations"] == 10
+    assert not d["coverage"]["dropped"] and d["coverage"]["dropped_questions"] == 0
+    kept, = d["reported_analyses"]
+    check, = kept["dimensions"]
+    assert kept["status"] == check["status"] == "consistent"
+    for item in (kept, check, *d["code_only"], *d["data_corrections"]):
+        citation, = item["code_evidence"]
+        assert citation["line_start"] == citation["line_end"] == 5
+    assert len(d["code_only"]) == len(d["data_corrections"]) == 1
+    for item in (kept, check):
+        citation, = item["paper_evidence"]
+        assert citation["passage"] == paper["passage"] and not citation["verbatim"]
+
+
+def test_two_chunks_and_prose_only_citation(client, tmp_path, monkeypatch):
+    _, p, row, code = _correction_example(client, tmp_path)
+    file = tmp_path / "chunks.qmd"
+    file.write_text("Intro.\n```{r}\nfirst <- mean(age)\n```\nProse only.\n```{r}\nlast <- max(age)\n```\nEnd.\n")
+    assert client.post(p + "/inputs", json={"path": str(file), "role": "code"}).status_code == 201
+    both = code | {"path": "inputs/chunks.qmd", "line_start": 1, "line_end": 9,
+                   "quote": "first <- mean(age) … last <- max(age)"}
+    _custom_profile(monkeypatch, "chunks", {
+        "summary": "Several summaries.",
+        "reported_analyses": [row | {"code_evidence": [citation]} for citation in (
+            both, both | {"line_start": 99, "line_end": 99}, both | {"quote": "Prose only."},
+        )],
+    })
+    response = client.put(p + "/descriptive", json={"profile": "chunks"})
+    assert response.status_code == 201, response.text
+    d = response.json()["descriptive"]
+    assert len(d["reported_analyses"]) == 2 and d["coverage"]["omitted_citations"] == 1
+    assert d["coverage"]["repaired_citations"] == 2
+    for kept in d["reported_analyses"]:
+        citation, = kept["code_evidence"]
+        assert (citation["line_start"], citation["line_end"]) == (3, 7)
+
+
+def test_independent_dimensions_survive_failed_primary_evidence(client, tmp_path, monkeypatch):
+    from jsonschema import Draft202012Validator
+    from reprocrowd.schemas import json_schema
+
+    _, p, row, code = _correction_example(client, tmp_path)
+    dim = row["dimensions"][0] | {"paper_evidence": row["paper_evidence"], "code_evidence": [code]}
+    failed = {"dimension": "coding", "status": "consistent", "paper_says": "A", "code_does": "B",
+              "code_evidence": [code | {"line_start": 99, "line_end": 99}],
+              "paper_evidence": [row["paper_evidence"][0] | {"passage": "missing"}]}
+    _custom_profile(monkeypatch, "independent", {
+        "summary": "Results.", "reported_analyses": [row | {
+            "paper_evidence": failed["paper_evidence"], "code_evidence": [code | {"path": "missing.R"}],
+            "dimensions": [dim, failed],
+        }],
+    })
+    response = client.put(p + "/descriptive", json={"profile": "independent"})
+    assert response.status_code == 201, response.text
+    d = response.json()["descriptive"]
+    Draft202012Validator(json_schema("descriptive")).validate(d)
+    checked, = d["reported_analyses"]
+    assert checked["evidence_unverified"] and checked["status"] == "unclear"
+    assert not checked["code_evidence"] and not checked["paper_evidence"]
+    assert [dim["status"] for dim in checked["dimensions"]] == ["unverified", "consistent"]
+    assert not d["coverage"]["complete"] and d["coverage"]["repaired_citations"] == 0
+
+
+def test_paper_locator_pair_required():
+    from jsonschema import Draft202012Validator
+    from reprocrowd.schemas import json_schema
+    from reprocrowd.schemas.descriptive import PaperQuoteLlm
+
+    validator = Draft202012Validator(json_schema("descriptive-llm-output")["$defs"]["PaperQuoteLlm"])
+    for key in ("extraction", "passage"):
+        data = {"quote": "A quote", key: "missing partner"}
+        assert not validator.is_valid(data)
+        with pytest.raises(ValidationError):
+            PaperQuoteLlm.model_validate(data)

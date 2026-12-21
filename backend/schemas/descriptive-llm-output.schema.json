@@ -273,6 +273,32 @@
     },
     "PaperQuoteLlm": {
       "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "extraction": {
+              "type": "string"
+            },
+            "passage": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "extraction",
+            "passage"
+          ]
+        },
+        {
+          "properties": {
+            "extraction": {
+              "type": "null"
+            },
+            "passage": {
+              "type": "null"
+            }
+          }
+        }
+      ],
       "description": "A grounded citation to a specific paper passage (or plain fulltext fallback).",
       "properties": {
         "extraction": {

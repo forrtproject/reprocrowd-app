@@ -62,7 +62,7 @@ For each item cite the exact lines, describe what the script does or the comment
 - **Paper citations (`paper_evidence`):**
   - When structured paper extractions are provided (`[extraction:passage_id] ...`), EVERY `paper_evidence` entry MUST set both `extraction` and `passage` to an exact `[extraction:passage_id]` shown in the PAPER section below. Never invent extraction names or passage IDs.
   - When only plain full text (`fulltext/...`) is provided (no `[extraction:id]` tags), set `extraction: null` and `passage: null`.
-  - Copy `quote` word for word from the cited passage (ideally <= 300 characters; join separated parts with ` … `). Quotes that cannot be matched verbatim in the cited passage are discarded.
+  - Copy `quote` word for word from the cited passage (ideally <= 300 characters; join separated parts with ` … `). Wording that differs from a valid cited passage is labelled as paraphrased. Unknown passages are discarded.
 - **Code citations (`code_evidence`):**
   - EVERY `code_evidence` entry MUST set `path` to an exact script path shown in a `### Script: <path>` header below, and `line_start` / `line_end` to exact 1-based line numbers shown as `L<n>:` in that script (at most 200 lines per citation). Never invent file paths or line numbers.
   - Copy `quote` word for word from those exact cited lines of that file (ideally <= 200 characters; join separated parts with ` … `).

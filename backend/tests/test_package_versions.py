@@ -679,6 +679,9 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
         assert data["schema_version"] == version
         if name == "descriptive":
             assert shown.pop("data_corrections") == []
+            for row in shown["reported_analyses"]:
+                assert row.pop("evidence_unverified") is False
+            assert shown["coverage"].pop("omitted_citations") == 0
             assert shown["coverage"].pop("dropped") == []
             assert shown["coverage"].pop("dropped_questions") == shown["coverage"].pop("repaired_citations") == 0
         assert shown == {k: v for k, v in data.items() if k != "schema_version"}

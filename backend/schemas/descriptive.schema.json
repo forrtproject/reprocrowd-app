@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reprocrowd.example/schemas/descriptive.schema.json",
-  "title": "Descriptive (descriptive.json (opt-in Descriptive reproducibility check))",
+  "title": "Descriptive (descriptive.json (opt-in Descriptive reproducibility check for Computational packages))",
   "$defs": {
     "BenchmarkSource": {
       "additionalProperties": false,
@@ -359,7 +359,7 @@
         },
         "dropped_questions": {
           "default": 0,
-          "description": "Unverified author questions excluded separately from scoring",
+          "description": "Malformed or unverified author questions omitted separately from scoring",
           "minimum": 0,
           "title": "Dropped Questions",
           "type": "integer"
@@ -368,6 +368,13 @@
           "default": 0,
           "minimum": 0,
           "title": "Repaired Citations",
+          "type": "integer"
+        },
+        "omitted_citations": {
+          "default": 0,
+          "description": "Individual citations that failed grounding",
+          "minimum": 0,
+          "title": "Omitted Citations",
           "type": "integer"
         },
         "complete": {
@@ -1230,11 +1237,16 @@
           "title": "Dimensions",
           "type": "array"
         },
+        "evidence_unverified": {
+          "default": false,
+          "description": "A primary citation side failed, but a dimension remains supported",
+          "title": "Evidence Unverified",
+          "type": "boolean"
+        },
         "paper_evidence": {
           "items": {
             "$ref": "#/$defs/PaperQuote"
           },
-          "minItems": 1,
           "title": "Paper Evidence",
           "type": "array"
         },
@@ -1365,6 +1377,26 @@
       "reported_analyses": {
         "items": {
           "else": {
+            "else": {
+              "properties": {
+                "code_evidence": {
+                  "minItems": 1
+                },
+                "paper_evidence": {
+                  "minItems": 1
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "evidence_unverified": {
+                  "const": true
+                }
+              },
+              "required": [
+                "evidence_unverified"
+              ]
+            },
             "properties": {
               "dimensions": {
                 "items": {
@@ -1418,15 +1450,22 @@
                   ]
                 },
                 "minItems": 1
-              },
-              "code_evidence": {
-                "minItems": 1
               }
             },
             "required": [
               "dimensions",
               "code_evidence"
-            ]
+            ],
+            "then": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "differs",
+                    "unclear"
+                  ]
+                }
+              }
+            }
           },
           "if": {
             "properties": {
@@ -1442,6 +1481,12 @@
               },
               "code_evidence": {
                 "maxItems": 0
+              },
+              "paper_evidence": {
+                "minItems": 1
+              },
+              "evidence_unverified": {
+                "const": false
               }
             }
           }

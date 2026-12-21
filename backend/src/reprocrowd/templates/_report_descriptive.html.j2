@@ -26,8 +26,9 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {% if D.coverage.dropped %}
 <div class="callout"><b>Incomplete evidence</b><ul>{% for reason in D.coverage.dropped %}<li>{{ reason }}</li>{% endfor %}</ul></div>
 {% endif %}
-{% if D.coverage.repaired_citations %}<p>Code citations located by a unique quote match · {{ D.coverage.repaired_citations }}</p>{% endif %}
-{% if D.coverage.dropped_questions %}<p>Questions omitted because their evidence could not be verified · {{ D.coverage.dropped_questions }}</p>{% endif %}
+{% if D.coverage.omitted_citations %}<p>Individual citations omitted · {{ D.coverage.omitted_citations }}</p>{% endif %}
+{% if D.coverage.repaired_citations %}<p>Code citation ranges repaired · {{ D.coverage.repaired_citations }}</p>{% endif %}
+{% if D.coverage.dropped_questions %}<p>Malformed or unverified questions omitted · {{ D.coverage.dropped_questions }}</p>{% endif %}
 
 <div class="desc-counts">
 <span class="dc dc-consistent"><b>{{ D.counts.get("consistent", 0) }}</b> consistent</span>
@@ -77,7 +78,8 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 </tbody></table></div>
 {% endif %}
 
-<details class="desc-row-ev"><summary>Analysis-level evidence ({{ a.paper_evidence|length }} paper{% if a.code_evidence %}, {{ a.code_evidence|length }} code{% endif %})</summary>{{ paper_ev(a.paper_evidence) }}{{ code_ev(a.code_evidence) }}</details>
+{% if a.evidence_unverified %}<p class="warnline">Analysis-level evidence unverified. See the supported dimensions above.</p>{% endif %}
+{% if a.paper_evidence or a.code_evidence %}<details class="desc-row-ev"><summary>Analysis-level evidence ({{ a.paper_evidence|length }} paper{% if a.code_evidence %}, {{ a.code_evidence|length }} code{% endif %})</summary>{{ paper_ev(a.paper_evidence) }}{{ code_ev(a.code_evidence) }}</details>{% endif %}
 </details>
 </article>
 {% endfor %}
@@ -90,7 +92,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <p class="intro">These questions do not affect the Descriptive badge or individual analysis results.</p>
 {% for item in D.data_corrections %}<article class="finding">
 <h4>{{ item.question }}</h4>
-<p>{{ item.description }}</p>
+<div class="body">{{ item.description|prose }}</div>
 <p class="src-note">{{ item.paper_disclosure }}</p>
 {{ code_ev(item.code_evidence) }}
 </article>{% endfor %}

@@ -486,7 +486,12 @@ for (const paper_complete of [true, false]) {
     assert.equal(card.includes('Reported analyses consistent'), complete);
     assert.equal(card.includes('Consistent in the material inspected'), !complete);
     assert(!card.includes('leaves a stated method unresolved'));
-    step.descriptive.descriptive.reported_analyses = [];
+    step.descriptive.descriptive.coverage.omitted_citations = 1;
+    step.descriptive.descriptive.reported_analyses = [{
+      title: 'Eligibility by age', status: 'consistent', summary: 'Eligibility criteria match.',
+      paper_evidence: [{ quote: 'Only adults', verbatim: false, extraction: 'ex-paper', passage: 'p1' }],
+      code_evidence: [{ path: 'inputs/main.R', line_start: 9, line_end: 9, verbatim: true }], dimensions: [],
+    }];
     step.descriptive.descriptive.data_corrections = [{
       question: 'Which dates were used?', description: 'The script replaces <dates>.',
       paper_disclosure: 'Not described in the supplied paper text.',
@@ -497,6 +502,11 @@ for (const paper_complete of [true, false]) {
       const questions = step.descriptiveCard();
       assert(questions.includes('Which dates were used?') && questions.includes('replaces &lt;dates&gt;'));
       assert(questions.includes('Not described in the supplied paper text.') && questions.includes('lines 4–5'));
+      assert(questions.includes('Individual citations omitted · 1'));
+      if (direct) {
+        assert(questions.includes('Eligibility by age') && questions.includes('Eligibility criteria match.'));
+        assert(questions.includes('Paraphrased') && questions.includes('lines 9–9'));
+      }
       assert.equal(questions.includes('ok-badge'), complete);
     }
     step.descriptive.descriptive.code_only = [{ id: 'C01' }];

@@ -131,6 +131,17 @@ CODE_ONLY_KIND_LABEL: dict[str, str] = {
 class PaperQuoteLlm(Model):
     """A grounded citation to a specific paper passage (or plain fulltext fallback)."""
 
+    model_config = ConfigDict(json_schema_extra={"anyOf": [
+        {"required": ["extraction", "passage"], "properties": {"extraction": {"type": "string"}, "passage": {"type": "string"}}},
+        {"properties": {"extraction": {"type": "null"}, "passage": {"type": "null"}}},
+    ]})
+
+    @model_validator(mode="after")
+    def _paired_locator(self, info: ValidationInfo):
+        if (self.extraction is None) != (self.passage is None) and not (info.context or {}).get("ground_citations"):
+            raise ValueError("extraction and passage must be supplied together")
+        return self
+
     extraction: str | None = Field(
         default=None,
         max_length=120,
@@ -167,7 +178,7 @@ class CodeCitationLlm(Model):
     @model_validator(mode="after")
     def _valid_range(self, info: ValidationInfo):
         # During generation only, let the grounding pass try to recover bad line numbers from the quote.
-        if (info.context or {}).get("recover_ranges"):
+        if (info.context or {}).get("ground_citations"):
             return self
         if self.line_start < 1:
             raise ValueError("line numbers start at 1")
@@ -381,7 +392,7 @@ class DimensionCheck(_DimensionEvidence):
         return self
 
 
-def derive_row_status(found_in_code: bool, dims: list[DimensionCheck]) -> tuple[RowStatus, list[DescriptiveDimension]]:
+def derive_row_status(found_in_code: bool, dims: list[DimensionCheck], *, evidence_unverified: bool = False) -> tuple[RowStatus, list[DescriptiveDimension]]:
     if not found_in_code:
         return "not_found_in_code", []
     if len({d.dimension for d in dims}) != len(dims):
@@ -389,7 +400,7 @@ def derive_row_status(found_in_code: bool, dims: list[DimensionCheck]) -> tuple[
     differing = [d.dimension for d in dims if d.status == "differs"]
     if differing:
         return "differs", differing
-    if not dims or any(d.status in ("unclear", "unverified") for d in dims):
+    if evidence_unverified or not dims or any(d.status in ("unclear", "unverified") for d in dims):
         return "unclear", []
     return "consistent", []
 
@@ -404,15 +415,25 @@ class ReportedAnalysis(Model):
     differing_dimensions: list[DescriptiveDimension] = Field(default_factory=list, description="backend-derived list of dimensions judged 'differs'")
     summary: str
     dimensions: list[DimensionCheck] = Field(default_factory=list)
-    paper_evidence: list[PaperQuote] = Field(min_length=1)
+    evidence_unverified: bool = Field(default=False, description="A primary citation side failed, but a dimension remains supported")
+    paper_evidence: list[PaperQuote]
     code_evidence: list[CodeCitation] = Field(default_factory=list)
 
 
     @model_validator(mode="after")
     def _check_derived(self):
-        if self.dimensions and not self.code_evidence:
-            raise ValueError("dimension assessments require code evidence")
-        expected = derive_row_status(bool(self.code_evidence), self.dimensions)
+        if self.evidence_unverified:
+            if self.paper_evidence and self.code_evidence:
+                raise ValueError("unverified analysis evidence requires a missing side")
+            if not any(d.status != "unverified" for d in self.dimensions) or any(
+                d.status != "unverified" and (not (self.paper_evidence or d.paper_evidence) or not (self.code_evidence or d.code_evidence))
+                for d in self.dimensions
+            ):
+                raise ValueError("an analysis with unverified evidence requires independently supported dimensions")
+        elif not self.paper_evidence or (self.dimensions and not self.code_evidence):
+            raise ValueError("missing analysis evidence")
+        expected = derive_row_status(bool(self.code_evidence) or self.evidence_unverified, self.dimensions,
+                                     evidence_unverified=self.evidence_unverified)
         if (self.status, self.differing_dimensions) != expected:
             raise ValueError("stored analysis status or differing dimensions disagree with the evidence")
         return self
@@ -475,8 +496,9 @@ class DescriptiveCoverage(Model):
     scripts: list[InspectedScript] = Field(default_factory=list)
     omitted: list[OmittedScript] = Field(default_factory=list)
     dropped: list[str] = Field(default_factory=list, description="Reasons for discarding analysis or code-only findings")
-    dropped_questions: int = Field(default=0, ge=0, description="Unverified author questions excluded separately from scoring")
+    dropped_questions: int = Field(default=0, ge=0, description="Malformed or unverified author questions omitted separately from scoring")
     repaired_citations: int = Field(default=0, ge=0)
+    omitted_citations: int = Field(default=0, ge=0, description="Individual citations that failed grounding")
     complete: bool = Field(description="Full sources and no discarded analysis or code-only findings")
     budgets: DescriptiveBudgets | None = Field(default=None, description="character budgets used; null: written before they were "
                                                                           "recorded, with paper 120,000, code 200,000, per script 80,000")
@@ -523,11 +545,14 @@ class Descriptive(Model):
         "if": {"required": ["policy"], "properties": {"policy": {"enum": ["reprocrowd-descriptive/3", "reprocrowd-descriptive/4"]}}},
         "then": {"properties": {"reported_analyses": {"items": {
             "if": {"properties": {"status": {"const": "not_found_in_code"}}},
-            "then": {"properties": {"dimensions": {"maxItems": 0}, "code_evidence": {"maxItems": 0}}},
+            "then": {"properties": {"dimensions": {"maxItems": 0}, "code_evidence": {"maxItems": 0},
+                                    "paper_evidence": {"minItems": 1}, "evidence_unverified": {"const": False}}},
             "else": {"required": ["dimensions", "code_evidence"], "properties": {
                 "dimensions": {"minItems": 1, "items": _CURRENT_DIMENSION_RULES},
-                "code_evidence": {"minItems": 1},
-            }},
+            }, "if": {"required": ["evidence_unverified"], "properties": {"evidence_unverified": {"const": True}}},
+                "then": {"properties": {"status": {"enum": ["differs", "unclear"]}}},
+                "else": {"properties": {"code_evidence": {"minItems": 1}, "paper_evidence": {"minItems": 1}}},
+            },
         }}}},
     })
 
@@ -556,9 +581,11 @@ class Descriptive(Model):
         claims = [*self.reported_analyses, *dimensions]
         citations = [ev for item in [*claims, *self.code_only, *self.data_corrections] for ev in item.code_evidence]
         if self.policy == "reprocrowd-descriptive/4":
-            if not self.coverage.dropped and any(dim.status == "unverified" for dim in dimensions):
+            if not self.coverage.dropped and (any(dim.status == "unverified" for dim in dimensions) or any(r.evidence_unverified for r in self.reported_analyses)):
                 raise ValueError("coverage must identify unverified dimensions")
-            if any(not ev.verbatim for ev in citations) or any(not q.verbatim for item in claims for q in item.paper_evidence):
+            if any(not ev.verbatim for ev in citations) or any(
+                not q.verbatim and not (q.extraction and q.passage) for item in claims for q in item.paper_evidence
+            ):
                 raise ValueError("only verified citations may be stored as evidence")
         if self.basis.code_quotes == "withheld" and any(ev.quote is not None for ev in citations):
             raise ValueError("stored code citations must have quote=null when basis.code_quotes == 'withheld'")

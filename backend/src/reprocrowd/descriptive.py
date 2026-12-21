@@ -20,6 +20,7 @@ import json
 import posixpath
 import re
 import tempfile
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,7 @@ from .grounding import (
     is_verbatim,
     load_extractions,
     load_text_fulltexts,
+    norm,
     sanitize_paths,
     section_entries,
     table_passage_text,
@@ -756,10 +758,32 @@ def preview(
 
 def _parse_output(raw: Any, coverage: DescriptiveCoverage) -> DescriptiveLlmOutput:
     """Keep the provider schema strict, but isolate malformed list entries in free-text responses."""
-    context = {"recover_ranges": True}
+    context = {"ground_citations": True}
     try:
         return DescriptiveLlmOutput.model_validate(raw, context=context)
     except ValidationError as exc:
+        # Invalid citation shapes (for example a missing field) fail before grounding.
+        # Remove only bad siblings, never turn a wholly invalid side into an optional empty list.
+        invalid: dict[tuple, set[int]] = {}
+        for error in exc.errors():
+            loc = error["loc"]
+            for i, key in enumerate(loc[:-1]):
+                if key in ("paper_evidence", "code_evidence") and isinstance(loc[i + 1], int):
+                    invalid.setdefault(loc[:i + 1], set()).add(loc[i + 1])
+        if invalid:
+            filtered = deepcopy(raw)
+            removed = 0
+            for path, indices in invalid.items():
+                citations = filtered
+                for key in path:
+                    citations = citations[key]
+                if len(indices) < len(citations):
+                    citations[:] = [citation for i, citation in enumerate(citations) if i not in indices]
+                    removed += len(indices)
+            if removed:
+                coverage.omitted_citations += removed
+                return _parse_output(filtered, coverage)
+
         clean = raw.copy() if isinstance(raw, dict) else {}
         bad: dict[str, set[int]] = {}
         for error in exc.errors():
@@ -790,58 +814,100 @@ def _parse_output(raw: Any, coverage: DescriptiveCoverage) -> DescriptiveLlmOutp
         return DescriptiveLlmOutput.model_validate(clean, context=context)
 
 
-def _paper_evidence(pkg: Package, quotes: list[PaperQuoteLlm], ctx: _BuiltContext) -> list[PaperQuote]:
+def _paper_evidence(pkg: Package, quotes: list[PaperQuoteLlm], ctx: _BuiltContext,
+                    redactor: _CodeRedactor | None) -> list[PaperQuote]:
     result = []
     for q in quotes:
         if ctx.has_structured_extractions:
             target = ctx.sent_passages.get((q.extraction, q.passage))
         else:
             target = ctx.sent_paper_text if q.extraction is None and q.passage is None else None
-        if not target or not is_verbatim(q.quote, target):
-            raise ValueError("The cited passage or quote could not be verified in the supplied paper text.")
-        result.append(PaperQuote(extraction=q.extraction, passage=q.passage, quote=sanitize_paths(pkg, q.quote), verbatim=True))
+        verbatim = bool(target) and is_verbatim(q.quote, target)
+        # A known passage still locates a paraphrase. Plain text has no such locator.
+        if not target or (not ctx.has_structured_extractions and not verbatim):
+            ctx.coverage.omitted_citations += 1
+            continue
+        text = sanitize_paths(pkg, q.quote) if verbatim else _clean_prose(pkg, q.quote, redactor)
+        result.append(PaperQuote(extraction=q.extraction, passage=q.passage, quote=text, verbatim=verbatim))
     return result
 
 
-def _range_error(entry: _ScriptEntry, start: int, end: int) -> str | None:
+def _match_range(entry: _ScriptEntry, start: int, end: int, quote: str) -> tuple[int, int]:
     if not 1 <= start <= end <= len(entry.lines) or end - start >= MAX_CITED_LINES:
-        return "The cited line range is invalid or exceeds the script or line limit."
+        raise ValueError("The cited line range is invalid or exceeds the script or line limit.")
+    lines = range(start, end + 1)
     if entry.line_map is not None:
-        if entry.line_map[start][1] == 0 or entry.line_map[start][0] != entry.line_map[end][0]:
-            return "The citation must stay within one code cell and exclude cell markers."
-    if entry.code_chunk_lines is not None and not all(n in entry.code_chunk_lines for n in range(start, end + 1)):
-        return "The citation includes Markdown prose or a fence outside the code chunk."
-    return None
+        lines = [n for n in lines if entry.line_map[n][1] > 0]
+        if not lines or entry.line_map[lines[0]][0] != entry.line_map[lines[-1]][0]:
+            raise ValueError("The citation must stay within one code cell and exclude cell markers.")
+    if entry.code_chunk_lines is not None:
+        lines = [n for n in lines if n in entry.code_chunk_lines]
+    if not is_verbatim(quote, "\n".join(entry.lines[n - 1] for n in lines)):
+        if entry.code_chunk_lines is not None:
+            raise ValueError("The quote did not match executable lines after excluding Markdown prose and fences.")
+        raise ValueError("The quote could not be verified at the cited code location.")
+    return lines[0], lines[-1]
 
 
 def _unique_range(entry: _ScriptEntry, quote: str) -> tuple[int, int] | None:
-    """Only relocate a literal snippet with one possible location in the same supplied script."""
-    snippet = quote.strip()
-    if len(snippet) < MIN_FRAGMENT:
+    """A fragment sequence is unique if its first and last possible alignments coincide."""
+    chunks = []
+    numbers = []
+    for n, line in enumerate(entry.lines, 1):
+        if entry.code_chunk_lines is not None and n not in entry.code_chunk_lines:
+            continue
+        if entry.line_map and not entry.line_map[n][1]:
+            continue
+        if text := norm(line):
+            chunks.append(text)
+            numbers.extend([n] * (len(text) + 1))
+    source = " ".join(chunks)
+    parts = [part.strip(" \"'") for part in re.split(r"…|\.\.\.", norm(quote))]
+    parts = [part for part in parts if part]
+    if not parts or any(len(part) < MIN_FRAGMENT for part in parts):
         return None
-    text = "\n".join(entry.lines)
-    offset = text.find(snippet)
-    if offset < 0 or text.find(snippet, offset + 1) >= 0:
-        return None
-    start = text.count("\n", 0, offset) + 1
-    end = start + snippet.count("\n")
-    return None if _range_error(entry, start, end) else (start, end)
+    offsets = []
+    cursor = 0
+    for part in parts:
+        pos = source.find(part, cursor)
+        if pos < 0:
+            return None
+        offsets.append(pos)
+        cursor = pos + len(part)
+    end = len(source)
+    for part, pos in reversed(list(zip(parts, offsets))):
+        if source.rfind(part, 0, end) != pos:
+            return None
+        end = pos
+    return numbers[offsets[0]], numbers[cursor - 1]
 
 
-def _code_evidence(pkg: Package, citations: list[CodeCitationLlm], ctx: _BuiltContext) -> list[CodeCitation]:
+def _locate_code(entry: _ScriptEntry, citation: CodeCitationLlm) -> tuple[int, int]:
+    try:
+        return _match_range(entry, citation.line_start, citation.line_end, citation.quote)
+    except ValueError:
+        repaired = _unique_range(entry, citation.quote)
+        if repaired is None:
+            raise
+        return _match_range(entry, *repaired, citation.quote)
+
+
+def _code_evidence(pkg: Package, citations: list[CodeCitationLlm], ctx: _BuiltContext) -> tuple[list[CodeCitation], str | None, int]:
     result = []
+    error = None
+    repairs = 0
     for c in citations:
         entry = ctx.script_index.get(c.path)
-        if entry is None:
-            raise ValueError("The cited script was not supplied.")
-        start, end = c.line_start, c.line_end
-        error = _range_error(entry, start, end)
-        if error or not is_verbatim(c.quote, "\n".join(entry.lines[start - 1:end])):
-            repaired = _unique_range(entry, c.quote)
-            if not repaired:
-                raise ValueError(error or "The quote could not be verified at a unique code location.")
-            start, end = repaired
-            ctx.coverage.repaired_citations += 1
+        try:
+            if entry is None:
+                raise ValueError("The cited script was not supplied.")
+            start, end = _locate_code(entry, c)
+        except ValueError as exc:
+            ctx.coverage.omitted_citations += 1
+            error = str(exc)
+            continue
+        if (start, end) != (c.line_start, c.line_end):
+            repairs += 1
         cell = None
         if entry.line_map is not None:
             cell, start = entry.line_map[start]
@@ -850,7 +916,7 @@ def _code_evidence(pkg: Package, citations: list[CodeCitationLlm], ctx: _BuiltCo
             path=c.path, sha256=entry.sha256, line_start=start, line_end=end, cell=cell, verbatim=True,
             quote=sanitize_paths(pkg, c.quote) if ctx.basis.code_quotes == "included" else None,
         ))
-    return result
+    return result, None if result else error, repairs
 
 
 class _CodeRedactor:
@@ -898,6 +964,84 @@ def _clean_prose(pkg: Package, text: str, redactor: _CodeRedactor | None) -> str
     # Redact copied author code BEFORE stripping local paths, so lines like setwd("/Users/...") still match.
     cleaned = redactor.redact(text) if redactor is not None else text
     return sanitize_paths(pkg, cleaned)
+
+
+def _ground_findings(pkg: Package, parsed: DescriptiveLlmOutput, ctx: _BuiltContext, redactor: _CodeRedactor | None):
+    """Check all citations before deciding which claims can still be assessed."""
+    coverage = ctx.coverage
+
+    def clean(text: str) -> str:
+        return _clean_prose(pkg, text, redactor)
+
+    reported: list[ReportedAnalysis] = []
+    counts: dict[RowStatus, int] = {"consistent": 0, "differs": 0, "not_found_in_code": 0, "unclear": 0}
+    for idx, item in enumerate(parsed.reported_analyses, 1):
+        paper = _paper_evidence(pkg, item.paper_evidence, ctx, redactor)
+        code, error, repairs = _code_evidence(pkg, item.code_evidence, ctx)
+        if not paper:
+            error = "No paper citation could be verified."
+        stored_dims: list[DimensionCheck] = []
+        for d in sorted(item.dimensions, key=lambda x: DIMENSION_ORDER.index(x.dimension)):
+            dim_paper = _paper_evidence(pkg, d.paper_evidence, ctx, redactor)
+            dim_code, reason, dim_repairs = _code_evidence(pkg, d.code_evidence, ctx)
+            # Consistent dimensions may rely on row citations only on sides they did not cite.
+            if not dim_paper and (d.paper_evidence or not paper):
+                reason = "No paper citation could be verified."
+            if not dim_code and not code:
+                reason = reason or error
+            if reason:
+                stored_dims.append(DimensionCheck(
+                    dimension=d.dimension, status="unverified", note=reason, paper_says="—", code_does="—",
+                ))
+                continue
+            repairs += dim_repairs
+            stored_dims.append(DimensionCheck(
+                dimension=d.dimension, status=d.status, paper_says=clean(d.paper_says), code_does=clean(d.code_does),
+                note=clean(d.note) if d.note else None, paper_evidence=dim_paper, code_evidence=dim_code,
+            ))
+        if error and not any(d.status != "unverified" for d in stored_dims):
+            coverage.dropped.append(f"Analysis {idx} omitted. {error}")
+            continue
+        if error:
+            coverage.dropped.append(f"Analysis {idx} has unverified analysis-level evidence. {error}")
+        unverified = [d for d in stored_dims if d.status == "unverified"]
+        for dim in unverified:
+            coverage.dropped.append(f"Analysis {idx}, {dim.dimension} unverified. {dim.note}")
+        summary = "Some evidence could not be verified. See the individual dimensions." if error or unverified else clean(item.summary)
+        row_status, differing = derive_row_status(item.found_in_code, stored_dims, evidence_unverified=bool(error))
+        counts[row_status] += 1
+        coverage.repaired_citations += repairs
+        reported.append(ReportedAnalysis(
+            id=f"D{idx:02d}", title=clean(item.title), paper_description=clean(item.paper_description),
+            status=row_status, differing_dimensions=differing, summary=summary, dimensions=stored_dims,
+            paper_evidence=paper, code_evidence=code, evidence_unverified=bool(error),
+        ))
+
+    code_only = []
+    for idx, extra in enumerate(parsed.code_only, 1):
+        code, error, repairs = _code_evidence(pkg, extra.code_evidence, ctx)
+        if error:
+            coverage.dropped.append(f"Additional observation {idx} omitted. {error}")
+            continue
+        coverage.repaired_citations += repairs
+        code_only.append(CodeOnlyItem(
+            id=f"C{idx:02d}", title=clean(extra.title), kind=extra.kind, dimension=extra.dimension,
+            description=clean(extra.description), code_evidence=code,
+        ))
+
+    corrections = []
+    for correction in parsed.data_corrections:
+        code, error, repairs = _code_evidence(pkg, correction.code_evidence, ctx)
+        if error:
+            coverage.dropped_questions += 1
+            continue
+        coverage.repaired_citations += repairs
+        corrections.append(DataCorrection(
+            description=clean(correction.description), question=clean(correction.question), code_evidence=code,
+        ))
+    if coverage.dropped:
+        coverage.complete = False
+    return reported, counts, code_only, corrections
 
 
 # ---------- generate / delete ----------
@@ -950,71 +1094,9 @@ def generate(
 
     redactor = None if ctx.basis.code_quotes == "included" else _build_redactor(ctx)
 
-    def clean(text: str) -> str:
-        return _clean_prose(pkg, text, redactor)
-
-    reported: list[ReportedAnalysis] = []
-    counts: dict[RowStatus, int] = {"consistent": 0, "differs": 0, "not_found_in_code": 0, "unclear": 0}
-    for idx, item in enumerate(parsed.reported_analyses, 1):
-        try:
-            paper = _paper_evidence(pkg, item.paper_evidence, ctx)
-            code = _code_evidence(pkg, item.code_evidence, ctx)
-        except ValueError as exc:
-            coverage.dropped.append(f"Analysis {idx} omitted. {exc}")
-            continue
-
-        stored_dims: list[DimensionCheck] = []
-        summary = clean(item.summary)
-        for d in sorted(item.dimensions, key=lambda x: DIMENSION_ORDER.index(x.dimension)):
-            try:
-                dim_paper = _paper_evidence(pkg, d.paper_evidence, ctx)
-                dim_code = _code_evidence(pkg, d.code_evidence, ctx)
-            except ValueError as exc:
-                coverage.dropped.append(f"Analysis {idx}, {d.dimension} unverified. {exc}")
-                summary = "Some evidence could not be verified. See the individual dimensions."
-                stored_dims.append(DimensionCheck(
-                    dimension=d.dimension, status="unverified", note=str(exc), paper_says="—", code_does="—",
-                ))
-                continue
-            stored_dims.append(DimensionCheck(
-                dimension=d.dimension, status=d.status, paper_says=clean(d.paper_says), code_does=clean(d.code_does),
-                note=clean(d.note) if d.note else None, paper_evidence=dim_paper, code_evidence=dim_code,
-            ))
-        row_status, differing = derive_row_status(item.found_in_code, stored_dims)
-        counts[row_status] += 1
-        reported.append(ReportedAnalysis(
-            id=f"D{idx:02d}", title=clean(item.title), paper_description=clean(item.paper_description),
-            status=row_status, differing_dimensions=differing, summary=summary, dimensions=stored_dims,
-            paper_evidence=paper, code_evidence=code,
-        ))
-
-    code_only = []
-    for idx, extra in enumerate(parsed.code_only, 1):
-        try:
-            code = _code_evidence(pkg, extra.code_evidence, ctx)
-        except ValueError as exc:
-            coverage.dropped.append(f"Additional observation {idx} omitted. {exc}")
-            continue
-        code_only.append(CodeOnlyItem(
-            id=f"C{idx:02d}", title=clean(extra.title), kind=extra.kind, dimension=extra.dimension,
-            description=clean(extra.description), code_evidence=code,
-        ))
-
-    corrections = []
-    for correction in parsed.data_corrections:
-        try:
-            code = _code_evidence(pkg, correction.code_evidence, ctx)
-        except ValueError:
-            coverage.dropped_questions += 1
-            continue
-        corrections.append(DataCorrection(
-            description=clean(correction.description), question=clean(correction.question), code_evidence=code,
-        ))
-
+    reported, counts, code_only, corrections = _ground_findings(pkg, parsed, ctx, redactor)
     if not (reported or code_only or corrections):
         raise llm.output_invalid(call, "references", coverage.dropped or ["No verified items remain."])
-    if coverage.dropped:
-        coverage.complete = False
 
     desc = Descriptive(
         advisory_notice=ADVISORY_NOTICE,
@@ -1034,7 +1116,7 @@ def generate(
             context_sha256=context_digest(ctx.text),
         ),
         coverage=ctx.coverage,
-        summary="Only verified findings are shown." if coverage.dropped or coverage.dropped_questions else clean(parsed.summary),
+        summary="Only verified findings are shown." if coverage.dropped or coverage.dropped_questions else _clean_prose(pkg, parsed.summary, redactor),
         data_corrections=corrections,
         counts=counts,
         reported_analyses=reported,

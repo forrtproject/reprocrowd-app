@@ -594,12 +594,12 @@ export interface AssessmentCitations {
 export interface DescriptiveSummary {
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; vetting?: ModelVetting | null; generated_at: string };
-  coverage: { dropped: string[]; dropped_questions: number; repaired_citations: number;
+  coverage: { dropped: string[]; dropped_questions: number; omitted_citations: number; repaired_citations: number;
     paper_sources: string[]; paper_complete: boolean; scripts: { path: string }[]; omitted: { path: string; reason: string }[]; complete: boolean; budgets?: DescriptiveBudgets | null };
   summary: string;
   counts: Record<DescriptiveRowStatus, number>;
   reported_analyses: (AssessmentCitations & {
-    title: string; status: DescriptiveRowStatus; summary: string;
+    title: string; evidence_unverified: boolean; status: DescriptiveRowStatus; summary: string;
     dimensions: (AssessmentCitations & { dimension: string; status: string; note?: string; paper_says: string; code_does: string })[];
   })[];
   data_corrections: (AssessmentCitations & { description: string; question: string; paper_disclosure: string })[];

@@ -1491,10 +1491,12 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo("An analysis marked “not found” may be in an omitted script.")
     for reason in coverage.get("dropped", []):
         typer.echo(reason)
+    if coverage.get("omitted_citations"):
+        typer.echo(f"Individual citations omitted · {coverage['omitted_citations']}")
     if coverage.get("repaired_citations"):
-        typer.echo(f"Code citations located by a unique quote match · {coverage['repaired_citations']}")
+        typer.echo(f"Code citation ranges repaired · {coverage['repaired_citations']}")
     if coverage.get("dropped_questions"):
-        typer.echo(f"Unverified questions omitted · {coverage['dropped_questions']}")
+        typer.echo(f"Malformed or unverified questions omitted · {coverage['dropped_questions']}")
     c = d["counts"]
     typer.echo(
         f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · {vetting_label(d['provenance'].get('vetting'))} · code quotes {d['basis']['code_quotes']}): "
@@ -1506,6 +1508,8 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         for a in d["reported_analyses"]:
             dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
             typer.echo(f"  - {a['id']} ({a['status']}{dims}): {a['title']}")
+            if a.get("evidence_unverified"):
+                typer.echo("    Analysis-level evidence unverified.")
             for dim in a["dimensions"]:
                 if dim["status"] in ("unclear", "unverified"):
                     note = (dim.get("note") or "").strip() or "no note recorded"

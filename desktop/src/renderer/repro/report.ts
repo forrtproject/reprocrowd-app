@@ -14,7 +14,7 @@ import type { Step, Wizard } from "./wizard";
 
 function citations(item: AssessmentCitations) {
   return (item.paper_evidence ?? []).map((p) => `<blockquote>${p.quote ? `“${esc(p.quote)}”` : "Quote omitted"}
-    <small>${esc([p.extraction, p.passage].filter(Boolean).join(" · "))}${!p.quote || p.verbatim ? "" : " · Check quotation"}</small></blockquote>`).join("") +
+    <small>${esc([p.extraction, p.passage].filter(Boolean).join(" · "))}${!p.quote || p.verbatim ? "" : " · Paraphrased"}</small></blockquote>`).join("") +
     item.code_evidence.map((c) => `<p class="small"><code>${esc(c.path)}</code> ${c.cell ? "cell " + c.cell : ""} lines ${c.line_start}–${c.line_end}${c.verbatim ? "" : " · Check citation"}</p>`).join("");
 }
 
@@ -431,14 +431,16 @@ export class ReportStep implements Step {
         </p>
         <p>${esc(d.summary)}</p>
         ${d.coverage.dropped?.map((reason) => `<p class="warn-inline small">${esc(reason)}</p>`).join("") ?? ""}
-        ${d.coverage.repaired_citations ? `<p>Code citations located by a unique quote match · ${d.coverage.repaired_citations}</p>` : ""}
-        ${d.coverage.dropped_questions ? `<p>Unverified questions omitted · ${d.coverage.dropped_questions}</p>` : ""}
+        ${d.coverage.omitted_citations ? `<p>Individual citations omitted · ${d.coverage.omitted_citations}</p>` : ""}
+        ${d.coverage.repaired_citations ? `<p>Code citation ranges repaired · ${d.coverage.repaired_citations}</p>` : ""}
+        ${d.coverage.dropped_questions ? `<p>Malformed or unverified questions omitted · ${d.coverage.dropped_questions}</p>` : ""}
         ${d.data_corrections?.length ? `<details open><summary>Questions for the authors about the data (${d.data_corrections.length})</summary>
           <p class="small muted">These questions do not affect the Descriptive badge or individual analysis results.</p>
           ${d.data_corrections.map((item) => `<h4>${esc(item.question)}</h4><p>${esc(item.description)}</p>
             <p class="small muted">${esc(item.paper_disclosure)}</p>${citations(item)}`).join("")}</details>` : ""}
         ${this.assessmentOnly ? d.reported_analyses.map((row) => `<details><summary>${esc(row.title)} · ${esc(row.status.replaceAll("_", " "))}</summary>
           <p>${esc(row.summary)}</p>
+          ${row.evidence_unverified ? "<p>Analysis-level evidence unverified.</p>" : ""}
           ${citations(row)}
           ${row.dimensions.map((dim) => `<h4>${esc(dim.dimension === "parameter_model" ? "Parameter / model" : dim.dimension[0].toUpperCase() + dim.dimension.slice(1))} · ${esc(dim.status.replaceAll("_", " "))}</h4>
             <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>
