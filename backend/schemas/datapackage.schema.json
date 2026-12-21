@@ -340,7 +340,7 @@
           "type": "integer"
         },
         "fulltexts": {
-          "description": "the local full texts checked: those marked as the article (document_role); else those with no role; else all of them",
+          "description": "the full texts checked: local texts marked as the article (document_role); else unmarked local texts; else, when every local text has another role, retrieved texts marked as the article or unmarked; else all local texts",
           "items": {
             "type": "string"
           },

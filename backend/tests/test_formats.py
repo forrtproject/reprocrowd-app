@@ -257,3 +257,67 @@ def test_segmenter():
     assert split_sentences("See Fig. 2 for details. The mean was 3.5 (SD = 1.2). Next one!") == [
         "See Fig. 2 for details.", "The mean was 3.5 (SD = 1.2).", "Next one!"]
     assert split_sentences("Smith et al. found it. Then we did.") == ["Smith et al. found it.", "Then we did."]
+
+
+def test_jats_header(tmp_path: Path):
+    p = tmp_path / "article.jats.xml"
+    p.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<article xmlns:xlink="http://www.w3.org/1999/xlink">'
+        "<front><article-meta>"
+        '<article-id pub-id-type="pmid">123456</article-id>'
+        '<article-id pub-id-type="doi">10.1371/journal.pbio.1002106</article-id>'
+        '<article-id pub-id-type="DOI">https://doi.org/10.1371/journal.pbio.1002106.alt</article-id>'
+        "<contrib-group>"
+        '<contrib contrib-type="author"><name><surname>Head</surname><given-names>Megan L.</given-names></name></contrib>'
+        '<contrib><string-name>Jane Doe</string-name></contrib>'
+        '<contrib contrib-type="author"><collab>Open Science Consortium</collab></contrib>'
+        '<contrib contrib-type="editor"><name><surname>EditorName</surname></name></contrib>'
+        "</contrib-group>"
+        "<title-group><article-title>Main Article</article-title></title-group>"
+        "<abstract><p>Results here.</p></abstract>"
+        "</article-meta></front>"
+        "<body><sec><title>Intro</title><p>Text.</p></sec></body>"
+        "<back><ref-list><ref><element-citation>"
+        '<person-group><name><surname>CitedAuthor</surname></name></person-group>'
+        '<pub-id pub-id-type="doi">10.9999/cited.1</pub-id>'
+        "</element-citation></ref></ref-list></back>"
+        "<sub-article><front-stub>"
+        '<article-id pub-id-type="doi">10.9999/subarticle.1</article-id>'
+        '<contrib-group><contrib contrib-type="author"><name><surname>SubAuthor</surname></name></contrib></contrib-group>'
+        "</front-stub></sub-article>"
+        "</article>",
+        encoding="utf-8",
+    )
+    h = formats.BY_NAME["jats"].header(p)
+    assert h.dois == ["10.1371/journal.pbio.1002106", "10.1371/journal.pbio.1002106.alt"]
+    assert h.authors == ["Head", "Jane Doe", "Open Science Consortium"]
+
+
+def test_tei_header(tmp_path: Path):
+    p = tmp_path / "article.tei.xml"
+    p.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<TEI xmlns="http://www.tei-c.org/ns/1.0">'
+        "<teiHeader><fileDesc>"
+        "<titleStmt><title>Main Article</title></titleStmt>"
+        "<sourceDesc><biblStruct><analytic>"
+        '<author><persName><forename>Megan</forename><surname>Head</surname></persName></author>'
+        '<author><orgName>Repro Group</orgName></author>'
+        '<author>Direct Author<affiliation>Some Dept</affiliation><email>a@b.org</email><idno type="ORCID">0000</idno></author>'
+        '<idno type="MD5">deadbeef</idno>'
+        '<idno type="doi">10.1371/journal.pbio.1002106</idno>'
+        '<idno type="DOI">doi:10.1371/journal.pbio.1002106.v2</idno>'
+        "</analytic></biblStruct></sourceDesc>"
+        "</fileDesc></teiHeader>"
+        "<text><body><div><head>Intro</head><p>Text.</p></div></body>"
+        '<back><div type="references"><listBibl><biblStruct><analytic>'
+        '<author><persName><surname>CitedAuthor</surname></persName></author>'
+        '<idno type="DOI">10.9999/cited.2</idno>'
+        "</analytic></biblStruct></listBibl></div></back>"
+        "</text></TEI>",
+        encoding="utf-8",
+    )
+    h = formats.BY_NAME["tei"].header(p)
+    assert h.dois == ["10.1371/journal.pbio.1002106", "10.1371/journal.pbio.1002106.v2"]
+    assert h.authors == ["Head", "Repro Group", "Direct Author"]

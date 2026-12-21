@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+from .. import identifiers
 from ..schemas.common import Box
-from .base import Format, Located
+from .base import Format, Header, Located
+from .segment import clean
 from .tables import tei_grid
 from .xmlmap import FloatRule, Region, XmlMapping, check_with_mapping, load, parse_with_mapping, root_name, text_of
 
@@ -70,6 +72,32 @@ MAPPING = XmlMapping(
     required=(".//text/body", ".//abstract"),
 )
 
+_AUTHOR_SKIP = frozenset({"affiliation", "email", "idno", "note"})
+
+
+def header(path: Path) -> Header:
+    """Article DOIs and author names from teiHeader (not cited works in the back matter)."""
+    root = load(path)
+    dois = [d for el in root.xpath(".//teiHeader//idno")
+            if (el.get("type") or "").lower() == "doi" and (d := identifiers.extract_doi_from_text(text_of(el)))]
+    authors: list[str] = []
+    for el in root.xpath(".//teiHeader//author"):
+        names = [t for s in el.xpath(".//surname") if (t := text_of(s))]
+        if not names:
+            names = [t for s in el.xpath(".//persName | .//orgName") if (t := text_of(s))]
+        if not names:
+            parts = [el.text or ""]
+            for c in el:
+                if isinstance(c.tag, str) and c.tag not in _AUTHOR_SKIP:
+                    parts.append(text_of(c))
+                if c.tail:
+                    parts.append(c.tail)
+            if t := clean(" ".join(parts)):
+                names = [t]
+        authors.extend(names)
+    return Header(dois=dois, authors=authors)
+
+
 FORMAT = Format(
     name="tei",
     description="TEI XML (e.g. GROBID full-text output)",
@@ -82,5 +110,6 @@ FORMAT = Format(
     parse=lambda path: parse_with_mapping(path, MAPPING),
     locate=locate,
     made_from=made_from,
+    header=header,
 )
 

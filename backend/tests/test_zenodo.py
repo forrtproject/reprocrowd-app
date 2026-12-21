@@ -372,6 +372,163 @@ def test_doi_check_finds_the_paper(client, tmp_path):
                                                        409, "paper_doi_mismatch")["detail"]
 
 
+def _pmc_jats(title: str, *, doi: str | None = "10.1371/journal.pbio.1002106", abstract_doi: str | None = "https://doi.org/10.5061/dryad.12345") -> str:
+    art_id = f'<article-id pub-id-type="doi">{doi}</article-id>' if doi else ""
+    data_note = f" Data: {abstract_doi}." if abstract_doi else ""
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<article article-type="research-article"><front><article-meta>'
+        f"{art_id}"
+        f"<title-group><article-title>{title}</article-title></title-group>"
+        "<contrib-group>"
+        '<contrib contrib-type="author"><name><surname>Head</surname><given-names>M. L.</given-names></name></contrib>'
+        '<contrib contrib-type="editor"><name><surname>Editor</surname></name></contrib>'
+        "</contrib-group>"
+        f"<abstract><p>We studied p-hacking.{data_note}</p></abstract>"
+        "</article-meta></front>"
+        "<body><sec><title>Methods</title><p>We analysed studies.</p></sec></body>"
+        '<back><ref-list><ref><element-citation><pub-id pub-id-type="doi">10.9999/ref.1</pub-id></element-citation></ref></ref-list></back>'
+        "</article>"
+    )
+
+
+def _grobid_tei(title: str, *, doi: str | None = "10.1371/journal.pbio.1002106", abstract_doi: str | None = "https://doi.org/10.5061/dryad.12345") -> str:
+    idno = f'<idno type="DOI">{doi}</idno>' if doi else ""
+    data_note = f" Data: {abstract_doi}." if abstract_doi else ""
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<TEI xmlns="http://www.tei-c.org/ns/1.0"><teiHeader>'
+        f"<fileDesc><titleStmt><title>{title}</title></titleStmt>"
+        "<sourceDesc><biblStruct><analytic>"
+        '<author><persName><forename>M. L.</forename><surname>Head</surname></persName></author>'
+        f"{idno}"
+        "</analytic></biblStruct></sourceDesc></fileDesc>"
+        f"<profileDesc><abstract><p><s>We studied p-hacking.{data_note}</s></p></abstract></profileDesc>"
+        "</teiHeader><text><body><div><head>Methods</head><p><s>We analysed studies.</s></p></div></body></text></TEI>"
+    )
+
+
+@respx.mock
+def test_doi_check_reads_retrieved_article_when_local_files_are_supplements(client, tmp_path):
+    """#237: with a retrieved JATS/TEI/PDF article and only local supplements, check the retrieved article (including
+    front-matter DOIs/authors and URL-origin PDF metadata, even through conversions)."""
+    from reprocrowd import paper_sharing
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.manifest import ConvertedOrigin, UrlOrigin
+    from test_api import WORK
+    from test_detect_doi import _make_pdf
+
+    mock_openalex()
+    doi = "10.1371/journal.pbio.1002106"
+    supp = tmp_path / "supplement.md"
+    supp.write_text("# Supplement\n\nData: https://doi.org/10.5555/dataset.9\n", encoding="utf-8")
+
+    def make_pkg(sub: str):
+        r = client.post("/v1/packages", json={"path": str(tmp_path / sub), "identifier": doi, "fetch_metadata": True})
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+    def add_local_supp(pid: str, role: str | None = "supplement") -> str:
+        r = client.post(f"/v1/packages/{pid}/fulltexts", json={"path": str(supp), "document_role": role})
+        assert r.status_code == 201, r.text
+        return r.json()["name"]
+
+    def add_retrieved(pid: str, filename: str, content: str | bytes, url: str, role: str | None = None) -> str:
+        f = tmp_path / f"{pid}-{filename}"
+        if isinstance(content, bytes):
+            f.write_bytes(content)
+        else:
+            f.write_text(content, encoding="utf-8")
+        r = client.post(f"/v1/packages/{pid}/fulltexts", json={"path": str(f), "document_role": role})
+        assert r.status_code == 201, r.text
+        name = r.json()["name"]
+        with Registry().get(pid).edit() as m:
+            m.get(name).reprocrowd.origin = UrlOrigin(url=url, candidate="c1", label="OpenAlex")
+        return name
+
+    # 1. Retrieved PMC-style JATS (with article-id, contrib-group, editor, abstract data DOI, ref-list DOI)
+    pid = make_pkg("jats")
+    jats_name = add_retrieved(pid, "article.jats.xml", _pmc_jats(WORK["title"]), "https://example.org/a.jats.xml", role="article")
+    # Package with only retrieved JATS: no local full text, no declaration required, check is None.
+    st_only = client.get(f"/v1/packages/{pid}/paper-sharing").json()
+    assert not st_only["required"] and st_only["check"] is None
+    assert paper_sharing.check(Registry().get(pid)) is None
+
+    # Add a local supplement: check reads retrieved JATS, declaration covers local supplement.
+    supp_name = add_local_supp(pid, role="supplement")
+    st = client.get(f"/v1/packages/{pid}/paper-sharing").json()
+    assert st["required"] and st["fulltexts"] == [supp_name]
+    assert st["check"] == {
+        "status": "match", "doi": doi, "doi_in_file": "same", "other_doi": None,
+        "title_found": True, "authors_found": 1, "authors_checked": 1, "fulltexts": [jats_name],
+    }
+    d = client.put(f"/v1/packages/{pid}/paper-sharing", json={"results_permission": True, "version": "supplement"}).json()
+    assert d["check"]["fulltexts"] == [jats_name] and set(d["fulltexts"]) == {supp_name} and not d["mismatch_confirmed"]
+
+    # Marked retrieved article is preferred over an unmarked retrieved file.
+    extra_name = add_retrieved(pid, "other.jats.xml", _pmc_jats("Other", doi="10.5555/other.1"), "https://example.org/o.jats.xml", role=None)
+    assert client.get(f"/v1/packages/{pid}/paper-sharing").json()["check"]["fulltexts"] == [jats_name]
+    # Unmarked retrieved JATS is used when no retrieved file is marked article.
+    client.patch(f"/v1/packages/{pid}/fulltexts/{jats_name}", json={"document_role": None})
+    assert set(client.get(f"/v1/packages/{pid}/paper-sharing").json()["check"]["fulltexts"]) == {jats_name, extra_name}
+    client.patch(f"/v1/packages/{pid}/fulltexts/{extra_name}", json={"document_role": "other"})
+    assert client.get(f"/v1/packages/{pid}/paper-sharing").json()["check"]["fulltexts"] == [jats_name]
+
+    # Unmarked local file is still checked instead of retrieved JATS.
+    client.patch(f"/v1/packages/{pid}/fulltexts/{supp_name}", json={"document_role": None})
+    c_unmarked = client.get(f"/v1/packages/{pid}/paper-sharing").json()["check"]
+    assert (c_unmarked["status"], c_unmarked["fulltexts"], c_unmarked["other_doi"]) == ("mismatch", [supp_name], "10.5555/dataset.9")
+
+    # Retrieved file with a non-article role is skipped, falling back to local full texts.
+    client.patch(f"/v1/packages/{pid}/fulltexts/{supp_name}", json={"document_role": "supplement"})
+    client.patch(f"/v1/packages/{pid}/fulltexts/{jats_name}", json={"document_role": "supplement"})
+    c_fallback = client.get(f"/v1/packages/{pid}/paper-sharing").json()["check"]
+    assert (c_fallback["status"], c_fallback["fulltexts"]) == ("mismatch", [supp_name])
+
+    # 2. Retrieved JATS with no article-id and no abstract data DOI: title + contrib-group author surname matches.
+    pid_no_doi = make_pkg("jats-no-doi")
+    j_no_doi = add_retrieved(pid_no_doi, "article.jats.xml", _pmc_jats(WORK["title"], doi=None, abstract_doi=None),
+                             "https://example.org/nodoi.jats.xml")
+    add_local_supp(pid_no_doi)
+    c = client.get(f"/v1/packages/{pid_no_doi}/paper-sharing").json()["check"]
+    assert c["status"] == "match" and c["doi_in_file"] == "none" and c["title_found"] and c["authors_found"] == 1 and c["fulltexts"] == [j_no_doi]
+
+    # 3. Retrieved JATS with only a different DOI in article-id: mismatch.
+    pid_other = make_pkg("jats-other")
+    add_retrieved(pid_other, "article.jats.xml", _pmc_jats(WORK["title"], doi="10.5555/wrong.1", abstract_doi=None),
+                  "https://example.org/wrong.jats.xml")
+    add_local_supp(pid_other)
+    c = client.get(f"/v1/packages/{pid_other}/paper-sharing").json()["check"]
+    assert c["status"] == "mismatch" and c["doi_in_file"] == "other" and c["other_doi"] == "10.5555/wrong.1"
+
+    # 4. Retrieved TEI with teiHeader DOI + author + abstract data DOI.
+    pid_tei = make_pkg("tei")
+    tei_name = add_retrieved(pid_tei, "article.tei.xml", _grobid_tei(WORK["title"]), "https://example.org/a.tei.xml", role="article")
+    add_local_supp(pid_tei)
+    c = client.get(f"/v1/packages/{pid_tei}/paper-sharing").json()["check"]
+    assert c["status"] == "match" and c["doi_in_file"] == "same" and c["authors_found"] == 1 and c["fulltexts"] == [tei_name]
+
+    # 5. URL-origin PDF (DOI only in PDF metadata) and a conversion of a URL-origin PDF.
+    pdf_bytes = _make_pdf(tmp_path / "url-article.pdf", meta={"/doi": doi}, text="Opening text without DOI").read_bytes()
+    pid_pdf = make_pkg("pdf")
+    pdf_name = add_retrieved(pid_pdf, "article.pdf", pdf_bytes, "https://example.org/a.pdf", role="article")
+    add_local_supp(pid_pdf)
+    c = client.get(f"/v1/packages/{pid_pdf}/paper-sharing").json()["check"]
+    assert c["status"] == "match" and c["doi_in_file"] == "same" and c["fulltexts"] == [pdf_name]
+
+    # Conversion (TEI without header DOI) of that URL-origin PDF still reads the PDF's metadata.
+    pid_conv = make_pkg("pdf-conv")
+    src_pdf = add_retrieved(pid_conv, "article.pdf", pdf_bytes, "https://example.org/a.pdf", role="supplement")
+    conv_file = tmp_path / "converted.tei.xml"
+    conv_file.write_text(_grobid_tei(WORK["title"], doi=None, abstract_doi=None), encoding="utf-8")
+    conv_name = client.post(f"/v1/packages/{pid_conv}/fulltexts", json={"path": str(conv_file), "document_role": "article"}).json()["name"]
+    with Registry().get(pid_conv).edit() as m:
+        m.get(conv_name).reprocrowd.origin = ConvertedOrigin(source=src_pdf, converter="grobid")
+    add_local_supp(pid_conv)
+    c = client.get(f"/v1/packages/{pid_conv}/paper-sharing").json()["check"]
+    assert c["status"] == "match" and c["doi_in_file"] == "same" and c["fulltexts"] == [conv_name]
+
+
 @respx.mock
 def test_paper_without_a_doi_goes_to_zenodo_by_its_source(client, pkg):
     """A paper with no DOI is identified by the source the submitter confirms; no DOI is made up. Destinations that
