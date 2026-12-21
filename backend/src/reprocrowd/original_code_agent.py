@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from . import blinding, childenv, curation, deps, discovery, evidence, extractor, files, gitrepo, jobs, original_code, recreation, repairs, sandbox, staging, verdict
 from .codegen import agent_profile, command
-from .compare import unit_ambiguous
+from .compare import BOUND_NOTE, unit_ambiguous
 from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
 from .errors import ApiError, conflict
 from .extractions import Passages
@@ -99,6 +99,9 @@ def run_feedback(pkg: Package, job: Job, targets: dict[str, Target]) -> RunFeedb
     # A selector can read a non-numeric string for a number. Only relay the affected id.
     if isinstance(job.result, RunResult):
         for error in job.result.output_errors:
+            # Whether a captured bound proves the paper's claim belongs to comparison, never to mapping feedback.
+            if error.endswith(BOUND_NOTE):
+                continue
             if match := re.match(r"(?:results\[\d+\] \()?(T\d+)\)?:", error):
                 feedback.unread.add(match[1])
                 feedback.failures.append(f"{match[1]}: the extracted field does not supply a usable value.")

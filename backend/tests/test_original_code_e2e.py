@@ -1405,3 +1405,30 @@ def test_ai_verdict_survives_figure_byte_changes(client, pkg_a, tmp_path, monkey
     assert report(client, url)["judged_by"] == "Judged by AI"
     html = pkg_a.path("report.html").read_text()
     assert "Judged by AI" in html and "1 not checked" in html and "No OS sandbox" in html
+
+
+def test_measured_and_printed_bounds_are_distinguished_in_the_verdict(confined, pkg_a, tmp_path):
+    from reprocrowd import curation, original_code_agent
+
+    code = writes(report__html="<pre>\np = &lt;2.2e-16\n</pre>\n", result__csv="n\n<.01\n",
+                  table__csv='p,limit\n<.0001,>10\n', combined__csv='test\n"3.0 (p < .0001)"\n')
+    targets = [target("<.001"), target("<.001"), target(">.001"), target(".01"),
+               target([["p", "limit"], ["<.001", "≥10"]], type="table"),
+               target([["p", "limit"], ["<.001", ">11"]], type="table"),
+               target([["test"], ["3.0 (p < .001)"]], type="table")]
+    mappings = [mapping(kind="log_regex", artifact_relpath="report.html", selector={"pattern": "^p = (.+)$"}),
+                *(cell(f"T{i:03}", "result.csv") for i in (2, 3, 4)), grid("T005"), grid("T006"), grid("T007", "combined.csv")]
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=targets, mappings=mappings)
+    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    frozen = curation.load_frozen(pkg_a)
+    feedback = original_code_agent.run_feedback(pkg_a, evidence.latest_run(pkg_a), {t.id: t for t in frozen.results})
+    assert not feedback.unread and not feedback.failures
+    report(confined, url)
+    v = verdict_of(confined, url)
+    for tid in ("T001", "T005"):
+        item = claim(v, tid)
+        assert (item["status"], item["match_basis"], item["bound_satisfied"]) == ("verified", "bound_satisfied", True)
+    assert claim(v, "T007")["bound_satisfied"] and claim(v, "T007")["status"] == "verified"
+    for tid in ("T002", "T003", "T004"):
+        assert claim(v, tid)["blocker_code"] == "bound_in_output"
+    assert claim(v, "T006")["blocker_code"] == "incomplete_table_extraction"

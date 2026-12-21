@@ -17,9 +17,10 @@ Rules (ported from the ReproCrowd Zotero plugin):
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation, localcontext
 
-from .numbers import accepted_range, approximate_quantum, compare_num, decide_interval, parse_printed, quantum, reproduced_decimal, rounded_both
+from .numbers import accepted_range, approximate_quantum, compare_num, decide_interval, implies_bound, parse_printed, quantum, reproduced_decimal, rounded_both
 
 import math
 import re
@@ -78,7 +79,7 @@ def _finite(x: float | None) -> float | None:
 
 # Relative tolerance says nothing about these: their size depends on the sample and the likelihood used.
 _CRITERION = re.compile(r"\b(?:AICc?|BIC|DIC|WAIC|Akaike|Bayesian information criterion|log[- ]?likelihood)\b", re.I)
-_BOUND_NOTE = "Numeric outputs need measured values. A bound or approximation is insufficient."
+BOUND_NOTE = "The output gives a bound or approximation that cannot establish the reported result."
 _PERCENT = {"%", "percent", "per cent", "percentage"}
 
 
@@ -187,7 +188,7 @@ def _combined_cell(expected: str, actual: Any, st: CompareSettings, threshold: f
         exponent = approximate_quantum(p.token, p.comparator, p.quantum)
         precision = exponent if st.rounding == "reported" else -st.rounding
         if observed.comparator not in (None, "="):
-            status = "unparsable"
+            status = "match" if implies_bound(p, observed) else "unparsable"
         else:
             status, _ = compare_num(p.value, observed.value, p.comparator or "=", precision, threshold)
         parts.append(NumericPart(printed=p.token, comparator=p.comparator, quantum=exponent, reproduced=output, status=status))
@@ -257,7 +258,12 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                 try:
                     value = reproduced_decimal(value_rv)
                 except ValueError:
-                    status: Status = "missing" if parse_num(value_rv) is None else "unparsable"
+                    try:
+                        observed = parse_printed(value_rv)
+                    except ValueError:
+                        status: Status = "missing"
+                    else:
+                        status = "match" if not (address and address.reversed_contrast) and implies_bound(printed, observed) else "unparsable"
                 else:
                     reversal = address.reversed_contrast if address else None
                     if reversal:
@@ -323,16 +329,35 @@ def _as_percent(x: Decimal) -> Decimal:
         return x * 100
 
 
+def _scalar_bound(t: Target, out: OutputResult) -> bool:
+    if t.comparator not in {"<", "<=", ">", ">="}:
+        return False
+    try:
+        observed = parse_printed(out.value)
+    except ValueError:
+        return False
+    if (t.unit or "").strip().lower() in _PERCENT:
+        if out.unit == "proportion":
+            observed = replace(observed, value=_as_percent(observed.value))
+        elif unit_ambiguous(t, out):
+            return False
+    expected = parse_printed(t.printed if t.printed is not None else repr(t.expected), t.comparator)
+    return implies_bound(expected, observed)
+
+
 def unit_ambiguous(t: Target, out: OutputResult) -> bool:
     """A % target whose output doesn't say whether it is a percentage or a proportion, where the two readings differ: any value of
     magnitude up to 1, and a zero known only to a range (0.00 is ±0.005% as a percentage, ±0.5% as a proportion)."""
     if (t.unit or "").strip().lower() not in _PERCENT or out.unit is not None:
         return False
     try:
-        value = reproduced_decimal(out.value)
+        printed = parse_printed(out.value)
     except ValueError:
         return False  # not a number at all: the comparison reports it unparsable
-    return 0 < abs(value) <= 1 or (value == 0 and out.interval is not None and Decimal(out.interval[0]) != Decimal(out.interval[1]))
+    if printed.comparator == "~":
+        return False
+    value = printed.value
+    return 0 < value.copy_abs() <= 1 or (value == 0 and out.interval is not None and Decimal(out.interval[0]) != Decimal(out.interval[1]))
 
 
 def output_interval(t: Target, out: OutputResult) -> tuple[Decimal, Decimal] | None:
@@ -527,7 +552,7 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
             status = "missing"
         elif "unparsable" in flat:
             status = "unparsable"
-            base["note"] = f"{out.note} {_BOUND_NOTE}" if out.note else _BOUND_NOTE
+            base["note"] = f"{out.note} {BOUND_NOTE}" if out.note else BOUND_NOTE
         else:
             status = "deviation" if any(s in ("deviation", "missing") for s in flat) else "within" if "within" in flat else "match"
         if notes := table_direction_notes(cells):
@@ -555,8 +580,13 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
     try:
         value = reproduced_decimal(out.value)
     except ValueError:
+        if not direction and _scalar_bound(t, out):
+            display = _fmt(out.value)
+            if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
+                display += " (proportion)"
+            return CompareRow(**base, status="match", reproduced_text=display)
         if parse_num(out.value) is not None:
-            base["note"] = f"{out.note} {_BOUND_NOTE}" if out.note else _BOUND_NOTE
+            base["note"] = f"{out.note} {BOUND_NOTE}" if out.note else BOUND_NOTE
         return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value))
     if parse_num(t.expected) is None:
         return CompareRow(**base, status="unparsable", reproduced_text=_fmt(observed_output.value))
@@ -670,7 +700,9 @@ def _parse_output(raw: Any, targets: list[Target], plan=None, root: Path | None 
             try:
                 reproduced_decimal(r.value)
             except ValueError:
-                problem = "number target needs a numeric value" if parse_num(r.value) is None else _BOUND_NOTE
+                if _scalar_bound(t, r):
+                    continue
+                problem = "number target needs a numeric value" if parse_num(r.value) is None else BOUND_NOTE
                 errors.append(f"{at}: {problem}")
         elif t.type == "table" and r.table is None and r.value is not None:
             errors.append(f"{at}: table target needs \"table\"")
@@ -712,7 +744,7 @@ def _evaluate(targets: list[Target], raw_output: Any, st: CompareSettings, root:
     summary: dict[str, int] = {}
     for r in rows:
         if r.type == "table" and r.status == "unparsable":
-            errors.append(f"{r.target}: {_BOUND_NOTE}")
+            errors.append(f"{r.target}: {BOUND_NOTE}")
         summary[r.status] = summary.get(r.status, 0) + 1
     return Comparison(policy=CURRENT_POLICY, rounding_mode="either_direction_at_ties", settings=st, summary=summary,
                       table_cells=table_cell_counts(rows), rows=rows, output_errors=errors, output_warnings=warnings), output

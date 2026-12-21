@@ -119,6 +119,16 @@ def reproduced_decimal(value: Any) -> Decimal:
     return parsed.value
 
 
+def implies_bound(expected: Printed, observed: Printed) -> bool:
+    """Every value allowed by the output must satisfy the paper, including at the endpoint."""
+    paper, code = expected.comparator, observed.comparator
+    if paper not in {"<", "<=", ">", ">="} or code not in {"<", "<=", ">", ">="} or paper[0] != code[0]:
+        return False
+    if observed.value == expected.value:
+        return paper == code or paper.endswith("=")
+    return observed.value < expected.value if paper[0] == "<" else observed.value > expected.value
+
+
 def round_to(value: Decimal, exponent: int, rounding: str = ROUND_HALF_EVEN) -> Decimal:
     with localcontext() as ctx:
         ctx.prec = max(50, len(value.as_tuple().digits) + abs(exponent) + abs(value.adjusted()) + 10)
