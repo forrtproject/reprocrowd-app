@@ -503,6 +503,31 @@ export function startOver(earlier: EarlierReproduction) {
 const startOverHint = (e: EarlierReproduction) =>
   `<p class="hint">Nothing is carried over from “${esc(e.title)}”, which stays as it is: the paper is read again, and its targets, plan and analysis are made anew. The new reproduction records the earlier one.</p>`;
 
+/** A line that says something is under way. */
+const busyLine = (text: string, cls = "muted") => `<span class="${cls} busy-line"><span class="spinner" aria-hidden="true"></span> ${text}</span>`;
+
+/**
+ * Create stays pressable (never greyed out): pressing it too early shows why in the dialog's notice line, which goes again
+ * once that reason no longer applies. Returns whether Create may go ahead.
+ */
+function createGate(dlg: HTMLDialogElement, err: (msg: string) => void, blocker: () => string) {
+  let shown = "";
+  const recheck = () => {
+    if (shown && blocker() !== shown) err((shown = ""));
+  };
+  dlg.addEventListener("input", recheck);
+  dlg.addEventListener("change", recheck);
+  return {
+    recheck,
+    /** The reason Create can't go ahead now, shown; "" when it can. */
+    stop(): string {
+      shown = blocker();
+      if (shown) err(shown);
+      return shown;
+    },
+  };
+}
+
 function newDialog(earlier?: EarlierReproduction) {
   const dlg = modal("dlg-new", `<form method="dialog">
     <h3>${earlier ? "Start a new reproduction of this paper" : "New from DOI"}</h3>
@@ -515,7 +540,7 @@ function newDialog(earlier?: EarlierReproduction) {
     <p class="hint">A new or empty folder that will hold this reproduction and its evidence.</p>
     <div class="nd-progress" hidden></div>
     <p class="nd-error warn-inline" role="alert" hidden></p>
-    <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nd-create" disabled>Create</button></menu></form>`);
+    <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nd-create">Create</button></menu></form>`);
   const q = <T extends HTMLElement = HTMLInputElement>(s: string) => dlg.querySelector<T>(s)!;
   const doiIn = q("[name=doi]");
   const folderIn = q("[name=folder]");
@@ -525,11 +550,24 @@ function newDialog(earlier?: EarlierReproduction) {
   let folderTouched = false;
   let lookedUp = "";
   let seq = 0;
+  let looking = false; // OpenAlex or the JATS check is running
+  let busy = false; // creating
   const err = (msg: string) => {
     q<HTMLElement>(".nd-error").textContent = msg;
     q<HTMLElement>(".nd-error").hidden = !msg;
     if (msg) q(".nd-error").scrollIntoView({ block: "nearest" });
   };
+  const gate = createGate(dlg, err, () => {
+    const raw = doiIn.value.trim();
+    if (!raw) return "Enter the paper’s DOI first.";
+    if (raw !== lookedUp) return "Look up this DOI first (Look up, or Enter).";
+    if (looking) return "Still looking up this DOI. Create works once its JATS XML is found.";
+    if (!work) return "This DOI couldn’t be looked up (see above). Check it and look it up again.";
+    if (!jats) return "Couldn’t check whether this paper has JATS XML (see above). Try again.";
+    if (!jats.available) return "No JATS XML is available for this DOI, so the paper can’t be read from it. Use a local PDF / file instead (above).";
+    if (!folderIn.value.trim()) return "Choose a folder for the reproduction.";
+    return "";
+  });
   const suggest = async () => {
     if (!folderTouched) folderIn.value = await host.suggestFolder(work?.doi || doiIn.value.trim() || "paper", earlier?.id).catch(() => folderIn.value);
   };
@@ -556,13 +594,21 @@ function newDialog(earlier?: EarlierReproduction) {
     if (!raw || raw === lookedUp) return;
     lookedUp = raw;
     const n = ++seq;
+    looking = true;
+    try {
+      await find(raw, n);
+    } finally {
+      if (n === seq) looking = false;
+      gate.recheck();
+    }
+  }
+  async function find(raw: string, n: number) {
     const box = q<HTMLElement>("#nd-work");
     const jbox = q<HTMLElement>("#nd-jats");
     const rec = q<HTMLElement>("#nd-records");
     box.hidden = false;
     jbox.hidden = rec.hidden = true;
-    create.disabled = true;
-    box.innerHTML = `<span class="muted">Looking up ${esc(raw)} in OpenAlex…</span>`;
+    box.innerHTML = busyLine(`Looking up ${esc(raw)} in OpenAlex…`);
     work = jats = undefined;
     try {
       work = await host.lookupDoi(raw);
@@ -578,7 +624,7 @@ function newDialog(earlier?: EarlierReproduction) {
     err("");
     suggest();
     jbox.hidden = false;
-    jbox.innerHTML = `<p class="muted small">Checking for the article's JATS XML…</p>`;
+    jbox.innerHTML = `<p>${busyLine("Checking for the article’s JATS XML…", "muted small")}</p>`;
     try {
       jats = await host.jatsAvailability(work.doi);
     } catch (e) {
@@ -587,7 +633,7 @@ function newDialog(earlier?: EarlierReproduction) {
       jbox.querySelector("#nd-retry")!.addEventListener("click", (ev) => {
         ev.preventDefault();
         lookedUp = "";
-        lookup();
+        void lookup();
       });
       offerFile(jbox, work.doi);
       return;
@@ -600,7 +646,8 @@ function newDialog(earlier?: EarlierReproduction) {
       return;
     }
     jbox.innerHTML = `<p class="ok small">✓ JATS XML available from ${esc(jats.source ?? "Europe PMC")}${jats.pmcid ? ` (${esc(jats.pmcid)})` : ""}.</p>`;
-    create.disabled = false;
+    looking = false;
+    gate.recheck();
     const [records, pilots] = await Promise.all([
       host.zenodoRecords(work.doi).catch(() => [] as ZenodoRecord[]),
       host.pilotRecords(work.doi).catch(() => [] as PilotRecord[]),
@@ -623,16 +670,13 @@ function newDialog(earlier?: EarlierReproduction) {
   }
   q("#nd-lookup").addEventListener("click", () => {
     lookedUp = "";
-    lookup();
+    void lookup();
   });
-  doiIn.addEventListener("change", lookup);
-  doiIn.addEventListener("input", () => {
-    if (doiIn.value.trim() !== lookedUp) create.disabled = true;
-  });
+  doiIn.addEventListener("change", () => void lookup());
   doiIn.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      lookup();
+      void lookup();
     }
   });
   q("#nd-folder").addEventListener("click", async () => {
@@ -640,14 +684,15 @@ function newDialog(earlier?: EarlierReproduction) {
     if (dir) {
       folderIn.value = dir;
       folderTouched = true;
+      gate.recheck();
     }
   });
   q<HTMLFormElement>("form").addEventListener("submit", async (e) => {
     if ((e.submitter as HTMLButtonElement | null)?.value !== "create") return;
     e.preventDefault();
-    if (!work || !jats?.available) return;
-    if (!folderIn.value.trim()) return err("Choose a folder for the package.");
-    create.disabled = true;
+    if (busy) return err("Already creating this reproduction. Cancel stops it.");
+    if (gate.stop()) return;
+    busy = true;
     create.textContent = "Creating…";
     err("");
     try {
@@ -656,9 +701,10 @@ function newDialog(earlier?: EarlierReproduction) {
       openPaper(r.folder);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "cancelled") return dlg.close("cancel");
-      create.disabled = false;
-      create.textContent = "Create";
       err((e2 as Error).message);
+    } finally {
+      busy = false;
+      create.textContent = "Create";
     }
   });
   if (earlier) void lookup();
@@ -739,7 +785,7 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
     <div class="nf-pdf-wrap" hidden><div class="nf-pdf" hidden></div></div>
     <div class="nd-progress" hidden></div>
     <p class="nd-error warn-inline" role="alert" hidden></p>
-    <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nf-create" disabled>Create</button></menu></form>`);
+    <menu><button value="cancel" formnovalidate>Cancel</button><button value="create" class="primary" id="nf-create">Create</button></menu></form>`);
   const q = <T extends HTMLElement = HTMLInputElement>(s: string) => dlg.querySelector<T>(s)!;
   const fileIn = q("[name=file]");
   const doiIn = q("[name=doi]");
@@ -755,18 +801,21 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
   let lookedUp = "";
   let lookupSeq = 0;
   let detectSeq = 0;
+  let busy = false; // creating
   const err = (msg: string) => {
     q<HTMLElement>(".nd-error").textContent = msg;
     q<HTMLElement>(".nd-error").hidden = !msg;
     if (msg) q(".nd-error").scrollIntoView({ block: "nearest" });
   };
-  const setDoiNote = (msg: string) => {
-    doiNote.textContent = msg;
+  const gate = createGate(dlg, err, () =>
+    !fileIn.value.trim() ? "Choose the paper file first." : !folderIn.value.trim() ? "Choose a folder for the reproduction." : "");
+  const setDoiNote = (msg: string, working = false) => {
+    doiNote.innerHTML = working ? busyLine(esc(msg), "") : esc(msg);
     doiNote.hidden = !msg;
   };
   const canCreate = () => {
-    create.disabled = !(fileIn.value.trim() && folderIn.value.trim());
     q(".nf-pdf-wrap").hidden = !/\.pdf$/i.test(fileIn.value.trim());
+    gate.recheck();
   };
   const suggestFrom = async (seed: string) => {
     if (!folderTouched && seed.trim()) {
@@ -789,7 +838,7 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
     work = undefined;
     workBox.hidden = false;
     recBox.hidden = true;
-    workBox.innerHTML = `<span class="muted">Looking up ${esc(raw)} in OpenAlex…</span>`;
+    workBox.innerHTML = busyLine(`Looking up ${esc(raw)} in OpenAlex…`);
     try {
       const resolved = await host.lookupDoi(raw);
       if (n !== lookupSeq || doiIn.value.trim() !== raw) return;
@@ -826,7 +875,7 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
     const p = filePath.trim();
     if (!p || doiTouched) return;
     const n = ++detectSeq;
-    setDoiNote("Checking the file for a DOI…");
+    setDoiNote("Checking the file for a DOI…", true);
     try {
       const res = await host.detectDoi(p);
       if (n !== detectSeq || doiTouched) return;
@@ -910,8 +959,9 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
   q<HTMLFormElement>("form").addEventListener("submit", async (e) => {
     if ((e.submitter as HTMLButtonElement | null)?.value !== "create") return;
     e.preventDefault();
-    if (!fileIn.value.trim() || !folderIn.value.trim()) return;
-    create.disabled = true;
+    if (busy) return err("Already creating this reproduction. Cancel stops it.");
+    if (gate.stop()) return;
+    busy = true;
     create.textContent = "Creating…";
     err("");
     try {
@@ -923,9 +973,10 @@ function newFileDialog(initial?: { doi?: string; earlier?: EarlierReproduction }
       openPaper(r.folder);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "cancelled") return dlg.close("cancel");
-      create.disabled = false;
-      create.textContent = "Create";
       err((e2 as Error).message);
+    } finally {
+      busy = false;
+      create.textContent = "Create";
     }
   });
 }

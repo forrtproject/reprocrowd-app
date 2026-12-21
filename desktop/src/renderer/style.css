@@ -640,6 +640,7 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 
 /* ---------- waiting ---------- */
 .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: currentColor; border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; flex: none; }
+.busy-line { display: inline-flex; align-items: center; gap: 6px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .waiting { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
 .dlg-waiting { max-width: 420px; }
