@@ -756,7 +756,7 @@ def preview(
 # ---------- reference validation, verbatim checking & quote withholding ----------
 
 
-_DIM_SEVERITY = {"differs": 2, "unclear": 1}
+_DIM_SEVERITY = {"differs": 2, "unclear": 1, "consistent": 0}  # an unknown status ranks below every valid one
 
 
 def _merge_repeated_dimensions(raw: Any, coverage: DescriptiveCoverage) -> Any:
@@ -772,7 +772,7 @@ def _merge_repeated_dimensions(raw: Any, coverage: DescriptiveCoverage) -> Any:
             for d in dims:
                 if (first := kept.get(d["dimension"])) is not None:
                     repeated += 1
-                    if _DIM_SEVERITY.get(d.get("status"), 0) <= _DIM_SEVERITY.get(first.get("status"), 0):
+                    if _DIM_SEVERITY.get(d.get("status"), -1) <= _DIM_SEVERITY.get(first.get("status"), -1):
                         continue
                 kept[d["dimension"]] = d
             if len(kept) < len(dims):
