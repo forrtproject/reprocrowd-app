@@ -716,7 +716,7 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
     assert _snapshot(root) == before
 
 
-@pytest.mark.parametrize("name,version", [("verdict", "1.0"), ("verdict", "2.0"), ("other-track", "1")])
+@pytest.mark.parametrize("name,version", [("verdict", "1.0"), ("verdict", "2.0"), ("verdict", "2.1"), ("other-track", "1")])
 def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, version):
     root = tmp_path / "historical"
     pkg = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
@@ -769,7 +769,7 @@ def test_old_comparisons_open_read_only_and_keep_the_recorded_result(tmp_path, v
     assert _snapshot(root) == before
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3"])
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3", "1.4"])
 def test_historical_mappings_open_without_a_direction_change(client, tmp_path, version):
     root = tmp_path / "historical"
     pid = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]

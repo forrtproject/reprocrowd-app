@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.4",
+  "author_root": "inputs/proj",
+  "staged_paths": {},
+  "source_bundle": {
+    "source_url": "https://example.org/r",
+    "bundle_fingerprint": "sha256:445b6e16180d1910ea66acddf79404f7491bd43d5efe5ae55cf0c9f44128ad4b",
+    "license_info": {
+      "redistribution_allowed": "unknown"
+    },
+    "disclosures": []
+  },
+  "entrypoints": [
+    {
+      "id": "E01",
+      "path": "a.py",
+      "working_dir": ".",
+      "runner": "python_script",
+      "args": [],
+      "depends_on": [],
+      "produces_targets": [],
+      "required": true,
+      "enabled": true
+    }
+  ],
+  "quarantine_preexisting": [],
+  "mappings": [
+    {
+      "target_id": "T001",
+      "entrypoint": "E01",
+      "artifact_relpath": "results.csv",
+      "kind": "csv_cell",
+      "selector": {
+        "row": 1,
+        "col": "value"
+      },
+      "reversed_contrast": {
+        "code_label": "B − A",
+        "paper_wording": "A compared with B",
+        "statistic": "estimate"
+      },
+      "specification_status": "same",
+      "uses_shipped_intermediate": false,
+      "author": "llm",
+      "outputs_seen": false,
+      "target_freeze_sha256": "sha256:fa3f897d350a37557613cdcaf02fbab327709f85234cf9bf3e3edd1a1430fadd",
+      "mapping_fingerprint": "sha256:8740fba3b3f89a811b4deed1e66dca347556e22a847a8b5132bed96816dd4a51"
+    }
+  ],
+  "blockers": [],
+  "suggested_blockers": [],
+  "allow_localhost": false
+}

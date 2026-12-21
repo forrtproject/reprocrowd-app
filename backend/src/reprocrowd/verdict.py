@@ -1,4 +1,4 @@
-"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/3``).
+"""The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/4``).
 
 Independent of the exploratory comparison: it compares again, strictly (reported rounding, no tolerance), and takes everything
 else from the backend's own records of the latest run. ``decide_claim`` and ``decide_package`` hold the two decision tables as
@@ -80,7 +80,6 @@ class ClaimFacts:
     unverified: tuple[str, str] | None = None
     provenance: str | None = "unmodified_author_code"
     spec_changing_patch: bool = False
-    shipped_intermediate: bool = False
     different: str | None = None
     figure: str | None = None  # figure targets: pending, match, mismatch
     row: str | None = "match"  # the strict comparison's status; tables: without missing cells
@@ -112,8 +111,6 @@ def decide_claim(f: ClaimFacts) -> Decision:
         return blocked(3, f.row or "missing", "The output holds no comparable value.")
     if f.spec_changing_patch:
         return Decision("different_specification", 4, "A patch upstream of this value changes the estimator or data filter.")
-    if f.shipped_intermediate:
-        return Decision("different_specification", 4, "The value depends on an intermediate file shipped by the authors.")
     if f.different:
         return Decision("different_specification", 5, f"Computed differently from the paper: {f.different}")
     if f.provenance not in _VALID_PROVENANCE:
@@ -665,7 +662,6 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     unverified, mapped = _unverified(c, t)
     facts = ClaimFacts(blocker=blocker, unverified=unverified, provenance=provenance,
                        spec_changing_patch=spec_changing,
-                       shipped_intermediate=bool(m and m.uses_shipped_intermediate),
                        different=(m.specification_note or "no reason recorded") if m and m.specification_status == "different" else None,
                        row=row.status if row else None, basis=None)
     attestation, bound = None, False

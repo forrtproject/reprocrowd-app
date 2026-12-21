@@ -21,7 +21,7 @@ from . import vetted_models
 from .run import RESULTS, comparison, frozen_targets
 from .schemas import schema_path
 from .schemas.common import ModelBenchmark, now
-from . import provenance
+from . import data_sources, provenance
 from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
@@ -694,6 +694,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     context["checks"] = _checks(context, cmp)
     context["other_sections"] = [(c["anchor"], badges.KIND_LABEL[c["badge"].kind], "") for c in context["checks"] if c["other"] and c["anchor"]]
     spec = (context.get("original") or {}).get("spec")
+    tpl = context.get("tpl")
     disclosure = repairs.disclosure(pkg, spec) if v is not None else {"patches": [], "ports": []}
     code_checks = lint.check_package(pkg)
     validation = validate_package(pkg, code_checks=code_checks)
@@ -712,6 +713,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets},
         plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
+        data_start=data_sources.statement(pkg, execution, spec, tpl.master if tpl else None, {t.id for t in targets}),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         assistants=assistants, has_benchmark=has_benchmark,
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,

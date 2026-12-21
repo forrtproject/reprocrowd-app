@@ -126,6 +126,7 @@ class Reference:
     from_root: bool = False
     default_suffix: str = ""
     optional: bool = False  # an imported name may be an attribute, not a module
+    cwd: str | None = "."  # relative to the entrypoint's working directory when this call occurs
 
 
 @dataclass
@@ -135,6 +136,15 @@ class Script:
     code: str  # line for line as in the file: prose of notebooks and R Markdown is blank
     references: list[Reference] = field(default_factory=list)
     dirs: list[str] = field(default_factory=list)  # literal working directories it sets
+    cwd: str | None = "."
+
+    def cd(self, path: str | None) -> None:
+        if path:
+            self.dirs.append(path)
+        if not path or not self.cwd or re.match(r"^(?:[A-Za-z]:|[/~\\])", path):
+            self.cwd = None
+        else:
+            self.cwd = posixpath.normpath(posixpath.join(self.cwd, path.replace("\\", "/")))
 
 
 def _read(p: Path) -> str | None:
@@ -221,10 +231,9 @@ def _scan_r(s: Script) -> bool:
             toks = [tokens[i] for i in arg.tokens]
             path, from_root = _r_path(toks)
             if call.name == "setwd":
-                if path:
-                    s.dirs.append(path)
+                s.cd(path if not from_root else None)
             else:
-                s.references.append(Reference(kind, path if path is not None else _r_expr(toks), path, from_root))
+                s.references.append(Reference(kind, path if path is not None else _r_expr(toks), path, from_root, cwd=s.cwd))
     return True
 
 
@@ -266,27 +275,45 @@ def _scan_py(s: Script, roots: list[str], modules: set[str], directories: set[st
                 expr = prefix + (module + "." if module else "") + name.name
                 s.references.append(Reference("script", expr, posixpath.join(base, name.name) + ".py", optional=True))
 
-    for x in ast.walk(tree):
+    paths = {}
+    events = (x for x in ast.walk(tree) if isinstance(x, (ast.Import, ast.ImportFrom, ast.Assign, ast.Call)))
+    for x in sorted(events, key=lambda x: (x.lineno, x.col_offset)):
         if isinstance(x, ast.Import):
             for alias in x.names:
                 imported(alias.name)
         elif isinstance(x, ast.ImportFrom):
             imported(x.module or "", x.level, x.names)
+        elif isinstance(x, ast.Assign):
+            for name in x.targets:
+                if isinstance(name, ast.Name):
+                    paths.pop(name.id, None)
+                    if x.col_offset == 0 and isinstance(x.value, ast.Call) and ast.unparse(x.value.func) in ("Path", "pathlib.Path"):
+                        paths[name.id] = x.value
         elif isinstance(x, ast.Call):
             leaf = x.func.attr if isinstance(x.func, ast.Attribute) else x.func.id if isinstance(x.func, ast.Name) else ""
             arg = x.args[0] if x.args else next((k.value for k in x.keywords if k.arg in lint._PY_IO_FUNCS | {"file", "path", "filepath_or_buffer", "io", "fname", "path_or_buf"}), None)
-            if arg is None or leaf not in _PY_DATA | _PY_OUTPUT | {"chdir"}:
+            obj = x.func.value if isinstance(x.func, ast.Attribute) else None
+            method = (isinstance(obj, ast.Call) or isinstance(obj, ast.Name) and obj.id in paths) and leaf in {
+                "read_text", "read_bytes", "write_text", "write_bytes", "open"}
+            if method:
+                arg = obj
+            if isinstance(arg, ast.Name) and arg.id in paths:
+                arg = paths[arg.id]
+            if arg is None or (not method and leaf not in _PY_DATA | _PY_OUTPUT | {"chdir"}):
                 continue
+            if isinstance(arg, ast.Call) and ast.unparse(arg.func) in ("Path", "pathlib.Path") and len(arg.args) == 1:
+                arg = arg.args[0]
             path = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
             if leaf == "chdir":
-                s.dirs += [path] if path else []
+                s.cd(path)
                 continue
-            kind = "output" if leaf in _PY_OUTPUT else "data"
+            kind = "output" if leaf in _PY_OUTPUT or leaf in {"write_text", "write_bytes"} else "data"
             if leaf == "open":
-                mode = x.args[1] if len(x.args) > 1 else next((k.value for k in x.keywords if k.arg == "mode"), None)
+                index = 0 if method else 1
+                mode = x.args[index] if len(x.args) > index else next((k.value for k in x.keywords if k.arg == "mode"), None)
                 if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and set(mode.value) & set("wax"):
                     kind = "output"
-            s.references.append(Reference(kind, path if path is not None else ast.unparse(arg)[:200], path))
+            s.references.append(Reference(kind, path if path is not None else ast.unparse(arg)[:200], path, cwd=s.cwd))
     return True
 
 
@@ -331,12 +358,12 @@ def _scan_stata(s: Script, hazards: list[DiscoveryHazard]) -> None:
     seed: int | None = None
     for n, line in enumerate(lines, 1):
         if m := re.match(r"\s*cd\s+\"?([^\"`$]+?)\"?\s*$", line):
-            s.dirs.append(m[1])
+            s.cd(m[1])
         for pat, kind, suffix in _STATA_RULES:
             if m := pat.match(line):
                 path = m[1] if m[1] is not None else m[2]
                 literal = path if path and not re.search(r"[`$]", path) else None
-                s.references.append(Reference(kind, path, literal, default_suffix=suffix))
+                s.references.append(Reference(kind, path, literal, default_suffix=suffix, cwd=s.cwd))
                 break
         for lit in re.findall(r"\"([^\"]*)\"", line):
             if lint._ABS_OR_HOME_PATH.match(lit):
@@ -568,14 +595,50 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], r
     return {"r": sorted(r_libs - lint._R_SHIPPED), "python": sorted(py_libs - stdlib - {""})}
 
 
+def data_paths(pkg: Package, source: str, working_dir: str, patched: bytes | None = None) -> tuple[set[str], set[str]]:
+    """Literal reads and writes in the staged workspace, including files that don't exist until a step runs."""
+    reads, writes = set(), set()
+    text = repairs.decode(patched)[0] if patched is not None else _read(pkg.path(source))
+    if not text or Path(source).suffix.lower() not in RUNNERS:
+        return reads, writes
+    for s in _scripts(source, text):
+        if s.language == "r":
+            _scan_r(s)
+        elif s.language == "python":
+            _scan_py(s, [], set(), set(), set())
+        else:
+            _scan_stata(s, [])
+        for ref in s.references:
+            if not ref.path or ref.kind not in ("data", "output") or _URL.match(ref.path):
+                continue
+            path = ref.path.replace("\\", "/")
+            if ref.default_suffix and not posixpath.splitext(path)[1]:
+                path += ref.default_suffix
+            if (ref.cwd is None and not ref.from_root) or re.match(r"^(?:[/~]|[A-Za-z]:)", path):
+                continue  # the effective working directory isn't known
+            base = "." if ref.from_root else posixpath.join(working_dir, ref.cwd)
+            dest = posixpath.normpath(posixpath.join(base, path))
+            if dest != ".." and not dest.startswith("../"):
+                (writes if ref.kind == "output" else reads).add(dest)
+    return reads, writes
+
+
 def _preexisting(paths: list[str], executable: list[str], edges: list[DiscoveryEdge]) -> list[str]:
     """Outputs the authors shipped: in results folders, rendered documents, logs, figures, and files the scripts write."""
     stems = {posixpath.splitext(posixpath.basename(p))[0]: posixpath.splitext(p)[1].lower() for p in executable}
-    written = {e.resolved_path for e in edges if e.kind == "output" and e.resolved_path}
+    written = {}
+    for edge in edges:
+        if edge.kind == "output" and edge.resolved_path:
+            written.setdefault(edge.resolved_path, set()).add(edge.source_file)
     read = {e.resolved_path for e in edges if e.kind == "data" and e.resolved_path}
+    intermediates = {e.resolved_path for e in edges if e.kind == "data" and e.resolved_path in written
+                     and len(written[e.resolved_path]) == 1 and e.source_file not in written[e.resolved_path]}
     out = []
     for rel in paths:
         if rel in executable:
+            continue
+        if rel in intermediates and guess_role(rel) == "data":
+            # The setup links data producers to consumers and manages those copies separately.
             continue
         folders, name = rel.split("/")[1:-1], posixpath.basename(rel)
         stem, suffix = posixpath.splitext(name)

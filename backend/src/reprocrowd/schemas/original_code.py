@@ -627,15 +627,25 @@ class Blocker(Model):
         return self
 
 
+class PreparationStep(Model):
+    """Backend records for a preparation script. Only inferred links and exclusions are reversible."""
+
+    added_dependencies: list[str] = Field(default_factory=list, description="consumers the backend made dependent on this script")
+    quarantined: list[str] = Field(default_factory=list, description="supplied copies the backend excluded")
+    supplied_to: list[str] = Field(default_factory=list, description="consumers using supplied files because this script cannot run")
+    failed_run: str | None = Field(default=None, description="earlier run where preparation failed, absent for missing inputs")
+
+
 class OriginalCodeSpec(Model):
     """original_code.json"""
 
-    schema_version: Literal["1.4"] = "1.4"
+    schema_version: Literal["1.5"] = "1.5"
     author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
     staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
     source_bundle: SourceBundle
     entrypoints: list[EntrypointSpec] = Field(default_factory=list)
     quarantine_preexisting: list[str] = Field(default_factory=list, description="package-relative paths of author outputs shipped with the code; never staged")
+    preparation: dict[str, PreparationStep] = Field(default_factory=dict, description="server-managed preparation by entrypoint id")
     mappings: list[ExtractionMapping] = Field(default_factory=list)
     blockers: list[Blocker] = Field(default_factory=list, description="declared by a person: they stop the claims they cover at tier 2")
     suggested_blockers: list[Blocker] = Field(default_factory=list, description="suggested by the assistant, including blockers used for unmapped results")
@@ -882,7 +892,7 @@ class AttestationsFile(Model):
 
 # ---------- verdict ----------
 
-VerdictPolicy = Literal["reprocrowd-verdict/3"]
+VerdictPolicy = Literal["reprocrowd-verdict/4"]
 ClaimStatus = Literal["verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification"]
 MatchBasis = Literal["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", "categorical_predicate", "figure_attested"]
 PackageStatus = Literal["reproduced_original", "reproduced_with_technical_adaptations", "reproduced_with_translation", "reproduced_with_approved_changes",
@@ -920,7 +930,7 @@ class ClaimVerdict(Model):
 class VerdictBasis(Model):
     """What the verdict was computed from. A verdict whose basis no longer matches the package is out of date."""
 
-    policy: VerdictPolicy = "reprocrowd-verdict/3"
+    policy: VerdictPolicy = "reprocrowd-verdict/4"
     compare_policy: str = "reprocrowd-compare/4"
     results_schema_sha256: str | None = None
     target_set_sha256: str | None = None
@@ -935,8 +945,8 @@ class PackageVerdict(Model):
     """verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the
     exploratory comparison is kept apart from it, in comparison.json."""
 
-    schema_version: Literal["2.1"] = "2.1"
-    policy: VerdictPolicy = "reprocrowd-verdict/3"
+    schema_version: Literal["2.2"] = "2.2"
+    policy: VerdictPolicy = "reprocrowd-verdict/4"
     track: Literal["original_code"] = "original_code"
     judged_by: Judgement | None = None
     run_complete: bool = Field(description="The requested runs finished, even if individual scripts failed")

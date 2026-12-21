@@ -513,8 +513,13 @@ class Curation:
         return self.spec.item.model_validate(data)
 
     def _inputs_listing(self) -> str:
+        from .data_sources import source_kind
+
+        # Show explicitly identified observations first. The planner gets metadata only, never participants' rows.
+        inputs = [r for r in Context(self.pkg).action_inputs.values() if r.reprocrowd.used and r.reprocrowd.role != "code"]
+        inputs.sort(key=lambda r: ("raw", "unknown", "processed").index(source_kind(r.reprocrowd.note)))
         rows = [f"- {r.name}: {r.path} [{r.reprocrowd.role}]{' — ' + r.reprocrowd.note if r.reprocrowd.note else ''}"
-                for r in Context(self.pkg).action_inputs.values() if r.reprocrowd.used and r.reprocrowd.role != "code"]
+                for r in inputs]
         return "\n".join(rows) or "(no input files)"
 
     def _targets_listing(self) -> str:

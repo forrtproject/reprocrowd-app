@@ -369,14 +369,14 @@ Delimited cells preserve numeric-looking category codes as text. A decimal that 
 
 The verdict checks each successful extraction’s copy flag against the hashes of the files staged at launch, including approved repairs and enabled translations. Quarantined outputs and unpacked archive containers do not count as staged files. A conflicting flag makes the run record invalid. Several targets can share one output file, whose bytes are checked once per verdict. Each new request checks the files again.
 
-### Computational verdict (`reprocrowd-verdict/3`)
+### Computational verdict (`reprocrowd-verdict/4`)
 
 `GET …/verdict` computes it; `PUT …/report` also writes `verdict.json`. It always compares with `reprocrowd-compare/10`, rounding as reported and tolerance 0, whatever the report's settings, and takes provenance only from the backend's run and patch records. Each claim stops at the first tier that applies:
 
 1. the package doesn't validate, the run is stale, or its records or results were changed → `unverifiable_blocked` (`stale_or_invalid`)
 2. no entrypoint can be run, the claim's entrypoint didn't succeed, or a declared `private_data`, `license_restricted`, `missing_input`, `inaccessible_output` or `not_computed_by_code` covers it → `unverifiable_blocked` (including applicable suggestions on unmapped targets)
 3. no mapping, a failed extraction, a file copied from the workspace, a missing or incomparable value, a table with such a cell (`incomplete_table_extraction`), an output that states a bound where a value is needed (`bound_in_output`), a bound, or a value the paper prints more coarsely than the output, that the output's interval can't decide, or a predicate a console operand's precision can't decide (`insufficient_precision`), or whose `outcomes` single out no answer (`unresolved_outcome`) → `unverifiable_blocked`
-4. an approved `estimator_change` or `data_filter_change` patch upstream of the claim, or an intermediate file shipped by the authors → `different_specification`
+4. an approved `estimator_change` or `data_filter_change` patch upstream of the claim → `different_specification`
 5. a mapping that declares a different specification → `different_specification` (the deviation is reported)
 6. a figure without a valid attestation or a sign-only difference with unclear direction → `unverifiable_blocked` (`figure_pending_visual` or `contrast_direction_unclear`)
 7. a deviation, or a figure attested as a mismatch → `failed_verification` ("Did not reproduce in this environment."); the exploratory `within` never verifies
@@ -394,6 +394,20 @@ Each claim’s `judged_by` says **Judged by AI** when an unreviewed model mappin
 ### Blocked reports, archives and redistribution
 
 A blocked package gets a report, `verdict.json` and, when it has no results to compare, an archive without `outputs/results.json` and `comparison.json` (a package blocked by blockers declared after a run that produced results keeps that run's results and comparison); if it was never run, a leftover `outputs/results.json` is removed when the report is made, as a run would remove it. A run that extracted no results also gets a local report without a comparison; unless the package is blocked it stays local (409 `results_missing` on archiving, so no submission can be prepared). An inconclusive verdict with compared results is archived as any other finding. The archive leaves out run logs, which can quote the authors' source or data. Deposits, pilots and submissions need a run that succeeded, so a package that was never run stays local (409 `run_not_succeeded`). If `license_info.redistribution_allowed` is `no` or `restricted`, Zenodo deposits and pilots always leave out `inputs`, and an explicit `exclude` without it, or a submission to the package database, which takes the whole archive, returns 409 `redistribution_restricted`. Ported scripts are our files, so they stay in. Pilots of original-code packages carry their own disclaimer and the verdict next to the comparison's counts; the pilots repository's Action reads both from the ZIP, and needs the current `pilot_copy.py`.
+
+### Starting data
+
+Recreation starts with the least processed observations supplied. The default actions recipe (`actions/foggy-linen-hare`) plans the preparation described in the paper. Its input list puts files identified as raw in the user’s notes first and contains no sample rows. Analyses depend on the preparation steps. Load steps name files the actions call for. One additional step lists other selected datasets for inspection so the agent can choose a raw file the planner missed.
+
+The coding agent checks the contents and previews before choosing. Where the methods are ambiguous it documents an assumption and rebuilds the processing from the observations. A processed file can supply missing observations, manual coding or links that identifiers no longer allow. The script records why. Each selected dataset gets a comment such as `# DATA_SOURCE: raw | inputs/data.csv` or `# DATA_SOURCE: processed | inputs/data.csv | manual_coding`. Other reasons are `raw_unavailable`, `raw_incomplete` and `removed_identifiers`. A file of uncertain origin uses `unknown`. A file that supplies no observations or variables uses `unused`. An incomplete set of declarations cannot establish a raw-only start. The report does not publish free-form comments. Neither check compares datasets.
+
+For Computational checks the assistant traces the authors’ preparation code. When one script writes a file another reads, the backend can link the steps by their literal workspace paths and quarantine a supplied copy. Each repeat must regenerate it. The unattended workflow can restore a missing producer from discovery. It respects previously disabled scripts, helpers called by a script and translations. Ambiguous writers, dynamic paths and links that would create a cycle need review.
+
+The backend records inferred dependencies and quarantined copies under `preparation` in `original_code.json` version 1.5. Disabling a producer removes the links and exclusions the backend added. A person’s exclusions stay in force.
+
+If a preparation script needs an input the package does not supply or generate, the analysis can use the supplied intermediate directly. If preparation fails in every repeat and setup cannot repair it, automation tries once more with the supplied data in fresh workspaces. This requires a supplied copy of every file the consumer needs from that producer. The producer stays enabled and is recorded as blocked, with the earlier job ID when applicable. It still counts as a failed script if required. The report explains why the analysis started from the supplied data.
+
+For processed inputs that are not regenerated, the assistant sets `uses_shipped_intermediate` on affected mappings. The backend also traces literal reads through dependencies, using bundle disclosures, input notes and names of files the scripts read. This static check cannot establish every file read at runtime. A check with insufficient evidence reports an unknown starting point. Verdict policy 4 discloses a shipped intermediate without changing the grade. A separate specification difference still counts under rule 5.
 
 ### Reading binary data in coding jobs
 
