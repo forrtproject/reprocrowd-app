@@ -1022,8 +1022,9 @@ def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extracti
             "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model}
 
 
-_EXEC_HELP = "consent to run the analysis (twice; original code in the OS sandbox) in this pass; without it the workflow pauses before the run " \
-             "(and asks, in a terminal)"
+_EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
+              "Computational may apply unreviewed AI repairs and translations and install their dependencies. "
+              "Without OS isolation, staged code can still access files on this computer.")
 
 
 @auto.command("start")

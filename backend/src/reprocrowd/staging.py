@@ -1,4 +1,4 @@
-"""Staged Track B workspaces, where no OS sandbox can mask the project (Windows, or a broken sandbox).
+"""Temporary workspaces for the Computational and Recreation checks.
 
 A model call, the coding agent or an analysis run starts in a fresh temporary folder, outside every project, holding only
 what the step may see: the package without its hidden paths (the inputs folder, .git, archive, jobs, llm-calls, nested
@@ -122,25 +122,35 @@ def _plain_path(path: Path, root_dir: Path, *, folder: bool = False) -> bool:
         p = p.parent
 
 
+def empty(pkg: Package) -> Stage:
+    """A tracked temporary folder outside every registered project. The caller must clean it up."""
+    stage = Stage(Path(tempfile.mkdtemp(prefix=PREFIX)).resolve())
+    try:
+        _outside_projects(stage.root, pkg)
+        _owner(stage.root).write_text(str(os.getpid()), encoding="utf-8")
+        return stage
+    except BaseException:
+        cleanup(stage)
+        raise
+
+
 def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, skip: Iterable[str] = (),
-            track: bool = True) -> Stage:
+            track: bool = True, only_allowed: bool = False) -> Stage:
     """Copy what the step may see into a new folder outside every project. ``hidden``: absolute paths left out (with all
     they contain); ``allowed``: files copied even inside hidden paths (selected inputs, blinded copies); ``skip``: more
     package-relative paths left out of the copy for this step (an analysis run starts without old outputs), whose current
-    files are still recorded so the step may replace them; ``track``: record hashes (needed only for copy_back)."""
+    files are still recorded so the step may replace them; ``track``: record hashes (needed only for copy_back). With only_allowed, start empty and copy just the named files."""
     root_dir = pkg.root.resolve()
     norm = os.path.normcase
     hidden_keys = {norm(str(Path(p).resolve())) for p in hidden}
     never_keys = {norm(str(root_dir / n)) for n in NEVER}
     skip_keys = {norm(str(root_dir / s)) for s in skip}
-    stage = Stage(Path(tempfile.mkdtemp(prefix=PREFIX)).resolve())
+    stage = empty(pkg)
     try:
-        _outside_projects(stage.root, pkg)
-        _owner(stage.root).write_text(str(os.getpid()), encoding="utf-8")  # beside the folder: the step can't change it
         # A step that brings nothing back (a model call) copies without the package lock: a moment's inconsistency costs
         # nothing, and other package operations needn't wait for the copy.
         with pkg.locked() if track else contextlib.nullcontext():
-            for folder, dirs, names in os.walk(root_dir, followlinks=False):
+            for folder, dirs, names in (() if only_allowed else os.walk(root_dir, followlinks=False)):
                 base = Path(folder)
                 kept = []
                 for name in dirs:
@@ -178,7 +188,7 @@ def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, sk
                 p = Path(p)
                 st = p.lstat()
                 if (_is_link(p, st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not _plain_path(p, root_dir)):
-                    raise conflict("package_invalid", "Track B can only stage regular files inside the project.")
+                    raise conflict("package_invalid", "Can only stage regular files inside the project.")
                 _copy_in(stage, root_dir, p, track)
     except BaseException:
         cleanup(stage)
@@ -269,12 +279,12 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
                         p = base / name
                         st = p.lstat()
                         rel = p.relative_to(stage.root).as_posix()
-                        if discard(rel):
-                            continue
                         k = stage.key(rel)
                         if (k in stage.staged and stage.sizes.get(k) == st.st_size and stat.S_ISREG(st.st_mode)
                                 and not _is_link(p, st) and st.st_nlink == 1 and _sha(p) == stage.staged[k]):
                             continue  # unchanged: a large staged input never counts against the limits
+                        if discard(rel):  # callers can report attempted changes without flagging unchanged files
+                            continue
                         count += 1
                         if count > MAX_FILES:
                             problems.append(f"more than {MAX_FILES} new or changed files")

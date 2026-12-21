@@ -17,6 +17,12 @@ def emit(ev):
 
 
 emit({"type": "system", "subtype": "init", "model": "fake-agent-1", "tools": ["Read", "Edit"]})
+if mode == "python-ok" and "original_code.json" in prompt and "repairs.json" in prompt:
+    from fake_computational import assist
+
+    assist(prompt)
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "Set up the computational check."})
+    sys.exit(0)
 if mode == "python-ok":
     Path("analysis.py").write_text(Path(__file__).with_name("scenario_analysis.py").read_text())
     emit({"type": "result", "subtype": "success", "is_error": False, "result": "Installed the deterministic fixture analysis."})

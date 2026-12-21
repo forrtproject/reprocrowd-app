@@ -138,6 +138,9 @@ def collect(pkg: Package) -> ExecutionEvidence:
                   "command": run.request.get("command"), "template": run.request.get("template")}
         if "code_context" in run.request:
             ev.run["code_context"] = run.request["code_context"]
+        if ev.track == "original_code":
+            ev.run["assistants"] = [{"id": j.id, "code_context": j.request.get("code_context", "unknown")}
+                                    for j in history if j.type == "original_code_assist" and j.created_at <= run.created_at]
         result = run.result
         if result and result.type == "run" and result.snapshot is not None:
             current = ev.launch_basis if ev.launch_basis is not None else snapshot(pkg)

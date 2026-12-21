@@ -299,7 +299,8 @@ def test_a_blocker_the_backend_found_is_nobodys_confirmation():
     t = Target.model_validate({"id": "T001", **target()})
     for s, records, who in ((OriginalCodeSpec.model_validate(spec(mappings=[mapping(author="llm")])), {"E01": blocked}, None),
                             (declared, {"E01": blocked.model_copy(update={"status": "succeeded", "blocker_code": None})}, "Judged by a person")):
-        c = verdict._Context(None, s, None, object(), None, records, {}, {}, {}, [], set(), set(), {}, {})
+        c = verdict._Context(None, s, None, object(), None, records, {}, {}, {}, [], set(), set(), {}, {},
+                             ai_translations=set(), ai_changes=set())
         v, d, counted = verdict._claim(c, t, None)
         assert (v.blocker_code, d.tier, v.judged_by, counted) == ("missing_input", 2, who, None)
 

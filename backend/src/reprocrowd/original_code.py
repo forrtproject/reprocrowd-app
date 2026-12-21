@@ -219,12 +219,14 @@ def _complete_port(pkg: Package, e: EntrypointSpec, old: EntrypointSpec | None) 
     return e.model_copy(update={f: getattr(old, f) if keep else None for f in _PORT_APPROVAL})
 
 
-def approve_port(pkg: Package, entrypoint_id: str, *, expected_port_sha256: str, expected_source_sha256: str, attested_by: str) -> EntrypointSpec:
-    """A person approves exactly the two files they reviewed."""
+def approve_port(pkg: Package, entrypoint_id: str, *, expected_port_sha256: str, expected_source_sha256: str, attested_by: str,
+                 within_job: bool = False) -> EntrypointSpec:
+    """Bind the decision to exactly these two files."""
     from . import files, jobs, repairs
 
     require_track(pkg)
-    jobs.ensure_idle(pkg)
+    if not within_job:
+        jobs.ensure_idle(pkg)
     if not attested_by.strip():
         raise invalid("schema_invalid", "attested_by must name who approves the translation")
     with pkg.locked():

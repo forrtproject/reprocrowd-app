@@ -6,7 +6,7 @@ import pytest
 import respx
 from pydantic import ValidationError
 
-from reprocrowd import evidence, files, original_code, sandbox
+from reprocrowd import evidence, files, original_code, repairs, sandbox
 from reprocrowd.package import Registry, sha256_file
 from reprocrowd.schemas.original_code import EntrypointSpec
 from test_api import mock_openalex, problem
@@ -166,7 +166,7 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     assert "[code omitted]" in notes and not any(line in notes for line in STATA.splitlines())
     assert report(confined, url)["package_status"] == "reproduced_with_translation"
     html = pkg_a.path("report.html").read_text()
-    for text in ("Reproduced (approved translation of the authors&#39; code)", "Translated scripts", "translated from", "ports/model.py", "provenance: approved translation"):
+    for text in ("Reproduced (translation of the authors&#39; code)", "Translated scripts", "translated from", "ports/model.py", "provenance: translation"):
         assert text in html, text
     assert "correction" not in html.lower()
     r = confined.put(url + "/archive")
@@ -189,8 +189,31 @@ def test_a_wrong_port_fails(confined, pkg_a, tmp_path):
     assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "translated")
 
 
+@pytest.mark.parametrize("ai_step", ["translation", "repair"])
+def test_ai_code_still_counts_after_a_person_confirms_the_mapping(confined, pkg_a, tmp_path, ai_step):
+    tree = {"b.py": "x = 1\n" + writes(two__csv="n\n42\n"), "first.py": writes(first__csv="n\n42\n")}
+    url, names = package(confined, pkg_a, tmp_path, tree=tree, targets=[target(42)] * 3, entrypoints=[
+        py("inputs/proj/first.py"), ported(id="E02", depends_on=["E01"]), py("inputs/proj/b.py", id="E03", depends_on=["E02"])],
+        mappings=[cell(tid, file, entrypoint=eid, author="llm", confirmed_by="Reviewer")
+                  for tid, eid, file in [("T001", "E01", "first.csv"), ("T002", "E02", "res.csv"), ("T003", "E03", "two.csv")]])
+    if ai_step == "repair":
+        patch = propose((confined, url + "/repairs", names, pkg_a), "b.py", (1, "x = 2"), category="bugfix").json()
+        repairs.approve_repair(pkg_a, patch["id"], expected_plan_fingerprint=patch["plan_fingerprint"],
+                               expected_composed_plan_fingerprint=patch["composed_plan_fingerprint"], attested_by=repairs.AI_ATTESTER)
+    actor = repairs.AI_ATTESTER if ai_step == "translation" else "Reviewer"
+    assert approve_port(confined, pkg_a, url, "E02", attested_by=actor).is_success
+    assert all(m.confirmed_by for m in original_code.get_spec(pkg_a).mappings)
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert v["judged_by"] == "Judged by AI"
+    assert [c["judged_by"] for c in v["claims"]] == ["Judged by a person", "Judged by AI" if ai_step == "translation" else "Judged by a person", "Judged by AI"]
+    report(confined, url)
+    html = pkg_a.path("report.html").read_text()
+    assert repairs.AI_ATTESTER in html and "approved translation" not in html.lower() and "approved by Applied by AI" not in html
+
+
 def test_provenance_goes_downstream_and_keeps_both_facts(confined, pkg_a, tmp_path):
-    """E03 depends on the translation and has an approved change: it keeps both facts, and so does the package. E01 ran before it."""
+    """E03 depends on the translation and has a change: it keeps both facts, and so does the package. E01 ran before it."""
     tree = {"b.py": "x = 1\n" + writes(two__csv="n\n42\n"), "c.py": writes(three__csv="n\n42\n")}
     url, names = package(confined, pkg_a, tmp_path, tree=tree, targets=[target(42)] * 3, entrypoints=[
         ported(id="E02", depends_on=["E01"]), py("inputs/proj/c.py"), py("inputs/proj/b.py", id="E03", depends_on=["E02"])],
@@ -205,7 +228,7 @@ def test_provenance_goes_downstream_and_keeps_both_facts(confined, pkg_a, tmp_pa
     assert v["provenance_counts"] == {"unmodified_author_code": 1, "translated": 1, "translated_with_approved_change": 1}
     report(confined, url)
     html = pkg_a.path("report.html").read_text()
-    assert "Reproduced (approved translation, and approved changes that may affect results)" in html and "correction" not in html.lower()
+    assert "Reproduced (translation and changes that may affect results)" in html and "correction" not in html.lower()
     # a run recorded before reprocrowd-verdict/2 let the translation hide the change: the verdict still finds it in the applied patches
     def as_before(x):
         if isinstance(x, dict):
@@ -270,7 +293,7 @@ def test_a_draft_beside_it_changes_nothing(ran):
 
 
 def test_a_report_from_before_the_translation_status_must_be_regenerated(ran):
-    """verdict.json of reprocrowd-verdict/1 gave a translation and an approved change one status: nothing publishes it."""
+    """verdict.json of reprocrowd-verdict/1 gave a translation and a change one status: nothing publishes it."""
     client, pkg, url = ran
     report(client, url)
     old = read(pkg, "verdict.json") | {"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections"}

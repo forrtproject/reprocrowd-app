@@ -1,4 +1,4 @@
-"""What a Track A package's inputs contain: a static, read-only scan of the used inputs.
+"""What the Computational check finds in the inputs: a static, read-only scan of the used inputs.
 
 No author code is run. The only programs started are the runtimes themselves, to ask which packages are installed: away from
 the package folder, and without reading startup files (an author's .Rprofile or sitecustomize.py would be code).
@@ -20,16 +20,17 @@ from typing import Mapping, Protocol
 
 from pydantic import ValidationError
 
-from . import childenv, jobs, lint, sandbox
+from . import childenv, jobs, lint, original_code, repairs, sandbox
+from .inputs import guess_role
 from .original_code import bundle_fingerprint, used_inputs
 from .package import Package
 from .portability import R_READS, NotPathOnly, Token, r_calls, code_chunks, r_tokens
-from .schemas.original_code import Blocker, DiscoveryEdge, DiscoveryHazard, DiscoveryReport, EntrypointSpec, RuntimeProbe
+from .schemas.original_code import Blocker, DiscoveryEdge, DiscoveryHazard, DiscoveryReport, EntrypointSpec, OriginalCodeSpec, RuntimeProbe
 
 RUNNERS = {".r": "r_script", ".rmd": "r_markdown", ".qmd": "quarto", ".py": "python_script", ".ipynb": "jupyter", ".do": "stata_do"}
 RUNTIMES = {"r_script": ["Rscript"], "r_markdown": ["Rscript", "pandoc"], "quarto": ["quarto"], "python_script": ["python3"],
             "jupyter": ["jupyter"], "stata_do": ["stata"]}
-#: Analysis languages no runner supports; the second group is only a reason to stop when there is nothing else to run.
+# Non-native script suffixes also inspected by the Descriptive check.
 UNSUPPORTED = {".sas", ".sps", ".m", ".jl"}
 UNSUPPORTED_OTHER = {".sh", ".bash", ".pl", ".rb", ".java", ".scala", ".go", ".rs", ".f90"}
 METADATA_NAMES = {"description", "namespace", "requirements.txt", "environment.yml", "environment.yaml", "pyproject.toml", "pipfile", "setup.py",
@@ -137,7 +138,7 @@ class Script:
 
 
 def _read(p: Path) -> str | None:
-    if p.is_symlink() or p.stat().st_size > MAX_SCRIPT:
+    if p.is_symlink() or not p.is_file() or p.stat().st_size > MAX_SCRIPT:
         return None
     return p.read_text(encoding="utf-8-sig", errors="replace")
 
@@ -425,6 +426,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
     used = used_inputs(pkg.load())
     containers = {r.reprocrowd.archive for r in used if r.reprocrowd.archive}
     paths = [r.path for r in used if r.name not in containers]
+    marked_code = {r.path for r in used if r.reprocrowd.role == "code"}
     known = set(paths)
     roots = _roots(paths)
     hazards: list[DiscoveryHazard] = []
@@ -441,7 +443,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
                 metadata.append(rel)  # package managers' own code
                 continue
             p = pkg.path(rel)
-            text = _read(p) if p.is_file() else None
+            text = _read(p)
             if text is None:
                 hazards.append(DiscoveryHazard(rule="unreadable_script", file=rel, message="missing or too large to scan"))
                 text = ""
@@ -451,11 +453,15 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
                 continue
             executable.append(rel)
             scripts += found
-        elif suffix in UNSUPPORTED | UNSUPPORTED_OTHER:
+        elif guess_role(rel) == "code" or (suffix != ".spv" and rel in marked_code):
             unsupported.append(rel)
         if posixpath.basename(rel) in lint._STARTUP_FILENAMES:
             hazards.append(DiscoveryHazard(rule="runtime_startup_file", file=rel, message="startup file: it would run before the authors' scripts"))
 
+    if not executable:
+        # A standalone SQL query or Stan model can itself be the analysis.
+        unsupported.extend(p for p in metadata if posixpath.splitext(p)[1].lower() in (".sql", ".stan"))
+        metadata = [p for p in metadata if p not in unsupported]
     libraries = _scan(pkg, scripts, hazards, roots)
     if any(p.lower().endswith((".rmd", ".qmd")) for p in executable):
         libraries["r"] = sorted({*libraries["r"], "rmarkdown"})
@@ -475,15 +481,7 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
                     missing_inputs.append((s.path, ref.path))
 
     runtimes = probe.runtimes()
-    available = {r.name: r.path for r in runtimes if r.available}
-    installed: dict[str, list[str]] = {"r": [], "python": []}
-    missing: dict[str, list[str]] = {"r": [], "python": []}
-    for lang, program in (("r", "Rscript"), ("python", "python3")):
-        if libraries[lang] and (exe := available.get(program)):
-            have = probe.installed(lang, libraries[lang], exe)
-            if have is not None:
-                installed[lang] = [x for x in libraries[lang] if x in have]
-                missing[lang] = [x for x in libraries[lang] if x not in have]
+    installed, missing = _probe_libraries(probe, runtimes, libraries)
 
     called = {e.resolved_path for e in edges if e.kind == "script" and e.resolved_path and e.resolved_path != e.source_file}
     entrypoints: list[EntrypointSpec] = []
@@ -497,18 +495,56 @@ def discover(pkg: Package, probe: Probe | None = None) -> DiscoveryReport:
 
     return DiscoveryReport(
         author_root_candidates=roots, executable_entrypoints=entrypoints, metadata_code_files=metadata, unsupported_language_files=unsupported,
-        dependency_edges=edges, preexisting_outputs=_preexisting(paths, executable, edges), detected_libraries=libraries,
+        dependency_edges=edges, preexisting_outputs=_preexisting(paths, executable + unsupported, edges), detected_libraries=libraries,
         installed_libraries=installed, missing_libraries=missing, runtimes=runtimes,
         renv_lock_detected=any(posixpath.basename(p) == "renv.lock" for p in paths), hazards=hazards,
-        suggested_blockers=_blockers(entrypoints, unsupported, available, missing, missing_inputs),
+        suggested_blockers=_blockers(entrypoints, unsupported, missing, missing_inputs),
         bundle_fingerprint=fingerprint)
 
 
-def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], roots: list[str]) -> dict[str, list[str]]:
+def _probe_libraries(probe: Probe, runtimes: list[RuntimeProbe], libraries: dict[str, list[str]]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    available = {r.name: r.path for r in runtimes if r.available}
+    installed: dict[str, list[str]] = {"r": [], "python": []}
+    missing: dict[str, list[str]] = {"r": [], "python": []}
+    for lang, program in (("r", "Rscript"), ("python", "python3")):
+        if libraries[lang] and (exe := available.get(program)):
+            have = probe.installed(lang, libraries[lang], exe)
+            if have is not None:
+                installed[lang] = [x for x in libraries[lang] if x in have]
+                missing[lang] = [x for x in libraries[lang] if x not in have]
+    return installed, missing
+
+
+def missing_for_run(pkg: Package, spec: OriginalCodeSpec) -> dict[str, list[str]]:
+    """Inspect enabled scripts as they will run, including validated translations and in-memory repairs."""
+    from .deps import isolated_libs
+
+    patched = repairs.apply_approved(pkg)
+    staged = original_code.staging_map(pkg, spec) | {p: p for p in original_code.ported_paths(spec, enabled_only=True)}
+    # Pending manual translations must neither trigger installs nor block the consent preview.
+    enabled = {original_code.resolve_script(staged, e) for e in spec.entrypoints
+               if e.enabled and not (e.ported_from and original_code.port_problem(pkg, e))}
+    scripts = []
+    for path, dest in staged.items():
+        if path not in enabled or posixpath.splitext(path)[1].lower() not in RUNNERS:
+            continue
+        text = repairs.decode(patched[path])[0] if path in patched else _read(pkg.path(path))
+        if text:
+            for script in _scripts(path, text):
+                script.path = "workspace/" + dest  # resolve imports relative to the staged location
+                scripts.append(script)
+    # A local import can refer to an author module that is not itself an entrypoint.
+    libraries = _scan(pkg, scripts, [], ["workspace"], module_paths=["workspace/" + p for p in staged.values()])
+    probe = LocalProbe(isolated_libs(pkg))
+    return _probe_libraries(probe, probe.runtimes(), libraries)[1]
+
+
+def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], roots: list[str],
+          module_paths: list[str] | None = None) -> dict[str, list[str]]:
     """References, hazards (lint's checks, which know nothing of who wrote the code) and packages of every script."""
     r_libs: set[str] = set()
     py_libs: set[str] = set()
-    modules = {s.path.removesuffix(".py") for s in scripts if s.path.endswith(".py")}
+    modules = {p.removesuffix(".py") for p in (module_paths or [s.path for s in scripts]) if p.endswith(".py")}
     directories = {parent.as_posix() for p in modules for parent in Path(p).parents}
     root = pkg.root.resolve()
     non_utf8 = lint._non_utf8_text_inputs(pkg)
@@ -546,13 +582,20 @@ def _preexisting(paths: list[str], executable: list[str], edges: list[DiscoveryE
         source = stems.get(stem)
         if (rel in written or any(OUTPUT_DIRS.search(f) for f in folders)
                 or (source in (".rmd", ".qmd", ".ipynb") and suffix.lower() in RENDERED)
-                or (source == ".do" and suffix.lower() in (".log", ".smcl")) or suffix.lower() == ".rout"
+                or (source == ".do" and suffix.lower() in (".log", ".smcl")) or suffix.lower() in (".rout", ".spv")
                 or (suffix.lower() in FIGURES and rel not in read)):
             out.append(rel)
     return out
 
 
-def _blockers(entrypoints: list[EntrypointSpec], unsupported: list[str], available: dict[str, str | None], missing: dict[str, list[str]],
+def translation_candidates(report: DiscoveryReport) -> list[str]:
+    """Scripts without a usable runner. Only a failed translation can establish a language blocker."""
+    available = {r.name for r in report.runtimes if r.available}
+    return sorted([*report.unsupported_language_files, *(e.path for e in report.executable_entrypoints
+                                                        if any(name not in available for name in RUNTIMES[e.runner]))])
+
+
+def _blockers(entrypoints: list[EntrypointSpec], unsupported: list[str], missing: dict[str, list[str]],
               missing_inputs: list[tuple[str, str]]) -> list[Blocker]:
     out: list[Blocker] = []
 
@@ -562,15 +605,8 @@ def _blockers(entrypoints: list[EntrypointSpec], unsupported: list[str], availab
     def some(items: list[str]) -> str:
         return ", ".join(items[:10]) + (f" and {len(items) - 10} more" if len(items) > 10 else "")
 
-    blocking = [p for p in unsupported if not entrypoints or posixpath.splitext(p)[1].lower() not in UNSUPPORTED_OTHER]
-    if blocking:
-        add("unsupported_language", f"no runner for {some(blocking)}" + (f" ({len(entrypoints)} other scripts can be run)" if entrypoints else ""))
-    elif not entrypoints:
-        add("no_author_code", "the used inputs contain no script that could be run")
-    for runtime in dict.fromkeys(x for e in entrypoints for x in RUNTIMES[e.runner]):
-        if runtime not in available:
-            needing = [e.path for e in entrypoints if runtime in RUNTIMES[e.runner]]
-            add("missing_runtime", f"{runtime} isn't installed or can't be found; needed by {some(needing)}")
+    if not entrypoints and not unsupported:
+        add("no_author_code", "the used inputs contain no author script")
     for lang, names in missing.items():
         if names:
             add("missing_dependency", f"{'R' if lang == 'r' else 'Python'} packages not installed: {', '.join(names)}")

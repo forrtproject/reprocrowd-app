@@ -146,13 +146,12 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   separately, and a file they share is downloaded once. Files
   already in the package are never overwritten: a fetched file with a taken name is saved under a
   free name, which the dialog shows before anything is downloaded.
-- **Automated workflow** (step 1, below the input files): **Full run** does the steps for you up to
-  the local report (targets, analysis plan, master script, editing-only code generation and two
-  runs; for original code, the frozen targets and two sandboxed runs of the authors' code, with the
-  verdict). **Review targets first** stops after the targets so you can edit them, then **Resume**.
-  The workflow takes you to the relevant step when it needs inputs, original-code set-up or review
-  of mapping confirmations invalidated by target edits. Mappings that need confirmation stay
-  unverified in the verdict. Running the analysis requires consent. Interpretation and sharing
+- **Automated workflow** (step 1, below the input files) takes you to the local report. **Review targets first**
+  pauses after extraction for your edits. Recreation generates a master script. Computational scans the
+  authors' files, configures scripts and mappings, then uses the actual logs to fix failed extractions.
+  With execution consent, the app can run unreviewed AI repairs and translations. Consent also covers installing
+  missing R and Python packages outside the sandbox. The app uses the OS sandbox when available. Without it, scripts
+  run in a temporary copy and can still access other files on this computer. Interpretation and sharing
   stay manual. The [CLI guide](backend/README.md#automated-workflow) and
   [agent skill](.agents/skills/reprocrowd/SKILL.md) use the same `rc automation` workflow.
 - **Steps 2–3 (Reader & Table views)**: read the paper alongside extracted target or action cards

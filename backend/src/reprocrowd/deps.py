@@ -585,6 +585,11 @@ def _discovered(pkg: Package, report: Report) -> dict[str, list[str]]:
     if pkg.load().reprocrowd.track == "original_code":
         found = discovery.discover(pkg)
         detected, missing, available = found.detected_libraries, found.missing_libraries, {r.name for r in found.runtimes if r.available}
+        from .original_code import load_spec
+
+        if spec := load_spec(pkg):
+            for lang, names in discovery.missing_for_run(pkg, spec).items():
+                missing[lang] = sorted(set(missing[lang]) | set(names))
     else:
         detected, missing, available = _recreation_scan(pkg)
     out: dict[str, list[str]] = {"r": [], "python": []}

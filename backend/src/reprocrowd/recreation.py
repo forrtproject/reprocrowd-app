@@ -82,13 +82,13 @@ class Access:
                            f"expose. Set {key} to use it in Track B, or choose another profile.")
 
     def wrap(self, argv: list[str], *, scratch: Path | None = None, libraries: tuple[Path, ...] = (),
-             logs: tuple[Path, ...] = (), readonly: tuple[Path, ...] = ()) -> list[str]:
+             logs: tuple[Path, ...] = (), readonly: tuple[Path, ...] = (), root: Path | None = None) -> list[str]:
         """``logs``: the files under jobs/ the child inherits as stdout and stderr. They stay unreadable; the child may only
         stat them, which an older Python needs to keep its standard streams. ``readonly``: folders in the package the child may
         read but not change (the package's isolated libraries)."""
         if self.backend not in ("macos_sandbox_exec", "linux_bwrap"):
             return argv
-        root = self.hidden[0].parent
+        root = root or self.hidden[0].parent
         home = Path.home().resolve()
         runtime = [Path(sys.prefix), Path(sys.base_prefix), *libraries]
         program = shutil.which(argv[0])

@@ -1160,8 +1160,9 @@ def get_automation(pkg: Pkg):
 
 @api.post("/packages/{pkg}/automation", tags=["automation"], status_code=202, response_model=automation.AutomationState, summary="Start or resume the automated workflow",
           description="Runs the existing steps in order in the service, up to the local report: target (and action) extraction with the LLM profile, "
-                      "for recreation the master script, editing-only code generation and the run, for original code the frozen targets and the authors' "
-                      "run in the OS sandbox; then the report. Targets and actions are extracted only in a package that never had any. `mode: "
+                      "for Recreation the master script and editing-only code generation, for Computational the setup assistant, automatic repairs "
+                      "and translations, and bounded retries with run logs. Runs use the OS sandbox when available and staged copies otherwise. "
+                      "`allow_execution` includes installing dependencies outside the sandbox, including after setup. The workflow ends with the report. Targets and actions are extracted only in a package that never had any. `mode: "
                       "review_targets` stops after the targets for review. Nothing is run without `allow_execution: true` in this request (never "
                       "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
           responses=errors("automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running"))

@@ -59,7 +59,7 @@ UNREADABLE = (KeyError, ValueError, EOFError, OSError, RuntimeError, zipfile.Bad
 CODE_ORIGINS = ("authors_code", "coding_agent_job", "not_recorded")
 ORIGINAL_CODE_DISCLAIMER = (
     "**Pilot record — unreviewed.** Made with ReproCrowd by running the authors' own code on their published data. "
-    "The verdict records which reported results reproduced in one environment, disclosing any approved repairs, "
+    "The verdict records which reported results reproduced in one environment, disclosing any applied repairs, "
     "translations, result provenance, and blockers. It is not peer review, a certificate of the study's validity, or an endorsement.")
 VERDICT_POLICY = "reprocrowd-verdict/3"
 
@@ -71,13 +71,13 @@ POSITIVE = ("reproduced_original", "reproduced_with_technical_adaptations", "rep
 #: How the release notes name a package status (verdict.PACKAGE_LABEL). An approved change records a change to the code, not an error by its authors.
 PACKAGE_LABEL = {
     "reproduced_original": "reproduced with the authors' unmodified code", "reproduced_with_technical_adaptations": "reproduced with technical adaptations only",
-    "reproduced_with_translation": "reproduced with an approved translation of the authors' code",
-    "reproduced_with_approved_changes": "reproduced with approved changes that may affect results",
-    "reproduced_with_translation_and_approved_changes": "reproduced with an approved translation and approved changes that may affect results",
+    "reproduced_with_translation": "reproduced with a translation of the authors' code",
+    "reproduced_with_approved_changes": "reproduced with changes that may affect results",
+    "reproduced_with_translation_and_approved_changes": "reproduced with a translation and changes that may affect results",
     "partial_reproduction": "partially reproduced", "blocked": "blocked", "failed_reproduction": "did not reproduce", "inconclusive": "inconclusive",
     "stale_or_invalid": "stale or invalid",
     # runs copied under reprocrowd-verdict/1, which gave both one status
-    "reproduced_with_code_corrections": "reproduced with approved changes or an approved translation (this policy doesn't tell them apart)"}
+    "reproduced_with_code_corrections": "reproduced with changes or a translation (this policy doesn't tell them apart)"}
 PACKAGE_STATUSES = (*POSITIVE, "blocked", "failed_reproduction", "inconclusive", "stale_or_invalid")
 #: The codes of a blocker that stops a claim at tier 2 (verdict._blocker_for: a person's declaration, the backend's finding about
 #: the code or the run, an accepted suggestion, or no runnable code): a blocked package's claims all stop at one. Some also
@@ -86,7 +86,7 @@ BLOCKERS = ("no_author_code", "unsupported_language", "missing_runtime", "missin
             "license_restricted", "entrypoint_failed", "inaccessible_output", "isolation_unavailable", "rds_requires_sandbox",
             "unverified_extraction", "not_computed_by_code", "no_enabled_entrypoint")
 #: Provenance a verified claim may have, by what a package that holds only claims up to it may be called; a translation that also rests
-#: on an approved change counts as both.
+#: on a change counts as both.
 VERBATIM, TECHNICAL = ("unmodified_author_code",), ("technical_adaptation",)
 TRANSLATED, CHANGED = ("translated", "translated_with_approved_change"), ("approved_change", "translated_with_approved_change")
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")

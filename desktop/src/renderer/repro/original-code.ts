@@ -11,9 +11,9 @@ const CLAIM_LABELS: Record<ClaimStatus, string> = {
 const PACKAGE_LABELS: Record<PackageStatus, string> = {
   reproduced_original: "Reproduced (unmodified author code)",
   reproduced_with_technical_adaptations: "Reproduced (technical adaptations only)",
-  reproduced_with_translation: "Reproduced (approved translation of the authors' code)",
-  reproduced_with_approved_changes: "Reproduced (with approved changes that may affect results)",
-  reproduced_with_translation_and_approved_changes: "Reproduced (approved translation, and approved changes that may affect results)",
+  reproduced_with_translation: "Reproduced (translation of the authors' code)",
+  reproduced_with_approved_changes: "Reproduced (with changes that may affect results)",
+  reproduced_with_translation_and_approved_changes: "Reproduced (translation and changes that may affect results)",
   partial_reproduction: "Partially reproduced",
   blocked: "Blocked",
   failed_reproduction: "Did not reproduce",
@@ -22,15 +22,15 @@ const PACKAGE_LABELS: Record<PackageStatus, string> = {
 };
 /** Labels of a verdict.json written before reprocrowd-verdict/2, shown until its report is regenerated. */
 const LEGACY_PACKAGE_LABELS: Record<string, string> = {
-  reproduced_with_code_corrections: "Reproduced (approved changes or translations; this earlier verdict doesn't tell them apart)",
+  reproduced_with_code_corrections: "Reproduced (changes or translations; this earlier verdict doesn't tell them apart)",
 };
-const LEGACY_PROVENANCE_LABELS: Record<string, string> = { code_correction: "Approved change that may affect results" };
+const LEGACY_PROVENANCE_LABELS: Record<string, string> = { code_correction: "Change that may affect results" };
 const PROVENANCE_LABELS: Record<ProvenanceClass, string> = {
   unmodified_author_code: "Unmodified author code",
   technical_adaptation: "Technical adaptation",
-  approved_change: "Approved change that may affect results",
-  translated: "Approved translation",
-  translated_with_approved_change: "Approved translation with an approved change that may affect results",
+  approved_change: "Change that may affect results",
+  translated: "Translation",
+  translated_with_approved_change: "Translation with a change that may affect results",
   reconstructed: "Reconstructed",
 };
 const BLOCKER_LABELS: Record<string, string> = {

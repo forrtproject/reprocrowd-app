@@ -198,6 +198,8 @@ class Workspace:
     def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False,
                   mode: Mode = "full", **options: str | None) -> dict[BadgeKind, dict]:
         """Run explicit checks, or selected execution workflows. Only explicit 'descriptive' authorises its model call.
+        For this request only, ``allow_execution`` permits installation of required R and Python packages outside
+        the sandbox, including those introduced by repairs or translations, and execution of the analysis.
         Wait for each pass and return each outcome independently, including pauses. Options are those of automate()."""
         paper = self.paper(path)
         if checks is None and paper.selected == ["descriptive"]:
@@ -503,7 +505,8 @@ class PackageHandle:
     def automate(self, action: Literal["start", "resume"] = "start", *, mode: Mode = "full", allow_execution: bool = False,
                  **options: str | None) -> AutomationState:
         """Start the automated workflow, or resume a stopped one: every step up to the local report, pausing where a person is
-        needed. Calls models; runs the analysis only with ``allow_execution``. ``options`` are those of
+        needed. May call models. For this request only, ``allow_execution`` permits installing required R and Python
+        packages outside the sandbox and running the analysis. Renew consent on resume. ``options`` are those of
         ``schemas.automation.AutomationOptions``. Returns at once; see ``wait_for_automation``."""
         return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, **options}))
 

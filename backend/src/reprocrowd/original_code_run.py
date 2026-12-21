@@ -11,13 +11,12 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
-from . import childenv, deps, discovery, drivers, evidence, extractor, files, gitrepo, jobs, lint, original_code, repairs, sandbox
+from . import childenv, deps, discovery, drivers, evidence, extractor, files, gitrepo, jobs, lint, original_code, repairs, sandbox, staging
 from .compare import check_output
 from .config import private_folders, settings
 from .curation import canonical_sha256
@@ -590,7 +589,7 @@ def _run_repeat(
     _extract(art_dir, repeat, spec, targets, isolation_by_step, ctx, read_deny)
 
 
-def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
+def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated: bool = False) -> Job:
     if runs not in (1, 2):
         raise ValueError("Original-code runs support one run or two independent repeats.")
     with pkg.locked():
@@ -613,7 +612,11 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
         quarantined = {path: h for path in spec.quarantine_preexisting if (h := evidence.digest(pkg, path)) is not None}
         cfg = settings()
         cap = sandbox.probe_sandbox()
-        enforce = cfg.run_enforce_sandbox
+        enforce = automated or cfg.run_enforce_sandbox
+        if automated:
+            # Never opt out of an available sandbox. A missing backend gets a staged workspace.
+            allow_unconfined = not cap.available
+        context = cap.backend if enforce and cap.available else "staged"
         if enforce and cap.platform != "windows" and not cap.available and not allow_unconfined:
             raise conflict("isolation_unavailable", cap.detail)
         if not all(_within(pkg.root, pkg.path(rel)) for rel in ("jobs", "outputs")):
@@ -657,15 +660,17 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
                     break
                 repeat = Repeat(k)
                 attempt.repeats.append(repeat)
-                scratch = Path(tempfile.mkdtemp(prefix=f"reprocrowd-run{k}-")).resolve()
+                stage = staging.empty(pkg)
                 try:
+                    scratch = stage.root / f"reprocrowd-run{k}-scratch"
+                    scratch.mkdir()
                     _run_repeat(pkg, repeat, run_dir, ctx, scratch, spec, staged, expected, patched, approved, ordered,
                                 targets, runtime, pandoc, attempt, read_deny, enforce, allow_unconfined)
                 finally:
                     try:
                         atomic_write(run_dir / f"extraction_run{k}.json", dump_json(repeat.extraction()))
                     finally:
-                        shutil.rmtree(scratch)
+                        staging.cleanup(stage)
             required = {ep.id for ep, _ in ordered if ep.required}
             records = [r for repeat in attempt.repeats for r in repeat.entrypoints.values()]
             success = any(r.status == "succeeded" for r in records)
@@ -723,5 +728,5 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool) -> Job:
 
         return jobs.start_custom(pkg, jid=jid, type="run", argv=[], stdin="", timeout_s=cfg.run_timeout_s, events_format="text",
                                  profile=None, request={"track": "original_code", "command": _COMMAND, "runs": runs,
-                                                        "allow_unconfined": allow_unconfined},
+                                                        "allow_unconfined": allow_unconfined, "code_context": context},
                                  prepare=prepare, worker=worker, finish=finish)

@@ -62,7 +62,41 @@ def test_path_changes_r_python_stata():
     assert [(c.old, c.new, c.kind) for c in path_changes('d <- read.csv("C:/a/x.csv")\n', ed(['d <- read.csv("C:/a/x.csv")'], ['d <- read.csv("data/x.csv")']), ".R").paths] == [("C:/a/x.csv", "data/x.csv", "file")]
     assert [(c.old, c.new, c.kind) for c in path_changes("df = pd.read_csv('/abs/x.csv')\n", ed(["df = pd.read_csv('/abs/x.csv')"], ["df = pd.read_csv('data/x.csv')"]), ".py").paths] == [("/abs/x.csv", "data/x.csv", "file")]
     assert [(c.old, c.new, c.kind) for c in path_changes('quietly use "C:/a/x.dta", clear\n', ed(['quietly use "C:/a/x.dta", clear'], ['quietly use "x.dta", clear']), ".do").paths] == [("C:/a/x.dta", "x.dta", "file")]
+    cd = 'cap noi: cd "C:/a/data"'
+    changed = path_changes(cd, ed([cd], ['cap noi: cd "data"']), ".do")
+    assert changed.dir_changes == 1 and changed.paths[0].kind == "dir"
     with pytest.raises(NotMechanical):
         path_changes('f = open("out.txt", "w")\n', ed(['f = open("out.txt", "w")'], ['f = open("other.txt", "w")']), ".py")
     with pytest.raises(NotMechanical):
         verify_mechanical("output_dir_creation", "```{bash}\necho hi\n```\n", ed(["echo hi"], ['dir.create("out")', "echo hi"], start=2), ".Rmd")
+
+
+def test_parent_directory_must_resolve_inside_the_author_workspace():
+    for path in ("../plots", "../../plots"):
+        edits = ed(["x <- 1"], [f'dir.create("{path}")', "x <- 1"])
+        verify_mechanical("output_dir_creation", "x <- 1\n", edits, ".R", "src/code")
+        with pytest.raises(NotMechanical):
+            verify_mechanical("output_dir_creation", "x <- 1\n", edits, ".R", ".")
+    with pytest.raises(NotMechanical):
+        verify_mechanical("output_dir_creation", "x <- 1\n", edits, ".R", "code")
+
+
+@pytest.mark.parametrize("suffix,change,create", [
+    (".R", 'setwd("..")', 'dir.create("../plots")'),
+    (".py", 'os.chdir("..")', 'os.mkdir("../plots")'),
+    (".do", "cd ..", 'mkdir "../plots"'),
+    (".R", 'withr::with_dir("..", x)', 'dir.create("../plots")'),
+    (".R", 'withr::local_dir("..")', 'dir.create("../plots")'),
+    *((".do", prefix + " cd ..", 'mkdir "../plots"') for prefix in
+      ("quietly", "qui", "capture", "cap noisily", "noisily", "cap: noi:", "qui:cap noi", "capt nois quiet")),
+])
+def test_parent_directory_is_not_safe_after_changing_directory(suffix, change, create):
+    edits = ed(["x"], [create, "x"], start=2)
+    with pytest.raises(NotMechanical):
+        verify_mechanical("output_dir_creation", change + "\nx\n", edits, suffix, "code")
+    comment = "*" if suffix == ".do" else "#"
+    verify_mechanical("output_dir_creation", comment + change + "\nx\n", edits, suffix, "code")
+
+    read = {".R": 'd <- read.csv("x.csv")', ".do": 'use "x.csv"', ".py": 'd = open("x.csv")'}[suffix]
+    paths = path_changes(change + "\n" + read, ed([read], [read.replace("x.csv", "data/x.csv")], start=2), suffix)
+    assert paths.dir_changes == 1 and paths.paths[0].kind == "file"

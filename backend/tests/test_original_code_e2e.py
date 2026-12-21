@@ -482,7 +482,7 @@ def test_semantic_patch_is_verified_as_a_documented_fix(confined, pkg_a, tmp_pat
     r = report(confined, url)
     assert r["package_status"] == "reproduced_with_approved_changes"
     html = pkg_a.path("report.html").read_text()
-    assert "Reproduced (with approved changes that may affect results)" in html and "correction" not in html.lower()
+    assert "Reproduced (with changes that may affect results)" in html and "correction" not in html.lower()
     assert confined.put(url + "/archive").status_code == 201
 
 
@@ -767,7 +767,7 @@ def blocked_package(client, pkg, tree=None, tmp_path=None, **options):
 
 
 @pytest.mark.parametrize("tree,blockers,code", [
-    (None, [], "no_author_code"), ({"d.csv": "x\n1\n"}, [], "no_author_code"), ({"a.sas": "run;\n", "d.csv": "x\n"}, [], "unsupported_language"),
+    (None, [], "no_author_code"), ({"d.csv": "x\n1\n"}, [], "no_author_code"), ({"a.sas": "run;\n", "d.csv": "x\n"}, [], "no_enabled_entrypoint"),
     (None, [{"code": "no_author_code", "detail": "Not shared by the authors."}], "no_author_code"), ({"a.py": "x\n"}, [], "no_enabled_entrypoint"),
 ])
 def test_blocked_package_without_code(client, pkg_a, tmp_path, tree, blockers, code):
@@ -1043,12 +1043,12 @@ def test_the_action_reads_track_and_verdict_from_the_zip():
                                ("technical_adaptation", "reproduced_with_technical_adaptations"), ("unmodified_author_code", "reproduced_original")):
         s, _ = _from_zip(pilot_zip(v={"package_status": status, "claims": [{"status": "verified", "provenance": provenance}]}))
         assert s["verdict"]["package_status"] == status and f"(`{status}`)" in summary_line(s) and "correction" not in summary_line(s)
-    # a translation on one claim and an approved change on another: both facts
+    # a translation on one claim and a change on another: both facts
     mixed = {"package_status": "reproduced_with_translation_and_approved_changes", "total_targets": 2,
              "counts": {"verified": 2, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 0, "failed_verification": 0},
              "claims": [{"status": "verified", "provenance": "translated"}, {"status": "verified", "provenance": "approved_change"}]}
     s, _ = _from_zip(pilot_zip(v=mixed))
-    assert "approved translation and approved changes that may affect results" in summary_line(s)
+    assert "translation and changes that may affect results" in summary_line(s)
     for status in ("reproduced_with_translation", "reproduced_with_approved_changes"):  # either alone hides the other fact
         with pytest.raises(Refused):
             _from_zip(pilot_zip(v=mixed | {"package_status": status}))

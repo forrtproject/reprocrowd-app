@@ -1045,7 +1045,7 @@
           "type": "array"
         },
         "ports_created": {
-          "description": "new files under ports/; each needs a person's approval before it can run",
+          "description": "new files under ports/. Manual setup requires approval. Automated setup marks applied translations as unreviewed.",
           "items": {
             "type": "string"
           },
@@ -1053,7 +1053,7 @@
           "type": "array"
         },
         "repairs_proposed": {
-          "description": "ids of the repairs the agent proposed; none is approved",
+          "description": "IDs of proposed repairs. See repairs.json for decisions and attribution.",
           "items": {
             "type": "string"
           },

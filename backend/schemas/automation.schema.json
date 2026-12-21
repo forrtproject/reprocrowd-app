@@ -341,10 +341,21 @@
   },
   "properties": {
     "schema_version": {
-      "const": "3",
-      "default": "3",
+      "const": "4",
+      "default": "4",
       "title": "Schema Version",
       "type": "string"
+    },
+    "installed_packages": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "description": "R and Python package versions installed by this workflow, including after setup",
+      "title": "Installed Packages",
+      "type": "object"
     },
     "mode": {
       "enum": [

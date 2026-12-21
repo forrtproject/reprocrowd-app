@@ -5,7 +5,7 @@ When the analysis must not run, the app disables the Codex shell and supplies th
     python -I -m reprocrowd.mcp_files [ROOT]   # ROOT defaults to the working directory (the package)
 
 -I (isolated mode) keeps the package folder off sys.path, so files the agent writes there are never imported.
-Tools: list_files, read_file, search. By default all tools are read-only. --edit-master adds a writer for the specified master and dependency file only.
+Tools: list_files, read_file, search. By default all tools are read-only. --edit-master adds a writer for the configured master and dependency file or for Computational setup files.
 No tool runs a command or leaves ROOT (paths are resolved, so
 symlinks out of ROOT are refused). The messages are MCP's newline-delimited JSON-RPC 2.0.
 """
@@ -37,6 +37,7 @@ TOOLS = [
 ]
 
 
+COMPUTATIONAL = "original_code.json"
 MASTER_FILES = {"analysis.R", "_targets.R", "analysis.py", "Snakefile"}
 WRITE_TOOL = {
     "name": "write_script", "description": "Save a complete analysis script or dependency file. Replaces the file without executing it.",
@@ -47,7 +48,12 @@ WRITE_TOOL = {
 
 def write_script(root: Path, master: str, path: str, content: str) -> str:
     deps = "install.R" if master.endswith(".R") else "requirements.txt"
-    if master not in MASTER_FILES or path not in (master, deps):
+    if master == COMPUTATIONAL:
+        if path not in (COMPUTATIONAL, "repairs.json"):
+            if not re.fullmatch(r"ports/[A-Za-z0-9_-][A-Za-z0-9_.-]*[.](?i:r|py)", path) or (root / "ports").resolve() != root / "ports":
+                raise Refused("only setup files and translations under ports/ are editable")
+            (root / "ports").mkdir(exist_ok=True)
+    elif master not in MASTER_FILES or path not in (master, deps):
         raise Refused("only the master script and dependency file are editable")
     dest = root / path
     if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.stat().st_nlink != 1)):
@@ -165,12 +171,12 @@ def handle(root: Path, msg: dict, master: str = "") -> dict | None:
         result = {"protocolVersion": (msg.get("params") or {}).get("protocolVersion", "2025-06-18"),
                   "capabilities": {"tools": {}}, "serverInfo": {"name": "reprocrowd-files", "version": "1"}}
     elif method == "tools/list":
-        result = {"tools": [*TOOLS, WRITE_TOOL] if master in MASTER_FILES else TOOLS}
+        result = {"tools": [*TOOLS, WRITE_TOOL] if master in MASTER_FILES | {COMPUTATIONAL} else TOOLS}
     elif method == "tools/call":
         params = msg.get("params") or {}
         try:
             args = params.get("arguments") or {}
-            if master in MASTER_FILES and params.get("name") == "write_script":
+            if master in MASTER_FILES | {COMPUTATIONAL} and params.get("name") == "write_script":
                 text = write_script(root, master, args["path"], args["content"])
             else:
                 text = call(root, params.get("name", ""), args)

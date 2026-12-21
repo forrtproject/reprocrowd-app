@@ -14,6 +14,7 @@ as an approved change that may affect results (``output_changing = True``).
 """
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import Literal
@@ -212,12 +213,15 @@ _READ_CALLS = {
     "python": re.compile(r"""\b(?:""" + "|".join(re.escape(n) for n in sorted(PY_READS)) + r""")\s*\("""),
     "stata": re.compile(r"""^\s*(?:(?:quietly|qui|capture|cap)\s+)*(?:use|import\s+(?:excel|delimited|spss|sasxport\d*)|insheet\s+using|infile\b|do|run|include)\b"""),
 }
+# Stata permits stacked command prefixes, each abbreviated down to three letters.
+_STATA_PREFIX = "|".join(word[:n] for word in ("quietly", "capture", "noisily") for n in range(3, len(word) + 1))
+_STATA_CD = rf"^\s*(?:(?:{_STATA_PREFIX})(?:\s*:\s*|\s+))*cd\s+"
 _DIR_CALLS = {
     "r": re.compile(r"""\bsetwd\s*\("""),
     "python": re.compile(r"""\bchdir\s*\("""),
-    "stata": re.compile(r"""^\s*cd\s+"""),
+    "stata": re.compile(_STATA_CD, re.IGNORECASE),
 }
-_ANY_DIR_CALL = re.compile(r"""\b(?:setwd|chdir)\s*\(|^\s*cd\s+""")
+_ANY_DIR_CALL = re.compile(rf"\b(?:setwd|chdir|with_dir|local_dir)\s*\(|{_STATA_CD}", re.IGNORECASE)
 _SAFE_REL = re.compile(r"""^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$""")
 _BOOL_R = r"(?:TRUE|FALSE|T|F)"
 _BOOL_PY = r"(?:True|False)"
@@ -263,8 +267,9 @@ def _unquote(lit: str) -> str:
     return body.replace("\\\\", "\\") if "\\" in body else body
 
 
-def _safe_folder(path: str) -> bool:
-    return bool(_SAFE_REL.fullmatch(path)) and ".." not in path.split("/")
+def _safe_folder(path: str, working_dir: str) -> bool:
+    resolved = posixpath.normpath(posixpath.join(working_dir, path))
+    return bool(_SAFE_REL.fullmatch(path)) and resolved != ".." and not resolved.startswith("../")
 
 
 def _edit_languages(old_text: str, edits: list[LineEdit], suffix: str, exc_cls: type[NotMechanical] = NotMechanical) -> list[str]:
@@ -356,7 +361,8 @@ def _is_comment(line: str, lang: str) -> bool:
     return s.startswith(("*", "//")) if lang == "stata" else s.startswith("#")
 
 
-def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffix: str) -> None:
+def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffix: str, working_dir: str = ".",
+                      *, multiple_working_dirs: bool = False) -> None:
     """Verify ``output_dir_creation``, ``non_interactive``, or ``encoding`` edits using strict line-level rules."""
     suffix = suffix.lower()
     if suffix not in _SUPPORTED_SUFFIXES:
@@ -387,7 +393,12 @@ def verify_mechanical(category: str, old_text: str, edits: list[LineEdit], suffi
                 if m is None:
                     raise NotMechanical(f"line is not a recognised safe directory-creation call: {line.strip()!r}")
                 folder = next(g for g in m.groups() if g)
-                if not _safe_folder(folder):
+                if ".." in folder.split("/"):
+                    if multiple_working_dirs:
+                        raise NotMechanical("cannot verify a parent folder across multiple working directories")
+                    if any(_ANY_DIR_CALL.search(x) and not _is_comment(x, lang) for x in _lines(old_text)):
+                        raise NotMechanical("cannot verify a parent folder when the script changes the working directory")
+                if not _safe_folder(folder, working_dir):
                     raise NotMechanical(f"directory path is not a safe relative folder: {folder!r}")
                 added_any = True
         if not added_any:

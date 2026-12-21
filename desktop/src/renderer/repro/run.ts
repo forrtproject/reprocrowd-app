@@ -268,9 +268,9 @@ export class RunStep implements Step {
         <ul class="original-findings">
           <li><b>Reproduced (unmodified author code):</b> all checked results reproduced from unmodified author scripts.</li>
           <li><b>Reproduced (technical adaptations only):</b> only auto-approved technical adaptations (paths, encoding, non-interactive calls, output folders).</li>
-          <li><b>Reproduced (approved translation of the authors' code):</b> a person approved a translated script (a Stata script ported to R, say); no approved change that may affect results.</li>
-          <li><b>Reproduced (with approved changes that may affect results):</b> a person approved changes such as a replacement for a package that no longer exists or a bug fix. A change does not show that the authors made an error.</li>
-          <li><b>Reproduced (approved translation, and approved changes that may affect results):</b> both, on different targets or on the same target. All are disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
+          <li><b>Reproduced (translation of the authors' code):</b> the run used a translated script, such as a Stata analysis translated into R.</li>
+          <li><b>Reproduced (with changes that may affect results):</b> the run used changes such as a replacement for a package that no longer exists or a bug fix. A change does not show that the authors made an error.</li>
+          <li><b>Reproduced (translation and changes that may affect results):</b> both, on different targets or on the same target. All are disclosed in <code>REPRODUCTION-NOTES.txt</code>.</li>
           <li>A full match requires every checked result to reproduce and every required script to succeed in each run. Otherwise at least half matching earns a partial result. Fewer than half means the results did not reproduce.</li>
           <li>A failed script leaves its results unchecked unless the other run produced them. Missing, cancelled or interrupted runs and runs without comparable results are inconclusive unless blocked or stale.</li>
           <li>Judged by AI means at least one decision relies on a model’s work that no person has reviewed. Figures need a visual check by a person.</li>

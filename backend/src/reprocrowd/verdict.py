@@ -29,7 +29,7 @@ from .schemas.curation import Target
 from .schemas.evidence import ExecutionEvidence
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
-from .schemas.original_code import (RUNNER_SUFFIXES, Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
+from .schemas.original_code import (Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
                                     Judgement, FigureAttestation, MatchBasis, OriginalCodeSpec, PackageStatus, PackageVerdict,
                                     TableCellsSelector, VerdictBasis, console_artifacts)
 from .validation import Issue, validate_package
@@ -45,9 +45,9 @@ STATUS_LABEL: dict[str, str] = {
     "unverifiable_blocked": "∅ not checked", "failed_verification": "✗ did not reproduce"}
 PACKAGE_LABEL: dict[str, str] = {
     "reproduced_original": "Reproduced (unmodified author code)", "reproduced_with_technical_adaptations": "Reproduced (technical adaptations only)",
-    "reproduced_with_translation": "Reproduced (approved translation of the authors' code)",
-    "reproduced_with_approved_changes": "Reproduced (with approved changes that may affect results)",
-    "reproduced_with_translation_and_approved_changes": "Reproduced (approved translation, and approved changes that may affect results)",
+    "reproduced_with_translation": "Reproduced (translation of the authors' code)",
+    "reproduced_with_approved_changes": "Reproduced (with changes that may affect results)",
+    "reproduced_with_translation_and_approved_changes": "Reproduced (translation and changes that may affect results)",
     "partial_reproduction": "Partially reproduced", "blocked": "Blocked", "failed_reproduction": "Did not reproduce", "inconclusive": "Inconclusive",
     "stale_or_invalid": "Stale or invalid"}
 #: Blockers a person declares because the code can't show it; the others follow from the inputs and the run.
@@ -56,9 +56,9 @@ _STRICT = CompareSettings(rounding="reported", threshold=0)
 #: Reader-facing names of a claim's provenance (ProvenanceClass). An approved change records a change to the code, not an error by its authors.
 PROVENANCE_LABEL: dict[str, str] = {
     "unmodified_author_code": "unmodified author code", "technical_adaptation": "technical adaptation",
-    "approved_change": "approved change that may affect results", "translated": "approved translation",
-    "translated_with_approved_change": "approved translation with an approved change that may affect results", "reconstructed": "reconstructed",
-    "code_correction": "approved change that may affect results"}  # as runs recorded an approved change before reprocrowd-verdict/2
+    "approved_change": "change that may affect results", "translated": "translation",
+    "translated_with_approved_change": "translation with a change that may affect results", "reconstructed": "reconstructed",
+    "code_correction": "change that may affect results"}  # as runs recorded a change before reprocrowd-verdict/2
 _VALID_PROVENANCE = {"unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change"}
 #: Approved by a person and disclosed, but not the authors' code as they wrote it: a translation, an output-changing change, or both.
 _TRANSLATED = {"translated", "translated_with_approved_change"}
@@ -109,7 +109,7 @@ def decide_claim(f: ClaimFacts) -> Decision:
     if f.row in (None, "missing", "unparsable"):
         return blocked(3, f.row or "missing", "The output holds no comparable value.")
     if f.spec_changing_patch:
-        return Decision("different_specification", 4, "An approved patch upstream of this value changes the estimator or data filter.")
+        return Decision("different_specification", 4, "A patch upstream of this value changes the estimator or data filter.")
     if f.shipped_intermediate:
         return Decision("different_specification", 4, "The value depends on an intermediate file shipped by the authors.")
     if f.different:
@@ -142,7 +142,7 @@ def changing_patch_ids(applied: list[dict[str, Any]]) -> set[str]:
 
 def claim_provenance(rec: EntrypointRunRecord, output_changing_patch_ids: set[str]) -> str | None:
     """A claim's provenance (ProvenanceClass) from its entrypoint's run record, keeping both facts of a translation that also rests
-    on an approved output-changing patch. Runs recorded before ``reprocrowd-verdict/2`` named an approved change
+    on an approved output-changing patch. Runs recorded before ``reprocrowd-verdict/2`` named a change
     ``code_correction`` and let a translation hide it; the run's applied patches still show it."""
     if rec.provenance is None:
         return None
@@ -172,7 +172,7 @@ class PackageFacts:
     blocked: int = 0
     has_run: bool = True
     compat: bool = False  # a verified claim rests on a compatibility patch
-    translated: bool = False  # a verified claim rests on an approved translation
+    translated: bool = False  # a verified claim rests on a translation
     changed: bool = False  # a verified claim rests on an approved patch that may change the output
     incomplete: str | None = None
     script_failures: str | None = None
@@ -482,16 +482,13 @@ def _run_problem(ev, run: Job) -> str | None:
 
 
 def _code_blockers(pkg: Package, spec: OriginalCodeSpec | None) -> tuple[bool, list[Blocker]]:
-    """(are there scripts some runner could start, what follows if not)"""
-    inputs = [r.path for r in original_code.used_inputs(pkg.load())]
-    if any(p.lower().endswith(s) for p in inputs for suffixes in RUNNER_SUFFIXES.values() for s in suffixes):
-        return True, []
-    declared = {b.code for b in spec.blockers} if spec else set()
-    code = "unsupported_language" if any(guess_role(p) == "code" for p in inputs) else "no_author_code"
-    if declared & {"no_author_code", "unsupported_language"}:
+    """A missing native runner alone says nothing about whether the code can be translated."""
+    inputs = original_code.used_inputs(pkg.load())
+    if spec and any(b.code in ("no_author_code", "unsupported_language") for b in spec.blockers):
         return False, []
-    return False, [Blocker(code=code, origin="backend", detail="The inputs hold no code in a supported language." if code == "unsupported_language"
-                           else "The inputs hold no author code.")]
+    if any(not r.path.lower().endswith(".spv") and ("code" in (guess_role(r.path), r.reprocrowd.role)) for r in inputs):
+        return True, []
+    return False, [Blocker(code="no_author_code", origin="backend", detail="The inputs hold no author code.")]
 
 
 def _run_blockers(pkg: Package, spec: OriginalCodeSpec, records: dict[str, EntrypointRunRecord], recovered: set[str]) -> list[Blocker]:
@@ -540,6 +537,8 @@ class _Context:
     output_changing_patch_ids: set[str]
     table_layouts: dict[str, TableCellsSelector]
     recovered: dict[str, EntrypointRunRecord]
+    ai_translations: set[str]
+    ai_changes: set[str]
 
     def record(self, target: str, step: str) -> EntrypointRunRecord | None:
         return self.recovered.get(target) or self.records.get(step)
@@ -622,6 +621,15 @@ def _unverified_value(c: _Context, t: Target) -> tuple[str, str] | None:
     return None
 
 
+def _ai_translations(spec: OriginalCodeSpec) -> set[str]:
+    """Mirror the runner's dependencies, including earlier steps when none are specified."""
+    affected: set[str] = set()
+    for e in original_code.execution_order(spec):
+        if e.port_approved_by == repairs.AI_ATTESTER or (affected.intersection(e.depends_on) if e.depends_on else affected):
+            affected.add(e.id)
+    return affected
+
+
 def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, Decision, Blocker | None]:
     """The decision and any AI suggestion it used."""
     base: dict[str, Any] = {"target_id": t.id, "external_id": t.external_id, "type": t.type}
@@ -690,7 +698,9 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
         judge = "Judged by AI" if suggested else "Judged by a person" if declared else None
     elif m and mapped and d.code != "figure_pending_visual":
         unreviewed = m.author == "llm" and not (m.confirmed_by or "").strip()
-        judge = "Judged by AI" if unreviewed and not attestation else "Judged by a person"
+        ai_code = rec and ((provenance in _TRANSLATED and rec.id in c.ai_translations)
+                           or (provenance in _CHANGED and c.ai_changes.intersection(rec.applied_patch_ids)))
+        judge = "Judged by AI" if (unreviewed and not attestation) or ai_code else "Judged by a person"
     return ClaimVerdict(**base, status=d.status, reason=reason, match_basis=d.basis, bound_satisfied=bound and d.basis is not None, provenance=provenance,
                         entrypoint=m.entrypoint if m else None, artifact_relpath=m.artifact_relpath if m else None,
                         artifact_sha256=x["artifact_sha256"] if x else None, copied_from_workspace=bool(x and x["copied_from_workspace"]),
@@ -771,6 +781,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
     required = sum(e.enabled and e.required for e in spec.entrypoints) if spec else 0
     failed_required, script_error, repeat_notes = 0, None, {}
     recovered = {}
+    ai_translations, ai_changes = set(), set()
     layouts = original_code.table_layouts(spec)
     if ev is None and not bad and not problem:
         ev = _read(lambda: evidence.collect(pkg), bad)
@@ -784,6 +795,8 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
                 raise ValueError(f"{original_code.FILE} is missing")
             attempt, entries, found_outputs = checked_attempt(pkg, run)
             _check_ports(pkg, spec)
+            ai_translations = _ai_translations(spec)
+            ai_changes = {p["id"] for p in attempt["applied_patches"] if p.get("attested_by") == repairs.AI_ATTESTER and p.get("output_changing")}
             _check_copies(pkg, spec, attempt)
             if attempt["applied_patches"]:
                 spec_changing_patch_ids = {p["id"] for p in attempt["applied_patches"] if p.get("category") in _SPEC_CHANGING_PATCHES}
@@ -828,7 +841,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
     if problem is None and run is not None and spec is not None:
         blockers += _run_blockers(pkg, spec, records, set(recovered))
     c = _Context(pkg, spec, target_set_sha256(targets) if frozen else None, run, no_code, records, extractions, rows, outputs,
-                 attested.figures if attested else [], spec_changing_patch_ids, output_changing_patch_ids, layouts, recovered)
+                 attested.figures if attested else [], spec_changing_patch_ids, output_changing_patch_ids, layouts, recovered, ai_translations, ai_changes)
     decided = [_claim(c, t, problem) for t in targets]
     claims = [v for v, _, _ in decided]
     ai_blockers = []

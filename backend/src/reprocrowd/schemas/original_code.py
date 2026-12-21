@@ -112,9 +112,8 @@ PORTS = "ports/"
 
 
 class EntrypointSpec(Model):
-    """A script to run: the authors' own, or (``ported_from``) a translation of one whose runtime isn't available, kept under
-    ports/. The four ``port_approved_*``/``port_*sha256`` fields are the server's: only POST …/ports/{id}:approve sets them, and
-    saving the configuration keeps them only while the translation, the original and the rationale are the approved ones."""
+    """An author script or its translation under ports/. The server records manual review or unreviewed AI application
+    and retains the decision only while the translation, original and rationale are unchanged."""
 
     model_config = ConfigDict(json_schema_extra={
         "if": {"required": ["ported_from"], "properties": {"ported_from": {"type": "string"}}},
@@ -132,7 +131,7 @@ class EntrypointSpec(Model):
     enabled: bool = True
     ported_from: str | None = Field(default=None, description="ported: package-relative path of the author script that was translated")
     port_rationale: str | None = Field(default=None, description="ported: why a translation is needed and what differs; required")
-    port_approved_by: str | None = Field(default=None, description="set by the server: who reviewed and approved the translation")
+    port_approved_by: str | None = Field(default=None, description="Server-recorded reviewer or Applied by AI (unreviewed)")
     port_approved_at: datetime | None = Field(default=None, description="set by the server")
     port_sha256: str | None = Field(default=None, pattern=SHA256, description="set by the server: the translation as approved")
     port_source_sha256: str | None = Field(default=None, pattern=SHA256, description="set by the server: the original as approved")
