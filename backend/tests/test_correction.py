@@ -1,5 +1,6 @@
 """The unattended Recreation workflow can debug once before it reveals anything."""
 import json
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from reprocrowd.config import settings
 from reprocrowd.errors import conflict
 from reprocrowd.package import Package
 from reprocrowd.schemas.common import now
+from reprocrowd.schemas.jobs import Job, RunResult
 from reprocrowd.schemas.manifest import OtherMeta
 from reprocrowd.schemas import SCHEMAS
 from test_automation import client, job_types, new_package, post, settle
@@ -18,27 +20,30 @@ from test_recreation_access import unconfined
 def setup(client, tmp_path, mode):
     args = settings().agent_profiles["python"].argv
     args[1:3] = [str(Path(__file__).with_name("fake_correction.py")), mode]
-    url = new_package(client, tmp_path, data=False)
+    url = new_package(client, tmp_path, paper=mode != "mixed", data=False)
     data = tmp_path / "data.csv"
     # The computed means will equal the expected values, but those values aren't present in the input.
-    data.write_text("group,rt\nA,510.4\nA,514.4\nB,497.1\nB,499.1\n")
+    if mode == "mixed":
+        data.write_text("score,part,rate,word\n510.4,32,0.01612,north\n514.4,41,0.02145,pine\n")
+    else:
+        data.write_text("group,rt\nA,510.4\nA,514.4\nB,497.1\nB,499.1\n")
     assert client.post(url + "/inputs", json={"path": str(data)}).status_code == 201
     return url
 
 
-@pytest.mark.parametrize("mode", ["null", "fail", "first", "error"])
+@pytest.mark.parametrize("mode", ["null", "fail", "first", "error", "unknown", "bound"])
 def test_correct_before_reveal(client, tmp_path, monkeypatch, mode):
     unconfined(monkeypatch)
     url = setup(client, tmp_path, mode)
     real = correction.feedback
 
-    def poison(pkg, job):
+    def poison(pkg, job, target_ids):
         with pkg.edit() as manifest:
             pkg.write_json(manifest, "comparison", "comparison.json", {"schema_version": SCHEMAS["comparison"].version, "status": "deviation", "value": "MATCH_STATUS_CANARY"},
                            schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
         job.result.output_errors.append("MATCH_STATUS_CANARY")
         job.result.output_warnings.append("MATCH_STATUS_CANARY")
-        return real(pkg, job)
+        return real(pkg, job, target_ids)
 
     monkeypatch.setattr(correction, "feedback", poison)
     post(client, url, action="start", allow_execution=True)
@@ -57,6 +62,54 @@ def test_correct_before_reveal(client, tmp_path, monkeypatch, mode):
     assert "before the comparison was revealed" in second["blinding"]["summary"]
     html = (tmp_path / "pkg" / "report.html").read_text(encoding="utf-8")
     assert html.count("one turn to correct the script") == 1 and "plot code unclear" not in html
+
+
+def test_failed_script_blinds_notes_and_stderr_before_corrected_run(client, tmp_path, monkeypatch):
+    """The offline editor checks its actual prompt and all readable files before it writes the fix."""
+    unconfined(monkeypatch)
+    url = setup(client, tmp_path, "mixed")
+    source = {"unreferenced": True, "note": "Synthetic example"}
+    for desc, value in [("Mean score", "512.4"), ("Total count", "73"), ("Joined name", "northpine"), ("Mean rate", "<0.03757")]:
+        kind = "categorical" if desc == "Joined name" else "number"
+        target = dict(source, type=kind, description=desc, expected=value)
+        assert client.post(url + "/targets", json=target).status_code == 201
+    plan = dict(source, kind="analysis", summary="Compute each quantity", produces=["T001", "T002", "T003", "T004"])
+    assert client.post(url + "/actions", json=plan).status_code == 201
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 4, state
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "succeeded"), ("run", "succeeded")]
+    first = client.get(url + "/jobs").json()[1]
+    log = (tmp_path / "pkg" / first["stdout"]).read_bytes()
+    assert "sha256:" + sha256(log).hexdigest() == first["result"]["log_sha256"]
+    assert b"ValueError: 512.4 73 northpine <0.03757" in log
+    first_attempt, = client.get(url + "/attempts").json()["record"]["attempts"]
+    assert first_attempt["frozen"] and len(first_attempt["runs"]) == 2
+
+
+def test_feedback_ignores_comparison_messages_and_unverified_text(tmp_path):
+    pkg = Package("test", tmp_path)
+    directory = pkg.path("jobs/job-test")
+    directory.mkdir(parents=True)
+    log = "jobs/job-test/stdout.log"
+    result = RunResult(command="test", log=log, results_file=True, log_sha256="sha256:" + sha256(b"").hexdigest(),
+                       output_errors=["MATCH_STATUS_CANARY"], output_warnings=["MATCH_STATUS_CANARY"])
+    job = Job(id="job-test", type="run", argv=[], created_at=now(), status="succeeded", stdout=log,
+              stderr="jobs/job-test/stderr.log", events_format="text", result=result)
+    for path in (job.stdout, job.stderr):
+        pkg.path(path).write_text("STEP_ERROR: secret\nNameError: secret")
+    assert correction.feedback(pkg, job, {"T001"}) is None
+    # A resumed run accepts only recognised error types and the frozen target ids.
+    (directory / "problems.json").write_text(json.dumps([{"secret": [], "missing": ["T001", "secret"]}]))
+    assert correction.feedback(pkg, job, {"T001"}) == "Run succeeded\nFirst run: No value: T001"
+
+
+def test_validation_error_cannot_echo_a_field_name(tmp_path):
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    output = {"results": [{"id": "T001", "secret field": "secret value"}]}
+    pkg.path("outputs/results.json").write_text(json.dumps(output))
+    assert correction.problems(pkg, {"T001": "categorical"}, {}) == {"schema": []}
 
 
 @pytest.mark.parametrize("mode", ["absent", "wrong"])
@@ -115,7 +168,34 @@ def test_table_diagnostics_use_only_blinded_positions(tmp_path, row, missing):
     output = {"results": [{"id": "T001", "table": [layout[0], row]}]}
     pkg.path("outputs/results.json").write_text(json.dumps(output))
     notes = correction.problems(pkg, {"T001": "table"}, {"T001": layout})
-    assert bool(notes) == missing and "314.159" not in notes
+    assert bool(notes) == missing and "314.159" not in str(notes)
+
+
+@pytest.mark.parametrize("cell,invalid", [
+    ("<0.08", True), ("≥ 8", True), ("≈9", True), ("~1.23", True), ("(≤0.07)", True),
+    ("3.2 (<0.7)", True), ("3.2 (0.7)", False), ("= 8", False), ("Group <20", False),
+])
+def test_complete_table_requires_measured_values(tmp_path, cell, invalid):
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    layout = [["Group", "Estimate"], ["Age <20", None]]
+    output = {"results": [{"id": "T001", "table": [layout[0], ["Age <20", cell]]}]}
+    pkg.path("outputs/results.json").write_text(json.dumps(output))
+    assert correction.problems(pkg, {"T001": "table"}, {"T001": layout}) == ({"bound": ["T001"]} if invalid else {})
+
+
+def test_failed_correction_needs_manual_repair_before_resume(client, tmp_path):
+    url = setup(client, tmp_path, "editor_failed")
+    for action in ("start", "resume"):
+        post(client, url, action=action, allow_execution=True)
+        state = settle(client, url)
+        assert state["stage"] == "correction" and state["problem"]["code"] == "codegen_failed", state
+        assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded"), ("codegen", "failed")]
+        assert not (tmp_path / "pkg/report.html").exists()
+    (tmp_path / "pkg/analysis.py").write_text(Path(__file__).with_name("scenario_analysis.py").read_text())
+    post(client, url, action="resume", allow_execution=True)
+    assert settle(client, url)["outcome"]["matched"] == 3
+    assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
 
 
 def test_one_turn_even_if_run_still_fails_after_resume(client, tmp_path):

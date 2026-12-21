@@ -29,7 +29,7 @@ from . import attempts, blinding, childenv, correction, deps, files, gitrepo, jo
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
-from .package import Package, atomic_write
+from .package import Package, atomic_write, dump_json
 from .schemas.comparison import CURRENT_POLICY, Comparison, CompareSettings, ComparisonBasis
 from .schemas.common import now
 from .schemas.exports import AnalysisPlan
@@ -561,11 +561,9 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
         refused: list[str] = []
         problems = []
 
-        def check_repeat(number: int) -> None:
+        def check_repeat() -> None:
             if diagnostics and not refused:
-                notes = correction.problems(pkg, {t.id: t.type for t in targets}, layouts)
-                if notes:
-                    problems.append(f"Run {number}: {notes}")
+                problems.append(correction.problems(pkg, {t.id: t.type for t in targets}, layouts))
 
         def bring_outputs() -> None:
             """Staged: copy this run's outputs/ into the project (checked first; nothing on a violation). Anything else the
@@ -583,7 +581,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
                 return False
             res_path = pkg.path(RESULTS)
             run1_state["results_bytes"] = res_path.read_bytes() if res_path.is_file() else None
-            check_repeat(1)
+            check_repeat()
             # Validate run 1 now, while its figures and other outputs still exist: run 2 replaces them.
             try:
                 run1_state["errors"] = check_results(pkg, targets)[0] if res_path.is_file() else [NO_RESULTS]
@@ -650,9 +648,9 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, diagno
                                environment_snapshot={"dependency_install_scope": settings().run_dependency_install_scope,
                                                      "isolated_libraries": {lang: deps.library_versions(lang, p) for lang, p in libs.items()}})
             if job.status in ("succeeded", "failed", "timeout"):  # a cancelled or interrupted run is no attempt's outcome
-                check_repeat(2 if run1_state["captured"] else 1)
-                if problems:
-                    atomic_write(pkg.path(f"jobs/{jid}/problems.txt"), "\n".join(problems).encode())
+                check_repeat()
+                if any(problems):
+                    atomic_write(pkg.path(f"jobs/{jid}/problems.json"), dump_json(problems))
                 attempts.record_run(pkg, job, result)
             result.commit_after = gitrepo.commit(pkg, f"Run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
             return result

@@ -519,7 +519,7 @@ class _Pass:
             return None
         if evidence.digest(self.pkg, run.RESULTS) != job.result.results_sha256:
             return None
-        return correction.feedback(self.pkg, job)
+        return correction.feedback(self.pkg, job, {t.id for t in run.frozen_targets(self.pkg)})
 
     def script(self) -> scripts.Template:
         self.stage("script")
@@ -557,6 +557,15 @@ class _Pass:
 
     def code(self, tpl: scripts.Template, *, correction: str | None = None) -> None:
         if correction is None:
+            if jid := self.state.jobs.get("correction"):
+                # The original script was already free of TODOs. A failed editor can also leave partial edits.
+                previous = jobs.load(self.pkg, jid)
+                if previous.status != "succeeded":
+                    history = attempts.load(self.pkg)
+                    agent = next((j for a in history.attempts for j in a.agent_jobs if j.job == jid), None) if history else None
+                    if not agent or not agent.scripts_after or agent.scripts_after == attempts.scripts(evidence.snapshot(self.pkg)):
+                        self.stage("correction", jid)
+                        raise self.correction_failed(previous)
             if not scripts.todo_status(self.pkg, tpl).remaining:
                 return
             if "correction" in self.state.jobs:
@@ -583,6 +592,8 @@ class _Pass:
             raise
         left = scripts.todo_status(self.pkg, tpl).remaining
         if job.status != "succeeded":
+            if correction is not None:
+                raise self.correction_failed(job)
             raise _pause("codegen_failed", f"Code generation {job.id} ended with status {job.status}" + (f": {job.error}" if job.error else "") + ".",
                          status="failed", place="codegen", hint="Look at its log (step 5); resume to try again.", job=job.id)
         if missing := self.missing_template_files(tpl):
@@ -593,6 +604,12 @@ class _Pass:
                          status="failed", place="codegen", hint="Finish them before resuming." if correction else
                          "Implement them (step 5 or by hand), or resume to let the agent try again.",
                          job=job.id, remaining=left)
+
+    @staticmethod
+    def correction_failed(job: Job) -> _Pause:
+        return _pause("codegen_failed", f"The correction job {job.id} ended with status {job.status}.",
+                      status="failed", place="codegen", job=job.id,
+                      hint="Review the job log and finish editing the script before resuming. The agent will not retry.")
 
     # ----- Computational check -----
 
