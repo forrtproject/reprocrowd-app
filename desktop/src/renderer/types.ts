@@ -826,10 +826,12 @@ export interface ClaimVerdict {
   figure_attestation: FigureAttestation | null;
 }
 export interface PackageVerdict {
-  schema_version: "2.0";
+  schema_version: "2.1";
   policy: "reprocrowd-verdict/3";
   judged_by?: Judgement | null;
   run_complete: boolean;
+  required_scripts: number;
+  failed_required_scripts: number;
   ai_blockers: Blocker[];
   track: "original_code";
   package_status: PackageStatus;

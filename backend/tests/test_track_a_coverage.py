@@ -608,7 +608,8 @@ def test_a_record_without_the_logs_its_console_operands_read_is_invalid(confined
     for repeat in attempt["runs"]:
         for x in repeat["extractions"]:
             del x["operand_artifacts"]
-        (job / f"extraction_run{repeat['run']}.json").write_text(json.dumps({"run": repeat["run"], "entries": repeat["extractions"]}))
+        record = job / f"extraction_run{repeat['run']}.json"
+        record.write_text(json.dumps(json.loads(record.read_text()) | {"entries": repeat["extractions"]}))
     (job / "attempt.json").write_text(json.dumps(attempt))
     (job / "extraction.json").write_text(json.dumps({"run": len(attempt["runs"]), "entries": attempt["runs"][-1]["extractions"]}))
     log = job / "artifacts" / "run2" / "E01" / "stdout.log"

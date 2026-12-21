@@ -368,13 +368,24 @@ def test_a_blocked_optional_entrypoint_leaves_its_results_unchecked(confined, pk
     assert (b["origin"], b["entrypoint"], b["target_ids"]) == ("backend", "E02", ["T002", "T003"])
 
 
-def test_a_run_that_computes_nothing_is_blocked_with_a_report(confined, pkg_a, tmp_path):
+def test_failed_script_without_comparable_results_explains_why(confined, pkg_a, tmp_path):
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "raise SystemExit(3)\n"}, mappings=[cell()])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "failed"
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["blocker_code"]) == ("blocked", "entrypoint_failed")
-    assert report(confined, url)["comparison"] is None and confined.put(url + "/archive").status_code == 201
+    assert "a.py" in v["reason"] and "3" in v["reason"] and v["run_complete"]
+    assert report(confined, url)["comparison"] is None
+    assert confined.put(url + "/archive").status_code == 201
     assert not pkg_a.path("outputs/results.json").exists() and not pkg_a.path("comparison.json").exists()
+
+
+def test_inconclusive_run_names_the_failing_script(confined, pkg_a, tmp_path):
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "pass", "b.py": "raise SystemExit(3)"},
+                       entrypoints=[py(), py("b.py", id="E02")], targets=[target(42), target(10)],
+                       mappings=[cell(), cell("T002", entrypoint="E02")])
+    assert run_job(confined, pkg_a, url, runs=1)["status"] == "failed"
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "inconclusive" and "b.py" in v["reason"] and "status 3" in v["reason"]
 
 
 def test_a_blocked_run_replaces_an_earlier_comparison(confined, pkg_a, tmp_path):
@@ -437,6 +448,7 @@ def test_all_failed_entrypoints_block_unmapped_targets(confined, pkg_a, tmp_path
     assert run_job(confined, pkg_a, url, runs=1)["status"] == "failed"
     v = verdict_of(confined, url)
     assert (v["package_status"], claim(v)["status"], claim(v)["blocker_code"]) == ("blocked", "unverifiable_blocked", "entrypoint_failed")
+    assert "a.py" in v["reason"]
     assert report(confined, url)["comparison"] is None
     assert confined.put(url + "/archive").status_code == 201
 
@@ -926,7 +938,8 @@ def test_pilot_of_a_run_without_results(gh, confined, tmp_path):  # noqa: F811
 
 def pilot_zip(track="original_code", v=None, comparison=True, extra=None):
     statuses = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
-    v = {"policy": "reprocrowd-verdict/3", "run_complete": True, "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
+    v = {"required_scripts": 1, "failed_required_scripts": 0,
+         "policy": "reprocrowd-verdict/3", "run_complete": True, "track": "original_code", "package_status": "reproduced_original", "total_targets": 1, "confined": True,
          "claim_determinism_status": "identical", "counts": {s: int(s == "verified") for s in statuses},
          "basis": {"run": "j1"}, "claims": [{"status": "verified", "provenance": "unmodified_author_code"}]} | (v or {})
     v["claims"] = [c if "target_id" in c else {"target_id": f"T{i + 1:03}", **c} for i, c in enumerate(v["claims"])]  # unless a test sets it
@@ -1006,7 +1019,7 @@ def test_the_actions_package_rules_are_the_apps():
                     translated=any(p in ("translated", "translated_with_approved_change") for p in good),
                     changed=any(p in ("approved_change", "translated_with_approved_change") for p in good)))
                 v = {"claims": [{"status": s, "provenance": p} for s, p in claims], "counts": {s: sum(c == s for c, _ in claims) for s in STATUSES}}
-                assert pilot_copy._implied(v | {"run_complete": True, "confined": confined, "claim_determinism_status": determinism}) == status, (claims, confined, determinism)
+                assert pilot_copy._implied(v | {"run_complete": True, "failed_required_scripts": 0, "confined": confined, "claim_determinism_status": determinism}) == status, (claims, confined, determinism)
     assert set(pilot_copy.BLOCKERS) == {*get_args(BlockerCode), "no_enabled_entrypoint"}
 
 
@@ -1177,13 +1190,63 @@ def test_one_run_cannot_claim_repeatability(confined, pkg_a, tmp_path):
     assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
 
 
-def test_failed_required_script_cannot_certify_the_package(confined, pkg_a, tmp_path):
+@pytest.mark.parametrize(("expected", "grade"), [(42, "partial_reproduction"), (41, "failed_reproduction")])
+def test_required_failure_grades_the_results_that_ran(confined, pkg_a, tmp_path, expected, grade):
+    from reprocrowd import pilot_copy
+
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": "raise SystemExit(3)"},
-                       entrypoints=[py(), py("b.py", id="E02")])
+                       entrypoints=[py(), py("b.py", id="E02")], targets=[target(expected), target(10)],
+                       mappings=[cell(author="llm"), cell("T002", entrypoint="E02")])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "failed"
     v = verdict_of(confined, url)
-    assert claim(v)["status"] == "verified" and v["package_status"] == "inconclusive"
-    assert "E02" in v["reason"]
+    assert v["run_complete"] and v["package_status"] == grade
+    assert (v["required_scripts"], v["failed_required_scripts"]) == (2, 1)
+    assert v["judged_by"] == "Judged by AI" and "1 of 2 required scripts failed" in v["reason"]
+    assert claim(v, "T002")["blocker_code"] == "entrypoint_failed" and "b.py" in claim(v, "T002")["reason"]
+    out = report(confined, url)
+    assert "1 of 2 required scripts failed" in out["headline"] and "1 not checked" in out["headline"]
+    assert "1 of 2 required scripts failed" in pkg_a.path("report.html").read_text()
+    assert confined.put(url + "/archive").status_code == 201
+    pilot = pilot_copy._verdict(v)
+    assert "1 of 2 required scripts failed" in pilot_copy.summary_line({"verdict": pilot})
+    for changes in ({"failed_required_scripts": 3}, {"required_scripts": True}, {"run_complete": False},
+                    {"package_status": "reproduced_original"}):
+        with pytest.raises(pilot_copy.Refused):
+            pilot_copy._verdict(v | changes)
+
+
+@pytest.mark.parametrize("failed", [1, 2])
+def test_one_failed_repeat_uses_the_successful_script(confined, pkg_a, tmp_path, monkeypatch, failed):
+    original = original_code_run._run_step
+
+    def choose(ctx, cmd, argv, env, log_path, scratch):
+        return original(ctx, cmd, argv, env | {"FAIL": str(int(log_path.name == f"run{failed}_E02.log"))}, log_path, scratch)
+
+    monkeypatch.setattr(original_code_run, "_run_step", choose)
+    side = "import os\nif os.environ['FAIL'] == '1': raise SystemExit(3)\n" + writes(side__csv="n\n17\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": side},
+                       entrypoints=[py(), py("b.py", id="E02")], targets=[target(42), target(17)],
+                       mappings=[cell(), cell("T002", entrypoint="E02", file="side.csv")])
+    job = run_job(confined, pkg_a, url, runs=2)
+    assert job["status"] == "failed"
+    v = verdict_of(confined, url)
+    assert v["package_status"] == "partial_reproduction" and v["counts"]["verified"] == 2
+    assert not claim(v).get("repeat_note")
+    note = claim(v, "T002")["repeat_note"]
+    assert f"failed in run {failed}" in note and f"uses run {3 - failed}" in note
+    assert report(confined, url)["reproduced"] == "2/2"
+    assert note in pkg_a.path("report.html").read_text() and confined.put(url + "/archive").status_code == 201
+    result = job["result"]
+    assert result["entrypoints"][1]["status"] == ("failed" if failed == 2 else "succeeded")
+    assert pkg_a.read_json(result["extraction_file"])["entries"][1]["ok"]
+    if failed == 1:  # Editing the first script status must not lift the cap.
+        attempt = pkg_a.path(result["attempt_file"])
+        raw = attempt.read_bytes()
+        edit_json(pkg_a, result["attempt_file"], _set(["runs", 0, "entrypoints", 1, "status"], "succeeded"))
+        assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
+        attempt.write_bytes(raw)
+    pkg_a.path(f"jobs/{job['id']}/artifacts/run{3 - failed}/E02/side.csv").write_text("n\n12\n")
+    assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
 
 
 def test_a_copy_in_the_first_repeat_is_disclosed(confined, pkg_a, tmp_path):

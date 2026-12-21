@@ -830,11 +830,13 @@ class PackageVerdict(Model):
     """verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the
     exploratory comparison is kept apart from it, in comparison.json."""
 
-    schema_version: Literal["2.0"] = "2.0"
+    schema_version: Literal["2.1"] = "2.1"
     policy: VerdictPolicy = "reprocrowd-verdict/3"
     track: Literal["original_code"] = "original_code"
     judged_by: Judgement | None = None
-    run_complete: bool
+    run_complete: bool = Field(description="The requested runs finished, even if individual scripts failed")
+    required_scripts: int = Field(ge=0, description="Enabled required scripts")
+    failed_required_scripts: int = Field(ge=0, description="Distinct required scripts that did not succeed in every run")
     ai_blockers: list[Blocker] = Field(default_factory=list, description="Suggestions that decided an unmapped claim")
     package_status: PackageStatus
     reason: str

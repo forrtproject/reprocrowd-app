@@ -184,6 +184,9 @@ def summary_line(s: dict[str, Any]) -> str:
             f"(`{v['policy']}`)")
     if v.get("judged_by"):
         line += f" · **{v['judged_by']}**"
+    if v.get("failed_required_scripts"):
+        n = v["required_scripts"]
+        line += f" · {v['failed_required_scripts']} of {n} required script{'s' if n != 1 else ''} failed"
     if v.get("confined") is False:
         line += " · No OS sandbox"
     return f"{line}. Exploratory comparison, not part of the verdict: {_comparison_line(s) if s.get('policy') else 'none, there are no results'}"
@@ -481,6 +484,9 @@ def _follows(v: dict[str, Any]) -> bool:
             and type(v.get("total_targets")) is int and v["total_targets"] == len(claims)
             and all(counts[s] == sum(c["status"] == s for c in claims) for s in CLAIM_STATUSES)):
         return False
+    required, failures = v.get("required_scripts"), v.get("failed_required_scripts")
+    if type(required) is not int or type(failures) is not int or not 0 <= failures <= required:
+        return False
     judges = [c.get("judged_by") for c in claims]
     if any(j not in (None, MACHINE_LABEL, "Judged by a person") for j in judges):
         return False
@@ -506,7 +512,7 @@ def _implied(v: dict[str, Any]) -> str:
         return "inconclusive"
     if failed > len(verified):
         return "failed_reproduction"
-    if failed:
+    if failed or v["failed_required_scripts"]:
         return "partial_reproduction"
     if not all(c.get("provenance") in VERBATIM + TECHNICAL + TRANSLATED + CHANGED for c in verified):
         return "inconclusive"
@@ -525,6 +531,7 @@ def _verdict(v: Any) -> dict[str, Any]:
         raise Refused("the archived `verdict.json` has values this repository doesn't accept")
     return {"policy": VERDICT_POLICY, "package_status": v["package_status"], "total": len(v["claims"]),
             "judged_by": v.get("judged_by"), "confined": v.get("confined"),
+            "required_scripts": v["required_scripts"], "failed_required_scripts": v["failed_required_scripts"],
             "counts": {s: v["counts"][s] for s in CLAIM_STATUSES}}
 
 

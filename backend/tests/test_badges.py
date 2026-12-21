@@ -1,4 +1,4 @@
-"""The provisional award rules of the three badges (badges.py) and their artwork."""
+"""The award rules of the three badges (badges.py) and their artwork."""
 from types import SimpleNamespace as NS
 
 import pytest
@@ -7,7 +7,7 @@ from reprocrowd import badges
 
 
 def verdict(status, total=4, machine=0, **counts):
-    return NS(package_status=status, total_targets=total, judged_by="Judged by AI" if machine else None, confined=True, reason="",
+    return NS(package_status=status, total_targets=total, judged_by="Judged by AI" if machine else None, confined=True, failed_required_scripts=0, reason="",
               counts={"verified": 0, "verified_within_rounding": 0, "failed_verification": 0, "different_specification": 0,
                       "unverifiable_blocked": 0, **counts})
 

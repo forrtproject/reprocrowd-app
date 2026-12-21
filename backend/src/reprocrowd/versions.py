@@ -57,7 +57,7 @@ READERS: dict[str, dict[str, Reader]] = {
     "datapackage": {"1.0": _datapackage_1_0},
     # Historical report artifacts are shown verbatim with their archived HTML. Validation uses
     # their bundled JSON Schemas. Never reinterpret an old grade under the current policy.
-    "verdict": {"1.0": RootModel[dict[str, Any]].model_validate},
+    "verdict": {v: RootModel[dict[str, Any]].model_validate for v in ("1.0", "2.0")},
     "other-track": {"1": RootModel[dict[str, Any]].model_validate},
     **{name: {"1.1": _read_vetting(name, legacy=True), "1.2": _read_vetting(name, legacy=False)}
        for name in ("llm-call", "targets", "actions")},

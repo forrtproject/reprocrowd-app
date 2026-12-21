@@ -80,7 +80,7 @@ def package_states():
 def conditions(f: PackageFacts) -> dict[str, bool]:
     """Each status's condition stated in full, without relying on the order of the rules."""
     ok, sound = f.verified + f.rounded, f.has_run and not f.incomplete
-    blocked = f.no_code is not None or (f.total > 0 and f.blocked == f.total)
+    blocked = f.no_code is not None or (f.total > 0 and f.blocked == f.total and not (f.has_run and f.incomplete))
     live = f.problem is None and not blocked
     every = ok > 0 and not f.failed
     return {

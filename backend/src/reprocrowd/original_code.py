@@ -17,13 +17,22 @@ from .package import Package, dump_json, sha256_file
 from .schemas.common import now
 from .schemas.curation import Target, answer_key
 from .schemas.exports import ResultsSchema
-from .schemas.jobs import DeterminismCheck, DeterminismDiff
+from .schemas.jobs import DeterminismCheck, DeterminismDiff, EntrypointRunRecord
 from .schemas.manifest import Manifest, OtherMeta, Resource
 from .schemas.original_code import (Blocker, CategoricalPredicateSelector, EntrypointSpec, ExtractionMapping, OriginalCodeSpec, SourceBundle,
                                     TableCellsSelector, safe_relative)
 
 FILE = "original_code.json"
 RESOURCE = "original-code"
+
+
+def comparison_entries(extractions: list[list[dict]], latest: list[EntrypointRunRecord]) -> list[dict]:
+    """Use run 1 only when the script failed in run 2. Never choose by value or retry a failed lookup."""
+    failed = {e.id for e in latest if e.status in {"failed", "blocked", "skipped", "timeout"}}
+    if len(extractions) != 2 or not failed:
+        return extractions[-1] if extractions else []
+    earlier = {x["target_id"]: x for x in extractions[0] if x["ok"] and x["entrypoint"] in failed}
+    return [earlier[x["target_id"]] | {"source_run": 1} if x["target_id"] in earlier else x for x in extractions[1]]
 
 
 def claim_determinism(extractions: list[list[dict]], runs: int) -> DeterminismCheck | None:

@@ -543,8 +543,8 @@
   "description": "verdict.json (written with the report; also GET …/verdict). Counts of claims verified by running the authors' own code; the\nexploratory comparison is kept apart from it, in comparison.json.",
   "properties": {
     "schema_version": {
-      "const": "2.0",
-      "default": "2.0",
+      "const": "2.1",
+      "default": "2.1",
       "title": "Schema Version",
       "type": "string"
     },
@@ -577,8 +577,21 @@
       "title": "Judged By"
     },
     "run_complete": {
+      "description": "The requested runs finished, even if individual scripts failed",
       "title": "Run Complete",
       "type": "boolean"
+    },
+    "required_scripts": {
+      "description": "Enabled required scripts",
+      "minimum": 0,
+      "title": "Required Scripts",
+      "type": "integer"
+    },
+    "failed_required_scripts": {
+      "description": "Distinct required scripts that did not succeed in every run",
+      "minimum": 0,
+      "title": "Failed Required Scripts",
+      "type": "integer"
     },
     "ai_blockers": {
       "description": "Suggestions that decided an unmapped claim",
@@ -711,6 +724,8 @@
   },
   "required": [
     "run_complete",
+    "required_scripts",
+    "failed_required_scripts",
     "package_status",
     "reason",
     "basis",

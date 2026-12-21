@@ -16,7 +16,7 @@ from typing import Any, get_args
 
 from . import attestations, evidence, original_code, repairs
 from .compare import _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared, target_exponent, unbracket, undecided, unit_ambiguous
-from .curation import load_frozen, target_set_sha256
+from .curation import canonical_sha256, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .inputs import guess_role
 from .numbers import parse_printed, reproduced_decimal, rounded_both
@@ -174,6 +174,12 @@ class PackageFacts:
     translated: bool = False  # a verified claim rests on an approved translation
     changed: bool = False  # a verified claim rests on an approved patch that may change the output
     incomplete: str | None = None
+    script_failures: str | None = None
+    script_error: str | None = None
+
+
+def _failure_count(failed: int, required: int) -> str:
+    return f"{failed} of {required} required script{'s' if required != 1 else ''} failed"
 
 
 def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
@@ -182,21 +188,25 @@ def decide_package(f: PackageFacts) -> tuple[PackageStatus, str]:
         return "stale_or_invalid", f.problem
     if f.no_code:
         return "blocked", f.no_code
+    if f.has_run and f.incomplete:
+        return "inconclusive", f.incomplete
+    failures = f" {f.script_failures}." if f.script_failures else ""
+    detail = failures + (f" {f.script_error}" if f.script_error else "")
     if f.total > 0 and f.blocked == f.total:
-        return "blocked", "Every reported result is blocked; none of the authors' results could be computed."
+        return "blocked", "Every reported result is blocked." + detail
     if not f.total:
         return "inconclusive", "There are no reported results to check."
     if not f.has_run:
         return "inconclusive", "The authors' code has not been run."
-    if f.incomplete:
-        return "inconclusive", f.incomplete
     ok = f.verified + f.rounded
     if not ok and not f.failed:
-        return "inconclusive", "No result could be compared."
+        return "inconclusive", "No result could be compared." + detail
     if f.failed > ok:
-        return "failed_reproduction", "Fewer than half of the checked results reproduced."
+        return "failed_reproduction", "Fewer than half of the checked results reproduced." + failures
     if f.failed:
-        return "partial_reproduction", "At least half of the checked results reproduced."
+        return "partial_reproduction", "At least half of the checked results reproduced." + failures
+    if f.script_failures:
+        return "partial_reproduction", f"All checked results reproduced, but {f.script_failures}."
     reason = "All checked results reproduced."
     if f.translated and f.changed:
         return "reproduced_with_translation_and_approved_changes", reason
@@ -215,6 +225,8 @@ def headline(v: PackageVerdict) -> str:
              f"{failed} did not reproduce", f"{v.total_targets - ok - failed} not checked"]
     if k["different_specification"]:
         parts[-1] += f" (including {k['different_specification']} computed differently)"
+    if v.failed_required_scripts:
+        parts.append(_failure_count(v.failed_required_scripts, v.required_scripts))
     if v.confined is False:
         parts.append("No OS sandbox")
     return " · ".join(p for p in parts if p)
@@ -304,7 +316,7 @@ def public_text(pkg: Package, text: str | None) -> str:
     return " ".join(out.split())[:500]
 
 
-def checked_attempt(pkg: Package, job: Job) -> tuple[dict[str, Any], list[OutputResult]]:
+def checked_attempt(pkg: Package, job: Job) -> tuple[dict[str, Any], list[dict], list[OutputResult]]:
     """The run record and published outputs, checked against the job, extraction and artifact bytes."""
     result = job.result
     if not isinstance(result, RunResult) or not result.attempt_file or not result.extraction_file:
@@ -332,20 +344,20 @@ def checked_attempt(pkg: Package, job: Job) -> tuple[dict[str, Any], list[Output
         entries = repeat["extractions"]
         if repeat["run"] != number or repeat["extraction_file"] != path or len({x["target_id"] for x in entries}) != len(entries):
             raise ValueError(f"run {number} or its target IDs are inconsistent")
-        if pkg.read_json(path) != {"run": number, "entries": entries}:
+        if pkg.read_json(path) != {"run": number, "entries": entries, "entrypoints_sha256": canonical_sha256(repeat["entrypoints"])}:
             raise ValueError(f"the extraction record differs from run {number}")
         _check_artifacts(pkg, base, repeat)
     det = original_code.claim_determinism([r["extractions"] for r in runs], result.runs)
     if det != result.claim_determinism or attempt["claim_determinism"] != (det.model_dump(mode="json", exclude_none=True) if det else None):
         raise ValueError("the reported repeat check differs from the recorded extractions")
-    entries = runs[-1]["extractions"] if runs else []
+    entries = original_code.comparison_entries([r["extractions"] for r in runs], result.entrypoints)
     if (runs[-1]["entrypoints"] if runs else []) != [e.model_dump(mode="json", exclude_none=True) for e in result.entrypoints]:
         raise ValueError("the latest attempt and job disagree about the entrypoints")
     if pkg.read_json(result.extraction_file) != {"run": len(runs), "entries": entries}:
         raise ValueError("the extraction record differs from the latest attempt")
     if attempt["results_sha256"] != result.results_sha256 or attempt["snapshot"] != result.snapshot:
         raise ValueError("the attempt and job disagree about the inputs or results")
-    return attempt, _check_outputs(pkg, entries)
+    return attempt, entries, _check_outputs(pkg, entries)
 
 
 def _check_copies(pkg: Package, spec: OriginalCodeSpec, attempt: dict[str, Any]) -> None:
@@ -404,7 +416,7 @@ def _check_artifacts(pkg: Package, base: str, repeat: dict[str, Any]) -> None:
 
 
 def _check_outputs(pkg: Package, entries: list[dict[str, Any]]) -> list[OutputResult]:
-    """The published results are exactly the latest repeat's extractions."""
+    """The published results are exactly the selected extractions from the checked repeats."""
     rows = [x for x in entries if x["ok"]]
     if not pkg.path(RESULTS).is_file():
         return []
@@ -540,7 +552,10 @@ def _blocker_for(c: _Context, t: Target, entrypoints: set[str]) -> tuple[tuple[s
                 continue
             if rec is None or rec.status != "succeeded":
                 code = rec.blocker_code if rec and rec.blocker_code in get_args(BlockerCode) else "entrypoint_failed"
-                return (code, f"{e} {'did not run' if rec is None else rec.status}" + (f" ({public_text(c.pkg, rec.error)})." if rec and rec.error else ".")), False
+                reason = f"{e} ({ep.path}) {'did not run' if rec is None else rec.status}."
+                if rec and rec.error:
+                    reason += f" {public_text(c.pkg, rec.error)}"
+                return (code, reason), False
     for b in c.spec.blockers if c.spec else []:
         if b.code in DECLARABLE and _declared_covers(b, t.id, _upstream(c.spec, entrypoints)):
             return (b.code, f"Declared: {b.detail}"), True
@@ -700,14 +715,26 @@ def evaluate(pkg: Package) -> PackageVerdict:
         return _evaluate(pkg)
 
 
-def _incomplete(spec: OriginalCodeSpec, job: Job, runs: list[dict[str, Any]]) -> str | None:
-    required = [e.id for e in spec.entrypoints if e.enabled and e.required]
+def _script_outcomes(pkg: Package, spec: OriginalCodeSpec, runs: list[dict]) -> tuple[int, str | None, dict[str, str]]:
+    """Count a required script once even when both attempts failed. Report single-run failures by script."""
+    required = {e.id for e in spec.entrypoints if e.enabled and e.required}
+    failed, notes = set(), {}
+    succeeded = {r["id"]: run["run"] for run in runs for r in run["entrypoints"] if r["status"] == "succeeded"}
+    error = None
     for repeat in runs:
-        statuses = {e["id"]: e["status"] for e in repeat["entrypoints"]}
-        for step in required:
-            if statuses.get(step) != "succeeded":
-                return f"Required entrypoint {step} {statuses.get(step, 'did not run')} in run {repeat['run']}."
-    return None if job.status == "succeeded" else f"The run ended with status {job.status}."
+        for record in repeat["entrypoints"]:
+            step, status = record["id"], record["status"]
+            if status in {"succeeded", "cancelled"}:
+                continue
+            if step in required:
+                failed.add(step)
+            detail = public_text(pkg, record.get("error")) or status
+            name = f"{step} ({public_text(pkg, record['staged_path'])})"
+            if error is None and status in {"failed", "timeout"}:
+                error = f"{name} {status} in run {repeat['run']}. {detail}"
+            if step in succeeded:
+                notes[step] = f"{name} {status} in run {repeat['run']}. {detail} The comparison uses run {succeeded[step]}."
+    return len(failed), error, notes
 
 
 def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdict:
@@ -723,6 +750,8 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
     confined: bool | None = None
     targets = frozen.results if frozen else []
     incomplete = None
+    required = sum(e.enabled and e.required for e in spec.entrypoints) if spec else 0
+    failed_required, script_error, repeat_notes = 0, None, {}
     layouts = original_code.table_layouts(spec)
     if ev is None and not bad and not problem:
         ev = _read(lambda: evidence.collect(pkg), bad)
@@ -734,16 +763,24 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
         try:
             if spec is None:
                 raise ValueError(f"{original_code.FILE} is missing")
-            attempt, found_outputs = checked_attempt(pkg, run)
+            attempt, entries, found_outputs = checked_attempt(pkg, run)
             _check_ports(pkg, spec)
             _check_copies(pkg, spec, attempt)
             if attempt["applied_patches"]:
                 spec_changing_patch_ids = {p["id"] for p in attempt["applied_patches"] if p.get("category") in _SPEC_CHANGING_PATCHES}
                 output_changing_patch_ids = changing_patch_ids(attempt["applied_patches"])
             runs = attempt["runs"]
-            incomplete = _incomplete(spec, run, runs)
+            if run.status not in {"succeeded", "failed"} or len(runs) != result.runs:
+                incomplete = f"The run ended with status {run.status}."
+            elif any({e["id"] for e in r["entrypoints"]} != {e.id for e in spec.entrypoints if e.enabled} for r in runs):
+                raise ValueError("the run does not record every enabled script")
+            failed_required, script_error, repeat_notes = _script_outcomes(pkg, spec, runs)
             records = {r.id: r for r in result.entrypoints}
-            extractions = {x["target_id"]: x for x in runs[-1]["extractions"]} if runs else {}
+            extractions = {x["target_id"]: x for x in entries}
+            # Check provenance against the same script execution as the selected extraction.
+            recovered = {x["entrypoint"] for x in entries if x.get("source_run") == 1}
+            if recovered:
+                records.update({e["id"]: EntrypointRunRecord.model_validate(e) for e in runs[0]["entrypoints"] if e["id"] in recovered})
             outputs = {o.id: o for o in found_outputs}
             if pkg.path(RESULTS).is_file():  # never comparison.json, whose settings are the caller's
                 rows = {r.target: r for r in compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=layouts, trusted_intervals=True).rows}
@@ -774,12 +811,17 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
     judge = "Judged by AI" if "Judged by AI" in judges else "Judged by a person" if "Judged by a person" in judges else None
     if problem is None and result and result.claim_determinism:
         by_target = {v.target_id: v for v in claims}
+        for v in claims:
+            if v.entrypoint in repeat_notes:
+                v.repeat_note = repeat_notes[v.entrypoint]
         for diff in result.claim_determinism.differences:
             if diff.target in by_target:
                 v = by_target[diff.target]
                 if diff.kind == "file_changed":
                     note = "Figure file bytes differed between runs. Visual equivalence was not tested automatically."
                 elif diff.kind == "missing_in_run":
+                    if v.repeat_note:
+                        continue
                     note = "Extraction succeeded in only one run."
                 elif diff.detail == "Extracted copied_from_workspace changed.":
                     note = "Only one run copied the supplied output."
@@ -790,10 +832,12 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
     count = Counter(v.status for v in claims)
     good = [v for v in claims if v.status in ("verified", "verified_within_rounding")]
     determinism = result.claim_determinism.status if problem is None and result and result.claim_determinism else None
+    failure_count = _failure_count(failed_required, required) if failed_required else None
     status, reason = decide_package(PackageFacts(
         problem=problem, no_code=no_code_reason, total=len(claims), verified=count["verified"], rounded=count["verified_within_rounding"],
         different=count["different_specification"], unverifiable=count["unverifiable_blocked"], failed=count["failed_verification"],
         blocked=sum(d.tier == 2 for _, d, _ in decided), has_run=run is not None,
+        script_failures=failure_count, script_error=script_error,
         compat=any(v.provenance == "technical_adaptation" for v in good),
         incomplete=incomplete, translated=any(v.provenance in _TRANSLATED for v in good), changed=any(v.provenance in _CHANGED for v in good)))
     return PackageVerdict(package_status=status, reason=reason, basis=found or VerdictBasis(compare_policy=CURRENT_POLICY, created_at=now()), total_targets=len(claims),
@@ -802,6 +846,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None) -> PackageVerdi
                           provenance_counts=dict(Counter(v.provenance for v in claims if v.provenance)), blockers=blockers,
                           suggested_blockers=[b.model_copy(update={"detail": public_text(pkg, b.detail)}) for b in spec.suggested_blockers] if spec else [],
                           confined=confined, run_complete=run is not None and not problem and incomplete is None,
+                          required_scripts=required, failed_required_scripts=failed_required,
                           judged_by=judge, ai_blockers=ai_blockers, claim_determinism_status=determinism, claims=claims)
 
 
@@ -828,7 +873,8 @@ def recorded(pkg: Package) -> PackageVerdict | None:
 
 def summary(v: PackageVerdict) -> dict[str, Any]:
     return {"policy": v.policy, "package_status": v.package_status, "reason": v.reason, "total_targets": v.total_targets, "counts": dict(v.counts),
-            "figures_pending_visual": v.figures_pending_visual, "judged_by": v.judged_by, "confined": v.confined, "headline": headline(v)}
+            "figures_pending_visual": v.figures_pending_visual, "judged_by": v.judged_by, "confined": v.confined, "headline": headline(v),
+            "run_complete": v.run_complete, "required_scripts": v.required_scripts, "failed_required_scripts": v.failed_required_scripts}
 
 
 def require_current(pkg: Package, ev: ExecutionEvidence) -> PackageVerdict:

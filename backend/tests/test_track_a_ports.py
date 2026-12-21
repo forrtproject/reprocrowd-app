@@ -215,6 +215,12 @@ def test_provenance_goes_downstream_and_keeps_both_facts(confined, pkg_a, tmp_pa
     jid = evidence.latest_run(pkg_a).id
     for path in [pkg_a.path(f"jobs/{jid}.json"), *pkg_a.path(f"jobs/{jid}").glob("*.json")]:
         path.write_text(json.dumps(as_before(json.loads(path.read_text()))))
+    # Keep the simulated script records and their independently saved digests consistent.
+    from reprocrowd.curation import canonical_sha256
+
+    for repeat in read(pkg_a, result["attempt_file"])["runs"]:
+        path = pkg_a.path(repeat["extraction_file"])
+        path.write_text(json.dumps(json.loads(path.read_text()) | {"entrypoints_sha256": canonical_sha256(repeat["entrypoints"])}))
     assert "translated_with_approved_change" not in pkg_a.path(f"jobs/{jid}.json").read_text()
     old = verdict_of(confined, url)
     assert (old["package_status"], old["provenance_counts"]) == (v["package_status"], v["provenance_counts"]), old["reason"]
