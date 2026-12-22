@@ -2,5 +2,5 @@ label = "R targets pipeline"
 language = "R"
 command = "Rscript -e 'targets::tar_make()'"
 master = "_targets.R"
-agent_rule = "Write JSON with jsonlite::write_json(x, path, auto_unbox = TRUE, digits = NA) to keep maximum precision (about 15 significant digits); never round results. Implement each tar_target() in _targets.R. Pass data between targets as target values. The final target must write outputs/results.json and return its path (format = \"file\"). Helper functions may go in R/."
+agent_rule = "Write JSON with jsonlite::write_json(x, path, auto_unbox = TRUE, digits = NA) to keep maximum precision (about 15 significant digits); never round results. Implement each step in _targets.R inside the run_step() call of its tar_target(), which logs an error as STEP_ERROR and lets the other steps go on. The final target, which writes the results, stays outside run_step(). Pass data between steps as target values: a step uses another one's value by its lower-case name (a01), and lists every step it uses in `needs`. Keep the final target's write_reprocrowd_results(results, steps = ...) call as it is: it writes outputs/results.json and adds the error of a failed step to the results that name it as their \"step\". Keep all code, helper functions included, in _targets.R, not in other script files."
 files = [{ src = "_targets.R.j2", dest = "_targets.R" }]

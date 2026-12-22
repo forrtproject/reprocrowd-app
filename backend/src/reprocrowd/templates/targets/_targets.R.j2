@@ -2,15 +2,38 @@
 {{ m.header(paper, tpl, marker) }}
 
 library(targets)
-# {{ marker }}: declare packages
-tar_option_set(packages = c())
+# {{ marker }}: load the other required packages with library()
 
-# Writes outputs/results.json at full precision: jsonlite rounds to 4 decimals unless digits = NA.
-write_reprocrowd_results <- function(results, path = "outputs/results.json") {
+# Runs one step. An error doesn't stop the pipeline: it is logged, and the step's value becomes a step_error, as does that of
+# every step that needs it (`needs`: the values of the steps it uses). The results step reports it for the results concerned.
+run_step <- function(id, needs = list(), code) {
+  failed <- names(needs)[vapply(needs, inherits, logical(1), what = "step_error")]
+  problem <- if (length(failed)) paste("not run, because it needs", paste(failed, collapse = ", "))
+  value <- if (is.null(problem)) tryCatch(code, error = function(e) structure(list(), class = "caught", problem = conditionMessage(e)))
+  if (inherits(value, "caught")) problem <- attr(value, "problem")
+  if (is.null(problem)) return(value)
+  note <- paste0("STEP_ERROR: ", id, " ", problem)
+  message(note)
+  structure(list(), class = "step_error", note = note)
+}
+
+# Writes outputs/results.json at full precision: jsonlite rounds to 4 decimals unless digits = NA. A result whose `step`
+# failed (`steps`: the values of all steps, by id) has the step's error as its note, and no value: what R computes from a
+# missing one can look like a result (sum(NULL) is 0). Once any step failed, a result that names no step of the plan loses
+# its value too.
+write_reprocrowd_results <- function(results, path = "outputs/results.json", steps = list()) {
   dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  names(steps) <- toupper(names(steps))
+  any_failed <- any(vapply(steps, inherits, logical(1), what = "step_error"))
   norm <- lapply(results, function(r) {
     if (is.list(r) && !is.null(r$table) && is.list(r$table) && !is.data.frame(r$table)) {
       r$table <- I(lapply(r$table, function(row) I(as.list(unname(row)))))
+    }
+    name <- if (is.character(r$step) && length(r$step)) toupper(r$step[1]) else ""
+    if (any_failed && !(name %in% names(steps))) {
+      r <- list(id = r$id, value = NULL, step = r$step, note = "STEP_ERROR: a step failed, and this result doesn't name a step of the plan")
+    } else if (inherits(steps[[name]], "step_error")) {
+      r <- list(id = r$id, value = NULL, step = r$step, note = attr(steps[[name]], "note"))
     }
     r
   })
@@ -21,14 +44,20 @@ write_reprocrowd_results <- function(results, path = "outputs/results.json") {
 list(
 {% for s in plan.steps %}
   {{ m.step_header(s, "  ") | trim }}
+{% if s.kind == "results" %}
   tar_target({{ s.id | lower }}, {
-{% if s.depends_on %}
-    # uses: {{ s.depends_on | map("lower") | join(", ") }}
-{% endif %}
-    # {{ marker }}: implement {{ s.id }}{% if s.kind == "results" %} (write outputs/results.json with write_reprocrowd_results(results)){% endif %}
+    # {{ marker }}: implement {{ s.id }}: one row for every target id, each with the `step` that computes it
+    results <- list()
 
-    {{ '"outputs/results.json"' if s.kind == "results" else "NULL" }}
-  }{{ ', format = "file"' if s.kind == "results" }}){{ "," if not loop.last }}
+    write_reprocrowd_results(results, steps = list({% for d in plan.steps if d.kind != "results" %}{{ d.id }} = {{ d.id | lower }}{{ ", " if not loop.last }}{% endfor %}))
+  }, format = "file"){{ "," if not loop.last }}
+{% else %}
+  tar_target({{ s.id | lower }}, run_step("{{ s.id }}", needs = list({% for d in s.depends_on %}{{ d }} = {{ d | lower }}{{ ", " if not loop.last }}{% endfor %}), {
+    # {{ marker }}: implement {{ s.id }}
+
+    NULL
+  })){{ "," if not loop.last }}
+{% endif %}
 {% if not loop.last %}
 
 {% endif %}
