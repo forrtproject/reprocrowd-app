@@ -3,7 +3,8 @@
 // passage is tinted in the colour of its items' kind: lightly at rest, more when pointed at, most for the active card.
 // Hovering a card lights up its passages, hovering a passage its cards. Lines in the gutter join only the hovered and
 // the active card to their passages: with a line for every card, none could be followed. Next to each passage the gutter
-// has a chip with its items' ids ("T028 +14"); pressing it steps through them.
+// has a chip with its items' ids ("T028 +14"); pressing it steps through them. The legend names the kinds and hides or
+// shows their items everywhere at once (filter.ts).
 // Clicking sentences (or figures and tables) marks them; the step offers to add an item or run the LLM on the marks.
 // Items that refer to no passage of this text are listed above the cards.
 // With many items on one paragraph the pushed-down cards end up far from it, so one card at a time can be active
@@ -12,6 +13,7 @@
 import { paperHtml } from "../paper";
 import type { Document } from "../types";
 import { esc } from "../util";
+import { type Filter, legend, noFilter, shows, toggle } from "./filter";
 import { byPassage, chipNext, chipText, findPrinted } from "./passages";
 
 /** Whether `a` comes before `b` in the document. */
@@ -29,8 +31,8 @@ export interface AlignedItem {
   flags?: AlignedFlag[];
   /** The card's inner HTML. */
   html: string;
-  /** Extra classes of the card, e.g. "off" for items not used. */
-  cls?: string;
+  /** Not used: left out of the reproduction, but still listed. */
+  unused?: boolean;
   /** The card's accessible name, e.g. its heading in words (default: the id). */
   label?: string;
 }
@@ -55,6 +57,10 @@ export interface AlignedOptions {
   /** Clicks on [data-act] elements inside a card. */
   onCard(id: string, act: string, el: HTMLElement): void;
   unlinkedLabel: string;
+  /** Where the legend goes, the order of the kinds in it, and what it hides (kept by the step, changed in place). */
+  legend: HTMLElement;
+  kinds: string[];
+  filter: Filter;
   /** The active card's id, kept by the step across redraws (e.g. after an edit). */
   active?: string | null;
   onActive?(id: string | null): void;
@@ -84,6 +90,7 @@ export class AlignedView {
   private active: string | null;
   /** Linked items in reading order (by their first passage), for Previous/Next. */
   private order: string[] = [];
+  private laidOut = false;
   /** The cards lit up by the pointer. */
   private hotIds: string[] = [];
   /** The kind whose colour each passage has at rest. */
@@ -110,11 +117,11 @@ export class AlignedView {
         <div class="al-text">${paperHtml(o.doc, o.meta)}</div>
         <div class="al-gutter"><svg class="al-lines"></svg><div class="al-chips" role="toolbar" aria-orientation="vertical" aria-label="Passages and the cards that refer to them"></div></div>
         <div class="al-side">
-          ${linked.length > 1 ? `<div class="al-nav" role="toolbar" aria-label="Step through the ${linked.length} linked cards">
+          ${linked.length > 1 ? `<div class="al-nav" role="toolbar" aria-label="Step through the linked cards">
             <button type="button" data-nav="-1" title="Previous card (k)" aria-label="Previous card">↑ Prev</button>
             <span class="al-pos small muted" aria-live="polite"></span>
             <button type="button" data-nav="1" title="Next card (j)" aria-label="Next card">Next ↓</button></div>` : ""}
-          ${unlinked.length ? `<div class="al-unlinked"><h4>${esc(o.unlinkedLabel)} <span class="muted">${unlinked.length}</span></h4>${unlinked.map((i) => this.card(i)).join("")}</div>` : ""}
+          ${unlinked.length ? `<div class="al-unlinked"><h4>${esc(o.unlinkedLabel)} <span class="muted al-unlinked-n"></span></h4>${unlinked.map((i) => this.card(i)).join("")}</div>` : ""}
           <div class="al-cards">${linked.map((i) => this.card(i)).join("")}</div>
         </div>
       </div>
@@ -123,10 +130,10 @@ export class AlignedView {
     this.side = root.querySelector(".al-side")!;
     this.svg = root.querySelector(".al-lines")!;
     this.readingOrder();
-    this.markRefs();
     this.markValues();
     this.showMarks();
     this.bind();
+    this.applyFilter();
     this.showActive();
     this.schedule();
     if (restoreFocus) this.cardEl(this.active!)?.focus({ preventScroll: true });
@@ -143,7 +150,43 @@ export class AlignedView {
 
   private card(i: AlignedItem) {
     const flags = (i.flags ?? []).map((f) => `<span class="badge al-flag" data-flag="${esc(f.key)}" title="${esc(f.hint ?? "")}">${esc(f.label)}</span>`).join(" ");
-    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}" data-kind="${esc(i.kind)}" tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}${flags ? `<div class="al-flags">${flags}</div>` : ""}</div>`;
+    return `<div class="al-card ${i.unused ? "off" : ""}" data-id="${esc(i.id)}" data-kind="${esc(i.kind)}" tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}${flags ? `<div class="al-flags">${flags}</div>` : ""}</div>`;
+  }
+
+  private shown(i: AlignedItem) {
+    return shows(this.o.filter, { kind: i.kind, unused: !!i.unused });
+  }
+
+  private item(id: string) {
+    return this.o.items.find((i) => i.id === id)!;
+  }
+
+  /** Show the cards and passages of the items the filter lets through, and draw the legend. */
+  private applyFilter() {
+    for (const c of this.side.querySelectorAll<HTMLElement>(".al-card")) c.hidden = !this.shown(this.item(c.dataset.id!));
+    const unlinked = this.side.querySelector<HTMLElement>(".al-unlinked");
+    if (unlinked) {
+      const n = unlinked.querySelectorAll(".al-card:not([hidden])").length;
+      unlinked.hidden = !n;
+      unlinked.querySelector(".al-unlinked-n")!.textContent = String(n);
+    }
+    this.markRefs();
+    if (this.active && !this.shown(this.item(this.active))) {
+      this.active = null;
+      this.o.onActive?.(null);
+    }
+    this.hotIds = [];
+    this.drawLegend();
+  }
+
+  private drawLegend() {
+    const entries = legend(this.o.items.map((i) => ({ kind: i.kind, unused: !!i.unused })), this.o.kinds, this.o.filter);
+    const focused = this.o.legend.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.show : undefined;
+    const hiding = entries.some((e) => !e.on);
+    this.o.legend.hidden = !entries.length;
+    this.o.legend.innerHTML = entries.map((e) => `<button type="button" class="al-key" data-show="${e.kind === null ? "unused" : `kind:${esc(e.kind)}`}" ${e.kind === null ? "" : `data-kind="${esc(e.kind)}"`} aria-pressed="${e.on}" title="${e.on ? "Hide these in the text and the cards" : "Show these again"}">${esc(e.label)} <span class="al-key-n">${e.count}</span></button>`).join("")
+      + (hiding ? `<button type="button" class="al-key-all" data-show="all">Show all</button>` : "");
+    if (focused) (this.o.legend.querySelector<HTMLElement>(`[data-show="${CSS.escape(focused)}"]`) ?? this.o.legend.querySelector("button"))?.focus();
   }
 
   /** Put the cards in the order of their passages in the text, so Tab follows the same order as the layout and Prev/Next. */
@@ -185,9 +228,9 @@ export class AlignedView {
     cur?.setAttribute("aria-current", "true");
     this.paint();
     const pos = this.root.querySelector<HTMLElement>(".al-pos");
-    if (pos && this.order.length) { // before the first layout there is no order yet: nothing to announce
+    if (pos && this.laidOut) { // before the first layout there is no order yet: nothing to announce
       const k = this.active ? this.order.indexOf(this.active) : -1;
-      pos.textContent = k >= 0 ? `${k + 1} of ${this.order.length}` : `${this.order.length} cards`;
+      pos.textContent = k >= 0 ? `${k + 1} of ${this.order.length}` : `${this.order.length} card${this.order.length === 1 ? "" : "s"}`;
     }
   }
 
@@ -207,10 +250,13 @@ export class AlignedView {
   /** Tint every passage some item refers to in the colour of its commonest kind. Unused items only count
    *  where no used one refers to it: such a passage is just underlined. */
   private markRefs() {
+    this.grid.querySelectorAll(".ref, .ref-off").forEach((e) => e.classList.remove("ref", "ref-off"));
+    for (const el of this.kinds.keys()) delete el.dataset.kind;
+    this.kinds.clear();
     const used = new Map<string, string[]>();
     const unused = new Map<string, string[]>();
-    for (const i of this.o.items) {
-      const to = i.cls?.includes("off") ? unused : used;
+    for (const i of this.o.items.filter((x) => this.shown(x))) {
+      const to = i.unused ? unused : used;
       for (const a of i.anchors) to.set(a, [...(to.get(a) ?? []), i.kind]);
     }
     for (const id of new Set([...used.keys(), ...unused.keys()])) {
@@ -283,7 +329,7 @@ export class AlignedView {
     });
     text.addEventListener("mouseover", (e) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>("[data-hid]");
-      this.hot(el ? this.o.items.filter((i) => this.covers(i, el)).map((i) => i.id) : []);
+      this.hot(el ? this.o.items.filter((i) => this.shown(i) && this.covers(i, el)).map((i) => i.id) : []);
     });
     text.addEventListener("mouseleave", () => this.hot([]));
     // A collapsed or expanded section moves everything below it.
@@ -331,6 +377,16 @@ export class AlignedView {
       this.chips[to]?.el.focus();
     });
     chips.addEventListener("focusin", (e) => this.chips.forEach((c) => (c.el.tabIndex = c.el === e.target ? 0 : -1)));
+    // The legend's element outlives no view: the step draws both anew.
+    this.o.legend.addEventListener("click", (e) => {
+      const show = (e.target as HTMLElement).closest<HTMLElement>("[data-show]")?.dataset.show;
+      if (!show) return;
+      if (show === "all") Object.assign(this.o.filter, noFilter());
+      else toggle(this.o.filter, show === "unused" ? null : show.slice("kind:".length));
+      this.applyFilter();
+      this.layout();
+      this.showActive();
+    });
     // j/k and Esc work anywhere on the page while this view is shown, not only with focus inside it. The listener goes
     // away with the view (the step replaces it on every redraw).
     const keys = this.keys;
@@ -398,6 +454,7 @@ export class AlignedView {
     }
     if (this.active) light(this.active, "cur");
     for (const [val, ids] of this.values) {
+      val.classList.toggle("shown", ids.some((id) => this.shown(this.item(id))));
       val.classList.toggle("hot", ids.some((id) => this.hotIds.includes(id)));
       val.classList.toggle("cur", !!this.active && ids.includes(this.active));
     }
@@ -439,7 +496,7 @@ export class AlignedView {
       const names = items.map((i) => i.label ?? i.id);
       el.textContent = chipText(ids, this.active);
       el.dataset.kind = items[ids.indexOf(shown)].kind;
-      el.classList.toggle("off", items.every((i) => i.cls?.includes("off")));
+      el.classList.toggle("off", items.every((i) => i.unused));
       el.classList.toggle("current", shown === this.active);
       if (shown === this.active) el.setAttribute("aria-current", "true");
       else el.removeAttribute("aria-current");
@@ -502,7 +559,7 @@ export class AlignedView {
     const box = this.side.querySelector<HTMLElement>(".al-cards")!;
     const base = box.getBoundingClientRect().top - g.top; // cards are positioned inside the box, below the unlinked list
     // In reading order (the cards box is kept in it): a card whose passages aren't in the text first, at the top.
-    const placed = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")]
+    const placed = [...box.querySelectorAll<HTMLElement>(":scope > .al-card:not([hidden])")]
       .map((c) => {
         const item = this.o.items.find((i) => i.id === c.dataset.id)!;
         const at = item.id === this.active && this.at?.isConnected ? [this.at] : item.anchors.flatMap((a) => this.els(a));
@@ -510,6 +567,7 @@ export class AlignedView {
         return { c, id: item.id, anchor: tops.length ? Math.min(...tops) : base };
       });
     const order = placed.map((p) => p.id);
+    this.laidOut = true;
     if (order.join("\n") !== this.order.join("\n")) {
       this.order = order;
       this.showActive();
