@@ -224,8 +224,11 @@ def test_shipped_argv_expansion_unchanged():
     assert expand_argv(["claude", "--model", "{model}", "--effort", "{effort}"], {"model": "", "effort": ""}) == ["claude"]
     assert expand_argv(["cli", "--verbose", "--model={model}"], {"model": ""}) == ["cli", "--verbose"]  # a flag=value drops only itself
     codex = _default_agents()["codex"].argv
-    assert "-c" not in expand_argv(codex, {"model": "", "effort": "", "tools": ""}) and "-m" not in expand_argv(codex, {"model": "", "effort": ""})
-    assert expand_argv(codex, {"model": "gpt", "effort": "low"})[-6:] == ["-m", "gpt", "-c", "model_reasoning_effort=low", "-s", "workspace-write"]
+    expanded_empty = expand_argv(codex, {"model": "", "effort": "", "tools": ""})
+    assert "model_reasoning_effort=" not in " ".join(expanded_empty) and "-m" not in expanded_empty
+    assert expand_argv(codex, {"model": "gpt", "effort": "low"})[-8:] == [
+        "-m", "gpt", "-c", "model_reasoning_effort=low", "-s", "workspace-write", "-c", 'approval_policy="never"',
+    ]
 
 
 def test_cli_settings_restriction(client, pkg, monkeypatch):

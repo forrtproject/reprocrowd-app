@@ -37,6 +37,20 @@ def test_claude_isolate_argv_blocks_user_customizations_and_session_persistence(
     assert "--safe-mode" in interactive and "--no-session-persistence" not in interactive
 
 
+def test_codex_isolate_argv_disables_project_docs_and_sets_approval_policy_never():
+    argv = isolate_argv(["codex", "exec", "--json", "-m", "gpt-6.2-sol", "-s", "workspace-write"])
+    assert ["-c", 'approval_policy="never"'] == argv[-4:-2]
+    assert ["-c", "project_doc_max_bytes=0"] == argv[-2:]
+
+    # Existing approval_policy / -a / --ask-for-approval flags are preserved without duplicating.
+    custom_c = isolate_argv(["codex", "exec", "-c", 'approval_policy="never"'])
+    assert sum(1 for a in custom_c if a.startswith("approval_policy")) == 1
+    custom_a = isolate_argv(["codex", "exec", "-a", "on-request"])
+    assert not any(a.startswith("approval_policy") for a in custom_a)
+    non_exec = isolate_argv(["codex", "review"])
+    assert not any(a.startswith("approval_policy") for a in non_exec)
+
+
 def test_text_only_llm_calls_disable_tools_for_claude_and_codex(monkeypatch):
     for name in ("claude", "codex"):
         monkeypatch.setitem(settings().llm_profiles, name, _default_profiles()[name])

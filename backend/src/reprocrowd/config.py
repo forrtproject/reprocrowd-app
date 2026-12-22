@@ -83,8 +83,15 @@ def isolate_argv(argv: list[str]) -> list[str]:
         if ("-p" in argv or "--print" in argv) and "--no-session-persistence" not in argv:
             extra.append("--no-session-persistence")
         return [argv[0], *extra, *argv[1:]]
-    if name == "codex" and not any(a.startswith("project_doc_max_bytes") for a in argv):
-        return [*argv, *_ISOLATION_ARGS["codex"]]
+    if name == "codex":
+        extra: list[str] = []
+        if (len(argv) > 1 and argv[1] == "exec"
+                and "-a" not in argv and "--ask-for-approval" not in argv
+                and not any(a.startswith("approval_policy") for a in argv)):
+            extra.extend(["-c", 'approval_policy="never"'])
+        if not any(a.startswith("project_doc_max_bytes") for a in argv):
+            extra.extend(_ISOLATION_ARGS["codex"])
+        return [*argv, *extra]
     return argv
 
 
