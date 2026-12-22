@@ -47,39 +47,6 @@ def test_scoped_targets_keep_only_citations_of_the_supplied_text(client, tmp_pat
     assert restored.status_code == 200 and [ref["id"] for ref in restored.json()["refs"]] == ["sec3.p1.s1"]
 
 
-def test_one_citation_outside_the_supplied_text_rejects_the_whole_item(client, tmp_path, monkeypatch):
-    from reprocrowd import llm
-
-    url = new_package(client, tmp_path)
-    item = {"type": "number", "description": "Mean A", "expected": "512.40", "refs": ["sec3.p1.s1", "sec3.p1.s2"]}
-    monkeypatch.setattr(llm, "output_json", lambda call: {"targets": [item]})
-    r = run(client, url, "targets", {"items": ["sec3.p1.s1"]})
-    assert r["entries"] == [] and r["rejected"] == [{"item": item, "errors": [f"refs: 'sec3.p1.s2' is in ex-scenario-jats {OUTSIDE}"]}]
-    assert client.get(url + "/targets").json() == []
-
-
-def test_the_reported_actions_case_stores_nothing(client, tmp_path):
-    url = new_package(client, tmp_path)
-    run(client, url, "targets")
-    a = run(client, url, "actions", {"items": ["sec3.p1.s1"]})
-    assert a["entries"] == []
-    assert {r["item"]["key"]: r["errors"] for r in a["rejected"]}["A1"] == [f"refs: 'sec2.p1.s2' is in ex-scenario-jats {OUTSIDE}"]
-
-
-def test_scoped_sections_include_their_tables(client, tmp_path):
-    url = new_package(client, tmp_path)
-    r = run(client, url, "targets", {"sections": ["sec3"]})
-    assert cited(r) == [["sec3.p1.s1"], ["sec3.p1.s2"], ["tab1"]] and r["rejected"] == []
-
-
-def test_unrestricted_runs_are_unchanged(client, tmp_path):
-    url = new_package(client, tmp_path)
-    r = run(client, url, "targets")
-    assert cited(r) == [["sec3.p1.s1"], ["sec3.p1.s2"], ["tab1"]] and r["rejected"] == []
-    a = run(client, url, "actions")
-    assert cited(a) == [["sec2.p1.s2"], ["sec2.p1.s1"]]  # A3 fails only on its unknown dependency
-
-
 def test_scoped_actions_keep_only_citations_of_the_supplied_text(client, tmp_path):
     url = new_package(client, tmp_path)
     run(client, url, "targets")

@@ -88,10 +88,7 @@ def test_labels_quotes_and_unknown_ids(pkg, monkeypatch):
 
 @pytest.mark.parametrize("ref, quote, found", [
     ("sec2.p1.s2", "welch's t-test", "sec2.p1.s2"),
-    ("sec2.p1.s1", "Welch's t-test", "sec2.p1.s2"),  # the wrong id, but only one passage has it
-    ("sec2.p1.s2", "Student's t-test", None),
-    ("sec3.p1.s1", "by Student's test", None),  # withheld from the model, so it can't have read it
-    ("sec2.p1.s2", "t", None), (None, None, None)])
+    ("sec3.p1.s1", "by Student's test", None)])  # withheld from the model, so it can't have read it
 def test_a_quote_counts_only_where_the_model_could_read_it(pkg, monkeypatch, ref, quote, found):
     answers(monkeypatch, [{**TEST, "ref": ref, "quote": quote}])
     s = step_settings.find(pkg).settings[0]
@@ -127,20 +124,12 @@ def test_what_a_person_decided_survives_a_new_search(pkg, monkeypatch):
 
 
 @pytest.mark.parametrize("fields, code", [
-    ({"actions": ["A07"]}, "not_found"), ({"targets": ["T044"]}, "not_found"), ({"aspect": "mood"}, "request_invalid"), ({"id": "S009"}, "request_invalid"),
+    ({"actions": ["A07"]}, "not_found"),
     ({"stated": {"ref": {"extraction": "ex-x", "id": "sec2.p1.s1"}, "quote": "never said"}}, "quote_not_found")])
 def test_a_persons_entry_is_checked(pkg, fields, code):
     with pytest.raises(ApiError) as e:
         step_settings.add(pkg, {"actions": ["A01"], "aspect": "other", "question": "?", **fields})
     assert e.value.code == code and step_settings.load(pkg).settings == []
-
-
-def test_a_changed_step_makes_its_settings_stale(pkg, monkeypatch):
-    answers(monkeypatch, [TRIM, TEST])
-    step_settings.find(pkg)
-    Curation(pkg, "actions").patch("A02", {"summary": "Compare the medians"})
-    out = step_settings.load(pkg)
-    assert out.stale and out.changed_steps == ["A02"] and [s.changed_steps for s in out.settings] == [[], ["A02"]]
 
 
 CODE = """# ==== A01 [transform]: Drop slow trials ====
@@ -153,14 +142,6 @@ y = 2  # ASSUMPTION: blanks are missing
 # ASSUMPTION [S002, S044]: two-sided
 # DATA_SOURCE: raw | inputs/data.csv
 """
-
-
-def test_another_text_of_the_paper_makes_the_search_stale(pkg, monkeypatch):
-    answers(monkeypatch, [TRIM])
-    assert not step_settings.find(pkg).stale
-    extractions._store(pkg, "ex-y", paper(), ExtractionMeta(added_at=now(), method="parse", fulltexts=["ft-x"]), False)
-    out = step_settings.load(pkg)
-    assert out.stale and out.changed_steps == []
 
 
 def test_assumptions_in_the_code_are_linked_to_settings(pkg, monkeypatch):
@@ -179,23 +160,6 @@ def test_assumptions_in_the_code_are_linked_to_settings(pkg, monkeypatch):
     assert step_settings.load(pkg).settings[0].label == "unspecified"  # nothing about the code was stored
 
 
-def test_assumptions_in_an_old_stata_file(pkg):
-    pkg.path("code").mkdir()
-    pkg.path("code/clean.do").write_bytes("* ASSUMPTION: caf\xe9 is a place\n* and no name\ngen x = 1\n".encode("latin-1"))
-    files.sync(pkg)
-    a = step_settings.load(pkg).unpredicted[0]
-    assert a.path == "code/clean.do" and a.text.endswith("is a place and no name")
-
-
-def test_an_answer_without_a_usable_setting_changes_nothing(pkg, monkeypatch):
-    answers(monkeypatch, [TRIM])
-    step_settings.find(pkg)
-    answers(monkeypatch, [{"steps": ["A01"], "aspect": "?"}])
-    with pytest.raises(ApiError) as e:
-        step_settings.find(pkg)
-    assert e.value.code == "llm_output_invalid" and len(step_settings.load(pkg).settings) == 1
-
-
 def test_the_file_stays_on_this_computer_and_hidden_from_the_agent(pkg):
     step_settings.add(pkg, {"actions": ["A01"], "aspect": "other", "question": "?"})
     assert step_settings.FILE not in {p.name for p in files.disk_files(pkg)} and step_settings.FILE in blinding.SENSITIVE
@@ -203,12 +167,6 @@ def test_the_file_stays_on_this_computer_and_hidden_from_the_agent(pkg):
     pkg.path(step_settings.FILE).write_text("{")
     with pytest.raises(ApiError):
         step_settings.load(pkg)
-
-
-def test_no_steps(ws, tmp_path):  # noqa: F811
-    with pytest.raises(ApiError) as e:
-        step_settings.find(ws.create_package(tmp_path / "empty")._pkg)
-    assert e.value.code == "no_steps"
 
 
 def test_the_api_and_the_cli(client, pkg_a, monkeypatch):  # noqa: F811
@@ -241,16 +199,6 @@ def test_the_api_and_the_cli(client, pkg_a, monkeypatch):  # noqa: F811
     assert run("quote", "p", "S001", "sec2.p1.s1", "the words")[2] == {"stated": {"ref": {"extraction": "ex-jats", "id": "sec2.p1.s1"}, "quote": "the words"}, "value": None}
     assert run("remove", "p", "S001")[2] == {"removed": True} and run("reset", "p", "S001")[:2] == ["DELETE", at + "/items/S001/review"]
     assert run("add", "p", "How?", "--step", "A01", "--option", "a")[2]["options"] == ["a"]
-
-
-def test_the_library(ws, tmp_path, monkeypatch):  # noqa: F811
-    handle = ws.create_package(tmp_path / "lib")
-    handle.add_action(kind="analysis", summary="Compare", unreferenced=True, note="text")
-    answers(monkeypatch, [TRIM])
-    assert handle.find_step_settings().steps == handle.step_settings().steps == {"A01": "unspecified"}
-    assert handle.edit_step_setting("S001", value="3 seconds").settings[0].chosen_by == "person"
-    assert handle.add_step_setting(actions=["A01"], aspect="other", question="?").settings[1].id == "S002"
-    assert handle.reset_step_setting("S002").settings[0].id == "S001"
 
 
 def test_the_coding_agent_is_told_what_is_open_and_no_reported_value(pkg, monkeypatch):

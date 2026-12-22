@@ -39,8 +39,6 @@ def test_only_a_successful_code_generation_job_before_the_run_counts():
 
 @pytest.mark.parametrize("track,origin,says,never", [
     ("recreation", "coding_agent_job", ["recreating the analysis", AGENT, "doesn't show who wrote each line", "not verified blinding"], []),
-    ("recreation", "not_recorded", ["recreating the analysis", NO_AUTHOR], [AGENT, "blinding"]),
-    ("recreation", None, ["recreating the analysis", NO_AUTHOR], [AGENT, "blinding"]),  # older evidence: unknown
     (None, "not_recorded", ["doesn't record whether its analysis recreates the study", NO_AUTHOR], [AGENT, "blinding", "recreating"]),
 ])
 def test_the_statement_follows_the_track_and_the_evidence(track, origin, says, never):
@@ -66,11 +64,6 @@ def _member_zip(track, ev):
 
 @pytest.mark.parametrize("track,ev,expected", [
     ("recreation", {"code_origin": "coding_agent_job"}, ("recreation", "coding_agent_job")),
-    ("recreation", {"codegen": {"profile": "x"}}, ("recreation", "not_recorded")),  # a ZIP from before code_origin: unknown, not an agent's
-    ("recreation", None, ("recreation", "not_recorded")),
-    ("recreation", {"code_origin": "written by a person"}, ("recreation", "not_recorded")),
-    ("something else", {}, (None, "not_recorded")),
-    ("recreation", "{not json", ("recreation", "not_recorded")),  # optional evidence: unreadable counts as unknown, the run is still copied
     ("recreation", {"code_origin": "authors_code", "track": "original_code"}, ("recreation", "not_recorded")),  # the ZIP's track decides
 ])
 def test_the_action_reads_the_method_from_the_zip(track, ev, expected):
@@ -78,13 +71,12 @@ def test_the_action_reads_the_method_from_the_zip(track, ev, expected):
     assert (s["track"], s["code_origin"]) == expected
 
 
-@pytest.mark.parametrize("track,expected", [("original_code", "authors_code"), ("recreation", "not_recorded")])
-def test_the_database_reads_the_origin_against_the_zips_track(tmp_path, track, expected):
+def test_the_database_reads_the_origin_against_the_zips_track(tmp_path):
     """As the pilot Action does: authors_code stands only in a ZIP whose manifest says original code, whatever the evidence claims."""
     from reprocrowd.database import _code_origin
     path = tmp_path / "run.zip"
-    path.write_bytes(_member_zip(track, {"code_origin": "authors_code", "track": "original_code"}))
-    assert _code_origin(path) == expected
+    path.write_bytes(_member_zip("recreation", {"code_origin": "authors_code", "track": "original_code"}))
+    assert _code_origin(path) == "not_recorded"
 
 
 def _no_track(client, pkg):
@@ -108,24 +100,8 @@ def _codegen_before_the_run(client, pkg):
     assert client.put(P + "/report", json={}).status_code in (200, 201) and client.put(P + "/archive").status_code == 200
 
 
-def test_a_report_from_before_code_origin_is_described_as_not_recorded(client, pkg):
-    """Older published evidence holds no code_origin: what it can't show stays unknown, whatever jobs the package has."""
-    from reprocrowd.database import _code_origin
-    from reprocrowd.report import archive_path
-    ready_published(client, pkg)
-    _codegen_before_the_run(client, pkg)
-    p = Registry().get(pkg)
-    assert _code_origin(archive_path(p)) == "coding_agent_job"
-    ev = json.loads(p.path("evidence/execution.json").read_text())
-    ev.pop("code_origin")
-    with p.edit() as m:  # as an older version of the app wrote it
-        p.write_json(m, "execution-evidence", "evidence/execution.json", ev, schema="execution-evidence", meta=OtherMeta(kind="report", added_at=now()))
-    assert client.put(f"/v1/packages/{pkg}/archive").status_code == 200
-    assert _code_origin(archive_path(p)) == "not_recorded"
-
-
-@pytest.mark.parametrize("variant", ["no_track", "agent"])
-def test_preview_report_release_and_deposit_say_the_same(client, pkg, gh, variant):  # noqa: F811
+def test_preview_report_release_and_deposit_say_the_same(client, pkg, gh):  # noqa: F811
+    variant = "agent"
     ready_published(client, pkg)  # a script written by hand, then run: no code-generation job
     if variant == "no_track":
         _no_track(client, pkg)

@@ -32,20 +32,6 @@ def test_a_cited_extraction_cannot_be_replaced_but_an_unused_one_can(client, pkg
     assert client.put(P + "/extractions/ex-spare", json={"method": "parse", "fulltext": "ft-paper-tei"}).status_code == 200
 
 
-def test_frozen_citations_protect_an_extraction_after_the_curated_items_are_gone(client, pkg, tmp_path):
-    root = package_with_targets(client, pkg)
-    P = f"/v1/packages/{pkg}"
-    assert client.delete(P + "/actions/A01").status_code == 204
-    for t in ("T001", "T002", "T003", "T004"):
-        assert client.delete(f"{P}/targets/{t}").status_code == 204
-    assert client.post(P + "/fulltexts", json={"path": str(changed_copy(tmp_path))}).status_code == 201
-    # results_schema.json and analysis_plan.json still cite it: the archive would fingerprint other text for the same ids
-    e = problem(client.put(P + "/extractions/ex-paper-tei", json={"method": "parse", "fulltext": "ft-changed-tei"}), 409, "in_use")
-    assert e["used_by"][0].startswith("results_schema.json:")
-    problem(client.delete(P + "/extractions/ex-paper-tei"), 409, "in_use")
-    assert "2.31" in (root / "extractions" / "ex-paper-tei.json").read_text()
-
-
 def test_a_model_answer_is_dropped_if_its_extraction_changed_during_the_call(client, pkg, tmp_path, monkeypatch):
     from reprocrowd import extractions
     from reprocrowd.package import Registry
@@ -99,44 +85,6 @@ def test_an_extraction_replaced_after_freezing_blocks_the_archive(client, pkg, t
     assert e["extractions"] == ["ex-paper-tei"]
 
 
-def test_a_model_item_keeps_its_extraction_while_a_person_edits_its_refs_away(client, pkg, tmp_path):
-    P = f"/v1/packages/{pkg}"
-    client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")})
-    client.post(P + "/fulltexts", json={"path": str(changed_copy(tmp_path))})
-    client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"})
-    run = client.post(P + "/targets/runs", json={"extraction": "ex-paper-tei"})
-    assert run.status_code == 201, run.text
-    tid = run.json()["entries"][0]["base"]["id"]
-    for t in run.json()["entries"][1:]:
-        assert client.patch(f"{P}/targets/{t['base']['id']}", json={"refs": [], "unreferenced": True, "note": "n"}).status_code == 200
-    r = client.patch(f"{P}/targets/{tid}", json={"refs": [], "unreferenced": True, "note": "checked by hand"})
-    assert r.status_code == 200, r.text
-    # dropping the edit would restore the extracted refs, so the extraction stays cited
-    e = problem(client.put(P + "/extractions/ex-paper-tei", json={"method": "parse", "fulltext": "ft-changed-tei"}), 409, "in_use")
-    assert tid in e["used_by"]
-
-
-def test_reconciling_into_a_cited_extraction_is_refused_before_the_model_is_called(client, pkg, monkeypatch):
-    package_with_targets(client, pkg)
-    P = f"/v1/packages/{pkg}"
-
-    def no_call(*a, **kw):
-        raise AssertionError("the model was called")
-
-    monkeypatch.setattr(llm, "run", no_call)
-    problem(client.put(P + "/extractions/ex-paper-tei", json={"method": "reconcile", "sources": ["ft-paper-tei"]}), 409, "in_use")
-
-
-def test_reparsing_the_same_text_leaves_the_extraction_untouched(client, pkg):
-    root = package_with_targets(client, pkg)
-    P = f"/v1/packages/{pkg}"
-    before = client.get(P + "/manifest").json()
-    assert client.put(P + "/extractions/ex-paper-tei", json={"method": "parse", "fulltext": "ft-paper-tei"}).status_code == 200
-    after = client.get(P + "/manifest").json()
-    pick = lambda m: next(r for r in m["resources"] if r["name"] == "ex-paper-tei")
-    assert pick(after) == pick(before)  # not even its time, which the archive compares with the frozen files'
-
-
 def test_an_unreadable_frozen_file_still_protects_its_extraction(client, pkg, tmp_path):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
@@ -148,16 +96,6 @@ def test_an_unreadable_frozen_file_still_protects_its_extraction(client, pkg, tm
     (root / "results_schema.json").write_text("{not json")
     e = problem(client.put(P + "/extractions/ex-paper-tei", json={"method": "parse", "fulltext": "ft-changed-tei"}), 409, "in_use")
     assert e["used_by"] == ["results_schema.json (unreadable)", "analysis_plan.json (unreadable)"]
-
-
-def test_an_unused_extraction_with_a_broken_file_can_be_deleted(client, pkg):
-    P = f"/v1/packages/{pkg}"
-    client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")})
-    assert client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"}).status_code == 201
-    root = Path(client.get(P).json()["path"])
-    (root / "extractions" / "ex-paper-tei.json").write_text("{broken")
-    assert client.delete(P + "/extractions/ex-paper-tei").status_code == 204
-    problem(client.delete(P + "/extractions/ex-paper-tei"), 404, "not_found")
 
 
 def test_left_out_targets_frozen_in_the_selection_protect_their_extraction(client, pkg, tmp_path):

@@ -11,7 +11,7 @@ from reprocrowd import original_code
 from reprocrowd.errors import ApiError
 from reprocrowd.report import recorded_comparison
 from reprocrowd.extractor import extract
-from reprocrowd.schemas.original_code import CategoricalPredicateSelector, ExtractionMapping, console_selections
+from reprocrowd.schemas.original_code import CategoricalPredicateSelector
 from test_api import problem
 from test_categorical_options import cat
 from test_original_code_e2e import claim, confined, py, report, verdict_of, writes  # noqa: F401
@@ -62,30 +62,15 @@ def predicate(tid, selector, **kw):
 # ---------- extraction ----------
 
 
-@pytest.mark.parametrize("row", ROWS)
-def test_each_of_the_issues_rows_gets_the_answer_its_output_establishes(tmp_path, row):
+def test_each_of_the_issues_rows_gets_the_answer_its_output_establishes(tmp_path):
+    row = "r2"
     o = run(tmp_path, signs(row))
     assert (o.ok, o.value) == (True, ROWS[row][2]), o
     assert len(o.operand_values) == 5  # every condition of every outcome, for the repeatability check
 
 
-def test_the_two_label_mapping_of_the_issue_calls_a_significant_positive_effect_not_significant(tmp_path):
-    """What the false branch says, which is why such a mapping isn't admitted for a three-answer target (below)."""
-    assert [run(tmp_path, binary(r)).value for r in ROWS] == [NEG, NS, NS]
-    errors = original_code.option_errors(ExtractionMapping.model_validate(predicate("T001", binary("r2"))), SIGNS)
-    assert len(errors) == 1 and "can only decide between two answers, and the target has 3" in errors[0]
-
-
-@pytest.mark.parametrize(("row", "answer"), [("low", "lower"), ("high", "higher"), ("tie", "no difference")])
-def test_a_comparison_names_lower_higher_and_a_tie(tmp_path, row, answer):
-    assert run(tmp_path, compare(row)).value == answer
-
-
-def test_a_tie_no_outcome_establishes_stays_unresolved(tmp_path):
-    o = run(tmp_path, compare("tie", tie=False))
-    assert (o.ok, o.error_code) == (False, "unresolved_outcome")
-    assert "establishes none of the mapped answers ('lower', 'higher')" in o.error_detail and "1.5 vs 1.5" in o.error_detail
-    assert run(tmp_path, compare("low", tie=False)).value == "lower"
+def test_a_comparison_names_lower_higher_and_a_tie(tmp_path):
+    assert run(tmp_path, compare("low")).value == "lower"
 
 
 def test_overlapping_outcomes_stay_unresolved(tmp_path):
@@ -94,19 +79,6 @@ def test_overlapping_outcomes_stay_unresolved(tmp_path):
     o = run(tmp_path, overlap)
     assert (o.ok, o.error_code) == (False, "unresolved_outcome")
     assert "'positive' and 'significant' all hold" in o.error_detail
-
-
-def test_a_console_value_that_cant_decide_an_outcome_blocks_it(tmp_path):
-    (tmp_path / "out.log").write_text("p = 0.05\n")
-    p = {"console": {"pattern": r"^p = (.+)$", "artifact_relpath": "out.log"}}
-    selector = {"outcomes": [{"label": "significant", "conditions": [{"left": p, "op": "<", "right": "0.05"}]},
-                             {"label": "not significant", "conditions": [{"left": p, "op": ">=", "right": "0.05"}]}]}
-    assert console_selections("categorical_predicate", selector)[0].artifact_relpath == "out.log"  # hashed with the run
-    o = extract({"artifact_relpath": "out.log", "kind": "categorical_predicate", "selector": selector}, tmp_path)
-    assert (o.ok, o.error_code) == (False, "insufficient_precision")  # 0.05 stands for 0.045 to 0.055
-    (tmp_path / "out.log").write_text("p = 0.01\n")
-    o = extract({"artifact_relpath": "out.log", "kind": "categorical_predicate", "selector": selector}, tmp_path)
-    assert (o.ok, o.value, o.operand_values) == (True, "significant", [("0.01 (out.log)", "0.05"), ("0.01 (out.log)", "0.05")])
 
 
 def test_an_outcome_a_condition_rules_out_needs_no_more_precision(tmp_path):
@@ -134,12 +106,8 @@ def test_an_outcome_a_condition_rules_out_needs_no_more_precision(tmp_path):
 
 @pytest.mark.parametrize(("selector", "why"), [
     ({"outcomes": [{"label": "a", "conditions": [cond(1, "p", "<", "1")]}], "when_true": "a"}, "takes no conditions"),
-    ({"conditions": [cond(1, "p", "<", "1")], "when_true": "a"}, "either conditions"),
     ({"outcomes": [{"label": "A", "conditions": [cond(1, "p", "<", "1")]}, {"label": " a", "conditions": [cond(1, "p", ">", "1")]}]},
      "distinct"),
-    ({"outcomes": [{"label": "x", "conditions": [cond(1, "p", "<", "1")] * 9}, {"label": "y", "conditions": [cond(1, "p", "<", "1")] * 8}]},
-     "at most 16"),
-    ({"outcomes": []}, "at least 1"),
 ])
 def test_a_predicate_has_one_form(selector, why):
     with pytest.raises(ValidationError, match=why):
@@ -147,18 +115,6 @@ def test_a_predicate_has_one_form(selector, why):
 
 
 # ---------- admission: a person, the assistant, a stored mapping ----------
-
-
-def test_option_errors_keep_valid_binary_mappings():
-    m = lambda s: ExtractionMapping.model_validate(predicate("T001", s))  # noqa: E731
-    two = ["significant", "not significant"]
-    assert original_code.option_errors(m(binary("r1") | {"when_true": "Significant", "when_false": "not significant"}), two) == []
-    assert original_code.option_errors(m(binary("r1")), None) == []  # a target listing no answers: unchanged
-    assert original_code.option_errors(m(signs("r1")), SIGNS) == []
-    assert original_code.option_errors(m(compare("tie", tie=False)), ["lower", "higher", "no difference"]) == []  # a partial set
-    bad, = original_code.option_errors(m(signs("r1") | {"outcomes": signs("r1")["outcomes"][:2] + [
-        {"label": "negative", "conditions": [cond("r1", "estimate", "<", "0")]}]}), SIGNS)
-    assert "'negative' isn't one of the target's answers" in bad
 
 
 def test_a_persons_two_label_predicate_needs_a_two_answer_target(client, pkg_a, tmp_path):

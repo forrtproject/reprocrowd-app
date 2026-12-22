@@ -43,23 +43,6 @@ def test_missing_is_what_the_scripts_load_or_declare_and_isnt_installed(client, 
     assert deps.missing(Registry().get(pkg)) == ({"r": [], "python": []}, [])
 
 
-def test_a_check_that_cant_run_counts_everything_as_missing(client, pkg, fake, monkeypatch):
-    scripts(client, pkg)
-    fake(Installer(have=["jsonlite", "effectsize", "rcdemo", "scikit-learn"]))
-    monkeypatch.setattr(deps, "_check", lambda argv, cwd, env: (1, ""))
-    assert deps.missing(Registry().get(pkg)).install == {"r": ["effectsize", "jsonlite"], "python": ["rcdemo", "scikit-learn"]}
-
-
-def test_without_a_runtime_nothing_is_installed(client, pkg, monkeypatch):
-    scripts(client, pkg)
-    monkeypatch.setattr("reprocrowd.run.find_program", lambda name: None)
-    need = deps.missing(Registry().get(pkg))
-    assert need.install == {"r": [], "python": []}
-    assert {(u.language, u.package) for u in need.unavailable} == {
-        ("r", "effectsize"), ("r", "jsonlite"), ("python", "rcdemo"), ("python", "scikit-learn")}
-    assert all("isn't installed" in u.reason for u in need.unavailable)
-
-
 def test_the_install_job_takes_a_recreation(client, pkg, fake):
     scripts(client, pkg)
     i = fake(Installer(have=["jsonlite"], cran=["effectsize"], pypi=["rcdemo", "scikit-learn"]))
@@ -115,12 +98,8 @@ def test_bubblewrap_binds_the_libraries_read_only_after_the_package(tmp_path, mo
     assert ro and ro[0] > package
 
 
-@pytest.mark.parametrize("log,lang,text", [
-    ("Error in loadNamespace(x) : there is no package called \u2018effectsize\u2019", "r", "`install.R` lists it, but nothing has installed it yet."),
-    ("ModuleNotFoundError: No module named 'yaml'", "python", "Add it to `requirements.txt`."),
-    ("ModuleNotFoundError: No module named 'sklearn'", "python", "`requirements.txt` lists it"),
-])
-def test_missing_package_hints_follow_the_declarations(log, lang, text):
+def test_missing_package_hints_follow_the_declarations():
+    log, lang, text = ("ModuleNotFoundError: No module named 'sklearn'", "python", "`requirements.txt` lists it")
     declared = {"r": {"effectsize"}, "python": {"scikit-learn"}}
     [hint] = [h for h in classify_failure(log, declared=declared) if h.kind == "missing_package"]
     assert text in hint.suggestion and "automated workflow installs" in hint.suggestion

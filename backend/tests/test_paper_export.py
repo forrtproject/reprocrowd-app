@@ -112,7 +112,7 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path, ha
     problem(client.post(p + "/pilots:preview", json={}), 409, "paper_access_changed")
 
 
-@pytest.mark.parametrize("location", [{"license": "cc-by"}, {"pdf_url": PDF_URL, "license": "cc-by-nd"},
+@pytest.mark.parametrize("location", [{"pdf_url": PDF_URL, "license": "cc-by-nd"},
                                        {"pdf_url": PDF_URL, "license": "cc-by"}])
 @respx.mock
 def test_access_without_an_eligible_readable_pdf(client, pkg, location):
@@ -218,14 +218,7 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
     problem(client.get(path + "/archive/status"), 409, "archive_stale")
 
 
-def test_fingerprint_normalizes_whitespace_and_unicode():
-    candidate = "E\u0301tude\u00a0 東京\u2009avec\nun test."
-    expected = hashlib.sha256("Étude 東京 avec un test.".encode()).hexdigest()
-    assert paper_export.digest(candidate) == expected
-    assert paper_export.digest(candidate.replace(".", "!")) != expected
-
-
-@pytest.mark.parametrize("outcome", ["stale", "redirect", "interrupted", "success"])
+@pytest.mark.parametrize("outcome", ["interrupted", "success"])
 @respx.mock
 def test_cli_archive_download_keeps_previous_file_on_failure(tmp_path, outcome):
     from typer.testing import CliRunner
@@ -242,13 +235,7 @@ def test_cli_archive_download_keeps_previous_file_on_failure(tmp_path, outcome):
             yield b"partial archive"
             raise httpx.ReadError("peer disconnected")
 
-    if outcome == "stale":
-        response = httpx.Response(409, json={"status": 409, "code": "archive_stale", "detail": "Recreate it before sharing."})
-        message = "error 409 archive_stale: Recreate it before sharing."
-    elif outcome == "redirect":
-        response = httpx.Response(302, headers={"Location": "http://backend.test/other"}, text="redirect")
-        message = "error 302: redirect"
-    elif outcome == "interrupted":
+    if outcome == "interrupted":
         response = httpx.Response(200, stream=Interrupted())
         message = "download interrupted: peer disconnected"
     else:

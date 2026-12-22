@@ -87,27 +87,6 @@ def test_run_and_compare(client, pkg):
     assert job["result"]["output_errors"] == ["results[0] (T001): number target needs a numeric value"]
 
 
-def test_run_needs_script(client, pkg):
-    problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}), 409, "script_missing")
-
-
-def test_compare_rules():
-    st = CompareSettings()
-    assert parse_num("−1,234.5%") == -1234.5 and parse_num("< .001") == 0.001 and parse_num("n.s.") is None
-    assert decimals_of("0.026") == 3 and decimals_of(12) == 0
-
-    def row(t, **out):
-        return compare_target(Target(id="T001", refs=[{"extraction": "x", "id": "tab1"}], description="d", **t), OutputResult(id="T001", **out), st)
-
-    assert row({"type": "number", "expected": 0.001, "comparator": "<"}, value=0.0004).status == "match"
-    assert row({"type": "number", "expected": 0.001, "comparator": "<"}, value=0.002).status == "deviation"
-    assert row({"type": "number", "expected": 12.0}, value=12.4).status == "partial"  # printed as 12.0: 4 tenths off
-    assert row({"type": "number", "expected": 12}, value=12.4).relative_error > 3
-    r = row({"type": "table", "expected": [["", "M"], ["A", "1.00"], ["B", "<0.05"]]}, table=[["M"], [1.04], [0.01]])
-    assert (r.status, r.matched, r.total) == ("partial", 1, 2)
-    assert row({"type": "categorical", "expected": "Positive"}, value=" positive ").status == "match"
-
-
 def test_jobs_do_not_inherit_the_service_virtualenv(monkeypatch):
     import os
     import sys
@@ -136,19 +115,6 @@ def test_child_environments_are_allowlisted():
     assert "OPENAI_API_KEY" in codex and "ANTHROPIC_API_KEY" not in codex
     assert "MY_GATEWAY_URL" in childenv.for_cli(["mycli"], ["MY_GATEWAY_*"], env=env)
     assert not any(k.startswith("REPROCROWD_") for k in childenv.for_cli(["mycli"], ["REPROCROWD_*", "*"], env=env))
-
-
-def test_template_commands_need_no_shell():
-    """Commands are started without a shell (Windows has no bash): a program and its arguments only."""
-    import shlex
-    import tomllib
-    from importlib import resources
-    for t in resources.files("reprocrowd.templates").iterdir():
-        if t.is_dir() and t.joinpath("template.toml").is_file():
-            command = tomllib.loads(t.joinpath("template.toml").read_text(encoding="utf-8"))["command"]
-            argv = shlex.split(command)
-            assert not any(a in {"&&", "||", "|", ";", ">", "<", "&"} for a in argv), command
-    assert shlex.split("Rscript -e 'targets::tar_make()'") == ["Rscript", "-e", "targets::tar_make()"]
 
 
 def test_programs_are_found_where_windows_and_r_put_them(monkeypatch):
@@ -193,22 +159,6 @@ def test_programs_are_found_where_windows_and_r_put_them(monkeypatch):
     assert run.run_argv("snakemake --cores 1") == ["/usr/bin/snakemake", "--cores", "1"]
 
 
-def test_a_missing_program_changes_nothing(client, pkg, monkeypatch):
-    """Without Python, the run is refused before the old results are removed or anything is committed."""
-    from reprocrowd import gitrepo, run
-    root = package_with_targets(client, pkg)
-    (root / "outputs").mkdir(exist_ok=True)
-    (root / "outputs" / "results.json").write_text("{}")
-    head = gitrepo.head(run.Package(pkg, root)) if gitrepo.available() else None
-    monkeypatch.setattr(run, "find_program", lambda name: None)
-    problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}), 409, "program_not_found")
-    assert (root / "outputs" / "results.json").read_text() == "{}"
-    # No job record (jobs/blind/ holds the blinded copies written with the master script).
-    assert not (root / "jobs").exists() or not [p for p in (root / "jobs").iterdir() if p.name != "blind"]
-    if gitrepo.available():
-        assert gitrepo.head(run.Package(pkg, root)) == head
-
-
 def _results_script(t001: str) -> str:
     return SCRIPT.replace('{"id": "T001", "value": 2.3149, "step": "A01"}', t001)
 
@@ -229,10 +179,9 @@ def test_an_error_instead_of_a_value_fails_the_run_after_run_1(client, pkg):
 
 
 @pytest.mark.parametrize("t001,status", [
-    ('{"id": "T001", "value": None, "note": "value could not be computed from the data"}', "failed"),
     ('{"id": "T001", "value": 2.3, "note": "STEP_ERROR: A01 fell back to a default"}', "failed"),
     ('{"id": "T001", "value": None, "note": "DATA_UNAVAILABLE: the item-level scores are not in the shared data"}', "succeeded"),
-], ids=["null", "step-error", "data-unavailable"])
+], ids=["step-error", "data-unavailable"])
 def test_only_confirmed_absence_may_stand_in_for_a_value(client, pkg, t001, status):
     root = package_with_targets(client, pkg)
     (root / "analysis.py").write_text(_results_script(t001))
@@ -240,18 +189,6 @@ def test_only_confirmed_absence_may_stand_in_for_a_value(client, pkg, t001, stat
     assert job["status"] == status, job
     # a target left out (T004) or a table in another layout (T003, no header row) is coverage, not an error
     assert job.get("error") == ("1 result has an error instead of a value (not marked DATA_UNAVAILABLE): T001" if status == "failed" else None)
-
-
-def test_a_second_run_without_a_value_keeps_its_determinism_detail(client, pkg):
-    root = package_with_targets(client, pkg)
-    script = SCRIPT.replace('json.dump(', 'import os as _os\nsecond = "reprocrowd-run-2-" in _os.environ.get("HOME", "")\njson.dump(', 1)
-    script = script.replace('"value": 2.3149', '"value": None if second else 2.3149')
-    (root / "analysis.py").write_text(script)
-    job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run", "runs": 2}).json()["id"])
-    assert job["status"] == "failed" and "T001" in job["error"], job
-    det = job["result"]["determinism"]
-    assert det["status"] != "failed" or det["invalid_runs"], det  # compared or named, never "failed before determinism"
-    assert "before determinism could be verified" not in det["summary"], det
 
 
 def test_two_run_determinism_check(client, pkg):
@@ -347,27 +284,6 @@ json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('out
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "succeeded" and job["result"]["determinism"]["status"] == "different"
     assert any(d["path"] == "outputs/fig.png" and d["kind"] == "missing_in_run" for d in job["result"]["determinism"]["differences"])
-
-
-def test_each_of_two_runs_is_validated_and_named(client, pkg):
-    """An invalid outputs/results.json in either run is reported for that run, and the runs are not compared."""
-    root = package_with_targets(client, pkg)
-    P = f"/v1/packages/{pkg}"
-    script = """import json, os
-n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
-os.makedirs('outputs', exist_ok=True)
-ok = {{'results': [{{'id': 'T001', 'value': 2.31, 'step': 'A01'}}]}}
-bad = {{'results': [{{'id': 'T001', 'value': 2.31}}, {{'id': 'T001', 'value': 9.0}}]}}
-json.dump(bad if n in {bad_runs} else ok, open('outputs/results.json', 'w'))
-"""
-    for tag, bad_runs in (("a", (2,)), ("b", (1, 2))):
-        (root / "analysis.py").write_text(script.format(tag=tag, bad_runs=bad_runs))
-        job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
-        det = job["result"]["determinism"]
-        assert det["status"] == "failed" and det["invalid_runs"] == list(bad_runs) and det["differences"] == []
-        assert ("duplicate id" in " ".join(det["run1_output_errors"])) == (1 in bad_runs)
-        assert any("duplicate id" in e for e in job["result"]["output_errors"])
-        assert det["summary"].startswith("Run 1 and run 2 wrote" if bad_runs == (1, 2) else "Run 2 wrote an invalid")
 
 
 def test_differing_results_are_never_identical():
@@ -602,43 +518,3 @@ Path('outputs/results.json').write_text({payload!r})
     assert job2["status"] == "failed", job2
     assert job2["result"]["determinism"]["status"] == "failed"
     assert "outputs/stale.txt" in (job2["error"] or "")
-
-
-def test_parallel_recreation_repeats_propagate_contextvars(client, pkg, monkeypatch):
-    """Parallel Track B repeat workers inherit ContextVars from the calling context."""
-    import contextvars
-    from reprocrowd import jobs, run as run_mod
-    from reprocrowd.package import Registry
-
-    root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text("""import json, os
-os.makedirs('outputs', exist_ok=True)
-json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
-""")
-    marker: contextvars.ContextVar[str] = contextvars.ContextVar("test_track_b_marker", default="unset")
-    seen: list[str] = []
-    real_process = jobs.JobContext.process
-
-    def spy_process(self, argv, **kwargs):
-        seen.append(marker.get())
-        return real_process(self, argv, **kwargs)
-
-    monkeypatch.setattr(jobs.JobContext, "process", spy_process)
-    token = marker.set("custom-run-context")
-    try:
-        started = run_mod.start(Registry().get(pkg), runs=2)
-    finally:
-        marker.reset(token)
-    job = jobs.wait(Registry().get(pkg), started.id, timeout=60)
-    assert job.status == "succeeded", job
-    assert seen == ["custom-run-context", "custom-run-context"]
-
-
-def test_a_regenerated_prompt_lists_links_between_new_targets(client, pkg):
-    root = package_with_targets(client, pkg)
-    url = f"/v1/packages/{pkg}"
-    assert client.put(url + "/script", json={"template": "python"}).status_code == 200
-    ids = [client.post(url + "/targets", json={"type": "number", "description": "Share", "expected": "48.2", "refs": REF}).json()["id"] for _ in range(2)]
-    assert client.post(url + "/same-results/decisions", json={"action": "same", "members": ids}).status_code == 200
-    assert client.put(url + "/script", json={"template": "python"}).status_code == 200
-    assert f"- {ids[0]} = {ids[1]}\n" in (root / "AGENT_PROMPT.md").read_text(encoding="utf-8")

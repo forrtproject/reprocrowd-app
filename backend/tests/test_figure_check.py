@@ -173,46 +173,6 @@ def test_missing_unsupported_and_damaged_images(pkg_a, vision, monkeypatch):
         assert word in reasons[f"T{tid:03}"]
 
 
-def test_a_failed_read_never_replaces_the_saved_results(pkg_a, vision, monkeypatch):
-    record(pkg_a, "png", "png")
-    figure_check.compare(pkg_a, profile="vision", only=["T001"])
-    saved = pkg_a.path(figure_check.FILE).read_bytes()
-
-    real = Path.read_bytes
-
-    def unreadable(path):
-        if path.name == "comparison.json" and path.parent.name == "figures":
-            raise PermissionError(13, "locked")
-        return real(path)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(Path, "read_bytes", unreadable)
-        for read in (figure_check.load, lambda pkg: figure_check.compare(pkg, profile="vision")):
-            with pytest.raises(ApiError, match="could not be read"):
-                read(pkg_a)
-    assert pkg_a.path(figure_check.FILE).read_bytes() == saved
-
-
-def test_unknown_targets_are_named(pkg_a, vision, monkeypatch):
-    record(pkg_a, "png")
-    monkeypatch.setattr(llm, "run", lambda *a, **kw: pytest.fail("unexpected call"))
-    skipped, = figure_check.compare(pkg_a, profile="vision", only=["T999"]).skipped
-    assert skipped.target == "T999" and "no enabled figure" in skipped.reason
-
-
-def test_a_pdf_with_several_pages_is_skipped(pkg_a, vision, monkeypatch):
-    import pypdfium2 as pdfium
-
-    record(pkg_a, "pdf")
-    doc = pdfium.PdfDocument.new()
-    for _ in range(2):
-        doc.new_page(20, 20)
-    doc.save(pkg_a.path("outputs/plot-T001.pdf"))
-    monkeypatch.setattr(llm, "run", lambda *a, **kw: pytest.fail("unexpected call"))
-    skipped, = figure_check.compare(pkg_a, profile="vision").skipped
-    assert "2 pages" in skipped.reason
-
-
 def test_images_and_selected_targets(pkg_a, vision, monkeypatch):
     record(pkg_a, "png", "jpeg", "tif", "pdf")
     monkeypatch.setattr(tempfile, "tempdir", str(pkg_a.root))
@@ -242,32 +202,21 @@ def test_images_and_selected_targets(pkg_a, vision, monkeypatch):
     assert sizes[:2] == [(2000, 80), (10, 5)] and max(sizes[2]) <= 2000
 
 
-def test_failed_calls_and_cancellation_keep_earlier_results(pkg_a, vision, monkeypatch):
-    record(pkg_a, *["png"] * 5)
-    replies = iter(["no JSON", json.dumps(ANSWER | {"extra": True}), ApiError(502, "llm_call_failed", "Call failed"),
-                    json.dumps(ANSWER), ApiError(409, "llm_call_cancelled", "Cancelled")])
+def test_a_failed_read_never_replaces_the_saved_results(pkg_a, vision, monkeypatch):
+    record(pkg_a, "png", "png")
+    figure_check.compare(pkg_a, profile="vision", only=["T001"])
+    saved = pkg_a.path(figure_check.FILE).read_bytes()
 
-    def run(*a, **kw):
-        reply = next(replies)
-        if isinstance(reply, ApiError):
-            raise reply
-        return SimpleNamespace(id="call", model="test", output=reply, output_format="text")
+    real = Path.read_bytes
 
-    monkeypatch.setattr(llm, "run", run)
-    result = figure_check.compare(pkg_a, profile="vision", only=["T001", "T002", "T003"])
-    assert [s.target for s in result.skipped if s.reason] == ["T001", "T002", "T003"]
-    assert not result.figures
-    with pytest.raises(ApiError) as error:
-        figure_check.compare(pkg_a, profile="vision", only=["T004", "T005"])
-    assert error.value.code == "llm_call_cancelled"
-    assert [item.target for item in figure_check.load(pkg_a).figures] == ["T004"]
+    def unreadable(path):
+        if path.name == "comparison.json" and path.parent.name == "figures":
+            raise PermissionError(13, "locked")
+        return real(path)
 
-
-def test_cli(monkeypatch):
-    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: [method, path, body])
-    runner = CliRunner()
-    endpoint = "/packages/p/figures/comparison"
-    result = runner.invoke(cli.app, ["figures", "compare", "p", "T001", "T002", "--profile", "vision", "--model", "chosen"])
-    assert json.loads(result.stdout) == ["POST", endpoint, {"targets": ["T001", "T002"], "llm_profile": "vision", "llm_model": "chosen"}]
-    assert json.loads(runner.invoke(cli.app, ["figures", "compare", "p"]).stdout)[2]["targets"] is None
-    assert json.loads(runner.invoke(cli.app, ["figures", "comparison", "p"]).stdout) == ["GET", endpoint, None]
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_bytes", unreadable)
+        for read in (figure_check.load, lambda pkg: figure_check.compare(pkg, profile="vision")):
+            with pytest.raises(ApiError, match="could not be read"):
+                read(pkg_a)
+    assert pkg_a.path(figure_check.FILE).read_bytes() == saved

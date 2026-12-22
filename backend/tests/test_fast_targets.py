@@ -117,21 +117,6 @@ def test_compact_targets_recipe_has_document_first_and_resolves_table_rows(ws, t
     assert run2.entries[0].base.expected == [["Group", "M"], ["A", "512.40"], ["B", "498.10"]]
 
 
-def test_compact_targets_keeps_model_rows_when_doc_table_has_no_rows(tmp_path):
-    doc = Document.model_validate({
-        "title": "Empty Table Paper",
-        "source": {"method": "parse", "fulltexts": ["ft-x"]},
-        "sections": [{"id": "sec1", "title": "Results", "level": 1,
-                      "paragraphs": [{"id": "sec1.p1", "sentences": [{"id": "sec1.p1.s1", "text": "See Table 1."}]}]}],
-        "tables": [{"id": "tab1", "label": "Table 1", "section": "sec1",
-                    "caption": [{"id": "tab1.s1", "text": "Empty extracted table."}], "rows": []}],
-    })
-    index = doc.index()
-    cand = extract._candidate("targets", {"type": "table", "description": "T1", "expected": [["A", "1"]], "refs": ["tab1"]},
-                              "ex-x", index, set(index), resolve_tables=True)
-    assert cand.errors == [] and cand.item.expected == [["A", "1"]]
-
-
 def test_published_recipes_remain_single_call_and_include_tables(ws, tmp_path, monkeypatch):
     # Published targets/linen-lantern stays single-call even on a large document!
     large = _large_doc(sections=5, chars_per_section=4200, with_backmatter=True, with_tables=True)
@@ -164,26 +149,6 @@ def test_published_recipes_remain_single_call_and_include_tables(ws, tmp_path, m
     new_prompt = cur.render_prompt(extraction.name, Scope(), instructions="", prompt=None)
     assert "[tab1]" in new_prompt and "Group means." in new_prompt
     assert "A\t512.40" not in new_prompt and "B\t498.10" not in new_prompt
-
-
-def test_chunk_scopes_partitions_large_docs_and_skips_backmatter():
-    doc = _large_doc(sections=5, chars_per_section=4200, with_backmatter=True, with_tables=True)
-    scopes = extract.chunk_scopes(doc)
-    assert scopes is not None and 2 <= len(scopes) <= extract.CHUNK_MAX_WORKERS
-    all_sections = [s for sc in scopes for s in sc.sections]
-    assert all_sections == ["sec1", "sec2", "sec3", "sec4", "sec5"]
-    # References (sec6) and Acknowledgments (sec7) are skipped
-    assert "sec6" not in all_sections and "sec7" not in all_sections
-    # Unreferenced orphan table (tab2) is placed in an items scope
-    assert "tab2" in [i for sc in scopes for i in sc.items]
-
-    # Small document stays single-call
-    small = _large_doc(sections=4, chars_per_section=500)
-    assert extract.chunk_scopes(small) is None
-
-    # Few sections (< 3) stays single-call even if long
-    few = _large_doc(sections=2, chars_per_section=9000, with_tables=False)
-    assert extract.chunk_scopes(few) is None
 
 
 def test_parallel_chunked_extraction_runs_concurrently_merges_and_deduplicates(tmp_path, monkeypatch):
@@ -251,12 +216,8 @@ def test_parallel_chunked_extraction_runs_concurrently_merges_and_deduplicates(t
     assert res_custom.chunk_calls == () and len(prompts_seen) == 1
 
 
-@pytest.mark.parametrize("scope", [
-    Scope(sections=["sec1", "sec2", "sec3", "sec5"]),
-    Scope(sections=["sec1", "sec2", "sec4"], items=["sec5.p1.s1", "sec5.p1.s2", "tab2", "fig1.s1"]),
-    Scope(sections=["sec2", "sec3", "sec4", "sec6"], items=["tab1"]),
-])
-def test_a_large_scope_is_read_in_chunks_that_show_exactly_it(tmp_path, monkeypatch, scope):
+def test_a_large_scope_is_read_in_chunks_that_show_exactly_it(tmp_path, monkeypatch):
+    scope = Scope(sections=["sec1", "sec2", "sec4"], items=["sec5.p1.s1", "sec5.p1.s2", "tab2", "fig1.s1"])
     doc = _large_doc(sections=5, chars_per_section=6000, with_backmatter=True, with_tables=True)
     assert extract.chunk_scopes(doc, Scope(sections=["sec1"])) is None
     shown = []

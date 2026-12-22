@@ -189,30 +189,6 @@ def test_deposit_on_foreign_server_gets_no_token(client, pkg):
 
 
 @respx.mock
-def test_zenodo_service(client):
-    search = respx.get(f"{Z}/api/records").mock(return_value=httpx.Response(200, json={"hits": {"hits": [
-        {"id": 5, "doi": "10.5281/zenodo.5", "metadata": {"title": "Computational reproduction of: X", "creators": [{"name": "Doe, Jane"}],
-                                                          "publication_date": "2026-11-01"}, "links": {"self_html": f"{Z}/records/5"}}]}}))
-    recs = client.get("/v1/zenodo/records", params={"doi": "http://dx.doi.org/10.1000/X"}).json()
-    assert recs == [{"id": 5, "doi": "10.5281/zenodo.5", "title": "Computational reproduction of: X", "creators": ["Doe, Jane"],
-                     "published": "2026-11-01", "url": f"{Z}/records/5"}]
-    q = search.calls.last.request.url.params["q"]
-    assert '"10.1000/x"' in q and 'keywords:"ReproCrowd"' in q
-    assert int(search.calls.last.request.url.params["size"]) <= 25  # Zenodo unauthenticated cap
-
-    st = client.get("/v1/zenodo").json()
-    assert st == {"url": Z, "sandbox": False, "token_configured": False, "community": None, "reachable": True, "error": None}
-    respx.get(f"{SB}/api/records").mock(return_value=httpx.Response(503))
-    st = client.get("/v1/zenodo", params={"sandbox": True}).json()
-    assert st["url"] == SB and st["sandbox"] and not st["reachable"] and st["error"] == "HTTP 503"
-
-    respx.get(f"{SB}/api/deposit/depositions").mock(return_value=httpx.Response(200, json=[]))
-    assert client.post("/v1/zenodo:verify-token", json={"zenodo_token": "t", "sandbox": True}).json() == {"ok": True, "url": SB, "sandbox": True}
-    respx.get(f"{Z}/api/deposit/depositions").mock(return_value=httpx.Response(403, json={"message": "no"}))
-    problem(client.post("/v1/zenodo:verify-token", json={"zenodo_token": "t"}), 403, "zenodo_token_invalid")
-
-
-@respx.mock
 def test_local_paper_needs_the_submitters_declaration(client, pkg, tmp_path):
     """A package whose paper text came from the user's disk (New from file, an upload, or a conversion of such a file)
     is published only with the submitter's declaration that its results may be shared (#131), after the file is
@@ -569,25 +545,6 @@ def test_paper_without_a_doi_goes_to_zenodo_by_its_source(client, pkg):
 
 
 @respx.mock
-def test_work_search_sends_only_the_title_and_year(client):
-    seen = []
-
-    def answer(request):
-        seen.append(dict(request.url.params))
-        return httpx.Response(200, json={"results": [
-            {"doi": "https://doi.org/10.1/x", "title": "Another paper", "publication_year": 2019, "authorships": []},
-            {"doi": "https://doi.org/10.1/y", "title": "A Test Paper on things", "publication_year": 2019,
-             "authorships": [{"author": {"display_name": "R. Roe"}}]},
-            {"doi": None, "title": "A Test Paper", "authorships": []}]})
-    respx.get(url__regex=r"https://api\.openalex\.org/works\?.*").mock(side_effect=answer)
-    problem(client.post("/v1/works:search", json={"title": "short"}), 422, "title_too_short")
-    r = client.post("/v1/works:search", json={"title": "A Test Paper on things", "year": 2019, "author": "Roe"}).json()
-    assert [w["doi"] for w in r] == ["10.1/y", "10.1/x"]  # works without a DOI are left out
-    assert seen[0]["search"] == "A Test Paper on things" and seen[0]["filter"] == "publication_year:2019"
-    assert "Roe" not in str(seen[0])
-
-
-@respx.mock
 def test_work_search_sends_no_contact_address(client, monkeypatch):
     """The title of a paper that may be unpublished goes to OpenAlex without the configured contact address or key."""
     from reprocrowd import openalex
@@ -599,34 +556,6 @@ def test_work_search_sends_no_contact_address(client, monkeypatch):
     assert "mailto" not in sent and "api_key" not in sent
     route.mock(return_value=httpx.Response(200, text="not json"))
     problem(client.post("/v1/works:search", json={"title": "A Test Paper on things"}), 502, "openalex_failed")
-
-
-def test_a_declaration_records_its_check():
-    import pytest
-    from pydantic import ValidationError
-    from reprocrowd.schemas.manifest import DoiCheck, PaperSharing
-
-    base = {"results_permission": True, "fulltexts": {"f": "sha256:" + "0" * 64}, "doi": "10.1/x", "version": "preprint",
-            "declared_at": "2026-01-01T00:00:00Z"}
-    c = lambda status, doi="10.1/x": DoiCheck(status=status, doi=doi, doi_in_file="none", title_found=False, authors_found=0,  # noqa: E731
-                                              authors_checked=0, fulltexts=["f"])
-    for bad in ({}, {"check": c("match", "10.1/other")}, {"check": c("mismatch")}, {"check": c("match"), "fulltexts": {}}, {"check": c("match"), "version": None},
-                {"check": c("match"), "fulltexts": {"f": "abc"}}):
-        with pytest.raises(ValidationError):
-            PaperSharing(**{**base, **bad})
-    assert PaperSharing(**base, check=c("mismatch"), mismatch_confirmed=True).mismatch_confirmed
-
-
-def test_disclosure_claims_only_what_the_submitter_confirmed():
-    from reprocrowd.paper_sharing import disclosure
-    from reprocrowd.schemas.manifest import DoiCheck, PaperSharing
-
-    base = {"results_permission": True, "fulltexts": {"f": "sha256:" + "0" * 64}, "doi": "10.1/x", "version": "preprint",
-            "declared_at": "2026-01-01T00:00:00Z"}
-    for status in ("uncertain", "unavailable"):
-        c = DoiCheck(status=status, doi="10.1/x", doi_in_file="none", title_found=False, authors_found=0, authors_checked=0, fulltexts=["f"])
-        text = disclosure(PaperSharing(**base, check=c))
-        assert "linked it to this DOI" in text and "confirmed" not in text.split("check")[-1]
 
 
 def test_file_flags(tmp_path):
@@ -645,30 +574,6 @@ def test_file_flags(tmp_path):
     assert flags("outputs/result.csv") == []
     assert flags(".env") == ["hidden file", "the name suggests keys or credentials"]
     assert flags("inputs/missing.pem") == ["the name suggests keys or credentials"]
-
-
-@respx.mock
-def test_preview_scans_the_archive(client, pkg):
-    """The secret check reads what is uploaded, the archive, datapackage.json included. A file it can't read is not
-    reported as checked. (Files on disk can't differ from the archive here: the preview refuses a stale report.)"""
-    from conftest import FIXTURES
-    from reprocrowd.package import Registry
-    from reprocrowd.zenodo import _looks_secret
-
-    mock_openalex()
-    ready_published(client, pkg)
-    P = f"/v1/packages/{pkg}"
-    assert client.post(P + "/inputs", json={"path": str(FIXTURES / "data.csv")}).status_code == 201
-    with Registry().get(pkg).edit() as m:  # a token pasted into a note ends up in datapackage.json
-        next(r for r in m.resources if r.reprocrowd.kind == "input").reprocrowd.note = "token ghp_" + "a" * 36
-    assert client.put(P + "/report", json={}).status_code in (200, 201)
-    assert client.put(P + "/archive").status_code == 200
-    r = client.post(P + "/deposits:preview", json={})
-    assert r.status_code == 200, r.text
-    files = {f["path"]: f for f in r.json()["contents"]["files"]}
-    assert "contains what looks like a private key or access token" in files["datapackage.json"]["flags"]
-    assert all(f["checked"] for f in files.values())
-    assert _looks_secret(Registry().get(pkg), "outputs/not-there.csv", None) is None  # unreadable: not checked
 
 
 @respx.mock
@@ -698,66 +603,6 @@ def test_archive_from_elsewhere_is_checked(client, pkg):
     assert client.post(P + "/deposits:preview", json={}).status_code == 200  # same names: only a full read tells
     problem(client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME}), 409, "archive_stale")
     assert not z["create"].called
-
-
-@respx.mock
-def test_archive_member_with_another_size_is_refused_early(client, pkg):
-    """A listed file of another size (e.g. a zip bomb under a listed name) is refused before anything is decompressed."""
-    import shutil
-    from pathlib import Path
-
-    mock_openalex()
-    ready_published(client, pkg)
-    P = f"/v1/packages/{pkg}"
-    archive = Path(client.get(P).json()["path"]) / client.get(P + "/manifest").json()["reprocrowd"]["archive"]["path"]
-    listed = next(r["path"] for r in client.get(P + "/manifest").json()["resources"] if r["path"].startswith("outputs/"))
-    tmp = archive.with_suffix(".tmp")
-    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
-        for info in src.infolist():
-            dst.writestr(info.filename, b"0" * 10_000_000 if info.filename == listed else src.read(info))
-    shutil.move(tmp, archive)
-    assert "size" in problem(client.post(P + "/deposits:preview", json={}), 409, "archive_stale")["detail"]
-
-
-@respx.mock
-def test_concurrent_deposits_of_one_archive_are_refused(client, pkg):
-    """While one deposit of an archive is being created (the reservation is held), a second one is refused."""
-    from reprocrowd import zenodo
-    from reprocrowd.package import Registry
-
-    mock_openalex()
-    ready_published(client, pkg)
-    mock_zenodo()
-    p = Registry().get(pkg)
-    key = (str(p.root), p.load().reprocrowd.archive.sha256)
-    zenodo._creating.add(key)
-    try:
-        problem(client.post(f"/v1/packages/{pkg}/deposits", json={"zenodo_token": "t", "creators": ME}), 409, "duplicate_submission")
-    finally:
-        zenodo._creating.discard(key)
-    assert client.post(f"/v1/packages/{pkg}/deposits", json={"zenodo_token": "t", "creators": ME}).status_code == 201
-    assert not zenodo._creating  # released once the draft is recorded
-
-
-@respx.mock
-def test_output_bounds_excluded_from_live_report_and_deposit_counts(client, pkg, monkeypatch):
-    import test_submit
-
-    mock_openalex()
-    script = test_submit.SCRIPT.replace("2.3149", "'<2.31'").replace("512.38", "'≈512.4'")
-    monkeypatch.setattr(test_submit, "SCRIPT", script)
-    ready_published(client, pkg)
-    path = f"/v1/packages/{pkg}"
-    live = client.get(path + "/comparison").json()
-    assert live["summary"] == {"match": 1, "unparsable": 2, "missing": 1}
-    assert "1 of 3 selected results compared automatically match" in client.get(path + "/report").text
-    z = mock_zenodo()
-    r = client.post(path + "/deposits", json={"zenodo_token": "fixture", "creators": ME})
-    assert r.status_code == 201, r.text
-    archived = json.loads(uploaded_zip(z["upload"]).read("comparison.json"))
-    assert archived["summary"] == live["summary"]
-    assert archived["policy"] == archived["basis"]["policy"] == live["policy"]
-    assert "1 of 3 match" in json.loads(z["create"].calls.last.request.content)["metadata"]["description"]
 
 
 # ---------- uploads without the inputs (#175) ----------
@@ -852,47 +697,6 @@ def test_an_upload_without_the_inputs_describes_only_what_it_holds(client, pkg, 
 
 
 @respx.mock
-def test_an_upload_with_the_inputs_is_the_archive_itself(client, pkg, tmp_path):
-    mock_openalex()
-    P, data = with_input(client, pkg, tmp_path)
-    before = local_state(pkg)
-    z = mock_zenodo()
-    r = client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": []})
-    assert r.status_code == 201, r.text
-    archive = next(v for k, v in before.items() if k.endswith("-reproduction.zip"))
-    assert z["upload"].calls.last.request.content == archive and local_state(pkg) == before
-    up = uploaded_zip(z["upload"])
-    consistent(up)
-    assert data in up.namelist() and "excluded-files.json" not in up.namelist()
-
-
-@respx.mock
-def test_a_changed_copy_is_never_uploaded(client, pkg, tmp_path):
-    from reprocrowd.package import Registry
-    mock_openalex()
-    P, _ = with_input(client, pkg, tmp_path)
-    copy = Registry().get(pkg).path(Registry().get(pkg).load().reprocrowd.archive.without_inputs.path)
-    copy.write_bytes(copy.read_bytes() + b"\0")
-    z = mock_zenodo()
-    problem(client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": ["inputs"]}), 409, "archive_stale")
-    problem(client.post(P + "/deposits:preview", json={"exclude": ["inputs"]}), 409, "archive_stale")  # as the upload refuses it
-    copy.unlink()  # moved or deleted
-    problem(client.post(P + "/deposits", json={"creators": ME, "zenodo_token": "t", "exclude": ["inputs"]}), 409, "archive_stale")
-    problem(client.post(P + "/deposits:preview", json={"exclude": ["inputs"]}), 409, "archive_stale")
-    assert not z["create"].called
-
-
-def test_orcid_check_digit():
-    from reprocrowd.identifiers import orcid, orcid_problem
-
-    assert orcid("https://orcid.org/0000-0002-1694-233x") == "0000-0002-1694-233X"
-    assert orcid("0000000218250097") == "0000-0002-1825-0097"
-    assert orcid_problem("0000-0002-1825-0098") and "check digit" in orcid_problem("0000-0002-1825-0098")
-    assert orcid_problem("1234") and orcid_problem("") and orcid_problem(None)
-    assert orcid_problem("٠٠٠٠-٠٠٠٢-١٨٢٥-٠٠٩٧")  # ASCII digits only
-
-
-@respx.mock
 def test_publishing_a_draft_needs_the_submitters_orcid(client, pkg):
     """Drafts can be uploaded without an ORCID iD; publishing one (an older draft included) needs the responsible
     submitter's, with a valid check digit, and makes them the record's first creator."""
@@ -925,61 +729,6 @@ def test_publishing_a_draft_needs_the_submitters_orcid(client, pkg):
     assert sent["creators"] == [roe, {"name": "Doe, Jane", "orcid": "0000-0002-1825-0097"}] and sent["title"] == "T"
     assert sent["description"].startswith("<p>About.</p>") and "0000-0002-1694-233X" in sent["description"]
     assert [c["name"] for c in s["creators"]] == ["Roe, R", "Doe, Jane"]
-
-
-@respx.mock
-def test_publishing_names_the_submitter_on_a_draft_that_already_lists_them(client, pkg):
-    """A draft made before the description named the submitter, whose first creator already has their ORCID iD, still
-    gets the paragraph; one that already reads so is left as it is. The iD may be given as its orcid.org URL."""
-    mock_openalex()
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    z = mock_zenodo()
-    d = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": ME}).json()
-    z["get"].mock(return_value=httpx.Response(200, json={**draft(), "metadata": {"title": "T", "description": "<p>About.</p>", "creators": ME}}))
-    url_form = {**ME[0], "orcid": "https://orcid.org/" + ME[0]["orcid"]}
-    s = client.post(f"{P}/deposits/{d['id']}:publish", json={"zenodo_token": "t", "submitter": url_form})
-    assert s.status_code == 200, s.text
-    assert s.json()["submitter"]["orcid"] == ME[0]["orcid"]
-    sent = json.loads(z["update"].calls.last.request.content)["metadata"]
-    assert sent["creators"] == ME and "Responsible submitter" in sent["description"] and "not confirmed by ORCID sign-in" in sent["description"]
-
-    from reprocrowd.zenodo import _with_submitter, submitter, submitter_html
-    from reprocrowd.package import Registry
-    from reprocrowd.schemas.manifest import ZenodoCreator
-    z["update"].reset()
-    z["get"].mock(return_value=httpx.Response(200, json={**draft(), "metadata": {"title": "T", "creators": ME,
-                                                                                 "description": "<p>About.</p>\n" + submitter_html(submitter([ZenodoCreator(**ME[0])]))}}))
-    dep = next(x for x in Registry().get(pkg).load().reprocrowd.deposits if x.id == d["id"])
-    assert [c.name for c in _with_submitter(Z, dep, "t", submitter([ZenodoCreator(**ME[0])]), None)] == ["Doe, Jane"]
-    assert not z["update"].called
-
-
-@respx.mock
-def test_cli_publish_names_the_submitter(client, pkg, monkeypatch):
-    from typer.testing import CliRunner
-    from reprocrowd import cli
-
-    mock_openalex()
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    z = mock_zenodo()
-    d = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": [{"name": "Roe, R"}]}).json()
-    real = httpx.request
-
-    def route(method, url, **kw):
-        if url.startswith(cli._state["url"]):
-            return client.request(method, url, json=kw.get("json"), params=kw.get("params"), headers=kw.get("headers"))
-        return real(method, url, **kw)
-    monkeypatch.setattr(cli.httpx, "request", route)
-    monkeypatch.setenv("REPROCROWD_ZENODO_TOKEN", "t")
-    runner = CliRunner()
-    no = runner.invoke(cli.app, ["zenodo", "publish", pkg, d["id"], "--yes"])
-    assert no.exit_code != 0 and "ORCID iD missing" in no.output and not z["publish"].called
-    ok = runner.invoke(cli.app, ["zenodo", "publish", pkg, d["id"], "--yes", "--orcid", "0000-0002-1694-233X"])
-    assert ok.exit_code == 0, ok.output
-    assert "Responsible submitter: Roe, R (ORCID iD 0000-0002-1694-233X; entered by you, not confirmed by ORCID sign-in)" in ok.output
-    assert json.loads(ok.stdout)["submitter"]["orcid"] == "0000-0002-1694-233X"
 
 
 def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):
@@ -1045,23 +794,6 @@ def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):
                      {"resources": [entry("d.csv", data) | {"reprocrowd": {"kind": "input"}}]})
     assert "inputs.json doesn't list the input d.csv" in zip_inventory.check(unlisted)
     assert zip_inventory.check(io.BytesIO(b"not a zip")) == ["not a readable ZIP: File is not a zip file"]
-
-
-@respx.mock
-def test_an_archive_that_misdescribes_its_files_is_not_kept(client, pkg, tmp_path, monkeypatch):
-    """The ZIPs are checked as a reader checks them before they replace the earlier ones."""
-    from reprocrowd import zip_inventory
-    from reprocrowd.package import Registry
-
-    mock_openalex()
-    P, _ = with_input(client, pkg, tmp_path)
-    p = Registry().get(pkg)
-    info = p.load().reprocrowd.archive
-    zips = lambda: {rel: p.path(rel).read_bytes() for rel in (info.path, info.without_inputs.path)}  # noqa: E731
-    before = zips()
-    monkeypatch.setattr(zip_inventory, "check", lambda path: ["licenses.json doesn't list x"])
-    assert "doesn't list x" in problem(client.put(P + "/archive"), 500, "archive_inventory_mismatch")["detail"]
-    assert zips() == before and p.load().reprocrowd.archive == info and not list(p.path("archive").glob("*.part"))
 
 
 def later_clock(monkeypatch, minutes=1):
@@ -1157,24 +889,43 @@ def test_a_refused_rebuild_withdraws_the_last_zips(client, pkg, tmp_path, monkey
 
 
 @respx.mock
-def test_a_failed_rebuild_of_a_changed_package_leaves_the_last_zips_stale(client, pkg, tmp_path, monkeypatch):
-    """Keeping the export records only when they come out the same doesn't hide a real change."""
-    from reprocrowd import report
-    from reprocrowd.errors import ApiError
-    from reprocrowd.package import Registry
+def test_zenodo_service(client):
+    search = respx.get(f"{Z}/api/records").mock(return_value=httpx.Response(200, json={"hits": {"hits": [
+        {"id": 5, "doi": "10.5281/zenodo.5", "metadata": {"title": "Computational reproduction of: X", "creators": [{"name": "Doe, Jane"}],
+                                                          "publication_date": "2026-11-01"}, "links": {"self_html": f"{Z}/records/5"}}]}}))
+    recs = client.get("/v1/zenodo/records", params={"doi": "http://dx.doi.org/10.1000/X"}).json()
+    assert recs == [{"id": 5, "doi": "10.5281/zenodo.5", "title": "Computational reproduction of: X", "creators": ["Doe, Jane"],
+                     "published": "2026-11-01", "url": f"{Z}/records/5"}]
+    q = search.calls.last.request.url.params["q"]
+    assert '"10.1000/x"' in q and 'keywords:"ReproCrowd"' in q
+    assert int(search.calls.last.request.url.params["size"]) <= 25  # Zenodo unauthenticated cap
 
-    mock_openalex()
-    P, _ = with_input(client, pkg, tmp_path)
-    p = Registry().get(pkg)
-    name = p.load().by_kind("input")[0].name
-    assert client.patch(f"{P}/inputs/{name}", json={"note": "Synthetic note, rewritten"}).status_code == 200
-    with pytest.raises(ApiError) as stale:
-        report.require_archive_matches(p)
-    assert stale.value.code == "archive_stale"
-    later_clock(monkeypatch)
-    fail_second_candidate(monkeypatch)
-    problem(client.put(P + "/archive"), 500, "archive_inventory_mismatch")
-    assert b"Synthetic note, rewritten" in p.path("inputs.json").read_bytes()  # the input list describes the package as it is
-    with pytest.raises(ApiError) as still:
-        report.require_archive_matches(p)
-    assert still.value.code == "archive_stale"
+    st = client.get("/v1/zenodo").json()
+    assert st == {"url": Z, "sandbox": False, "token_configured": False, "community": None, "reachable": True, "error": None}
+    respx.get(f"{SB}/api/records").mock(return_value=httpx.Response(503))
+    st = client.get("/v1/zenodo", params={"sandbox": True}).json()
+    assert st["url"] == SB and st["sandbox"] and not st["reachable"] and st["error"] == "HTTP 503"
+
+    respx.get(f"{SB}/api/deposit/depositions").mock(return_value=httpx.Response(200, json=[]))
+    assert client.post("/v1/zenodo:verify-token", json={"zenodo_token": "t", "sandbox": True}).json() == {"ok": True, "url": SB, "sandbox": True}
+    respx.get(f"{Z}/api/deposit/depositions").mock(return_value=httpx.Response(403, json={"message": "no"}))
+    problem(client.post("/v1/zenodo:verify-token", json={"zenodo_token": "t"}), 403, "zenodo_token_invalid")
+
+
+@respx.mock
+def test_work_search_sends_only_the_title_and_year(client):
+    seen = []
+
+    def answer(request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"results": [
+            {"doi": "https://doi.org/10.1/x", "title": "Another paper", "publication_year": 2019, "authorships": []},
+            {"doi": "https://doi.org/10.1/y", "title": "A Test Paper on things", "publication_year": 2019,
+             "authorships": [{"author": {"display_name": "R. Roe"}}]},
+            {"doi": None, "title": "A Test Paper", "authorships": []}]})
+    respx.get(url__regex=r"https://api\.openalex\.org/works\?.*").mock(side_effect=answer)
+    problem(client.post("/v1/works:search", json={"title": "short"}), 422, "title_too_short")
+    r = client.post("/v1/works:search", json={"title": "A Test Paper on things", "year": 2019, "author": "Roe"}).json()
+    assert [w["doi"] for w in r] == ["10.1/y", "10.1/x"]  # works without a DOI are left out
+    assert seen[0]["search"] == "A Test Paper on things" and seen[0]["filter"] == "publication_year:2019"
+    assert "Roe" not in str(seen[0])

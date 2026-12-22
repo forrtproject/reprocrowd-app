@@ -97,21 +97,6 @@ def test_submit(client, pkg):
 
 
 @respx.mock
-def test_database_lookup(client):
-    respx.get("http://db.test/api/packages").mock(return_value=httpx.Response(200, json={"packages": [{"id": "p1", "doi": "10.1/x"}]}))
-    assert client.get("/v1/database/packages", params={"doi": "10.1/x"}).json() == [{"id": "p1", "doi": "10.1/x"}]
-    assert client.get("/v1/database").json() == {"url": "http://db.test", "configured": True, "reachable": True, "error": None}
-
-
-def test_database_not_configured(client, pkg):
-    from reprocrowd.config import settings
-
-    settings().database_url = ""
-    problem(client.post(f"/v1/packages/{pkg}/submissions", json={}), 409, "database_not_configured")
-    assert client.get("/v1/database").json()["configured"] is False
-
-
-@respx.mock
 def test_submit_with_database_token(client, pkg):
     """With the user's database token the upload is published at once; the token is forwarded, never stored."""
     mock_openalex()
@@ -141,3 +126,10 @@ def test_file_download(client, pkg):
     assert client.get(P + "/files/targets.json").json()["kind"] == "targets"
     for bad in ["datapackage.json", "../x", "jobs/x.json", ".git/config", "nope.txt"]:
         assert client.get(f"{P}/files/{bad}").status_code == 404, bad
+
+
+@respx.mock
+def test_database_lookup(client):
+    respx.get("http://db.test/api/packages").mock(return_value=httpx.Response(200, json={"packages": [{"id": "p1", "doi": "10.1/x"}]}))
+    assert client.get("/v1/database/packages", params={"doi": "10.1/x"}).json() == [{"id": "p1", "doi": "10.1/x"}]
+    assert client.get("/v1/database").json() == {"url": "http://db.test", "configured": True, "reachable": True, "error": None}

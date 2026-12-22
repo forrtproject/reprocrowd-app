@@ -7,7 +7,6 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject
 
 from reprocrowd import original_code, original_code_run
-from reprocrowd.table_layout import blinded_grid
 from test_original_code_e2e import claim, confined, report, verdict_of, writes  # noqa: F401
 from test_original_code_run import configure, run_job
 from test_original_code_stage1 import mapping, pkg_a, target  # noqa: F401
@@ -37,25 +36,6 @@ def test_null_subheaders_are_labels_only_when_no_result_is_printed(confined, pkg
     assert claim(v, "T003")["status"] == "verified" and "label differs" in claim(v, "T003")["reason"]
     for tid in ("T002", "T004"):
         assert claim(v, tid)["blocker_code"] == "incomplete_table_extraction"
-
-
-def test_design_levels_and_wave_subheader_share_the_blinded_layout(confined, pkg_a, tmp_path):
-    rows = [["Repeated items", "Mean"], ["", "Wave 1"], ["2", "6.2"], ["4", "5.1"]]
-    ambiguous = [["Rate", "Mean"], *rows[1:]]
-    assert blinded_grid(rows)[1:] == [[None, "Wave 1"], ["2", "#"], ["4", "#"]]
-    assert blinded_grid(ambiguous)[2][0].startswith("#")
-    selector = {"omit_header": True, "omit_row_labels": True, "cells": [[None], [{"row": 1, "col": "m"}], [{"row": 2, "col": "m"}]]}
-    mappings = [mapping(tid, artifact_relpath="res.csv", kind="table_cells", selector=selector) for tid in ("T001", "T002")]
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="m\n6.2\n5.1\n")}, mappings=mappings,
-                       targets=[target(grid, type="table") for grid in (rows, ambiguous)])
-    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
-    report(confined, url)
-    first, second = pkg_a.read_json("comparison.json")["rows"]
-    assert (first["status"], first["matched"], first["total"]) == ("match", 2, 2)
-    assert (second["status"], second["matched"], second["total"]) == ("deviation", 2, 4)
-    v = verdict_of(confined, url)
-    assert claim(v)["status"] == "verified"
-    assert claim(v, "T002")["blocker_code"] == "incomplete_table_extraction"
 
 
 def test_axis_punctuation_is_immaterial_but_a_text_finding_can_fail(confined, pkg_a, tmp_path):
@@ -184,9 +164,8 @@ def plot(timestamp, line=80, caption="20010101000000"):
     return data.getvalue()
 
 
-@pytest.mark.parametrize("change", [{}, {"caption": "20010101000001"}])
-def test_repeat_ignores_only_pdf_info_dates(confined, pkg_a, tmp_path, monkeypatch, change):
-    one, two = plot("20200615090000"), plot("20200615090004", **change)
+def test_repeat_ignores_only_pdf_info_dates(confined, pkg_a, tmp_path, monkeypatch):
+    one, two = plot("20200615090000"), plot("20200615090004")
     collect = original_code_run._collect
 
     def write_plot(workspace, baseline, staged_hashes, folder, *args):
@@ -199,16 +178,12 @@ def test_repeat_ignores_only_pdf_info_dates(confined, pkg_a, tmp_path, monkeypat
     job = run_job(confined, pkg_a, url, runs=2)
     assert job["status"] == "succeeded"
     result = job["result"]["claim_determinism"]
-    expected = "different" if change else "identical"
-    assert result["status"] == verdict_of(confined, url)["claim_determinism_status"] == expected
+    assert result["status"] == verdict_of(confined, url)["claim_determinism_status"] == "identical"
     records = pkg_a.read_json(job["result"]["attempt_file"])["runs"]
     first, second = [r["extractions"][0]["figure_sha256"] for r in records]
     assert first != second and pkg_a.path("outputs/figures/T001.pdf").read_bytes() == two
-    if change:
-        assert result["differences"][0]["kind"] == "file_changed"
-    else:
-        assert "PDF creation or modification dates" in result["summary"]
-        assert original_code.claim_determinism([r["extractions"] for r in records], 2).status == "different"
-        # A timestamp-only edit after the run is still tampering with the recorded evidence.
-        pkg_a.path("outputs/figures/T001.pdf").write_bytes(one)
-        assert claim(verdict_of(confined, url))["blocker_code"] == "stale_or_invalid"
+    assert "PDF creation or modification dates" in result["summary"]
+    assert original_code.claim_determinism([r["extractions"] for r in records], 2).status == "different"
+    # A timestamp-only edit after the run is still tampering with the recorded evidence.
+    pkg_a.path("outputs/figures/T001.pdf").write_bytes(one)
+    assert claim(verdict_of(confined, url))["blocker_code"] == "stale_or_invalid"

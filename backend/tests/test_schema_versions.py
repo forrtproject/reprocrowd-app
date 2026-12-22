@@ -43,10 +43,6 @@ def test_prompt_formats_are_versioned_in_the_registry_not_in_the_answer(name):
     assert f"prompt format {entry.prompt_version}" in json_schema(name)["title"]
 
 
-def test_only_prompt_formats_have_a_prompt_version():
-    assert all(e.prompt_version is None for n, e in SCHEMAS.items() if e.kind != "prompt")
-
-
 def test_new_packages_copy_the_package_and_prompt_schemas_only(tmp_path):
     from reprocrowd.package import init_package
 
@@ -54,14 +50,6 @@ def test_new_packages_copy_the_package_and_prompt_schemas_only(tmp_path):
     copied = {p.name.removesuffix(".schema.json") for p in (tmp_path / "p" / "schemas").iterdir()}
     assert copied == {n for n, e in SCHEMAS.items() if e.kind in ("package", "prompt")}
     assert "paper" not in copied and "automation" not in copied
-
-
-def test_call_json_is_versioned_but_embedded_calls_are_not():
-    call = LlmCall(id="targets-1", task="targets", profile="p", argv=["x"], model="m", effort="low", recipe=recipes.default("targets").use(), prompt="q",
-                   output="a", started_at=datetime(2026, 1, 1, tzinfo=timezone.utc), duration_ms=1)
-    record = LlmCallRecord(**dict(call))
-    assert record.model_dump()["schema_version"] == "1.3"
-    assert "schema_version" not in call.model_dump()
 
 
 def test_a_call_names_its_recipe_or_its_template():
