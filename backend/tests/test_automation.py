@@ -1234,20 +1234,23 @@ def test_a_pass_compares_figures_only_when_asked_and_never_fails_for_it(client, 
 
     monkeypatch.setattr(figures, "crop_all", lambda pkg, **kw: [])
 
-    def run(name, **options):
-        url = new_package(client, tmp_path, name)
-        post(client, url, action="start", mode="review_targets", allow_execution=True, **options)
-        settle(client, url)
-        assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
-        post(client, url, action="resume", allow_execution=True)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets", allow_execution=True)
+    settle(client, url)
+    assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
+
+    def run(action="start", **options):
+        post(client, url, action=action, allow_execution=True, **options)
         s = settle(client, url)
         assert s["status"] == "completed" and s["outcome"]["report"], s
         return [w for w in s["warnings"] if "compared" in w]
 
-    assert "codex exec" in run("no-images", compare_figures=True)[0]  # the test profile isn't a Codex one
+    with monkeypatch.context() as patch:
+        patch.setattr(figure_check, "compare", compare)
+        assert run("resume") == [] and asked == []
+    assert "codex exec" in run(compare_figures=True)[0]  # the test profile isn't a Codex one
     monkeypatch.setattr(figure_check, "compare", compare)
-    assert run("off") == [] and asked == []
-    assert run("on", compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == [None]
+    assert run(compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == [None]
 
 
 @pytest.mark.parametrize("track", ["recreation", "original_code"])
