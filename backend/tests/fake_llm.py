@@ -23,6 +23,9 @@ if mode == "garbage":
 
 elif "Find the numbers that report **the same result**" in prompt:
     out = {"groups": []} if mode != "badschema" else {"groups": "none"}
+elif "Name the paper's **main claims**" in prompt:
+    sentence, target = re.search(r"^(S\d+): ", prompt, re.M), re.search(r"^(T\d+): ", prompt, re.M)
+    out = {"claims": [{"quotes": [sentence[1]], "direct": [target[1]] if target else [], "context": [], "not_extracted": []}] if sentence else []} if mode != "badschema" else {"claims": "none"}
 elif "List the SETTINGS of the analysis steps" in prompt:
     steps = re.findall(r"^- (A\d+) \(", prompt, re.M)
     out = {"settings": [{"steps": steps[-1:], "aspect": "test", "question": "One- or two-sided?", "status": "open", "options": ["two-sided", "one-sided"], "targets": []}]} if mode != "badschema" else {"settings": "none"}
