@@ -71,6 +71,11 @@ td.id{font-weight:600;white-space:nowrap;width:3.5rem}
 td .raw{display:block;color:var(--faint);font-size:.8em}
 td .why{display:block;color:var(--muted);font-size:.85em;font-weight:400;white-space:normal;margin-top:.1rem}
 tr.attn td{background:#fcfbf8}
+tr.finding td{font-weight:600;border-bottom:0;padding-bottom:.15rem}
+tr.in-1>td:nth-child(2){padding-left:1.1rem}
+tr.in-2>td:nth-child(2){padding-left:2.2rem}
+tr.in-3>td:nth-child(2){padding-left:3.3rem}
+tr.in-4>td:nth-child(2){padding-left:4.4rem}
 details{margin:.25rem 0}
 summary{cursor:pointer;color:#2a5288;font:.82rem/1.5 var(--sans)}
 summary::marker{color:var(--faint)}
