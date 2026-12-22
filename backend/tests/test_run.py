@@ -635,4 +635,11 @@ json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('out
     assert seen == ["custom-run-context", "custom-run-context"]
 
 
-
+def test_a_regenerated_prompt_lists_links_between_new_targets(client, pkg):
+    root = package_with_targets(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    assert client.put(url + "/script", json={"template": "python"}).status_code == 200
+    ids = [client.post(url + "/targets", json={"type": "number", "description": "Share", "expected": "48.2", "refs": REF}).json()["id"] for _ in range(2)]
+    assert client.post(url + "/same-results/decisions", json={"action": "same", "members": ids}).status_code == 200
+    assert client.put(url + "/script", json={"template": "python"}).status_code == 200
+    assert f"- {ids[0]} = {ids[1]}\n" in (root / "AGENT_PROMPT.md").read_text(encoding="utf-8")

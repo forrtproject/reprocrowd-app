@@ -376,15 +376,25 @@ def decide(pkg: Package, action: Action, members: Sequence[str], others: Sequenc
 # ---------- what planning and coding use ----------
 
 
-def computed_once(pkg: Package) -> list[list[ResultRef]]:
+def computed_once(pkg: Package, targets: Sequence[Target] | None = None) -> list[list[ResultRef]]:
     """The groups of numbers that one computation gives. Only which numbers: neither the values nor whether they agree, and in the order
-    of the targets, so nothing tells a blinded agent which printing the paper is right about."""
+    of the targets, so nothing tells a blinded agent which printing the paper is right about. ``targets``: the frozen ones; a number of
+    a target that has changed since, or isn't one of them, is left out."""
     try:
-        f, _, slots, digests = _read(pkg)
+        f, current, slots, digests = _read(pkg)
     except (ApiError, OSError, ValueError) as e:
         log.warning("%s: the links between results are not used (%s)", pkg.id, e)
         return []
+    if targets is not None:
+        unchanged = {t.id for t in targets} & {t.id for t in current if t in targets}
+        slots = {k: s for k, s in slots.items() if s.ref.target in unchanged}
     order = {k: n for n, k in enumerate(slots)}
     clusters = _linked(f, _current(f, digests, slots), slots)
     groups = {id(c): sorted(c, key=order.__getitem__) for c in clusters.of.values() if len(c) > 1}
     return [[slots[k].ref for k in keys] for keys in sorted(groups.values(), key=lambda keys: order[keys[0]])]
+
+
+def number_groups(pkg: Package) -> dict[str, list[str]]:
+    """Number target -> the number targets that one computation gives, itself included, for targets linked to another one."""
+    groups = [[m.target for m in g if m.row is None] for g in computed_once(pkg)]
+    return {t: ids for ids in groups if len(ids) > 1 for t in ids}

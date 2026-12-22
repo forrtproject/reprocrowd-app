@@ -7,11 +7,12 @@ import re
 import pytest
 from typer.testing import CliRunner
 
-from reprocrowd import blinding, cli, extractions, files, llm, recipes, same_results, versions
+from reprocrowd import blinding, cli, curation, extractions, files, llm, recipes, same_results, scripts, versions
 from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.printed_results import Reading, Slot, _find, shifted, table_slots, value_cells
-from reprocrowd.schemas.curation import Target
+from reprocrowd.recipes import extract
+from reprocrowd.schemas.curation import ActionLlmItem, Target
 from reprocrowd.schemas.document import Document
 from reprocrowd.schemas.manifest import ExtractionMeta
 from reprocrowd.schemas.common import now
@@ -272,3 +273,45 @@ def test_the_library(ws, tmp_path, monkeypatch):  # noqa: F811
     assert handle.find_same_results().linked == []
     assert handle.decide_same_results("same", ["T001", "T002"]).linked == handle.same_results().linked != []
     assert handle.same_results().linked[0].agreement == "conflict"
+
+
+def test_the_agent_learns_which_numbers_belong_together_and_nothing_about_their_values(pkg, monkeypatch):
+    cur = Curation(pkg, "targets")
+    cur.patch("T003", {"expected": "9.8"})  # contradicts the other printings
+    answers(monkeypatch, [ABOVE, YOUNG, ("maybe", "unsure", ["T004", "T002"])])
+    same_results.find(pkg)
+    lines = scripts._same_results(pkg)
+    assert lines == ["T001 = T003 = T005 row 3 column 4", "T002 = T005 row 2 column 4"]
+    layout = next(t for t in blinding.BlindView(pkg).blind_targets()["results"] if t["id"] == "T005")["table_layout"]
+    assert layout[3][4] is None and layout[2][4] is None  # the places are those of the blinded table
+    prompt = scripts.agent_prompt(pkg, next(iter(scripts.templates().values())))
+    assert all(f"- {line}\n" in prompt for line in lines)
+    assert not any(v in prompt for v in ("8.9", "9.8", "8.95", "4.47", "conflict", "Mean change"))
+    curation.freeze_targets(pkg)
+    cur.patch("T001", {"expected": "9.0"})  # the frozen target isn't the current one any more
+    assert scripts._same_results(pkg) == ["T002 = T005 row 2 column 4", "T003 = T005 row 3 column 4"]
+
+
+def test_one_step_produces_all_targets_of_a_result(pkg, monkeypatch):
+    answers(monkeypatch, [ABOVE, YOUNG])
+    same_results.find(pkg)
+    listing = Curation(pkg, "actions")._targets_listing()
+    assert "- T003 (number): Mean change above 3 years (same result as T001: the same step produces both)" in listing and listing.count("same result") == 1
+
+    call = _make_call(pkg.root, "actions", "p", "{}", recipe=recipes.default("actions").use())
+    steps = [ActionLlmItem(key=k, kind="analysis", summary=k, refs=["sec2.p1.s2"], produces=[]) for k in ("A1", "A2")]
+    result = extract.Extracted(recipes.default("actions"), call, {}, [extract.Candidate(s.model_dump(), s) for s in steps])
+    asked = []
+
+    def link(pkg, task, prompt, **kwargs):
+        asked.append(prompt)
+        return call.model_copy(update={"output": json.dumps({"links": {"A1": ["T001", "T004"], "A2": ["T002", "T005"]}})})
+    monkeypatch.setattr(llm, "run", link)
+    linked = curation.link_actions_to_targets(pkg, "ex-x", result, same_results._targets(pkg))
+    assert [c.item.produces for c in linked.candidates] == [["T001", "T003", "T004"], ["T002", "T005"]] and "- T003 " not in asked[0]
+    steps[1].produces.append("T003")  # the model had already given one of them to a step
+    linked = curation.link_actions_to_targets(pkg, "ex-x", result, same_results._targets(pkg))
+    assert [c.item.produces for c in linked.candidates] == [["T004"], ["T003", "T001", "T002", "T005"]] and "- T001 " not in asked[1]
+    steps[0].produces.append("T001")  # and the other one to another step
+    linked = curation.link_actions_to_targets(pkg, "ex-x", result, same_results._targets(pkg))
+    assert [c.item.produces for c in linked.candidates] == [["T001", "T003", "T004"], ["T002", "T005"]]
