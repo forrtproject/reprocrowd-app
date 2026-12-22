@@ -31,7 +31,7 @@ from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import attempts, attestations, automation, evidence, extractor, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
+from .. import attempts, attestations, automation, evidence, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
@@ -1274,7 +1274,24 @@ def put_verdict_review(pkg: Pkg, body: M.VerdictReviewCreate):
     return attestations.endorse(pkg, expected=body.expected, reviewed_by=body.reviewed_by)
 
 
-# ---------- figure attestations (before the figure crops: …/figures/attestations is not a crop) ----------
+# ---------- figure comparisons and attestations (before the routes that take a target id) ----------
+
+
+@api.get("/packages/{pkg}/figures/comparison", tags=["report"], response_model=figure_check.FigureComparisons,
+         summary="Read the saved advisory figure comparisons",
+         description="Marks each result stale if the target or either image is gone, either image changed, or the prompt or answer format changed.", responses=errors("package_invalid"))
+def get_figure_comparison(pkg: Pkg):
+    return figure_check.load(pkg)
+
+
+@api.post("/packages/{pkg}/figures/comparison", tags=["report"], response_model=figure_check.FigureComparisons,
+          summary="Ask a model to compare reproduced figures with the originals",
+          description="Sends one pair of images per enabled figure that needs a check. Requires a profile that runs `codex exec`. "
+                      "Returns saved results and reasons for skipped figures. The advice stays local and changes no attestation, verdict or report.",
+          responses=errors("comparison_missing", "unknown_profile", "images_unsupported", "job_running", "automation_running",
+                           "llm_call_cancelled", "package_invalid"))
+def post_figure_comparison(pkg: Pkg, body: M.FigureComparisonRequest = Body(default_factory=M.FigureComparisonRequest)):
+    return figure_check.compare(pkg, profile=body.llm_profile, model=body.llm_model, only=body.targets)
 
 
 @api.get("/packages/{pkg}/figures/attestations", tags=["original-code"], response_model=AttestationsFile, summary="Reviews of the Computational verdict and individual figures",

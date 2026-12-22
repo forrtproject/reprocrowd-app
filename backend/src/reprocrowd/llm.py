@@ -29,7 +29,7 @@ from typing import Any
 from . import providers, sandbox, recreation, staging, vetted_models
 from . import childenv
 from .config import ISOLATION_ENV, LlmProfile, expand_argv, isolate_argv, resolve_effort, resolve_model, settings
-from .errors import ApiError
+from .errors import ApiError, conflict
 from .package import Package, atomic_write, dump_json
 from .schemas import json_schema
 from .schemas.common import LlmCall, LlmCallRecord, RecipeUse, now
@@ -44,6 +44,16 @@ def profile(name: str | None) -> tuple[str, LlmProfile]:
     if p is None:
         raise ApiError(400, "unknown_profile", f"no LLM profile {name!r}; configured: {', '.join(cfg.llm_profiles)}")
     return name, p
+
+
+def takes_images(profile_name: str | None) -> bool:
+    argv = profile(profile_name)[1].argv
+    return childenv.cli_name(argv) == "codex" and argv[1:2] == ["exec"]
+
+
+def require_images(profile_name: str | None) -> None:
+    if not takes_images(profile_name):
+        raise conflict("images_unsupported", "This profile cannot take images. Choose a profile that runs codex exec.")
 
 
 def _has_flag(argv: list[str], flag: str) -> bool:
@@ -177,10 +187,12 @@ def _no_tools(argv: list[str]) -> tuple[list[str], dict[str, str]]:
 
 def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, instructions: str, template: str | None = None, recipe: RecipeUse | None = None,
         read_files: bool = False, schema: str | None = None, model: str | None = None, cwd: Path | None = None, cancel: Event | None = None,
-        boundary: recreation.Access | None = None, no_tools: bool = False) -> LlmCall:
+        boundary: recreation.Access | None = None, no_tools: bool = False, images: list[Path] | None = None) -> LlmCall:
     """``recipe``: for targets and actions; the other tasks say whether their ``template`` was the default or a custom one.
     ``cwd``: where the CLI starts; default the package folder, or, where no OS sandbox can mask a Track B project, a
     staged copy of its permitted files and selected inputs (removed afterwards; nothing is copied back)."""
+    if images:
+        require_images(profile_name)
     effective_boundary = boundary if boundary is not None else recreation.access(pkg)  # once: the staging decision and the enforced boundary are the same
     if cwd is None and effective_boundary.backend == "staged":
         _, _, argv, _ = command(profile_name, read_files=False if no_tools else read_files, schema=schema, model=model)
@@ -192,11 +204,11 @@ def run(pkg: Package, task: str, prompt: str, *, profile_name: str | None, instr
         try:
             return _run(pkg.root, task, prompt, profile_name=profile_name, template=template, recipe=recipe, instructions=instructions,
                         read_files=read_files, schema=schema, model=model, cwd=stage.root, cancel=cancel, workspace="staged",
-                        boundary=effective_boundary, no_tools=no_tools)
+                        boundary=effective_boundary, no_tools=no_tools, images=images)
         finally:
             staging.cleanup(stage)
     return _run(pkg.root, task, prompt, profile_name=profile_name, template=template, recipe=recipe, instructions=instructions, read_files=read_files,
-                schema=schema, model=model, cwd=cwd or pkg.root, cancel=cancel, boundary=effective_boundary, no_tools=no_tools)
+                schema=schema, model=model, cwd=cwd or pkg.root, cancel=cancel, boundary=effective_boundary, no_tools=no_tools, images=images)
 
 
 def run_outside(root: Path, task: str, prompt: str, *, profile_name: str | None, instructions: str, template: str | None = None,
@@ -211,9 +223,12 @@ def run_outside(root: Path, task: str, prompt: str, *, profile_name: str | None,
 
 def _run(root: Path, task: str, prompt: str, *, profile_name: str | None, template: str | None, recipe: RecipeUse | None, instructions: str, read_files: bool,
          schema: str | None, model: str | None, cwd: Path, cancel: Event | None, workspace: str | None = None,
-         boundary: recreation.Access, no_tools: bool = False) -> LlmCall:
+         boundary: recreation.Access, no_tools: bool = False, images: list[Path] | None = None) -> LlmCall:
     """``root``: the folder whose llm-calls/ gets the record; ``cwd``: where the CLI starts."""
     name, p, argv, structured = command(profile_name, read_files=False if no_tools else read_files, schema=schema, model=model)
+    if images:
+        # Codex accepts several values after -i. Keep the other flags between the images and any positional arguments.
+        argv[2:2] = [arg for path in images for arg in ("-i", str(path))]
     extra_env: dict[str, str] = {}
     if no_tools:
         argv, extra_env = _no_tools(argv)

@@ -763,9 +763,24 @@ class _FiguresGroup(typer.core.TyperGroup):
         return super().parse_args(ctx, ["get", *args] if args and args[0] not in self.commands and args[0] != "--help" else args)
 
 
-fig = typer.Typer(help="Original figures, and how people judge the reproduced ones. `rc figures PKG [TARGET]` gets the originals.", cls=_FiguresGroup,
+fig = typer.Typer(help="Original figures, advisory comparisons and human reviews. `rc figures PKG [TARGET]` gets the originals.", cls=_FiguresGroup,
                   no_args_is_help=True)
 app.add_typer(fig, name="figures")
+
+
+@fig.command("compare")
+def figures_compare(pkg: str, target: Optional[list[str]] = typer.Argument(None, help="figure target ids, by default all enabled figures"),
+                    profile: Optional[str] = typer.Option(None, help="LLM profile that runs codex exec"),
+                    model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Ask a model to compare reproduced figures with the originals. The advice stays local."""
+    body = {"llm_profile": profile, "llm_model": model, "targets": target or None}
+    out(call("POST", f"/packages/{pkg}/figures/comparison", body, timeout=LLM_TIMEOUT))
+
+
+@fig.command("comparison")
+def figures_comparison(pkg: str):
+    """Show the saved figure comparisons and whether each is stale."""
+    out(call("GET", f"/packages/{pkg}/figures/comparison"))
 
 
 @fig.command("attest")

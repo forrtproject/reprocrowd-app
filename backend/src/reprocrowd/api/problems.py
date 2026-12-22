@@ -67,6 +67,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "unknown_ids": (422, "Ids are not in the extraction"),
     # LLM calls
     "unknown_profile": (400, "No LLM profile with this name is configured"),
+    "images_unsupported": (409, "The selected LLM profile cannot take images"),
     "unknown_recipe": (400, "No extraction recipe with this name is registered for this task"),
     "model_missing": (409, "Neither the profile nor the request names a model; runs never use a CLI's default model"),
     "model_not_passed": (409, "The profile's command line has no {model} placeholder, so the CLI would use its own default"),
@@ -120,6 +121,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "first_attempt": (409, "The first attempt has no rationale: it is what the paper's description gave"),
     "package_invalid": (409, "The package doesn't validate"),
     "report_missing": (409, "Create the report first"),
+    "comparison_missing": (409, "Create a report with a comparison first"),
     "archive_missing": (409, "Create the archive first"),
     # figure crops
     "not_a_figure_target": (422, "Crops are made for figure targets"),

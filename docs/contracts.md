@@ -385,6 +385,12 @@ Delimited cells preserve numeric-looking category codes as text. A decimal that 
 
 The verdict checks each successful extraction’s copy flag against the hashes of the files staged at launch, including approved repairs and enabled translations. Quarantined outputs and unpacked archive containers do not count as staged files. A conflicting flag makes the run record invalid. Several targets can share one output file, whose bytes are checked once per verdict. Each new request checks the files again.
 
+### Comparing figures with a model
+
+On either track, `rc figures compare PKG [TARGET...]` asks a model to compare the data shown in each enabled figure with its original, ignoring styling. It requires a recorded comparison and a profile that runs `codex exec`. Each call sends two temporary PNGs, the published figure or page first and the reproduction second. Missing images, unsupported formats, unreadable files and failed answers are skipped with a reason. Each success is saved immediately, so cancelling keeps earlier answers.
+
+`rc figures comparison PKG` reads the local advice in `jobs/figures/comparison.json`. A result is stale if the figure is gone or either image, the prompt or the answer format has changed. A repeat check reuses current results. The advice stays out of the manifest, report and shared ZIP. It never changes the recorded comparison, a person's attestation or the verdict. A person still has to review the figures.
+
 ### Computational verdict (`reprocrowd-verdict/4`)
 
 `GET …/verdict` computes it; `PUT …/report` also writes `verdict.json`. It always compares with `reprocrowd-compare/11`, rounding as reported and tolerance 0, whatever the report's settings, and takes provenance only from the backend's run and patch records. Each claim stops at the first tier that applies:
