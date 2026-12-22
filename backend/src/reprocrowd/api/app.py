@@ -894,14 +894,15 @@ def get_main_claims(pkg: Pkg):
 
 @api.post("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="Ask a model for the paper's main claims",
           description="One call. Replaces the last search and keeps what a person added, corrected or removed.",
-          responses=errors("no_cited_targets", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+          responses=errors("no_cited_targets", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
 def post_main_claims(pkg: Pkg, body: M.MainClaimsFind = Body(default_factory=M.MainClaimsFind)):
     return main_claims.find(pkg, profile=body.llm_profile, model=body.llm_model)
 
 
-@api.post("/packages/{pkg}/main-claims/items", tags=["targets"], response_model=main_claims.MainClaims, summary="Add a main claim by hand",
+@api.post("/packages/{pkg}/main-claims/items", tags=["targets"], response_model=main_claims.MainClaims, summary="Add a main claim by hand", status_code=201,
           responses=errors("not_found", "request_invalid", "package_invalid"))
-def post_main_claim(pkg: Pkg, body: M.MainClaimContent):
+def post_main_claim(pkg: Pkg, body: M.MainClaimContent, response: Response):
+    created(response, f"/v1/packages/{pkg.id}/main-claims")  # the new one is among them; there is no resource for a single claim
     return main_claims.add(pkg, body.quotes, body.direct, body.context, body.not_extracted)
 
 
