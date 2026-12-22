@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/step-settings-llm-output.schema.json",
+  "title": "StepSettingsLlmOutput (output of the prompt that finds the settings of each analysis step; prompt format 1)",
+  "$defs": {
+    "StepSettingLlmItem": {
+      "properties": {
+        "steps": {
+          "description": "ids of the steps that this decision belongs to",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        },
+        "aspect": {
+          "enum": [
+            "sample",
+            "missing_data",
+            "coding",
+            "groups",
+            "measure",
+            "test",
+            "interval",
+            "model",
+            "multiple_testing",
+            "other"
+          ],
+          "title": "Aspect",
+          "type": "string"
+        },
+        "question": {
+          "description": "the decision, as a question",
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "stated",
+            "data",
+            "open"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "stated, data: what is settled; open: null",
+          "title": "Value"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "stated: the id of the passage",
+          "title": "Ref"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "stated: the shortest exact words that settle it, copied character for character",
+          "title": "Quote"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "open: what the paper leaves open and why it matters; data: which file and column settle it",
+          "title": "Detail"
+        },
+        "options": {
+          "description": "open: 2 to 4 plausible choices, the most plausible first",
+          "items": {
+            "type": "string"
+          },
+          "title": "Options",
+          "type": "array"
+        },
+        "targets": {
+          "description": "ids of the targets that depend on it",
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "steps",
+        "aspect",
+        "question",
+        "status"
+      ],
+      "title": "StepSettingLlmItem",
+      "type": "object"
+    }
+  },
+  "description": "Output format of the prompt that finds the settings of each analysis step.",
+  "properties": {
+    "settings": {
+      "items": {
+        "$ref": "#/$defs/StepSettingLlmItem"
+      },
+      "title": "Settings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "settings"
+  ],
+  "type": "object"
+}

@@ -35,7 +35,8 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 from pydantic import BaseModel, ValidationError
 
 from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, figure_check, fulltexts, inputs,
-               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, papers, recipes, report, run, same_results, scripts, usage,
+               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, papers, recipes, report, run, same_results, scripts,
+               step_settings, usage,
                validation, verdict, versions)
 from .config import Settings
 from .errors import ApiError, invalid, not_found, request_errors
@@ -509,6 +510,32 @@ class PackageHandle:
     def main_claims(self) -> main_claims.MainClaims:
         """The paper's main claims as they hold for the current text and targets."""
         return main_claims.load(self._pkg)
+
+    @_changes
+    def find_step_settings(self, *, profile: str | None = None, model: str | None = None) -> step_settings.StepSettings:
+        """Ask a model which decisions each analysis step needs and whether the paper settles them, with the paper's results hidden
+        from it. Keeps what a person decided."""
+        return step_settings.find(self._pkg, profile=profile, model=model)
+
+    @_reads
+    def step_settings(self) -> step_settings.StepSettings:
+        """The settings of the current analysis steps, each unambiguous, unspecified or assumed, and what the current code assumes."""
+        return step_settings.load(self._pkg)
+
+    @_changes
+    def add_step_setting(self, **fields: Any) -> step_settings.StepSettings:
+        """Add a setting by hand. ``fields`` are those of ``schemas.step_settings.SettingFields``, without ``chosen_by``."""
+        return step_settings.add(self._pkg, fields)
+
+    @_changes
+    def edit_step_setting(self, id: str, *, removed: bool | None = None, **changes: Any) -> step_settings.StepSettings:
+        """Correct a setting, choose its ``value``, or take it out with ``removed=True``. The model's own version is kept."""
+        return step_settings.edit(self._pkg, id, changes, removed=removed)
+
+    @_changes
+    def reset_step_setting(self, id: str) -> step_settings.StepSettings:
+        """Forget what a person changed in a setting. One that a person added is deleted."""
+        return step_settings.reset(self._pkg, id)
 
     @_changes
     def freeze_targets(self) -> ResultsSchema:

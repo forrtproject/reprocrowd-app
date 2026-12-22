@@ -19,7 +19,7 @@ from pydantic import Field, ValidationError
 
 from . import llm, recipes, same_results, versions
 from .curation import Curation, canonical_sha256
-from .errors import conflict, invalid, not_found, pydantic_errors
+from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, backmatter_sections, item_text
 from .package import Package, atomic_write, dump_json
 from .printed_results import value_cells
@@ -80,7 +80,7 @@ class MainClaims(Model):
     claims: list[MainClaim] = Field(description="most important first; claims that a person added come last")
     removed: list[RemovedMainClaim] = Field(description="what a person said isn't a main claim")
     search: ClaimsSearch | None = Field(description="the last search; null: none yet")
-    stale: bool = Field(description="search again: targets or quoted sentences changed since, or the recipe is another one")
+    stale: bool = Field(description="search again: targets or quoted sentences changed or are gone since, or the recipe is another one")
     changed_targets: list[str] = Field(description="targets that are new or changed since the last search; the model's links to them aren't used")
 
 
@@ -206,6 +206,14 @@ def _load(pkg: Package) -> MainClaimsFile:
         raise conflict("package_invalid", f"{FILE} can't be read; correct or remove it") from e
 
 
+def citing(pkg: Package, extraction: str) -> list[str]:
+    """The claims of a person's that quote this extraction. The model's can be found again."""
+    try:
+        return [f"main claim {p.id}" for p in _load(pkg).person if any(q.extraction == extraction for q in p.quotes)]
+    except ApiError:
+        return [f"{FILE} (unreadable)"]
+
+
 def _save(pkg: Package, f: MainClaimsFile) -> None:
     atomic_write(pkg.path(FILE), dump_json(f))
 
@@ -283,7 +291,7 @@ def _view(pkg: Package, f: MainClaimsFile, targets: list[Target]) -> MainClaims:
     for i, c in found:
         if now_ := _current(c, passages, by_id, unchanged):
             claims.append((order[i], show.claim(i, now_, by_person=False)))
-        lost |= now_ is None or len(now_.quotes) < len(c.quotes)
+        lost |= now_ is None or len(now_.quotes) < len(c.quotes) or any(e.target not in by_id for e in [*c.direct, *c.context])
     for n, p in enumerate(f.person):
         if now_ := _current(p, passages, by_id, set(by_id)):
             claims.append((place.get(p.id, len(order) + n), show.claim(p.id, now_, by_person=True, corrected=p.replaces is not None)))

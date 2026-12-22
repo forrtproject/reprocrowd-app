@@ -188,6 +188,30 @@ assert.equal(adviceHtml(undefined), '');
 const advice = adviceHtml({ target: 'T001', judgement: 'differs', differences: ['<b>Panel B</b> has fewer points'], confidence: 'low', summary: 'One panel differs.', model: 'm', stale: true });
 for (const part of ['AI advice: differs', 'Out of date', '&lt;b&gt;Panel B', "doesn't count as a match"]) assert.ok(advice.includes(part), part);
 assert.ok(!adviceHtml({ target: 'T001', judgement: 'looks_same', differences: [], confidence: 'high', summary: 'Same.', model: 'm', stale: false }).includes('Out of date'));
+// How well the paper specifies the steps: a step's badge is its least certain decision, in words, and what people type is checked.
+{
+  const { flagsOf, settingsHtml, settingsSummary, formProblem, formBody } = await load('src/renderer/repro/step-settings.ts');
+  const setting = (id, label, actions, more = {}) => ({ id, label, actions, aspect: 'test', question: `Which <i>${id}</i>?`, options: [], targets: [], reviewed: false, changed_steps: [], assumptions: [], ...more });
+  const said = { text: 'blanks are zero', path: 'analysis.py', line: 7, action: 'A01' };
+  const r = { settings: [setting('S001', 'unspecified', ['A01', 'A02'], { options: ['Welch', 'Student'] }), setting('S002', 'assumed', ['A01'], { value: 'x', chosen_by: 'agent', assumptions: [said] }),
+      setting('S003', 'unambiguous', ['A03'], { value: 'paired', stated: { ref: { extraction: 'e', id: 'sec2.p1.s2' }, quote: 'a paired t-test' } })],
+    removed: [setting('S004', 'unspecified', ['A01'])], steps: { A01: 'unspecified', A02: 'unspecified', A03: 'unambiguous' }, unpredicted: [{ ...said, text: 'rows are people' }], stale: true, changed_steps: ['A02'], search: { call: 'c', model: 'm', recipe: 'r', found_at: '' } };
+  assert.deepEqual(['A01', 'A03', 'A09'].map((a) => flagsOf(r, a).map((f) => [f.key, f.label])), [[['unspecified', '1 unspecified']], [['unambiguous', 'unambiguous']], []]);
+  assert.deepEqual(flagsOf(undefined, 'A01'), []);
+  assert.equal(settingsSummary(r), '1 unspecified · 1 assumed · 1 unambiguous');
+  const o = { open: true, busy: false, only: null, steps: ['A01', 'A02', 'A03'].map((id) => ({ id, summary: `Step ${id}` })) };
+  const html = settingsHtml(r, o);
+  for (const part of ['Which &lt;i&gt;S001', 'data-option="1"', 'The coding agent assumed: <b>blanks are zero</b>', '“a paired t-test”', '1 step new or changed since the search', 'rows are people', 'data-ss="restore"']) assert.ok(html.includes(part), part);
+  const only = settingsHtml(r, { ...o, only: 'assumed' });
+  assert.ok(only.includes('data-setting="S002"') && !only.includes('data-setting="S001"') && !only.includes('rows are people'));
+  assert.equal(settingsHtml({ ...r, settings: [] }, { ...o, steps: [] }), '');
+  const form = { actions: ['A01'], aspect: 'test', question: ' Which? ', settled: 'open', value: 'Welch', detail: '', quote: 'a paired', passage: ' s1 ' };
+  assert.equal(formProblem(form), '');
+  assert.deepEqual(formBody(form, 'e'), { actions: ['A01'], aspect: 'test', question: 'Which?', detail: null, value: null, stated: null });
+  assert.deepEqual(formBody({ ...form, settled: 'stated' }, 'e').stated, { ref: { extraction: 'e', id: 's1' }, quote: 'a paired' });
+  assert.ok(['question', 'value'].every((k) => formProblem({ ...form, settled: 'chosen', [k]: ' ' })) && formProblem({ ...form, actions: [] }) && formProblem({ ...form, settled: 'stated', passage: '' }));
+}
+
 // Same results: contradictions are shown first and named, uncertain groups can be decided, and the paper's words are escaped.
 {
   const { sameResultsHtml, summaryText, alsoHtml, parseKeys, decisionOf } = await load('src/renderer/repro/same-results.ts');

@@ -45,6 +45,7 @@ from .paper_folder import PaperChecks, PaperFile
 from .main_claims import MainClaimsFile, MainClaimsLlmOutput
 from .original_code import AttestationsFile, OriginalCodeMappingLlmOutput, OriginalCodeSpec, PackageVerdict, RepairPatchRecord, RepairsFile
 from .same_results import SameResultsFile, SameResultsLlmOutput
+from .step_settings import StepSettingsFile, StepSettingsLlmOutput
 
 Kind = Literal["package", "paper", "state", "prompt"]
 
@@ -104,6 +105,8 @@ SCHEMAS: dict[str, Schema] = {
     "same-results-llm-output": Schema(SameResultsLlmOutput, "output of the prompt that finds numbers reporting the same result", "prompt", "1"),
     "main-claims": Schema(MainClaimsFile, "main_claims.json (local only, never archived: the paper's main claims and the estimates behind them)"),
     "main-claims-llm-output": Schema(MainClaimsLlmOutput, "output of the prompt that finds a paper's main claims", "prompt", "1"),
+    "step-settings": Schema(StepSettingsFile, "step_settings.json (local only, never archived: how well the paper specifies each analysis step)"),
+    "step-settings-llm-output": Schema(StepSettingsLlmOutput, "output of the prompt that finds the settings of each analysis step", "prompt", "1"),
     "repairs": Schema(RepairsFile, "repairs.json (local only, never archived)"),
     "repair-patch": Schema(RepairPatchRecord, "repairs/patch.json (archived with original-code packages: the approved repairs as a replayable patch)"),
     "attestations": Schema(AttestationsFile, "attestations.json"),

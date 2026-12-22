@@ -18,6 +18,7 @@ from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
 from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
+from ..schemas.step_settings import Aspect, StatedIn
 from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
 from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, Judgement, LineEdit, OriginalCodeSpec, PackageStatus, PackageVerdict, PatchCategory
 
@@ -977,6 +978,39 @@ class MainClaimContent(Req):
     direct: list[str] = Field(default_factory=list, description="the estimates that the claim asserts, by key: T001, or T006[3,1] for a table cell (row and column counted from 0)")
     context: list[str] = Field(default_factory=list, description="related results that the claim doesn't assert, by key")
     not_extracted: list[Ref] = Field(default_factory=list, description="sentences, tables or figures that report a direct estimate which isn't a target")
+
+
+# ---------- step settings ----------
+
+
+class StepSettingsFind(Req):
+    llm_profile: str | None = Field(default=None, description="LLM profile, by default the default one")
+    llm_model: str | None = Field(default=None, description="override the profile's model")
+
+
+class StepSettingPatch(Req):
+    """Fields left out stay as they are."""
+
+    actions: list[str] | None = Field(default=None, description="ids of the analysis steps it belongs to")
+    aspect: Aspect | None = None
+    question: str | None = Field(default=None, description="what has to be decided")
+    stated: StatedIn | None = Field(default=None, description="where the paper settles it, with a quote that is in that passage; null: it doesn't")
+    detail: str | None = Field(default=None, description="what the paper leaves open")
+    options: list[str] | None = Field(default=None, description="plausible choices")
+    targets: list[str] | None = Field(default=None, description="ids of the targets it can change")
+    value: str | None = Field(default=None, description="the value to use, which makes the setting assumed, chosen by a person; null: none")
+    removed: bool | None = Field(default=None, description="true: it isn't a setting of this analysis; false: it is after all")
+
+
+class StepSettingAdd(Req):
+    actions: list[str]
+    aspect: Aspect
+    question: str
+    stated: StatedIn | None = None
+    detail: str | None = None
+    options: list[str] = Field(default_factory=list)
+    targets: list[str] = Field(default_factory=list)
+    value: str | None = None
 
 
 # ---------- figure comparisons and crops ----------

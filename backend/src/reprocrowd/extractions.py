@@ -54,7 +54,8 @@ def _frozen_cites(pkg: Package, rel: str, key: str) -> list[tuple[str, set]]:
 def users(pkg: Package, name: str) -> list[str]:
     """What cites passages of an extraction: curated targets and actions (left-out ones included), bundles, and the targets, left-out
     targets and extraction runs frozen in results_schema.json and the plan steps in analysis_plan.json, which can outlive a
-    curated item. Call under the package lock."""
+    curated item. Also the main claims that a person added or corrected. Call under the package lock."""
+    from . import main_claims  # avoid import cycle
     from .curation import CURATIONS, Curation  # avoid import cycle
 
     out = [i.id for kind in CURATIONS for i, _ in Curation(pkg, kind).effective(include_disabled=True)
@@ -63,6 +64,7 @@ def users(pkg: Package, name: str) -> list[str]:
     out += [e.base.id for kind in CURATIONS for run in Curation(pkg, kind).load().llm_runs for e in run.entries
             if any(ref.extraction == name for ref in e.base.refs)]
     out += [b.id for b in Curation(pkg, "targets").load().bundles if any(ref.extraction == name for ref in b.refs)]
+    out += main_claims.citing(pkg, name)
     for rel, key in FROZEN:
         if not pkg.path(rel).is_file():
             continue

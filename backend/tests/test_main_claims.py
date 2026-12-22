@@ -171,6 +171,21 @@ def test_changed_targets_and_sentences_make_it_stale(pkg, monkeypatch):
     assert out.stale and [q.id for q in out.claims[0].quotes] == ["sec1.p1.s2"]  # never other words than those that were chosen
 
 
+def test_a_target_that_is_gone_makes_it_stale(pkg, monkeypatch):
+    answers(monkeypatch, [HEALING])
+    assert main_claims.find(pkg).stale is False
+    Curation(pkg, "targets").delete("T001")
+    out = main_claims.load(pkg)
+    assert out.stale and out.changed_targets == [] and shape(out)[0][1] == []
+
+
+def test_the_text_a_persons_claim_quotes_cant_be_deleted(pkg):
+    main_claims.add(pkg, [ref("sec1.p1.s3")])
+    assert "main claim P1" in extractions.users(pkg, "ex-x")
+    main_claims.remove(pkg, "P1")
+    assert "main claim P1" not in extractions.users(pkg, "ex-x")
+
+
 @pytest.mark.parametrize("change, code", [
     (lambda p: main_claims.add(p, []), "request_invalid"), (lambda p: main_claims.add(p, [ref("tab1")]), "request_invalid"),
     (lambda p: main_claims.add(p, [ref("sec9.p1.s1")]), "not_found"), (lambda p: main_claims.add(p, [ref("sec1.p1.s3")], ["T009"]), "not_found"),
@@ -247,7 +262,8 @@ def test_the_api(client, pkg_a, monkeypatch):  # noqa: F811
     assert client.post(f"{url}/items/{corrected['id']}/restore").json()["claims"] == [claim]
     removed, = client.post(f"{url}/items/{claim['id']}/remove").json()["removed"]
     assert removed["quotes"][0]["text"] == CLAIM
-    assert len(client.post(f"{url}/items", json={"quotes": [quote], "direct": ["T001"]}).json()["claims"]) == 1
+    added = client.post(f"{url}/items", json={"quotes": [quote], "direct": ["T001"]})
+    assert added.status_code == 201 and added.headers["Location"] == url and len(added.json()["claims"]) == 1
     problem(client.post(f"{url}/items", json={"quotes": [quote], "direct": ["T009"]}), 404, "not_found")
     problem(client.post(f"{url}/items/F1/remove"), 404, "not_found")
 

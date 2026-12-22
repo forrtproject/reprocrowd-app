@@ -908,6 +908,21 @@ export interface SameResults {
   linked: LinkedGroup[]; unsure: LinkedGroup[]; separated: [string, string][]; stale: boolean; changed_targets: string[]; numbers: number;
   search?: { call: string; model: string; recipe: string; found_at: string } | null;
 }
+export type SettingLabel = "unspecified" | "assumed" | "unambiguous";
+export type SettingAspect = "sample" | "missing_data" | "coding" | "groups" | "measure" | "test" | "interval" | "model" | "multiple_testing" | "other";
+/** An `# ASSUMPTION:` comment in the current code. */
+export interface SettingAssumption { text: string; path: string; line: number; action?: string | null }
+/** One decision that whoever codes a step has to make. */
+export interface StepSettingBase {
+  id: string; actions: string[]; aspect: SettingAspect; question: string; stated?: { ref: Ref; quote: string } | null; detail?: string | null;
+  options: string[]; targets: string[]; value?: string | null; chosen_by?: "person" | "data" | "agent" | null;
+}
+export interface StepSetting extends StepSettingBase { label: SettingLabel; reviewed: boolean; changed_steps: string[]; assumptions: SettingAssumption[] }
+/** How well the paper specifies each step. No comparison depends on it. */
+export interface StepSettings {
+  settings: StepSetting[]; removed: StepSettingBase[]; steps: Record<string, SettingLabel>; unpredicted: SettingAssumption[]; stale: boolean; changed_steps: string[];
+  search?: { call: string; model: string; recipe: string; found_at: string } | null;
+}
 /** A model's advice on a figure; it never decides a match. */
 export interface FigureComparison {
   target: string; judgement: "looks_same" | "differs" | "cannot_tell"; differences: string[]; confidence: "low" | "medium" | "high"; summary: string;
