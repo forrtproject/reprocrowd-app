@@ -35,9 +35,9 @@ For each dimension record what the paper claims and what the code does, then app
 
 Assign each discrepancy once. Use `variable` for which covariates enter, `parameter_model` for how terms combine (including missing interactions), `sample` for who enters, `coding` for category mappings, `transformation` for imputation and derivation, and `inference` for decision criteria. A difference takes priority over uncertainty within a dimension and across the row.
 
-### Differences in a shared step
+### Differences that several analyses share
 
-When one upstream rule contradicts the paper and feeds several analyses, describe it once in `shared_differences`. Give it a unique integer `id` starting at 1, the affected `dimension`, `paper_says`, `code_does`, and the paper and code evidence for that rule. Confirm that each affected analysis actually uses the result of the step. Citing the same lines alone does not establish a shared difference.
+When one choice in the code contradicts the paper in the same way for several analyses, describe it once in `shared_differences`. The choice can be an upstream step whose result the analyses use, or the same setting or model structure repeated in each analysis's own code, such as every interval using another confidence level. Give it a unique integer `id` starting at 1, the affected `dimension`, `paper_says`, `code_does`, and the paper and code evidence for that rule. List every affected analysis, and confirm that each one actually uses the result of the step or repeats the choice. Citing the same lines alone does not establish a shared difference.
 
 - Add that id to `shared_difference_ids` on each affected analysis found in the code. For example, if two models use a composite score computed differently from the published formula, list the rule once and give both models `"shared_difference_ids": [1]`. Leave independent models out.
 - Assess each analysis's own dimensions and summarize its own findings separately. Omit the shared discrepancy from those dimensions and summaries. Keep a separate local discrepancy even in the same dimension. Supply at least one assessment of the analysis itself.
