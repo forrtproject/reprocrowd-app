@@ -48,9 +48,9 @@ def archive_download(client, path):
     return zipfile.ZipFile(io.BytesIO(result.content))
 
 
+@pytest.mark.parametrize("has_authors", [True, False])
 @respx.mock
-def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
-    has_authors = True
+def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path, has_authors):
     work = WORK | {"best_oa_location": {"pdf_url": PDF_URL, "license": "cc-by"}}
     if not has_authors:
         work["authorships"] = []

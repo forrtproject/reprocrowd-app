@@ -319,6 +319,17 @@ def test_combined_estimate_and_label_mismatch_reach_the_report(confined, pkg_a, 
     assert claim(v)["match_basis"] == "rounded" and "1 text cell differs" in claim(v, "T002")["reason"]
 
 
+def test_combined_parts_must_address_distinct_cells_even_when_selectors_differ():
+    with pytest.raises(ValidationError, match="different source cell"):
+        TableCellsSelector(cells=[[{"parts": [SCORE, SCORE]}]])
+    data = b"task,mean,se\nreading,10,10\n"
+    mixed = TableCellsSelector(cells=[[{"parts": [SCORE, {"row": 1, "col": 1}]}]])
+    with pytest.raises(ValueError, match="different source cell"):
+        extractor._compound_table(data, mixed)
+    distinct = TableCellsSelector(cells=[[{"parts": [SCORE, {"row": 1, "col": 2}]}]])
+    assert extractor._compound_table(data, distinct) == {"table": [["10, 10"]]}
+
+
 def test_ordered_source_parts_and_ambiguous_df_are_handled_without_guessing(confined, assist, pkg_a, tmp_path):
     rows = [["Task", "Mean (SE)", "Effect [CI]", "df pair", "df"], ["Reading", "572 (22)", ".53 [.33, .68]", "2, 18", "18"]]
     code = writes(scores__csv="Task,mean,SE,estimate,low,high,DFn,DFd\nreading,571.92,(22.1),0.5291,0.3310,0.6826,2,18\n")
