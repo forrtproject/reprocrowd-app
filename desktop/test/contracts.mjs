@@ -645,6 +645,31 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   }
   assert.deepEqual([presets.agent.empty.timeout_s, presets.llm.empty.timeout_s], [7200, 1800]);
 }
+{ // The start page never uses the keychain: macOS may ask for a password there, and an unanswered prompt keeps the app from quitting.
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { createRequire } = await import('node:module');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'reprocrowd-setup-'));
+  const used = [];
+  const safeStorage = new Proxy({}, { get: (_, name) => () => { used.push(name); throw new Error('keychain used'); } });
+  const electron = { app: { getPath: () => dir, on() {} }, safeStorage };
+  const bundled = await build({ entryPoints: ['src/main/api.ts'], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron', 'electron-updater'] });
+  const module = { exports: {} };
+  const real = createRequire(import.meta.url);
+  new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? electron : id === 'electron-updater' ? {} : real(id), module, module.exports);
+  const api = module.exports.makeApi({ id: 1 });
+  try {
+    assert.deepEqual(await api.getSetup(), { sandbox: true, hasName: false, hasToken: false });
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ zenodo: { sandbox: false, creator: { name: 'Doe, Jo' } } }));
+    writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ 'zenodo-token:zenodo': 'c2VhbGVk' }));
+    assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, hasToken: true });
+    assert.deepEqual(used, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.doesNotMatch(readFileSync('src/renderer/library.ts', 'utf8'), /getConfig|zenodoAccount/, 'the start page asks getSetup, which leaves the keychain alone');
+}
 { // a backend with another API is refused with a reason
   const { BACKEND_API, apiMismatch } = await load('src/main/compat.ts');
   const backend = (await import('node:fs')).readFileSync('../backend/src/reprocrowd/__init__.py', 'utf8');

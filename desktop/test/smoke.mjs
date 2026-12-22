@@ -210,7 +210,7 @@ const closed = await Promise.race([app.close().then(() => true), sleep(20_000).t
 await sleep(1000);
 if (!closed) {
   app.process().kill("SIGKILL");
-  errors.push("the app didn't close within 20 s");
+  errors.push("the app didn't close within 20 s (on macOS, an unanswered keychain password prompt does this)");
 }
 if (pid !== undefined && alive(pid)) {
   process.kill(pid, "SIGKILL");

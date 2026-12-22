@@ -16,7 +16,7 @@ import { DEFAULT_USER_CONFIG, profilePresets } from "./defaults";
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
-import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
+import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
 import type { Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
 
@@ -593,6 +593,11 @@ export function makeApi(wc: WebContents) {
     // ---------- settings, backend, Zenodo account ----------
     /** Just the saved appearance, without the token and keychain lookups of getConfig. */
     getTheme: async () => loadSettings().theme,
+    /** What the start page's setup note needs. It loads at every start, so it must not use the keychain (see hasSecret). */
+    getSetup: async () => {
+      const { sandbox, creator } = loadSettings().zenodo;
+      return { sandbox, hasName: !!creator.name, hasToken: hasSecret(zenodoKey(serverOf(sandbox))) };
+    },
     getConfig: async () => {
       const s = loadSettings();
       return {
