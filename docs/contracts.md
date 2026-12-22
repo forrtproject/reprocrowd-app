@@ -398,6 +398,8 @@ On either track, `rc figures compare PKG [TARGET...]` asks a model to compare th
 
 The desktop's step 6 has the same check. It names the provider before sending anything, uses the profile chosen for LLM steps or else the first that takes images, and shows the advice below the figures and in the attestation dialog.
 
+The automated workflow can do it after the report (`compare_figures`, `--compare-figures`), and does so only when asked. A profile that can't take images, a skipped figure or a failed call is a warning, and the pass completes with the report it already has.
+
 `rc figures comparison PKG` reads the local advice in `jobs/figures/comparison.json`. A result is stale if the figure is gone or either image, the prompt or the answer format has changed. A repeat check reuses current results. The advice stays out of the manifest, report and shared ZIP. It never changes the recorded comparison, a person's attestation or the verdict. A person still has to review the figures.
 
 ### Computational verdict (`reprocrowd-verdict/4`)

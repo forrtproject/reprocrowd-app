@@ -17,7 +17,7 @@ from unittest.mock import Mock, call
 import pytest
 from fastapi.testclient import TestClient
 
-from reprocrowd import attempts, automation, deps, evidence, figures, jobs, llm, passages, recipes
+from reprocrowd import attempts, automation, deps, evidence, figure_check, figures, jobs, llm, passages, recipes
 from reprocrowd.errors import conflict
 from reprocrowd.package import Registry
 from reprocrowd.schemas.jobs import UnavailableDependency
@@ -1129,3 +1129,70 @@ def test_a_failed_selection_is_a_warning(client, tmp_path, monkeypatch):
     assert s["problem"]["code"] == "execution_consent_required"
     assert sum("read the whole document" in w for w in s["warnings"]) == 1
     assert {x["selected_by"] for kind in ("targets", "actions") for x in _shown(client, url, kind)} == {"fallback"}
+
+
+def test_a_pass_compares_figures_only_when_asked_and_never_fails_for_it(client, tmp_path, monkeypatch):
+    asked = []
+
+    def compare(pkg, *, profile, model, cancel, in_workflow):
+        assert in_workflow and pkg.path("report.html").is_file()  # the report comes first
+        asked.append(profile)
+        return figure_check.FigureComparisons(skipped=[figure_check.SkippedFigure(target="T004", reason="No reproduced figure is available.")])
+
+    monkeypatch.setattr(figures, "crop_all", lambda pkg, **kw: [])
+
+    def run(name, **options):
+        url = new_package(client, tmp_path, name)
+        post(client, url, action="start", mode="review_targets", allow_execution=True, **options)
+        settle(client, url)
+        assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
+        post(client, url, action="resume", allow_execution=True)
+        s = settle(client, url)
+        assert s["status"] == "completed" and s["outcome"]["report"], s
+        return [w for w in s["warnings"] if "compared" in w]
+
+    assert "codex exec" in run("no-images", compare_figures=True)[0]  # the test profile isn't a Codex one
+    monkeypatch.setattr(figure_check, "compare", compare)
+    assert run("off") == [] and asked == []
+    assert run("on", compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == [None]
+
+
+@pytest.mark.parametrize("track", ["recreation", "original_code"])
+def test_a_pass_stopped_while_comparing_figures_resumes_without_another_run(client, tmp_path, sandboxed, monkeypatch, track):
+    if track == "recreation":
+        url = new_package(client, tmp_path)
+    else:
+        url, _ = original(client, tmp_path)
+        put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")]))
+        assert put.status_code in (200, 201), put.text
+    stops = [True, False]
+
+    def compare_figures(self):
+        self.stage("figures")
+        if stops.pop(0):
+            self.cancelled.set()
+        self.check_cancel()
+
+    monkeypatch.setattr(automation._Pass, "compare_figures", compare_figures)
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["stage"]) == ("cancelled", "figures") and s["outcome"]["report"], s
+    first = s["outcome"]["run_job"]
+    post(client, url, action="resume")
+    s = settle(client, url)
+    assert s["status"] == "completed" and s["outcome"]["run_job"] == first and len(runs := [j for j in client.get(url + "/jobs").json() if j["type"] == "run"]) == 1, (s, runs)
+
+
+def test_a_cancel_after_the_last_figure_still_cancels(client, tmp_path, monkeypatch):
+    def compare(pkg, *, cancel, **kw):
+        cancel.set()
+        return figure_check.FigureComparisons()
+
+    monkeypatch.setattr(figures, "crop_all", lambda pkg, **kw: [])
+    monkeypatch.setattr(figure_check, "compare", compare)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets", allow_execution=True, compare_figures=True)
+    settle(client, url)
+    assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
+    post(client, url, action="resume", allow_execution=True)
+    assert settle(client, url)["status"] == "cancelled"

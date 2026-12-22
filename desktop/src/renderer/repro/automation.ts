@@ -16,7 +16,7 @@ const STAGES: Record<AutomationState["stage"], string> = {
   script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "preparing the authors' code and checking mappings",
   revision: "revising the analysis after comparison (editing only)",
   correction: "correcting the script before comparison (editing only)", mappings: "checking the mappings", consent: "ready to run", dependencies: "installing the packages the scripts need",
-  run: "running the analysis", report: "writing the report", done: "done",
+  run: "running the analysis", report: "writing the report", figures: "comparing the figures (advice)", done: "done",
 };
 const STATUS: Record<AutomationState["status"], [string, string]> = {
   running: ["running", "job-running"], paused: ["needs you", "warn-badge"], completed: ["completed", "ok-badge"],
@@ -32,6 +32,7 @@ export class AutomationPanel {
   private maxRevisions = 2;
   private targetsRecipe = "";
   private selectPassages = true;
+  private compareFigures = false;
   private templates: TemplateView[] = [];
   /** The template picked here; "" = the workflow's own default. */
   private template = "";
@@ -87,7 +88,7 @@ export class AutomationPanel {
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
-      action, ...(action === "start" ? { mode: this.mode, template: (!this.scriptTemplate && this.template) || undefined, targets_recipe: this.targetsRecipe || null, select_passages: this.selectPassages } : {}), allow_execution: allow,
+      action, ...(action === "start" ? { mode: this.mode, template: (!this.scriptTemplate && this.template) || undefined, targets_recipe: this.targetsRecipe || null, select_passages: this.selectPassages, compare_figures: this.compareFigures } : {}), allow_execution: allow,
       ...(action === "start" && !this.w.originalCode ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
@@ -111,10 +112,12 @@ export class AutomationPanel {
     const install = atRun && names.length
       ? `<p>First it installs what the scripts need and this computer doesn't have: ${names.map((n) => `<code>${esc(n)}</code>`).join(", ")}. They are downloaded from CRAN or PyPI and installed outside the sandbox, into the package's own library unless ⚙ Settings say otherwise.</p>`
       : atRun ? "" : "<p>Before that, it installs any packages the scripts need and this computer doesn't have (downloaded from CRAN or PyPI, outside the sandbox).</p>";
+    const figures = (action === "start" ? this.compareFigures : this.state?.options.compare_figures)
+      ? "<p>After the report, it sends the original and the reproduced figures to the provider of the LLM profile for advice on what differs.</p>" : "";
     const text = atRun
-      ? `<p>The workflow is ready to run the analysis. It ${what}.</p>${install}<p>Only continue if you trust the inputs.</p>`
+      ? `<p>The workflow is ready to run the analysis. It ${what}.</p>${install}${figures}<p>Only continue if you trust the inputs.</p>`
       : `<p>The workflow uses the configured profiles and ends with the local report. Sharing and deposits stay with you.</p>
-         <p>When it reaches the analysis, it ${what}.</p>${install}<p>Allow that now, or have it stop there and ask you.</p>`;
+         <p>When it reaches the analysis, it ${what}.</p>${install}${figures}<p>Allow that now, or have it stop there and ask you.</p>`;
     const choice = await choose("Automated workflow", text, atRun
       ? [["cancel", "Cancel"], ["run", "Allow and run", this.w.originalCode ? "primary llm-action" : "primary"]]
       : [["cancel", "Cancel"], ["ask", "Ask before running", "llm-action"], ["run", "Allow running", "primary llm-action"]]);
@@ -219,6 +222,8 @@ export class AutomationPanel {
         <p id="auto-targets-recipe-help" class="hint">Automatic reuses the targets of this paper's other workflow, or extracts them one by one if it has none. Grouped by finding also records which values belong together, such as an estimate with its interval and p-value. Each value is still checked on its own. Targets already in this package are kept.</p>
         <label class="inline"><input id="auto-passages" type="checkbox" ${this.selectPassages ? "checked" : ""} ${off} aria-describedby="auto-passages-help" /> Select passages first</label>
         <p id="auto-passages-help" class="hint">For a long paper, one extra model call picks what the extraction of targets${original ? "" : " and of actions"} needs to read. Passages left out that print numbers are checked for missed results afterwards. The details of each LLM run show what was left out and why.</p>
+        <label class="inline"><input id="auto-figures" type="checkbox" ${this.compareFigures ? "checked" : ""} ${off} aria-describedby="auto-figures-help" /> Compare figures with AI (experimental)</label>
+        <p id="auto-figures-help" class="hint">After the report, sends each original figure and its reproduction to the LLM profile's provider and asks what differs. The answers appear next to the figures in step 6. They are advice and never count as a match or a review. Needs a profile that runs the Codex CLI, otherwise it is skipped.</p>
         ${original ? "" : `${this.templateHtml(off)}
         <label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
         <p id="auto-revisions-help" class="hint">After the first report, the agent can use the comparison to try justified changes. Each revision runs twice. Set 0 to stop at the first report.</p>`}
@@ -234,6 +239,8 @@ export class AutomationPanel {
     recipe?.addEventListener("change", () => (this.targetsRecipe = recipe.value));
     const select = body.querySelector<HTMLInputElement>("#auto-passages");
     select?.addEventListener("change", () => (this.selectPassages = select.checked));
+    const figures = body.querySelector<HTMLInputElement>("#auto-figures");
+    figures?.addEventListener("change", () => (this.compareFigures = figures.checked));
     body.querySelector<HTMLSelectElement>("#auto-template")?.addEventListener("change", (e) => (this.template = (e.currentTarget as HTMLSelectElement).value));
     const revisions = body.querySelector<HTMLInputElement>("#auto-revisions");
     revisions?.addEventListener("input", () => {

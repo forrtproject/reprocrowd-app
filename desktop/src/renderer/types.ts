@@ -972,18 +972,19 @@ export interface AutomationOptions {
   template?: string | null;
   targets_recipe?: string | null;
   select_passages?: boolean;
+  compare_figures?: boolean;
   llm_profile?: string | null;
   llm_model?: string | null;
   agent_profile?: string | null;
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "8";
+  schema_version: "9";
   revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;
-  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
+  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "figures" | "done";
   track: PackageTrack | null;
   options: AutomationOptions;
   job: string | null;

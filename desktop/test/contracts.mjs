@@ -21,6 +21,11 @@ globalThis.window = { reprocrowd: {} };
   assert.match(panel.html(), /id="auto-passages" type="checkbox" checked/);
   panel.selectPassages = false;
   assert.equal(panel.request('start', true).select_passages, false);
+  assert.equal(panel.request('start', true).compare_figures, false);  // off until asked for
+  assert.match(panel.html(), /id="auto-figures" type="checkbox"  /);
+  panel.compareFigures = true;
+  assert.equal(panel.request('start', true).compare_figures, true);
+  assert.match(panel.html(), /id="auto-figures" type="checkbox" checked/);
   assert.equal('select_passages' in panel.request('resume', true), false);
   assert.doesNotMatch(panel.html(), /id="auto-passages" type="checkbox" checked/);
   assert.equal('targets_recipe' in panel.request('resume', true), false);  // the pass keeps its choice
