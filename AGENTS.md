@@ -45,7 +45,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 
 1. **Read the sections of `docs/contracts.md` that cover your change** ([how to find them](#contract-sections)) before changing Track A/B semantics, verdict tiers, comparison/evidence rules, interpretive assessment, sandboxing, archiving, pilot submission, or provider profiles.
 2. **Edit across all affected layers together** (Pydantic models/FastAPI routes, `rc` CLI, Electron main/renderer TypeScript, docs). Keep option explanations in UI help/tooltips rather than cluttering inline labels.
-3. **Regenerate schemas and local documentation** after changing models or routes. Run `uv run --project backend reprocrowd-schemas export backend`, then `uv run --project backend reprocrowd-schemas check backend`; [`backend/AGENTS.md`](backend/AGENTS.md#generated-files) says when a version bump or a new recipe is needed.
+3. **Regenerate schemas and local documentation** after changing models or routes. Run `uv run --project backend reprocrowd-schemas export backend`, `uv run --project backend reprocrowd-schemas check backend` and `uv run --project backend reprocrowd-schemas docs backend`; [`backend/AGENTS.md`](backend/AGENTS.md#generated-files) says when a version bump or a new recipe is needed.
 4. **Add or update tests** covering the new behavior or bug fix.
 5. **Run the offline checks** listed below before committing.
 6. **Do not bump `desktop/package.json`'s `version`** in feature/fix PRs — versions are bumped only when cutting a release tag `v<version>`. The backend has its own version (`backend/pyproject.toml`, `reprocrowd.__version__`, `uv.lock`), raised once per release that changes `backend/`; the Release workflow fails if it wasn't.
