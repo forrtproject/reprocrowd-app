@@ -157,6 +157,14 @@ def _batch_analysis(ex_name: str, script_rel: str, script_lines: list[str], idx:
     }
 
 
+@pytest.mark.parametrize("n,workers,calls", [(1, 6, 1), (9, 6, 3), (15, 6, 5), (16, 6, 4), (25, 6, 5), (26, 6, 6), (40, 12, 10), (6, 2, 2)])
+def test_batches_are_small_only_while_every_call_gets_a_worker(n, workers, calls):
+    """Up to three analyses a call, more only to fit all calls and the extras into the workers, and at most five, even if some calls then wait."""
+    batches = descriptive._partition_indices(n, descriptive._batch_size(n, workers))
+    assert len(batches) == calls and [i for b in batches for i in b] == list(range(n)) and max(map(len, batches)) <= 5
+    assert calls + 1 <= workers or calls == -(-n // 5)  # calls wait only when the batches are already as large as they get
+
+
 def test_phase2_true_concurrency_and_prompt_cache_prefix(client, tmp_path, monkeypatch):
     """Phase 1 sends paper only; Phase 2 fans out balanced batches + extras concurrently with identical cache prefix."""
     pkg, _, ex_name, script_rel, script_lines = _create_multi_analysis_pkg(client, tmp_path, n_analyses=11)
@@ -167,8 +175,8 @@ def test_phase2_true_concurrency_and_prompt_cache_prefix(client, tmp_path, monke
         f"## PACKAGE MATERIALS (PAPER AND AUTHOR SCRIPTS)\n\n{ctx.text}\n\n---"
     )
 
-    # 11 analyses -> 3 balanced batches (4, 4, 3) + 1 extras worker = 4 concurrent Phase-2 workers.
-    barrier = threading.Barrier(4, timeout=5.0)
+    # 11 analyses -> 4 balanced batches (3, 3, 3, 2) + 1 extras worker = 5 concurrent Phase-2 workers.
+    barrier = threading.Barrier(5, timeout=5.0)
     lock = threading.Lock()
     counter = 0
     phase1_prompts: list[str] = []
@@ -184,7 +192,7 @@ def test_phase2_true_concurrency_and_prompt_cache_prefix(client, tmp_path, monke
             phase1_prompts.append(prompt_text)
             return _make_call(cid, _inventory_payload(ex_name, 11), schema=schema)
 
-        # Prove true concurrent execution of all 4 Phase-2 workers!
+        # Prove true concurrent execution of all 5 Phase-2 workers!
         barrier.wait()
         with lock:
             phase2_prompts.append((schema or "", prompt_text))
@@ -222,11 +230,11 @@ def test_phase2_true_concurrency_and_prompt_cache_prefix(client, tmp_path, monke
     assert "Model 1 predicted outcome y1" in phase1_prompts[0]
     assert "last grouped row's `paper_description`" in phase1_prompts[0]
 
-    # Balanced batches: 11 -> [4, 4, 3]
-    assert sorted(batch_sizes_seen) == [3, 4, 4]
+    # Balanced batches: 11 -> [3, 3, 3, 2]
+    assert sorted(batch_sizes_seen) == [2, 3, 3, 3]
 
     # Prompt-cache prefix identity (including untrusted-data framing before $context) across ALL Phase-2 workers.
-    assert len(phase2_prompts) == 4
+    assert len(phase2_prompts) == 5
     for schema_name, ptext in phase2_prompts:
         assert ptext.startswith(expected_prefix), f"{schema_name} did not begin with the exact shared static prefix"
     assert len({ptext[: len(expected_prefix)] for _, ptext in phase2_prompts}) == 1
@@ -237,8 +245,8 @@ def test_phase2_true_concurrency_and_prompt_cache_prefix(client, tmp_path, monke
     assert desc.counts == {"consistent": 11, "differs": 0, "not_found_in_code": 0, "unclear": 0}
     assert desc.coverage.complete is True
     assert desc.provenance.llm_call_id == "descriptive-call-01"
-    assert len(desc.provenance.sub_call_ids) == 4
-    assert len(set(desc.provenance.sub_call_ids)) == 4
+    assert len(desc.provenance.sub_call_ids) == 5
+    assert len(set(desc.provenance.sub_call_ids)) == 5
     Draft202012Validator(json_schema("descriptive")).validate(desc.model_dump(mode="json"))
 
 
@@ -560,7 +568,7 @@ def test_per_batch_retry_recovery_and_partial_preservation(client, tmp_path, mon
 
 
 def test_empty_and_tiny_inventory_contextvar_and_cancellation(client, tmp_path, monkeypatch):
-    """0-analysis skips batches; <=4 runs 1 batch + 1 extras; config.using propagates into threads; cancel aborts."""
+    """0-analysis skips batches; <=3 runs 1 batch + 1 extras; config.using propagates into threads; cancel aborts."""
     pkg, _, ex_name, script_rel, script_lines = _create_multi_analysis_pkg(client, tmp_path, n_analyses=3)
     schemas_seen: list[str | None] = []
     lock = threading.Lock()
@@ -595,7 +603,7 @@ def test_empty_and_tiny_inventory_contextvar_and_cancellation(client, tmp_path, 
     assert d_empty.reported_analyses == [] and len(d_empty.code_only) == 1
     assert d_empty.coverage.complete is True
 
-    # 2. Tiny inventory (3 analyses <= 4) + config.using ContextVar propagation into worker threads!
+    # 2. Tiny inventory (3 analyses <= 3) + config.using ContextVar propagation into worker threads!
     schemas_seen.clear()
     worker_profile_seen: list[str] = []
     custom_cfg = Settings(

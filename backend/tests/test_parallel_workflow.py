@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 import typer
 
-from reprocrowd import ApiError, Workspace, cli, curation, llm, papers, recipes
+from reprocrowd import ApiError, Workspace, automation, cli, curation, jobs, llm, papers, recipes
 from reprocrowd.extractions import Scope
-from reprocrowd.package import Registry
+from reprocrowd.package import Package, Registry
 from reprocrowd.recipes import extract
 from test_automation import FIXTURES, client, new_package, post, settle  # noqa: F401
 from test_library import _no_user_file, ready, settings, ws  # noqa: F401
@@ -57,7 +57,7 @@ def test_recreation_full_runs_targets_and_actions_concurrently_and_links_produce
     post(client, url, action="start", mode="full")
     state = settle(client, url)
     assert state["problem"]["code"] == "execution_consent_required", state
-    assert max_active == 2 and sorted(tasks_seen[:2]) == ["actions", "targets"] and tasks_seen[2:] == ["same-results", "main-claims", "step-settings"]
+    assert max_active == 2 and sorted(tasks_seen[:2]) == ["actions", "targets"] and tasks_seen[2] == "same-results" and sorted(tasks_seen[3:]) == ["main-claims", "step-settings"]
     # Single valid analysis action (A02) deterministically received all three targets without an extra LLM call.
     actions = client.get(url + "/actions").json()
     a02 = next(a["item"] for a in actions if a["item"]["id"] == "A02")
@@ -209,6 +209,111 @@ def test_main_claims_are_found_and_a_failed_search_only_warns(client, tmp_path, 
     assert ('<section id="main-claims"' in (root / "report.html").read_text(encoding="utf-8")) is not fails
     sent = (root / "jobs" / state["jobs"]["codegen"] / "stdin.txt").read_text(encoding="utf-8")
     assert "main claim" not in sent.lower() and all(q["text"] not in sent for c in claims for q in c["quotes"])
+
+
+def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_first_attempt(client, tmp_path, monkeypatch):
+    """A blinded agent's file mask covers only the files that exist when it starts, so the claims, which quote results, must not be
+    written while it works. The pass must not wait for them either."""
+    url, root = new_package(client, tmp_path), tmp_path / "pkg"
+    real_search, real_start, real_keep = automation.main_claims.search, automation.codegen.start, automation.main_claims.keep
+    real_commit = automation.codegen.gitrepo.commit
+    agent_started, searched, seen = threading.Event(), threading.Event(), {}
+
+    def search(*args, **kwargs):
+        assert agent_started.wait(30), "the coding agent waited for the main claims"
+        try:
+            return real_search(*args, **kwargs)
+        finally:
+            searched.set()
+
+    def commit(pkg, message, **kwargs):
+        if message.startswith("Code generated"):
+            assert searched.wait(30)
+        return real_commit(pkg, message, **kwargs)
+
+    def start(pkg, *args, **kwargs):
+        seen["claims before the agent"] = (root / "main_claims.json").exists()
+        job = real_start(pkg, *args, **kwargs)
+        agent_started.set()
+        return job
+
+    def keep(pkg, *args, **kwargs):
+        seen["runs before the claims are kept"] = [j.status for j in jobs.list_jobs(pkg) if j.type == "run"]
+        return real_keep(pkg, *args, **kwargs)
+
+    monkeypatch.setattr(automation.main_claims, "search", search)
+    monkeypatch.setattr(automation.codegen.gitrepo, "commit", commit)
+    monkeypatch.setattr(automation.main_claims, "keep", keep)
+    monkeypatch.setattr(automation.codegen, "start", start)
+    post(client, url, action="start", mode="full", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed", state
+    assert seen == {"claims before the agent": False, "runs before the claims are kept": ["succeeded"]}
+    changed = next(j.result.changed_files for j in jobs.list_jobs(Package("pkg", root)) if j.type == "codegen")
+    assert "analysis.py" in changed and not any(f.startswith("llm-calls/") for f in changed), "the search was taken for the agent's work"
+    assert client.get(url + "/main-claims").json()["claims"] and '<section id="main-claims"' in (root / "report.html").read_text(encoding="utf-8")
+
+
+def test_same_results_are_linked_while_the_actions_are_still_extracted(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    real_run, linked = llm.run, threading.Event()
+
+    def fake_run(pkg, task, prompt, **kwargs):
+        name = kwargs["recipe"].name.split("/")[0]
+        if name == "actions" and not linked.is_set():
+            assert linked.wait(30), "the links waited for the actions"
+        call = real_run(pkg, task, prompt, **kwargs)
+        if name == "same-results":
+            linked.set()
+        return call
+
+    monkeypatch.setattr(llm, "run", fake_run)
+    post(client, url, action="start", mode="full")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    assert client.get(url + "/same-results").json()["search"] and client.get(url + "/actions").json()
+
+
+def test_a_cancelled_pass_stops_the_search_for_main_claims(client, tmp_path, monkeypatch):
+    url, searching = new_package(client, tmp_path), threading.Event()
+
+    def search(pkg, *, cancel, **kwargs):
+        searching.set()
+        assert cancel.wait(30)
+        raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.")
+
+    monkeypatch.setattr(automation.main_claims, "search", search)
+    post(client, url, action="start", mode="full")
+    assert searching.wait(30) and client.post(url + "/automation:cancel").status_code == 200
+    state = settle(client, url)
+    assert state["status"] == "cancelled" and not any("main claims" in w for w in state["warnings"]), state
+
+
+def test_a_shutdown_waits_for_the_search_that_a_pass_is_waiting_for(tmp_path, monkeypatch):
+    p = automation._Pass(Package("test", tmp_path), automation.AutomationState.model_construct(warnings=[], stage="report"), False, "k", None)
+    p.claims = claims = automation.Future()
+    ended = threading.Event()
+    monkeypatch.setattr(automation, "_passes", {"k": p})
+    monkeypatch.setattr(automation, "_stopping", False)
+
+    def search():
+        p.cancelled.wait(30)
+        time.sleep(0.3)
+        ended.set()
+        claims.set_exception(ApiError(409, "llm_call_cancelled", "The LLM call was cancelled."))
+
+    def keep():
+        with pytest.raises(ApiError):
+            p.keep_main_claims()
+
+    threads = [threading.Thread(target=f, daemon=True) for f in (search, keep)]
+    for t in threads:
+        t.start()
+    time.sleep(0.1)
+    automation.stop_all()
+    assert ended.is_set()
+    for t in threads:
+        t.join(5)
+    assert p.claims is None
 
 
 def test_cross_track_target_reuse_copies_matching_extraction_and_skips_llm(client, tmp_path, monkeypatch):

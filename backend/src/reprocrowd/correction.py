@@ -16,7 +16,14 @@ from .table_layout import combined_tokens
 # The prompt requests an explicit marker. Also recognise plain explanations from existing scripts.
 _UNAVAILABLE = re.compile(r"^data_unavailable:|\b(?:data|inputs?|dataset) (?:are |is |were )?(?:not (?:available|provided|shared)|"
                           r"unavailable|(?:do|does) not (?:include|contain))\b|\bnot (?:in|provided in) the (?:supplied |available )?(?:data|inputs?)\b", re.I)
-_STEP_ERROR = re.compile(r"^(?:STEP_ERROR:|(?:step\s+)?[A-Z]\d+\s*[:\-]?\s*(?:failed|error)\b)", re.I | re.M)
+# "A01 failed", "A01: error: …", "A01 failed no such column", but not a number whose name starts with the word, as in "A01: failed attention
+# check = 22" or "A05: error variance = 0.3". Anything ambiguous counts as an error: a needless correction costs minutes, a hidden error a result.
+_STEP_ERROR = re.compile(r"^(?:STEP_ERROR:|(?:step\s+)?[A-Z]\d+\s*[:\-]?\s*(?:failed|error)\b"
+                         r"(?!\s*=\s*[-+]?\.?\d)"
+                         r"(?!\s+(?!(?:to(?! (?:pass|respond|answer|consent)\b)|for|from|with|without|because|due|at|on|in|during|while|when"
+                         r"|after|since|as|by|and|code|status|line)\b|(?<=error )\w+ing\b)"
+                         r"\w[\w \-]*(?:=\s*[-+]?\.?\d|:\s*\d+\s*(?:$|[,;]|(?:excluded|removed|dropped|participants|respondents|people|cases)\b))))",
+                         re.I | re.M)
 _LIMIT = 32_768
 
 # Neither the ordinary numeric scan nor string substitution can safely blind arbitrary script output.

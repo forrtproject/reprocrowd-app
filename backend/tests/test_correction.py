@@ -219,6 +219,25 @@ def test_a_reported_error_is_never_excused(tmp_path, note, issues):
     assert correction.problems(pkg, {"T001": "number"}, {}) == issues
 
 
+@pytest.mark.parametrize("line,error", [
+    ("STEP_ERROR: A01 no data", True), ("A01 failed", True), ("step A01: error", True), ("A01: failed: KeyError", True), ("A01 failed; no SD", True),
+    ("A01: failed to read data.csv", True), ("A01 failed because a column is missing", True), ("A01 - error in the model", True), ("A01 failed (KeyError)", True),
+    ("A01: error reading data.csv", True), ("A01 failed no such column", True), ("A01 error occurred", True), ("A01: error: 5 rows are missing", True),
+    ("A01: error reading input; got x = 1", True), ("A01: error code = 1", True), ("A01 failed at line: 22", True), ("A01: error in step = 3", True),
+    ("A01: error reading data.csv (encoding=utf-8)", True), ("A01: error loading file=input.csv", True), ("A01: failed convergence", True), ("A01: failed import: 2 modules are missing", True),
+    ("A01: failed for group B", True), ("A01: failed to pass the data to lm", True), ("A01: failed to respond = 14", False),
+    ("A01: failed screening = 22", False), ("A01: failed screening: 22 excluded", False),
+    ("A01: failed attention = 22, under 18 = 26", False), ("A01: failed attention check: 22 excluded", False), ("A02: failed manipulation check = 4", False),
+    ("A05: error variance = 0.31", False), ("A05: error df = 268", False), ("A03: failed = 12", False),
+])
+def test_a_result_named_failed_or_error_is_no_step_error(tmp_path, line, error):
+    """A log line about exclusions used to send a run with every result in place back for a correction."""
+    pkg = Package("test", tmp_path)
+    pkg.path("outputs").mkdir()
+    pkg.path("outputs/results.json").write_text(json.dumps({"results": [{"id": "T001", "value": 2.5, "note": line}]}))
+    assert ("step" in correction.problems(pkg, {"T001": "number"}, {})) is error
+
+
 def test_a_reported_error_counts_next_to_a_table_in_another_layout(tmp_path):
     pkg = Package("test", tmp_path)
     pkg.path("outputs").mkdir()
