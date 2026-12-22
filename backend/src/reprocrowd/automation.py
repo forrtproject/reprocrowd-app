@@ -176,6 +176,8 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
                                             "options": previous.options.model_copy(update=overrides)})
         if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
             state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
+    if track != "original_code":  # now, not at the script stage: by then the extractions have been paid for
+        scripts.require_template(state.options.template or DEFAULT_TEMPLATE)
     _save(pkg, state)
     p = _Pass(pkg, state, req.allow_execution, key, slot)
     _passes[key] = p

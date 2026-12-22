@@ -230,6 +230,12 @@ def _runtime_caches(root: Path) -> list[str]:
     return sorted(found)
 
 
+def _result_caches(pkg: Package) -> list[Path]:
+    """Where R's targets keeps the results of steps already run. A run never starts from them, or it would report (and the
+    repeat would confirm) results its own code didn't compute."""
+    return [pkg.root / "_targets"]
+
+
 def classify_failure(log_text: str, network_denied_by: str | None = None, declared: Mapping[str, set[str]] | None = None) -> list[FailureHint]:
     """Extract deduplicated, actionable hints from a failed run's log. ``declared``: a recreation's packages its install.R and
     requirements.txt list (lint.declared_libraries); None for the authors' code, which has no such files of ours."""
@@ -565,7 +571,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revisi
 
     # The analysis runs in a staged copy outside the project, inside the OS sandbox where there is one; only outputs/ comes back.
     # What else it writes (Rplots.pdf, caches, scratch files, changes to its own scripts) is discarded with the copy.
-    stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, skip=["outputs"])
+    stage = staging.prepare(pkg, [*boundary.hidden, *_result_caches(pkg)], boundary.allowed, skip=["outputs"])
     scratch: Path | None = None
     try:
         scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
@@ -803,7 +809,7 @@ def _start_parallel_runs(
                 staging.cleanup(st)
 
     try:
-        stage1 = staging.prepare(pkg, boundary.hidden, boundary.allowed, skip=["outputs"])
+        stage1 = staging.prepare(pkg, [*boundary.hidden, *_result_caches(pkg)], boundary.allowed, skip=["outputs"])
         stage2 = staging.clone(pkg, stage1)
         pre_caches = set(_runtime_caches(pkg.root))  # caches count only when they reach the package (under outputs/)
         scratch1 = Path(tempfile.mkdtemp(prefix="reprocrowd-run-1-"))

@@ -48,6 +48,13 @@ def templates() -> dict[str, Template]:
     return dict(sorted(out.items()))
 
 
+def require_template(template_id: str) -> Template:
+    tpls = templates()
+    if (tpl := tpls.get(template_id)) is None:
+        raise ApiError(400, "unknown_template", f"no template {template_id!r}; available: {', '.join(tpls)}")
+    return tpl
+
+
 _BREAKS = re.compile(r"\r\n?|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _CONTROL = re.compile(f"[{CONTROL_CHARS}]")
 
@@ -139,10 +146,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
     regenerate everything else (e.g. to update the exports after targets changed), or ``overwrite`` them."""
     if pkg.load().reprocrowd.track == "original_code":
         raise conflict("track_mismatch", "an original-code package runs the authors' own code; master scripts are for recreation packages")
-    tpls = templates()
-    tpl = tpls.get(template_id)
-    if tpl is None:
-        raise ApiError(400, "unknown_template", f"no template {template_id!r}; available: {', '.join(tpls)}")
+    tpl = require_template(template_id)
     jobs.ensure_idle(pkg)
     with pkg.locked():
         targets = [t for t, _ in Curation(pkg, "targets").effective()]
