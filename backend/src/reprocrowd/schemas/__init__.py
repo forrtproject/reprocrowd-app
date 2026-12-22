@@ -43,6 +43,7 @@ from .manifest import Manifest, PackageMeta
 from .paper import PaperEvidence
 from .paper_folder import PaperChecks, PaperFile
 from .original_code import AttestationsFile, OriginalCodeMappingLlmOutput, OriginalCodeSpec, PackageVerdict, RepairPatchRecord, RepairsFile
+from .same_results import SameResultsFile, SameResultsLlmOutput
 
 Kind = Literal["package", "paper", "state", "prompt"]
 
@@ -98,6 +99,8 @@ SCHEMAS: dict[str, Schema] = {
     "figure-comparison-llm-output": Schema(FigureComparisonLlmOutput, "output of the visual figure comparison prompt", "prompt", "1"),
     "original-code": Schema(OriginalCodeSpec, "original_code.json"),
     "original-code-mapping-llm-output": Schema(OriginalCodeMappingLlmOutput, "output of a batched Computational target-mapping prompt", "prompt", "1"),
+    "same-results": Schema(SameResultsFile, "same_results.json (local only, never archived: which printed numbers report the same result)"),
+    "same-results-llm-output": Schema(SameResultsLlmOutput, "output of the prompt that finds numbers reporting the same result", "prompt", "1"),
     "repairs": Schema(RepairsFile, "repairs.json (local only, never archived)"),
     "repair-patch": Schema(RepairPatchRecord, "repairs/patch.json (archived with original-code packages: the approved repairs as a replayable patch)"),
     "attestations": Schema(AttestationsFile, "attestations.json"),

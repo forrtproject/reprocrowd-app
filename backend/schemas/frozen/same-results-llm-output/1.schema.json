@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/same-results-llm-output.schema.json",
+  "title": "SameResultsLlmOutput (output of the prompt that finds numbers reporting the same result; prompt format 1)",
+  "$defs": {
+    "SameResultLlmItem": {
+      "properties": {
+        "quantity": {
+          "default": "",
+          "title": "Quantity",
+          "type": "string"
+        },
+        "members": {
+          "description": "the numbers in ⟦ ⟧",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Members",
+          "type": "array"
+        },
+        "certainty": {
+          "enum": [
+            "same",
+            "unsure"
+          ],
+          "title": "Certainty",
+          "type": "string"
+        }
+      },
+      "required": [
+        "members",
+        "certainty"
+      ],
+      "title": "SameResultLlmItem",
+      "type": "object"
+    }
+  },
+  "description": "Output format of the prompt that finds numbers reporting the same result.",
+  "properties": {
+    "groups": {
+      "items": {
+        "$ref": "#/$defs/SameResultLlmItem"
+      },
+      "title": "Groups",
+      "type": "array"
+    }
+  },
+  "required": [
+    "groups"
+  ],
+  "type": "object"
+}

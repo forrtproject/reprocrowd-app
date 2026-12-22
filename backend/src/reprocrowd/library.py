@@ -35,7 +35,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 from pydantic import BaseModel, ValidationError
 
 from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, figure_check, fulltexts, inputs,
-               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, recipes, report, run, scripts, usage,
+               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, recipes, report, run, same_results, scripts, usage,
                validation, verdict, versions)
 from .config import Settings
 from .errors import ApiError, invalid, not_found, request_errors
@@ -459,6 +459,22 @@ class PackageHandle:
         """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model. ``recipe``: a
         registered recipe (``recipes.RECIPES``), default the default; one that groups targets adds its bundles too."""
         return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe)
+
+    @_changes
+    def find_same_results(self, *, profile: str | None = None, model: str | None = None) -> same_results.SameResults:
+        """Ask a model which printed numbers report the same result, with every value hidden from it. Keeps what a person decided."""
+        return same_results.find(self._pkg, profile=profile, model=model)
+
+    @_changes
+    def decide_same_results(self, action: same_results.Action, members: Sequence[str], others: Sequence[str] = ()) -> same_results.SameResults:
+        """Link (``same``) or separate (``different``) numbers by key, such as ``T001`` or ``T006[3,1]``, or ``undo`` that. With
+        ``others``, only pairs of a member and one of the others are meant."""
+        return same_results.decide(self._pkg, action, members, others)
+
+    @_reads
+    def same_results(self) -> same_results.SameResults:
+        """The linked and uncertain numbers as they hold for the current targets, and whether their values agree."""
+        return same_results.load(self._pkg)
 
     @_changes
     def freeze_targets(self) -> ResultsSchema:

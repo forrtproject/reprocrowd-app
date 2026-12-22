@@ -55,7 +55,7 @@ def _directory_files(src: Path) -> Iterator[Path]:
 
 def check_study_inputs(source: Path) -> None:
     """Fail before importing a mixed deposit. File types cannot tell study data from author output in it."""
-    generated = {"datapackage.json", "repairs.json", "descriptive.json", "verdict.json", "original_code.json",
+    generated = {"datapackage.json", "repairs.json", "same_results.json", "descriptive.json", "verdict.json", "original_code.json",
                  "comparison.json", "provisional.json", "interpretation.json", "report.html", "other_track.json"}
 
     def check(rel: Path) -> None:
