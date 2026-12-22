@@ -1,6 +1,7 @@
 """Fast target extraction: deterministic table rows, cache-friendly prefix, and parallel section chunking."""
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -10,7 +11,7 @@ import pytest
 
 from reprocrowd import ApiError, Workspace, curation, llm, recipes
 from reprocrowd.config import LlmProfile
-from reprocrowd.extractions import Scope
+from reprocrowd.extractions import Scope, listing_with_ids
 from reprocrowd.recipes import extract
 from reprocrowd.schemas.common import LlmCall, LlmCallRecord, now
 from reprocrowd.schemas.document import Document
@@ -335,6 +336,11 @@ def test_chunked_package_extraction_records_per_chunk_runs_scopes_and_origins(ws
         assert run.call.output == disk_out
         sc = run.request["scope"]
         assert sc["sections"] or sc["items"]  # never falsely empty/whole_document!
+        shown = run.request["shown"]
+        assert shown["chunk"] == {"number": saved.llm_runs.index(run) + 1, "of": len(saved.llm_runs)} and shown["selected_by"] == "whole_document"
+        text, ids = listing_with_ids(doc, Scope(**sc), exclude_backmatter=True)
+        assert text in run.call.prompt and set(shown["passages"]) == ids
+        assert shown["sha256"] == f"sha256:{hashlib.sha256(text.encode()).hexdigest()}" and shown["characters"] == len(text) and shown["table_cells"] is True
     # Every target was assigned a unique sequential ID across chunks without duplicates.
     all_targets = pkg.targets()
     assert len(all_targets) == 7  # 5 study means + tab1 (deduped) + tab2

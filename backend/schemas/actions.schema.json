@@ -430,7 +430,7 @@
         },
         "request": {
           "additionalProperties": true,
-          "description": "what was asked: extraction, scope, …",
+          "description": "what was asked: extraction, scope and shown (what the prompt showed of the document: passages, the ids that could be cited; sha256 and characters of that text; table_cells, false when tables had their caption only; selected_by, whole_document or request; chunk, its number and of how many, when the text was read in chunks)",
           "title": "Request",
           "type": "object"
         },

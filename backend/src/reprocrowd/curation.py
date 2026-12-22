@@ -10,7 +10,7 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from threading import Event
 from typing import Any, Literal, Mapping, Sequence
@@ -431,7 +431,8 @@ class Curation:
         added to the file's, with IDs too; a bundle in which (and below which) no item was accepted is rejected.
         When parallel section chunking produced multiple chunks, each chunk is recorded as its own LlmRun with its exact scope and call
         in one atomic save, returning the first saved run."""
-        parts = result.chunks or (extract.ChunkExtracted(scope=scope, call=result.call, candidates=result.candidates, bundles=result.bundles),)
+        parts = result.chunks or (extract.ChunkExtracted(scope=scope, call=result.call, candidates=result.candidates, bundles=result.bundles,
+                                                         shown=result.shown),)
 
         with self.pkg.locked():
             if cancel is not None and cancel.is_set():
@@ -451,6 +452,8 @@ class Curation:
             saved_runs: list[LlmRun] = []
             for part in parts:
                 request = {"extraction": extraction, "scope": {"sections": part.scope.sections, "items": part.scope.items}}
+                if part.shown is not None:
+                    request["shown"] = part.shown.record()
                 key_to_id: dict[str, str] = {}
                 run_id = f"run{self._mark_issued(f).last_run + 1}"  # numbers of deleted runs are not reused either
                 bundles = self._new_bundles(f, part.bundles, extraction, run_id)  # by key in the answer
@@ -678,8 +681,7 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
         updated.append(c)
     if not changed:
         return actions_result
-    return extract.Extracted(actions_result.recipe, actions_result.call, actions_result.answer, updated,
-                             actions_result.bundles, scope=actions_result.scope, chunks=actions_result.chunks)
+    return replace(actions_result, candidates=updated)
 
 
 def left_out_reason(run, entry) -> str | None:
