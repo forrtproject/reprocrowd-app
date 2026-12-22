@@ -50,7 +50,7 @@ jobs:
               - 'backend/src/reprocrowd/{run,original_code_run,codegen,llm,automation}.py'
               - 'backend/src/reprocrowd/drivers/**'
               - 'backend/tests/test_{sandbox,recreation_access,staging,drivers,attempts,run}.py'
-              - 'backend/tests/test_{original_code_e2e,automation,track_a_deps,original_code_run}.py'
+              - 'backend/tests/test_{original_code_e2e,automation,track_a_deps,original_code_run,recreation_deps,contracts}.py'
   desktop:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
@@ -136,6 +136,8 @@ jobs:
           backend/tests/test_attempts.py::test_the_first_attempt_gets_no_expected_values
           backend/tests/test_run.py::test_child_environments_are_allowlisted
           backend/tests/test_run.py::test_clean_room_isolation_and_runtime_caches
+          backend/tests/test_recreation_deps.py::test_a_run_reads_the_package_library_and_records_it
+          backend/tests/test_contracts.py::test_recorded_comparison_and_archived_evidence
           backend/tests/test_original_code_e2e.py::test_reproduced_original_in_a_real_sandbox
           backend/tests/test_automation.py::test_original_code_in_a_real_sandbox
           backend/tests/test_track_a_deps.py::test_python_library_is_read_only_in_the_sandbox

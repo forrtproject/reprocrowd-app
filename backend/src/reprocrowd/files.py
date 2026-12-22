@@ -114,7 +114,7 @@ def untracked(pkg: Package, m: Manifest) -> list[str]:
     return [rel for p in disk_files(pkg) if (rel := p.relative_to(pkg.root).as_posix()) not in tracked]
 
 
-def sync(pkg: Package, *, made_by_run: bool = False) -> dict[str, list[str]]:
+def sync(pkg: Package) -> dict[str, list[str]]:
     report: dict[str, list[str]] = {"added": [], "updated": [], "removed": []}
     with pkg.edit() as m:
         local = _local_only(pkg)
@@ -136,7 +136,7 @@ def sync(pkg: Package, *, made_by_run: bool = False) -> dict[str, list[str]]:
             # packages made by older versions may lack the copy results.json is checked against, or hold one without a newer field
             pkg.ensure_schema(m, "results-output")
         for rel in untracked(pkg, m):
-            kind = "output" if made_by_run or rel.startswith("outputs/") else "code"
+            kind = "output" if rel.startswith("outputs/") else "code"
             name = Package.free_name(m, ("out-" if kind == "output" else "code-") + slug(rel.removeprefix("outputs/"), 60))
             is_json = rel.lower().endswith(".json")
             ext = rel.rsplit(".", 1)[-1].lower() if "." in Path(rel).name else "bin"
