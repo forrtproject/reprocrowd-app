@@ -901,7 +901,8 @@ def post_step_settings(pkg: Pkg, body: M.StepSettingsFind = Body(default_factory
 
 @api.post("/packages/{pkg}/step-settings/items", tags=["actions"], response_model=step_settings.StepSettings, summary="Add a setting", status_code=201,
           responses=errors("not_found", "quote_not_found", "request_invalid", "package_invalid"))
-def add_step_setting(pkg: Pkg, body: M.StepSettingAdd):
+def add_step_setting(pkg: Pkg, body: M.StepSettingAdd, response: Response):
+    created(response, f"/v1/packages/{pkg.id}/step-settings")  # the new one is among them; there is no resource for a single setting
     return step_settings.add(pkg, body.model_dump(exclude_unset=True))
 
 

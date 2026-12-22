@@ -53,8 +53,15 @@ def test_an_outline_has_no_example_rows(tmp_path):
     path = tmp_path / "plots.csv"
     path.write_text("zone;plants\nA;3\nB;\n", encoding="utf-8")
     text = data_preview.outline(path, 10_000)
-    assert '1. "zone": str | distinct: "A", "B"' in text and '2. "plants": str | 1 blank | distinct: "", "3"' in text and '["A"' not in text
+    assert '1. "zone": str | distinct: "A", "B"' in text and '2. "plants": str | 1 blank | distinct: "", "3"' in text and '["' not in text.split("\n", 2)[2]
     assert "Showing" not in text and len(data_preview.outline(path, 60)) <= 60
+
+
+def test_a_quoted_separator_and_short_rows(tmp_path):
+    path = tmp_path / "plots.csv"
+    path.write_text('"zone, plot, side";plants\nA;3\nB\n', encoding="utf-8")
+    text = data_preview.outline(path, 10_000)
+    assert 'Columns in order: ["zone, plot, side", "plants"]' in text and '2. "plants": str | 1 blank' in text
 
 
 @pytest.mark.parametrize("ext", ["sav", "dta"])

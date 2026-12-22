@@ -900,6 +900,14 @@ export interface ArchiveInfo {
 }
 export interface CropOutcome { target: string; ok: boolean; path?: string | null; page?: number | null; method?: "published" | "crop" | "page" | null; note?: string | null; error?: string | null; code?: string | null }
 export interface FigureOriginal { target: string; path: string; method: "published" | "crop" | "page"; page?: number | null; source?: string | null }
+/** A printed number: a number target, or one number in a table target's cell (`key`: T001, T006[3,1], T006[3,1]#1). */
+export interface LinkedNumber { key: string; target: string; row?: number | null; col?: number | null; part: number; printed: string; comparator?: string | null; description: string; place: string }
+export interface LinkedGroup { members: LinkedNumber[]; quantity?: string | null; by_person: boolean; agreement: "same" | "rounded" | "conflict"; conflicts: [string, string][] }
+/** Which numbers report the same result. No comparison depends on it. */
+export interface SameResults {
+  linked: LinkedGroup[]; unsure: LinkedGroup[]; separated: [string, string][]; stale: boolean; changed_targets: string[]; numbers: number;
+  search?: { call: string; model: string; recipe: string; found_at: string } | null;
+}
 /** A model's advice on a figure; it never decides a match. */
 export interface FigureComparison {
   target: string; judgement: "looks_same" | "differs" | "cannot_tell"; differences: string[]; confidence: "low" | "medium" | "high"; summary: string;

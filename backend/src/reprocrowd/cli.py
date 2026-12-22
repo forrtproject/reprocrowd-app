@@ -561,10 +561,11 @@ def step_settings_find(pkg: str, profile: Optional[str] = typer.Option(None, hel
 @sts.command("add")
 def step_settings_add(pkg: str, question: str, step: list[str] = typer.Option(..., help="A01, repeatable"), aspect: str = typer.Option("other", help="what it is about"),
                       value: Optional[str] = typer.Option(None, help="the value to use"), option: list[str] = typer.Option([], help="a plausible choice, repeatable"),
-                      target: list[str] = typer.Option([], help="a target it can change, repeatable")):
+                      target: list[str] = typer.Option([], help="a target it can change, repeatable"),
+                      detail: Optional[str] = typer.Option(None, help="what the paper leaves open")):
     """Add a decision that the paper leaves open."""
     out(call("POST", f"/packages/{pkg}/step-settings/items", {"actions": step, "aspect": aspect, "question": question, "options": option, "targets": target,
-                                                              "value": value}))
+                                                              "value": value, "detail": detail}))
 
 
 @sts.command("choose")

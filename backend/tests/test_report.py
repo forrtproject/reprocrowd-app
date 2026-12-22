@@ -144,6 +144,32 @@ def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     assert "Re-run with" not in html and "The command to re-run it is unavailable" in html
 
 
+def test_linked_results_with_contradicting_values_are_reported(client, pkg):
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    for value in ("48.2", "8.2", "48.20"):
+        assert client.post(P + "/targets", json={"type": "number", "description": "<b>Share</b>", "expected": value, "refs": REF}).status_code == 201
+    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    compared = (root / "comparison.json").read_bytes()
+    assert "Inconsistent reporting" not in client.get(P + "/report").text
+    ids = [t["item"]["id"] for t in client.get(P + "/targets").json()][-3:]
+    decide = lambda *members: client.post(P + "/same-results/decisions", json={"action": "same", "members": list(members)})  # noqa: E731
+    assert decide(ids[0], ids[2]).status_code == 200
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert "Inconsistent reporting" not in client.get(P + "/report").text  # linked, and they agree
+    assert decide(*ids).status_code == 200
+    problem(client.put(P + "/archive"), 409, "report_stale")
+    assert client.put(P + "/report", json={}).status_code == 200
+    section = client.get(P + "/report").text.split('<section id="inconsistent-reporting"')[1].split("</section>")[0]
+    assert f"<b>48.2</b> ({ids[0]}), <b>8.2</b> ({ids[1]}), <b>48.20</b> ({ids[2]})" in section and "&lt;b&gt;Share" in section
+    archived = client.put(P + "/archive")
+    assert archived.status_code == 201, archived.text
+    assert json.loads((root / "comparison.json").read_bytes())["rows"] == json.loads(compared)["rows"]
+
+
 def test_archive_missing(client, pkg):
     problem(client.get(f"/v1/packages/{pkg}/archive"), 409, "archive_missing")
     problem(client.get(f"/v1/packages/{pkg}/report"), 409, "report_missing")
