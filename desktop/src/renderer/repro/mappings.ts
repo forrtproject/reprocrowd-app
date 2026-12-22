@@ -37,7 +37,7 @@ function address(axis: "row" | "col", value: unknown) {
     <label>${axis === "row" ? "Row" : "Column"} value<input name="${axis}" required value="${esc(value)}"></label></div>`;
 }
 
-// Compound selectors nest sources inside outcomes, conditions, terms and cell parts.
+// Compound selectors nest sources inside outcomes, conditions, operands, terms and cell parts.
 export function additionalFiles(m: ExtractionMapping) {
   const files = new Set<string>();
   function visit(value: unknown) {
@@ -50,6 +50,18 @@ export function additionalFiles(m: ExtractionMapping) {
   if (["table_cells", "categorical_predicate", "derived_value"].includes(m.kind)) visit(m.selector);
   files.delete(m.artifact_relpath);
   return [...files];
+}
+
+export function mappingLabel(m: ExtractionMapping) {
+  if (m.kind === "derived_value") {
+    switch (m.selector.aggregate) {
+      case "min": return "Minimum";
+      case "max": return "Maximum";
+      case "count": return "Count of true conditions";
+      default: return "Linear combination";
+    }
+  }
+  return formats[m.kind as Format] ?? m.kind;
 }
 
 function location(m: ExtractionMapping) {
@@ -75,7 +87,7 @@ function location(m: ExtractionMapping) {
   if (files.length) notes.push(`Also reads ${files.map(esc).join(", ")}`);
   const at = row !== undefined && col !== undefined ? ` · row ${JSON.stringify(row)}, column ${JSON.stringify(col)}` :
     pointer !== undefined ? ` · ${pointer || "(root)"}` : "";
-  return `<code>${esc(m.entrypoint)} → ${esc(m.artifact_relpath)}</code> · ${esc(formats[m.kind as Format] ?? m.kind)}${esc(at)}
+  return `<code>${esc(m.entrypoint)} → ${esc(m.artifact_relpath)}</code> · ${esc(mappingLabel(m))}${esc(at)}
     ${notes.length ? " · " + notes.join(" · ") : ""}
     ${m.unit ? " · " + esc(m.unit) : ""}${m.confirmed_by ? " · Confirmed by " + esc(m.confirmed_by) : ""}`;
 }

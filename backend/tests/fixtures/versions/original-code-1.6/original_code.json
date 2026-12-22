@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.6",
+  "source_bundle": {},
+  "entrypoints": [{"id": "E01", "path": "a.py", "runner": "python_script"}],
+  "mappings": [{
+    "target_id": "T001",
+    "entrypoint": "E01",
+    "artifact_relpath": "results.csv",
+    "kind": "derived_value",
+    "selector": {
+      "terms": [
+        {"cell": {"row": "reading", "col": "estimate"}},
+        {"cell": {"artifact_relpath": "report.html", "table_index": 1, "row": "reading", "col": "estimate"}, "weight": "-1"}
+      ]
+    }
+  }]
+}

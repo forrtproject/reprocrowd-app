@@ -301,6 +301,110 @@
       "title": "ConsoleSelection",
       "type": "object"
     },
+    "CountSelector": {
+      "additionalProperties": false,
+      "description": "The exact number of true conditions. Every condition must be decidable.",
+      "properties": {
+        "format": {
+          "default": "csv",
+          "enum": [
+            "csv",
+            "tsv"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "header": {
+          "default": true,
+          "title": "Header",
+          "type": "boolean"
+        },
+        "row_labels": {
+          "default": true,
+          "title": "Row Labels",
+          "type": "boolean"
+        },
+        "aggregate": {
+          "const": "count",
+          "title": "Aggregate",
+          "type": "string"
+        },
+        "conditions": {
+          "items": {
+            "$ref": "#/$defs/PredicateCondition"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Conditions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "aggregate",
+        "conditions"
+      ],
+      "title": "CountSelector",
+      "type": "object"
+    },
+    "DerivedCombination": {
+      "additionalProperties": false,
+      "description": "A linear combination. Decimal cells in delimited files carry their displayed precision.",
+      "properties": {
+        "terms": {
+          "items": {
+            "$ref": "#/$defs/CombinationTerm"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Terms",
+          "type": "array"
+        },
+        "abs": {
+          "default": false,
+          "title": "Abs",
+          "type": "boolean"
+        },
+        "format": {
+          "default": "csv",
+          "enum": [
+            "csv",
+            "tsv"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "header": {
+          "default": true,
+          "title": "Header",
+          "type": "boolean"
+        },
+        "row_labels": {
+          "default": true,
+          "title": "Row Labels",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "terms"
+      ],
+      "title": "DerivedCombination",
+      "type": "object"
+    },
+    "DerivedValueSelector": {
+      "description": "A number computed from the authors' output.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/DerivedCombination"
+        },
+        {
+          "$ref": "#/$defs/ExtremeSelector"
+        },
+        {
+          "$ref": "#/$defs/CountSelector"
+        }
+      ],
+      "title": "DerivedValueSelector"
+    },
     "EntrypointSpec": {
       "additionalProperties": false,
       "description": "An author script or its translation under ports/. The server records manual review or unreviewed AI application\nand retains the decision only while the translation, original and rationale are unchanged.",
@@ -568,48 +672,7 @@
           "then": {
             "properties": {
               "selector": {
-                "additionalProperties": false,
-                "description": "A number computed from table cells and console values. The result carries the interval allowed by their precision.",
-                "properties": {
-                  "terms": {
-                    "items": {
-                      "$ref": "#/$defs/CombinationTerm"
-                    },
-                    "maxItems": 8,
-                    "minItems": 1,
-                    "title": "Terms",
-                    "type": "array"
-                  },
-                  "abs": {
-                    "default": false,
-                    "title": "Abs",
-                    "type": "boolean"
-                  },
-                  "format": {
-                    "default": "csv",
-                    "enum": [
-                      "csv",
-                      "tsv"
-                    ],
-                    "title": "Format",
-                    "type": "string"
-                  },
-                  "header": {
-                    "default": true,
-                    "title": "Header",
-                    "type": "boolean"
-                  },
-                  "row_labels": {
-                    "default": true,
-                    "title": "Row Labels",
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "terms"
-                ],
-                "title": "DerivedValueSelector",
-                "type": "object"
+                "$ref": "#/$defs/DerivedValueSelector"
               }
             }
           }
@@ -816,6 +879,61 @@
         ]
       },
       "title": "ExtractionMapping",
+      "type": "object"
+    },
+    "ExtremeSelector": {
+      "additionalProperties": false,
+      "description": "The minimum or maximum of table cells and console values, including their rounding intervals.",
+      "properties": {
+        "format": {
+          "default": "csv",
+          "enum": [
+            "csv",
+            "tsv"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "header": {
+          "default": true,
+          "title": "Header",
+          "type": "boolean"
+        },
+        "row_labels": {
+          "default": true,
+          "title": "Row Labels",
+          "type": "boolean"
+        },
+        "aggregate": {
+          "enum": [
+            "min",
+            "max"
+          ],
+          "title": "Aggregate",
+          "type": "string"
+        },
+        "operands": {
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TableSource"
+              },
+              {
+                "$ref": "#/$defs/ConsoleOperand"
+              }
+            ]
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Operands",
+          "type": "array"
+        }
+      },
+      "required": [
+        "aggregate",
+        "operands"
+      ],
+      "title": "ExtremeSelector",
       "type": "object"
     },
     "InputDisclosure": {
@@ -1560,8 +1678,8 @@
   "description": "original_code.json",
   "properties": {
     "schema_version": {
-      "const": "1.6",
-      "default": "1.6",
+      "const": "1.7",
+      "default": "1.7",
       "title": "Schema Version",
       "type": "string"
     },

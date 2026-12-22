@@ -1178,8 +1178,10 @@ def _mapping_batch_prefix(pkg: Package, spec: OriginalCodeSpec, job: Job, withhe
         '- table_cells: {"omit_header": bool, "omit_row_labels": bool, "cells": [[{row, col} | {console: ...} | {parts: [...]} | null, ...]]}, optional "not_produced" / "not_checked" for null slots with reason.\n'
         '- categorical_predicate: two-answer targets use {"conditions": [...], "when_true": "...", "when_false": "..."}; 3+ answers use {"outcomes": [{"label": "...", "conditions": [...]}]} using exact option strings.\n'
         '- derived_value: {"terms": [{"cell": {...}} or {"console": {...}}, optional "weight", "abs"]}.\n'
+        '- For a reported range use derived_value with {"aggregate": "min", "operands": [...]} and {"aggregate": "max", "operands": [...]} over the same 1 to 32 cells ({"row": ..., "col": ...}, optional "artifact_relpath" and HTML "table_index") or {"console": {...}} values. Operands must print plain numbers, not bounds such as "< .01". Use either alone for an extreme.\n'
+        '- For a count use derived_value with {"aggregate": "count", "conditions": [{"left": {"row": ..., "col": "p"}, "op": "<", "right": ".01"}, ...]}. Include all 1 to 32 predicate conditions, one per test. Any undecidable condition blocks the count.\n'
         '- Set "unit" to "%" or "proportion" on percentage scalar targets; set "uses_shipped_intermediate": true when relying on a supplied processed dataset not regenerated; set "reversed_contrast" only when code vs paper labels establish opposite signs; set "undirected_difference": true only for direction-free difference wording; set "specification_status": "different" with "specification_note" when the code model differs from the paper.\n'
-        '- If the authors\' code clearly does not compute a target, add {"code": "not_computed_by_code", "detail": "...", "target_ids": ["T..."]} to "suggested_blockers".\n'
+        '- Only if the code never outputs the target or the inputs needed to derive it, add {"code": "not_computed_by_code", "detail": "...", "target_ids": ["T..."]} to "suggested_blockers".\n'
         "- If a target is too complex or requires reading lines omitted from the index, omit it from mappings so the interactive assistant can handle it.\n\n"
         "Output ONLY one JSON object matching this schema:\n"
         f"{schema_text}\n"

@@ -798,3 +798,68 @@ def test_only_a_declarable_suggestion_can_be_accepted(confined, pkg_a, tmp_path)
     sha = confined.get(url + "/original-code/mappings").json()["spec_sha256"]
     problem(confined.post(url + "/original-code/suggested-blockers/0:accept", json={"expected_spec_sha256": sha, "accepted_by": "LW"}),
             422, "blocker_not_declarable")
+
+
+# ---------- derived aggregates ----------
+
+
+def test_range_from_four_html_cells_matches_both_printed_endpoints(tmp_path):
+    rows = "".join(f"<tr><td>{label}</td><td>{value}</td></tr>" for label, value in zip("abcd", (".37", ".35", ".38", ".36")))
+    (tmp_path / "report.html").write_text("<table><tr><td>Other</td></tr></table>"
+                                          f"<table><tr><th>Pair</th><th>r</th></tr>{rows}</table>")
+    operands = [{"row": label, "col": "r", "table_index": 1} for label in "abcd"]
+    for aggregate, printed, interval in [("min", ".35", ["0.345", "0.355"]), ("max", ".38", ["0.375", "0.385"])]:
+        m = mapping(kind="derived_value", artifact_relpath="report.html", selector={"aggregate": aggregate, "operands": operands})
+        o = extract(m, tmp_path)
+        assert (o.ok, o.value, o.interval) == (True, float(printed), interval)
+        assert o.operand_values[0][1].count("report.html, table_index=1") == 4
+        out = OutputResult(id="T001", value=o.value, interval=o.interval)
+        assert compare_target(num(printed), out, CompareSettings(rounding="reported", threshold=0)).status == "match"
+
+
+def test_extreme_endpoints_can_come_from_different_sources(tmp_path):
+    (tmp_path / "stdout.log").write_text("estimate = 0.3\np = < .01\n")
+    cell = {"row": "status", "col": "M1"}  # exact 0.3 in an aggregate
+    log = {"console": {"pattern": "^estimate = (.+)$"}}  # 0.25 to 0.35
+    for aggregate, interval in [("min", ["0.25", "0.3"]), ("max", ["0.3", "0.35"])]:
+        o = derived(tmp_path, aggregate=aggregate, operands=[cell, log])
+        assert (o.value, o.interval, set(o.operand_artifacts)) == (0.3, interval, {"stdout.log"})
+    bound = {"console": {"pattern": "^p = (.+)$"}}
+    assert derived(tmp_path, aggregate="max", operands=[cell, bound]).error_code == "invalid_predicate_operand"
+    o = derived(tmp_path, aggregate="count", conditions=[{"left": bound, "op": "<", "right": ".01"}])
+    assert (o.value, o.interval) == (1, None)
+
+
+def test_count_uses_exact_csv_p_values_and_blocks_on_a_coarse_print(confined, pkg_a, tmp_path):
+    csv = "pair,p\na,.002\nb,.010\nc,.03\nd,.0099\ne,.5\nf,.001\n"
+    conditions = [{"left": {"row": label, "col": "p"}, "op": "<", "right": ".01"} for label in "abcdef"]
+    count = mapping(kind="derived_value", artifact_relpath="p.csv", selector={"aggregate": "count", "conditions": conditions})
+    (tmp_path / "p.csv").write_text(csv)
+    o = extract(count, tmp_path)
+    assert (type(o.value), o.value, o.raw_token, o.interval) == (int, 3, "3", None)
+    coarse = {"left": {"console": {"pattern": "^p = (.+)$"}}, "op": "<", "right": ".01"}
+    blocked = count | {"target_id": "T002", "selector": {"aggregate": "count", "conditions": [conditions[2], coarse]}}
+    code = writes(p__csv=csv) + "print('p = .01')\n"
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, entrypoints=[py()], mappings=[count, blocked],
+                       targets=[target("3"), target("0")])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    c = claim(v)
+    assert (c["status"], c["match_basis"]) == ("verified", "exact")
+    assert c["derivation"].count(" < .01") == 6 and ") = 3 (cells of p.csv)" in c["derivation"]
+    c = claim(v, "T002")
+    assert (c["status"], c["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")
+
+
+def test_aggregates_enforce_kind_shape_and_size():
+    cell = {"row": "a", "col": "p"}
+    condition = {"left": cell, "op": "<", "right": ".01"}
+    for selector, message in [
+        ({"aggregate": "mean", "operands": [cell]}, "aggregate must be min, max or count"),
+        ({"aggregate": "max", "operands": [cell] * 33}, "at most 32"),
+        ({"aggregate": "count", "conditions": [condition] * 33}, "at most 32"),
+        ({"aggregate": "min", "operands": []}, "at least 1"),
+        ({"aggregate": "min", "operands": [cell], "terms": [term("a")]}, "Extra inputs"),
+    ]:
+        with pytest.raises(ValidationError, match=message):
+            ExtractionMapping.model_validate(mapping(kind="derived_value", selector=selector))

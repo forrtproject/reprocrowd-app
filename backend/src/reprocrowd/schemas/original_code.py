@@ -16,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AliasChoices, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
+from pydantic import AliasChoices, ConfigDict, Discriminator, Field, RootModel, StrictBool, Tag, ValidationInfo, field_validator, model_validator
 
 from ..numbers import parse_printed
 from .common import Model
@@ -486,20 +486,70 @@ class CategoricalPredicateSelector(DelimitedSelector):
         return [c for o in self.outcomes for c in o.conditions] if self.outcomes is not None else list(self.conditions or [])
 
     def sources(self) -> list[TableSource | ConsoleSelection]:
-        found = []
-        for condition in self.all_conditions:
-            for side in (condition.left, condition.right):
-                if isinstance(side, TableSource):
-                    found.append(side)
-                elif isinstance(side, ConsoleOperand):
-                    found.append(side.console)
-                elif isinstance(side, LinearCombination):
-                    found.extend(side.sources())
-        return found
+        return _condition_sources(self.all_conditions)
 
 
-class DerivedValueSelector(DelimitedSelector, LinearCombination):
-    """A number computed from table cells and console values. The result carries the interval allowed by their precision."""
+def _condition_sources(conditions: list[PredicateCondition]) -> list[TableSource | ConsoleSelection]:
+    found = []
+    for condition in conditions:
+        for side in (condition.left, condition.right):
+            if isinstance(side, TableSource):
+                found.append(side)
+            elif isinstance(side, ConsoleOperand):
+                found.append(side.console)
+            elif isinstance(side, LinearCombination):
+                found.extend(side.sources())
+    return found
+
+
+class DerivedCombination(DelimitedSelector, LinearCombination):
+    """A linear combination. Decimal cells in delimited files carry their displayed precision."""
+
+
+class ExtremeSelector(DelimitedSelector):
+    """The minimum or maximum of table cells and console values, including their rounding intervals."""
+
+    aggregate: Literal["min", "max"]
+    operands: list[TableSource | ConsoleOperand] = Field(min_length=1, max_length=32)
+
+    def sources(self) -> list[TableSource | ConsoleSelection]:
+        return [x.console if isinstance(x, ConsoleOperand) else x for x in self.operands]
+
+
+class CountSelector(DelimitedSelector):
+    """The exact number of true conditions. Every condition must be decidable."""
+
+    aggregate: Literal["count"]
+    conditions: list[PredicateCondition] = Field(min_length=1, max_length=32)
+
+    def sources(self) -> list[TableSource | ConsoleSelection]:
+        return _condition_sources(self.conditions)
+
+
+def _derived_kind(value: Any) -> str:
+    if isinstance(value, dict):
+        if "aggregate" not in value:
+            return "terms"
+        aggregate = value["aggregate"]
+    elif isinstance(value, (CountSelector, ExtremeSelector)):
+        aggregate = value.aggregate
+    else:
+        return "terms"
+    if aggregate in ("min", "max"):
+        return "extreme"
+    return "count" if aggregate == "count" else "invalid"
+
+
+class DerivedValueSelector(RootModel):
+    """A number computed from the authors' output."""
+
+    root: Annotated[
+        Annotated[DerivedCombination, Tag("terms")] | Annotated[ExtremeSelector, Tag("extreme")] | Annotated[CountSelector, Tag("count")],
+        Discriminator(_derived_kind, custom_error_type="invalid_aggregate", custom_error_message="aggregate must be min, max or count"),
+    ]
+
+    def sources(self) -> list[TableSource | ConsoleSelection]:
+        return self.root.sources()
 
 
 COMPOUND_SELECTORS = {"table_cells": TableCellsSelector, "categorical_predicate": CategoricalPredicateSelector,
@@ -642,7 +692,7 @@ class PreparationStep(Model):
 class OriginalCodeSpec(Model):
     """original_code.json"""
 
-    schema_version: Literal["1.6"] = "1.6"
+    schema_version: Literal["1.7"] = "1.7"
     author_root: str = Field(default="inputs", description="package folder that becomes the root of the staged workspace")
     staged_paths: dict[str, str] = Field(default_factory=dict, description="package-relative input path → path in the staged workspace, where the default is wrong")
     source_bundle: SourceBundle
