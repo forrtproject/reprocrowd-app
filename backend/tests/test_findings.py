@@ -5,7 +5,6 @@ import json
 import re
 from types import SimpleNamespace
 
-import pytest
 
 from reprocrowd.curation import Curation
 from reprocrowd.findings import by_finding

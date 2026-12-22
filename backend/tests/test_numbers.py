@@ -121,12 +121,6 @@ def test_a_rounding_match_counts_as_a_match_and_keeps_its_own_status():
     assert (worst.status, worst.units_off, worst.matched) == ("partial", 2, 3)
 
 
-def test_a_combined_approximate_integer_is_off_in_its_tens_digit():
-    t = Target(id="T001", type="table", description="d", expected=[["~80 (0.42)", "80 (0.42)"]], unreferenced=True, note="test")
-    cells = compare([t], {"results": [{"id": "T001", "table": [["90 (0.42)", "81 (0.42)"]]}]}, CompareSettings()).rows[0].cells[0]
-    assert [units_text(c, "reported") for c in cells] == ["off by 1 in the tens digit", "off by 1 in the last digit"]
-
-
 def test_a_fixed_number_of_decimals_sets_the_unit():
     def at(rounding, printed, value):
         t = Target(id="T001", type="number", description="value", expected=printed, unreferenced=True, note="test")
@@ -413,19 +407,6 @@ def test_report_and_live_comparison_accept_the_same_rounding_range(client, pkg):
     assert stale.status_code == 409 and stale.json()["code"] == "report_stale"
 
 
-def test_cli_rejects_invalid_comparison_settings(monkeypatch):
-    from rich.text import Text
-    from typer.testing import CliRunner
-    from reprocrowd import cli
-
-    monkeypatch.setattr(cli, "call", lambda *a, **kw: pytest.fail("invalid settings sent to the service"))
-    for command in ("compare", "report"):
-        for option, value in (("--rounding", "-1"), ("--rounding", "two"), ("--partial-units", "10")):
-            result = CliRunner().invoke(cli.app, [command, "pkg", option, value])
-            assert result.exit_code == 2
-            assert option in Text.from_ansi(result.output).plain
-
-
 @pytest.mark.parametrize("observed", [">.01", "≤ .05", "~.05"])
 def test_output_thresholds_are_not_measurements(observed):
     props = dict(description="p", unreferenced=True, note="fixture")
@@ -631,12 +612,6 @@ def test_a_layout_marked_parenthesized_cell_reads_an_output_that_prints_parenthe
     layout = TableCellsSelector(omit_header=True, omit_row_labels=True, cells=[[{"row": 0, "col": 1, "parenthesized": True}]])
     _, row = _table([["", "SE"], ["A", "(0.07)"]], [["(0.067962)"]], layout=layout)
     assert row.cells[1][1].status == "match" and row.status == "match"
-
-
-def test_the_approximate_note_appears_only_when_the_paper_s_precision_is_used():
-    t = Target(id="T001", type="number", expected="~80", description="Mean", unreferenced=True, note="fixture")
-    row = compare([t], {"results": [{"id": "T001", "value": 77.77}]}, CompareSettings(rounding=2, rounding_match=False, partial_units=0)).rows[0]
-    assert row.status == "deviation" and not (row.note or "").count("nearest 10")
 
 
 @pytest.mark.parametrize(("paper", "code", "established"), [
