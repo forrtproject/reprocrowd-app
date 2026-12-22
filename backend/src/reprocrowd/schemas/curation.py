@@ -340,6 +340,22 @@ class TargetNestedLlmOutput(_LlmItem):
     figures: list[FigureLlmItem] = Field(default_factory=list)
 
 
+# The nested answer format without table rows (recipe targets/inland-slate-thistle).
+
+class TableRefLlmItem(_LlmItem):
+    description: str
+    refs: list[str] = Field(min_length=1, description="the id of the table, whose rows are filled in from the document")
+    bundle: str | None = Field(default=None, description="key of the finding it belongs to; null if it stands on its own")
+
+
+class TargetNestedCompactLlmOutput(_LlmItem):
+    """Output format of the nested target-extraction prompt that leaves table rows out."""
+
+    bundles: list[NestedBundleLlmItem]
+    tables: list[TableRefLlmItem] = Field(default_factory=list)
+    figures: list[FigureLlmItem] = Field(default_factory=list)
+
+
 class BundledTargetLlmItem(TargetLlmItem):
     """A target read from a nested answer: an item of the flat format, and where it sits. Not a format a model is asked for."""
 

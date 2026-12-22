@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from .attempts import AttemptsFile
 from .automation import AutomationState
 from .common import LlmCallRecord
-from .curation import ActionLlmOutput, ActionsFile, TargetLlmOutput, TargetNestedLlmOutput, TargetsFile
+from .curation import ActionLlmOutput, ActionsFile, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
 from .comparison import Comparison
@@ -79,6 +79,7 @@ SCHEMAS: dict[str, Schema] = {
     "actions": Schema(ActionsFile, "actions.json"),
     "target-llm-output": Schema(TargetLlmOutput, "output of the target-extraction prompt", "prompt", "1"),
     "target-nested-llm-output": Schema(TargetNestedLlmOutput, "output of the nested target-extraction prompt", "prompt", "1"),
+    "target-nested-compact-llm-output": Schema(TargetNestedCompactLlmOutput, "output of the nested target-extraction prompt that leaves table rows out", "prompt", "1"),
     "action-llm-output": Schema(ActionLlmOutput, "output of the action-extraction prompt", "prompt", "1"),
     "results-schema": Schema(ResultsSchema, "results_schema.json"),
     "analysis-plan": Schema(AnalysisPlan, "analysis_plan.json"),
