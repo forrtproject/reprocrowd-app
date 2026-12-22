@@ -63,6 +63,53 @@ for (const [status, label] of [["meets", "meets provisional benchmark"], ["below
 const { checkedCounts } = await load('src/renderer/repro/original-code.ts');
 assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_verification: 1, unverifiable_blocked: 1, different_specification: 1}),
   '3 of 4 checked results reproduced · 1 did not reproduce · 2 not checked');
+
+// Focused view: every heading, the quoted passages with a sentence of context each side, and gaps for the rest.
+{
+  const { focusPlan, LOOSE } = await load('src/renderer/repro/focus.ts');
+  const paragraph = (id, ...texts) => ({ id, sentences: texts.map((text, i) => ({ id: `${id}.s${i + 1}`, text })) });
+  const full = (id, n) => paragraph(id, ...Array.from({ length: n }, (_, i) => `This is sentence ${i + 1}.`));
+  const float = (id, label, section) => ({ id, label, section, caption: [{ id: `${id}.c1`, text: 'A caption.' }], rows: [] });
+  const doc = {
+    sections: [
+      { id: 'intro', title: 'Introduction', level: 1, paragraphs: [full('i1', 2), full('i2', 3)] },
+      { id: 'methods', title: 'Methods', level: 1, paragraphs: [] },
+      { id: 'people', title: 'Participants', level: 2, paragraphs: [full('m1', 3), full('m2', 3)] },
+      { id: 'results', title: 'Results', level: 1, paragraphs: [full('r1', 4)] },
+    ],
+    figures: [float('f1', 'Figure 1', 'results'), float('f9', '', null)],
+    tables: [float('t1', 'Table 1', 'results'), float('t2', 'Table 2', 'results')],
+  };
+  // one line per element: "# heading", "quoted", "(context)", "[float]", the text of a gap ("v" once expanded)
+  const show = (ids, expanded, d = doc) => focusPlan(d, ids, new Set(expanded)).map((n) =>
+    n.type === 'heading' ? `# ${n.id}` : n.type === 'float' ? `[${n.id}]` : n.type === 'gap' ? `${n.expanded ? 'v ' : ''}${n.text}` : n.role === 'quoted' ? n.id : `(${n.id})`);
+  const skippedIntro = ['# intro', '⋯ 5 sentences in 2 paragraphs'];
+  const skippedPeople = ['# people', '⋯ 6 sentences in 2 paragraphs'];
+  const skippedEnd = ['# results', '⋯ 4 sentences, Figure 1, Table 1, Table 2', `# ${LOOSE}`, '⋯ 1 figure'];
+
+  // nothing quoted: all headings, also of sections without text
+  assert.deepEqual(show([]), [...skippedIntro, '# methods', ...skippedPeople, ...skippedEnd]);
+  // context crosses a paragraph, but no heading
+  assert.deepEqual(show(['m1.s3']), [...skippedIntro, '# methods', '# people', '⋯ 1 sentence', '(m1.s2)', 'm1.s3', '(m2.s1)', '⋯ 2 sentences', ...skippedEnd]);
+  assert.deepEqual(show(['m2.s3']), [...skippedIntro, '# methods', '# people', '⋯ 4 sentences in 2 paragraphs', '(m2.s2)', 'm2.s3', ...skippedEnd]);
+  // windows merge, and a quoted sentence is never only context; ids not in the text are ignored
+  assert.deepEqual(show(['i1.s1', 'i1.s2', 'i2.s2', 'elsewhere']).slice(0, 6), ['# intro', 'i1.s1', 'i1.s2', '(i2.s1)', 'i2.s2', '(i2.s3)']);
+  // a quoted paragraph quotes its sentences; a quoted section only has its heading
+  assert.deepEqual(show(['i1', 'people']).slice(0, 7), ['# intro', 'i1.s1', 'i1.s2', '(i2.s1)', '⋯ 2 sentences', '# methods', '# people']);
+  // a table, or a caption, shows the whole table or figure and no neighbours
+  assert.deepEqual(show(['t1', 'f9.c1']).slice(-6), ['# results', '⋯ 4 sentences, Figure 1', '[t1]', '⋯ Table 2', `# ${LOOSE}`, '[f9]']);
+  // many figures and tables are counted
+  assert.deepEqual(show([], [], { sections: [], figures: ['a', 'b', 'c'].map((x) => float(x, x, null)), tables: [float('d', 'd', null)] }), [`# ${LOOSE}`, '⋯ 3 figures, 1 table']);
+  // an expanded gap lists what it holds, in reading order
+  const gap = focusPlan(doc, [], new Set(['gap:r1.s1'])).find((n) => n.id === 'gap:r1.s1');
+  assert.deepEqual([gap.expanded, gap.ids], [true, ['r1.s1', 'r1.s2', 'r1.s3', 'r1.s4', 'f1', 't1', 't2']]);
+  assert.equal(show([], ['gap:i1.s1'])[1], 'v ⋯ 5 sentences in 2 paragraphs');
+  // fragments get one sentence more on their open side, never more than two in all
+  const cut = (...texts) => ({ sections: [{ id: 's', title: '', level: 1, paragraphs: [paragraph('p', ...texts)] }], figures: [], tables: [] });
+  assert.deepEqual(show(['p.s4'], [], cut('One is here.', 'and used groups A,', 'and also group B.', 'Quoted.', 'It was (M', '= 2) and', 'then it ended.')),
+    ['# s', '⋯ 1 sentence', '(p.s2)', '(p.s3)', 'p.s4', '(p.s5)', '(p.s6)', '⋯ 1 sentence']);
+  assert.deepEqual(show(['p.s4'], [], cut('One is here.', 'It was high.', '(M = 2, SD = 1)', 'Quoted.')), ['# s', '⋯ 1 sentence', '(p.s2)', '(p.s3)', 'p.s4']);
+}
 const { parseTableRows, parseOptions } = await load('src/renderer/repro/curation.ts');
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);
