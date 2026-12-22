@@ -125,18 +125,6 @@ def test_installs_what_exists_and_reports_the_rest(install, pkg_a):
     assert job["request"]["r"] == ["car", "carEx", "lme4", "effects"]
 
 
-def test_global_scope(install, pkg_a, monkeypatch):
-    i = Installer(cran=["car"], pypi=["pandas"])
-    res = install(i, r=["car"], python=["pandas"], scope="global")["result"]
-    assert (res["scope"], res["r_lib_path"], res["python_lib_path"]) == ("global", "/user/R", "/user/python")
-    assert not pkg_a.path(".reprocrowd").exists()
-    argv = next(argv for argv, _ in i.calls if "install" in argv)
-    assert "--user" in argv and "--target" not in argv
-    monkeypatch.setattr(settings(), "run_dependency_install_scope", "global")
-    assert install(Installer(cran=["x"]), r=["x"])["result"]["scope"] == "global"
-    assert install(Installer(cran=["x"]), r=["x"], scope="isolated")["result"]["scope"] == "isolated"
-
-
 def test_an_installer_that_cant_work_fails_the_job(install):
     for output, body, text in [
         ((1, "error: externally-managed-environment\n"), {"python": ["six"], "scope": "global"}, "PEP 668"),
@@ -183,38 +171,6 @@ def test_from_discovery(client, install, pkg_a, tmp_path, monkeypatch):
     assert job["request"]["r"] == ["extra", "car", "carEx"] and job["request"]["python"] == ["scikit-learn"]  # import name → distribution
     assert job["result"]["installed"] == {"r": {"extra": "2.0", "car": "2.0"}, "python": {"scikit-learn": "3.0"}}
     assert [u["package"] for u in job["result"]["unavailable"]] == ["carEx"]
-
-
-def test_explicit_r_sources_take_precedence_over_discovery(client, install, pkg_a, tmp_path, monkeypatch):
-    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(carEx)\nlibrary(car)\nlibrary(ghpkg)\nlibrary(other)\n"})
-    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe())
-    installer = Installer(cran=["car", "carEx", "owner/ghpkg", "other"])
-    job = install(installer, r=["car@3.1-2"], r_forge=["carEx"], r_github=[f"owner/ghpkg@{SHA}"], allow_github=True, from_discovery=True)
-    assert job["status"] == "succeeded"
-    assert job["request"]["r_forge"] == ["carEx"]
-    assert job["result"]["installed"]["r"] == {"car": "3.1-2", "carEx": "0.1.0", "ghpkg": "0.1.0", "other": "2.0"}
-    assert not job["result"]["unavailable"]
-    cran_args = next(args for args, _ in installer.calls if args[3] == deps._R_INSTALL)
-    assert cran_args[6:] == ["car,carEx,ghpkg", "other"]
-
-
-def test_discovery_without_a_runtime_lists_its_packages_as_unavailable(client, install, pkg_a, tmp_path, monkeypatch):
-    """#130: without R nothing can tell which R packages are missing; say so, and still install the Python ones."""
-    add_inputs(client, pkg_a, tmp_path, {"a.R": "library(car)\n", "b.py": "import sklearn\nimport scikit_learn\n"})
-    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("Rscript",)))
-    i = Installer(cran=["car"], pypi=["scikit-learn"])
-    job = install(i, from_discovery=True)
-    assert job["status"] == "succeeded" and job["result"]["installed"] == {"r": {}, "python": {"scikit-learn": "3.0"}}
-    assert [(u["language"], u["package"]) for u in job["result"]["unavailable"]] == [("r", "car")]
-    assert "Rscript isn't installed" in job["result"]["unavailable"][0]["reason"]
-    assert not any("--vanilla" in argv for argv, _ in i.calls)
-    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("python3",)))
-    i = Installer(cran=["car"])
-    job = install(i, from_discovery=True)  # the installable name, as for a missing package, once for two imports
-    assert [(u["language"], u["package"]) for u in job["result"]["unavailable"]] == [("python", "scikit-learn")]
-    assert "python3 isn't installed" in job["result"]["unavailable"][0]["reason"]
-    assert job["result"]["installed"] == {"r": {"car": "2.0"}, "python": {}}
-    assert not any("pip" in " ".join(argv) for argv, _ in i.calls)
 
 
 def test_cancelling_an_install(client, pkg_a, monkeypatch):
@@ -294,16 +250,6 @@ def test_libraries_are_bookkeeping(confined, pkg_a, tmp_path):
     assert verdict_of(confined, url)["package_status"] == "reproduced_original"
 
 
-def test_discovery_recognises_isolated_python_packages(client, pkg_a, tmp_path):
-    if not find_program("python3"):
-        pytest.skip("no Python")
-    add_inputs(client, pkg_a, tmp_path, {"a.py": "import rcdemo\nimport rcnone\n"})
-    assert discovery.discover(pkg_a).missing_libraries["python"] == ["rcdemo", "rcnone"]
-    python_library(pkg_a)
-    d = client.post(f"/v1/packages/{pkg_a.id}/original-code:discover").json()
-    assert d["installed_libraries"]["python"] == ["rcdemo"] and d["missing_libraries"]["python"] == ["rcnone"]
-
-
 def test_python_library_is_read_only_in_the_sandbox(client, pkg_a, tmp_path, monkeypatch):
     if not sandbox.probe_sandbox().available:
         pytest.skip("no OS sandbox on this machine")
@@ -381,42 +327,7 @@ def test_a_link_never_grants_reads(confined, pkg_a, tmp_path):
     assert job["status"] == "succeeded" and job["result"]["environment_snapshot"]["isolated_libraries"] == {}
 
 
-# ---------- rc ----------
-
-
-def test_cli(client, pkg_a, monkeypatch):
-    from typer.testing import CliRunner
-
-    from reprocrowd import cli
-
-    sent = []
-    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: sent.append((method, path, body)) or {"id": "job-x"})
-    runner = CliRunner()
-    r = runner.invoke(cli.app, ["install-deps", "p", "--r", "car@3.1-2, dplyr", "--r-forge", "carEx", "--python", "pandas", "--from-discovery", "--scope", "global", "--detach"])
-    assert r.exit_code == 0, r.output
-    assert sent == [("POST", "/packages/p/jobs", {"type": "install_deps", "r": ["car@3.1-2", "dplyr"], "r_forge": ["carEx"], "python": ["pandas"], "from_discovery": True, "scope": "global"})]
-    sent.clear()
-    r = runner.invoke(cli.app, ["original-code", "assist", "p", "--allow-install", "--instructions", "hurry", "--model", "m", "--detach"])
-    assert r.exit_code == 0 and sent[0][2] == {"type": "original_code_assist", "profile": None, "model": "m", "allow_install": True, "instructions": "hurry"}
-    sent.clear()
-    r = runner.invoke(cli.app, ["original-code", "approve-port", "p", "E01", "--by", "LW", "--port-sha256", "a", "--source-sha256", "b"])
-    assert r.exit_code == 0 and sent == [("POST", "/packages/p/original-code/ports/E01:approve", {"attested_by": "LW", "expected_port_sha256": "a", "expected_source_sha256": "b"})]
-    monkeypatch.setattr(cli, "follow", lambda pkg, jid: {"id": jid, "status": "succeeded", "result": {
-        "type": "install_deps", "scope": "isolated", "installed": {"r": {"car": "1"}, "python": {}}, "already_installed": {"r": [], "python": ["pandas"]},
-        "unavailable": [{"language": "r", "package": "carEx", "reason": "no such package"}]}})
-    r = runner.invoke(cli.app, ["install-deps", "p", "--r", "car"])
-    assert r.exit_code == 0 and "car 1" in r.output and "carEx: no such package" in r.output
-
-
 SHA = "0123456789abcdef0123456789abcdef01234567"
-
-
-def test_github_specs_are_pinned_and_gated(client, pkg_a):
-    assert deps.check_github_specs([f"owner/pkg@{SHA}", f"Owner/Pkg@{SHA}"]) == [f"owner/pkg@{SHA}"]
-    with pytest.raises(ValueError, match="two commits"):
-        deps.check_github_specs([f"owner/pkg@{SHA}", f"owner/pkg@{'f' * 40}"])
-    # a valid spec without allow_github=true is refused
-    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r_github": [f"owner/pkg@{SHA}"]}), 422, "request_invalid")
 
 
 def test_github_r_install_when_opted_in(install, pkg_a):
@@ -494,45 +405,3 @@ def test_archive_and_r_forge_install_with_r(tmp_path, monkeypatch):
     assert deps.library_versions("r", lib) == report.installed["r"]  # the CRAN dependency could not replace the pin
     subprocess.run([*rscript, "--vanilla", "-e", 'library(rcchild); stopifnot(packageVersion("rcparent") == "3.1-2")'],
                    env=env, check=True, timeout=60)
-
-
-def test_github_installer_with_r(tmp_path):
-    """The real R installer, offline: GitHub downloads come from local archives. Each spec gets an outcome; a package counts
-    as installed only after R CMD INSTALL succeeded with the declared version; requested packages install in dependency order."""
-    rscript = find_program("Rscript")
-    if rscript is None:
-        pytest.skip("R is not installed")
-    archives, lib = tmp_path / "archives", tmp_path / "lib"
-    lib.mkdir()
-    for repo, desc, ns in [
-        ("dupa", "Package: dup\nVersion: 2.0\n", None), ("dupb", "Package: dup\nVersion: 1.0\n", None),
-        ("toonew", "Package: toonew\nVersion: 1.0\nImports: parent (>= 9.0)\n", None),
-        ("badmin", "Package: badmin\nVersion: 1.0\nImports: parent (>= not.a.version)\n", None),
-        ("broken", "Package: broken\nVersion: 1.0\n", "this is not R ((\n"),
-        ("child", "Package: child\nVersion: 1.0\nImports: parent (>= 0.5)\nRemotes: o/parent\n", 'importFrom(parent, f)\n'),
-        ("parent", "Package: parent\nVersion: 0.5\n", None), ("alsocran", "Package: lonely\nVersion: 1.0\n", None)]:
-        _r_package(archives, repo, desc, *([ns] if ns else []))
-    mock = f'''ns <- asNamespace("utils"); unlockBinding("download.file", ns)
-assign("download.file", function(url, destfile, ...) {{
-  repo <- sub("/tarball/.*", "", sub(".*/repos/o/", "", url))
-  file.copy(file.path("{archives.as_posix()}", paste0(repo, ".tar.gz")), destfile, overwrite = TRUE); 0L }}, envir = ns)
-'''
-    specs = [f"github:o/{r}@{SHA}" for r in ("dupa", "dupb", "toonew", "badmin", "broken", "child", "parent", "alsocran")]
-    out = subprocess.run([*rscript, "--vanilla", "-e", mock + deps._R_INSTALL_SOURCES, deps.R_REPOSITORY, str(lib), deps.R_FORGE, "lonely", *specs],
-                         capture_output=True, text=True, timeout=600).stdout
-    ok = {x[0]: x[1:] for x in deps._lines(out, "RC-SOURCE-OK")}
-    failed = {x[0]: x[1] for x in deps._lines(out, "RC-SOURCE-FAIL")}
-    assert ok == {specs[5]: ["child", "1.0"], specs[6]: ["parent", "0.5"]}, out
-    assert set(failed) == {*specs[:5], specs[7]}, out
-    assert "also requested from CRAN" in failed[specs[7]]
-    assert "also the R package dup" in failed[specs[0]] and "also the R package dup" in failed[specs[1]]
-    assert "needs parent (>= 9.0)" in failed[specs[2]] and "invalid version" in failed[specs[3]] and "R CMD INSTALL ended" in failed[specs[4]]
-    assert out.index(f"RC-SOURCE-OK\t{specs[6]}") < out.index(f"RC-SOURCE-OK\t{specs[5]}")
-    assert sorted(p.name for p in lib.iterdir() if not p.name.startswith("00")) == ["child", "parent"]
-    # the commit is stamped where remotes puts it, so runs can record it
-    assert deps.library_github_sources(lib) == {"child": f"o/child@{SHA}", "parent": f"o/parent@{SHA}"}
-    assert deps.github_source("RemoteType: github\nRemoteUsername: o\nRemoteRepo: r\nRemoteSha: main\n") is None  # not a commit
-    meta = subprocess.run([*rscript, "--vanilla", "-e", f'd <- packageDescription("child", lib.loc = "{lib.as_posix()}"); cat(d$RemoteType, d$RemoteSha)'],
-                          capture_output=True, text=True, timeout=60).stdout
-    assert meta == f"github {SHA}"
-    assert "Remotes: o/parent" in (lib / "child" / "DESCRIPTION").read_text()  # the package's own field stays

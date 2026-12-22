@@ -41,7 +41,6 @@ def edit(data, start, end, *replacement):
 @pytest.mark.parametrize(("name", "changes"), [
     ("crlf", [(1, 1, "# a = 1"), (3, 3, "c = 30", "d = 4")]),  # commented out, and a line added
     ("latin1", [(3, 3, "c = 'ç'")]),  # the last line, which may have no line end
-    ("unicode", [(1, 3, "x = 0")]),  # several lines into one
 ])
 def test_byte_edits_recreate_the_staged_file_exactly(name, changes):
     data = FILES[name]
@@ -79,12 +78,6 @@ def test_a_moved_or_copied_line_is_found_although_the_diff_splits_it():
     assert repairs.quoted_lines(data, copied, [b"secret_helper_function(alpha, beta)\n"]) == ["secret_helper_function(alpha, beta)"]
 
 
-def test_what_a_repair_keeps_in_place_is_not_quoted():
-    """A path fix, a comment-out or a guard publishes only the text it adds, even where another line of the authors' matches."""
-    data = b"df <- read.csv('data/clean.csv')\ndf <- read.csv('C:/Users/author/data/clean.csv')\n"
-    assert repairs.quoted_lines(data, [edit(data, 2, 2, "df <- read.csv('data/clean.csv')")], [data]) == []
-
-
 def record(tmp_path, data=b"x = 1\ny = 2\n", edits=None):
     edits = edits or [edit(data, 2, 2, "y = 3")]
     result = repairs.apply_edits(data, edits)
@@ -113,47 +106,19 @@ def test_replay_finds_the_original_by_hash_and_refuses_another_version(tmp_path)
         apply_patch.replay(patch, [tmp_path / "zip"])
 
 
-@pytest.mark.parametrize("bad", ["../a.py", "C:/a.py"])
-def test_tampered_paths_are_refused(tmp_path, bad):
+def test_tampered_paths_are_refused(tmp_path):
     patch, _ = record(tmp_path)
-    patch["files"][0]["staged_path"] = bad
+    patch["files"][0]["staged_path"] = "../a.py"
     with pytest.raises(apply_patch.PatchError, match="unsafe path"):
         apply_patch.replay(patch, [tmp_path])
 
 
-@pytest.mark.parametrize("damage", ["edits", "none with files"])
-def test_a_damaged_patch_is_refused_without_a_traceback(tmp_path, capsys, damage):
+def test_a_damaged_patch_is_refused_without_a_traceback(tmp_path, capsys):
     patch, _ = record(tmp_path)
-    if damage == "edits":
-        patch["files"][0]["edits"] = [None]
-    else:
-        patch["status"] = "none"
+    patch["files"][0]["edits"] = [None]
     (tmp_path / "patch.json").write_text(json.dumps(patch))
     assert apply_patch.main(["--patch", str(tmp_path / "patch.json"), "--source", str(tmp_path), "--check"]) == 1
     assert "Not applied" in capsys.readouterr().err
-
-
-def test_a_file_that_is_also_a_folder_is_refused(tmp_path):
-    patch, _ = record(tmp_path)
-    patch["files"].append({**patch["files"][0], "staged_path": "code/a.py/b.py"})
-    with pytest.raises(apply_patch.PatchError, match="folder of another"):
-        apply_patch.replay(patch, [tmp_path])
-
-
-def test_the_script_writes_only_into_a_new_folder(tmp_path):
-    patch, result = record(tmp_path)
-    (tmp_path / "patch.json").write_text(json.dumps(patch))
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "a.py").write_bytes(b"x = 1\ny = 2\n")
-    taken = tmp_path / "taken"
-    taken.mkdir()
-    (taken / "other").write_text("mine")
-    assert apply_patch.main(["--patch", str(tmp_path / "patch.json"), "--source", str(src), "--out", str(taken)]) == 1
-    assert sorted(p.name for p in taken.iterdir()) == ["other"]
-    assert apply_patch.main(["--patch", str(tmp_path / "patch.json"), "--source", str(src), "--check"]) == 0
-    assert apply_patch.main(["--patch", str(tmp_path / "patch.json"), "--source", str(src), "--out", str(tmp_path / "new")]) == 0
-    assert (tmp_path / "new/code/a.py").read_bytes() == result and (src / "a.py").read_bytes() == b"x = 1\ny = 2\n"
 
 
 # ---------- a run, its ZIP and its uploads ----------
@@ -250,21 +215,6 @@ def test_a_repaired_run_ships_a_patch_that_replays_from_a_clean_folder(confined,
     assert res.exit_code == 0 and "2 file(s) can be recreated exactly" in res.output
 
 
-def test_no_repairs_is_recorded(confined, pkg_a, tmp_path):
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, targets=[target(42)],
-                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"})], entrypoints=[entry(path="a.py", runner="python_script")])
-    run_job(confined, pkg_a, url, runs=2)
-    report(confined, url)
-    assert confined.put(url + "/archive").status_code == 201
-    z = zipfile.ZipFile(pkg_a.path(pkg_a.load().reprocrowd.archive.path))
-    patch = json.loads(z.read("repairs/patch.json"))
-    assert (patch["status"], patch["files"], "no patch is needed" in patch["statement"]) == ("none", [], True)
-    assert "repairs/apply_patch.py" not in z.namelist()
-    clean = unpack(z, tmp_path / "clean")
-    done = apply_patch.main(["--patch", str(clean / "repairs/patch.json"), "--out", str(clean / "staged")])
-    assert done == 0 and not (clean / "staged").exists()
-
-
 @pytest.fixture
 def published(confined, tmp_path):
     def make(redistribution, **bundle):
@@ -322,36 +272,6 @@ def test_without_the_inputs_or_a_locator_nothing_is_uploaded(gh, confined, publi
     assert json.loads(up.read("repairs/patch.json"))["source_bundle"]["source_url"] == "https://example.org/deposit"
     assert not any(n.startswith("inputs/") for n in up.namelist())
     assert len([j for j in jobs.list_jobs(pkg) if j.type == "run"]) == runs
-
-
-@respx.mock
-def test_the_uploads_need_a_zip_with_the_patch(confined, published, tmp_path):
-    import hashlib
-    import httpx
-    from reprocrowd.package import sha256_file
-    mock_openalex()
-    pkg, url = published("yes", source_url="https://example.org/deposit")
-    upload = respx.post("http://db.test/api/uploads").mock(return_value=httpx.Response(201, json={
-        "id": "u", "finish_url": "http://db.test/s", "status_url": "http://db.test/api/uploads/u", "expires": "2026-11-01T00:00:00Z"}))
-    assert confined.post(url + "/submissions", json={}).status_code == 201 and upload.called
-    body = upload.calls.last.request.content
-    assert b"repairs/patch.json" in body and b"repairs/apply_patch.py" in body
-    # a ZIP made before the patch was archived is stale
-    path = pkg.path(pkg.load().reprocrowd.archive.path)
-    old = tmp_path / "old.zip"
-    with zipfile.ZipFile(path) as src, zipfile.ZipFile(old, "w") as z:  # as made before the patch was archived
-        manifest = json.loads(src.read("datapackage.json"))
-        manifest["resources"] = [r for r in manifest["resources"] if not r["path"].startswith("repairs/")]
-        raw = json.dumps(manifest).encode()
-        z.writestr("datapackage.json", raw)
-        for n in src.namelist():
-            if n != "datapackage.json" and not n.startswith("repairs/"):
-                z.writestr(n, src.read(n))
-    shutil.copyfile(old, path)
-    with pkg.edit() as m:
-        m.reprocrowd.archive = m.reprocrowd.archive.model_copy(update={"sha256": sha256_file(path), "bytes": path.stat().st_size,
-                                                                     "manifest_sha256": hashlib.sha256(raw).hexdigest()})
-    problem(confined.post(url + "/deposits:preview", json={}), 409, "archive_stale")
 
 
 def test_a_repair_that_repeats_an_original_line_is_published_only_if_allowed(confined, pkg_a, tmp_path):

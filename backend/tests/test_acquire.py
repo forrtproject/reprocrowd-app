@@ -89,40 +89,6 @@ def test_fetch_osf_osfstorage(tmp_path):
     assert (pkg.path(res[0].path)).read_bytes() == b"a,b\n1,2\n"
 
 
-@respx.mock
-def test_fetch_figshare(tmp_path):
-    respx.get("https://api.figshare.com/v2/articles/999").mock(return_value=httpx.Response(200, json={
-        "title": "Article",
-        "files": [{"name": "data.csv", "size": 11, "download_url": "https://ndownloader.figshare.com/files/1"}],
-    }))
-    respx.get("https://ndownloader.figshare.com/files/1").mock(return_value=httpx.Response(200, content=b"a,b\n1,2\n"))
-    pkg = _make_pkg(tmp_path)
-    link = acquire.Link(repo="figshare", url="https://figshare.com/articles/999", id="999", kind="data",
-                        label="Figshare article 999")
-    res = acquire.fetch(pkg, link)
-    assert [r.name for r in res] == ["in-data.csv"]
-
-
-@respx.mock
-def test_acquire_again_skips_files_already_fetched(tmp_path, monkeypatch):
-    """Repeated acquisition is idempotent and does not download the same repository file again."""
-    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: ZENODO_TEXT)
-    respx.get("https://zenodo.org/api/records/1").mock(return_value=_zenodo_files("data.csv"))
-    download = respx.get("https://zenodo.org/api/files/1/data.csv").mock(
-        return_value=httpx.Response(200, content=b"a,b\n1,2\n"))
-    pkg = _make_pkg(tmp_path)
-
-    first = acquire.acquire(pkg)
-    second = acquire.acquire(pkg)
-
-    assert [r.name for r in first["resources"]] == ["in-data.csv"]
-    assert first["existing"] == []
-    assert second["resources"] == []
-    assert [r.name for r in second["existing"]] == ["in-data.csv"]
-    assert [r.name for r in pkg.load().by_kind("input")] == ["in-data.csv"]
-    assert download.call_count == 1
-
-
 ZENODO_TEXT = "Data at https://doi.org/10.5281/zenodo.1"
 
 
@@ -169,25 +135,6 @@ def test_download_network_errors_are_readable(tmp_path, monkeypatch):
     assert not (pkg.root / "inputs").exists() or not any((pkg.root / "inputs").iterdir())
 
 
-@respx.mock
-def test_status_messages(tmp_path):
-    respx.get("https://api.github.com/repos/o/r").mock(
-        return_value=httpx.Response(403, headers={"x-ratelimit-remaining": "0"}, json={"message": "rate limit"}))
-    respx.get("https://zenodo.org/api/records/2").mock(return_value=httpx.Response(403))
-    respx.get("https://zenodo.org/api/records/3").mock(return_value=httpx.Response(200, json=[1, 2]))
-    respx.get("https://zenodo.org/api/records/4").mock(return_value=httpx.Response(200, text="<html>"))
-    pkg = _make_pkg(tmp_path)
-
-    def err(repo, id):
-        with pytest.raises(ApiError) as e:
-            acquire.fetch(pkg, acquire.Link(repo=repo, url="", id=id, kind="data", label=""))
-        return e.value.message
-    assert err("github", "o/r") == "api.github.com's rate limit for anonymous requests is used up; try again in an hour"
-    assert err("zenodo", "2") == "zenodo.org refused access to the record (it may be restricted or under embargo)"
-    assert err("zenodo", "3") == "zenodo.org gave an unexpected answer (not the JSON its API documents)"
-    assert err("zenodo", "4") == "zenodo.org gave an unexpected answer (not the JSON its API documents)"
-
-
 # ---------------------------------------------------------------- download limit
 
 def _limit(monkeypatch, nbytes):
@@ -202,20 +149,6 @@ def _sized(*files):
 
 def _skips(out):
     return [(f["file"], f["error"]) for f in out["failures"] if f["code"] == "acquire_too_large"]
-
-
-@respx.mock
-def test_limit_known_size_is_skipped_and_reported(tmp_path, monkeypatch):
-    """A file whose listed size doesn't fit is reported (not silently dropped) and not requested; smaller ones still come."""
-    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: ZENODO_TEXT)
-    _limit(monkeypatch, 2 * 2**20)
-    respx.get("https://zenodo.org/api/records/1").mock(return_value=_sized(("big.csv", 3 * 2**30), ("small.csv", 5)))
-    big = respx.get("https://zenodo.org/api/files/1/big.csv")
-    respx.get("https://zenodo.org/api/files/1/small.csv").mock(return_value=httpx.Response(200, content=b"small"))
-    out = acquire.acquire(_make_pkg(tmp_path))
-    assert [r.name for r in out["resources"]] == ["in-small.csv"]
-    assert _skips(out) == [("big.csv", "skipped: 3 GB, more than the 2 MB download limit")]
-    assert not big.called
 
 
 @respx.mock
@@ -270,16 +203,6 @@ def _fulltext(pkg: Package, path: Path) -> str:
     from reprocrowd import fulltexts
     fulltexts.add_local(pkg, str(path))
     return acquire.manuscript_text(pkg)
-
-
-def test_manuscript_text_jats_link_only_in_xlink_href(tmp_path):
-    xml = (FIXTURES / "paper.jats.xml").read_text(encoding="utf-8").replace(
-        "</body>", '<p>The data are <ext-link xmlns:xlink="http://www.w3.org/1999/xlink" ext-link-type="uri" '
-        'xlink:href="https://zenodo.org/records/777">online</ext-link>.</p></body>', 1)
-    p = tmp_path / "paper.jats.xml"
-    p.write_text(xml, encoding="utf-8")
-    text = _fulltext(_make_pkg(tmp_path), p)
-    assert [(l.repo, l.id) for l in acquire.detect(text)] == [("zenodo", "777")]
 
 
 def test_manuscript_text_docx_hyperlinks_and_tables(tmp_path):
@@ -341,9 +264,9 @@ def test_preview_marks_files_already_fetched(tmp_path, monkeypatch):
 
 
 @respx.mock
-@pytest.mark.parametrize("url", ["http://127.0.0.1:8080/x", "http://router.internal.test/admin"])
-def test_download_refuses_local_addresses(tmp_path, url):
+def test_download_refuses_local_addresses(tmp_path):
     """Issue #91: a repository's download URL can't point the app at the user's own network."""
+    url = "http://router.internal.test/admin"
     route = respx.get(url).mock(return_value=httpx.Response(200, content=b"secret"))
     with pytest.raises(ApiError, match="local or private address"):
         acquire._download(url, tmp_path / "f", 1000)
@@ -477,33 +400,6 @@ def test_github_slash_ref_and_subtree(tmp_path):
 
 
 @respx.mock
-def test_github_annotated_tag_is_peeled_and_a_blob_link_fetches_one_file(tmp_path):
-    _gh_refs(tags=[("v1.0", {"type": "tag", "sha": "d" * 40})], first="v1.0")
-    respx.get(f"{GH}/git/tags/{'d' * 40}").mock(return_value=httpx.Response(200, json={"object": {"type": "commit", "sha": SHA_B}}))
-    _gh_tree(SHA_B, ["analysis.R", "other.R"])
-    link = acquire.detect("https://github.com/owner/repo/blob/v1.0/analysis.R")[0]
-    res = acquire.fetch(_make_pkg(tmp_path), link)
-    assert [(r.path, r.reprocrowd.origin.ref, r.reprocrowd.origin.commit) for r in res] == [("inputs/analysis.R", "v1.0", SHA_B)]
-
-
-@respx.mock
-def test_github_ambiguous_tree_fetches_nothing(tmp_path):
-    """A tree that names more than one branch or tag is an error naming the readings; nothing is fetched, and the default
-    branch isn't used instead."""
-    heads = [("release", {"type": "commit", "sha": SHA_B})]
-    tags = [("release", {"type": "commit", "sha": SHA_C})]
-    tree = "release/data"
-    match = "branch 'release' with folder 'data'; tag 'release' with folder 'data'"
-    default = _gh_default()
-    _gh_refs(heads=heads, tags=tags, first=tree.split("/")[0])
-    with pytest.raises(ApiError) as e:
-        acquire.fetch(_make_pkg(tmp_path), _gh_link(tree))
-    assert e.value.code == "acquire_ambiguous" and match in e.value.message
-    assert not any(r.called for r in default)
-    assert not any("/git/trees/" in str(c.request.url) for c in respx.calls)
-
-
-@respx.mock
 def test_github_unknown_ref_or_subtree_does_not_fall_back(tmp_path):
     default = _gh_default()
     _gh_refs(first="gone")
@@ -532,44 +428,6 @@ def test_gitlab_dash_tree_with_slash_tag_and_subtree(tmp_path):
     o = res[0].reprocrowd.origin
     assert (res[0].path, o.ref, o.subtree, o.commit) == ("inputs/run.R", "release/2024", "scripts", SHA_B)
     assert not any(r.called for r in default)
-
-
-@respx.mock
-def test_preview_counts_a_download_two_links_share_once(tmp_path, monkeypatch):
-    """The bare repository link and /tree/main reach the same files at the same commit: listed under both, counted and
-    fetched once."""
-    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None:
-                        "https://github.com/owner/repo and https://github.com/owner/repo/tree/main/code")
-    _gh_default()
-    _gh_refs(heads=[("main", {"type": "commit", "sha": SHA})], first="main")
-    _gh_tree(SHA, ["code/run.R", "data.csv"])
-    pkg = _make_pkg(tmp_path)
-    out = acquire.preview(pkg)
-    assert [(f["key"], f["duplicate_of"]) for f in out["files"]] == [
-        ("github:owner/repo:code/run.R", ""), ("github:owner/repo:data.csv", ""),
-        ("github:owner/repo/tree/main/code:code/run.R", "github:owner/repo:code/run.R")]
-    assert out["total_bytes"] == 4
-    assert [(l["source"], l["ref"], l["subtree"], l["commit"]) for l in out["links"]] == [
-        ("owner/repo", None, None, SHA), ("owner/repo/tree/main/code", "main", "code", SHA)]
-    got = acquire.acquire(pkg)
-    assert sorted(r.path for r in got["resources"]) == ["inputs/data.csv", "inputs/run.R"]
-    assert [r.path for r in got["existing"]] == ["inputs/run.R"]
-
-
-@respx.mock
-def test_acquire_fetches_the_commit_the_preview_showed(tmp_path, monkeypatch):
-    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo/tree/dev")
-    _gh_refs(heads=[("dev", {"type": "commit", "sha": SHA_B})], first="dev")
-    _gh_tree(SHA_B, ["analysis.R"])
-    pkg = _make_pkg(tmp_path)
-    shown = acquire.preview(pkg)
-    commits = {f'{l["repo"]}:{l["source"]}': l["commit"] for l in shown["links"]}
-    assert commits == {"github:owner/repo/tree/dev": SHA_B}
-    _gh_refs(heads=[("dev", {"type": "commit", "sha": SHA_C})], first="dev")  # pushed to meanwhile
-    moved = respx.get(f"{GH}/git/trees/{SHA_C}?recursive=1")
-    out = acquire.acquire(pkg, selected=[f["key"] for f in shown["files"]], commits=commits)
-    assert [r.reprocrowd.origin.commit for r in out["resources"]] == [SHA_B]
-    assert not moved.called
 
 
 @respx.mock

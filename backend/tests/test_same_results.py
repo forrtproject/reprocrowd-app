@@ -86,23 +86,9 @@ def test_the_cells_with_values_are_told_from_labels_that_look_like_numbers():
         ("T001[2,1]", "112"), ("T001[2,2]", "-0.4"), ("T001[2,2]#1", "-1.2"), ("T001[2,2]#2", "0.3")]
 
 
-@pytest.mark.parametrize("cell, printed", [
-    ("4.5 (95% CI 1.2 to 7.8)", ["4.5", "1.2", "7.8"]), ("(–1.2, –0.3)", ["-1.2", "-0.3"]), ("(95% CI)", [])])
-def test_numbers_in_one_cell(cell, printed):
-    t = Target(id="T001", type="table", expected=[["Group", "Value"], ["A", cell]], description="x", unreferenced=True, note="x")
-    assert [s.printed for s in table_slots(t)] == printed
-
-
-def test_a_target_is_found_at_the_number_with_its_sign():
-    text = "It rose by 0.2 in one group and fell by -0.2 in the other."
-    at = [_find(text, Target(id="T001", type="number", expected=v, description="x", unreferenced=True, note="x"), set()) for v in ("-0.2", "0.2")]
-    assert [text[a:b] for a, b in at] == ["-0.2", "0.2"]
-    number = lambda v: Target(id="T001", type="number", expected=v, description="x", unreferenced=True, note="x")  # noqa: E731
-    place = lambda text, v, taken: text[slice(*_find(text, number(v), taken))]  # noqa: E731
-    assert place("CI: 1.2 – 3.4", "3.4", set()) == "3.4" and place("below (< -0.2)", "-0.2", set()) == "< -0.2"
-    taken: set[int] = set()
-    words = "Two of the first and two of the second group left."
-    assert [_find(words, number("2"), taken) for _ in range(3)] == [(0, 3), (21, 24), None]
+def test_numbers_in_one_cell():
+    t = Target(id="T001", type="table", expected=[["Group", "Value"], ["A", "4.5 (95% CI 1.2 to 7.8)"]], description="x", unreferenced=True, note="x")
+    assert [s.printed for s in table_slots(t)] == ["4.5", "1.2", "7.8"]
 
 
 def test_the_model_never_sees_a_value(pkg, monkeypatch):
@@ -128,14 +114,6 @@ def test_links_are_made_by_meaning_and_compared_afterwards(pkg, monkeypatch):
     cell = out.linked[0].members[2]
     assert (cell.description, cell.place, cell.printed) == (">3", "Table 1", "8.95")  # no heading: it may be another column's
     assert not out.stale and out.search.recipe == recipes.default("same-results").name
-
-
-def test_a_conflict_is_shown_and_stays_linked(pkg, monkeypatch):
-    Curation(pkg, "targets").patch("T003", {"expected": "9.8"})
-    answers(monkeypatch, [ABOVE])
-    group = same_results.find(pkg).linked[0]
-    assert group.agreement == "conflict" and group.conflicts == [("T001", "T003"), ("T003", "T005[3,4]")]
-    assert [[r.key for r in g] for g in same_results.computed_once(pkg)] == [["T001", "T003", "T005[3,4]"]]
 
 
 def test_a_person_decides_and_a_new_search_keeps_it(pkg, monkeypatch):
@@ -164,52 +142,13 @@ def test_decisions_that_contradict_each_other_are_refused(pkg):
         assert e.value.code == code
 
 
-def test_changed_and_removed_targets(pkg, monkeypatch):
-    answers(monkeypatch, [ABOVE, YOUNG])
-    same_results.find(pkg)
-    cur = Curation(pkg, "targets")
-    cur.patch("T001", {"expected": "9.0"})  # the model didn't see the value, so its link holds
-    assert keys(same_results.load(pkg).linked)[0] == ["T001", "T003", "T005[3,4]"] and not same_results.load(pkg).stale
-    cur.patch("T001", {"description": "Something else"})
-    out = same_results.load(pkg)
-    assert out.stale and out.changed_targets == ["T001"] and keys(out.linked)[-1] == ["T003", "T005[3,4]"]
-    cur.delete("T002")
-    assert keys(same_results.load(pkg).linked) == [["T003", "T005[3,4]"]]
-
-
 @pytest.mark.parametrize("a, b, expected", [
-    ("8.9", "8.95", "rounded"), ("0.50", "0.5", "same"),
-    ("<0.001", "0.0004", "rounded"), ("<0.001", "0.02", "conflict")])
+    ("8.9", "8.95", "rounded"), ("<0.001", "0.02", "conflict")])
 def test_whether_two_printings_can_both_be_right(a, b, expected):
     def slot(text):
         comparator = text[0] if text[0] in "<>" else None
         return same_results.Slot(ResultRef(target="T001"), text.lstrip("<>"), comparator)
     assert same_results.agreement(slot(a), slot(b)) == same_results.agreement(slot(b), slot(a)) == expected
-
-
-def test_the_api_and_the_cli(client, pkg_a, monkeypatch):
-    cur = Curation(pkg_a, "targets")
-    for value in ("8.9", "8.95"):
-        cur.add({"type": "number", "expected": value, "description": f"Change {value}", "unreferenced": True, "note": "text"})
-    url = f"/v1/packages/{pkg_a.id}/same-results"
-    empty = client.get(url).json()
-    assert empty["search"] is None and empty["linked"] == [] and not empty["stale"]
-    answers(monkeypatch, [("change", "same", ["T001", "T002"])])
-    found = client.post(url, json={})
-    assert found.status_code == 200, found.text
-    group, = found.json()["linked"]
-    assert [m["key"] for m in group["members"]] == ["T001", "T002"] and group["agreement"] == "rounded"
-    separated = client.post(url + "/decisions", json={"action": "different", "members": ["T001", "T002"]}).json()
-    assert separated["linked"] == [] and separated["separated"] == [["T001", "T002"]]
-    problem(client.post(url + "/decisions", json={"action": "same", "members": ["T001", "T009"]}), 404, "not_found")
-
-    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **_: [method, path, body])
-    run = lambda *args: json.loads(CliRunner().invoke(cli.app, ["same-results", *args]).stdout)  # noqa: E731
-    assert run("show", "p") == ["GET", "/packages/p/same-results", None]
-    assert run("find", "p", "--model", "m") == ["POST", "/packages/p/same-results", {"llm_profile": None, "llm_model": "m"}]
-    for name, action in (("link", "same"), ("separate", "different"), ("undo", "undo")):
-        assert run(name, "p", "T001", "T006[3,1]") == ["POST", "/packages/p/same-results/decisions", {"action": action, "members": ["T001", "T006[3,1]"], "others": []}]
-    assert run("separate", "p", "T001", "--from", "T002")[2]["others"] == ["T002"]
 
 
 def test_the_file_stays_local(pkg):

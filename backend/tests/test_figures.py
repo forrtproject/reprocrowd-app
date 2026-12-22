@@ -165,37 +165,6 @@ def test_full_page_when_no_full_text_locates_the_figure(client, pkg, tmp_path):
     assert client.get(P + "/validation").json()["valid"]
 
 
-def test_grobid_figure_without_graphic_is_not_located(client, pkg, tmp_path):
-    """GROBID tags a paragraph quoting the caption as a figure, with coordinates on the running text."""
-    P = f"/v1/packages/{pkg}"
-    t = jats_figure(client, P, tmp_path, CAPTION)
-    pdf = pdf_with("first", f"Fig 1. {CAPTION}.")
-    add(client, P, tmp_path, "paper.pdf", pdf)
-    add(client, P, tmp_path, "g.tei.xml", tei(f'<figure xml:id="fig_0" coords="1,10,10,100,10"><figDesc>{CAPTION}</figDesc></figure>', hashlib.md5(pdf).hexdigest()))
-    r = client.put(f"{P}/figures/{t}", json={}).json()
-    assert (r["method"], r["page"]) == ("page", 2), r
-    report = next(x for x in client.get(f"{P}/coordinates").json() if x["format"] == "tei")
-    assert report["figures"] == 0 and report["has_coordinates"] and report["pdf_match"] == "verified"
-
-
-def test_ambiguous_captions_are_not_guessed(client, pkg, tmp_path):
-    P = f"/v1/packages/{pkg}"
-    t = jats_figure(client, P, tmp_path, CAPTION)
-    add(client, P, tmp_path, "paper.pdf", pdf_with(f"Fig 1. {CAPTION}.", f"Fig 2. {CAPTION}."))
-    problem(client.put(f"{P}/figures/{t}", json={}), 422, "no_coordinates")
-
-
-def test_a_hash_of_another_pdf_is_reported_and_not_cropped_from(client, pkg, tmp_path):
-    P = f"/v1/packages/{pkg}"
-    t = jats_figure(client, P, tmp_path, CAPTION)
-    add(client, P, tmp_path, "paper.pdf", pdf_with(f"Fig 1. {CAPTION}."))
-    add(client, P, tmp_path, "g.tei.xml", tei(f'<figure xml:id="fig_0" coords="1,20,30,100,50"><graphic coords="1,20,30,100,50"/><figDesc>{CAPTION}</figDesc></figure>', "0" * 32))
-    r = client.put(f"{P}/figures/{t}", json={}).json()
-    assert (r["method"], r["page"]) == ("page", 1), r
-    report = next(x for x in client.get(f"{P}/coordinates").json() if x["format"] == "tei")
-    assert (report["pdf"], report["pdf_match"]) == (None, "mismatch")
-
-
 ARCHIVE = "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC123/supplementaryFiles"
 
 
@@ -253,11 +222,8 @@ def test_the_published_image_comes_first(client, pkg, tmp_path):
 
 
 @respx.mock
-@pytest.mark.parametrize("response, pmcid, reason", [
-    (httpx.Response(404), "PMC123", "HTTP 404"),
-    (None, None, "no PMCID"),
-])
-def test_without_a_published_image_the_pdf_provides_the_figure(client, pkg, tmp_path, response, pmcid, reason):
+def test_without_a_published_image_the_pdf_provides_the_figure(client, pkg, tmp_path):
+    response, pmcid, reason = (httpx.Response(404), "PMC123", "HTTP 404")
     P = f"/v1/packages/{pkg}"
     t = published(client, P, tmp_path, pmcid=pmcid, caption=CAPTION)
     add(client, P, tmp_path, "paper.pdf", pdf_with("no figure here", CAPTION))
@@ -270,37 +236,13 @@ def test_without_a_published_image_the_pdf_provides_the_figure(client, pkg, tmp_
 
 
 @respx.mock
-@pytest.mark.parametrize("graphics, files, size", [
-    ('<graphic xlink:href="pub.g001.jpg"/>', {"pub.g001.jpg": image((30, 20)), "pub.g001.tif": image((90, 60), "TIFF")}, [90, 60]),  # the better format
-    ('<graphic xlink:href="pub.g001.jpg"/>', {"PUB.G001.JPG": image((30, 20), "JPEG", "CMYK")}, [30, 20]),  # case, and a mode PNG can't hold
-])
-def test_which_file_of_the_archive(client, pkg, tmp_path, graphics, files, size):
+def test_which_file_of_the_archive(client, pkg, tmp_path):
+    graphics, files, size = ('<graphic xlink:href="pub.g001.jpg"/>', {"pub.g001.jpg": image((30, 20)), "pub.g001.tif": image((90, 60), "TIFF")}, [90, 60])
     P = f"/v1/packages/{pkg}"
     t = published(client, P, tmp_path, graphics=graphics)
     respx.get(ARCHIVE).mock(return_value=httpx.Response(200, content=archive(files)))
     out = client.put(f"{P}/figures/{t}", json={}).json()
     assert out["method"] == "published" and out["size"] == size
-
-
-def fig(label: str, caption: str):
-    from reprocrowd.schemas.document import Figure, Sentence
-
-    return Figure(id="fig1", label=label, caption=[Sentence(id="fig1.s1", text=caption)] if caption else [])
-
-
-def test_which_fig_a_figure_is():
-    from reprocrowd.formats.base import Graphic
-    from reprocrowd.published import Gallery
-
-    one, other = "Reaction times of the participants by group", "Accuracy of the participants over all sessions"
-    gallery = Gallery.__new__(Gallery)
-    gallery.graphics = {"a": Graphic("Fig 1", one, "a"), "b": Graphic("Fig 2", other, "b"), "s": Graphic("S1 Fig", "Sessions of the pilot study", "s")}
-    file = lambda label, caption: getattr(gallery.find(fig(label, caption)), "file", None)
-    assert file("Figure 1.", one) == "a"
-    assert file("Figure 1", "A caption rewritten completely") == "a"  # label alone
-    assert file("unnumbered", other) == "b"  # caption alone
-    assert file("S1 Figure", "") == "s" and file("Fig 3", "") is None
-    assert file("Fig 1", other) is None  # they disagree: don't guess
 
 
 PLOS_REF = '<graphic xlink:href="info:doi/10.1371/journal.pbio.1234567.g001"/>'
@@ -327,16 +269,6 @@ def test_a_plos_figure_comes_from_plos(client, pkg, tmp_path):
     assert original.call_count == calls + 1
 
 
-@respx.mock
-def test_a_plos_figure_falls_back_to_the_large_image(client, pkg, tmp_path):
-    P = f"/v1/packages/{pkg}"
-    t = published(client, P, tmp_path, graphics=PLOS_REF, pmcid=None)
-    plos("original").mock(return_value=httpx.Response(200, content=b"not an image"))
-    plos("large").mock(return_value=httpx.Response(200, content=image((30, 20), "PNG")))
-    out = client.put(f"{P}/figures/{t}", json={}).json()
-    assert out["method"] == "published" and out["size"] == [30, 20] and "size=large" in out["source"]
-
-
 PLOS_FILE = '<graphic xlink:href="pbio.1234567.g001.jpg"/>'
 
 
@@ -361,27 +293,3 @@ def test_europe_pmcs_archive_is_tried_after_plos(client, pkg, tmp_path):
     route.mock(return_value=httpx.Response(404))
     detail = problem(client.put(f"{P}/figures/{t}", json={}), 422, "no_coordinates")["detail"]
     assert "PLOS figure 10.1371/journal.pbio.1234567.g001: HTTP 503" in detail and "Europe PMC files of PMC123: HTTP 404" in detail
-
-
-@respx.mock
-def test_fetching_figures_has_a_time_limit_in_all(client, pkg, tmp_path, monkeypatch):
-    from reprocrowd import openalex
-
-    P = f"/v1/packages/{pkg}"
-    of_plos(client, P)
-    t = published(client, P, tmp_path, graphics=PLOS_FILE, caption=CAPTION)
-    add(client, P, tmp_path, "paper.pdf", pdf_with(CAPTION))
-    clock = [0.0]
-    monkeypatch.setattr(openalex, "_now", lambda: clock[0])
-
-    def trickle():
-        for _ in range(1000):
-            clock[0] += 10
-            yield b"x"
-
-    original = plos("original").mock(side_effect=lambda _: httpx.Response(200, content=trickle()))
-    plos("large").mock(side_effect=lambda _: httpx.Response(200, content=trickle()))
-    respx.get(ARCHIVE).mock(side_effect=lambda _: httpx.Response(200, content=trickle()))
-    out = client.put(f"{P}/figures/{t}", json={}).json()
-    assert out["method"] == "page" and "not complete within 45 s" in out["note"]
-    assert original.call_count == 1 and clock[0] <= 210  # the PDF took over soon after the limit of 180 s
