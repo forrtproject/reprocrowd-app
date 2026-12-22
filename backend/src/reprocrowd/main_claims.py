@@ -238,7 +238,7 @@ def _similarity(a: ClaimContent, b: ClaimContent) -> tuple[float, float]:
 
 
 def claim_id(c: ClaimContent) -> str:
-    return "F" + canonical_sha256(c.model_dump(mode="json"))[:10]
+    return "F" + canonical_sha256(c.model_dump(mode="json")).removeprefix("sha256:")[:10]
 
 
 def _found(f: MainClaimsFile) -> tuple[list[tuple[str, ClaimContent]], dict[str, int]]:

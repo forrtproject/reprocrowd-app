@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from typer.testing import CliRunner
@@ -104,6 +105,12 @@ def test_labels_that_dont_exist_are_ignored(pkg, monkeypatch):
                           (["tab1"], ["T001"], [], [])])
     c, = main_claims.find(pkg).claims
     assert [e.key for e in c.direct] == ["T001", "T002[2,2]"] and [e.key for e in c.context] == ["T002"] and c.not_extracted == []
+
+
+def test_claims_have_distinct_ids(pkg, monkeypatch):
+    answers(monkeypatch, [HEALING, HARM, SPARE])
+    ids = [c.id for c in main_claims.find(pkg).claims]
+    assert len(set(ids)) == 3 and all(re.fullmatch(r"F[0-9a-f]{10}", i) for i in ids)
 
 
 def test_at_most_five_claims(pkg, monkeypatch):
