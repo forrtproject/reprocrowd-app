@@ -65,6 +65,15 @@ def sha256(data: bytes) -> str:
 # ---------- the packages ----------
 
 
+def lost_refs(papers: dict, folder: Path) -> list[str]:
+    """The passages that targets and steps of the answer key cite and the paper's text doesn't have. The packages go without them."""
+    out = []
+    for n, p in papers.items():
+        known = Document.model_validate_json((folder / p["document"]).read_text(encoding="utf-8")).index()
+        out += [f"{n} {x['id']}: {i}" for x in [*p["targets"], *p["steps"]] for i in x["refs"] if i not in known]
+    return out
+
+
 def package(ws: Workspace, path: Path, paper: dict, folder: Path) -> Package:
     """The paper as a package: its text, data, targets and steps, whose ids are given anew in the same order."""
     ready = path.with_name(path.name + ".ready")
@@ -276,7 +285,7 @@ def main() -> None:
                 "answer_key_sha256": sha256(args.answer_key.read_bytes()), "inputs_sha256": inputs}
     args.out.mkdir(parents=True, exist_ok=True)
     ws = Workspace(settings().model_copy(update={"registry": args.out / "registry.json"}))
-    made = sha256(json.dumps([versions["backend_tree"], versions["answer_key_sha256"], inputs]).encode())[:12]
+    made = sha256(json.dumps([versions["backend_tree"], versions["script_sha256"], versions["answer_key_sha256"], inputs]).encode())[:12]
     packages = {n: package(ws, args.out / "packages" / f"{n}-{made}", p, folder) for n, p in papers.items()}
     if args.show_prompts:
         for n, pkg in packages.items():
@@ -292,7 +301,8 @@ def main() -> None:
             runs[n] = [r for r in found if r]
     text, details = report(papers, runs, packages)
     text += "\n\n" + "\n\n".join(["Failed calls: " + ("; ".join(calls.failed) or "none"), "Calls not made: " + (", ".join(calls.missing) or "none"),
-                                  f"Calls made, failed ones included: {calls.attempts()}"]) + "\n"
+                                  f"Calls made, failed ones included: {calls.attempts()}",
+                                  "Cited passages that the paper's text doesn't have: " + ("; ".join(lost_refs(papers, folder)) or "none")]) + "\n"
     (args.out / "details.json").write_text(json.dumps(details, indent=1, ensure_ascii=False), encoding="utf-8")
     (args.out / "versions.json").write_text(json.dumps({**versions, "app_commit": git("rev-parse", "HEAD")}, indent=1), encoding="utf-8")
     (args.out / "results.md").write_text(text, encoding="utf-8")

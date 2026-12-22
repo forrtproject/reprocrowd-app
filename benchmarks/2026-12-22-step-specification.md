@@ -31,7 +31,7 @@
 - **Repeats:** three runs per paper.
 - **App commit:** [`d7da8a056d66ccd2cbe98f1dd2aa14bc7f833d63`](https://github.com/forrtproject/reprocrowd-app/commit/d7da8a056d66ccd2cbe98f1dd2aa14bc7f833d63)
 - **Reference data:** for each paper, the decisions that it leaves open ("points", with the most consequential marked as core), some that it does state, and the patterns that tell whether a setting is about one of them. It also has the paper's text, data, targets and analysis steps. The points for noma and strongyloides are those of the December experiment. Those for filariasis were written from its text and data before any model output about it was read. Claude Opus 5.6 wrote all of them and **nobody checked them**. SHA-256 `3f785aa20c7b224f1918e2ecc0e308385c968862c0a7bbfabf2078ed913f493f`. Ask for it on this benchmark's pull request.
-- **Metrics:** the rules are at the top of the script. They were fixed in [commit `58f61463`](https://github.com/forrtproject/reprocrowd-app/blob/58f61463121ec8bcac506bf3a95c2e4c6301101d/benchmarks/2026-12-22-step-specification.py) before the first live call. Later commits changed how the script resumes, counts calls and runs papers at the same time, not the scoring.
+- **Metrics:** the rules are at the top of the script. They were fixed in [commit `58f61463`](https://github.com/forrtproject/reprocrowd-app/blob/58f61463121ec8bcac506bf3a95c2e4c6301101d/benchmarks/2026-12-22-step-specification.py) before the first live call. Later commits changed how the script resumes, counts calls and runs papers at the same time, not the scoring. After the run, the script was changed to list cited passages that a paper's text doesn't have.
 - **Limit:** 10 calls, all used: nine for the results, and one on noma before them to develop the prompt. After that call the prompt was told to leave out decisions that nearly everyone settles alike. The held-out paper hadn't been run by then.
 
 ### Command
@@ -109,6 +109,7 @@ The search found most of the core decisions that the held-out paper leaves open,
 
 - No call failed. The development call on noma isn't in the results. With the earlier wording it found 2 of 4 core points and flagged 42 settings.
 - **The one leaked value** is `1996` in an answer about strongyloides. It is a survey year, there as part of the name of a data sheet, and not a result.
+- **One cited passage was left out:** step A01 of filariasis also cites a sentence of a supplement (`sup2.s1`) that isn't in the text used here. The step kept its other passages.
 - **Two wrong decisions by the patterns** were seen when the held-out matches were read afterwards by the model that wrote the reference data. They miss a setting about the 95% intervals of prevalences in runs 1 and 3. In run 1 another setting matched instead, so only run 3 lost a point: read that way, all three held-out runs found 9 of 10. The scores above are unchanged.
 
 ### Limitations
@@ -117,6 +118,7 @@ The search found most of the core decisions that the held-out paper leaves open,
 - **Loose matching.** A setting counts as being about a point if a few words match. Some settings match several points, which can raise recall and precision. Unmatched settings aren't necessarily wrong: many are real decisions that the reference data doesn't list.
 - **Not a fair comparison with December.** That detector saw the results and expected values, and the points for those two papers come from the same experiment.
 - **Contradictions between passages that report results** are mostly out of reach, because the search doesn't see those passages. The four points of that kind (strongyloides CP4 and CP7, filariasis CP10 and CP16) were never found.
+- **The blinding is the app's own, with its limits.** It doesn't remove every short value, and the search also reads an outline of the study data, from which some results could be worked out. The count of leaked values covers only distinctive ones.
 - **Plans.** The analysis steps came from extractions that had read the whole paper, and some step summaries already settle a decision or say that it is open.
 - **Label agreement counts only what was found.** It says little about "assumed", which was rare here: in these packages there was no code yet, and nobody had chosen a value.
 - **Not measured:** whether telling the coding agent what is open makes its code better.
