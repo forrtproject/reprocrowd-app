@@ -1,0 +1,453 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/step-settings.schema.json",
+  "title": "StepSettingsFile (step_settings.json (local only, never archived: how well the paper specifies each analysis step))",
+  "$defs": {
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
+    },
+    "Ref": {
+      "additionalProperties": false,
+      "description": "Points at one sentence, figure or table of an extraction.",
+      "properties": {
+        "extraction": {
+          "description": "resource name of the extraction, e.g. ex-grobid",
+          "title": "Extraction",
+          "type": "string"
+        },
+        "id": {
+          "description": "sentence (sec3.p2.s1, fig1.s1), figure (fig1) or table (tab1) id in that extraction",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extraction",
+        "id"
+      ],
+      "title": "Ref",
+      "type": "object"
+    },
+    "ReviewedSetting": {
+      "additionalProperties": false,
+      "description": "A setting that a person changed, added or removed. It takes the place of the model's one with the same id.",
+      "properties": {
+        "actions": {
+          "description": "ids of the analysis steps it belongs to",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "aspect": {
+          "enum": [
+            "sample",
+            "missing_data",
+            "coding",
+            "groups",
+            "measure",
+            "test",
+            "interval",
+            "model",
+            "multiple_testing",
+            "other"
+          ],
+          "title": "Aspect",
+          "type": "string"
+        },
+        "question": {
+          "description": "what has to be decided",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "stated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatedIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "where the paper settles it; null: it doesn't"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the paper leaves open, in free words; missing, ambiguous and contradictory aren't told apart reliably, so there is no field for that",
+          "title": "Detail"
+        },
+        "options": {
+          "description": "plausible choices",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "title": "Options",
+          "type": "array"
+        },
+        "targets": {
+          "description": "ids of the targets it can change",
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the paper states or, where it doesn't, what was chosen",
+          "title": "Value"
+        },
+        "chosen_by": {
+          "anyOf": [
+            {
+              "enum": [
+                "person",
+                "data",
+                "agent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "who chose the value where the paper doesn't state one",
+          "title": "Chosen By"
+        },
+        "id": {
+          "pattern": "^S\\d{3,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "removed": {
+          "default": false,
+          "description": "a person says it isn't a setting of this analysis",
+          "title": "Removed",
+          "type": "boolean"
+        },
+        "reviewed_at": {
+          "format": "date-time",
+          "title": "Reviewed At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "actions",
+        "aspect",
+        "question",
+        "id",
+        "reviewed_at"
+      ],
+      "title": "ReviewedSetting",
+      "type": "object"
+    },
+    "StatedIn": {
+      "additionalProperties": false,
+      "description": "The paper's words that settle a setting. The code found them in the passage.",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/Ref"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "quote"
+      ],
+      "title": "StatedIn",
+      "type": "object"
+    },
+    "StepSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "description": "ids of the analysis steps it belongs to",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "aspect": {
+          "enum": [
+            "sample",
+            "missing_data",
+            "coding",
+            "groups",
+            "measure",
+            "test",
+            "interval",
+            "model",
+            "multiple_testing",
+            "other"
+          ],
+          "title": "Aspect",
+          "type": "string"
+        },
+        "question": {
+          "description": "what has to be decided",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "stated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatedIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "where the paper settles it; null: it doesn't"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the paper leaves open, in free words; missing, ambiguous and contradictory aren't told apart reliably, so there is no field for that",
+          "title": "Detail"
+        },
+        "options": {
+          "description": "plausible choices",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "title": "Options",
+          "type": "array"
+        },
+        "targets": {
+          "description": "ids of the targets it can change",
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "what the paper states or, where it doesn't, what was chosen",
+          "title": "Value"
+        },
+        "chosen_by": {
+          "anyOf": [
+            {
+              "enum": [
+                "person",
+                "data",
+                "agent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "who chose the value where the paper doesn't state one",
+          "title": "Chosen By"
+        },
+        "id": {
+          "pattern": "^S\\d{3,}$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "actions",
+        "aspect",
+        "question",
+        "id"
+      ],
+      "title": "StepSetting",
+      "type": "object"
+    },
+    "StepSettingsRun": {
+      "additionalProperties": false,
+      "description": "One model call that looked for the settings of the analysis steps.",
+      "properties": {
+        "call": {
+          "description": "id of the model call in llm-calls/",
+          "title": "Call",
+          "type": "string"
+        },
+        "recipe": {
+          "$ref": "#/$defs/RecipeUse"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "model_used": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Used"
+        },
+        "found_at": {
+          "format": "date-time",
+          "title": "Found At",
+          "type": "string"
+        },
+        "seen": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "action id -> SHA-256 of the step as the model was asked about it; the settings of a step that changed since are stale",
+          "title": "Seen",
+          "type": "object"
+        },
+        "paper": {
+          "description": "SHA-256 over the extractions of the paper; another one makes the search stale",
+          "title": "Paper",
+          "type": "string"
+        },
+        "settings": {
+          "items": {
+            "$ref": "#/$defs/StepSetting"
+          },
+          "title": "Settings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "call",
+        "recipe",
+        "model",
+        "found_at",
+        "seen",
+        "paper",
+        "settings"
+      ],
+      "title": "StepSettingsRun",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "step_settings.json (local only). What a person decided is kept apart from what the model found, so asking again keeps it.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "kind": {
+      "const": "step-settings",
+      "default": "step-settings",
+      "title": "Kind",
+      "type": "string"
+    },
+    "run": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StepSettingsRun"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the last search"
+    },
+    "reviewed": {
+      "items": {
+        "$ref": "#/$defs/ReviewedSetting"
+      },
+      "title": "Reviewed",
+      "type": "array"
+    },
+    "last_item": {
+      "default": 0,
+      "description": "highest setting number ever issued; numbers aren't reused, because comments in the code name them",
+      "minimum": 0,
+      "title": "Last Item",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

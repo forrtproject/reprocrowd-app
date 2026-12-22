@@ -32,7 +32,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
 from .. import attempts, attestations, automation, evidence, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
-from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, same_results, scripts
+from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found, request_errors
@@ -883,6 +883,41 @@ def post_same_results(pkg: Pkg, body: M.SameResultsFind = Body(default_factory=M
           responses=errors("not_found", "links_contradict", "package_invalid"))
 def post_same_results_decision(pkg: Pkg, body: M.SameResultsDecision):
     return same_results.decide(pkg, body.action, body.members, body.others)
+
+
+@api.get("/packages/{pkg}/step-settings", tags=["actions"], response_model=step_settings.StepSettings, summary="How well the paper specifies each analysis step",
+         description="The decisions (settings) in each step: unambiguous (the paper states it), unspecified, or assumed (a person, the data or the coding "
+                     "agent chose a value), and what the current code assumes. No comparison or verdict depends on it.", responses=errors("package_invalid"))
+def get_step_settings(pkg: Pkg):
+    return step_settings.load(pkg)
+
+
+@api.post("/packages/{pkg}/step-settings", tags=["actions"], response_model=step_settings.StepSettings, summary="Ask a model for the settings of each analysis step",
+          description="One call, with the paper's results and the expected values hidden from the model. Replaces the last search and keeps what a person decided.",
+          responses=errors("no_steps", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_step_settings(pkg: Pkg, body: M.StepSettingsFind = Body(default_factory=M.StepSettingsFind)):
+    return step_settings.find(pkg, profile=body.llm_profile, model=body.llm_model)
+
+
+@api.post("/packages/{pkg}/step-settings/items", tags=["actions"], response_model=step_settings.StepSettings, summary="Add a setting", status_code=201,
+          responses=errors("not_found", "quote_not_found", "request_invalid", "package_invalid"))
+def add_step_setting(pkg: Pkg, body: M.StepSettingAdd, response: Response):
+    created(response, f"/v1/packages/{pkg.id}/step-settings")  # the new one is among them; there is no resource for a single setting
+    return step_settings.add(pkg, body.model_dump(exclude_unset=True))
+
+
+@api.patch("/packages/{pkg}/step-settings/items/{id}", tags=["actions"], response_model=step_settings.StepSettings, summary="Correct, settle or remove a setting",
+           responses=errors("not_found", "quote_not_found", "request_invalid", "package_invalid"))
+def patch_step_setting(pkg: Pkg, id: str, body: M.StepSettingPatch):
+    changes = body.model_dump(exclude_unset=True)
+    return step_settings.edit(pkg, id, changes, removed=changes.pop("removed", None))
+
+
+@api.delete("/packages/{pkg}/step-settings/items/{id}/review", tags=["actions"], response_model=step_settings.StepSettings,
+            summary="Forget what a person changed in a setting", description="The model's setting counts again; one that a person added is deleted.",
+            responses=errors("not_found", "package_invalid"))
+def reset_step_setting(pkg: Pkg, id: str):
+    return step_settings.reset(pkg, id)
 
 
 @api.post("/packages/{pkg}/targets:freeze", tags=["targets"], response_model=ResultsSchema, summary="Freeze the enabled targets",

@@ -90,6 +90,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "manual_item": (409, "Not applicable to items added by hand"),
     "reason_without_disable": (422, "A reason is given only when leaving an item out"),
     "nothing_to_link": (409, "There are fewer than two printed numbers among the targets"),
+    "no_steps": (409, "There are no analysis steps yet"),
+    "quote_not_found": (422, "The quoted words are not in the passage"),
     "links_contradict": (409, "Two numbers would be linked through another one and also separated"),
     "duplicate_external_id": (409, "The external id is repeated, or already stands for another target"),
     # original code (Track A)
