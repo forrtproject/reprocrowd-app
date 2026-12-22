@@ -22,7 +22,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, same_results, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .package import Package, atomic_write, dump_json
@@ -373,6 +373,18 @@ class _Pass:
                          rejected=rejected, fresh=fresh)
         return items
 
+    def same_results(self) -> None:
+        """Link the numbers that report the same result, so that the plan and the code compute it once. The workflow goes on without
+        links if that fails."""
+        try:
+            same_results.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
+        except ApiError as e:
+            if e.code == "llm_call_cancelled":
+                raise
+            if e.code != "nothing_to_link":
+                self.state.warnings.append(f"The numbers that report the same result were not linked: {e.message}")
+        self.check_cancel()
+
     def items(self, kind: Literal["targets", "actions"]) -> list:
         """Extract with an LLM only in a package that never had any: a retry, or a set someone emptied or disabled, is kept."""
         cur = Curation(self.pkg, kind)
@@ -390,6 +402,9 @@ class _Pass:
                     cur._save_run(result, source, result.scope, sha256, self.cancelled)
                     self.state.warnings.extend(warnings)
             self.check_cancel()
+            if kind == "targets" and self.state.track != "original_code":
+                self._require_items(cur, kind, fresh=True)
+                self.same_results()
         elif kind == "targets" and (recipe := self.state.options.targets_recipe) and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
             self.state.warnings.append(f"kept the existing targets; recipe {recipe} applies only to a package without targets")
         return self._require_items(cur, kind, fresh=fresh)
@@ -402,6 +417,7 @@ class _Pass:
         if papers.copy_matching_targets(self.pkg, source, recipe=self.state.options.targets_recipe):
             self.check_cancel()
             self._require_items(cur_t, "targets", fresh=True)
+            self.same_results()
             self.stage("review")
             self.review()
             self.items("actions")
@@ -463,6 +479,7 @@ class _Pass:
             self.state.warnings.extend(t_res[2])
             self.check_cancel()
             targets = self._require_items(cur_t, "targets", fresh=True)
+            self.same_results()  # also if the actions failed: a resumed workflow keeps these targets and doesn't search again
             self.stage("actions")
             if a_err is not None:
                 raise a_err

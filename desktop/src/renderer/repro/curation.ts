@@ -4,12 +4,13 @@
 // sentences there leads to new items), and Table, manual items first, then one group per LLM run.
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
-import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Shown, type Target, type TargetBundle, type TargetsFile } from "../types";
+import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Shown, type SameResults, type Target, type TargetBundle, type TargetsFile } from "../types";
 import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
 import { findingPaths, findingTitle, roleBadge, sharedLevels } from "./findings";
 import { printedOf } from "./passages";
+import { alsoHtml, decisionOf, parseKeys, sameResultsHtml } from "./same-results";
 import { noFilter } from "./filter";
 import type { Step, Wizard } from "./wizard";
 
@@ -31,6 +32,9 @@ export class CurationStep implements Step {
   private file?: CurationFile<Item>;
   /** Every item as the backend applies it (LLM edits merged and normalized: printed precision, comparator), by id. */
   private effective = new Map<string, Item>();
+  /** Which of the targets' numbers report the same result (targets only). */
+  private same?: SameResults;
+  private sameOpen = false;
   private inputs: Resource[] = [];
   private targets: Target[] = [];
   private profiles: LlmProfile[] = [];
@@ -65,7 +69,11 @@ export class CurationStep implements Step {
   /** The raw file (runs, entries, edit overlays) and the canonical effective items, disabled ones included. */
   private async refresh() {
     const P = `/${this.kind}`;
-    const [file, items] = await Promise.all([pkg.get<CurationFile<Item>>(P, { view: "raw" }), pkg.get<{ item: Item }[]>(P, { include_disabled: true })]);
+    const [file, items, same] = await Promise.all([
+      pkg.get<CurationFile<Item>>(P, { view: "raw" }), pkg.get<{ item: Item }[]>(P, { include_disabled: true }),
+      this.kind === "targets" ? pkg.get<SameResults>("/same-results").catch((e) => void showError("Reading which numbers report the same result", e)) : undefined,
+    ]);
+    this.same = same ?? undefined;
     this.file = file;
     this.effective = new Map(items.map((x) => [x.item.id, x.item]));
   }
@@ -263,12 +271,19 @@ export class CurationStep implements Step {
         ${view === "reader" ? `<div class="al-legend" role="group" aria-label="Show or hide ${NOUN[this.kind]}s by kind"></div>` : ""}</div>
       <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those. Click a card, or step through them with Prev/Next or the j and k keys, to line it up with its passage.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
+      ${this.same ? sameResultsHtml(this.same, this.sameOpen, this.w.running.has("same-results")) : ""}
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
       ${view === "reader" ? `<div class="al-host"></div>` : `<table class="tbl-list rp-items"><thead><tr><th>Use</th><th>ID</th>${this.head().map((h) => `<th>${h}</th>`).join("")}<th></th></tr></thead>
         <tbody>${tbody || `<tr><td colspan="${ncol}" class="muted">No ${NOUN[this.kind]}s yet. Generate them with the LLM or add them by hand.</td></tr>`}</tbody></table>`}
     </div>`;
     body.querySelector("#rp-add")!.addEventListener("click", () => this.addDialog());
     body.querySelector("#rp-llm")!.addEventListener("click", () => this.generateDialog());
+    const same = body.querySelector<HTMLDetailsElement>(".same-results");
+    same?.addEventListener("toggle", () => (this.sameOpen = same.open));
+    same?.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-sr]");
+      if (b) void this.sameAction(b);
+    });
     body.querySelector("#rp-view")!.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-view]");
       if (!b || b.dataset.view === view) return;
@@ -289,6 +304,28 @@ export class CurationStep implements Step {
     });
     if (view === "table") this.bind(body.querySelector<HTMLElement>(".rp-items")!);
     else this.drawReader(body.querySelector<HTMLElement>(".al-host")!, findings);
+  }
+
+  /** A button in the list of same results. */
+  private async sameAction(b: HTMLButtonElement) {
+    const decide = (label: string, body: object) => this.w.busy("same-decision", label, () => pkg.post("/same-results/decisions", body));
+    if (b.dataset.sr === "find") {
+      const st = this.state;
+      const profile = this.profiles.find((p) => p.name === st.llmProfile) ?? this.profiles.find((p) => p.default) ?? this.profiles[0];
+      if (!profile) return showError("Finding same results", new Error("No LLM profile is configured. Add one with the LLM button."));
+      const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
+      if (!await confirmDialog("Find same results", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the sentences and tables that the targets come from, with the targets' values hidden.</p>
+        <p class="hint">Replaces what the last search found. What you linked or separated stays.</p>`, "Search")) return;
+      this.sameOpen = true;
+      return void this.w.busy("same-results", "Finding same results", () => pkg.post("/same-results", { llm_profile: profile.name, llm_model: model }));
+    }
+    if (b.dataset.sr === "link") {
+      const members = await askKeys();
+      if (members) await decide("Linking the numbers", { action: "same", members });
+      return;
+    }
+    const body = this.same && decisionOf(this.same, b);
+    if (body) await decide({ same: "Linking the numbers", different: "Separating the numbers", undo: "Undoing" }[body.action], body);
   }
 
   // ---------- reader view ----------
@@ -321,7 +358,7 @@ export class CurationStep implements Step {
         : t.type === "figure" ? "a figure"
         : t.expected === null || t.expected === undefined || t.expected === "" ? `<span class="warn-inline">no expected value</span>`
         : `<b>${esc(t.comparator && t.comparator !== "=" ? `${t.comparator} ` : "")}${esc(t.printed ?? t.expected)}</b>${t.unit ? ` ${esc(t.unit)}` : ""}${t.decimals !== null && t.decimals !== undefined ? ` <span class="muted">(${t.decimals} dp)</span>` : ""}${t.options?.length ? ` <span class="muted" title="${esc(OPTIONS_HINT)}">of ${esc(t.options.join(" | "))}</span>` : ""}`;
-      detail = `<div class="al-desc">${esc(t.description)}</div><div class="small">Expected ${exp}</div>`;
+      detail = `<div class="al-desc">${esc(t.description)}</div><div class="small">Expected ${exp}</div>${alsoHtml(this.same, t.id)}`;
     } else {
       const a = v as Action;
       const links = [a.inputs.length && `inputs ${a.inputs.join(", ")}`, a.depends_on.length && `after ${a.depends_on.join(", ")}`, a.produces.length && `produces ${a.produces.join(", ")}`].filter(Boolean).join(" · ");
@@ -940,6 +977,35 @@ function expectedDialog(type: string, id: string, t: Target): Promise<unknown> {
 function leftOutReason(r: { entry?: LlmEntry<Item>; run?: LlmRun<Item> }): string {
   // as the backend's left_out_reason: the run's reason when the whole run is left out, else (or when it gave none) the entry's
   return (r.run?.disabled ? r.run.disabled_reason : null) || (r.entry?.disabled ? r.entry.disabled_reason : null) || "";
+}
+
+/** The numbers a person wants to link, by key. Null: cancelled. */
+function askKeys(): Promise<string[] | null> {
+  return new Promise((resolve) => {
+    const dlg = modal("dlg-confirm", `<form method="dialog"><h3>Link numbers</h3>
+      <p>Name two or more numbers that report the same result.</p>
+      <label>Numbers <input name="keys" placeholder="T001, T006[3,1]" autocomplete="off" spellcheck="false" /></label>
+      <p class="hint">A target's ID, or for a table cell the table's ID with row and column, counted from 0: <code>T006[3,1]</code>. Add <code>#1</code> for the second number in a cell.</p>
+      <p class="warn-inline" role="alert"></p>
+      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" aria-disabled="true">Link</button></menu></form>`);
+    const input = dlg.querySelector("input")!;
+    const ok = dlg.querySelector<HTMLButtonElement>("button.primary")!;
+    const note = dlg.querySelector<HTMLElement>("[role=alert]")!;
+    const problem = () => {
+      const { keys, bad } = parseKeys(input.value);
+      return bad.length ? `Not a number's ID: ${bad.join(", ")}.` : keys.length < 2 ? "Name at least two numbers, such as T001, T006[3,1]." : "";
+    };
+    input.addEventListener("input", () => {
+      ok.setAttribute("aria-disabled", String(!!problem()));
+      if (!problem()) note.textContent = "";
+    });
+    ok.addEventListener("click", (e) => {
+      if (!problem()) return;
+      e.preventDefault();
+      note.textContent = problem();
+    });
+    dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok" ? parseKeys(input.value).keys : null));
+  });
 }
 
 /** An optional reason for leaving targets out; "" when none is given, null when cancelled. */
