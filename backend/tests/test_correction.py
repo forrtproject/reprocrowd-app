@@ -224,6 +224,8 @@ def test_a_reported_error_is_never_excused(tmp_path, note, issues):
     ("A01: failed to read data.csv", True), ("A01 failed because a column is missing", True), ("A01 - error in the model", True), ("A01 failed (KeyError)", True),
     ("A01: error reading data.csv", True), ("A01 failed no such column", True), ("A01 error occurred", True), ("A01: error: 5 rows are missing", True),
     ("A01: error reading input; got x = 1", True), ("A01: error code = 1", True), ("A01 failed at line: 22", True), ("A01: error in step = 3", True),
+    ("A01: error reading data.csv (encoding=utf-8)", True), ("A01: error loading file=input.csv", True), ("A01: failed convergence", True), ("A01: failed import: 2 modules are missing", True),
+    ("A01: failed for group B", True), ("A01: failed to pass the data to lm", True), ("A01: failed to respond = 14", False),
     ("A01: failed screening = 22", False), ("A01: failed screening: 22 excluded", False),
     ("A01: failed attention = 22, under 18 = 26", False), ("A01: failed attention check: 22 excluded", False), ("A02: failed manipulation check = 4", False),
     ("A05: error variance = 0.31", False), ("A05: error df = 268", False), ("A03: failed = 12", False),

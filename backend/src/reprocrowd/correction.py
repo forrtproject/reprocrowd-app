@@ -20,8 +20,9 @@ _UNAVAILABLE = re.compile(r"^data_unavailable:|\b(?:data|inputs?|dataset) (?:are
 # check = 22" or "A05: error variance = 0.3". Anything ambiguous counts as an error: a needless correction costs minutes, a hidden error a result.
 _STEP_ERROR = re.compile(r"^(?:STEP_ERROR:|(?:step\s+)?[A-Z]\d+\s*[:\-]?\s*(?:failed|error)\b"
                          r"(?!\s*=\s*[-+]?\.?\d)"
-                         r"(?!\s+(?!(?:to|with|because|due|at|on|in|during|while|when|after|since|as|by|and|code|status|line)\b|(?<=error )\w+ing\b)"
-                         r"\w[\w \-]*[=:]\s*[-+]?\.?\d))",
+                         r"(?!\s+(?!(?:to(?! (?:pass|respond|answer|consent)\b)|for|from|with|without|because|due|at|on|in|during|while|when"
+                         r"|after|since|as|by|and|code|status|line)\b|(?<=error )\w+ing\b)"
+                         r"\w[\w \-]*(?:=\s*[-+]?\.?\d|:\s*\d+\s*(?:$|[,;]|(?:excluded|removed|dropped|participants|respondents|people|cases)\b))))",
                          re.I | re.M)
 _LIMIT = 32_768
 
