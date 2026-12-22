@@ -250,6 +250,15 @@ class Passages:
         """Text of a ref (anything with .extraction and .id); "" if it doesn't resolve."""
         return item_text(self.item(ref.extraction, ref.id))
 
+    def previous_sentence(self, ref) -> str:
+        """Document.index() inserts body sentences in reading order, then figures and tables with their captions."""
+        previous = None
+        for item_id, (kind, item) in self.index(ref.extraction).items():
+            if item_id == ref.id:
+                return item_text(previous) if kind == "sentence" else ""
+            previous = item if kind == "sentence" else None
+        return ""
+
 
 def delete(pkg: Package, name: str) -> None:
     with pkg.edit() as m:
