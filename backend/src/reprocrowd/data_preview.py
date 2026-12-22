@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 EXCEL = {".xlsx", ".xls", ".ods"}
 STAT = {".sav", ".zsav", ".dta"}
 R = {".rds", ".rda", ".rdata"}
+DELIMITED = {".csv", ".tsv"}  # agents read these themselves, so they get no preview; ``outline`` covers them
 LIMIT = 160_000  # characters per input
 CELLS = 1_000_000
 MAX_BYTES = 128 * 1024**2
@@ -111,6 +112,12 @@ def describe(path: Path, *, timeout: float = R_TIMEOUT) -> str:
     return UNREADABLE
 
 
+def outline(path: Path, limit: int, *, timeout: float = R_TIMEOUT) -> str:
+    """``describe`` without the example rows: sheets, columns, types and the values of columns with few of them."""
+    text = re.sub(r"^Example rows:\n(?:\[.*\n)*(?:" + re.escape(CUT) + r" Showing .*\n)?", "", describe(path, timeout=timeout), flags=re.M)
+    return _bounded(text.splitlines(keepends=True), limit)
+
+
 def _text(x) -> str:
     return json.dumps(x, ensure_ascii=False, default=str)
 
@@ -126,12 +133,15 @@ def _table(names, rows, size, details=(), *, key=False):
         return
     types = [set() for _ in names]
     values = [set() for _ in names]
+    blank = [0] * width
     sample = []
     limit = _row_limit(width)
     for i, row in enumerate(islice(rows, limit)):
-        for j, value in enumerate(row):
+        for j, value in enumerate(row[:width]):
             if value is not None and not (isinstance(value, str) and value == ""):
                 types[j].add(type(value).__name__)
+            else:
+                blank[j] += 1
             if len(values[j]) <= 20:
                 values[j].add(_text(value))
         if i < 5 or key:
@@ -140,7 +150,7 @@ def _table(names, rows, size, details=(), *, key=False):
         kind = "/".join(sorted(types[i])) or "empty"
         detail = details[i] if details else kind
         levels = ", ".join(sorted(values[i])) if len(values[i]) <= 20 else ""
-        yield f"{i+1}. {_text(name)}: {detail}" + (f" | distinct: {levels}" if levels else "") + "\n"
+        yield f"{i+1}. {_text(name)}: {detail}" + (f" | {blank[i]} blank" if blank[i] else "") + (f" | distinct: {levels}" if levels else "") + "\n"
     if size is None or size > limit:
         yield f"{CUT} Types and distinct values cover the first {limit} rows only.\n"
     yield "Codebook rows:\n" if key else "Example rows:\n"
@@ -265,9 +275,24 @@ def _r_tables(path: Path):
             yield f"Could not parse R object {_text(name)}.\n"
 
 
+def _delimited(path: Path):
+    import csv
+
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        text = path.read_text(encoding="cp1252", errors="replace")
+    first = text.split("\n", 1)[0]
+    lines = text.splitlines(keepends=True)
+    rows = csv.reader(lines, delimiter="\t" if path.suffix.lower() == ".tsv" else max(",;\t", key=first.count))
+    yield from _table(next(rows, []), rows, None)
+
+
 def _tables(path: Path):
     ext = path.suffix.lower()
-    if ext in EXCEL:
+    if ext in DELIMITED:
+        yield from _delimited(path)
+    elif ext in EXCEL:
         yield from _sheets(path)
     elif ext in STAT:
         yield from _stat(path)

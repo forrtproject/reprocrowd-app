@@ -47,6 +47,16 @@ def test_workbook(tmp_path):
     assert len(clipped) <= 100 and data_preview.CUT in clipped
 
 
+def test_an_outline_has_no_example_rows(tmp_path):
+    text = data_preview.outline(workbook(tmp_path / "plots.xlsx"), 10_000)
+    assert '"zone": str | distinct: "A", "B"' in text and '["B", 3.0]' not in text and "plot 24" in text  # the codebook stays
+    path = tmp_path / "plots.csv"
+    path.write_text("zone;plants\nA;3\nB;\n", encoding="utf-8")
+    text = data_preview.outline(path, 10_000)
+    assert '1. "zone": str | distinct: "A", "B"' in text and '2. "plants": str | 1 blank | distinct: "", "3"' in text and '["A"' not in text
+    assert "Showing" not in text and len(data_preview.outline(path, 60)) <= 60
+
+
 @pytest.mark.parametrize("ext", ["sav", "dta"])
 def test_statistical_labels(ext):
     # Three rows (1, 3), (2, 6), (9, 3) saved by pyreadstat, with 9 user-missing in SPSS.
