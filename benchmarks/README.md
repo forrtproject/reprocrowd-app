@@ -6,12 +6,15 @@ What we have measured about ReproCrowd's workflow, such as how well a recipe or 
 
 To add a benchmark, read the [guide](AGENTS.md) and copy the [template](TEMPLATE.md). The packages behind the results are in [forrtproject/reprocrowd-pilots](https://github.com/forrtproject/reprocrowd-pilots).
 
-## Index
+## List the benchmarks
 
-None yet.
+Each benchmark's files start with its date. From the repository root, this lists every one with its supervision label and status:
 
-| Benchmark | Question | Status | Supervision | Date run |
-| --- | --- | --- | --- | --- |
+```sh
+git grep -E "^- (Supervision|Status):" -- "benchmarks/20*.md"
+```
+
+No output means that there are none yet.
 
 ## Not here
 

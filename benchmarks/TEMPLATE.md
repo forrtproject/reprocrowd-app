@@ -1,18 +1,18 @@
-<!-- Copy to <name>.md. Keep every heading; write "None" or "Not applicable: why" instead of removing one. The rules are in AGENTS.md. -->
+<!-- Copy to YYYY-MM-DD-<what-is-compared>.md. Keep every heading, and the form of the Supervision and Status lines; write "None" or "Not applicable: why" instead of removing one. The rules are in AGENTS.md. -->
 
 # Benchmark title
 
-**Supervision: Fully autonomous** <!-- or: Human supervised. See "Supervision label" in AGENTS.md. -->
+- Supervision: Fully autonomous
+- Status: preliminary
+- Date run: YYYY-MM-DD
+
+<!-- Supervision: "Fully autonomous" or "Human supervised"; see "Supervision label" in AGENTS.md. Status: "preliminary", "final" or "superseded by [name](name.md)". Date run: first and last day if longer. -->
 
 | Part | Done by | Checked by a person |
 | --- | --- | --- |
 | Reference data | person (role), or model | no, or: all items (role, date) |
 | Adjudication | script's rules, person or model | no, none needed, or: all cases (role, date) |
 | Final write-up | person (role), or model | no, or: yes (role, date) |
-
-**Status:** preliminary, final or superseded (link the newer one)
-
-**Date run:** YYYY-MM-DD (first and last day if longer)
 
 ## Goal
 
