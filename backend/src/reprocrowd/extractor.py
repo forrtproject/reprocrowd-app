@@ -298,7 +298,8 @@ def compatible(target: Target, mapping: ExtractionMapping, passages: Passages | 
 
 
 #: Mapping fields a selector never reads. Inside the selector they would be ignored without a word.
-_MAPPING_FIELDS = ("reversed_contrast", "undirected_difference", "unit", "specification_status", "specification_note")
+_MAPPING_FIELDS = ("reversed_contrast", "undirected_difference", "unit", "specification_status", "specification_note",
+                   "uses_shipped_intermediate")
 
 
 def mapping_problem(target: Target, mapping: ExtractionMapping, passages: Passages | None = None) -> str | None:

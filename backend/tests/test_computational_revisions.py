@@ -3,10 +3,11 @@ import sys
 
 import pytest
 
-from reprocrowd import discovery, evidence, original_code, original_code_agent, original_code_run, repairs, sandbox
+from reprocrowd import discovery, evidence, extractor, original_code, original_code_agent, original_code_run, repairs, sandbox
 from reprocrowd.config import AgentProfile, settings
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package, Registry
+from reprocrowd.schemas.curation import Target
 from test_automation import client, job_types, post, settle
 from test_computational_automation import package
 from test_original_code_stage1 import FakeProbe, entry, mapping, spec, target
@@ -483,3 +484,10 @@ s["mappings"] = [mapping]
     assert [j["request"]["mapping_only"] for j in jobs if j["type"] == "original_code_assist"] == [False, True]
     m, = original_code.get_spec(pkg).mappings
     assert m.reversed_contrast and "undirected_difference" not in m.selector
+
+
+@pytest.mark.parametrize("field", extractor._MAPPING_FIELDS)
+def test_every_mapping_field_inside_a_selector_is_named(field):
+    t = Target.model_validate(target() | {"id": "T001"})
+    m = original_code.ExtractionMapping.model_validate(mapping(selector={"row": 1, "column": "m", field: True}))
+    assert extractor.mapping_problem(t, m) == f"{field} belongs on the mapping, next to its selector, not inside it."
