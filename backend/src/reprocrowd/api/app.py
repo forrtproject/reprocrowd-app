@@ -32,7 +32,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
 from .. import attempts, attestations, automation, evidence, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
-from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, same_results, scripts
+from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found, request_errors
@@ -883,6 +883,46 @@ def post_same_results(pkg: Pkg, body: M.SameResultsFind = Body(default_factory=M
           responses=errors("not_found", "links_contradict", "package_invalid"))
 def post_same_results_decision(pkg: Pkg, body: M.SameResultsDecision):
     return same_results.decide(pkg, body.action, body.members, body.others)
+
+
+@api.get("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="The paper's main claims and the estimates behind them",
+         description="Each claim is quoted from the paper, with the targets and table cells that directly support it; none is an answer too. "
+                     "Advisory: no comparison, verdict or attestation depends on it.", responses=errors("package_invalid"))
+def get_main_claims(pkg: Pkg):
+    return main_claims.load(pkg)
+
+
+@api.post("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="Ask a model for the paper's main claims",
+          description="One call. Replaces the last search and keeps what a person added, corrected or removed.",
+          responses=errors("no_cited_targets", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_main_claims(pkg: Pkg, body: M.MainClaimsFind = Body(default_factory=M.MainClaimsFind)):
+    return main_claims.find(pkg, profile=body.llm_profile, model=body.llm_model)
+
+
+@api.post("/packages/{pkg}/main-claims/items", tags=["targets"], response_model=main_claims.MainClaims, summary="Add a main claim by hand",
+          responses=errors("not_found", "request_invalid", "package_invalid"))
+def post_main_claim(pkg: Pkg, body: M.MainClaimContent):
+    return main_claims.add(pkg, body.quotes, body.direct, body.context, body.not_extracted)
+
+
+@api.put("/packages/{pkg}/main-claims/items/{claim}", tags=["targets"], response_model=main_claims.MainClaims, summary="Correct a main claim",
+         description="Replaces its sentences and links. The model's version is kept to go back to.",
+         responses=errors("not_found", "request_invalid", "package_invalid"))
+def put_main_claim(pkg: Pkg, claim: str, body: M.MainClaimContent):
+    return main_claims.correct(pkg, claim, body.quotes, body.direct, body.context, body.not_extracted)
+
+
+@api.post("/packages/{pkg}/main-claims/items/{claim}/remove", tags=["targets"], response_model=main_claims.MainClaims, summary="Say that this isn't a main claim",
+          description="A claim added by hand is deleted. One of the model's stays away after a new search too, and can be restored.",
+          responses=errors("not_found", "package_invalid"))
+def remove_main_claim(pkg: Pkg, claim: str):
+    return main_claims.remove(pkg, claim)
+
+
+@api.post("/packages/{pkg}/main-claims/items/{claim}/restore", tags=["targets"], response_model=main_claims.MainClaims, summary="Undo a correction or a removal",
+          responses=errors("not_found", "package_invalid"))
+def restore_main_claim(pkg: Pkg, claim: str):
+    return main_claims.restore(pkg, claim)
 
 
 @api.post("/packages/{pkg}/targets:freeze", tags=["targets"], response_model=ResultsSchema, summary="Freeze the enabled targets",

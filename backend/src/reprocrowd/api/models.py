@@ -964,6 +964,21 @@ class SameResultsDecision(Req):
     others: list[str] = Field(default_factory=list, description="numbers by key, for different and undo")
 
 
+# ---------- main claims ----------
+
+
+class MainClaimsFind(Req):
+    llm_profile: str | None = Field(default=None, description="LLM profile, by default the default one")
+    llm_model: str | None = Field(default=None, description="override the profile's model")
+
+
+class MainClaimContent(Req):
+    quotes: list[Ref] = Field(min_length=1, description="the sentences that state the claim, the clearest first")
+    direct: list[str] = Field(default_factory=list, description="the estimates that the claim asserts, by key: T001, or T006[3,1] for a table cell (row and column counted from 0)")
+    context: list[str] = Field(default_factory=list, description="related results that the claim doesn't assert, by key")
+    not_extracted: list[Ref] = Field(default_factory=list, description="sentences, tables or figures that report a direct estimate which isn't a target")
+
+
 # ---------- figure comparisons and crops ----------
 
 

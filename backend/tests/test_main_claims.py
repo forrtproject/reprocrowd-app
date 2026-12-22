@@ -4,16 +4,19 @@ from __future__ import annotations
 import json
 
 import pytest
+from typer.testing import CliRunner
 
-from reprocrowd import blinding, extractions, files, llm, main_claims, same_results, scripts, versions
+from reprocrowd import blinding, cli, extractions, files, llm, main_claims, same_results, scripts, versions
 from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.schemas.common import now
 from reprocrowd.schemas.curation import Ref
 from reprocrowd.schemas.document import Document
 from reprocrowd.schemas.manifest import ExtractionMeta
+from test_api import problem
 from test_fast_targets import _make_call
 from test_library import _no_user_file, settings, ws  # noqa: F401
+from test_original_code_stage1 import pkg_a  # noqa: F401
 
 ROWS = [["Group", "Healed (95% CI)", "Difference"], ["Short", "78.1% (74 to 82)", ""], ["Long", "77.5% (73 to 81)", "-0.6 (-6 to 5)"]]
 HARMS = [["Group", "Events"], ["Short", "4"], ["Long", "12"]]
@@ -227,3 +230,39 @@ def test_the_library(ws, tmp_path, monkeypatch):  # noqa: F811
     removed, = handle.remove_main_claim(mine.id).removed
     assert handle.restore_main_claim(removed.id).claims == [c]
     assert handle.add_main_claim([ref("sec1.p1.s4")]).claims == handle.main_claims().claims
+
+
+def test_the_api(client, pkg_a, monkeypatch):  # noqa: F811
+    extractions._store(pkg_a, "ex-x", paper(), ExtractionMeta(added_at=now(), method="parse", fulltexts=["ft-x"]), False)
+    url = f"/v1/packages/{pkg_a.id}/main-claims"
+    problem(client.post(url, json={}), 409, "no_cited_targets")
+    Curation(pkg_a, "targets").add({"type": "number", "expected": "-0.6", "description": "Difference", "refs": [ref("sec2.p1.s1").model_dump()]})
+    assert client.get(url).json() == {"claims": [], "removed": [], "search": None, "stale": False, "changed_targets": []}
+    answers(monkeypatch, [HEALING])
+    claim, = client.post(url, json={}).json()["claims"]
+    assert claim["quotes"][0]["text"] == CLAIM and [e["key"] for e in claim["direct"]] == ["T001"]
+    quote = {"extraction": "ex-x", "id": "sec1.p1.s4"}
+    corrected, = client.put(f"{url}/items/{claim['id']}", json={"quotes": [quote]}).json()["claims"]
+    assert corrected["by_person"] and corrected["direct"] == []
+    assert client.post(f"{url}/items/{corrected['id']}/restore").json()["claims"] == [claim]
+    removed, = client.post(f"{url}/items/{claim['id']}/remove").json()["removed"]
+    assert removed["quotes"][0]["text"] == CLAIM
+    assert len(client.post(f"{url}/items", json={"quotes": [quote], "direct": ["T001"]}).json()["claims"]) == 1
+    problem(client.post(f"{url}/items", json={"quotes": [quote], "direct": ["T009"]}), 404, "not_found")
+    problem(client.post(f"{url}/items/F1/remove"), 404, "not_found")
+
+
+def test_the_cli(monkeypatch):
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **_: [method, path, body])
+    run = lambda *args: json.loads(CliRunner().invoke(cli.app, ["main-claims", *args]).stdout)  # noqa: E731
+    url = "/packages/p/main-claims"
+    assert run("show", "p") == ["GET", url, None]
+    assert run("find", "p", "--model", "m") == ["POST", url, {"llm_profile": None, "llm_model": "m"}]
+    content = {"quotes": [{"extraction": "ex-x", "id": "sec1.p1.s3"}], "direct": ["T001", "T002[2,2]"], "context": [],
+               "not_extracted": [{"extraction": "ex-x", "id": "tab2"}]}
+    options = ["ex-x#sec1.p1.s3", "--direct", "T001", "--direct", "T002[2,2]", "--not-extracted", "ex-x#tab2"]
+    assert run("add", "p", *options) == ["POST", url + "/items", content]
+    assert run("correct", "p", "F1", *options) == ["PUT", url + "/items/F1", content]
+    assert run("remove", "p", "F1") == ["POST", url + "/items/F1/remove", None]
+    assert run("restore", "p", "R1") == ["POST", url + "/items/R1/restore", None]
+    assert CliRunner().invoke(cli.app, ["main-claims", "add", "p", "sec1.p1.s3"]).exit_code == 2
