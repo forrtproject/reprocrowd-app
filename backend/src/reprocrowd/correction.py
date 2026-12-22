@@ -16,7 +16,12 @@ from .table_layout import combined_tokens
 # The prompt requests an explicit marker. Also recognise plain explanations from existing scripts.
 _UNAVAILABLE = re.compile(r"^data_unavailable:|\b(?:data|inputs?|dataset) (?:are |is |were )?(?:not (?:available|provided|shared)|"
                           r"unavailable|(?:do|does) not (?:include|contain))\b|\bnot (?:in|provided in) the (?:supplied |available )?(?:data|inputs?)\b", re.I)
-_STEP_ERROR = re.compile(r"^(?:STEP_ERROR:|(?:step\s+)?[A-Z]\d+\s*[:\-]?\s*(?:failed|error)\b)", re.I | re.M)
+# "A01 failed", "A01: error: …", "A01: failed to read …", "A01: error reading …", but not a result that has the word in its name, as in
+# "A01: failed attention check = 22" or "A05: error variance = 0.3".
+_STEP_ERROR = re.compile(r"^(?:STEP_ERROR:|(?:step\s+)?[A-Z]\d+\s*[:\-]?\s*(?:failed|error)"
+                         r"(?=\s*(?:$|[:;.,!(\[\-–—]|(?:to|with|because|due|at|on|in|during|while|when|after|since|as|by|and|again|unexpectedly|completely)\b"
+                         r"|\w+ing\b(?!.*=))))",
+                         re.I | re.M)
 _LIMIT = 32_768
 
 # Neither the ordinary numeric scan nor string substitution can safely blind arbitrary script output.
