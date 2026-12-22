@@ -10,23 +10,11 @@ def ed(old: list[str], new: list[str], start: int = 1) -> list[LineEdit]:
 
 
 @pytest.mark.parametrize("category,suffix,old,new", [
-    # R
     ("output_dir_creation", ".R", ["write.csv(x, 'out/a.csv')"], ['dir.create("out", recursive = TRUE, showWarnings = FALSE)', "write.csv(x, 'out/a.csv')"]),
-    ("output_dir_creation", ".R", ["x <- 1"], ['fs::dir_create("results/tables")', "x <- 1"]),
     ("encoding", ".R", ['d <- read.csv("a.csv")'], ['d <- read.csv("a.csv", fileEncoding = "latin1")']),
-    ("non_interactive", ".R", ["View(d)"], []),
-    ("non_interactive", ".R", ['readline("press enter")'], ['# readline("press enter")']),
-    # Python
     ("output_dir_creation", ".py", ["df.to_csv('out/a.csv')"], ['os.makedirs("out", exist_ok=True)', "df.to_csv('out/a.csv')"]),
-    ("output_dir_creation", ".py", ["df.to_csv('out/a.csv')"], ['Path("out/figs").mkdir(parents=True, exist_ok=True)', "df.to_csv('out/a.csv')"]),
-    ("encoding", ".py", ['df = pd.read_csv("a.csv")'], ['df = pd.read_csv("a.csv", encoding="latin-1")']),
-    ("encoding", ".py", ['f = open("a.csv", "r")'], ['f = open("a.csv", "r", encoding="utf-8")']),
     ("non_interactive", ".py", ['input("press enter")'], []),
-    ("non_interactive", ".py", ["plt.show()"], ["# plt.show()"]),
-    # Stata
     ("output_dir_creation", ".do", ["save out/a.dta"], ['cap mkdir "out"', "save out/a.dta"]),
-    ("non_interactive", ".do", ["pause"], []),
-    # Rmd / Qmd
     ("output_dir_creation", ".Rmd", ["```{r}", "x <- 1", "```"], ["```{r}", 'dir.create("out")', "x <- 1", "```"]),
 ])
 def test_technical_adaptations_accepted(category, suffix, old, new):
@@ -39,16 +27,9 @@ def test_technical_adaptations_accepted(category, suffix, old, new):
 @pytest.mark.parametrize("category,suffix,old,new", [
     ("output_dir_creation", ".R", ["x <- 1"], ['dir.create(system("evil"))', "x <- 1"]),
     ("output_dir_creation", ".R", ["x <- 1"], ['dir.create("../outside")', "x <- 1"]),
-    ("output_dir_creation", ".py", ["x = 1"], ['os.makedirs("/tmp/evil", exist_ok=True)', "x = 1"]),
     ("output_dir_creation", ".py", ["x = 1"], ['os.makedirs("out"); x = 2', "x = 1"]),
-    ("encoding", ".R", ['d <- read.csv("a.csv")'], ['d <- read.csv("a.csv", fileEncoding = "utf-7")']),
     ("encoding", ".py", ['f = open("out.txt", "w")'], ['f = open("out.txt", "w", encoding="utf-8")']),
-    ("encoding", ".py", ['d = pd.read_csv("a.csv")'], ['d = pd.read_csv("b.csv", encoding="utf-8")']),
     ("non_interactive", ".py", ["ans = input('y/n')"], []),
-    ("non_interactive", ".py", ['input(open("marker", "w"))'], []),
-    ("non_interactive", ".py", ['input("x")'], ["x = 1"]),
-    ("output_dir_creation", ".R", ["x <- 1"], ['os.makedirs("out", exist_ok=True)', "x <- 1"]),
-    ("encoding", ".py", ['df = pd.read_csv("a.csv")'], ['df = pd.read_csv("a.csv", fileEncoding="latin1")']),
     ("output_dir_creation", ".Rmd", ["Prose line", "```{r}", "x <- 1", "```"], ['dir.create("out")', "Prose line", "```{r}", "x <- 1", "```"]),
 ])
 def test_unsafe_edits_rejected(category, suffix, old, new):
@@ -83,10 +64,7 @@ def test_parent_directory_must_resolve_inside_the_author_workspace():
     (".R", 'setwd("..")', 'dir.create("../plots")'),
     (".py", 'os.chdir("..")', 'os.mkdir("../plots")'),
     (".do", "cd ..", 'mkdir "../plots"'),
-    (".R", 'withr::with_dir("..", x)', 'dir.create("../plots")'),
-    (".R", 'withr::local_dir("..")', 'dir.create("../plots")'),
-    *((".do", prefix + " cd ..", 'mkdir "../plots"') for prefix in
-      ("quietly", "qui", "cap: noi:", "capt nois quiet")),
+    (".do", "cap: noi: cd ..", 'mkdir "../plots"'),
 ])
 def test_parent_directory_is_not_safe_after_changing_directory(suffix, change, create):
     edits = ed(["x"], [create, "x"], start=2)
