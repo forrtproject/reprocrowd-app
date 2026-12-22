@@ -16,6 +16,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% else %}
 {% set toc = [("summary", "Summary", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + other_sections + [("recreation", "Recreation", "")] + ([("attempts", "First attempt and revisions", "")] if attempts else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
+{% set toc = toc + ([("main-claims", "Main claims", "")] if main_claims else []) %}
 {% set toc = toc + ([("what-was-not-checked", "What was not checked", "")] if coverage is not none else []) %}
 {% set toc = toc + ([("inconsistent-reporting", "Inconsistent reporting", "")] if inconsistent else []) %}
 {% set toc = toc + ([("passages", "Source passages", "")] if passage_list else []) + [("provenance", "Provenance", ""), ("files", "Sources and files", "")] %}
@@ -130,6 +131,20 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% endfor %}</ul></div>{% endif %}
 {% if not plan.steps %}<p>No steps.</p>{% endif %}
 </section>
+{% endif %}
+
+{% if main_claims %}
+<!--rc:main-claims {{ main_claims.mark }}-->
+{% macro estimate(x) %}<a href="#target-{{ x.e.target }}">{{ x.e.target }}</a>{% if x.e.row is not none %} row {{ x.e.row }} column {{ x.e.col }}{% endif %}{% if x.e.printed %}: <b>{{ rm.trunc(x.e.printed, 60) }}</b>{% endif %} <span class="where">{{ rm.trunc(x.e.description, 140) }}</span> · {% if x.status %}<span class="st st-{{ x.status }}">{{ x.label }}</span>{% else %}{{ x.label }}{% endif %}{% if x.reproduced %} <span class="where">reproduced {{ rm.trunc(x.reproduced, 60) }}</span>{% endif %}{% if x.e.through %}<div class="sub">Linked as the same result as {{ x.e.through }}. The link can be wrong.</div>{% endif %}{% endmacro %}
+{% macro passage(p) %}{% set key = p.extraction ~ ":" ~ p.id %}{% if key in passage_anchors %}{{ rm.passage_link(p) }}{% else %}<code>{{ p.extraction }} {{ p.id }}</code>{% endif %}{% endmacro %}
+<section id="main-claims"><h2>{{ rm.num(ns) }}Main claims</h2>
+<p class="prose">What the paper mainly claims, and how the numbers that directly support each claim compared. {% if main_claims.by_person or not main_claims.search %}A person chose the claims.{% else %}A model ({{ main_claims.search.model }}) chose the claims and the numbers, except where marked, and it can be wrong.{% endif %} This changes no comparison or verdict, and it doesn't say whether a claim as a whole holds. Table rows and columns count from 0.{% if main_claims.stale %} The targets or the text have changed since the claims were found.{% endif %}</p>
+{% for x in main_claims.claims %}<div class="ep claim">{% for q in x.claim.quotes %}<p>{% if paper_export %}{{ q.place }} · {{ passage(q) }}{% else %}<q>{{ q.text }}</q> <span class="where">{{ q.place }} · {{ passage(q) }}</span>{% endif %}</p>{% endfor %}
+{% if x.claim.by_person and main_claims.search %}<p>{{ "Corrected" if x.claim.corrected else "Added" }} by a person.</p>{% endif %}
+{% if x.direct %}<p><b>Directly supported by</b></p><ul>{% for e in x.direct %}<li>{{ estimate(e) }}</li>{% endfor %}</ul>{% elif not x.claim.not_extracted %}<p><b>{{ "No supporting number is linked to this claim." if x.claim.by_person else "No number in the paper was found that directly supports this claim." }}</b></p>{% endif %}
+{% if x.claim.not_extracted %}<p><b>Not checked:</b> the paper reports a direct estimate that isn't among the targets, in {% for p in x.claim.not_extracted %}{{ p.place }} ({{ passage(p) }}){{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+{% if x.context %}<details><summary>Related results ({{ x.context|length }})</summary><ul>{% for e in x.context %}<li>{{ estimate(e) }}</li>{% endfor %}</ul></details>{% endif %}</div>
+{% endfor %}</section>
 {% endif %}
 
 {{ cov.section(ns) }}

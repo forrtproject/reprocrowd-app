@@ -99,6 +99,20 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
     assert not {n for n in names if n.startswith("jobs/") or n in ("repairs.json", "evidence/run.log")}
 
 
+def test_main_claims_show_the_verdicts_status_of_their_numbers(confined, pkg_a, tmp_path):
+    from reprocrowd import extractions, main_claims
+    from reprocrowd.schemas.common import now
+    from reprocrowd.schemas.manifest import ExtractionMeta
+    from test_main_claims import paper, ref
+
+    extractions._store(pkg_a, "ex-x", paper(), ExtractionMeta(added_at=now(), method="parse", fulltexts=["ft-x"]), False)
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23", refs=[ref("sec2.p1.s1").model_dump()], unreferenced=False)
+    main_claims.add(pkg_a, [ref("sec1.p1.s3")], ["T001"])
+    counts = report(confined, url)["claim_counts"]
+    section = pkg_a.path("report.html").read_text().split('<section id="main-claims"')[1].split("</section>")[0]
+    assert '<span class="st st-verified">verified</span>' in section and counts["verified"] == 1
+
+
 def test_evidence_hashes_once_per_request(confined, pkg_a, tmp_path, monkeypatch):
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "data.csv": "n\n21\n"},
                        targets=[target(42)] * 3, mappings=[cell(f"T00{i}") for i in (1, 2, 3)])

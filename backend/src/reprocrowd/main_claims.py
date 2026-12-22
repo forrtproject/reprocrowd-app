@@ -11,6 +11,7 @@ search.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from threading import Event
@@ -27,6 +28,8 @@ from .schemas.common import Model, now
 from .schemas.curation import Ref, Target
 from .schemas.document import Document, Table, ref_kind
 from .schemas.main_claims import ClaimContent, ClaimQuote, EstimateRef, MainClaimsFile, MainClaimsLlmOutput, MainClaimsRun, PersonClaim, RemovedClaim
+
+log = logging.getLogger("reprocrowd.main_claims")
 
 FILE = "main_claims.json"
 #: The most claims a search names. A person can add more.
@@ -344,6 +347,20 @@ class _Shown:
                          direct=[self._estimate(e) for e in c.direct] + [self._estimate(x, through) for x, through in linked.values()],
                          context=[self._estimate(e) for e in c.context if e.key not in named | linked.keys()],
                          not_extracted=self.passages(c.not_extracted))
+
+
+def for_report(pkg: Package, targets: Sequence[Target]) -> tuple[MainClaims | None, set[str]]:
+    """The claims, and which of these (frozen) targets are still as the claims know them; None if there are no claims or they can't be
+    read, which is no reason to go without a report."""
+    try:
+        with pkg.locked():
+            f, current = _load(pkg), _targets(pkg)
+            view = _view(pkg, f, current)
+    except (ApiError, OSError, ValueError) as e:
+        log.warning("%s: the report leaves out the main claims (%s)", pkg.id, e)
+        return None, set()
+    by_id = {t.id: t for t in current}
+    return (view if view.claims else None), {t.id for t in targets if by_id.get(t.id) == t}
 
 
 # ---------- searching ----------

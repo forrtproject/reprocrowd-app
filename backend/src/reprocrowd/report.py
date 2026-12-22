@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from datetime import datetime
@@ -12,7 +13,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, same_results, step_settings, verdict, versions
+from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, main_claims, original_code, publication_archive, repairs, same_results, step_settings, verdict, versions
 from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .findings import by_finding
@@ -662,6 +663,39 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> t
                    "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 
 
+def _main_claims(pkg: Package, targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> dict[str, Any] | None:
+    """The paper's main claims, each with how its direct estimates compared: by the verdict for original code, otherwise by the
+    comparison. Nothing is concluded about a claim as a whole."""
+    view, same = main_claims.for_report(pkg, targets)
+    if view is None:
+        return None
+    rows = {r.target: r for r in cmp.rows} if cmp is not None else {}
+    judged = {c.target_id: c for c in v.claims} if v is not None else {}
+
+    def shown(e: main_claims.ClaimEstimate) -> dict[str, Any]:
+        out: dict[str, Any] = {"e": e, "status": None, "label": "not compared", "reproduced": ""}
+        if e.target not in same:
+            return out
+        if v is not None:
+            if c := judged.get(e.target):
+                out |= {"status": c.status, "label": c.status.replace("_", " ") + (" (whole table)" if e.row is not None else ""), "reproduced": c.observed_raw or ""}
+        elif r := rows.get(e.target):
+            if e.row is None or e.col is None:
+                out |= {"status": r.status, "label": STATUS_LABEL[r.status], "reproduced": r.reproduced_text if r.type != "table" else ""}
+            elif r.cells and e.row < len(r.cells) and e.col < len(r.cells[e.row]):
+                cell = r.cells[e.row][e.col]
+                out |= {"status": cell.status, "label": STATUS_LABEL.get(cell.status, cell.status.replace("_", " ")), "reproduced": cell.reproduced}
+        return out
+
+    return {"claims": [{"claim": c, "direct": [shown(e) for e in c.direct], "context": [shown(e) for e in c.context]} for c in view.claims],
+            "search": view.search, "stale": view.stale, "by_person": all(c.by_person for c in view.claims), "mark": _claims_mark(view)}
+
+
+def _claims_mark(view: main_claims.MainClaims | None) -> str:
+    """What the section on main claims shows, kept in the report as a comment; empty when there is no such section."""
+    return hashlib.sha256(json.dumps([[c.model_dump(mode="json") for c in view.claims], view.stale], sort_keys=True).encode()).hexdigest() if view else ""
+
+
 def _step_settings(pkg: Package, plan: AnalysisPlan) -> step_settings.StepSettings | None:
     """What the paper leaves open in each step of the plan. Advice, so a file that can't be read doesn't stop the report."""
     if not plan.steps or pkg.load().reprocrowd.track == "original_code":
@@ -785,7 +819,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         corrected=any(attempts.is_correction(j) for j in first_jobs),
         revision_refusals=refusals, attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
         blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT,
-        repeated=repeated, inconsistent=inconsistent, reporting_mark=_reporting_mark(repeated, inconsistent), **context)
+        repeated=repeated, inconsistent=inconsistent, reporting_mark=_reporting_mark(repeated, inconsistent),
+        main_claims=_main_claims(pkg, targets, cmp, v), **context)
 
 
 @lru_cache(maxsize=1)
@@ -900,6 +935,10 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if (shown_mark[1] if shown_mark else "") != str(escape(_reporting_mark(*same_results.for_report(pkg, targets)))):
             raise conflict("report_stale", "the linked results whose printed values contradict each other have changed since the report was "
                                            "written; regenerate the report before archiving")
+        shown_claims = re.search(r"<!--rc:main-claims (\w*)-->", html_on_disk)
+        if (shown_claims[1] if shown_claims else "") != _claims_mark(main_claims.for_report(pkg, targets)[0]):
+            raise conflict("report_stale", "the paper's main claims or the estimates behind them have changed since the report was written; "
+                                           "regenerate the report before archiving")
         if val is None:
             code_checks = lint.check_package(pkg)
             val = validate_package(pkg, code_checks=code_checks)
