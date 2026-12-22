@@ -5,8 +5,9 @@ import json
 import re
 
 import pytest
+from typer.testing import CliRunner
 
-from reprocrowd import blinding, extractions, files, llm, recipes, same_results, versions
+from reprocrowd import blinding, cli, extractions, files, llm, recipes, same_results, versions
 from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.printed_results import Reading, Slot, _find, shifted, table_slots, value_cells
@@ -15,8 +16,10 @@ from reprocrowd.schemas.document import Document
 from reprocrowd.schemas.manifest import ExtractionMeta
 from reprocrowd.schemas.common import now
 from reprocrowd.schemas.same_results import ResultRef
+from test_api import problem
 from test_fast_targets import _make_call
 from test_library import _no_user_file, settings, ws  # noqa: F401
+from test_original_code_stage1 import pkg_a  # noqa: F401
 
 ROWS = [["Age", "N", "Percentage", "Mean change (mm)", "P-value"],
         ["Age (n = 90)", "", "", "", "0.002***"],
@@ -228,6 +231,31 @@ def test_whether_two_printings_can_both_be_right(a, b, expected):
         comparator = text[0] if text[0] in "<>" else None
         return same_results.Slot(ResultRef(target="T001"), text.lstrip("<>"), comparator)
     assert same_results.agreement(slot(a), slot(b)) == same_results.agreement(slot(b), slot(a)) == expected
+
+
+def test_the_api_and_the_cli(client, pkg_a, monkeypatch):
+    cur = Curation(pkg_a, "targets")
+    for value in ("8.9", "8.95"):
+        cur.add({"type": "number", "expected": value, "description": f"Change {value}", "unreferenced": True, "note": "text"})
+    url = f"/v1/packages/{pkg_a.id}/same-results"
+    empty = client.get(url).json()
+    assert empty["search"] is None and empty["linked"] == [] and not empty["stale"]
+    answers(monkeypatch, [("change", "same", ["T001", "T002"])])
+    found = client.post(url, json={})
+    assert found.status_code == 200, found.text
+    group, = found.json()["linked"]
+    assert [m["key"] for m in group["members"]] == ["T001", "T002"] and group["agreement"] == "rounded"
+    separated = client.post(url + "/decisions", json={"action": "different", "members": ["T001", "T002"]}).json()
+    assert separated["linked"] == [] and separated["separated"] == [["T001", "T002"]]
+    problem(client.post(url + "/decisions", json={"action": "same", "members": ["T001", "T009"]}), 404, "not_found")
+
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **_: [method, path, body])
+    run = lambda *args: json.loads(CliRunner().invoke(cli.app, ["same-results", *args]).stdout)  # noqa: E731
+    assert run("show", "p") == ["GET", "/packages/p/same-results", None]
+    assert run("find", "p", "--model", "m") == ["POST", "/packages/p/same-results", {"llm_profile": None, "llm_model": "m"}]
+    for name, action in (("link", "same"), ("separate", "different"), ("undo", "undo")):
+        assert run(name, "p", "T001", "T006[3,1]") == ["POST", "/packages/p/same-results/decisions", {"action": action, "members": ["T001", "T006[3,1]"], "others": []}]
+    assert run("separate", "p", "T001", "--from", "T002")[2]["others"] == ["T002"]
 
 
 def test_the_file_stays_local(pkg):

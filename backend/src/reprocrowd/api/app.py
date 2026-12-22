@@ -32,7 +32,7 @@ from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
 from .. import attempts, attestations, automation, evidence, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
-from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, same_results, scripts
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found, request_errors
@@ -863,6 +863,26 @@ curation_routes("actions", curation.ActionFields, M.ActionView, M.ActionPatch)
           responses=errors("duplicate_external_id", "schema_invalid", "target_contradiction"))
 def import_targets(pkg: Pkg, body: M.TargetsImport):
     return curation.import_targets(pkg, [i.model_dump(exclude_unset=True) for i in body.items], body.source_namespace)
+
+
+@api.get("/packages/{pkg}/same-results", tags=["targets"], response_model=same_results.SameResults, summary="Which printed numbers report the same result",
+         description="For the current targets and table cells: groups that are linked, groups that may be the same result, and whether the "
+                     "values in each agree. No comparison or verdict depends on it.", responses=errors("package_invalid"))
+def get_same_results(pkg: Pkg):
+    return same_results.load(pkg)
+
+
+@api.post("/packages/{pkg}/same-results", tags=["targets"], response_model=same_results.SameResults, summary="Ask a model which numbers report the same result",
+          description="One call, with every value hidden from the model. Replaces the last search and keeps what a person decided.",
+          responses=errors("nothing_to_link", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_same_results(pkg: Pkg, body: M.SameResultsFind = Body(default_factory=M.SameResultsFind)):
+    return same_results.find(pkg, profile=body.llm_profile, model=body.llm_model)
+
+
+@api.post("/packages/{pkg}/same-results/decisions", tags=["targets"], response_model=same_results.SameResults, summary="Link or separate numbers, or undo that",
+          responses=errors("not_found", "links_contradict", "package_invalid"))
+def post_same_results_decision(pkg: Pkg, body: M.SameResultsDecision):
+    return same_results.decide(pkg, body.action, body.members, body.others)
 
 
 @api.post("/packages/{pkg}/targets:freeze", tags=["targets"], response_model=ResultsSchema, summary="Freeze the enabled targets",
