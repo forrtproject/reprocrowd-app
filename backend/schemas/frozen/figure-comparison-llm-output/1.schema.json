@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/figure-comparison-llm-output.schema.json",
+  "title": "FigureComparisonLlmOutput (output of the visual figure comparison prompt; prompt format 1)",
+  "additionalProperties": false,
+  "properties": {
+    "judgement": {
+      "enum": [
+        "looks_same",
+        "differs",
+        "cannot_tell"
+      ],
+      "title": "Judgement",
+      "type": "string"
+    },
+    "differences": {
+      "items": {
+        "maxLength": 1000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 30,
+      "title": "Differences",
+      "type": "array"
+    },
+    "confidence": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Confidence",
+      "type": "string"
+    },
+    "summary": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "judgement",
+    "differences",
+    "confidence",
+    "summary"
+  ],
+  "type": "object"
+}

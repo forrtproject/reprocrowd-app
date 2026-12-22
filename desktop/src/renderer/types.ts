@@ -888,6 +888,12 @@ export interface ArchiveInfo {
 }
 export interface CropOutcome { target: string; ok: boolean; path?: string | null; page?: number | null; method?: "published" | "crop" | "page" | null; note?: string | null; error?: string | null; code?: string | null }
 export interface FigureOriginal { target: string; path: string; method: "published" | "crop" | "page"; page?: number | null; source?: string | null }
+/** A model's advice on a figure; it never decides a match. */
+export interface FigureComparison {
+  target: string; judgement: "looks_same" | "differs" | "cannot_tell"; differences: string[]; confidence: "low" | "medium" | "high"; summary: string;
+  original_sha256: string; reproduced_sha256: string; call: string; model: string; compared_at: string; stale: boolean;
+}
+export interface FigureComparisons { figures: FigureComparison[]; skipped: { target: string; reason: string }[] }
 export interface CoordinateReport { fulltext: string; format: string; has_coordinates: boolean; figures: number; tables: number; pdf: string | null; pdf_match: "verified" | "provenance" | "mismatch" | "unknown" | null }
 export interface ZenodoDeposit {
   id: string;

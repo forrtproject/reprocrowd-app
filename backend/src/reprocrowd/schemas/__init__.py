@@ -36,6 +36,7 @@ from .descriptive import (
     DescriptiveInventoryLlmOutput,
     DescriptiveLlmOutput,
 )
+from .figure_comparison import FigureComparisonLlmOutput
 from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
 from .manifest import Manifest, PackageMeta
@@ -93,6 +94,7 @@ SCHEMAS: dict[str, Schema] = {
     "automation": Schema(AutomationState, "jobs/automation.json (the automated workflow's state; local only, never archived)", "state"),
     "attempts": Schema(AttemptsFile, "attempts.json (Track B: the blinded first attempt and informed revisions)"),
     "comparison": Schema(Comparison, "comparison.json (written with the report; also GET …/comparison)"),
+    "figure-comparison-llm-output": Schema(FigureComparisonLlmOutput, "output of the visual figure comparison prompt", "prompt", "1"),
     "original-code": Schema(OriginalCodeSpec, "original_code.json"),
     "original-code-mapping-llm-output": Schema(OriginalCodeMappingLlmOutput, "output of a batched Computational target-mapping prompt", "prompt", "1"),
     "repairs": Schema(RepairsFile, "repairs.json (local only, never archived)"),

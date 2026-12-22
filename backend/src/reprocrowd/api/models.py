@@ -948,7 +948,13 @@ class PilotPreview(BaseModel):
     existing: dict[str, Any] | None = Field(description="the local record if this run key was submitted before")
 
 
-# ---------- figure crops ----------
+# ---------- figure comparisons and crops ----------
+
+
+class FigureComparisonRequest(Req):
+    llm_profile: str | None = Field(default=None, description="LLM profile that accepts images")
+    llm_model: str | None = Field(default=None, description="override the profile's model")
+    targets: list[str] | None = Field(default=None, description="figure target ids to check, by default all enabled figures")
 
 
 class CropRequest(Req):

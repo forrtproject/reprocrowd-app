@@ -34,7 +34,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 
 from pydantic import BaseModel, ValidationError
 
-from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, fulltexts, inputs,
+from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, figure_check, fulltexts, inputs,
                interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, recipes, report, run, scripts, usage,
                validation, verdict, versions)
 from .config import Settings
@@ -593,6 +593,17 @@ class PackageHandle:
         """Compare the results with the targets. Ends the blinded first attempt. ``rounding``: to the decimals the paper reports,
         or to a number of decimals; ``threshold``: the deviation in % that still counts as within tolerance."""
         return run.comparison(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": threshold}))
+
+    @_changes
+    def compare_figures(self, targets: Sequence[str] | None = None, *, profile: str | None = None,
+                        model: str | None = None) -> figure_check.FigureComparisons:
+        """Ask a model to compare new or changed figures. The advice stays local."""
+        return figure_check.compare(self._pkg, only=targets, profile=profile, model=model)
+
+    @_reads
+    def figure_comparison(self) -> figure_check.FigureComparisons:
+        """Read the saved figure comparisons and check whether each is stale."""
+        return figure_check.load(self._pkg)
 
     @_reads
     def verdict(self) -> PackageVerdict:
