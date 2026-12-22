@@ -42,10 +42,13 @@ def test_claude_isolate_argv_blocks_user_customizations_and_session_persistence(
 def test_no_model_process_can_consult_the_users_advisor_model(tmp_path, monkeypatch):
     """--safe-mode keeps the advisorModel of the user's settings: a second model that costs a minute per job and is in no record."""
     from reprocrowd import config, jobs
-    monkeypatch.delenv("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "0")
     script = tmp_path / "claude"
     script.write_text(f"#!{sys.executable}\nimport os, sys\nsys.stdin.read()\nprint(os.environ.get('CLAUDE_CODE_DISABLE_ADVISOR_TOOL'))\n")
     script.chmod(0o755)
+    if os.name == "nt":  # which runs no script by its first line
+        source, script = script, tmp_path / "claude.cmd"
+        script.write_text(f'@"{sys.executable}" "{source}" %*\n', encoding="utf-8")
     profile = config.LlmProfile(argv=[str(script), "-p", "--model", "{model}", "--effort", "{effort}"], model="m", effort="low")
     with config.using(config.Settings(llm_default_profile="p", llm_profiles={"p": profile})):
         call = llm.run_outside(tmp_path, "interpretation", "hello", profile_name=None, instructions="", template="default")
