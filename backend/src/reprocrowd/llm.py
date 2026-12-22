@@ -122,6 +122,13 @@ def render(template: str, values: dict[str, str], required: tuple[str, ...] = ()
     return text
 
 
+#: Claude Code takes a structured answer only through its StructuredOutput tool. The prompts ask for one JSON object, as other CLIs need, so
+#: Claude sometimes wrote the whole answer as text first and Claude Code then made it write everything again, doubling a call's time.
+#: Only for the Descriptive check, where the slowest of several long answers sets the pace. The other calls are short.
+_ONE_ANSWER = ("Where the request asks you to output a JSON object, give that object only as the input of the StructuredOutput tool. "
+               "Never write it as text first.")
+
+
 def command(profile_name: str | None, *, read_files: bool = False, schema: str | None = None, model: str | None = None) -> tuple[str, LlmProfile, list[str], str | None]:
     """The profile's name, the profile, the exact command line, and the output schema if the CLI gets one.
     ``schema``: name of the output's JSON Schema; passed to the CLI if the profile supports structured output.
@@ -132,6 +139,8 @@ def command(profile_name: str | None, *, read_files: bool = False, schema: str |
     structured = schema if schema and p.json_schema_argv else None
     if structured:
         argv += expand_argv(p.json_schema_argv, {"schema": cli_schema(structured)})
+        if structured.startswith("descriptive") and childenv.cli_name(argv) == "claude" and not any(a.startswith(("--append-system-prompt", "--system-prompt")) for a in argv):
+            argv += ["--append-system-prompt", _ONE_ANSWER]
     return name, p, isolate_argv(argv), structured
 
 

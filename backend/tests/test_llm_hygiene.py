@@ -51,6 +51,23 @@ def test_no_model_process_can_consult_the_users_advisor_model(tmp_path):
     assert call.output.strip() == "1" and jobs.job_env()["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] == "1"
 
 
+def test_claude_is_told_to_give_a_descriptive_answer_once(monkeypatch):
+    """Claude Code makes Claude repeat an answer that it wrote as text instead of through the StructuredOutput tool."""
+    for name in ("claude", "codex", "antigravity"):
+        monkeypatch.setitem(settings().llm_profiles, name, _default_profiles()[name])
+
+    def command(name, schema="descriptive-batch-llm-output"):
+        return llm.command(name, schema=schema)[2]
+
+    argv = command("claude")
+    assert "StructuredOutput" in argv[argv.index("--append-system-prompt") + 1]
+    assert "--append-system-prompt" not in command("claude", None) + command("claude", "target-llm-output") + command("codex") + command("antigravity")
+
+    own = _default_profiles()["claude"]
+    monkeypatch.setitem(settings().llm_profiles, "claude", own.model_copy(update={"argv": [*own.argv, "--append-system-prompt", "mine"]}))
+    assert command("claude").count("--append-system-prompt") == 1
+
+
 def test_codex_isolate_argv_disables_project_docs_and_sets_approval_policy_never():
     argv = isolate_argv(["codex", "exec", "--json", "-m", "gpt-6.2-sol", "-s", "workspace-write"])
     assert ["-c", 'approval_policy="never"'] == argv[-4:-2]
