@@ -1,3 +1,4 @@
+import errno
 import os
 import shutil
 import signal
@@ -181,6 +182,18 @@ child.wait()
         finally:
             if any(child == pid for child, _, _ in sandbox._processes()):
                 os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_kill_process_tree_when_the_group_exits_just_before_the_signal(monkeypatch):
+    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, text=True, start_new_session=True) as proc:
+        def killpg(group, sig):  # what macOS does for a group whose processes have all exited
+            proc.communicate("\n", timeout=10)
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+
+        monkeypatch.setattr(sandbox.os, "killpg", killpg)
+        sandbox.kill_process_tree(proc, grace_s=0.1)
+        assert proc.returncode == 0
 
 
 def test_windows_inactive(monkeypatch, scratch):
