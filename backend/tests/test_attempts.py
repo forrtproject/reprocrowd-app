@@ -13,6 +13,7 @@ from reprocrowd.attempts import _result_words, record_revision, summarize
 from reprocrowd.package import Registry
 from reprocrowd.schemas.attempts import AgentJob, Attempt, AttemptBrief, AttemptOutcome, AttemptsFile, Blinding, RevisionChange
 from reprocrowd.schemas.common import now
+from reprocrowd.schemas.comparison import MATCHING
 from reprocrowd.schemas.curation import Target
 
 MASKED = ("macos_sandbox_exec", "linux_bwrap")
@@ -458,9 +459,9 @@ def test_counts_recorded_under_the_earlier_rule_say_so():
 
 
 def test_a_target_that_matched_and_then_became_a_rounding_match_was_gained_when_it_first_matched():
-    def attempt(number, status):
-        outcome = AttemptOutcome(recorded_at=now(), reason="run", run_status="succeeded", targets=["T001"], statuses={"T001": status},
-                                 matched=status != "deviation", total=1)
+    def attempt(number, status, targets=("T001",)):
+        outcome = AttemptOutcome(recorded_at=now(), reason="run", run_status="succeeded", targets=list(targets), statuses={t: status for t in targets},
+                                 matched=status in MATCHING, total=len(targets))
         return Attempt(number=number, kind="first" if number == 1 else "revision", opened_at=now(), frozen=True, blinding_status="not_blinded", outcome=outcome)
 
     for statuses, change in ((["deviation", "match", "rounding_match"], ("gained", 2)), (["rounding_match", "partial", "deviation"], ("lost", 2)),
@@ -468,3 +469,6 @@ def test_a_target_that_matched_and_then_became_a_rounding_match_was_gained_when_
         f = AttemptsFile(recorded_from_start=True, attempts=[attempt(n, s) for n, s in enumerate(statuses, 1)])
         [c] = summarize(None, f).changes
         assert (c.change, c.changed_in) == change
+    f = AttemptsFile(recorded_from_start=True, attempts=[attempt(1, "match", ()), attempt(2, "deviation"), attempt(3, "match")])
+    [c] = summarize(None, f).changes
+    assert (c.change, c.changed_in) == ("added", 2)  # its later results are no change of scope

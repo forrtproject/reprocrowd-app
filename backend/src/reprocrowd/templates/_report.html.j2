@@ -64,7 +64,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% if cmp.output_errors %}<div class="callout"><b>outputs/results.json does not have the required format:</b><ul>{% for e in cmp.output_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
 {% if cmp.output_warnings %}<details><summary>{{ cmp.output_warnings|length }} coverage warning{{ "s" if cmp.output_warnings|length != 1 }}</summary><ul class="trace">{% for e in cmp.output_warnings %}<li>{{ e }}</li>{% endfor %}</ul></details>{% endif %}
 {% if off %}<h3>Results that did not match ({{ off|length }})</h3>
-{{ rm.cmp_table(off, anchor=false, with_trace=false, link=true) }}
+{{ rm.cmp_table(furthest_off(off), anchor=false, with_trace=false, link=true, sortable=true) }}
 <p class="src-note" style="margin-top:.5rem">Each ID links to its full entry under <a href="#results">All results</a>.</p>
 {% elif cmp.rows and not n_fig %}<p>Every selected result matches.</p>{% elif numeric %}<p>Every selected result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
 </section>
@@ -149,6 +149,32 @@ function focusNode(id) {
   dag.querySelectorAll("path").forEach((p) => { if (keep.has(p.dataset.from) && keep.has(p.dataset.to)) p.classList.add("on"); });
 }
 if (dag) dag.querySelectorAll(".node").forEach((g) => g.addEventListener("click", () => focusNode(g.dataset.node)));
+document.querySelectorAll("table.sortable").forEach((table) => {
+  const body = table.tBodies[0], heads = [...table.tHead.querySelectorAll("th[data-sort]")];
+  heads.forEach((th) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.append(...th.childNodes);
+    th.append(button);
+    button.addEventListener("click", () => {
+      const key = th.dataset.sort, now = th.getAttribute("aria-sort");
+      const dir = now ? (now === "descending" ? "ascending" : "descending") : key === "id" ? "ascending" : "descending";
+      heads.forEach((h) => h.removeAttribute("aria-sort"));
+      th.setAttribute("aria-sort", dir);
+      const groups = [];  // a result's row and the rows with its details
+      for (const tr of body.rows) if (tr.dataset.id) groups.push([tr]); else groups.at(-1).push(tr);
+      const byId = (a, b) => a[0].dataset.id.localeCompare(b[0].dataset.id, "en", { numeric: true });
+      const value = (g) => g[0].dataset[key], sign = dir === "ascending" ? 1 : -1;
+      groups.sort((a, b) => {
+        if (key === "id") return sign * byId(a, b);
+        const x = value(a), y = value(b);  // a result without this error comes last either way
+        if (x === undefined || y === undefined) return (x === undefined) - (y === undefined) || byId(a, b);
+        return sign * (x - y) || byId(a, b);
+      });
+      body.append(...groups.flat());
+    });
+  });
+});
 </script>
 </section>
 

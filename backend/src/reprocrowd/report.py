@@ -26,7 +26,8 @@ from . import data_sources, provenance
 from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
-from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison, matched_count, partial_rule, rounding_rule, units_text
+from .schemas.comparison import (STATUS_LABEL, CompareRow, CompareSettings, Comparison, absolute_text, matched_count, partial_rule,
+                                 relative_text, rounding_rule, units_text)
 from .compare import declared_intervals, table_cell_counts, cell_differences, unchecked_text
 from .schemas.curation import Ref
 from .schemas.descriptive import (
@@ -631,10 +632,21 @@ def _report_title(m, work: dict[str, Any], docs: dict[str, Any], pkg: Package | 
     return "(untitled)"
 
 
+def furthest_off(items: list, rows: dict[str, CompareRow] | None = None) -> list:
+    """Results by how many units of the last digit they are off, the furthest first; those without a distance last, in the paper's
+    order. ``items`` are comparison rows, or claims with their ``rows``."""
+    def key(item: Any) -> tuple[bool, int]:
+        row = (rows or {}).get(item.target_id) if rows is not None else item
+        units = row.units_off if row else None
+        return units is None, -(units or 0)
+    return sorted(items, key=key)
+
+
 def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> tuple[list, dict[str, Any]]:
     """Provenance and strict Computational comparisons for the report."""
     nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
-    strict = verdict.strict_table_rows(pkg, targets, spec)
+    rows = verdict.strict_rows(pkg, targets, spec)
+    strict = {k: r for k, r in rows.items() if r.type == "table"}
     # Keep explanations in the outcome and the numeric count in the narrow Code column.
     for claim in v.claims:
         row = strict.get(claim.target_id)
@@ -646,7 +658,7 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> t
                    "directions": original_code.directions(spec),
                    "table_sources": {m.target_id: operand_artifacts(m) for m in spec.mappings} if spec else {},
                    "review": attestations.current_review(attestations.load(pkg), v) if v.judged_by == "Judged by a person" else None,
-                   "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
+                   "strict_rows": rows, "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
                    "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 
 
@@ -746,7 +758,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     return template_env().get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
-        generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, units_text=units_text, rounding_rule=rounding_rule(st), partial_rule=partial_rule(st), n_match=matched_count(cmp.summary) if cmp else 0, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
+        generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, units_text=units_text, furthest_off=furthest_off, rounding_rule=rounding_rule(st), partial_rule=partial_rule(st), n_match=matched_count(cmp.summary) if cmp else 0, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
         plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
         data_start=data_sources.statement(pkg, execution, spec, tpl.master if tpl else None, {t.id for t in targets}),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
@@ -769,7 +781,7 @@ def template_env() -> Environment:
     template is compiled once (and again if its file changes)."""
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
     env.globals.update(badge_svg=badges.svg, badge_level=badges.LEVEL_LABEL, badge_kind=badges.KIND_LABEL, package_label=verdict.PACKAGE_LABEL)
-    env.filters.update(by_finding=by_finding, model_label=model_label, vetting_label=vetted_models.label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
+    env.filters.update(by_finding=by_finding, absolute_text=absolute_text, relative_text=relative_text, model_label=model_label, vetting_label=vetted_models.label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
     return env
 
 

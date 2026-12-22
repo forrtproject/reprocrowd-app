@@ -934,17 +934,18 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None, *, validation: 
     return assessed
 
 
-def strict_table_rows(pkg: Package, targets: list[Target], spec: OriginalCodeSpec | None) -> dict[str, CompareRow]:
-    """Each table target's comparison as the verdict makes it (reported rounding, nothing partial), for the report's Results section:
-    its Code column, its cell-by-cell view and its cell count. The exploratory comparison's tables depend on the report's settings.
-    Empty without results."""
-    if not any(t.type == "table" for t in targets) or not pkg.path(RESULTS).is_file():
+def strict_rows(pkg: Package, targets: list[Target], spec: OriginalCodeSpec | None) -> dict[str, CompareRow]:
+    """Each target's comparison as the verdict makes it (reported rounding, nothing partial), for the report's Results section: how
+    far numbers are off, and a table's Code column, cell-by-cell view and cell count. The exploratory comparison depends on the
+    report's settings. Empty without results."""
+    if not pkg.path(RESULTS).is_file():
         return {}
     try:
-        rows = compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=original_code.table_layouts(spec), trusted_intervals=True).rows
+        rows = compare(targets, pkg.read_json(RESULTS), _STRICT, root=pkg.root, table_layouts=original_code.table_layouts(spec), trusted_intervals=True,
+                       directions=original_code.directions(spec)).rows
     except (OSError, ValueError):
         return {}
-    return {r.target: r for r in rows if r.type == "table"}
+    return {r.target: r for r in rows}
 
 
 # ---------- the recorded verdict ----------

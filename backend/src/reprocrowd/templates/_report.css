@@ -67,6 +67,8 @@ dl.facts .sub{color:var(--muted);font-size:.92em}
 table{border-collapse:collapse;width:100%;font:.88rem/1.45 var(--sans)}
 th{font-weight:600;color:var(--muted);font-size:.78rem;text-align:left;padding:.45rem .7rem .45rem 0;border-bottom:1px solid var(--rule2);vertical-align:bottom;white-space:nowrap}
 td{padding:.55rem .7rem .55rem 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit;white-space:nowrap}th button:hover{text-decoration:underline}th button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+th button::after{content:" ↕";content:" ↕" / "";opacity:.45}th[aria-sort] button::after{opacity:1;content:" ▼";content:" ▼" / ""}th[aria-sort=ascending] button::after{content:" ▲";content:" ▲" / ""}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 td.id{font-weight:600;white-space:nowrap;width:3.5rem}
 td .raw{display:block;color:var(--faint);font-size:.8em}

@@ -560,46 +560,6 @@
       }
     },
     {
-      "name": "evidence-log",
-      "path": "evidence/run.log",
-      "type": "file",
-      "format": "log",
-      "mediatype": "text/plain",
-      "bytes": 39,
-      "hash": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
-      "reprocrowd": {
-        "kind": "report",
-        "added_at": "2026-12-22T05:01:27Z"
-      }
-    },
-    {
-      "name": "execution-evidence",
-      "path": "evidence/execution.json",
-      "type": "json",
-      "format": "json",
-      "mediatype": "application/json",
-      "bytes": 11932,
-      "hash": "sha256:7670ddd43c77d95f78f1cf2a12116f071945c1ab0533f8d377874c6720e7be62",
-      "jsonSchema": "schemas/execution-evidence.schema.json",
-      "reprocrowd": {
-        "kind": "report",
-        "added_at": "2026-12-22T05:01:27Z"
-      }
-    },
-    {
-      "name": "report",
-      "path": "report.html",
-      "type": "file",
-      "format": "html",
-      "mediatype": "text/html",
-      "bytes": 163395,
-      "hash": "sha256:56595f761dcef6943465d1d7894d0747aaaeca27e3b4b14f012d37c675b2d7d8",
-      "reprocrowd": {
-        "kind": "report",
-        "added_at": "2026-12-22T05:01:27Z"
-      }
-    },
-    {
       "name": "schema-comparison",
       "path": "schemas/comparison.schema.json",
       "type": "json",
@@ -613,17 +573,57 @@
       }
     },
     {
+      "name": "evidence-log",
+      "path": "evidence/run.log",
+      "type": "file",
+      "format": "log",
+      "mediatype": "text/plain",
+      "bytes": 39,
+      "hash": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
+      "reprocrowd": {
+        "kind": "report",
+        "added_at": "2026-12-22T05:43:44Z"
+      }
+    },
+    {
+      "name": "execution-evidence",
+      "path": "evidence/execution.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/json",
+      "bytes": 11932,
+      "hash": "sha256:7670ddd43c77d95f78f1cf2a12116f071945c1ab0533f8d377874c6720e7be62",
+      "jsonSchema": "schemas/execution-evidence.schema.json",
+      "reprocrowd": {
+        "kind": "report",
+        "added_at": "2026-12-22T05:43:44Z"
+      }
+    },
+    {
+      "name": "report",
+      "path": "report.html",
+      "type": "file",
+      "format": "html",
+      "mediatype": "text/html",
+      "bytes": 168390,
+      "hash": "sha256:373671e983135ee7c6d26700aab67ab79b8f3a4fe66acdfdeaa588ddef1f384c",
+      "reprocrowd": {
+        "kind": "report",
+        "added_at": "2026-12-22T05:43:45Z"
+      }
+    },
+    {
       "name": "comparison",
       "path": "comparison.json",
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
       "bytes": 22341,
-      "hash": "sha256:400e4aec6022a0ab1baec3d19745c3ac3c737ea1953e6ef263d4fa49e260c109",
+      "hash": "sha256:143ec37f51fa4fe2def4fe66e187e40c23cf2acff189f8649352d1c87f88524e",
       "jsonSchema": "schemas/comparison.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-22T05:01:27Z"
+        "added_at": "2026-12-22T05:43:45Z"
       }
     }
   ],

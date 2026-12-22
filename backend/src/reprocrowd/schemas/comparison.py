@@ -1,8 +1,10 @@
 """Comparison of reproduced results (outputs/results.json) with the targets (results_schema.json)."""
 from __future__ import annotations
 
+import math
 from typing import Annotated, Literal
 from datetime import datetime
+from decimal import Decimal
 from .curation import Ref
 
 from pydantic import Field
@@ -72,6 +74,18 @@ def units_text(x: CompareRow | Cell, rounding: Literal["reported"] | int) -> str
             tens = x.quantum == 1 and (x.expected_text if isinstance(x, CompareRow) else x.expected).startswith(("~", "≈"))
         place = "the tens digit" if tens else "the last digit"
     return f"off by {'up to ' if (x.type == 'table' if isinstance(x, CompareRow) else x.parts) and x.units_off > 1 else ''}{n} in {place}"
+
+
+def absolute_text(x: float | None) -> str:
+    """An absolute error for a table column: three significant digits, or whole numbers from 1,000, as absoluteText() in the app."""
+    if x is None or x >= 999.5:
+        return "—" if x is None else f"{math.floor(x + 0.5):,}"
+    text = f"{x:.3g}"
+    return f"{Decimal(text):f}" if not x or x >= 1e-6 else text.replace("e-0", "e-")
+
+
+def relative_text(x: float | None) -> str:
+    return "—" if x is None else f"{x:,.2f}%"
 
 
 #: Computational mappings can disclose why individual cells are left out.
