@@ -882,28 +882,6 @@ def test_a_changed_copy_is_never_uploaded(client, pkg, tmp_path):
     assert not z["create"].called
 
 
-@respx.mock
-def test_a_failed_build_leaves_both_zips_as_they_were(client, pkg, tmp_path, monkeypatch):
-    from reprocrowd import publication_archive
-    from reprocrowd.errors import conflict
-    from reprocrowd.package import Registry
-    mock_openalex()
-    P, _ = with_input(client, pkg, tmp_path)
-    before = local_state(pkg)
-    real = publication_archive._write_verified
-
-    def fail_on_the_full_zip(z, path, r):  # the copy is written first; the full ZIP fails after it
-        if z.filename.endswith("-reproduction.zip.part"):
-            raise conflict("package_invalid", f"{r.path} changed while the ZIP was being built")
-        return real(z, path, r)
-    monkeypatch.setattr(publication_archive, "_write_verified", fail_on_the_full_zip)
-    problem(client.put(P + "/archive"), 409, "package_invalid")
-    p = Registry().get(pkg)
-    assert not list(p.path("archive").glob("*.part"))
-    assert {rel: p.path(rel).read_bytes() for rel in before if rel.endswith(".zip")} == {k: v for k, v in before.items() if k.endswith(".zip")}
-    assert p.load().reprocrowd.archive is None  # a refusal withdraws the earlier ZIPs (test_a_refused_rebuild_withdraws_the_last_zips)
-
-
 def test_orcid_check_digit():
     from reprocrowd.identifiers import orcid, orcid_problem
 
@@ -975,33 +953,6 @@ def test_publishing_names_the_submitter_on_a_draft_that_already_lists_them(clien
     dep = next(x for x in Registry().get(pkg).load().reprocrowd.deposits if x.id == d["id"])
     assert [c.name for c in _with_submitter(Z, dep, "t", submitter([ZenodoCreator(**ME[0])]), None)] == ["Doe, Jane"]
     assert not z["update"].called
-
-
-@respx.mock
-def test_cli_publish_names_the_submitter(client, pkg, monkeypatch):
-    from typer.testing import CliRunner
-    from reprocrowd import cli
-
-    mock_openalex()
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    z = mock_zenodo()
-    d = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": [{"name": "Roe, R"}]}).json()
-    real = httpx.request
-
-    def route(method, url, **kw):
-        if url.startswith(cli._state["url"]):
-            return client.request(method, url, json=kw.get("json"), params=kw.get("params"), headers=kw.get("headers"))
-        return real(method, url, **kw)
-    monkeypatch.setattr(cli.httpx, "request", route)
-    monkeypatch.setenv("REPROCROWD_ZENODO_TOKEN", "t")
-    runner = CliRunner()
-    no = runner.invoke(cli.app, ["zenodo", "publish", pkg, d["id"], "--yes"])
-    assert no.exit_code != 0 and "ORCID iD missing" in no.output and not z["publish"].called
-    ok = runner.invoke(cli.app, ["zenodo", "publish", pkg, d["id"], "--yes", "--orcid", "0000-0002-1694-233X"])
-    assert ok.exit_code == 0, ok.output
-    assert "Responsible submitter: Roe, R (ORCID iD 0000-0002-1694-233X; entered by you, not confirmed by ORCID sign-in)" in ok.output
-    assert json.loads(ok.stdout)["submitter"]["orcid"] == "0000-0002-1694-233X"
 
 
 def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):

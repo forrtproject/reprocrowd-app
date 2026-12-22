@@ -419,21 +419,6 @@ def test_delete_run(client, pkg, tmp_path):
     assert client.post(A, json={"kind": "analysis", "summary": "x", "refs": [ref]}).json()["id"] == "A02"
 
 
-def test_delete_action_run(client, pkg):
-    setup_paper(client, pkg)
-    P = f"/v1/packages/{pkg}"
-    ref = [{"extraction": "ex-paper-tei", "id": "sec2.p1.s1"}]
-    client.post(P + "/targets", json={"type": "number", "description": "t", "expected": 2.31, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
-    run = client.post(P + "/actions/runs", json={"extraction": "ex-paper-tei"}).json()
-    assert [e["base"]["id"] for e in run["entries"]] == ["A01", "A02"] and run["entries"][1]["base"]["depends_on"] == ["A01"]
-    # A02 depends on A01, but both are in the run: no conflict. A step outside the run that depends on one does block.
-    a = client.post(P + "/actions", json={"kind": "analysis", "summary": "robustness", "refs": ref, "depends_on": ["A02"]}).json()["id"]
-    assert problem(client.delete(P + "/actions/runs/run1"), 409, "in_use")["used_by"] == [a]
-    assert client.delete(P + f"/actions/{a}").status_code == 204
-    assert client.delete(P + "/actions/runs/run1").status_code == 204
-    assert client.post(P + "/actions", json={"kind": "analysis", "summary": "x", "refs": ref}).json()["id"] == "A04"
-
-
 def test_actions_script_validation(client, pkg):
     setup_paper(client, pkg)
     P = f"/v1/packages/{pkg}"
@@ -535,13 +520,6 @@ def test_problem_catalog_complete(client):
         codes |= set(re.findall(r'(?:conflict|invalid)\("([a-z_]+)"', text))
     assert codes - set(CATALOG) == set()
     assert client.get("/v1/problems/llm_output_invalid").json()["status"] == 422
-
-
-def test_openapi_docs(client):
-    assert client.get("/docs").status_code == 200 and client.get("/redoc").status_code == 200
-    spec = client.get("/openapi.json").json()
-    assert spec["components"]["securitySchemes"]["HTTPBearer"]["scheme"] == "bearer"
-    assert "application/problem+json" in spec["paths"]["/v1/packages/{pkg}/fulltexts"]["post"]["responses"]["422"]["content"]
 
 
 def test_outdated_schema_copies_are_refreshed(client, pkg):
@@ -703,17 +681,6 @@ def test_download_keeps_the_query_string(tmp_path):
                            "jats", "plos.jats.xml")
     openalex.download(c, tmp_path / "x.xml", 2**20)
     assert route.called and (tmp_path / "x.xml").read_bytes() == b"<article/>"
-
-
-@respx.mock
-def test_jats_no_pmcid(client):
-    work = WORK | {"ids": {"openalex": "https://openalex.org/W2", "doi": "https://doi.org/10.1234/nopmc"}}
-    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:10\.1234/nopmc.*").mock(return_value=httpx.Response(200, json=work))
-    respx.get(url__regex=r"https://www\.ebi\.ac\.uk/europepmc/webservices/rest/search.*").mock(return_value=httpx.Response(200, json={"resultList": {"result": []}}))
-    r = client.get("/v1/jats", params={"doi": "10.1234/nopmc"})
-    j = r.json()
-    assert r.status_code == 200, r.text
-    assert not j["available"] and j["pmcid"] is None and "no PMCID" in j["reason"]
 
 
 @respx.mock

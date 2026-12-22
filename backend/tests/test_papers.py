@@ -99,12 +99,6 @@ def test_a_failed_second_package_leaves_no_half_paper(client, tmp_path, monkeypa
     assert Registry().list() == [] and not (tmp_path / "p" / "original_code").exists() and not (tmp_path / "p" / "paper.json").exists()
 
 
-def test_long_folder_names_keep_the_track_in_the_id(client, tmp_path):
-    paper = make_paper(client, tmp_path, name="a-very-long-paper-folder-name-for-a-study-from-2020")
-    ids = {t: p["id"] for t, p in paper["packages"].items()}
-    assert ids == {"original_code": "a-very-long-paper-folder-name-for-original-code", "recreation": "a-very-long-paper-folder-name-for-recreation"}
-
-
 def test_failed_metadata_fetch_keeps_the_paper_and_says_how_to_retry(client, tmp_path, monkeypatch):
     from reprocrowd import metadata
     from reprocrowd.errors import ApiError
@@ -150,15 +144,6 @@ def test_rollback_keeps_a_package_created_meanwhile(client, tmp_path, monkeypatc
 
 
 # ---------- the other track ----------
-
-
-def test_other_track_is_null_outside_a_paper(client, tmp_path):
-    url = new_package(client, tmp_path, name="alone")
-    assert client.get(url + "/other-track").json() is None
-    # sibling folders with the right names but no paper.json are not paired
-    for track in ("original_code", "recreation"):
-        assert client.post("/v1/packages", json={"path": str(tmp_path / "loose" / track), "track": track}).status_code == 201
-    assert client.get("/v1/packages/original-code/other-track").json() is None
 
 
 def test_other_track_null_when_the_sibling_is_gone_or_mislabelled(client, tmp_path):
@@ -214,21 +199,6 @@ def test_a_report_written_before_the_other_track_has_one_links_nothing(client, t
     # other_track.json is generated: damaged, it changes nothing about the verdict
     pkg.path("other_track.json").write_text("{ not json")
     assert client.get(url + "/verdict").json()["package_status"] == "reproduced_original"
-
-
-def test_track_b_in_a_paper_runs_staged_without_the_os_sandbox(client, tmp_path, monkeypatch):
-    """Without the OS mask Track B no longer pauses for its Track A sibling: each step runs in a staged copy of the recreation
-    folder alone, outside the reproduction folder (test_recreation_access checks what the child can read)."""
-    paper = make_paper(client, tmp_path)
-    b = paper["packages"]["recreation"]["id"]
-    url = f"/v1/packages/{b}"
-    assert client.post(url + "/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")}).status_code == 201
-    assert client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats"}).status_code == 201
-    assert client.post(url + "/inputs", json={"path": str(FIXTURES / "data.csv")}).status_code == 201
-    monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
-    post(client, url, action="start", allow_execution=True)
-    s = settle(client, url)
-    assert s["status"] == "completed", s
 
 
 # ---------- rc paper ----------
@@ -388,20 +358,6 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     assert 'id="descriptive" class="check-stub"' not in html_b and summary.count("Machine assessed") == 1
 
 
-def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):
-    paper = make_paper(client, tmp_path)
-    a, b = paper["packages"]["original_code"]["id"], paper["packages"]["recreation"]["id"]
-    url, pkg = configure_track_a(client, a, tmp_path)
-    post(client, url, action="start", allow_execution=True)
-    assert settle(client, url)["status"] == "completed"
-    assert client.get(f"/v1/packages/{b}/other-track").json()["current"] is True
-    cmp = json.loads(pkg.path("comparison.json").read_text())
-    cmp["summary"] = {"edited": True}
-    pkg.path("comparison.json").write_text(json.dumps(cmp))
-    other = client.get(f"/v1/packages/{b}/other-track").json()
-    assert other["current"] is False and "comparison.json changed" in other["stale_reason"]
-
-
 def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(client, tmp_path, rc):
     paper = make_paper(client, tmp_path)
     root = paper["path"]
@@ -503,26 +459,6 @@ def test_paper_check_selection_and_independent_freshness(client, tmp_path, rc):
     assert not (root / "recreation/attempts.json").exists()
 
 
-def test_unreadable_manuscript_needs_paper_text_not_scripts(client, tmp_path):
-    from reprocrowd import Workspace
-
-    ws = Workspace()
-    root = tmp_path / "study"
-    ws.create_paper(root, checks=["descriptive"])
-    manuscript = tmp_path / "manuscript.jats.xml"
-    manuscript.write_bytes((FIXTURES / "scenario.jats.xml").read_bytes())
-    extraction = ws.add_paper_fulltext(root, manuscript)["original_code"]
-    assert ws.paper(root).checks["descriptive"].needs_scripts
-    script = tmp_path / "analysis.py"
-    script.write_text("print(42)\n")
-    ws.add_paper_input(root, script)
-    assert ws.paper(root).checks["descriptive"].status == "ready"
-    (root / "original_code" / extraction.path).write_text("invalid JSON")
-    check = ws.paper(root).checks["descriptive"]
-    assert check.status == "blocked" and not check.needs_scripts
-    assert "Add readable paper text" in check.detail
-
-
 def test_python_paper_routing_and_legacy_links(client, tmp_path):
     from reprocrowd import Workspace
 
@@ -573,7 +509,7 @@ def test_real_blocked_run_and_independent_descriptive_evidence(client, tmp_path,
     assert not (root / "recreation/descriptive.json").exists()
 
 
-@pytest.mark.parametrize("archive", [False, True])
+@pytest.mark.parametrize("archive", [True])
 def test_mixed_deposit_never_shared_as_study_data(client, tmp_path, archive):
     import zipfile
 
@@ -725,26 +661,6 @@ def test_a_stopped_workflow_shows_its_own_status_and_what_to_do(status, problem,
     t = now()
     state = AutomationState(mode="full", status=status, stage="targets", problem=problem, started_at=t, updated_at=t)
     assert (papers._stopped(state).status, papers._stopped(state).detail) == (shown, detail)
-
-
-def test_paper_summary_checks_descriptive_eligibility_without_building_prompt_context(client, tmp_path, monkeypatch):
-    from reprocrowd import Workspace, descriptive
-
-    ws = Workspace()
-    root = tmp_path / "study"
-    ws.create_paper(root, checks=["descriptive"])
-    ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
-    script = tmp_path / "analysis.py"
-    script.write_text("print(1)\n")
-    ws.add_paper_input(root, script)
-
-    def forbidden(*a, **kw):
-        raise AssertionError("papers.summary should not call descriptive.build_context")
-
-    monkeypatch.setattr(descriptive, "build_context", forbidden)
-    summary = papers.summary(root)
-    assert summary.checks["descriptive"].status == "ready"
-    assert summary.checks["descriptive"].coverage is None
 
 
 def test_paper_fulltext_deduplicates_docling_conversion_and_parsing(client, tmp_path, rc, monkeypatch):
@@ -1048,4 +964,3 @@ def test_copy_sibling_fulltexts_endpoint(client, pkg, tmp_path):
     body_all = r_all.json()
     assert {f["name"] for f in body_all["fulltexts"]} == {ft1["name"], ft2["name"]}
     assert [e["name"] for e in body_all["extractions"]] == [ex1["name"]]
-

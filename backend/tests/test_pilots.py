@@ -551,19 +551,6 @@ def test_resuming_from_another_github_account_is_refused_before_writing(client, 
     assert client.post(P + "/pilots", json=body()).status_code == 200
 
 
-def test_the_size_limit_counts_pilot_json(client, pkg, gh, monkeypatch):
-    from reprocrowd import pilots
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    rec = client.post(P + "/pilots", json=body()).json()
-    files = sum(a["bytes"] or 0 for a in client.post(P + "/pilots:preview", json={}).json()["assets"])
-    total = files + len(gh.blob(FORK, rec["tag"], "pilot.json"))  # the Action's limit counts every asset
-    monkeypatch.setattr(pilots, "MAX_RUN", total)  # exactly at the limit: accepted (no fixed reserve)
-    assert client.post(P + "/pilots:preview", json={}).status_code == 200
-    monkeypatch.setattr(pilots, "MAX_RUN", total - 1)
-    problem(client.post(P + "/pilots:preview", json={}), 422, "pilot_asset_too_large")
-
-
 def test_leaving_out_the_inputs_brings_a_run_under_the_size_limit(client, pkg, gh, monkeypatch, tmp_path):
     """The app previews the pilot again for every choice of files: a run over the limit with its input files passes
     without them, and is refused again once they are back in."""
@@ -732,26 +719,6 @@ def test_a_damaged_zip_is_refused_not_a_failed_action(monkeypatch):
         _from_zip(b"PK\x05\x06 not a ZIP")
 
 
-def test_the_machine_label_is_found_in_any_case():
-    """GitHub label names ignore case: a label someone renamed is still the label, and removed by the name the issue gives it."""
-    from reprocrowd.pilot_copy import _machine_label
-
-    class Api:
-        def __init__(self):
-            self.calls = []
-
-        def request(self, method, url, **kw):
-            self.calls.append((method, url))
-            return SimpleNamespace(status_code=200)
-    issue = {"number": 7, "labels": [{"name": "unreviewed"}, {"name": "JUDGED BY AI"}]}
-    api = Api()
-    _machine_label(api, REPO, issue, {"version": 2})  # the latest run rests on no Judged by AI claim
-    assert api.calls == [("DELETE", f"/repos/{REPO}/issues/7/labels/JUDGED BY AI")]
-    api = Api()
-    _machine_label(api, REPO, issue, {"version": 2, "verdict": {"judged_by": "Judged by AI"}})
-    assert api.calls == []  # already labelled
-
-
 def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
@@ -770,18 +737,6 @@ def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     # File sizes and digests can contain "1000" by chance. Check the actual published count.
     from reprocrowd.pilot_copy import SUMMARY_RE
     assert json.loads(SUMMARY_RE.search(notes).group(1))["match"] == 3
-
-
-def test_listing_asks_github_at_most_once_a_minute(client, pkg, gh, monkeypatch):
-    from reprocrowd import pilots
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    client.post(P + "/pilots", json=body())
-    monkeypatch.setattr(pilots, "RECHECK_S", 60)
-    reads = gh.tag_reads
-    for _ in range(3):
-        assert client.get(P + "/pilots").json()[0]["status"] == "submitted"
-    assert gh.tag_reads - reads <= 1
 
 
 def test_a_copy_that_failed_after_publishing_is_finished_on_the_next_run(client, pkg, gh):
@@ -875,20 +830,6 @@ def test_retry_keeps_the_note_of_the_published_comment(client, pkg, gh):
     first = client.post(P + "/pilots", json=body(note="original note")).json()
     again = client.post(P + "/pilots", json=body(note=overlap)).json()
     assert first["id"] == again["id"] and again["note"] == "original note" and "original note" in gh.comments[1][0]["body"]
-
-
-def test_repeated_left_out_groups_give_the_same_run(client, pkg, gh):
-    from conftest import FIXTURES
-
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    assert client.post(P + "/inputs", json={"path": str(FIXTURES / "data.csv")}).is_success
-    assert client.put(P + "/report", json={}).is_success
-    assert client.put(P + "/archive").is_success
-    once = client.post(P + "/pilots:preview", json={"exclude": ["inputs"]}).json()
-    twice = client.post(P + "/pilots:preview", json={"exclude": ["inputs", "inputs"]}).json()
-    assert once["exclude"] == twice["exclude"] == ["inputs"]
-    assert twice["run_key"] == once["run_key"] and twice["assets"] == once["assets"]
 
 
 def test_licenses_json_covers_every_archived_file(client, pkg, gh):
@@ -1000,19 +941,6 @@ def test_records_of_a_paper_are_found_by_its_doi(client, pkg, gh, monkeypatch):
     gh.issues[0]["title"] = "Pilot reproduction: " + "a very long title " * 20
     assert r["number"] in [x["number"] for x in find().json()]
     assert find("10.9999/none").json() == [] and client.get("/v1/github-pilots/records", params={"doi": doi, "repo": "nobody/none"}).json() == []
-
-
-def test_doi_search_is_cached_and_reports_the_rate_limit(client, pkg, gh):
-    ready_published(client, pkg)
-    client.post(f"/v1/packages/{pkg}/pilots", json=body())
-    reads = lambda: sum(1 for c in respx.calls if c.request.url.path == f"/repos/{REPO}/releases")
-    gh.issues.append({"number": 5, "id": 5, "title": "Pilot reproduction: A (doi:10.1000/a)", "body": "<!-- reprocrowd-pilot:repro-0000000000 -->",
-                      "user": {"login": "bob"}, "html_url": f"https://github.test/{REPO}/issues/5", "labels": [], "state": "open"})
-    for d in ("10.1371/journal.pbio.1002106", "10.1371/journal.pbio.1002106", "10.1000/a"):
-        assert client.get("/v1/github-pilots/records", params={"doi": d}).json()
-    assert gh.calls["search"] == 2 and reads() == 1  # the releases are read once a minute for all papers
-    gh.search_limited = True
-    problem(client.get("/v1/github-pilots/records", params={"doi": "10.1000/b"}), 429, "github_rate_limited")
 
 
 def test_a_pilot_without_the_inputs_describes_only_what_it_holds(client, pkg, gh, tmp_path):

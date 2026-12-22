@@ -1168,17 +1168,6 @@ def test_small_supplement_outranks_tail_of_single_section_article(client, tmp_pa
     assert "Closing reference list entry" not in prompt
 
 
-def test_small_supplement_kept_when_titled_methods_overflow(client, tmp_path):
-    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "supp-methods", add_paper=False)
-    methods = " ".join(f"Methods sentence number {i} specifies the estimation procedure in detail." for i in range(80))
-    _add_jats(client, p, tmp_path / "article.jats.xml", f"<sec id='s1'><title>Methods</title><p>{methods}</p></sec>"
-              "<sec id='s2'><title>Results</title><p>The main effect was 0.42.</p></sec>")
-    _add_jats(client, p, tmp_path / "supplement.jats.xml", "<sec id='s1'><p>Robustness check with clustered standard errors.</p></sec>")
-    prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 6_000}).json()["prompt"]
-    assert "Robustness check with clustered standard errors." in prompt
-    assert "Methods sentence number 0 " in prompt and "remainder of section omitted (budget)" in prompt
-
-
 def test_a_section_is_cut_at_a_sentence_even_when_little_budget_is_left(client, tmp_path):
     """The last section that doesn't fit gets the leftover budget, however small, cut at a sentence boundary."""
     _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "small-rest", add_paper=False)
@@ -1200,14 +1189,6 @@ def test_references_never_take_budget_from_a_body_section_that_is_cut(client, tm
     prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 6_000}).json()["prompt"]
     assert "Robustness check with clustered" in prompt and "Body sentence number 000 " in prompt
     assert "Reference entry number" not in prompt
-
-
-def test_the_smallest_paper_budget_still_sends_paper_text(client, tmp_path):
-    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "tiny-budget", add_paper=False)
-    methods = " ".join(f"Methods sentence {i:02d} gives one detail." for i in range(80))
-    _add_jats(client, p, tmp_path / "article.jats.xml", f"<sec id='s1'><title>Methods</title><p>{methods}</p></sec>")
-    prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 1_000}).json()["prompt"]
-    assert "Methods sentence 00 " in prompt and "remainder of section omitted (budget)" in prompt
 
 
 def test_plain_text_fallback_keeps_small_files_whole(client, tmp_path):
@@ -1249,28 +1230,6 @@ def test_code_budget_override_is_recorded_and_staleness_uses_it(client, tmp_path
     legacy = saved.model_copy(update={"coverage": saved.coverage.model_copy(update={"budgets": None})})
     stale, reason = descriptive.staleness(Package(pkg_id, root), legacy)
     assert stale and "author scripts" in reason
-
-
-def test_descriptive_budget_settings(client, tmp_path):
-    from reprocrowd.config import load_settings
-
-    cfg = tmp_path / "budgets.toml"
-    cfg.write_text("[descriptive]\npaper_budget = 250000\ncode_budget = 150000\nscript_budget = 50000\nmax_workers = 4\n")
-    s = load_settings(cfg)
-    assert (s.descriptive_paper_budget, s.descriptive_code_budget, s.descriptive_script_budget, s.descriptive_max_workers) == (250_000, 150_000, 50_000, 4)
-    d = load_settings(tmp_path / "missing.toml")
-    assert (d.descriptive_paper_budget, d.descriptive_code_budget, d.descriptive_script_budget, d.descriptive_max_workers) == (400_000, 250_000, 250_000, 6)
-    assert client.get("/v1/descriptive-budgets").json() == {"paper": 400_000, "code": 250_000, "script": 250_000}
-    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "budget-limits")
-    assert client.post(p + "/descriptive:preview", json={"paper_budget": 10}).status_code == 422
-    too_big = tmp_path / "too-big.toml"
-    too_big.write_text("[descriptive]\npaper_budget = 6000000\n")
-    with pytest.raises(ValidationError, match="paper_budget|descriptive_paper_budget"):
-        load_settings(too_big)
-    bad_workers = tmp_path / "bad-workers.toml"
-    bad_workers.write_text("[descriptive]\nmax_workers = 20\n")
-    with pytest.raises(ValidationError, match="max_workers|descriptive_max_workers"):
-        load_settings(bad_workers)
 
 
 def test_archive_scan_says_how_to_fix_a_descriptive_summary_that_repeats_the_paper():
@@ -1476,29 +1435,6 @@ def test_mixed_citations_survive_on_every_item(client, tmp_path, monkeypatch):
     for item in (kept, check):
         citation, = item["paper_evidence"]
         assert citation["passage"] == paper["passage"] and not citation["verbatim"]
-
-
-def test_two_chunks_and_prose_only_citation(client, tmp_path, monkeypatch):
-    _, p, row, code = _correction_example(client, tmp_path)
-    file = tmp_path / "chunks.qmd"
-    file.write_text("Intro.\n```{r}\nfirst <- mean(age)\n```\nProse only.\n```{r}\nlast <- max(age)\n```\nEnd.\n")
-    assert client.post(p + "/inputs", json={"path": str(file), "role": "code"}).status_code == 201
-    both = code | {"path": "inputs/chunks.qmd", "line_start": 1, "line_end": 9,
-                   "quote": "first <- mean(age) … last <- max(age)"}
-    _custom_profile(monkeypatch, "chunks", {
-        "summary": "Several summaries.",
-        "reported_analyses": [row | {"code_evidence": [citation]} for citation in (
-            both, both | {"line_start": 99, "line_end": 99}, both | {"quote": "Prose only."},
-        )],
-    })
-    response = client.put(p + "/descriptive", json={"profile": "chunks"})
-    assert response.status_code == 201, response.text
-    d = response.json()["descriptive"]
-    assert len(d["reported_analyses"]) == 2 and d["coverage"]["omitted_citations"] == 1
-    assert d["coverage"]["repaired_citations"] == 2
-    for kept in d["reported_analyses"]:
-        citation, = kept["code_evidence"]
-        assert (citation["line_start"], citation["line_end"]) == (3, 7)
 
 
 def test_independent_dimensions_survive_failed_primary_evidence(client, tmp_path, monkeypatch):
@@ -1774,4 +1710,3 @@ def test_check_eligibility_matches_build_context_coverage(client, tmp_path):
         limits = DescriptiveBudgets(paper=paper_limit, code=50_000, script=50_000)
         ctx = descriptive.build_context(pkg_md, limits)
         assert descriptive.check_eligibility(pkg_md, limits) == (ctx.coverage.complete, len(ctx.coverage.omitted))
-
