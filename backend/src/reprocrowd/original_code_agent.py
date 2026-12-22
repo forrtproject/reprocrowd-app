@@ -1005,6 +1005,10 @@ def _applied_diff(pkg: Package, b: Before, ports: list[EntrypointSpec]) -> None:
         atomic_write(pkg.path(f"jobs/{b.jid}/applied.diff"), ("\n".join(diffs) + "\n").encode())
 
 
+#: New stray files setup may leave out. Past this, they refuse the copy like any file it may not keep.
+MAX_LEFT_OUT = 20
+
+
 def _plain_file(path: Path) -> bool:
     """A regular file with one name: not a link, junction or hard link."""
     try:
@@ -1051,11 +1055,15 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
             def may_change(rel: str) -> bool:
                 return rel in (original_code.FILE, repairs.FILE) or (rel.startswith(PORTS) and rel.lower().endswith((".r", ".py")))
 
+            left_out: list[str] = []
+
             def discard(rel: str) -> bool:
                 if mapping_only and (rel == repairs.FILE or rel.startswith(PORTS)):
                     b.rejected.append(f"Mapping rounds cannot change {rel}. The file was left unchanged.")
                     return True
-                if stage.key(rel) not in stage.staged and not may_change(rel) and _plain_file(stage.root / rel):
+                if (stage.key(rel) not in stage.staged and not may_change(rel) and len(left_out) < MAX_LEFT_OUT
+                        and _plain_file(stage.root / rel)):
+                    left_out.append(rel)
                     # A new plain file the step may not keep, such as notes or a scratch script: harmless, so it is
                     # left out rather than failing the job. Links, and changes to staged files, still refuse the copy.
                     b.rejected.append(f"{rel} was left out. Setup keeps only original_code.json, repairs.json and "

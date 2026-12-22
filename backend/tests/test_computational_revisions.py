@@ -534,3 +534,15 @@ Path("ports/notes.txt").symlink_to("../original_code.json")
 s["mappings"] = [mapping]
 """)
     assert state["problem"]["code"] == "original_code_blocked" and "a link" in state["problem"]["detail"], state
+
+
+def test_many_stray_files_still_fail_setup(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": DATA})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script")]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[])).status_code == 201
+    state = automate(client, url, monkeypatch, f"""
+for i in range({original_code_agent.MAX_LEFT_OUT + 1}):
+    Path(f"scratch{{i}}.txt").write_text("notes")
+s["mappings"] = [mapping]
+""")
+    assert state["problem"]["code"] == "original_code_blocked" and "may not change it" in state["problem"]["detail"], state
