@@ -158,10 +158,11 @@ def _batch_analysis(ex_name: str, script_rel: str, script_lines: list[str], idx:
 
 
 @pytest.mark.parametrize("n,workers,calls", [(1, 6, 1), (9, 6, 3), (15, 6, 5), (16, 6, 4), (25, 6, 5), (26, 6, 6), (40, 12, 10), (6, 2, 2)])
-def test_small_batches_never_add_a_second_round_of_calls(n, workers, calls):
-    """Up to three analyses a call while all calls, with the extras, fit the workers; at most five beyond that."""
+def test_batches_are_small_only_while_every_call_gets_a_worker(n, workers, calls):
+    """Up to three analyses a call, more only to fit all calls and the extras into the workers, and at most five, even if some calls then wait."""
     batches = descriptive._partition_indices(n, descriptive._batch_size(n, workers))
     assert len(batches) == calls and [i for b in batches for i in b] == list(range(n)) and max(map(len, batches)) <= 5
+    assert calls + 1 <= workers or calls == -(-n // 5)  # calls wait only when the batches are already as large as they get
 
 
 def test_phase2_true_concurrency_and_prompt_cache_prefix(client, tmp_path, monkeypatch):

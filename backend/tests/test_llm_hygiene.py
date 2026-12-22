@@ -39,9 +39,10 @@ def test_claude_isolate_argv_blocks_user_customizations_and_session_persistence(
     assert "--safe-mode" in interactive and "--no-session-persistence" not in interactive
 
 
-def test_no_model_process_can_consult_the_users_advisor_model(tmp_path):
+def test_no_model_process_can_consult_the_users_advisor_model(tmp_path, monkeypatch):
     """--safe-mode keeps the advisorModel of the user's settings: a second model that costs a minute per job and is in no record."""
     from reprocrowd import config, jobs
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", raising=False)
     script = tmp_path / "claude"
     script.write_text(f"#!{sys.executable}\nimport os, sys\nsys.stdin.read()\nprint(os.environ.get('CLAUDE_CODE_DISABLE_ADVISOR_TOOL'))\n")
     script.chmod(0o755)

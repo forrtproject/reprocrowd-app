@@ -1760,7 +1760,8 @@ class _CancelSignal(Event):
 
 
 def _batch_size(n: int, workers: int) -> int:
-    """The fewest analyses per call that need no second round of calls; one worker is for the extras."""
+    """The fewest analyses per call that need no second round of calls (one worker is for the extras), within the limits: a long
+    inventory gets full batches, and some of them wait for a worker."""
     return min(_MAX_BATCH_SIZE, max(_MIN_BATCH_SIZE, math.ceil(n / max(1, workers - 1))))
 
 
