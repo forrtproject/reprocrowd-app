@@ -10,7 +10,7 @@ Zotero plugin without needing Zotero, and also runs behind the ReproCrowd deskto
 
 ## Quick start
 
-Requires Python 3.13 or later ([which versions we support, and why](../AGENTS.md#supported-python-versions)).
+Requires Python 3.13 or later ([which versions we support, and why](AGENTS.md#supported-python-versions)).
 `uv sync` downloads a suitable Python if none is installed.
 
 ```sh

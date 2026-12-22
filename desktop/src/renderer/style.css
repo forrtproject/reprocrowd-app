@@ -129,7 +129,7 @@ button, .btn {
 }
 button:hover:not(:disabled, [aria-disabled="true"]), .btn:hover { border-color: var(--ink-soft); }
 button:disabled, .btn.disabled { opacity: 0.45; cursor: default; pointer-events: none; }
-/* Unavailable but still pressable: it looks disabled, and pressing it says why (AGENTS.md, Desktop UI conventions). */
+/* Unavailable but still pressable: it looks disabled, and pressing it says why (desktop/AGENTS.md, Desktop UI conventions). */
 button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 button.primary, .btn.primary { background: var(--accent-fill); color: var(--on-fill); border-color: var(--accent-fill); }
 button.primary:hover:not(:disabled, [aria-disabled="true"]), .btn.primary:hover { background: var(--accent-dark); border-color: var(--accent-dark); }

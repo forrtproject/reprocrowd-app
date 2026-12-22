@@ -486,13 +486,7 @@ The provisional reference is GPT-6.2 Sol at medium effort in the **same dated [A
 
 **Vetted models.** Historical family flags keep their original meaning. The initial list matched whole ASCII tokens in the reported name, regardless of release or effort. It used the requested name only when the CLI reported none. Records keep their stored `vetted` and `entry`, and earlier records have no flag. The historical family list is frozen. Every list version is in [`vetted-models.json`](../backend/src/reprocrowd/vetted-models.json).
 
-**Stored versions.** The current JSON schemas enforce the same model, mismatch, effort and provenance requirements as the backend. The backend also checks these relationships when opening older records read-only.
-
-| Record | Current version | Read-only versions |
-| --- | --- | --- |
-| Calls, targets and actions | 1.3 | 1.1, 1.2 |
-| Jobs and interpretations | 1.2 | 1.0, 1.1 |
-| Descriptive checks | 1.6 | 1.0, 1.1, 1.2, 1.3, 1.4, 1.5 |
+**Stored versions.** The current JSON schemas enforce the same model, mismatch, effort and provenance requirements as the backend. The backend also checks these relationships when opening older records read-only. The [schemas](../backend/schemas/) give each record’s current version, and `READERS` in [`versions.py`](../backend/src/reprocrowd/versions.py) the older versions that open read-only.
 
 Claude Code agent jobs read the session model from the `system/init` event. Claude JSON calls can list a housekeeping model alongside the answering model in `modelUsage`. When there are several, the app selects the exact requested version or a unique match for its tier alias (such as `sonnet`). Otherwise it infers the primary model from the largest output-token count. A tie or incomplete counters leave that choice unknown. This selection does not add tokens to the usage totals.
 
@@ -546,7 +540,7 @@ uv run --project backend reprocrowd-schemas check backend
 
 `test:scenario` orchestrates the real API from a synthetic paper and CSV through parsing, fake extraction, a reviewed edit, fake-agent implementation, a stdlib-only calculation, comparison/evidence/report/archive and a deposit preview. All scholarly HTTP is intercepted; no deposit or upload runs. Each `test-output/paper-scenario/scenario-<timestamp>/` retains its package/report/archive, `result.json`, stable `projection.json` and `diff.txt`. The projection compares stage outcomes, stable file hashes, settings/policy, comparison rows/counts, target evidence, validity and preview metadata. It excludes times, absolute paths, job/call IDs, commits and rendered report bytes. Two successive runs must agree; intentional contract changes yield a readable diff rather than overwriting a baseline.
 
-CI runs the [checks for the modules a pull request touches](../AGENTS.md#standard-offline-checks). The backend suite includes the provider checks and `test_scenario.py`, which runs the scenario twice in a temporary folder and requires equal projections. Run `test:scenario` by hand to keep a readable package, report and diff. For a real configured package, `uv run --project backend rc evidence phacking --json` shows its execution evidence (the ID follows the backend quick-start package).
+CI runs the [checks for the modules a pull request touches](testing.md#what-ci-runs). The backend suite includes the provider checks and `test_scenario.py`, which runs the scenario twice in a temporary folder and requires equal projections. Run `test:scenario` by hand to keep a readable package, report and diff. For a real configured package, `uv run --project backend rc evidence phacking --json` shows its execution evidence (the ID follows the backend quick-start package).
 
 `test:providers` runs one fake per output protocol and writes `test-output/providers/conformance-<timestamp>.json`. The 72 cases cover both operations where supported, malformed/noisy output, terminal errors at exit zero, nonzero exit, timeout and cancellation. Descendant-process cancellation is checked on POSIX and explicitly skipped on other systems. This tests the app's parsers/process handling, not a live provider's compatibility or output quality. The fakes are dev-only and are not bundled with the app. CI runs these same checks and retains the offline artifacts.
 
