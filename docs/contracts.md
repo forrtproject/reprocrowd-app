@@ -389,6 +389,8 @@ The verdict checks each successful extraction’s copy flag against the hashes o
 
 On either track, `rc figures compare PKG [TARGET...]` asks a model to compare the data shown in each enabled figure with its original, ignoring styling. It requires a recorded comparison and a profile that runs `codex exec`. Each call sends two temporary PNGs, the published figure or page first and the reproduction second. Missing images, unsupported formats, unreadable files and failed answers are skipped with a reason. Each success is saved immediately, so cancelling keeps earlier answers.
 
+The desktop's step 6 has the same check. It names the provider before sending anything, uses the profile chosen for LLM steps or else the first that takes images, and shows the advice below the figures and in the attestation dialog.
+
 `rc figures comparison PKG` reads the local advice in `jobs/figures/comparison.json`. A result is stale if the figure is gone or either image, the prompt or the answer format has changed. A repeat check reuses current results. The advice stays out of the manifest, report and shared ZIP. It never changes the recorded comparison, a person's attestation or the verdict. A person still has to review the figures.
 
 ### Computational verdict (`reprocrowd-verdict/4`)

@@ -143,6 +143,12 @@ assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_ver
     ['# s', '⋯ 1 sentence', '(p.s2)', '(p.s3)', 'p.s4', '(p.s5)', '(p.s6)', '⋯ 1 sentence']);
   assert.deepEqual(show(['p.s4'], [], cut('One is here.', 'It was high.', '(M = 2, SD = 1)', 'Quoted.')), ['# s', '⋯ 1 sentence', '(p.s2)', '(p.s3)', 'p.s4']);
 }
+// A model's advice on a figure is marked as such, says when it is out of date and is escaped.
+const { adviceHtml } = await load('src/renderer/repro/run.ts');
+assert.equal(adviceHtml(undefined), '');
+const advice = adviceHtml({ target: 'T001', judgement: 'differs', differences: ['<b>Panel B</b> has fewer points'], confidence: 'low', summary: 'One panel differs.', model: 'm', stale: true });
+for (const part of ['AI advice: differs', 'Out of date', '&lt;b&gt;Panel B', "doesn't count as a match"]) assert.ok(advice.includes(part), part);
+assert.ok(!adviceHtml({ target: 'T001', judgement: 'looks_same', differences: [], confidence: 'high', summary: 'Same.', model: 'm', stale: false }).includes('Out of date'));
 const { parseTableRows, parseOptions } = await load('src/renderer/repro/curation.ts');
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);
