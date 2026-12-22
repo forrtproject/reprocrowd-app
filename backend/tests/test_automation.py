@@ -994,3 +994,10 @@ def test_older_state_records_still_read_as_stopped(tmp_path, version):
     state = automation.status(pkg)
     assert state is not None and (state.status, state.stage, state.problem.code) == ("failed", "dependencies", "dependency_install_failed")
     assert state.options.max_revisions == 0 and state.revision_jobs == []
+
+
+def test_an_unknown_template_is_refused_before_any_model_call(client, tmp_path):
+    url = new_package(client, tmp_path)
+    r = client.post(url + "/automation", json={"action": "start", "template": "nope"})
+    assert r.status_code == 400 and r.json()["code"] == "unknown_template"
+    assert client.get(url + "/automation").json() is None and not runs(client, url, "targets")
