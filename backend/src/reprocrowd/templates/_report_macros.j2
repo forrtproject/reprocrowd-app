@@ -23,10 +23,15 @@
 </details>
 {%- endmacro -%}
 
+{#- The heading of a finding, above the results that belong to it (findings.by_finding). -#}
+{%- macro finding_head(x, columns) -%}
+<tr class="finding{% if x.depth %} in-{{ [x.depth, 4]|min }}{% endif %}"><td></td><td colspan="{{ columns }}">{{ x.bundle.description }}{% if x.bundle.method %}<span class="why">{{ x.bundle.method }}</span>{% endif %}</td></tr>
+{%- endmacro -%}
+
 {#- One row of the comparison (Track B results, Track A exploratory comparison). anchor: the row carries the target's anchor. -#}
-{%- macro cmp_row(r, anchor=true, with_trace=true, link=false, who=none) -%}
-<tr{% if anchor %} id="target-{{ r.target }}"{% endif %}><td class="id">{% if link %}<a href="#target-{{ r.target }}">{{ r.target }}</a>{% else %}{{ r.target }}{% endif %}</td>
-<td>{{ r.description }}{% if r.note %}<span class="why">Note: {{ r.note }}</span>{% endif %}{% if with_trace %}{{ trace(r.target) }}{% endif %}</td>
+{%- macro cmp_row(r, anchor=true, with_trace=true, link=false, who=none, depth=0, text=none) -%}
+<tr{% if depth %} class="in-{{ [depth, 4]|min }}"{% endif %}{% if anchor %} id="target-{{ r.target }}"{% endif %}><td class="id">{% if link %}<a href="#target-{{ r.target }}">{{ r.target }}</a>{% else %}{{ r.target }}{% endif %}</td>
+<td{% if text and text != r.description %} title="{{ r.description }}"{% endif %}>{{ text or r.description }}{% if r.note %}<span class="why">Note: {{ r.note }}</span>{% endif %}{% if with_trace %}{{ trace(r.target) }}{% endif %}</td>
 <td class="n">{{ r.expected_text }}</td><td class="n">{{ r.reproduced_text }}</td>
 <td class="n hide-sm">{{ "%.2f%%"|format(r.deviation) if r.deviation is not none else "" }}</td>
 <td><span class="st st-{{ r.status }}">{{ labels[r.status] }}</span>{% if who and r.status == "match" %} <span class="who who-{{ who }}">Compared automatically</span>{% endif %}</td></tr>
@@ -38,7 +43,7 @@
 
 {%- macro cmp_table(rows, anchor=true, with_trace=true, link=false, who=none) -%}
 <div class="tw"><table><thead><tr><th>ID</th><th>Result</th><th class="n">Reported</th><th class="n">Reproduced</th><th class="n hide-sm">Deviation</th><th>Status</th></tr></thead>
-<tbody>{% for r in rows %}{{ cmp_row(r, anchor, with_trace, link, who) }}{% endfor %}</tbody></table></div>
+<tbody>{% for x in rows|by_finding(bundles, targets) %}{% if x.bundle %}{{ finding_head(x, 5) }}{% else %}{{ cmp_row(x.row, anchor, with_trace, link, who, x.depth, x.text) }}{% endif %}{% endfor %}</tbody></table></div>
 {%- endmacro -%}
 
 {%- macro figure_pair(tid, f, caption="") -%}
