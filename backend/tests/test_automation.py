@@ -1122,6 +1122,48 @@ def test_optional_searches_run_unless_switched_off(client, tmp_path, monkeypatch
         assert module.find.call_count == (0 if name == off else 1)
 
 
+@pytest.mark.parametrize("mode", ["full", "review_targets"])
+def test_a_pass_stopped_while_linking_same_results_links_them_when_resumed(client, tmp_path, monkeypatch, mode):
+    real, calls = automation.same_results.find, []
+
+    def find(*args, cancel, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            cancel.set()
+            raise conflict("llm_call_cancelled", "The LLM call was cancelled.")
+        return real(*args, cancel=cancel, **kw)
+
+    monkeypatch.setattr(automation.same_results, "find", find)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode=mode, allow_execution=True)
+    assert settle(client, url)["status"] == "cancelled"
+    for _ in range(2):  # the second resume, after the review or the completed pass, searches no more
+        if client.get(url + "/automation").json()["status"] == "completed":
+            break
+        post(client, url, action="resume", allow_execution=True)
+        settle(client, url)
+    state = client.get(url + "/automation").json()
+    assert state["status"] == "completed", state
+    assert len(calls) == 2 and client.get(url + "/same-results").json()["search"]
+
+
+@pytest.mark.parametrize(("link", "edit", "searches"), [(True, False, 1), (True, True, 2), (False, True, 0)])
+def test_targets_edited_in_the_review_are_searched_for_same_results_again(client, tmp_path, monkeypatch, link, edit, searches):
+    find = Mock(side_effect=automation.same_results.find)
+    monkeypatch.setattr(automation.same_results, "find", find)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets", link_same_results=link)
+    assert settle(client, url)["problem"]["code"] == "targets_review"
+    if edit:
+        added = {"type": "number", "unreferenced": True, "note": "added", "description": "Mean B", "expected": "498.10"}
+        assert client.post(url + "/targets", json=added).status_code == 201
+    if not link:  # a file that can't be read is none of this pass's business
+        Path(client.get(url).json()["path"], "same_results.json").write_text("{}")
+    post(client, url, action="resume")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    assert find.call_count == searches
+
+
 def test_a_computational_pass_searches_only_for_the_main_claims(client, tmp_path, sandboxed, monkeypatch):
     for module in _SEARCHES.values():
         monkeypatch.setattr(module, "find", Mock())

@@ -373,12 +373,17 @@ class _Pass:
                          rejected=rejected, fresh=fresh)
         return items
 
-    def same_results(self) -> None:
+    def same_results(self, *, catch_up: bool = False) -> None:
         """Link the numbers that report the same result, so that the plan and the code compute it once. The workflow goes on without
-        links if that fails."""
-        if not self.state.options.link_same_results:
+        links if that fails. ``catch_up``: only if the targets as they are now were never searched, such as after a stop during the search or
+        an edit in the review, and there is no script yet: new links would change the plan it was written for."""
+        if not self.state.options.link_same_results or (catch_up and scripts.current_template(self.pkg) is not None):
             return
         try:
+            if catch_up:
+                found = same_results.load(self.pkg)
+                if found.search is not None and not found.stale:
+                    return
             same_results.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
         except ApiError as e:
             if e.code == "llm_call_cancelled":
@@ -438,8 +443,11 @@ class _Pass:
             if kind == "targets" and self.state.track != "original_code":
                 self._require_items(cur, kind, fresh=True)
                 self.same_results()
-        elif kind == "targets" and (recipe := self.state.options.targets_recipe) and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
-            self.state.warnings.append(f"kept the existing targets; recipe {recipe} applies only to a package without targets")
+        elif kind == "targets":
+            if (recipe := self.state.options.targets_recipe) and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
+                self.state.warnings.append(f"kept the existing targets; recipe {recipe} applies only to a package without targets")
+            if self.state.track != "original_code":
+                self.same_results(catch_up=True)
         return self._require_items(cur, kind, fresh=fresh)
 
     def targets_and_actions_concurrent(self) -> None:
@@ -512,7 +520,7 @@ class _Pass:
             self.state.warnings.extend(t_res[2])
             self.check_cancel()
             targets = self._require_items(cur_t, "targets", fresh=True)
-            self.same_results()  # also if the actions failed: a resumed workflow keeps these targets and doesn't search again
+            self.same_results()  # before the actions are saved, also if they failed: these targets are kept
             self.stage("actions")
             if a_err is not None:
                 raise a_err
