@@ -12,7 +12,10 @@ from pathlib import Path
 from . import sandbox
 from .package import Package
 
-GITIGNORE = ".reprocrowd/\njobs/\narchive/\n.snakemake/\n_targets/\n__pycache__/\n.Rhistory\n.Rproj.user/\noutputs/.steps/\n"
+GITIGNORE = ".reprocrowd/\njobs/\n/llm-calls/\narchive/\n.snakemake/\n_targets/\n__pycache__/\n.Rhistory\n.Rproj.user/\noutputs/.steps/\n"
+#: Never committed, also in packages whose .gitignore is older: installed packages, and the records of model calls. A call may run beside
+#: an agent, whose changes are read from the commits, and git can't add a file that is being replaced.
+EXCLUDED = ("/.reprocrowd/", "/llm-calls/")
 _ENSURED: dict[Path, tuple[int, int]] = {}
 _ENSURED_LOCK = threading.Lock()
 _MAX_ENSURED = 512
@@ -86,7 +89,7 @@ def _ensure_cached_ok(root: Path, dot: Path) -> bool:
         if attrs.is_symlink() or not attrs.is_file() or attrs.read_text(encoding="utf-8", errors="replace") != ATTRIBUTES:
             return False
         exclude = info / "exclude"
-        if exclude.is_symlink() or not exclude.is_file() or "/.reprocrowd/" not in exclude.read_text(encoding="utf-8", errors="replace").splitlines():
+        if exclude.is_symlink() or not exclude.is_file() or not set(EXCLUDED).issubset(exclude.read_text(encoding="utf-8", errors="replace").splitlines()):
             return False
         return (root / ".gitignore").exists()
     except OSError:
@@ -108,15 +111,14 @@ def ensure(pkg: Package) -> None:
     info.mkdir(exist_ok=True)
     (info / "attributes").unlink(missing_ok=True)  # not through a symlink planted there
     (info / "attributes").write_text(ATTRIBUTES)
-    # Installed packages are never committed, also in packages whose .gitignore is older than that folder.
     exclude = info / "exclude"
     if exclude.is_symlink():
         exclude.unlink()
     listed = exclude.read_text(encoding="utf-8", errors="replace") if exclude.is_file() else ""
-    if "/.reprocrowd/" not in listed.splitlines():
+    if missing := [line for line in EXCLUDED if line not in listed.splitlines()]:
         exclude.unlink(missing_ok=True)  # never overwrite through a hard link
         prefix = f"{listed.rstrip('\r\n')}\n" if listed.strip() else ""
-        exclude.write_text(f"{prefix}/.reprocrowd/\n", encoding="utf-8")
+        exclude.write_text(prefix + "".join(f"{line}\n" for line in missing), encoding="utf-8")
     ignore = pkg.root / ".gitignore"
     if not ignore.exists():
         ignore.write_text(GITIGNORE)
