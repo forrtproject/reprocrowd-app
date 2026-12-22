@@ -472,8 +472,8 @@ def test_europe_pmcs_archive_is_tried_after_plos(client, pkg, tmp_path):
 
 
 @respx.mock  # no PLOS route: asking it would fail the test
-def test_a_file_name_of_another_article_isnt_asked_from_plos(client, pkg, tmp_path):
-    doi = "10.5555/journal.pbio.1234567"
+@pytest.mark.parametrize("doi", ["10.1371/journal.pbio.7654321", "10.5555/journal.pbio.1234567"])
+def test_a_file_name_of_another_article_isnt_asked_from_plos(client, pkg, tmp_path, doi):
     P = f"/v1/packages/{pkg}"
     of_plos(client, P, doi)
     t = published(client, P, tmp_path, graphics=PLOS_FILE)

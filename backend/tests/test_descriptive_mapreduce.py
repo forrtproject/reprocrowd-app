@@ -988,9 +988,9 @@ def test_batch_duplicate_and_out_of_assignment_inventory_indices(client, tmp_pat
     assert any("Unexpected batch analyses omitted · 1" in note for note in d_stray.coverage.dropped)
 
 
-def test_empty_extras_payload_does_not_report_complete_coverage(client, tmp_path, monkeypatch):
+@pytest.mark.parametrize("bad_extras", [{}, {"summary": "   "}])
+def test_empty_extras_payload_does_not_report_complete_coverage(client, tmp_path, monkeypatch, bad_extras):
     """Returning {} or whitespace-only summary on both extras attempts must mark coverage incomplete, not synthesize success."""
-    bad_extras = {"summary": "   "}
     pkg, _, ex_name, script_rel, script_lines = _create_multi_analysis_pkg(client, tmp_path, n_analyses=2)
     extras_calls = 0
 

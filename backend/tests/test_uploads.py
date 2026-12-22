@@ -107,7 +107,7 @@ def _zip_with(*names: str) -> bytes:
 EVIL = 'data\nimport os; os.system("touch pwned")#.csv'  # a line break would end the comment in the master script
 
 
-@pytest.mark.parametrize("member", [EVIL, "a\u2028b.csv", "../outside.txt", "D:/evil.txt", "sub/C:x.txt"])
+@pytest.mark.parametrize("member", [EVIL, "data\rimport os#.csv", "a\u2028b.csv", "../outside.txt", "D:/evil.txt", "sub/C:x.txt"])
 def test_unsafe_names_in_zips_are_refused(client, pkg, member):
     """Issue #91: nothing of the archive is unpacked, whichever member is unsafe."""
     from pathlib import Path

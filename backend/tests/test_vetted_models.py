@@ -31,7 +31,7 @@ def test_the_reported_model_wins_and_both_are_recorded():
 
 
 @pytest.mark.parametrize("requested, reported", [
-    ("opus[1m]", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"),
+    ("opus[1m]", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("OPUS", "claude-opus-5-5"),
     ("claude-opus-5-5", "claude-opus-5-5-20261101"), ("claude-opus-5-5[1m]", "claude-opus-5-5"),
     ("anthropic/claude-opus-5-5", "claude-opus-5-5"),
 ])

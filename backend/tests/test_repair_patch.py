@@ -46,6 +46,7 @@ def edit(data, start, end, *replacement):
     ("crlf", [(2, 2)]),  # a line removed
     ("latin1", [(3, 3, "c = 'ç'")]),  # the last line, which may have no line end
     ("no_final_newline", [(3, 3, "c = 'ç'")]),
+    ("unicode", [(3, 3, "c = 'ç'")]),  # after characters of several bytes
     ("unicode", [(1, 3, "x = 0")]),  # several lines into one
 ])
 def test_byte_edits_recreate_the_staged_file_exactly(name, changes):
@@ -129,7 +130,7 @@ def test_replay_finds_the_original_by_hash_and_refuses_another_version(tmp_path)
         apply_patch.replay(patch, [tmp_path / "zip"])
 
 
-@pytest.mark.parametrize("bad", ["../a.py", "/etc/a.py", "C:/a.py", "code\\a.py", "./a.py"])
+@pytest.mark.parametrize("bad", ["../a.py", "/etc/a.py", "code/../../a.py", "C:/a.py", "code\\a.py", "./a.py"])
 def test_tampered_paths_are_refused(tmp_path, bad):
     patch, _ = record(tmp_path)
     patch["files"][0]["staged_path"] = bad

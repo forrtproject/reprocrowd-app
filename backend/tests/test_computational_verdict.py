@@ -331,6 +331,7 @@ def test_one_review_endorses_the_package_without_confirming_its_claims(confined,
         "T001": ("verified", "Judged by AI"), "T002": ("failed_verification", "Judged by AI"), "T003": ("verified", "Judged by a person"),
         "T004": ("unverifiable_blocked", "Judged by AI"), "T005": ("verified", "Judged by AI")}
     assert claim(before, "T004")["reason"] == "not_computed_by_code: the scripts never compute it" and claim(before, "T004")["blocker_code"] == "not_computed_by_code"
+    assert [b["code"] for b in before["ai_blockers"]] == ["not_computed_by_code"]
     mappings = pkg_a.path("original_code.json").read_bytes()
     body = {"expected": before, "reviewed_by": "Example reviewer"}
     for bad in ({"reviewed_by": "   "}, {"expected": before | {"package_status": "reproduced_original"}}):

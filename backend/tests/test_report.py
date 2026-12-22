@@ -216,6 +216,11 @@ def test_main_claims_show_how_their_numbers_compared(client, pkg):
     assert "SHA-256" in exported.split('<section id="main-claims"')[1].split("</section>")[0]
 
 
+def test_archive_missing(client, pkg):
+    problem(client.get(f"/v1/packages/{pkg}/archive"), 409, "archive_missing")
+    problem(client.get(f"/v1/packages/{pkg}/report"), 409, "report_missing")
+
+
 def test_provenance_graph(client, pkg):
     import re
 

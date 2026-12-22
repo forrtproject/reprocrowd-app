@@ -192,7 +192,7 @@ Path("res.csv").write_text("n\\n" + first)
     assert ("Starts from the authors’ processed data." if processed else "Starts from the raw data.") in html
 
 
-@pytest.mark.parametrize("both", [True])
+@pytest.mark.parametrize("both", [True, False])
 def test_shipped_file_disclosed_with_or_without_raw_data(confined, pkg_a, tmp_path, both):
     tree = {"a.py": ANALYSIS, "clean.csv": SWAPPED}
     if both:

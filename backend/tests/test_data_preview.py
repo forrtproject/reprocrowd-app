@@ -128,12 +128,15 @@ def test_oversized_r_input_leaves_time_for_the_next_preview(tmp_path):
     assert 'Sheet "Counts"' in plots
 
 
-def test_previews_share_deadline(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_r", [False, True])
+def test_previews_share_deadline(tmp_path, monkeypatch, with_r):
     pkg = Package("test", tmp_path)
-    names = ["first.RData", "a.sav", "b.dta", "c.xlsx", "next.rds", "last.rda"]
+    names = ["a.sav", "b.dta", "c.xlsx"]
+    if with_r:
+        names = ["first.RData", *names, "next.rds", "last.rda"]
     for name in names:
         pkg.path(name).touch()
-    ticks = iter([0, 0, 10, 15, 20, 80, 120])
+    ticks = iter([0, 0, 10, 15, 20, 80, 120] if with_r else [0, 0, 20, 40])
     monkeypatch.setattr(data_preview, "monotonic", lambda: next(ticks))
     calls = []
 
@@ -144,7 +147,9 @@ def test_previews_share_deadline(tmp_path, monkeypatch):
     monkeypatch.setattr(data_preview.subprocess, "run", timeout)
     warnings = []
     texts = data_preview.prepare(pkg, data_preview.paths(names), warnings=warnings, max_workers=1)
-    expected = [("a.sav", 20), ("b.dta", 20), ("c.xlsx", 20), ("first.RData", 60), ("next.rds", 40)]
+    expected = [("a.sav", 20), ("b.dta", 20)]
+    if with_r:
+        expected += [("c.xlsx", 20), ("first.RData", 60), ("next.rds", 40)]
     assert calls == expected
     assert list(texts.values()) == [data_preview.TIMED_OUT] * len(expected) + [data_preview.SKIPPED]
     assert len(warnings) == len(names) and names[-1] in warnings[-1]

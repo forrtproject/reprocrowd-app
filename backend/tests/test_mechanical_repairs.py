@@ -86,7 +86,7 @@ def test_parent_directory_must_resolve_inside_the_author_workspace():
     (".R", 'withr::with_dir("..", x)', 'dir.create("../plots")'),
     (".R", 'withr::local_dir("..")', 'dir.create("../plots")'),
     *((".do", prefix + " cd ..", 'mkdir "../plots"') for prefix in
-      ("quietly", "cap: noi:", "capt nois quiet")),
+      ("quietly", "qui", "cap: noi:", "capt nois quiet")),
 ])
 def test_parent_directory_is_not_safe_after_changing_directory(suffix, change, create):
     edits = ed(["x"], [create, "x"], start=2)

@@ -91,7 +91,7 @@ def test_new_codenames_avoid_every_published_one():
     assert codenames.new_codename(every - {"misty-copper-heron"}) == "misty-copper-heron"
 
 
-@pytest.mark.parametrize("answer", [None, {"targets": None}])
+@pytest.mark.parametrize("answer", [None, [], {}, {"targets": None}, {"actions": []}])
 def test_a_flat_answer_without_its_list_is_refused(answer):
     with pytest.raises(ValueError, match="expected an object with a 'targets' list"):
         flat_targets.convert(answer)

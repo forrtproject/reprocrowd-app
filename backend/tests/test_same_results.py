@@ -87,8 +87,8 @@ def test_the_cells_with_values_are_told_from_labels_that_look_like_numbers():
 
 
 @pytest.mark.parametrize("cell, printed", [
-    ("4.5 (95% CI 1.2 to 7.8)", ["4.5", "1.2", "7.8"]), ("(–1.2, –0.3)", ["-1.2", "-0.3"]), ("4.5 -0.2", ["4.5", "-0.2"]),
-    ("12% – 15%", ["12", "15"]), ("(95% CI)", [])])
+    ("4.5 (95% CI 1.2 to 7.8)", ["4.5", "1.2", "7.8"]), ("1.2 - 3.4", ["1.2", "3.4"]), ("(–1.2, –0.3)", ["-1.2", "-0.3"]), ("4.5 -0.2", ["4.5", "-0.2"]),
+    ("12% – 15%", ["12", "15"]), ("p < 0.001", ["0.001"]), ("(95% CI)", []), ("4.5 (95% confidence interval 1.2, 7.8)", ["4.5", "1.2", "7.8"])])
 def test_numbers_in_one_cell(cell, printed):
     t = Target(id="T001", type="table", expected=[["Group", "Value"], ["A", cell]], description="x", unreferenced=True, note="x")
     assert [s.printed for s in table_slots(t)] == printed

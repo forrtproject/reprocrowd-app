@@ -112,7 +112,7 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path, ha
     problem(client.post(p + "/pilots:preview", json={}), 409, "paper_access_changed")
 
 
-@pytest.mark.parametrize("location", [{"pdf_url": PDF_URL, "license": "cc-by-nd"},
+@pytest.mark.parametrize("location", [{"license": "cc-by"}, {"pdf_url": PDF_URL, "license": "cc-by-nd"},
                                        {"pdf_url": PDF_URL, "license": "cc-by"}])
 @respx.mock
 def test_access_without_an_eligible_readable_pdf(client, pkg, location):

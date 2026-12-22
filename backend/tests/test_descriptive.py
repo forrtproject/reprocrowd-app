@@ -1168,6 +1168,17 @@ def test_small_supplement_outranks_tail_of_single_section_article(client, tmp_pa
     assert "Closing reference list entry" not in prompt
 
 
+def test_small_supplement_kept_when_titled_methods_overflow(client, tmp_path):
+    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "supp-methods", add_paper=False)
+    methods = " ".join(f"Methods sentence number {i} specifies the estimation procedure in detail." for i in range(80))
+    _add_jats(client, p, tmp_path / "article.jats.xml", f"<sec id='s1'><title>Methods</title><p>{methods}</p></sec>"
+              "<sec id='s2'><title>Results</title><p>The main effect was 0.42.</p></sec>")
+    _add_jats(client, p, tmp_path / "supplement.jats.xml", "<sec id='s1'><p>Robustness check with clustered standard errors.</p></sec>")
+    prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 6_000}).json()["prompt"]
+    assert "Robustness check with clustered standard errors." in prompt
+    assert "Methods sentence number 0 " in prompt and "remainder of section omitted (budget)" in prompt
+
+
 def test_a_section_is_cut_at_a_sentence_even_when_little_budget_is_left(client, tmp_path):
     """The last section that doesn't fit gets the leftover budget, however small, cut at a sentence boundary."""
     _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "small-rest", add_paper=False)
@@ -1189,6 +1200,14 @@ def test_references_never_take_budget_from_a_body_section_that_is_cut(client, tm
     prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 6_000}).json()["prompt"]
     assert "Robustness check with clustered" in prompt and "Body sentence number 000 " in prompt
     assert "Reference entry number" not in prompt
+
+
+def test_the_smallest_paper_budget_still_sends_paper_text(client, tmp_path):
+    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "tiny-budget", add_paper=False)
+    methods = " ".join(f"Methods sentence {i:02d} gives one detail." for i in range(80))
+    _add_jats(client, p, tmp_path / "article.jats.xml", f"<sec id='s1'><title>Methods</title><p>{methods}</p></sec>")
+    prompt = client.post(p + "/descriptive:preview", json={"paper_budget": 1_000}).json()["prompt"]
+    assert "Methods sentence 00 " in prompt and "remainder of section omitted (budget)" in prompt
 
 
 def test_plain_text_fallback_keeps_small_files_whole(client, tmp_path):
@@ -1457,6 +1476,29 @@ def test_mixed_citations_survive_on_every_item(client, tmp_path, monkeypatch):
     for item in (kept, check):
         citation, = item["paper_evidence"]
         assert citation["passage"] == paper["passage"] and not citation["verbatim"]
+
+
+def test_two_chunks_and_prose_only_citation(client, tmp_path, monkeypatch):
+    _, p, row, code = _correction_example(client, tmp_path)
+    file = tmp_path / "chunks.qmd"
+    file.write_text("Intro.\n```{r}\nfirst <- mean(age)\n```\nProse only.\n```{r}\nlast <- max(age)\n```\nEnd.\n")
+    assert client.post(p + "/inputs", json={"path": str(file), "role": "code"}).status_code == 201
+    both = code | {"path": "inputs/chunks.qmd", "line_start": 1, "line_end": 9,
+                   "quote": "first <- mean(age) … last <- max(age)"}
+    _custom_profile(monkeypatch, "chunks", {
+        "summary": "Several summaries.",
+        "reported_analyses": [row | {"code_evidence": [citation]} for citation in (
+            both, both | {"line_start": 99, "line_end": 99}, both | {"quote": "Prose only."},
+        )],
+    })
+    response = client.put(p + "/descriptive", json={"profile": "chunks"})
+    assert response.status_code == 201, response.text
+    d = response.json()["descriptive"]
+    assert len(d["reported_analyses"]) == 2 and d["coverage"]["omitted_citations"] == 1
+    assert d["coverage"]["repaired_citations"] == 2
+    for kept in d["reported_analyses"]:
+        citation, = kept["code_evidence"]
+        assert (citation["line_start"], citation["line_end"]) == (3, 7)
 
 
 def test_independent_dimensions_survive_failed_primary_evidence(client, tmp_path, monkeypatch):

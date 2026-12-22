@@ -167,6 +167,12 @@ def test_installs_what_exists_and_reports_the_rest(install, pkg_a):
     assert job["request"]["r"] == ["car", "carEx", "lme4", "effects"]
 
 
+def test_only_unavailable_packages_still_succeeds(install):
+    job = install(Installer(), r=["carEx"])
+    assert job["status"] == "succeeded" and [u["package"] for u in job["result"]["unavailable"]] == ["carEx"]
+    assert job["result"]["installed"] == {"r": {}, "python": {}} and job["result"].get("python_lib_path") is None
+
+
 def test_global_scope(install, pkg_a, monkeypatch):
     i = Installer(cran=["car"], pypi=["pandas"])
     res = install(i, r=["car"], python=["pandas"], scope="global")["result"]

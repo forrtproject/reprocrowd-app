@@ -33,6 +33,15 @@ def test_opencode_output_json_reads_text_events():
     assert llm.output_json(_call(events, "opencode-json")) == {"ok": True}
 
 
+def test_opencode_output_ignores_other_events():
+    events = (
+        json.dumps({"type": "step_start"}) + "\n"
+        + json.dumps({"type": "text", "part": {"text": '{"ok": true}'}}) + "\n"
+        + json.dumps({"type": "reasoning", "part": {"text": "thinking"}}) + "\n"
+    )
+    assert llm.output_json(_call(events, "opencode-json")) == {"ok": True}
+
+
 def test_opencode_output_without_json_is_an_error():
     events = json.dumps({"type": "text", "part": {"text": "I can't help with that."}}) + "\n"
     try:

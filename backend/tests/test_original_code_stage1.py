@@ -316,8 +316,8 @@ def test_entrypoints_by_either_path_and_staging_collisions(client, ready):
 
 
 @pytest.mark.parametrize("bad", [
-    {"path": "../a.R"}, {"path": "/a.R"}, {"path": "a\\b.R"}, {"path": "C:/a.R"}, {"path": "-e.R"}, {"path": "a.py"},
-    {"working_dir": "../x"}, {"args": ["a; rm -rf x"]}, {"args": ["$(x)"]}, {"args": ["a\nb"]}, {"args": ["'x'"]},
+    {"path": "../a.R"}, {"path": "/a.R"}, {"path": "a\\b.R"}, {"path": "a\nb.R"}, {"path": "C:/a.R"}, {"path": "-e.R"}, {"path": "a.py"}, {"id": "X1"},
+    {"working_dir": "../x"}, {"working_dir": "~"}, {"args": ["a; rm -rf x"]}, {"args": ["$(x)"]}, {"args": ["a\nb"]}, {"args": ["`x`"]}, {"args": ["a|b"]}, {"args": ["'x'"]},
 ])
 def test_entrypoints_are_safe(bad):
     with pytest.raises(ValidationError):

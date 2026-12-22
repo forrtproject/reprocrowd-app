@@ -252,6 +252,7 @@ def test_parallel_chunked_extraction_runs_concurrently_merges_and_deduplicates(t
 
 
 @pytest.mark.parametrize("scope", [
+    Scope(sections=["sec1", "sec2", "sec3", "sec5"]),
     Scope(sections=["sec1", "sec2", "sec4"], items=["sec5.p1.s1", "sec5.p1.s2", "tab2", "fig1.s1"]),
     Scope(sections=["sec2", "sec3", "sec4", "sec6"], items=["tab1"]),
 ])

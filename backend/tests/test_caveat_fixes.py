@@ -22,6 +22,7 @@ FIG = Target(id="T004", type="figure", description="RT plot", refs=REF)
     (None, "../outside.png", "figure path outside package"),
     (None, "/etc/hosts", "figure path outside package"),
     (None, "outputs/figures/bad\x00.png", "invalid figure path"),
+    ("dir", "outputs/figures", "figure file not found"),
 ])
 def test_figure_file_problems(tmp_path, setup, file, problem_text):
     root = tmp_path / "pkg"
