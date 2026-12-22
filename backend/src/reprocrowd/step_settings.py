@@ -71,7 +71,7 @@ class StepSettings(Model):
     steps: dict[str, Label] = Field(description="step -> the label of its least certain setting; a step without settings isn't listed")
     unpredicted: list[Assumption] = Field(description="assumptions in the code that name none of the settings")
     search: SettingsSearch | None = Field(description="the last search; null: none yet")
-    stale: bool = Field(description="search again: steps are new or changed since the last search, or the recipe is another one")
+    stale: bool = Field(description="search again: since the last search, steps are new or changed, or the paper's text or the recipe is another one")
     changed_steps: list[str] = Field(description="the new and changed steps")
 
 
@@ -95,15 +95,20 @@ def _actions(pkg: Package) -> list[Action]:
     return [a for a, _ in Curation(pkg, "actions").effective()]
 
 
+def _paper(pkg: Package) -> str:
+    """What the paper's text was: the hashes of the extractions."""
+    return canonical_sha256({r.name: r.hash for r in pkg.load().by_kind("extraction")})
+
+
 def _digest(a: Action) -> str:
-    return canonical_sha256(a.model_dump(mode="json", include={"kind", "summary", "note", "refs", "inputs"}))
+    return canonical_sha256(a.model_dump(mode="json", include={"kind", "summary", "note", "refs", "inputs", "produces"}))
 
 
 # ---------- assumptions in the code ----------
 
 _ASSUMPTION = re.compile(r"^\s*(?:#|//|\*)+\s*ASSUMPTION\s*(?:\[\s*(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s*\])?\s*:\s*(?P<text>.*)$", re.I)
 _TRAILING = re.compile(r"\S.*?#\s*ASSUMPTION\s*(?:\[\s*(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s*\])?\s*:\s*(?P<text>.*)$", re.I)
-_COMMENT = re.compile(r"^\s*(?:#|//)+\s?(?P<text>.*)$")
+_COMMENT = re.compile(r"^\s*(?:#|//|\*)+\s?(?P<text>.*)$")
 _STEP = re.compile(r"^\s*#\s*====\s*(?P<id>[A-Z]+\d*)\s*\[")
 #: Another marker of its own (DATA_SOURCE:, TODO:) or a ruler ends the comment before it.
 _MARKER = re.compile(r"^(?:[A-Z][A-Z_]{2,}\b.*:|[=\-#*]{3,}|\s*$)")
@@ -134,7 +139,7 @@ def assumptions_in(text: str, path: str) -> list[tuple[Assumption, list[str]]]:
 def _in_code(pkg: Package) -> list[tuple[Assumption, list[str]]]:
     out = []
     for r in [r for r in pkg.load().resources if r.reprocrowd.kind in ("script", "code")]:
-        if r.path.lower().endswith((".py", ".r", ".rmd", ".qmd", ".smk")) or r.path == "Snakefile":
+        if r.path.lower().endswith((".py", ".r", ".rmd", ".qmd", ".smk", ".do")) or r.path == "Snakefile":
             try:
                 out += assumptions_in(pkg.path(r.path).read_text(encoding="utf-8"), r.path)
             except (OSError, UnicodeDecodeError, ApiError):
@@ -166,11 +171,11 @@ def _current(f: StepSettingsFile, actions: Mapping[str, Action]) -> tuple[list[t
 def load(pkg: Package) -> StepSettings:
     with pkg.locked():
         f, actions = _load(pkg), {a.id: a for a in _actions(pkg)}
-        code = _in_code(pkg)
-    return _view(f, actions, code)
+        code, paper = _in_code(pkg), _paper(pkg)
+    return _view(f, actions, code, paper)
 
 
-def _view(f: StepSettingsFile, actions: Mapping[str, Action], code: list[tuple[Assumption, list[str]]]) -> StepSettings:
+def _view(f: StepSettingsFile, actions: Mapping[str, Action], code: list[tuple[Assumption, list[str]]], paper: str | None = None) -> StepSettings:
     kept, removed = _current(f, actions)
     known = {s.id for s, _ in kept}
     changed = [i for i, a in actions.items() if f.run is not None and f.run.seen.get(i) != _digest(a)]
@@ -182,7 +187,7 @@ def _view(f: StepSettingsFile, actions: Mapping[str, Action], code: list[tuple[A
         settings.append(SettingView(**s.model_dump(), label=s.certainty, reviewed=reviewed, assumptions=said,
                                     changed_steps=[] if reviewed else [a for a in s.actions if a in changed]))
     steps = {a: min((s.label for s in settings if a in s.actions), key=ORDER.index) for a in actions if any(a in s.actions for s in settings)}
-    outdated = f.run is not None and f.run.recipe.digest != recipes.default(SCHEMA).digest()
+    outdated = f.run is not None and (paper not in (None, f.run.paper) or f.run.recipe.digest != recipes.default(SCHEMA).digest())
     return StepSettings(settings=settings, removed=removed, steps=steps, unpredicted=[a for a, ids in code if known.isdisjoint(ids)],
                         search=f.run and SettingsSearch(call=f.run.call, model=f.run.model_used or f.run.model, recipe=f.run.recipe.name,
                                                         found_at=f.run.found_at.isoformat()),
@@ -237,7 +242,7 @@ class Reading:
             stated = self._find(item.quote or "", item.ref or "")
             if stated is None:
                 detail = " ".join(x for x in (detail, "The model said that the paper states this, but its quote isn't in the paper's text.") if x)[-1000:]
-        chosen = value if item.status == "data" else None
+        chosen = value if item.status == "data" and "[withheld]" not in (value or "") else None
         return SettingFields(actions=actions, aspect=item.aspect, question=clean(item.question, 500) or "?", stated=stated, detail=detail,
                              options=[o for x in item.options[:12] if (o := clean(x, 300))], targets=[t for t in dict.fromkeys(item.targets) if t in targets],
                              value=value if stated else chosen, chosen_by="data" if chosen else None)
@@ -281,7 +286,7 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
         if not actions:
             raise conflict("no_steps", "There are no analysis steps yet. Extract or add them first.")
         digests = {i: _digest(a) for i, a in actions.items()}
-        reading = Reading(pkg)
+        reading, paper = Reading(pkg), _paper(pkg)
         prompt = reading.prompt(recipe, f.reviewed)
     # Recorded as a call for actions, whose recipe says what it was: a task of its own would make every existing package read-only.
     # No tools: the results it isn't shown are in the package's files.
@@ -311,7 +316,7 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
         f = _load(pkg)
         settings = [StepSetting(id=f"S{n:03d}", **s.model_dump()) for n, s in enumerate(found, f.last_item + 1)]
         run = StepSettingsRun(call=call.id, recipe=call.recipe, model=call.model, model_used=call.model_used, found_at=now(), seen=digests,
-                              paper=canonical_sha256(reading.paper), settings=settings)
+                              paper=paper, settings=settings)
         _save(pkg, f.model_copy(update={"run": run, "last_item": f.last_item + len(settings)}))
     return load(pkg)
 

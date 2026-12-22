@@ -382,7 +382,7 @@
           "type": "object"
         },
         "paper": {
-          "description": "SHA-256 of the paper's text as the model saw it, without results",
+          "description": "SHA-256 over the extractions of the paper; another one makes the search stale",
           "title": "Paper",
           "type": "string"
         },

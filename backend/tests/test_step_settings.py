@@ -100,6 +100,8 @@ def test_a_quote_counts_only_where_the_model_could_read_it(pkg, monkeypatch, ref
 def test_a_value_the_model_knows_from_elsewhere_is_withheld(pkg, monkeypatch):
     answers(monkeypatch, [{**TRIM, "detail": "The mean of 417.3 ms needs a limit.", "options": ["417.3"]}])
     assert "417.3" not in step_settings.find(pkg).model_dump_json()
+    answers(monkeypatch, [{**SEX, "value": "417.3 is the fast group"}])
+    assert step_settings.find(pkg).settings[0].label == "unspecified"  # a choice with a gap in it is none
 
 
 def test_what_a_person_decided_survives_a_new_search(pkg, monkeypatch):
@@ -149,6 +151,14 @@ y = 2  # ASSUMPTION: blanks are missing
 # ASSUMPTION [S002, S044]: two-sided
 # DATA_SOURCE: raw | inputs/data.csv
 """
+
+
+def test_another_text_of_the_paper_makes_the_search_stale(pkg, monkeypatch):
+    answers(monkeypatch, [TRIM])
+    assert not step_settings.find(pkg).stale
+    extractions._store(pkg, "ex-y", paper(), ExtractionMeta(added_at=now(), method="parse", fulltexts=["ft-x"]), False)
+    out = step_settings.load(pkg)
+    assert out.stale and out.changed_steps == []
 
 
 def test_assumptions_in_the_code_are_linked_to_settings(pkg, monkeypatch):
@@ -201,6 +211,7 @@ def test_the_api_and_the_cli(client, pkg_a, monkeypatch):  # noqa: F811
     chosen = client.patch(url + "/items/S001", json={"value": "3 seconds"}).json()["settings"][0]
     assert (chosen["label"], chosen["chosen_by"], chosen["detail"]) == ("assumed", "person", "No limit is given.")
     added = client.post(url + "/items", json={"actions": ["A01"], "aspect": "test", "question": "One-sided?"})
+    assert added.headers["Location"] == url
     assert added.status_code == 201 and [s["id"] for s in added.json()["settings"]] == ["S001", "S002"]
     assert [s["id"] for s in client.patch(url + "/items/S002", json={"removed": True}).json()["removed"]] == ["S002"]
     assert client.delete(url + "/items/S002/review").json()["removed"] == []

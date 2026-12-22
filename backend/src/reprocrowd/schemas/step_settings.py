@@ -70,7 +70,7 @@ class StepSettingsRun(Model):
     model_used: str | None = None
     found_at: datetime
     seen: dict[str, str] = Field(description="action id -> SHA-256 of the step as the model was asked about it; the settings of a step that changed since are stale")
-    paper: str = Field(description="SHA-256 of the paper's text as the model saw it, without results")
+    paper: str = Field(description="SHA-256 over the extractions of the paper; another one makes the search stale")
     settings: list[StepSetting]
 
 
