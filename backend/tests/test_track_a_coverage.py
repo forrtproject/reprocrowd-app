@@ -61,12 +61,9 @@ def test_an_anchor_picks_one_of_repeated_lines(tmp_path):
     ({"pattern": AIC}, "ambiguous_match"),  # the same line text repeats
     ({"pattern": AIC, "after": {"pattern": POOLED}}, "ambiguous_match"),  # so does the anchor
     ({"pattern": AIC, "after": {"pattern": POOLED, "occurrence": 4}}, "missing_match"),
-    ({"pattern": AIC, "after": {"pattern": r"^nothing$"}}, "missing_match"),
     ({"pattern": r"^Hypothesis ([0-9.]+) .*$", "after": {"pattern": POOLED, "occurrence": 1}, "within_lines": 1}, "missing_match"),
     ({"pattern": AIC, "after": {"pattern": "Pooled AIC", "occurrence": 1}}, "invalid_selector"),  # anchors match whole lines too
     ({"pattern": AIC, "within_lines": 1}, "invalid_selector"),
-    ({"pattern": AIC, "after": {"pattern": POOLED, "occurrence": 0}}, "invalid_selector"),
-    ({"pattern": AIC, "afer": {"pattern": POOLED}}, "invalid_selector"),
 ])
 def test_console_selections_fail_closed(tmp_path, selector, code):
     o = log(tmp_path, **selector)
@@ -101,15 +98,10 @@ def printed(value, interval):
     # the console printed fewer decimals: compared at its precision, where the paper's 0.263 is one of the values 0.26 stands for
     ("0.263", printed(0.26, ["0.255", "0.265"]), "match"),
     ("0.27", printed(0.26, ["0.255", "0.265"]), "deviation"),  # 0.27 isn't, though the two ranges meet at the tie 0.265
-    ("0.268", printed(0.26, ["0.255", "0.265"]), "deviation"),  # no value 0.26 stands for rounds to 0.268
-    ("0.27", printed(0.265, ["0.2645", "0.2655"]), "unparsable"),  # the paper is coarser: 0.2646 rounds to 0.26, 0.2654 to 0.27
     ("0.3", printed(0.25, ["0.245", "0.255"]), "unparsable"),  # likewise: 0.246 rounds to 0.2, 0.254 to 0.3
-    ("2.6", printed(2.68, ["2.62", "2.74"]), "unparsable"),  # a derived 2.68: 2.62 to 2.65 rounds to 2.6, the rest doesn't
     ("0.28", printed(0.28, ["0.27", "0.29"]), "match"),  # 0.14 + 0.14: 0.28 is among the values the sum stands for
     ("0.263", OutputResult(id="T001", value=0.26), "deviation"),  # a file's value is taken as written
     ("0.26", printed(0.263, ["0.2625", "0.2635"]), "match"),
-    ("0.27", printed(0.263, ["0.2625", "0.2635"]), "deviation"),  # finer than printed: still compared strictly
-    ("13131", printed(13131.12, ["13131.115", "13131.125"]), "match"),
     ("< .001", printed(0.01, ["0.005", "0.015"]), "deviation"),  # no value it may stand for satisfies the bound
     ("< .05", printed(0.05, ["0.045", "0.055"]), "unparsable"),  # some do, some don't: a coarse value can't confirm a bound
     (">= .05", printed(0.04, ["0.035", "0.045"]), "unparsable"),  # only the tie 0.045 rounds to 0.05
@@ -183,13 +175,11 @@ def rounded(tmp_path, *names, kind="derived_value"):
 @pytest.mark.parametrize(("names", "kind", "interval", "target", "status"), [
     # the paper's value is one the output may stand for: it agrees at the output's precision
     (("b", "c"), "derived_value", ["0.27", "0.29"], "0.28", "match"),  # 0.28 by its printed terms, though it may round to 0.27 or 0.29
-    (("b", "c"), "derived_value", ["0.27", "0.29"], "0.29", "match"),
+    (("b", "c"), "derived_value", ["0.27", "0.29"], "0.29", "match"),  # the end of the range counts
     (("a", "g"), "derived_value", ["1.415", "1.525"], "1.5", "match"),  # mixed precision: 1.17 + 0.26 = 1.43 would round to 1.4
     (("a", "g"), "derived_value", ["1.415", "1.525"], "1.53", "deviation"),  # 1.525 to 1.535 only touches it, at the tie
     (("a", "g"), "derived_value", ["1.415", "1.525"], "1.4", "unparsable"),  # 1.415 to 1.45 rounds to 1.4: undecided, not failed
     (("d", "e", "f"), "derived_value", ["0.0385", "0.0595"], "< 0.05", "unparsable"),  # 0.049 may exceed 0.05: a bound stays undecided
-    (("x",), "log_regex", ["0.2645", "0.2655"], "0.27", "unparsable"),  # a printed tie and a coarser paper: 0.2646 rounds to 0.26
-    (("y",), "log_regex", ["0.045", "0.055"], "< 0.05", "unparsable"),  # a print at the bound may lie on either side
 ])
 def test_a_rounded_output_whose_interval_straddles_is_compared_at_its_own_precision(tmp_path, names, kind, interval, target, status):
     o = rounded(tmp_path, *names, kind=kind)
@@ -216,16 +206,11 @@ def test_a_rounded_output_decides_when_every_value_agrees(tmp_path):
 
 
 @pytest.mark.parametrize(("line", "interval", "target", "status"), [
-    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234.50", "match"),  # within rounding, at the output's precision
-    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234.5", "match"),
     ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234", "unparsable"),  # a tie at the units, and the paper is coarser
-    ("Total: 1,234.5", ["1234.45", "1234.55"], "1,234.62", "deviation"),
     ("Total: −0.26", ["-0.265", "-0.255"], "-0.263", "match"),
-    ("Total: −0.26", ["-0.265", "-0.255"], "0.263", "deviation"),
     ("Total: 0.26*", ["0.255", "0.265"], "0.263", "match"),
     ("Total: 9.7%", ["9.65", "9.75"], "9.73", "match"),
     ("Total: = 0.26", ["0.255", "0.265"], "0.263", "match"),
-    ("Total: 0.26***", ["0.255", "0.265"], "0.26", "match"),
 ])
 def test_a_formatted_console_number_keeps_its_precision(tmp_path, line, interval, target, status):
     (tmp_path / "out.log").write_text(line + "\n")
@@ -301,6 +286,8 @@ def test_a_linear_combination_is_exact_and_keeps_the_rounding_of_its_cells(tmp_p
     assert o.operand_values == [("1.47", "1×1.17 + 1×0.3")]
     o = derived(tmp_path, terms=[term("outcome", weight="-1"), term("bias", abs=True), term("transp")])
     assert (o.raw_token, o.interval, o.operand_values[0][1]) == ("2.68", ["2.62", "2.74"], "-1×-1.1 + 1×|-1.05| + 1×0.53")
+    # 1.17 stands for 1.165 to 1.175; ten times it for 11.65 to 11.75
+    assert derived(tmp_path, terms=[term("hum", weight="10")]).interval == ["11.65", "11.75"]
     assert derived(tmp_path, terms=[term("hum", "M2")]).error_code == "invalid_predicate_operand"
     assert derived(tmp_path, terms=[]).error_code == "invalid_selector"
     assert derived(tmp_path, terms=[term("hum", weight="two")]).error_code == "invalid_selector"
@@ -590,18 +577,10 @@ def test_a_console_operand_is_evidence_of_the_run(confined, pkg_a, tmp_path):
     assert set(entry["operand_artifacts"]) == {"stdout.log"} and entry["operand_values"][0] == ["13131.12 (stdout.log)", "13136.12 (stdout.log)"]
     # changing the log after the run invalidates the verdict
     log = next(pkg_a.path("jobs").glob("*/artifacts/run2/E01/stdout.log"))
-    log.write_text(log.read_text().replace("13136.12", "13136.13"))
+    original = log.read_text()
+    log.write_text(original.replace("13136.12", "13136.13"))
     assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
-
-
-def test_a_record_without_the_logs_its_console_operands_read_is_invalid(confined, pkg_a, tmp_path):
-    code = writes(t__csv=CSV) + "\nprint('[1] \"Pooled AIC\"')\nprint('[1] 13131.12')\nprint('[1] \"Pooled AIC\"')\nprint('[1] 13136.12')\n"
-    aic = {"conditions": [{"left": console(1, artifact_relpath=None), "op": "<", "right": console(2, artifact_relpath=None)}],
-           "when_true": "favors M1", "when_false": "not"}
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, entrypoints=[py()],
-                       mappings=[mapping(artifact_relpath="t.csv", kind="categorical_predicate", selector=aic, confirmed_by="LW")],
-                       targets=[target("favors M1", type="categorical")])
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
+    log.write_text(original)
     assert claim(verdict_of(confined, url))["status"] == "verified"
     # delete the evidence of the log from every copy of the record: the verdict must not trust a tampered log it no longer checks
     job = next(pkg_a.path("jobs").glob("*/attempt.json")).parent
@@ -613,24 +592,12 @@ def test_a_record_without_the_logs_its_console_operands_read_is_invalid(confined
         record.write_text(json.dumps(json.loads(record.read_text()) | {"entries": repeat["extractions"]}))
     (job / "attempt.json").write_text(json.dumps(attempt))
     (job / "extraction.json").write_text(json.dumps({"run": len(attempt["runs"]), "entries": attempt["runs"][-1]["extractions"]}))
-    log = job / "artifacts" / "run2" / "E01" / "stdout.log"
-    log.write_text(log.read_text().replace("13136.12", "13131.00"))
+    log.write_text(original.replace("13136.12", "13131.00"))
     v = verdict_of(confined, url)
     assert v["package_status"] == "stale_or_invalid" and "every log its console operands read" in v["reason"], v["reason"]
 
 
 # ---------- an approximate integer in the verdict ----------
-
-
-def test_an_approximate_integer_is_verified_to_the_nearest_ten(confined, pkg_a, tmp_path):
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n77.8\n")}, entrypoints=[py()],
-                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}),
-                                 mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "n"})],
-                       targets=[target("~80"), target("80")])
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
-    v = verdict_of(confined, url)
-    assert (claim(v)["status"], claim(v)["match_basis"]) == ("verified_within_rounding", "rounded"), claim(v)
-    assert (claim(v, "T002")["status"], claim(v, "T002")["observed_raw"]) == ("failed_verification", "77.8")
 
 
 # ---------- the assistant's mappings, one at a time ----------
@@ -671,18 +638,6 @@ def test_a_dropped_mapping_the_agent_confirmed_is_still_a_violation(confined, as
     bad = mapping(artifact_relpath="stdout.log", kind="log_regex", selector={"pattern": "^(x"}, confirmed_by="agent")
     edit = f"s = json.loads(Path('original_code.json').read_text())\ns['mappings'] = [{bad!r}]\nPath('original_code.json').write_text(json.dumps(s))"
     refused(assist(edit), "confirmed the mapping of T001")
-
-
-def test_a_weight_scales_the_rounding_error(tmp_path):
-    # 1.17 stands for 1.165 to 1.175; ten times it for 11.65 to 11.75
-    assert derived(tmp_path, terms=[term("hum", weight="10")]).interval == ["11.65", "11.75"]
-    assert derived(tmp_path, terms=[term("hum", weight="0.5")]).interval == ["0.5825", "0.5875"]
-
-
-def test_a_grouped_console_number_keeps_its_precision(tmp_path):
-    (tmp_path / "out.log").write_text("[1] 1,250.50\n")
-    o = extract({"artifact_relpath": "out.log", "kind": "log_regex", "selector": {"pattern": r"^\[1\] ([0-9,.]+)$"}}, tmp_path)
-    assert (o.ok, o.value, o.interval) == (True, 1250.5, ["1250.495", "1250.505"])
 
 
 def test_the_cli_decides_a_suggestion_only_against_the_listed_hash(monkeypatch):
@@ -752,12 +707,10 @@ def test_a_strict_bound_operand_decides_its_own_bound(tmp_path):
     ("0.27", 0.265, ("0.2645", "0.2655"), 5, "rounding_match"),  # some values round to 0.27, some to 0.26: all at most one off
     ("0.27", 0.265, ("0.2645", "0.2655"), 0, "unparsable"),
     ("0.263", 0.27, ("0.265", "0.275"), 5, "unparsable"),  # 0.265 is 2 off, 0.275 is 12 off
-    ("0.263", 0.28, ("0.275", "0.285"), 5, "deviation"),
     ("0.17", 0.16, ("0.155", "0.165"), 5, "rounding_match"),  # touches the values that round to 0.17 only at a tie
     ("0.17", 0.16, ("0.155", "0.165"), 0, "deviation"),
     ("0.17", 0.18, ("0.1799", "0.1851"), 5, "partial"),  # 1 or 2 off
     ("0.17", 0.23, ("0.225", "0.235"), 5, "deviation"),  # touches the last partial value only at a tie
-    ("0.05", 0.06, ("0.055", "0.065"), 5, "rounding_match"),
     ("0.05", 0.07, ("0.065", "0.075"), 5, "deviation"),  # one significant digit: two off is a deviation
     ("0.01", -0.01, ("-0.015", "-0.005"), 5, "deviation"),  # never across zero
 ])

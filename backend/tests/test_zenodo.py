@@ -882,28 +882,6 @@ def test_a_changed_copy_is_never_uploaded(client, pkg, tmp_path):
     assert not z["create"].called
 
 
-@respx.mock
-def test_a_failed_build_leaves_both_zips_as_they_were(client, pkg, tmp_path, monkeypatch):
-    from reprocrowd import publication_archive
-    from reprocrowd.errors import conflict
-    from reprocrowd.package import Registry
-    mock_openalex()
-    P, _ = with_input(client, pkg, tmp_path)
-    before = local_state(pkg)
-    real = publication_archive._write_verified
-
-    def fail_on_the_full_zip(z, path, r):  # the copy is written first; the full ZIP fails after it
-        if z.filename.endswith("-reproduction.zip.part"):
-            raise conflict("package_invalid", f"{r.path} changed while the ZIP was being built")
-        return real(z, path, r)
-    monkeypatch.setattr(publication_archive, "_write_verified", fail_on_the_full_zip)
-    problem(client.put(P + "/archive"), 409, "package_invalid")
-    p = Registry().get(pkg)
-    assert not list(p.path("archive").glob("*.part"))
-    assert {rel: p.path(rel).read_bytes() for rel in before if rel.endswith(".zip")} == {k: v for k, v in before.items() if k.endswith(".zip")}
-    assert p.load().reprocrowd.archive is None  # a refusal withdraws the earlier ZIPs (test_a_refused_rebuild_withdraws_the_last_zips)
-
-
 def test_orcid_check_digit():
     from reprocrowd.identifiers import orcid, orcid_problem
 

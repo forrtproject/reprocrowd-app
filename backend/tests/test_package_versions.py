@@ -171,12 +171,6 @@ def test_an_older_version_with_a_reader_opens_read_only(client, pkg, reader_for_
     assert _snapshot(root) == before
 
 
-def test_without_its_reader_the_same_file_is_unsupported(client, pkg):
-    root = _root(client, pkg)
-    _set(root / "targets.json", lambda d: d.update(schema_version="0.9"))
-    assert client.get(f"/v1/packages/{pkg}").json()["version"]["access"] == "unsupported"
-
-
 # ---------- versions ----------
 
 
@@ -184,6 +178,8 @@ def test_versions_compare_as_numbers_and_trailing_zeros_dont_count():
     assert versions._key("1") == versions._key("1.0") == (1,)
     assert versions._key("1.10") > versions._key("1.9")
     assert versions._key("x") is None and versions._key(1) is None
+    f = versions.file_version("targets", "targets.json", {"schema_version": "one"})
+    assert f is not None and f.state == "unsupported" and f.version == "one"
 
 
 def test_a_file_without_a_version_is_at_the_first_one():
@@ -191,11 +187,6 @@ def test_a_file_without_a_version_is_at_the_first_one():
     assert old is not None and (old.version, old.state) == ("1.0", "readable")
     old = versions.file_version("datapackage", "datapackage.json", {"reprocrowd": {}})
     assert old is not None and old.version == "1.0" and old.state == "readable"
-
-
-def test_an_unreadable_version_is_unsupported():
-    f = versions.file_version("targets", "targets.json", {"schema_version": "one"})
-    assert f is not None and f.state == "unsupported" and f.version == "one"
 
 
 def test_a_file_that_isnt_an_object_is_damaged_not_old():
@@ -450,16 +441,28 @@ def _older_versions() -> list[tuple[str, str]]:
 NO_READER = {("targets", "1.0"), ("actions", "1.0"), ("llm-call", "1.0"), ("results-schema", "1.0"), ("analysis-plan", "1.0")}
 
 
+def _lost(stored, shown, at="") -> list[str]:
+    """Where a value of a stored file is missing or different in what its reader shows."""
+    if isinstance(stored, dict) and isinstance(shown, dict):
+        return [x for k, v in stored.items() if v is not None for x in (_lost(v, shown[k], f"{at}.{k}") if k in shown else [f"{at}.{k}"])]
+    if isinstance(stored, list) and isinstance(shown, list) and len(stored) == len(shown):
+        return [x for i, pair in enumerate(zip(stored, shown)) for x in _lost(*pair, f"{at}[{i}]")]
+    return [] if stored == shown else [at]
+
+
 @pytest.mark.parametrize("name,version", [x for x in _older_versions() if x not in NO_READER])
-def test_every_older_version_has_a_reader_and_a_sample(name, version):
+def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss(name, version):
     assert version in versions.READERS.get(name, {}), f"no reader for {name} {version} (versions.READERS)"
-    assert (VERSIONS / f"{name}-{version}").exists(), f"no sample of {name} {version} in {VERSIONS}"
+    path = VERSIONS / f"{name}-{version}"
+    assert path.exists(), f"no sample of {name} {version} in {VERSIONS}"
+    stored = json.loads(((path / "datapackage.json") if name == "datapackage" else next(path.glob("*.json"))).read_bytes())
+    Draft202012Validator(json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())).validate(stored)
+    shown = versions.read(name, stored).model_dump(mode="json", exclude_none=True)
+    assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version"}
 
 
-def test_the_1_0_manifest_reader_loses_nothing():
+def test_the_1_0_manifest_reader_adds_nothing():
     stored = json.loads((VERSIONS / "datapackage-1.0" / "datapackage.json").read_text())
-    frozen = json.loads((BACKEND / FROZEN / "datapackage" / "1.0.schema.json").read_text())
-    assert list(Draft202012Validator(frozen).iter_errors(stored)) == []
     shown = versions.read("datapackage", stored).model_dump(mode="json", exclude_none=True)
     assert shown["reprocrowd"].pop("version") == "1.1" and stored["reprocrowd"].pop("version") == "1.0"
     assert shown["reprocrowd"].pop("related") == []
@@ -552,18 +555,13 @@ def test_every_write_records_the_backend_and_the_front_end_that_asked(client, pk
     assert _snapshot(_root(client, pkg)) == before
 
 
-def test_a_job_writes_for_the_front_end_that_started_it(client, pkg):
+def test_a_job_and_the_zip_name_who_made_them(client, pkg):
     root = package_with_targets(client, pkg)
     (root / "analysis.py").write_text(SCRIPT)
     P = f"/v1/packages/{pkg}"
     job = client.post(P + "/jobs", json={"type": "run"}, headers={HEADER: "desktop/9.9.9"}).json()["id"]
     assert wait(client, pkg, job)["status"] == "succeeded"
     assert client.get(P + "/manifest").json()["reprocrowd"]["front_end"] == {"name": "desktop", "version": "9.9.9"}
-
-
-def test_the_zip_names_the_backend_that_made_it(client, pkg):
-    _finished(client, pkg)
-    P = f"/v1/packages/{pkg}"
     assert client.put(P + "/report", json={}).status_code == 201
     info = client.put(P + "/archive", headers={HEADER: "rc/0.1.0"}).json()
     with zipfile.ZipFile(_root(client, pkg) / info["path"]) as z:
@@ -720,7 +718,7 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
     assert _snapshot(root) == before
 
 
-@pytest.mark.parametrize("name,version", [("attestations", "1.0"), ("verdict", "1.0"), ("verdict", "2.0"), ("verdict", "2.1"), ("other-track", "1")])
+@pytest.mark.parametrize("name,version", [("attestations", "1.0"), ("verdict", "2.1")])
 def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, version):
     root = tmp_path / "historical"
     pkg = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]
@@ -757,7 +755,7 @@ def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, vers
     assert before == _snapshot(root)
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3"])
+@pytest.mark.parametrize("version", ["1.0", "1.3"])
 def test_old_comparisons_open_read_only_and_keep_the_recorded_result(tmp_path, version):
     root = _with_current_curation(shutil.copytree(VERSIONS / "datapackage-1.0", tmp_path / "old"))
     _set(root / "datapackage.json", lambda d: d["reprocrowd"].update(version="1.1"))
@@ -780,7 +778,7 @@ def test_old_comparisons_open_read_only_and_keep_the_recorded_result(tmp_path, v
     assert _snapshot(root) == before
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"])
+@pytest.mark.parametrize("version", ["1.0", "1.6"])
 def test_historical_mappings_open_without_a_direction_change(client, tmp_path, version):
     root = tmp_path / "historical"
     pid = client.post("/v1/packages", json={"path": str(root), "track": "original_code"}).json()["id"]

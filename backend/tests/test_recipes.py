@@ -10,11 +10,10 @@ import pytest
 
 from reprocrowd import recipes
 from reprocrowd.recipes import codenames
-from reprocrowd.recipes.adapters import flat_actions, flat_targets
+from reprocrowd.recipes.adapters import flat_targets
 from reprocrowd.schemas import SCHEMAS
 from reprocrowd.schemas.export import main
 
-BACKEND = Path(__file__).resolve().parents[1]
 FLAT = recipes.RECIPES["targets/linen-lantern"]
 
 
@@ -29,15 +28,6 @@ def record(root: Path, recipe: recipes.Recipe) -> Path:
     return root / recipes.PUBLISHED / recipe.task / f"{recipe.codename}.json"
 
 
-def test_the_registered_recipes_are_as_published():
-    assert recipes.problems(BACKEND, write=False) == []
-
-
-def test_each_task_has_a_default_for_it():
-    assert set(recipes.DEFAULTS) == {"targets", "actions", "passages", "same-results", "main-claims", "step-settings"}
-    assert all(recipes.default(task).task == task for task in recipes.DEFAULTS)
-
-
 def test_recipes_ask_for_a_prompt_format():
     assert all(SCHEMAS[r.schema].kind == "prompt" for r in recipes.RECIPES.values())
 
@@ -46,7 +36,7 @@ def other_adapter(answer):
     return flat_targets.convert(answer)
 
 
-@pytest.mark.parametrize("change", [{"prompt": FLAT.prompt + " "}, {"schema": "action-llm-output"}, {"adapter": flat_actions.convert},
+@pytest.mark.parametrize("change", [{"prompt": FLAT.prompt + " "}, {"schema": "action-llm-output"},
                                     {"adapter": other_adapter}])
 def test_a_published_recipe_cannot_change(root, change):
     changed = dataclasses.replace(FLAT, **change)

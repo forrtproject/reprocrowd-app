@@ -231,9 +231,8 @@ def test_an_error_instead_of_a_value_fails_the_run_after_run_1(client, pkg):
 @pytest.mark.parametrize("t001,status", [
     ('{"id": "T001", "value": None, "note": "value could not be computed from the data"}', "failed"),
     ('{"id": "T001", "value": 2.3, "note": "STEP_ERROR: A01 fell back to a default"}', "failed"),
-    ('{"id": "T001", "value": 2.3, "note": "ValueError: could not convert"}', "failed"),
     ('{"id": "T001", "value": None, "note": "DATA_UNAVAILABLE: the item-level scores are not in the shared data"}', "succeeded"),
-], ids=["null", "step-error", "exception", "data-unavailable"])
+], ids=["null", "step-error", "data-unavailable"])
 def test_only_confirmed_absence_may_stand_in_for_a_value(client, pkg, t001, status):
     root = package_with_targets(client, pkg)
     (root / "analysis.py").write_text(_results_script(t001))

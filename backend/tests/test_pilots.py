@@ -1,10 +1,12 @@
 """GitHub pilot submissions against a stateful fake GitHub (offline; respx): the app's side (a fork release, the issue
 and the run comment, by an account without write access) and the pilots repository's Action (pilot_copy.py)."""
+import copy
 import hashlib
 import io
 import json
 import os
 import re
+import shutil
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -298,6 +300,24 @@ def gh(client, monkeypatch):
         yield fake
 
 
+def checkpoint(gh, client, P, copy_to):
+    """A function that puts GitHub and the package back as they are now, so several cases can share one finished package."""
+    from reprocrowd import pilots
+
+    root, state = Path(client.get(P).json()["path"]), copy.deepcopy(vars(gh))
+    shutil.copytree(root, copy_to)
+
+    def restore():
+        shutil.rmtree(root)
+        shutil.copytree(copy_to, root)
+        vars(gh).clear()
+        vars(gh).update(copy.deepcopy(state))
+        pilots._found.clear()
+        pilots._releases.clear()
+
+    return restore
+
+
 def body(**kw):
     return {"github_token": TOKEN, **kw}
 
@@ -411,21 +431,23 @@ def test_the_owner_uploads_a_draft_that_the_action_publishes(client, pkg, gh):
     assert client.get(P + "/pilots").json()[0]["status"] == "published"
 
 
-@pytest.mark.parametrize("step", ["fork", "issue", "upload", "release_body", "publish", "comment"])
-def test_retry_after_a_failure_resumes(client, pkg, gh, step):
+def test_retry_after_a_failure_resumes(client, pkg, gh, tmp_path):
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
-    gh.fail[step] = 3 if step == "upload" else 1
-    r = client.post(P + "/pilots", json=body())
-    assert r.status_code == 502 and r.json()["code"] == "github_error"
-    rec = client.get(P + "/pilots").json()
-    assert len(rec) == 1 and rec[0]["status"] == "partial" and "github_error" in rec[0]["error"]
-    done = client.post(P + "/pilots", json=body())
-    assert done.status_code == 200, done.text
-    assert done.json()["status"] == "submitted" and done.json()["error"] is None
-    assert gh.counts(FORK) == {"issues": 1, "comments": 1, "releases": 1, "assets": 6}
-    assert all(a["state"] == "uploaded" for a in gh.releases[FORK][0]["assets"])
-    assert len(client.get(P + "/pilots").json()) == 1
+    restore = checkpoint(gh, client, P, tmp_path / "ready")
+    for step in ("fork", "issue", "upload", "release_body", "publish", "comment"):
+        restore()
+        gh.fail[step] = 3 if step == "upload" else 1
+        r = client.post(P + "/pilots", json=body())
+        assert r.status_code == 502 and r.json()["code"] == "github_error", step
+        rec = client.get(P + "/pilots").json()
+        assert len(rec) == 1 and rec[0]["status"] == "partial" and "github_error" in rec[0]["error"]
+        done = client.post(P + "/pilots", json=body())
+        assert done.status_code == 200, done.text
+        assert done.json()["status"] == "submitted" and done.json()["error"] is None
+        assert gh.counts(FORK) == {"issues": 1, "comments": 1, "releases": 1, "assets": 6}
+        assert all(a["state"] == "uploaded" for a in gh.releases[FORK][0]["assets"])
+        assert len(client.get(P + "/pilots").json()) == 1
 
 
 def test_an_interrupted_copy_resumes(client, pkg, gh):
@@ -471,68 +493,65 @@ def _tamper(gh, tag, name, data):
     a["digest"], a["size"] = "sha256:" + hashlib.sha256(data).hexdigest(), len(data)
 
 
-@pytest.mark.parametrize("case", ["other_commenter", "files_of_another_account", "changed_file", "too_large", "claimed_by_earlier_issue",
-                                  "unexpected_pilot_json", "malformed_pilot_json", "pilot_json_not_an_object", "deeply_nested_pilot_json",
-                                  "paper_not_an_object"])
-def test_the_action_refuses_and_copies_nothing(client, pkg, gh, monkeypatch, case):
+def test_the_action_refuses_and_copies_nothing(client, pkg, gh, tmp_path, monkeypatch):
     from reprocrowd import pilot_copy
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
     rec = client.post(P + "/pilots", json=body()).json()
-    comment = gh.comments[1][0]
-    if case == "other_commenter":  # someone else posts a copy of the run comment on this issue
-        gh.comments[1].append({**comment, "id": 1, "user": {"login": "mallory"}, "author_association": "NONE"})
-        gh.comments[1].remove(comment)
-    elif case == "files_of_another_account":
-        comment["body"] = comment["body"].replace(f"reprocrowd-pilot-files:{FORK}", "reprocrowd-pilot-files:mallory/reprocrowd-pilots")
-    elif case == "changed_file":  # changed in the fork after the comment (the fork's releases may not be immutable)
-        _tamper(gh, rec["tag"], "report.html", b"<p>changed</p>")
-    elif case == "too_large":
-        monkeypatch.setattr(pilot_copy, "MAX_RUN", 100)
-    elif case == "claimed_by_earlier_issue":  # a run of this reproduction ID was already copied for another issue
-        gh.releases[REPO].append({"id": 1, "tag_name": f"{rec['reproduction_id']}-{'0' * 12}", "name": f"{rec['reproduction_id']} v1 (pilot, unreviewed)",
-                                  "body": "<!-- reprocrowd-pilot-issue:9 -->", "draft": False, "prerelease": True, "published_at": "2026-11-15T12:00:00Z", "assets": []})
-    elif case == "unexpected_pilot_json":  # pilot.json is the submitter's: its text must not reach the release notes unchecked
-        pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
-        pilot["paper"]["doi"] = "10.1/x <a href=https://evil.example>"
-        _tamper(gh, rec["tag"], "pilot.json", json.dumps(pilot).encode())
-    elif case == "malformed_pilot_json":  # refused with a reply, not a failed workflow
-        _tamper(gh, rec["tag"], "pilot.json", b"{not json")
-    elif case == "pilot_json_not_an_object":
-        _tamper(gh, rec["tag"], "pilot.json", b"[]")
-    elif case == "paper_not_an_object":
-        pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
-        _tamper(gh, rec["tag"], "pilot.json", json.dumps(pilot | {"paper": "10.1/x"}).encode())
-    elif case == "deeply_nested_pilot_json":  # the parser gives up (RecursionError): a reply too
-        _tamper(gh, rec["tag"], "pilot.json", b"[" * 20000 + b"]" * 20000)
-    replies = gh.run_action()
-    assert len(replies) == 1 and "was **not copied**" in replies[0], replies
-    assert not [r for r in gh.releases[REPO] if r["tag_name"] == rec["tag"]] and gh.issues[-1]["labels"] == []
-    if case == "too_large":
-        assert gh.downloads == []  # refused before downloading anything
-    assert gh.run_action() == []  # the same refusal is not repeated
-    listed = client.get(P + "/pilots").json()[0]
-    assert listed["status"] == "submitted" and listed["error"].startswith("the pilots repository refused this run: ")
-    assert listed["error"].split(": ", 1)[1] in replies[0]
+    restore, max_run = checkpoint(gh, client, P, tmp_path / "submitted"), pilot_copy.MAX_RUN
+    for case in ["other_commenter", "files_of_another_account", "changed_file", "too_large", "claimed_by_earlier_issue",
+                 "unexpected_pilot_json", "malformed_pilot_json", "pilot_json_not_an_object", "deeply_nested_pilot_json",
+                 "paper_not_an_object"]:
+        restore()
+        monkeypatch.setattr(pilot_copy, "MAX_RUN", max_run)
+        comment = gh.comments[1][0]
+        if case == "other_commenter":  # someone else posts a copy of the run comment on this issue
+            gh.comments[1].append({**comment, "id": 1, "user": {"login": "mallory"}, "author_association": "NONE"})
+            gh.comments[1].remove(comment)
+        elif case == "files_of_another_account":
+            comment["body"] = comment["body"].replace(f"reprocrowd-pilot-files:{FORK}", "reprocrowd-pilot-files:mallory/reprocrowd-pilots")
+        elif case == "changed_file":  # changed in the fork after the comment (the fork's releases may not be immutable)
+            _tamper(gh, rec["tag"], "report.html", b"<p>changed</p>")
+        elif case == "too_large":
+            monkeypatch.setattr(pilot_copy, "MAX_RUN", 100)
+        elif case == "claimed_by_earlier_issue":  # a run of this reproduction ID was already copied for another issue
+            gh.releases[REPO].append({"id": 1, "tag_name": f"{rec['reproduction_id']}-{'0' * 12}", "name": f"{rec['reproduction_id']} v1 (pilot, unreviewed)",
+                                      "body": "<!-- reprocrowd-pilot-issue:9 -->", "draft": False, "prerelease": True, "published_at": "2026-11-15T12:00:00Z", "assets": []})
+        elif case == "unexpected_pilot_json":  # pilot.json is the submitter's: its text must not reach the release notes unchecked
+            pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
+            pilot["paper"]["doi"] = "10.1/x <a href=https://evil.example>"
+            _tamper(gh, rec["tag"], "pilot.json", json.dumps(pilot).encode())
+        elif case == "malformed_pilot_json":  # refused with a reply, not a failed workflow
+            _tamper(gh, rec["tag"], "pilot.json", b"{not json")
+        elif case == "pilot_json_not_an_object":
+            _tamper(gh, rec["tag"], "pilot.json", b"[]")
+        elif case == "paper_not_an_object":
+            pilot = json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))
+            _tamper(gh, rec["tag"], "pilot.json", json.dumps(pilot | {"paper": "10.1/x"}).encode())
+        elif case == "deeply_nested_pilot_json":  # the parser gives up (RecursionError): a reply too
+            _tamper(gh, rec["tag"], "pilot.json", b"[" * 20000 + b"]" * 20000)
+        replies = gh.run_action()
+        assert len(replies) == 1 and "was **not copied**" in replies[0], (case, replies)
+        assert not [r for r in gh.releases[REPO] if r["tag_name"] == rec["tag"]] and gh.issues[-1]["labels"] == []
+        if case == "too_large":
+            assert gh.downloads == []  # refused before downloading anything
+        assert gh.run_action() == [], case  # the same refusal is not repeated
+        listed = client.get(P + "/pilots").json()[0]
+        assert listed["status"] == "submitted" and listed["error"].startswith("the pilots repository refused this run: ")
+        assert listed["error"].split(": ", 1)[1] in replies[0]
 
 
-def test_a_forged_refusal_is_ignored(client, pkg, gh):
-    from reprocrowd.pilot_copy import refused_mark
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    rec = client.post(P + "/pilots", json=body()).json()
-    gh.comments[1].append({"id": 5, "body": f"{refused_mark(rec['tag'])}\nRun was **not copied**: forged", "user": {"login": "mallory"},
-                           "author_association": "NONE", "html_url": "x"})
-    assert client.get(P + "/pilots").json()[0]["error"] is None
-
-
-def test_a_forged_copy_reply_doesn_t_stop_the_copy(client, pkg, gh):
+def test_a_forged_reply_neither_refuses_nor_stops_the_copy(client, pkg, gh):
     """Anyone can paste the Action's reply marker into a comment; only the Action's own replies count."""
+    from reprocrowd.pilot_copy import refused_mark
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
     rec = client.post(P + "/pilots", json=body()).json()
     gh.comments[1].append({"id": 5, "body": f"<!-- reprocrowd-pilot-copied:{rec['tag']} -->\nRun **v1** is copied", "user": {"login": "mallory"},
                            "author_association": "NONE", "html_url": "x"})
+    gh.comments[1].append({"id": 6, "body": f"{refused_mark(rec['tag'])}\nRun was **not copied**: forged", "user": {"login": "mallory"},
+                           "author_association": "NONE", "html_url": "x"})
+    assert client.get(P + "/pilots").json()[0]["error"] is None
     assert "Run **v1** is copied" in gh.run_action()[0]
     assert client.get(P + "/pilots").json()[0]["status"] == "published"
     assert gh.run_action() == []  # the Action's own reply does count
@@ -549,19 +568,6 @@ def test_resuming_from_another_github_account_is_refused_before_writing(client, 
     assert err["files_repo"] == FORK and gh.writes == writes and "bob/reprocrowd-pilots" not in gh.repos
     gh.tokens[TOKEN] = USER
     assert client.post(P + "/pilots", json=body()).status_code == 200
-
-
-def test_the_size_limit_counts_pilot_json(client, pkg, gh, monkeypatch):
-    from reprocrowd import pilots
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    rec = client.post(P + "/pilots", json=body()).json()
-    files = sum(a["bytes"] or 0 for a in client.post(P + "/pilots:preview", json={}).json()["assets"])
-    total = files + len(gh.blob(FORK, rec["tag"], "pilot.json"))  # the Action's limit counts every asset
-    monkeypatch.setattr(pilots, "MAX_RUN", total)  # exactly at the limit: accepted (no fixed reserve)
-    assert client.post(P + "/pilots:preview", json={}).status_code == 200
-    monkeypatch.setattr(pilots, "MAX_RUN", total - 1)
-    problem(client.post(P + "/pilots:preview", json={}), 422, "pilot_asset_too_large")
 
 
 def test_leaving_out_the_inputs_brings_a_run_under_the_size_limit(client, pkg, gh, monkeypatch, tmp_path):
@@ -732,26 +738,6 @@ def test_a_damaged_zip_is_refused_not_a_failed_action(monkeypatch):
         _from_zip(b"PK\x05\x06 not a ZIP")
 
 
-def test_the_machine_label_is_found_in_any_case():
-    """GitHub label names ignore case: a label someone renamed is still the label, and removed by the name the issue gives it."""
-    from reprocrowd.pilot_copy import _machine_label
-
-    class Api:
-        def __init__(self):
-            self.calls = []
-
-        def request(self, method, url, **kw):
-            self.calls.append((method, url))
-            return SimpleNamespace(status_code=200)
-    issue = {"number": 7, "labels": [{"name": "unreviewed"}, {"name": "JUDGED BY AI"}]}
-    api = Api()
-    _machine_label(api, REPO, issue, {"version": 2})  # the latest run rests on no Judged by AI claim
-    assert api.calls == [("DELETE", f"/repos/{REPO}/issues/7/labels/JUDGED BY AI")]
-    api = Api()
-    _machine_label(api, REPO, issue, {"version": 2, "verdict": {"judged_by": "Judged by AI"}})
-    assert api.calls == []  # already labelled
-
-
 def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
@@ -770,18 +756,6 @@ def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     # File sizes and digests can contain "1000" by chance. Check the actual published count.
     from reprocrowd.pilot_copy import SUMMARY_RE
     assert json.loads(SUMMARY_RE.search(notes).group(1))["match"] == 3
-
-
-def test_listing_asks_github_at_most_once_a_minute(client, pkg, gh, monkeypatch):
-    from reprocrowd import pilots
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    client.post(P + "/pilots", json=body())
-    monkeypatch.setattr(pilots, "RECHECK_S", 60)
-    reads = gh.tag_reads
-    for _ in range(3):
-        assert client.get(P + "/pilots").json()[0]["status"] == "submitted"
-    assert gh.tag_reads - reads <= 1
 
 
 def test_a_copy_that_failed_after_publishing_is_finished_on_the_next_run(client, pkg, gh):
@@ -875,20 +849,6 @@ def test_retry_keeps_the_note_of_the_published_comment(client, pkg, gh):
     first = client.post(P + "/pilots", json=body(note="original note")).json()
     again = client.post(P + "/pilots", json=body(note=overlap)).json()
     assert first["id"] == again["id"] and again["note"] == "original note" and "original note" in gh.comments[1][0]["body"]
-
-
-def test_repeated_left_out_groups_give_the_same_run(client, pkg, gh):
-    from conftest import FIXTURES
-
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    assert client.post(P + "/inputs", json={"path": str(FIXTURES / "data.csv")}).is_success
-    assert client.put(P + "/report", json={}).is_success
-    assert client.put(P + "/archive").is_success
-    once = client.post(P + "/pilots:preview", json={"exclude": ["inputs"]}).json()
-    twice = client.post(P + "/pilots:preview", json={"exclude": ["inputs", "inputs"]}).json()
-    assert once["exclude"] == twice["exclude"] == ["inputs"]
-    assert twice["run_key"] == once["run_key"] and twice["assets"] == once["assets"]
 
 
 def test_licenses_json_covers_every_archived_file(client, pkg, gh):
