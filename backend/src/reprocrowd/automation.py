@@ -22,7 +22,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, same_results, scripts, step_settings
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, same_results, scripts, step_settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .package import Package, atomic_write, dump_json
@@ -385,6 +385,20 @@ class _Pass:
                 self.state.warnings.append(f"The numbers that report the same result were not linked: {e.message}")
         self.check_cancel()
 
+    def main_claims(self) -> None:
+        """Find the paper's main claims, once, when the targets are settled: people and the report see which numbers matter most. Nothing
+        in the workflow reads them, so it goes on without them if the search fails."""
+        try:
+            found = main_claims.load(self.pkg)
+            if found.search is None or found.stale:
+                main_claims.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
+        except ApiError as e:
+            if e.code == "llm_call_cancelled":
+                raise
+            if e.code != "no_cited_targets":
+                self.state.warnings.append(f"The search for the paper's main claims failed: {e.message}")
+        self.check_cancel()
+
     def open_settings(self) -> None:
         """Find what the paper leaves open in the steps, once, so that the agent can name what it assumes about each. The workflow goes on
         without that if the search fails."""
@@ -663,6 +677,7 @@ class _Pass:
             self.stage("review")
             self.review()
             self.items("actions")
+        self.main_claims()
         tpl = self.script()
         self.code(tpl)
         # A stop before launching the correction keeps the original run and its diagnostics.
@@ -908,6 +923,7 @@ class _Pass:
         self.items("targets")
         self.stage("review")
         self.review()
+        self.main_claims()
         self.stage("setup")
         try:
             spec = original_code.load_spec(self.pkg)

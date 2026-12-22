@@ -200,6 +200,7 @@ Versions follow shapes. `backend/schemas/frozen/<name>/<version>.schema.json` ke
 - **Same results.** An estimate linked as the same result as a direct one is listed too, marked with the one it was reached `through`, because such a link can be wrong.
 - **A person's decisions.** A person can add, correct, remove and restore claims (`rc main-claims add|correct|remove|restore`, `…/main-claims/items`). These are kept apart from the model's answer. After a new search each stands for the most similar claim that shares a sentence with it.
 - **Changed targets.** The search records a hash of each target. The model's links to a target that changed since aren't used, and the result is `stale`.
+- **In the automated workflow.** The search runs in both tracks once the targets are settled, unless there is one already that isn't stale. If it fails, the workflow warns and goes on without it.
 - **Report.** The report lists the claims with the status that the comparison gives to each supporting number, or the verdict for original code. It draws no conclusion about a claim as a whole. If the claims change after the report was written, archiving asks for a new report.
 - **Advisory and blinded.** No comparison, verdict, badge or attestation reads the claims. They state results in words, so no planning or coding prompt contains them, and `main_claims.json` is hidden from the coding agent. It is a local file and not archived. The call is in `llm-calls/` with the task `targets`.
 
