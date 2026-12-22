@@ -376,6 +376,8 @@ class _Pass:
     def same_results(self) -> None:
         """Link the numbers that report the same result, so that the plan and the code compute it once. The workflow goes on without
         links if that fails."""
+        if not self.state.options.link_same_results:
+            return
         try:
             same_results.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
         except ApiError as e:
@@ -388,6 +390,8 @@ class _Pass:
     def main_claims(self) -> None:
         """Find the paper's main claims, once, when the targets are settled: people and the report see which numbers matter most. Nothing
         in the workflow reads them, so it goes on without them if the search fails."""
+        if not self.state.options.find_main_claims:
+            return
         try:
             found = main_claims.load(self.pkg)
             if found.search is None or found.stale:
@@ -402,6 +406,8 @@ class _Pass:
     def open_settings(self) -> None:
         """Find what the paper leaves open in the steps, once, so that the agent can name what it assumes about each. The workflow goes on
         without that if the search fails."""
+        if not self.state.options.find_step_settings:
+            return
         try:
             found = step_settings.load(self.pkg)
             if found.search is None or found.stale:
