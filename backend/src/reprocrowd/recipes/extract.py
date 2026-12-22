@@ -5,7 +5,8 @@ keeps it in a folder of its own.
 What is checked here needs only the document: the answer is JSON that the recipe's adapter can read, each item has the shape of
 the task's item, and each cites only passages the prompt showed. Where a recipe groups items into bundles, each bundle is checked
 the same way, and its key, parent and items must fit together in the answer; a bundle that doesn't is rejected with everything in it
-and below it. What needs a package (item IDs, bundles, inputs, other targets,
+and below it. When a large paper is read in chunks, each chunk's bundle keys get its prefix (``C2.B1``), and a finding split between
+two chunks stays two bundles. What needs a package (item IDs, bundles, inputs, other targets,
 an action's dependencies) is checked when the items are saved to one.
 """
 from __future__ import annotations
@@ -31,6 +32,7 @@ from ..schemas.common import LlmCall
 from ..schemas.curation import ActionLlmItem, BundledTargetLlmItem, BundleLlmItem, Rejected, TargetLlmItem
 from ..schemas.document import Document, ref_kind
 from . import Recipe, Task
+from .adapters import Converted
 
 #: The shape of one item of each task, whatever the answer format of the recipe.
 ITEMS: dict[Task, type[BaseModel]] = {"targets": TargetLlmItem, "actions": ActionLlmItem}
@@ -68,7 +70,7 @@ class ChunkExtracted:
 class Extracted:
     recipe: Recipe
     call: LlmCall  # the model's answer is in call.output; the call's files are in llm-calls/<call.id>/
-    answer: Any  # the JSON read from the answer
+    answer: Any  # the JSON read from the answer; for a paper read in chunks, one put together from theirs (``chunks`` has the calls)
     candidates: list[Candidate]  # in the answer's order
     #: The bundles the candidates are in (as BundleLlmItem), in the answer's order; empty when the recipe doesn't group items.
     bundles: list[Candidate] = field(default_factory=list)
@@ -254,7 +256,8 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
 
 def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, scope: Scope = Scope(),
                     instructions: str = "", template: str | None = None, context: Mapping[str, str] | None = None,
-                    profile: str | None = None, model: str | None = None, cancel: Any = None) -> Extracted:
+                    profile: str | None = None, model: str | None = None, cancel: Any = None, key_prefix: str = "") -> Extracted:
+    """One call. ``key_prefix`` goes before the bundle keys of its answer, which are unique in that answer only."""
     text, supplied = prompt(recipe, doc, scope, instructions=instructions, template=template, context=context)
     shown_scope = effective_scope(doc, scope, exclude_backmatter=True, supplied=supplied)
     common = {"profile_name": profile, "instructions": instructions, "recipe": recipe.use(template), "schema": recipe.schema,
@@ -276,6 +279,9 @@ def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package 
     resolve_tables = bool(getattr(recipe.adapter, "RESOLVE_TABLE_ROWS", False))
     if found.bundles is None:
         return Extracted(recipe, call, answer, [_candidate(recipe.task, raw, name, index, supplied, resolve_tables=resolve_tables) for raw in found.items], scope=shown_scope)
+    if key_prefix:
+        found = Converted([_prefixed(raw, key_prefix, "bundle") for raw in found.items],
+                          [_prefixed(raw, key_prefix, "key", "parent") for raw in found.bundles])
     bundles = _bundles(found.bundles, name, index, supplied)
     by_key = {c.item.key: c for c in bundles if c.item is not None}
     unreadable = {c.raw["key"] for c in bundles if c.item is None and isinstance(c.raw, dict) and isinstance(c.raw.get("key"), str)}
@@ -291,6 +297,17 @@ def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package 
     return Extracted(recipe, call, answer, items, bundles, scope=shown_scope)
 
 
+def _chunk_prefix(number: int) -> str:
+    return f"C{number}."
+
+
+def _prefixed(raw: Any, prefix: str, *fields: str) -> Any:
+    """``raw`` with ``prefix`` before the bundle keys in ``fields``; anything that isn't a key is left for validation to refuse."""
+    if not isinstance(raw, dict):
+        return raw
+    return raw | {k: prefix + raw[k] for k in fields if isinstance(raw.get(k), str) and raw[k]}
+
+
 def _norm_text(text: str | None) -> str:
     return " ".join((text or "").strip().lower().split())
 
@@ -302,6 +319,63 @@ def _dedup_key(item: TargetLlmItem) -> tuple[Any, ...]:
         return (item.type, typed or refs)
     expected = _norm_text(item.expected) if isinstance(item.expected, str) else str(item.expected)
     return (item.type, _norm_text(item.description), _norm_text(item.unit), expected, item.comparator, refs)
+
+
+def _joined(answers: list[dict[str, Any]]) -> dict[str, list[Any]]:
+    """The answers of a paper's chunks as one answer in their recipe's format, with each chunk's prefix on its bundle keys. Nothing
+    is left out: what two chunks report is in it twice."""
+    out: dict[str, list[Any]] = {}
+    for k, answer in enumerate(answers, 1):
+        for name, found in answer.items():
+            if isinstance(found, list):
+                out.setdefault(name, []).extend(_prefixed(raw, _chunk_prefix(k), "key", "parent", "bundle") for raw in found)
+    return out
+
+
+def _tree_keys(res: Extracted) -> dict[str, tuple[Any, ...]]:
+    """For each accepted bundle, by key: what the outermost bundle around it holds, apart from the keys. Equal for bundles of two
+    chunks only when the whole finding is repeated: the same descriptions, values, roles, tables and figures, nested the
+    same way."""
+    bundles = {c.item.key: c.item for c in res.bundles if not c.errors}
+    inside: dict[str, list[Any]] = {k: [] for k in bundles}
+    for c in res.candidates:
+        if c.item is not None and not c.errors and getattr(c.item, "bundle", None) in inside:
+            inside[c.item.bundle].append((_dedup_key(c.item), c.item.role))
+    below: dict[str, list[str]] = {k: [] for k in bundles}
+    for b in bundles.values():
+        if b.parent is not None:
+            below[b.parent].append(b.key)
+
+    def content(key: str) -> tuple[Any, ...]:
+        # repr: the parts mix types (None and text), which don't sort
+        return (_norm_text(bundles[key].description), tuple(sorted(map(repr, inside[key]))), tuple(sorted(repr(content(k)) for k in below[key])))
+
+    def outermost(key: str) -> str:
+        while (parent := bundles[key].parent) is not None:
+            key = parent
+        return key
+
+    return {k: content(outermost(k)) for k in bundles}
+
+
+def _without_emptied(res: Extracted, kept: list[Candidate], dropped: list[Candidate]) -> list[Candidate]:
+    """The bundles of a chunk, except those left with nothing in or below them because all of it repeated another chunk."""
+    parents = {c.item.key: c.item.parent for c in res.bundles if not c.errors}
+
+    def around(items: list[Candidate]) -> set[str]:
+        out: set[str] = set()
+        for c in items:
+            key = getattr(c.item, "bundle", None)
+            while key in parents and key not in out:
+                out.add(key)
+                key = parents[key]
+        return out
+
+    emptied = around(dropped) - around(kept)
+    # A bundle that was empty in the answer goes with the emptied bundle it is in: its parent has to be there.
+    while more := {k for k, p in parents.items() if p in emptied and k not in emptied}:
+        emptied |= more
+    return [c for c in res.bundles if c.errors or c.item.key not in emptied]
 
 
 def _is_cancel_error(exc: BaseException) -> bool:
@@ -318,7 +392,8 @@ def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scop
 
     def run_chunk(idx: int, chunk_scope: Scope) -> tuple[int, Extracted]:
         return idx, _extract_single(recipe, doc, name, calls=calls, scope=chunk_scope, instructions=instructions,
-                                    template=None, context=context, profile=profile, model=model, cancel=combined)
+                                    template=None, context=context, profile=profile, model=model, cancel=combined,
+                                    key_prefix=_chunk_prefix(idx + 1))
 
     with ThreadPoolExecutor(max_workers=min(CHUNK_MAX_WORKERS, len(scopes))) as pool:
         futures = {pool.submit(copy_context().run, run_chunk, i, sc): i for i, sc in enumerate(scopes)}
@@ -348,17 +423,28 @@ def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scop
             else:
                 rejected_by_chunk[chunk_idx].append(c)
     valid.sort(key=lambda pair: pair[0])
-    # Deduplicate only across different chunks; never collapse distinct items extracted within the same chunk.
-    seen_chunk: dict[tuple[Any, ...], int] = {}
-    merged: list[Candidate] = []
-    kept_by_chunk: list[list[Candidate]] = [[] for _ in completed]
+    # Deduplicate only across different chunks; never collapse distinct items extracted within the same chunk. What is in a bundle
+    # is dropped only with its whole finding, so that no bundle loses some of its values. A table or figure is one target
+    # wherever it was read; of its copies, one that belongs to a finding is kept over one that stands on its own.
+    trees = [_tree_keys(res) for res in completed]
+
+    def identity(chunk_idx: int, item: TargetLlmItem) -> tuple[Any, ...]:
+        key, bundle = _dedup_key(item), getattr(item, "bundle", None)
+        return key if bundle is None or item.type in ("table", "figure") else (key, item.role, trees[chunk_idx][bundle])
+
+    source: dict[tuple[Any, ...], tuple[int, bool]] = {}  # the chunk each item is kept from, and whether it is in a bundle there
     for _, chunk_idx, c in valid:
         assert isinstance(c.item, TargetLlmItem)
-        key = _dedup_key(c.item)
-        first_chunk = seen_chunk.get(key)
-        if first_chunk is not None and first_chunk != chunk_idx:
+        key, grouped = identity(chunk_idx, c.item), getattr(c.item, "bundle", None) is not None
+        if key not in source or (grouped and not source[key][1]):
+            source[key] = (chunk_idx, grouped)
+    merged: list[Candidate] = []
+    kept_by_chunk: list[list[Candidate]] = [[] for _ in completed]
+    dropped_by_chunk: list[list[Candidate]] = [[] for _ in completed]
+    for _, chunk_idx, c in valid:
+        if source[identity(chunk_idx, c.item)][0] != chunk_idx:
+            dropped_by_chunk[chunk_idx].append(c)
             continue
-        seen_chunk.setdefault(key, chunk_idx)
         merged.append(c)
         kept_by_chunk[chunk_idx].append(c)
     for rej in rejected_by_chunk:
@@ -369,12 +455,13 @@ def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scop
             scope=scopes[chunk_idx],
             call=res.call,
             candidates=kept_by_chunk[chunk_idx] + rejected_by_chunk[chunk_idx],
-            bundles=res.bundles,
+            bundles=_without_emptied(res, kept_by_chunk[chunk_idx] + rejected_by_chunk[chunk_idx], dropped_by_chunk[chunk_idx]),
         )
         for chunk_idx, res in enumerate(completed)
     )
-    answer = {"targets": [c.raw for c in merged]}
-    return Extracted(recipe, completed[0].call, answer, merged, chunks=chunks)
+    bundles = [c for ch in chunks for c in ch.bundles]
+    answer = _joined([res.answer for res in completed]) if bundles else {"targets": [c.raw for c in merged]}
+    return Extracted(recipe, completed[0].call, answer, merged, bundles, chunks=chunks)
 
 
 def _resolve_table_rows(raw: Any, index: Mapping[str, tuple[str, object]]) -> Any:

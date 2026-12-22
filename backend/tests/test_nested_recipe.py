@@ -7,6 +7,8 @@ Table 1 in B1.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +17,7 @@ from reprocrowd.curation import Curation
 from reprocrowd.recipes import extract
 from reprocrowd.recipes.adapters import nested_targets
 from test_automation import client, new_package  # noqa: F401  (client is a fixture)
+from test_fast_targets import _large_doc, _make_call
 from test_library import _no_user_file, ready, settings, ws  # noqa: F401  (fixtures)
 
 NESTED = recipes.RECIPES["targets/coastal-island"]
@@ -237,3 +240,88 @@ def test_what_is_in_a_bundle_without_a_key_or_with_a_bad_shape_is_rejected_with_
     result = ws.extract(pkg.path / extraction.path, tmp_path / "experiment", recipe="targets/coastal-island")
     assert result.items == [] and all(c.item is None for c in result.bundles)
     assert [c.errors for c in result.candidates] == [["bundle: no bundle 'bundle 1 (no key)' in the answer"], ["bundle: bundle 'B2' was rejected"]]
+
+
+# ---------- large papers, read in chunks ----------
+
+
+def _nested_in_chunks(answer):
+    return nested_targets.convert(answer)
+
+
+_nested_in_chunks.CHUNKED = _nested_in_chunks.RESOLVE_TABLE_ROWS = True
+CHUNKED = replace(NESTED, codename="nested-in-chunks", adapter=_nested_in_chunks)
+
+
+@pytest.fixture
+def in_chunks(tmp_path, monkeypatch):
+    """Extract from a paper of five sections with a fake model that answers each chunk with ``answers[section]``, for the first of
+    ``answers`` that is a section of the chunk."""
+    doc = _large_doc(with_backmatter=False)
+
+    def run(answers):
+        def fake(root, task, prompt, *, profile_name, recipe=None, model=None, **_):
+            out = next((a for section, a in answers.items() if f"[{section}.p1.s1]" in prompt), {"bundles": []})
+            return _make_call(Path(root), task, prompt, json.dumps(out), profile_name=profile_name, recipe=recipe, model=model)
+
+        monkeypatch.setattr(llm, "run_outside", fake)
+        return extract.extract(CHUNKED, doc, "ex-large", calls=tmp_path)
+
+    scopes = extract.chunk_scopes(doc)
+    assert [sc.sections[0] for sc in scopes[:2]] == ["sec1", "sec2"] and len(scopes) >= 3
+    return run
+
+
+def grouped(result):
+    """What each bundle of a merged result directly holds."""
+    return {c.item.key: [i.expected if i.type == "number" else i.type for i in result.items if i.bundle == c.item.key]
+            for c in result.bundles if not c.errors}
+
+
+def test_bundles_of_chunks_get_keys_of_their_own(in_chunks):
+    first = {"bundles": [bundle("B1", numbers=[point("11.25")], refs=["sec1.p1.s1"]),
+                         bundle("B2", "B1", numbers=[point("11.25")], refs=["sec1.p1.s2"])]}
+    second = {"bundles": [bundle("B1", numbers=[point("12.25")], refs=["sec2.p1.s1"]),
+                          bundle("B2", "B9", numbers=[point("7")], refs=["sec2.p1.s1"])]}
+    result = in_chunks({"sec1": first, "sec2": second})
+    assert grouped(result) == {"C1.B1": ["11.25"], "C1.B2": ["11.25"], "C2.B1": ["12.25"]}
+    assert result.bundles[1].item.parent == "C1.B1"
+    assert [(r.item.get("key"), r.errors) for r in result.rejected] == [
+        ("C2.B2", ["parent: no bundle 'C2.B9' in the answer"]), (None, ["bundle: bundle 'C2.B2' was rejected"])]
+    # The answer is in the recipe's own format, numbers inside their bundles.
+    assert [(b["key"], b["parent"], b["numbers"][0]["expected"]) for b in result.answer["bundles"]] == [
+        ("C1.B1", None, "11.25"), ("C1.B2", "C1.B1", "11.25"), ("C2.B1", None, "12.25"), ("C2.B2", "C2.B9", "7")]
+    assert [b.item.key for ch in result.chunks for b in ch.bundles] == [b.item.key for b in result.bundles]
+
+
+def test_a_finding_repeated_in_another_chunk_is_dropped_only_as_a_whole(in_chunks):
+    interval = [{"role": "interval_lower", "expected": "10"}, {"role": "interval_upper", "expected": "15"}]
+    table1 = {"refs": ["tab1.s1"]}
+    group = bundle("B2", "B1", numbers=[point("12.34")], **table1)
+    whole = {"bundles": [bundle("B1", numbers=[point("3.33")], **table1), group]}
+    result = in_chunks({"sec1": {"bundles": []}, "sec2": whole, "sec3": whole})
+    assert grouped(result) == {"C2.B1": ["3.33"], "C2.B2": ["12.34"]} and result.rejected == []
+
+    # The same estimate with its interval, or above another group, is not the same finding: each keeps all its values.
+    more = {"bundles": [bundle("B1", numbers=[point("3.33"), *interval], **table1), group]}
+    result = in_chunks({"sec1": {"bundles": []}, "sec2": whole, "sec3": more})
+    assert grouped(result) == {"C2.B1": ["3.33"], "C2.B2": ["12.34"], "C3.B1": ["3.33", "10", "15"], "C3.B2": ["12.34"]}
+    other = {"bundles": [whole["bundles"][0], bundle("B2", "B1", numbers=[point("15.67")], **table1)]}
+    result = in_chunks({"sec1": {"bundles": []}, "sec2": whole, "sec3": other})
+    assert grouped(result) == {"C2.B1": ["3.33"], "C2.B2": ["12.34"], "C3.B1": ["3.33"], "C3.B2": ["15.67"]}
+
+
+def test_a_table_read_in_two_chunks_stays_with_its_finding(in_chunks):
+    table = {"description": "Summary", "expected": [["a"]], "refs": ["tab1"]}
+    alone = {"bundles": [], "tables": [table]}
+    holds_it = {"bundles": [bundle("B1", refs=["tab1"]), bundle("B2", "B1", numbers=[point("9")], refs=["tab1.s1"])],
+                "tables": [table | {"bundle": "B1"}]}
+    result = in_chunks({"sec1": {"bundles": []}, "sec2": alone, "sec3": holds_it})
+    assert grouped(result) == {"C3.B1": ["table"], "C3.B2": ["9"]} and len(result.items) == 2
+    assert next(i for i in result.items if i.type == "table").expected[1] == ["Control", "12.34", "2.10"]  # the paper's rows
+
+    # A bundle whose table was read with another finding before goes with it, silently; one that never held anything stays, so that
+    # saving reports it.
+    only_it = {"bundles": [bundle("B1", refs=["tab1"]), bundle("B2", refs=["sec3.p1.s1"])], "tables": [table | {"bundle": "B1"}]}
+    result = in_chunks({"sec1": {"bundles": []}, "sec2": holds_it, "sec3": only_it})
+    assert [b.item.key for b in result.bundles] == ["C2.B1", "C2.B2", "C3.B2"]
