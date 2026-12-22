@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import hashlib
 import json
+import sys
 
 import jsonschema
 
@@ -36,6 +37,18 @@ def test_claude_isolate_argv_blocks_user_customizations_and_session_persistence(
     # Non-print Claude commands do not get --no-session-persistence (which is --print only).
     interactive = isolate_argv(["claude", "--model", "claude-opus-5-5"])
     assert "--safe-mode" in interactive and "--no-session-persistence" not in interactive
+
+
+def test_no_model_process_can_consult_the_users_advisor_model(tmp_path):
+    """--safe-mode keeps the advisorModel of the user's settings: a second model that costs a minute per job and is in no record."""
+    from reprocrowd import config, jobs
+    script = tmp_path / "claude"
+    script.write_text(f"#!{sys.executable}\nimport os, sys\nsys.stdin.read()\nprint(os.environ.get('CLAUDE_CODE_DISABLE_ADVISOR_TOOL'))\n")
+    script.chmod(0o755)
+    profile = config.LlmProfile(argv=[str(script), "-p", "--model", "{model}", "--effort", "{effort}"], model="m", effort="low")
+    with config.using(config.Settings(llm_default_profile="p", llm_profiles={"p": profile})):
+        call = llm.run_outside(tmp_path, "interpretation", "hello", profile_name=None, instructions="", template="default")
+    assert call.output.strip() == "1" and jobs.job_env()["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] == "1"
 
 
 def test_codex_isolate_argv_disables_project_docs_and_sets_approval_policy_never():
