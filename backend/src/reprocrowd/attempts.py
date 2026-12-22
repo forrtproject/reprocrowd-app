@@ -470,8 +470,8 @@ def summarize(pkg: Package, f: AttemptsFile | None = None, descriptions: dict[st
                     kind = "unchanged"
                 changed_in = None
                 if kind != "unchanged":  # the earliest attempt since which the change held without a break
-                    def holds(status: str | None) -> bool:  # for a gain or loss, which kind of match or miss it was makes no difference
-                        return (status in MATCHING) == (b_st in MATCHING) if kind in ("gained", "lost") else status == b_st
+                    def holds(status: str | None) -> bool:  # which kind of match or miss it was makes no difference, nor any status to a change of scope
+                        return kind in ("added", "removed") or (status in MATCHING) == (b_st in MATCHING)
 
                     for a in reversed(scored[1:]):
                         if not holds(a.outcome.statuses.get(t)) or (t in a.outcome.targets) != (t in latest_ids):
