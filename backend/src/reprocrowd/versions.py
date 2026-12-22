@@ -291,13 +291,14 @@ def _check_file(name: str, root: Path, rel: str, root_resolved: Path | None = No
 
 def _stored_files(root: Path, manifest: Any) -> list[tuple[str, str]]:
     """(schema name, path) of every stored file with a version: the resources the manifest gives a schema, and the local-only
-    records it doesn't list (repairs.json, job records, model call records)."""
+    records it doesn't list (repairs.json, same_results.json, job records, model call records)."""
     by_schema = {schema_path(n): n for n, e in SCHEMAS.items() if e.kind == "package"}
     out: dict[str, str] = {}
     for r in manifest.get("resources") or [] if isinstance(manifest, dict) else []:
         if isinstance(r, dict) and isinstance(r.get("path"), str) and (name := by_schema.get(r.get("jsonSchema"))):
             out[r["path"]] = name
     out.setdefault("repairs.json", "repairs")
+    out.setdefault("same_results.json", "same-results")
     jobs = root / "jobs"
     if not jobs.is_symlink() and jobs.is_dir():
         for f in jobs.glob("*.json"):

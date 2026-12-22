@@ -499,6 +499,46 @@ def curation_commands(kind: str) -> typer.Typer:
 app.add_typer(curation_commands("targets"), name="target")
 app.add_typer(curation_commands("actions"), name="action")
 
+sr = typer.Typer(help="Which printed numbers report the same result, in the text and in tables. Name them by key: T001, 'T006[3,1]' for a table "
+                      "cell (row and column counted from 0), 'T006[3,1]#1' for the second number in it. Quote keys with brackets.", no_args_is_help=True)
+app.add_typer(sr, name="same-results")
+_OTHERS = typer.Option([], "--from", help="only separate the keys from this number, repeatable")
+
+
+def _decide(pkg: str, action: str, keys: list[str], others: list[str]) -> None:
+    out(call("POST", f"/packages/{pkg}/same-results/decisions", {"action": action, "members": keys, "others": others}))
+
+
+@sr.command("show")
+def same_results_show(pkg: str):
+    """The linked and uncertain numbers, and whether their values agree."""
+    out(call("GET", f"/packages/{pkg}/same-results"))
+
+
+@sr.command("find")
+def same_results_find(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                      model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Ask a model, with every value hidden from it. Keeps what you linked or separated."""
+    out(call("POST", f"/packages/{pkg}/same-results", {"llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+
+
+@sr.command("link")
+def same_results_link(pkg: str, keys: list[str]):
+    """These numbers all report the same result."""
+    _decide(pkg, "same", keys, [])
+
+
+@sr.command("separate")
+def same_results_separate(pkg: str, keys: list[str], others: list[str] = _OTHERS):
+    """These numbers report different results."""
+    _decide(pkg, "different", keys, others)
+
+
+@sr.command("undo")
+def same_results_undo(pkg: str, keys: list[str], others: list[str] = _OTHERS):
+    """Forget what you decided between these numbers; the last search counts again."""
+    _decide(pkg, "undo", keys, others)
+
 
 # ---------- script ----------
 

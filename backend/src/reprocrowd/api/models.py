@@ -949,6 +949,21 @@ class PilotPreview(BaseModel):
     existing: dict[str, Any] | None = Field(description="the local record if this run key was submitted before")
 
 
+# ---------- same results ----------
+
+
+class SameResultsFind(Req):
+    llm_profile: str | None = Field(default=None, description="LLM profile, by default the default one")
+    llm_model: str | None = Field(default=None, description="override the profile's model")
+
+
+class SameResultsDecision(Req):
+    action: Literal["same", "different", "undo"] = Field(description="same: all members report one result. different: no member reports the same result as any of "
+                                                                     "the others (without others: as another member). undo: forget what was decided between them")
+    members: list[str] = Field(description="numbers by key: T001, T006[3,1] for a table cell (row and column counted from 0), T006[3,1]#1 for the second number in it")
+    others: list[str] = Field(default_factory=list, description="numbers by key, for different and undo")
+
+
 # ---------- figure comparisons and crops ----------
 
 
