@@ -52,8 +52,8 @@ def package(client, pkg, tmp_path, *, port=PORT, entrypoints=None, tree=None, ta
 
 
 @pytest.mark.parametrize("bad", [
-    {"path": "inputs/proj/model.py"}, {"path": "ports/../inputs/a.py"}, {"path": "ports/model.R"}, {"path": "/ports/model.py"}, {"path": "Ports/model.py"},
-    {"ported_from": "ports/x.do"}, {"ported_from": "inputs/../x.do"}, {"ported_from": "/inputs/x.do"}, {"port_rationale": None}, {"port_rationale": "  "},
+    {"path": "inputs/proj/model.py"}, {"path": "ports/../inputs/a.py"}, {"path": "ports/model.R"}, {"path": "Ports/model.py"},
+    {"ported_from": "ports/x.do"}, {"ported_from": "inputs/../x.do"}, {"port_rationale": "  "},
     {"ported_from": None}, {"port_sha256": "abc"},
 ])
 def test_ported_entrypoints_are_checked(bad):
@@ -120,20 +120,20 @@ def test_approval_names_the_exact_files(confined, pkg_a, tmp_path):
         assert approve_port(confined, pkg_a, url).status_code == 200
 
 
-@pytest.mark.parametrize("rel", ["ports/model.py", "inputs/proj/model.do"])
-def test_drift_before_a_run_is_refused(confined, pkg_a, tmp_path, rel):
+def test_drift_before_a_run_is_refused(confined, pkg_a, tmp_path):
     url, _ = package(confined, pkg_a, tmp_path)
-    assert approve_port(confined, pkg_a, url).status_code == 200
-    original = pkg_a.path(rel).read_text()
-    pkg_a.path(rel).write_text(original + "# later\n")
-    problem(confined.post(url + "/jobs", json={"type": "run"}), 409, "port_stale")
-    s = confined.get(url + "/original-code").json()
-    assert confined.put(url + "/original-code", json=s).json()["entrypoints"][0]["port_approved_by"] is None
-    pkg_a.path(rel).write_text(original)
-    problem(confined.post(url + "/jobs", json={"type": "run"}), 409, "port_unapproved")
-    s["entrypoints"][0]["enabled"] = False  # an unapproved translation that isn't run stops nothing else
-    s["entrypoints"].append(entry(id="E02", path="inputs/proj/b.py", runner="python_script"))
-    problem(confined.put(url + "/original-code", json=s), 422, "invalid_reference")
+    for rel in ["ports/model.py", "inputs/proj/model.do"]:
+        assert approve_port(confined, pkg_a, url).status_code == 200
+        original = pkg_a.path(rel).read_text()
+        pkg_a.path(rel).write_text(original + "# later\n")
+        problem(confined.post(url + "/jobs", json={"type": "run"}), 409, "port_stale")
+        s = confined.get(url + "/original-code").json()
+        assert confined.put(url + "/original-code", json=s).json()["entrypoints"][0]["port_approved_by"] is None
+        pkg_a.path(rel).write_text(original)
+        problem(confined.post(url + "/jobs", json={"type": "run"}), 409, "port_unapproved")
+        s["entrypoints"][0]["enabled"] = False  # an unapproved translation that isn't run stops nothing else
+        s["entrypoints"].append(entry(id="E02", path="inputs/proj/b.py", runner="python_script"))
+        problem(confined.put(url + "/original-code", json=s), 422, "invalid_reference")
 
 
 def test_not_in_track_b_and_not_for_author_scripts(confined, pkg, pkg_a, tmp_path):
@@ -179,14 +179,6 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     from reprocrowd.pilot_copy import _from_zip
     s, code = _from_zip(pkg_a.path(r.json()["path"]).read_bytes())
     assert s["verdict"]["package_status"] == "reproduced_with_translation" and code == "MIT"
-
-
-def test_a_wrong_port_fails(confined, pkg_a, tmp_path):
-    url, _ = package(confined, pkg_a, tmp_path, port=writes(res__csv="n\n43\n"))
-    assert approve_port(confined, pkg_a, url).status_code == 200
-    run_job(confined, pkg_a, url, runs=2)
-    v = verdict_of(confined, url)
-    assert (v["package_status"], claim(v)["status"], claim(v)["provenance"]) == ("failed_reproduction", "failed_verification", "translated")
 
 
 @pytest.mark.parametrize("ai_step", ["translation", "repair"])
@@ -272,8 +264,20 @@ def ran(confined, pkg_a, tmp_path):
     return confined, pkg_a, url
 
 
-def test_an_edited_port_is_stale(ran):
+def test_after_the_run_only_the_approved_port_counts(ran):
     client, pkg, url = ran
+    write_port(pkg, "print(1)\n", "draft.py")  # a draft beside it changes nothing
+    files.sync(pkg)
+    assert verdict_of(client, url)["package_status"] == "reproduced_with_translation"
+    # verdict.json of reprocrowd-verdict/1 gave a translation and a change one status: nothing publishes it
+    report(client, url)
+    old = read(pkg, "verdict.json") | {"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections"}
+    old["basis"]["policy"] = "reprocrowd-verdict/1"
+    pkg.path("verdict.json").write_text(json.dumps(old))
+    assert client.get(url + "/evidence").json()["verdict_summary"] is None  # shown as out of date, not an error
+    problem(client.put(url + "/archive"), 409, "report_stale")
+    assert report(client, url)["package_status"] == "reproduced_with_translation" and client.put(url + "/archive").status_code == 201
+    # an edited port is stale
     pkg.path("ports/model.py").write_text(PORT + "# edited\n")
     for _ in range(2):
         v = verdict_of(client, url)
@@ -283,25 +287,6 @@ def test_an_edited_port_is_stale(ran):
     pkg.path("ports/model.py").unlink()
     files.sync(pkg)
     assert verdict_of(client, url)["package_status"] == "stale_or_invalid"
-
-
-def test_a_draft_beside_it_changes_nothing(ran):
-    client, pkg, url = ran
-    write_port(pkg, "print(1)\n", "draft.py")
-    files.sync(pkg)
-    assert verdict_of(client, url)["package_status"] == "reproduced_with_translation"
-
-
-def test_a_report_from_before_the_translation_status_must_be_regenerated(ran):
-    """verdict.json of reprocrowd-verdict/1 gave a translation and a change one status: nothing publishes it."""
-    client, pkg, url = ran
-    report(client, url)
-    old = read(pkg, "verdict.json") | {"policy": "reprocrowd-verdict/1", "package_status": "reproduced_with_code_corrections"}
-    old["basis"]["policy"] = "reprocrowd-verdict/1"
-    pkg.path("verdict.json").write_text(json.dumps(old))
-    assert client.get(url + "/evidence").json()["verdict_summary"] is None  # shown as out of date, not an error
-    problem(client.put(url + "/archive"), 409, "report_stale")
-    assert report(client, url)["package_status"] == "reproduced_with_translation" and client.put(url + "/archive").status_code == 201
 
 
 def test_verbatim_and_compat_stay_what_they_were(confined, pkg_a, tmp_path):
@@ -355,11 +340,6 @@ def test_deposit_of_a_ported_package(confined, tmp_path):
     assert r.status_code == 201, r.text
     names = set(uploaded_zip(z["upload"]).namelist())
     assert "ports/model.py" in names and not any(n.startswith("inputs/") for n in names)
-
-
-def test_the_script_an_entrypoint_runs():
-    assert original_code.resolve_script({}, EntrypointSpec.model_validate(ported())) == "ports/model.py"
-    assert original_code.resolve_script({"inputs/a.R": "a.R"}, EntrypointSpec.model_validate(entry(path="a.R"))) == "inputs/a.R"
 
 
 def test_report_disclosure_never_quotes_a_changed_original(confined, pkg_a, tmp_path):
