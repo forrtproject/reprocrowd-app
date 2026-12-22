@@ -390,7 +390,7 @@ class _Pass:
         without that if the search fails."""
         try:
             found = step_settings.load(self.pkg)
-            if found.search is None or found.changed_steps:
+            if found.search is None or found.stale:
                 step_settings.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
         except ApiError as e:
             if e.code == "llm_call_cancelled":

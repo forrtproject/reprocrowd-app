@@ -25,7 +25,7 @@ elif "Find the numbers that report **the same result**" in prompt:
     out = {"groups": []} if mode != "badschema" else {"groups": "none"}
 elif "List the SETTINGS of the analysis steps" in prompt:
     steps = re.findall(r"^- (A\d+) \(", prompt, re.M)
-    out = {"settings": [{"steps": steps[-1:], "aspect": "test", "question": "One- or two-sided?", "status": "open", "options": ["two-sided", "one-sided"], "targets": []}]}
+    out = {"settings": [{"steps": steps[-1:], "aspect": "test", "question": "One- or two-sided?", "status": "open", "options": ["two-sided", "one-sided"], "targets": []}]} if mode != "badschema" else {"settings": "none"}
 elif "interpretive assessment" in prompt.lower():
     tids = re.findall(r"^- \*\*(T\d+)\*\*", prompt, re.M) or ["T001"]
     ref_match = re.search(r"\[(ex-[^:\]]+):([^\]]+)\]", prompt)
