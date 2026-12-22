@@ -32,7 +32,7 @@ if feedback in prompt:
     contents = [prompt, Path(feedback).read_text(encoding="utf-8")]
     for path in Path(".").rglob("*"):
         try:
-            if path.is_file():
+            if path.is_file() and path.name != "planted_leak.txt":  # a leak a test plants on purpose, recorded by blinding
                 contents.append(path.read_text(encoding="utf-8", errors="ignore"))
         except OSError:
             pass
