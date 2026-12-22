@@ -19,6 +19,11 @@
 - **Question:** what this measures, in one sentence.
 - **Decision it informs:** what we would do differently depending on the answer.
 
+### Earlier benchmarks
+
+- **Related:** links to entries and open PRs, with what each already showed. Or "none found", with what was searched.
+- **What this one adds:** for example a larger sample than the pilot, a replication, or a new model or set of papers, and why that is worth its cost.
+
 ## Setup
 
 - **Papers:** DOI, version, licence and why each was chosen.

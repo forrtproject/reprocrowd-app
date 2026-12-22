@@ -11,6 +11,16 @@ For changes in `benchmarks/`. The [root guide](../AGENTS.md) applies too. Copy [
 - **Post early.** Once a setup has run properly from start to finish, open a PR promptly, with status `preliminary` if its setup or conclusions may still change, so that the team knows about it and can give feedback.
 - **Nothing private.** No credentials, personal details, private data or paths from your computer. Name a person who checked something by role or, if they agree, by GitHub login. Follow each paper's licence, and quote no more of it than a result needs.
 
+## Check earlier benchmarks first
+
+Before designing a benchmark, read the earlier ones on the same question or part of the workflow ([list them](README.md#list-the-benchmarks) from up-to-date `main`), and the open PRs that add one:
+
+```sh
+gh pr list --limit 200 --json number,title,files --jq '.[] | select(any(.files[]; .path | startswith("benchmarks/"))) | "\(.number) \(.title)"'
+```
+
+Build on what they showed and don't repeat them without a reason. A larger sample after a pilot, a replication, or a new model or set of papers is a good reason. The write-up's "Earlier benchmarks" part must link the related ones and say what they showed and what this one adds. If there are none, it says "none found" and what was searched.
+
 ## Supervision label
 
 Every write-up starts, directly under its title, with the template's `- Supervision:` and `- Status:` lines. Keep their form exactly, because the [listing command](README.md#list-the-benchmarks) searches for them. `Supervision` has one of the two labels below. It says what a reader can rely on, so when unsure, use `Fully autonomous`.
