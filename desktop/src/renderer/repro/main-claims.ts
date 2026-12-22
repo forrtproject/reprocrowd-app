@@ -58,7 +58,7 @@ export function claimItems(r: MainClaims | undefined, extraction: string | null 
     anchors: c.quotes.filter((q) => q.extraction === extraction).map((q) => q.id),
     label: `${claimName(i)}, main claim`,
     html: `<div class="al-card-head"><b>${claimName(i)}</b><span class="badge al-kind">main claim</span>${byHand(c)}<span class="spacer"></span>${buttons(c, "act")}</div>
-      <div class="al-desc">${esc(trunc(c.quotes[0]?.text ?? "", 160))}</div>${supportHtml(c)}`,
+      <div class="al-desc">${esc(trunc((c.quotes.find((q) => q.extraction === extraction) ?? c.quotes[0])?.text ?? "", 160))}</div>${supportHtml(c)}`,
   }));
 }
 
