@@ -137,7 +137,8 @@ def _table(names, rows, size, details=(), *, key=False):
     sample = []
     limit = _row_limit(width)
     for i, row in enumerate(islice(rows, limit)):
-        for j, value in enumerate(row[:width]):
+        for j in range(width):
+            value = row[j] if j < len(row) else None  # a text file's row can end early
             if value is not None and not (isinstance(value, str) and value == ""):
                 types[j].add(type(value).__name__)
             else:
@@ -152,7 +153,7 @@ def _table(names, rows, size, details=(), *, key=False):
         levels = ", ".join(sorted(values[i])) if len(values[i]) <= 20 else ""
         yield f"{i+1}. {_text(name)}: {detail}" + (f" | {blank[i]} blank" if blank[i] else "") + (f" | distinct: {levels}" if levels else "") + "\n"
     if size is None or size > limit:
-        yield f"{CUT} Types and distinct values cover the first {limit} rows only.\n"
+        yield f"{CUT} Types, blanks and distinct values cover the first {limit} rows only.\n"
     yield "Codebook rows:\n" if key else "Example rows:\n"
     for row in sample:
         yield _text(row) + "\n"
@@ -282,8 +283,8 @@ def _delimited(path: Path):
         text = path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         text = path.read_text(encoding="cp1252", errors="replace")
-    first = text.split("\n", 1)[0]
     lines = text.splitlines(keepends=True)
+    first = re.sub(r'"[^"]*"', "", lines[0] if lines else "")  # a separator inside a quoted name doesn't count
     rows = csv.reader(lines, delimiter="\t" if path.suffix.lower() == ".tsv" else max(",;\t", key=first.count))
     yield from _table(next(rows, []), rows, None)
 
