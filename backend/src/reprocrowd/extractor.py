@@ -35,7 +35,8 @@ from .errors import ApiError
 from .schemas.curation import Target
 from .numbers import Printed, parse_printed, printed_interval
 from .schemas.original_code import (CategoricalPredicateSelector, CellAddress, CombinationTerm, ConsoleOperand, ConsoleSelection,
-                                    DerivedValueSelector, ExtractionMapping, LinearCombination, LogRegexSelector, TableCellParts, TableCellsSelector, TableSource,
+                                    CountSelector, DerivedCombination, DerivedValueSelector, ExtractionMapping, ExtremeSelector,
+                                    LinearCombination, LogRegexSelector, TableCellParts, TableCellsSelector, TableSource,
                                     COMPOUND_SELECTORS, anchored_line_regex, predicate_number)
 
 if TYPE_CHECKING:
@@ -572,6 +573,15 @@ def _combine(read: Callable[[CombinationTerm], _Operand], terms: Sequence[Combin
     return _Operand(lo, hi, f"|{expression}|" if absolute else expression, total)
 
 
+def _extreme(aggregate: str, operands: list[_Operand]) -> _Operand:
+    # Both functions are monotone in every input. Different operands can determine the two endpoints.
+    pick = min if aggregate == "min" else max
+    values = [o.value for o in operands if o.value is not None]
+    value = pick(values) if len(values) == len(operands) else None
+    return _Operand(pick(o.lo for o in operands), pick(o.hi for o in operands),
+                    f"{aggregate}({', '.join(o.text for o in operands)})", value)
+
+
 def _plain(value: Decimal) -> str:
     return format(value, "f")
 
@@ -608,6 +618,8 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
                     read_artifact: Callable[[str], bytes] | None = None,
                     root: Path | None = None, cache: ExtractionCache | None = None) -> dict[str, Any]:
     """Each table is identified by its file and, for HTML, its zero-based index."""
+    if isinstance(selector, DerivedValueSelector):
+        selector = selector.root
     parsed = {}
 
     def source(cell: TableSource) -> tuple[str, int | None]:
@@ -658,8 +670,6 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
 
         return {"table": [[result(cell) for cell in row] for row in selector.cells]}
 
-    derived = isinstance(selector, DerivedValueSelector)
-
     def cell_operand(cell: TableSource) -> _Operand:
         token = read(cell).strip()
         path, index = source(cell)
@@ -670,9 +680,8 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
             x = predicate_number(token)
         except ValueError as error:
             raise _ExtractionError("invalid_predicate_operand", str(error)) from error
-        if derived and re.search(r"[.eE]", token):
-            # a derived value counts a decimal cell as rounded to the decimals it shows; an integer cell (a count) and
-            # every delimited cell of a predicate are taken as written
+        if isinstance(selector, DerivedCombination) and re.search(r"[.eE]", token):
+            # Only the original derived sum rounds delimited decimal cells. Aggregates and predicates take them as written.
             return _Operand(*_rounded(parse_printed(token)), text, x)
         return _Operand(x, x, text, x)
 
@@ -683,15 +692,6 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
 
     def term_operand(term: CombinationTerm) -> _Operand:
         return cell_operand(term.cell) if term.cell is not None else console_operand(term.console)
-
-    if derived:
-        o = _combine(term_operand, selector.terms, selector.abs)
-        if o.value is None:
-            raise _ExtractionError("invalid_predicate_operand", "A derived value needs plain numbers, not printed bounds.")
-        if not math.isfinite(float(o.value)) or (o.value != 0 and float(o.value) == 0):
-            raise _ExtractionError("invalid_predicate_operand", "The derived value is too large or too small to record.")
-        return {"value": _number(_plain(o.value)), "raw_token": _plain(o.value), "interval": None if o.exact else _interval(o.lo, o.hi),
-                "operand_values": [(_plain(o.value), o.text)]}
 
     def operand(side: TableSource | LinearCombination | ConsoleOperand | str) -> _Operand:
         if isinstance(side, LinearCombination):
@@ -704,16 +704,33 @@ def _compound_table(data: bytes, selector: TableCellsSelector | CategoricalPredi
         x = predicate_number(side)
         return _Operand(x, x, side, x)
 
+    if isinstance(selector, (DerivedCombination, ExtremeSelector)):
+        if isinstance(selector, DerivedCombination):
+            o = _combine(term_operand, selector.terms, selector.abs)
+        else:
+            o = _extreme(selector.aggregate, [operand(side) for side in selector.operands])
+        if o.value is None:
+            raise _ExtractionError("invalid_predicate_operand", "A derived value needs plain numbers, not printed bounds.")
+        if not math.isfinite(float(o.value)) or (o.value != 0 and float(o.value) == 0):
+            raise _ExtractionError("invalid_predicate_operand", "The derived value is too large or too small to record.")
+        return {"value": _number(_plain(o.value)), "raw_token": _plain(o.value), "interval": None if o.exact else _interval(o.lo, o.hi),
+                "operand_values": [(_plain(o.value), o.text)]}
+
     operands: list[tuple[str, str]] = []
     matches: list[bool | None] = []
-    for condition in selector.all_conditions:
+    conditions = selector.conditions if isinstance(selector, CountSelector) else selector.all_conditions
+    for condition in conditions:
         left, right = operand(condition.left), operand(condition.right)
         matches.append(_decide(condition.op, left, right))
         operands.append((left.text, right.text))
     undecided = ", ".join(str(i + 1) for i, m in enumerate(matches) if m is None)
-    if selector.outcomes is None:
+    if isinstance(selector, CountSelector) or selector.outcomes is None:
         if undecided:
             raise _ExtractionError("insufficient_precision", f"The printed precision of an operand can't decide condition {undecided}.")
+        if isinstance(selector, CountSelector):
+            count = matches.count(True)
+            expression = ", ".join(f"{left} {condition.op} {right}" for condition, (left, right) in zip(conditions, operands))
+            return {"value": count, "raw_token": str(count), "operand_values": [(str(count), f"count({expression})")]}
         return {"value": selector.when_true if all(matches) else selector.when_false, "operand_values": operands}
     # each outcome must be established by its own conditions: a label is given only when exactly one outcome holds. An outcome
     # fails if any of its conditions fails, so an undecided condition matters only in an outcome that no condition rules out

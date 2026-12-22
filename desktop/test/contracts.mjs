@@ -45,12 +45,18 @@ for (const [status, label] of [["meets", "meets provisional benchmark"], ["below
   assert.ok(badge.includes("fixture&quot;&lt;tag&gt;") && !badge.includes("<tag>"));
 }
 {
-  const { additionalFiles } = await load('src/renderer/repro/mappings.ts');
+  const { additionalFiles, mappingLabel } = await load('src/renderer/repro/mappings.ts');
   const cell = { row: "reading", col: "estimate", artifact_relpath: "report.html", table_index: 1 };
   const terms = [{ cell }, { cell: { ...cell, artifact_relpath: "means.csv" } }, { console: { pattern: "^x=(.+)$" } }];
   const mapping = { kind: "derived_value", artifact_relpath: "means.csv", selector: { terms } };
   assert.deepEqual(additionalFiles(mapping), ["report.html", "stdout.log"]);
   const conditions = [{ left: cell, op: ">", right: { terms } }];
+  assert.equal(mappingLabel(mapping), "Linear combination");
+  for (const [aggregate, label] of [["min", "Minimum"], ["max", "Maximum"], ["count", "Count of true conditions"]]) {
+    const selector = aggregate === "count" ? { aggregate, conditions } : { aggregate, operands: [cell, terms[2]] };
+    assert.deepEqual(additionalFiles({ ...mapping, selector }), ["report.html", "stdout.log"]);
+    assert.equal(mappingLabel({ ...mapping, selector }), label);
+  }
   assert.deepEqual(additionalFiles({ ...mapping, kind: "categorical_predicate", selector: { outcomes: [{ conditions }] } }),
     ["report.html", "stdout.log"]);
 }

@@ -32,7 +32,7 @@ from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
 from .schemas.jobs import EntrypointRunRecord, Job, RunResult
 from .schemas.original_code import (Blocker, BlockerCode, ClaimStatus, ClaimVerdict, DerivedValueSelector,
                                     Judgement, FigureAttestation, MatchBasis, OriginalCodeSpec, PackageStatus, PackageVerdict,
-                                    TableCellsSelector, VerdictBasis, console_artifacts, operand_artifacts)
+                                    TableCellsSelector, TableSource, VerdictBasis, console_artifacts, operand_artifacts)
 from .validation import Issue, ValidationReport, validate_package
 
 FILE = "verdict.json"
@@ -738,7 +738,7 @@ def _derivation(m, x: dict[str, Any] | None) -> str | None:
     (total, expression), = x["operand_values"]
     known = f", known to lie in [{', '.join(x['interval'])}]" if x.get("interval") else ""
     selector = DerivedValueSelector.model_validate(m.selector)
-    tables = sorted({t.cell.artifact_relpath or m.artifact_relpath for t in selector.terms if t.cell is not None})
+    tables = sorted({s.artifact_relpath or m.artifact_relpath for s in selector.sources() if isinstance(s, TableSource)})
     sources = ([f"cells of {', '.join(tables)}"] if tables else []) + (
         [f"console output in {', '.join(logs)}"] if (logs := console_artifacts(m)) else [])
     return f"{expression} = {total} ({' and '.join(sources)}{known})"
