@@ -8,12 +8,36 @@ In `.github/workflows/test.yml`, changes in `desktop/`, `backend/src/` or `backe
 
 `.github/workflows/nightly.yml` runs the full backend suite on Ubuntu (with bubblewrap), macOS and Windows when `main` has changed since its last run, whatever that run's outcome, or whenever triggered manually.
 
+## Pre-merge live verification
+
+Run live checks locally before merging qualifying changes into `main`. GitHub Actions workflows stay offline (no live model calls, external credentials, or deposits in GitHub Actions).
+
+### When live verification is required
+
+Apply this gate to the aggregate diff entering `main` whenever it changes any of the following runtime behaviours (including via configuration defaults or dependencies):
+
+- Provider invocation, model selection, permissions, environment, structured output, parsing, retries, cancellation, or token accounting.
+- Model-facing prompts, recipes, schemas, context selection, extraction, mapping, code generation, or advisory assessments.
+- Automated workflow orchestration, execution, sandboxing, staging, concurrency, caching, reuse, or recovery.
+- Paper conversion or input preparation that changes what models or scripts receive.
+- Comparison, evidence, verdicts, or reports when changing how live workflow outputs are consumed or judged.
+
+Changes confined to documentation, tests, CI maintenance, styling, unrelated UI, or mechanical refactors without runtime effects remain offline-only.
+
+### Procedure
+
+1. **Test once per integrated change.** For a single qualifying PR, verify that PR before merge. For coordinated multi-PR work, target component PRs at a short-lived `dev/<topic>` branch (reviewed and checked offline on each PR), update from `main`, and run live verification once on the integrated candidate PR into `main`.
+2. **Agree on harnesses and reasoning effort.** Confirm with the human operator which installed CLI harnesses (`claude`, `codex`, `antigravity`, etc.) and reasoning effort to test for the affected workflows. Run provider smoke (`provider_smoke.py --live --profile PROFILE`) for provider, permission, or process-control changes, and fresh end-to-end workflow checks (`rc paper run` or the affected track) using synthetic fixtures that exercise every changed path.
+3. **Follow billing and safety safeguards.** Use signed-in native subscriptions and synthetic fixtures by default. The smoke and scenario scripts enforce `live.refuse_api_billing` automatically; `rc paper run` and `rc serve` do not, so ensure API-billing environment variables are unset (or check the backend environment with `live.refuse_api_billing` before starting `rc serve`) and do not run metered profiles unless separately authorised and tracked under ["Live provider checks"](contracts.md#live-provider-checks-explicit-never-in-ci). External publication and changes to host security settings require separate authorisation.
+4. **Inspect outcomes, not just exit codes.** Verify recorded verdicts, comparisons, assertions (including Track B mutation checks), coverage warnings, provenance, and evidence that each changed path actually ran. A skipped, cached, blocked, or incomplete step is not a pass.
+5. **Record evidence on the PR.** Note the tested commit SHA and base, fixture, platform, CLI versions, models and efforts, isolation backend, outcomes, timings, and usage (without exposing credentials or private inputs). If functional changes land after testing, repeat the affected live checks before merge; documentation-only follow-ups may retain the prior evidence with an explicit note. If a provider is unavailable or an exception is needed, agree on it explicitly with the human operator and record it on the PR.
+
 ## Additional targeted checks
 
 - Run `npm run test:providers` to repeat the fake transport checks in `test_provider_conformance.py` and save a report in `test-output/providers/`.
 - **Deterministic end-to-end offline scenario** (keeps inspectable artifacts in `test-output/paper-scenario/`): `npm run test:scenario` (run twice to confirm identical projections; `test_scenario.py` also runs this inside `npm run test:backend`).
 - **Packaged app smoke test** (offline, isolated via temp `REPROCROWD_USER_DATA` and `REPROCROWD_UPDATES=off`): `node test/smoke.mjs [path/to/ReproCrowd]` (in `desktop/`).
-- **Live checks** require explicit authorisation. Keep them out of CI and follow the billing safeguards in ["Live provider checks"](contracts.md#live-provider-checks-explicit-never-in-ci). After building, `npm run test:e2e` contacts OpenAlex. The provider and scenario examples below use a signed-in Codex CLI.
+- **Live checks** run locally under the [pre-merge live verification gate](#pre-merge-live-verification) or on explicit request, following the billing safeguards in ["Live provider checks"](contracts.md#live-provider-checks-explicit-never-in-ci). After building, `npm run test:e2e` contacts OpenAlex. The provider and scenario examples below use a signed-in Codex CLI.
 
 ```sh
 uv run --project backend python backend/tests/provider_smoke.py --live --profile codex
