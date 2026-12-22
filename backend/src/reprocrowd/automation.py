@@ -659,7 +659,7 @@ class _Pass:
                 # Even a revision applied in this request may have been edited during dependency checks.
                 if self.state.revision_jobs and self.script_author() is None:
                     raise _pause("script_modified", "The revised script was replaced by the template. Resume to implement it.", place="script")
-                return run.start(self.pkg, runs=2)
+                return run.start(self.pkg, runs=2, revision_jobs=self.state.revision_jobs)
 
         return self.start_job("run", launch)
 

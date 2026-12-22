@@ -1,4 +1,5 @@
 """Offline informed editing after the first Recreation report."""
+import json
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,7 +50,17 @@ def test_informed_recovery(client, tmp_path, mode, first_count):
     ("missing", "rationale", 5), ("todo", "unfinished", 1), ("uncited", "passage", 2),
     ("unknown", "unknown targets", 2), ("literal", "literal expected value for T001", 2), ("declared", "literal expected value for T003", 2),
 ])
-def test_refused_edit_preserves_first_report_and_code(client, tmp_path, mode, reason, limit):
+def test_refused_edit_preserves_first_report_and_code(client, tmp_path, monkeypatch, mode, reason, limit):
+    comparison = tmp_path / "pkg/comparison.json"
+    snapshots = []
+    report = automation._Pass.recreation_report
+
+    def capture(self, job):
+        counts = report(self, job)
+        snapshots.append(comparison.read_bytes())
+        return counts
+
+    monkeypatch.setattr(automation._Pass, "recreation_report", capture)
     url, state = start(client, tmp_path, mode, max_revisions=limit)
     assert state["status"] == "completed" and not state["problem"], state
     _, run, *refused = client.get(url + "/jobs").json()
@@ -60,11 +71,15 @@ def test_refused_edit_preserves_first_report_and_code(client, tmp_path, mode, re
     if limit > 1:
         assert refused[0]["error"] in (root / "jobs" / refused[1]["id"] / "stdin.txt").read_text()
         assert not refused[1]["request"]["instructions"]
-    assert any(refused[-1]["id"] in w and reason in w for w in state["warnings"])
     html = (root / "report.html").read_text(encoding="utf-8")
-    assert refused[-1]["id"] in html and reason in html
+    for job in refused:
+        assert job["id"] in job["error"]
+        assert job["error"] in state["warnings"]
+        assert job["error"] in html
+    assert snapshots == [comparison.read_bytes()]
     first, = client.get(url + "/attempts").json()["record"]["attempts"]
     assert first["outcome"]["matched"] == state["outcome"]["matched"]
+    assert first["outcome"]["statuses"] == {r["target"]: r["status"] for r in json.loads(comparison.read_bytes())["rows"]}
     assert ('means["B"] - means["A"]' if mode == "declared" else 'row["other"]') in (root / "analysis.py").read_text()
 
 
@@ -108,6 +123,18 @@ def test_retry_can_apply_but_uses_remaining_budget(client, tmp_path, monkeypatch
     assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded"), ("codegen", "failed"),
                                      ("codegen", "succeeded"), ("run", "succeeded")]
+    refused = client.get(url + "/jobs").json()[2]
+    assert refused["error"] in state["warnings"]
+    report = tmp_path / "pkg/report.html"
+    assert refused["error"] in report.read_text(encoding="utf-8")
+    if not interrupt:
+        # Regenerating the same report needs no automation state. A new pass starts its own history.
+        assert client.delete(url + "/automation").is_success
+        assert client.put(url + "/report", json={}).is_success
+        assert refused["error"] in report.read_text(encoding="utf-8")
+        post(client, url, action="start", allow_execution=True, max_revisions=0)
+        assert settle(client, url)["status"] == "completed"
+        assert refused["error"] not in report.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("mode,limit,edits,runs", [("shared", 0, 0, 1), ("noop", 5, 1, 1), ("same", 2, 1, 2),

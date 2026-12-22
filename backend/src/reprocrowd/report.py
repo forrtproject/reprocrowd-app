@@ -385,6 +385,15 @@ def _codegen(pkg: Package, execution) -> Any:
     return next((j for j in jobs.list_jobs(pkg) if j.type == "codegen" and j.id == cid), None) if cid else None
 
 
+def _revision_refusals(pkg: Package, run_id: str) -> list[str]:
+    """Earlier proposals in this pass plus proposals made against the reported run itself."""
+    history = jobs.list_jobs(pkg)
+    earlier = next((j.request.get("revision_jobs", []) for j in history if j.id == run_id), [])
+    return [j.result.revision_refusal for j in history
+            if (j.id in earlier or j.request.get("revision_of") == run_id)
+            and j.result and j.result.type == "codegen" and j.result.revision_refusal]
+
+
 def _put_other_track(pkg: Package, m, other: OtherTrack | None) -> None:
     if other is not None:
         pkg.write_json(m, "other-track", OTHER_TRACK, other, schema="other-track", meta=OtherMeta(kind="report", added_at=now()))
@@ -728,9 +737,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
                              first_jobs[-1].blinding if first_jobs else None)
     assistants = [j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else []
-    refusals = [j.result.revision_refusal for j in jobs.list_jobs(pkg)
-                if j.request.get("revision_of") == execution.run["id"] and j.result and j.result.type == "codegen"
-                and j.result.revision_refusal] if attempts_summary and execution.run else []
+    refusals = _revision_refusals(pkg, execution.run["id"]) if attempts_summary and execution.run else []
     snapshots = [x["vetting"] for x in llm_runs]
     snapshots.extend(j.vetting for j in [context.get("codegen"), *assistants] if j)
     snapshots.extend(a.provenance.vetting for a in (interp, desc) if a)
