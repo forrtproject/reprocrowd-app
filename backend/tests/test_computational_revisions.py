@@ -463,3 +463,23 @@ s["mappings"] = [mapping]
     assert [j["request"]["mapping_only"] for j in jobs if j["type"] == "original_code_assist"] == [False, True]
     m, = original_code.get_spec(pkg).mappings
     assert m.reversed_contrast and not m.undirected_difference
+
+
+def test_mapping_field_inside_a_selector_is_refused_and_corrected(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": "n\n-987.654\n"})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script")]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[])).status_code == 201
+    state = automate(client, url, monkeypatch, """
+if "Mapping round" in prompt:
+    rejected = prompt.split("Rejected last time")[1].split("\\n")[0]
+    assert "T001" in rejected and "undirected_difference belongs on the mapping" in rejected
+    mapping["reversed_contrast"] = {"code_label": "B - A", "paper_wording": "A compared with B", "statistic": "estimate"}
+else:
+    mapping["selector"] = dict(mapping["selector"], undirected_difference=True)
+s["mappings"] = [mapping]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
+    jobs = client.get(url + "/jobs").json()
+    assert [j["request"]["mapping_only"] for j in jobs if j["type"] == "original_code_assist"] == [False, True]
+    m, = original_code.get_spec(pkg).mappings
+    assert m.reversed_contrast and "undirected_difference" not in m.selector

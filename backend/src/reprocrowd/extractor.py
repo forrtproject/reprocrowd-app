@@ -297,9 +297,15 @@ def compatible(target: Target, mapping: ExtractionMapping, passages: Passages | 
     return mapping_problem(target, mapping, passages) is None
 
 
+#: Mapping fields a selector never reads. Inside the selector they would be ignored without a word.
+_MAPPING_FIELDS = ("reversed_contrast", "undirected_difference", "unit", "specification_status", "specification_note")
+
+
 def mapping_problem(target: Target, mapping: ExtractionMapping, passages: Passages | None = None) -> str | None:
     """Admission and run diagnostics can reach the assistant. Report structure, never the printed answers."""
     kind = mapping.kind
+    if misplaced := [k for k in _MAPPING_FIELDS if k in mapping.selector]:
+        return f"{', '.join(misplaced)} belong{'s' if len(misplaced) == 1 else ''} on the mapping, next to its selector, not inside it."
     mismatch = f"A {target.type} target cannot use {kind}." + (" Use figure_file." if target.type == "figure" else "")
     try:
         if direction := mapping.undirected_difference:
