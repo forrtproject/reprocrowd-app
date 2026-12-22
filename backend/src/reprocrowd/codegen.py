@@ -203,8 +203,8 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
     if first:  # the blinded files, the mask and the search; refuses (blinding_leak) before anything is committed
         boundary, record = blinding.prepare(pkg, boundary, prompt, blind=blind, written=written, extra=extra)
         if correction is not None:
-            if record.leaks:
-                raise conflict("blinding_leak", "A readable file contains a withheld value. The correction was not started.")
+            # A value the agent can read is recorded (status partial, with the leaks), as for the first attempt; refusing here
+            # would not make the attempt more blind, only leave a crashed run uncorrected.
             record.summary += " This was a correction before the comparison was revealed."
     elif track_b:
         record = blinding.Blinding(status="not_blinded", file_mask=boundary.backend, planner_saw_results=blinding.planner_saw_results(pkg),

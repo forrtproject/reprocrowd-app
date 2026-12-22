@@ -124,20 +124,22 @@ def test_absent_data_and_disagreement_do_not_trigger_correction(client, tmp_path
     assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == 1
 
 
-def test_readable_withheld_value_skips_correction_and_stops(client, tmp_path):
+def test_readable_withheld_value_is_recorded_and_the_correction_still_runs(client, tmp_path):
+    """The first attempt goes ahead with a withheld value in a readable file (recorded as a leak), so its correction does too:
+    skipping it would not make the attempt more blind, only leave the crashed run uncorrected."""
     url = setup(client, tmp_path, "null")
     (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
-    assert (state["status"], state["problem"]["code"]) == ("failed", "run_failed"), state
-    assert "T001" in state["problem"]["detail"] and "an error instead of a value" in state["problem"]["detail"]
-    assert any("Skipped the correction" in w for w in state["warnings"])
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+    assert not any("Skipped the correction" in w for w in state["warnings"])
     assert "512.4" not in str(state["warnings"])
-    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "succeeded"), ("run", "succeeded")]
     first, = client.get(url + "/attempts").json()["record"]["attempts"]
-    agent, = first["agent_jobs"]
-    assert any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"])
-    assert not (tmp_path / "pkg/report.html").exists()
+    for agent in first["agent_jobs"]:
+        assert any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"]), agent
+        assert agent["blinding"]["status"] != "blinded"
+    assert "before the comparison was revealed" in first["agent_jobs"][1]["blinding"]["summary"]
 
 
 @pytest.mark.parametrize("mode", ["wrong", "null"])
