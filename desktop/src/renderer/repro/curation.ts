@@ -9,10 +9,12 @@ import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, secon
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
 import { printedOf } from "./passages";
+import { noFilter } from "./filter";
 import type { Step, Wizard } from "./wizard";
 
 type Kind = "targets" | "actions";
 const NOUN = { targets: "target", actions: "step" } as const;
+const KINDS: Record<Kind, string[]> = { targets: ["number", "categorical", "table", "figure"], actions: ["analysis", "transform"] };
 
 interface Row {
   value: Item;
@@ -36,6 +38,8 @@ export class CurationStep implements Step {
   private marked = new Set<string>();
   /** The reader view's active card, kept across redraws so an edit doesn't lose your place. */
   private activeCard: string | null = null;
+  /** What the reader view hides, by kind and use. */
+  private filter = noFilter();
   private headSize?: ResizeObserver;
   private view?: AlignedView;
 
@@ -231,7 +235,8 @@ export class CurationStep implements Step {
         <div class="seg" id="rp-view"><button data-view="reader" class="${view === "reader" ? "on" : ""}" title="The paper, with each ${NOUN[this.kind]} next to its passage">Reader</button><button data-view="table" class="${view === "table" ? "on" : ""}" title="All fields, grouped by LLM run">Table</button></div>
         <span class="spacer"></span>
         <button id="rp-add">+ Add ${NOUN[this.kind]}…</button>
-        <button id="rp-llm" class="primary llm-action" ${generating ? `aria-busy="true"` : ""} ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button></div>
+        <button id="rp-llm" class="primary llm-action" ${generating ? `aria-busy="true"` : ""} ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button>
+        ${view === "reader" ? `<div class="al-legend" role="group" aria-label="Show or hide ${NOUN[this.kind]}s by kind"></div>` : ""}</div>
       <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those. Click a card, or step through them with Prev/Next or the j and k keys, to line it up with its passage.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
@@ -299,7 +304,7 @@ export class CurationStep implements Step {
       kind: this.kindOf(r.value),
       printed: this.kind === "targets" && (r.value as Target).type === "number" ? printedOf(r.value as Target) : undefined,
       html: this.cardHtml(r),
-      cls: [r.entry?.disabled || r.run?.disabled ? "off" : "", r.manual ? "manual" : ""].join(" "),
+      unused: !!(r.entry?.disabled || r.run?.disabled),
       label: [r.value.id, this.kindOf(r.value), r.entry?.disabled || r.run?.disabled ? "not used" : ""].filter(Boolean).join(", "),
     }));
     const noun = NOUN[this.kind];
@@ -319,6 +324,9 @@ export class CurationStep implements Step {
       marked: this.marked,
       active: this.activeCard,
       onActive: (id) => (this.activeCard = id),
+      legend: host.closest(".cur-reader")!.querySelector<HTMLElement>(".al-legend")!,
+      kinds: KINDS[this.kind],
+      filter: this.filter,
       unlinkedLabel: `Not linked to a passage of the text`,
       onMark: () => {},
       barHtml: (n) => `<span><b>${n}</b> marked</span><span class="spacer"></span>
@@ -625,6 +633,7 @@ export class CurationStep implements Step {
         await pkg.post(`/${this.kind}`, body);
         // Once added, the marks have served their purpose; cleared before the redraw, which shows them.
         if (marked.length) this.marked.clear();
+        this.filter.hidden.delete(this.kindOf(body as unknown as Item)); // show what was just added
         dlg.close();
         this.w.render();
       } catch (err) {

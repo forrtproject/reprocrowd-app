@@ -137,6 +137,24 @@ assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M
   }
 }
 
+// Reader view: one legend filters the text, the cards and Previous/Next.
+{
+  const { legend, noFilter, shows, toggle } = await load('src/renderer/repro/filter.ts');
+  const items = [['table', false], ['number', false], ['number', true], ['number', false], ['other', true]].map(([kind, unused]) => ({ kind, unused }));
+  const kinds = ['number', 'categorical', 'table'];
+  const f = noFilter();
+  const line = () => legend(items, kinds, f).map((e) => `${e.on ? '' : '-'}${e.label} ${e.count}`).join(', ');
+  assert.equal(line(), 'number 2, table 1, other 0, not used 2'); // kinds there are, in the given order; unused ones apart
+  toggle(f, 'number');
+  assert.equal(line(), '-number 2, table 1, other 0, not used 2');
+  assert.deepEqual(items.map((i) => shows(f, i)), [true, false, false, false, true]);
+  toggle(f, null);
+  assert.deepEqual(items.map((i) => shows(f, i)), [true, false, false, false, false]);
+  toggle(f, 'number');
+  assert.deepEqual(items.map((i) => shows(f, i)), [true, true, false, true, false]);
+  assert.deepEqual(legend([], kinds, f), []);
+}
+
 // Reader view: chips for the passages, and the printed value in them only where it is certain.
 {
   const { byPassage, chipNext, chipText, findPrinted, printedOf } = await load('src/renderer/repro/passages.ts');
