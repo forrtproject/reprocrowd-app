@@ -455,7 +455,7 @@ def curation_commands(kind: str) -> typer.Typer:
     def generate(pkg: str, extraction: str, section: list[str] = typer.Option([], help="section id, repeatable"),
                  item: list[str] = typer.Option([], help="sentence/figure/table id, repeatable"), instructions: str = "",
                  prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"), profile: Optional[str] = None,
-                 recipe: Optional[str] = typer.Option(None, help=f"a registered recipe, e.g. {'targets/coastal-island' if kind == 'targets' else 'actions/mossy-lantern'}")):
+                 recipe: Optional[str] = typer.Option(None, help=f"a registered recipe, e.g. {'targets/inland-slate-thistle' if kind == 'targets' else 'actions/mossy-lantern'}")):
         body = {"extraction": extraction, "scope": {"sections": section, "items": item}, "instructions": instructions,
                 "prompt": read_text(prompt_file), "profile": profile} | ({"recipe": recipe} if recipe is not None else {})
         out(call("POST", f"/packages/{pkg}/{kind}/runs", body, timeout=LLM_TIMEOUT))

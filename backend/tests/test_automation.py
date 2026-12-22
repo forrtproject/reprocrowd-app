@@ -16,7 +16,7 @@ from unittest.mock import Mock, call
 import pytest
 from fastapi.testclient import TestClient
 
-from reprocrowd import attempts, automation, deps, evidence, jobs, llm, recipes
+from reprocrowd import attempts, automation, deps, evidence, figures, jobs, llm, recipes
 from reprocrowd.errors import conflict
 from reprocrowd.package import Registry
 from reprocrowd.schemas.jobs import UnavailableDependency
@@ -557,6 +557,37 @@ def test_numeric_table_bound_stops_automation_before_the_report(client, tmp_path
     errors = client.get(url + "/jobs").json()[-1]["result"]["output_errors"]
     assert len(errors) == 1 and "T003" in errors[0] and "bound or approximation" in errors[0]
     assert client.get(url + "/comparison").json()["output_errors"] == errors
+
+
+def test_original_figures_come_after_the_first_attempt_is_frozen(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    pkg = Registry().get(url.rsplit("/", 1)[1])
+    post(client, url, action="start", mode="review_targets")
+    assert settle(client, url)["problem"]["code"] == "targets_review"
+    ids = [client.post(url + "/targets", json={"type": "figure", "description": d, "refs": [{"extraction": "ex-scenario-jats", "id": "tab1"}]}).json()["id"] for d in ("Group means", "Fig. 9 of the paper")]
+    calls = []
+
+    def original(pkg_, target_id, *_):
+        first = attempts.load(pkg_).attempts[0]
+        calls.append((target_id, first.frozen))
+        if target_id == ids[1]:
+            raise conflict("pdf_unknown", "no PDF names it")
+        from PIL import Image
+
+        res = figures._store(pkg_, target_id, figures._save(pkg_, target_id, Image.new("RGB", (4, 3))), "published", source="https://example.org/f")
+        return {"resource": res, "page": None, "method": "published", "note": None}
+
+    monkeypatch.setattr(figures, "_original", original)
+    post(client, url, action="resume", allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    assert calls == [(ids[0], True), (ids[1], True)]  # once each, although revisions may write several reports
+    assert [w for w in s["warnings"] if "original figures" in w] == [f"Could not get the original figures of {ids[1]} (no PDF names it)"]
+    assert f'src="targets/figures/{ids[0]}.png"' in client.get(url + "/report").text
+
+    calls.clear()
+    post(client, url, action="start", allow_execution=True)  # what the package has is kept
+    assert settle(client, url)["status"] == "completed" and [t for t, _ in calls] == [ids[1]]
 
 
 def test_run_failure_stops_without_a_report(client, tmp_path, no_correction):

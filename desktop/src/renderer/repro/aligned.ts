@@ -2,7 +2,9 @@
 // analysis step) is a card at the height of the first passage it refers to; cards that would overlap move down. A
 // passage is tinted in the colour of its items' kind: lightly at rest, more when pointed at, most for the active card.
 // Hovering a card lights up its passages, hovering a passage its cards. Lines in the gutter join only the hovered and
-// the active card to their passages: with a line for every card, none could be followed.
+// the active card to their passages: with a line for every card, none could be followed. Next to each passage the gutter
+// has a chip with its items' ids ("T028 +14"); pressing it steps through them. The legend names the kinds and hides or
+// shows their items everywhere at once (filter.ts).
 // Clicking sentences (or figures and tables) marks them; the step offers to add an item or run the LLM on the marks.
 // Items that refer to no passage of this text are listed above the cards.
 // With many items on one paragraph the pushed-down cards end up far from it, so one card at a time can be active
@@ -11,6 +13,8 @@
 import { paperHtml } from "../paper";
 import type { Document } from "../types";
 import { esc } from "../util";
+import { type Filter, legend, noFilter, shows, toggle } from "./filter";
+import { byPassage, chipNext, chipText, findPrinted } from "./passages";
 
 /** Whether `a` comes before `b` in the document. */
 const before = (a: HTMLElement, b: HTMLElement) => a !== b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -21,12 +25,14 @@ export interface AlignedItem {
   anchors: string[];
   /** What sort of item it is (a target's type, a step's kind): its colour, `--kind-<kind>` in style.css. */
   kind: string;
+  /** The number as the paper prints it, underlined where it stands in the item's passages. */
+  printed?: string;
   /** Remarks about the item, such as "main claim", shown as badges on its card. */
   flags?: AlignedFlag[];
   /** The card's inner HTML. */
   html: string;
-  /** Extra classes of the card, e.g. "off" for items not used. */
-  cls?: string;
+  /** Not used: left out of the reproduction, but still listed. */
+  unused?: boolean;
   /** The card's accessible name, e.g. its heading in words (default: the id). */
   label?: string;
 }
@@ -51,6 +57,10 @@ export interface AlignedOptions {
   /** Clicks on [data-act] elements inside a card. */
   onCard(id: string, act: string, el: HTMLElement): void;
   unlinkedLabel: string;
+  /** Where the legend goes, the order of the kinds in it, and what it hides (kept by the step, changed in place). */
+  legend: HTMLElement;
+  kinds: string[];
+  filter: Filter;
   /** The active card's id, kept by the step across redraws (e.g. after an edit). */
   active?: string | null;
   onActive?(id: string | null): void;
@@ -80,12 +90,19 @@ export class AlignedView {
   private active: string | null;
   /** Linked items in reading order (by their first passage), for Previous/Next. */
   private order: string[] = [];
+  private laidOut = false;
   /** The cards lit up by the pointer. */
   private hotIds: string[] = [];
   /** The kind whose colour each passage has at rest. */
   private kinds = new Map<HTMLElement, string>();
-  /** Where each linked card's line starts (at its passage) and ends (at the card). */
-  private ends = new Map<string, [number, number]>();
+  /** The passage whose chip made the active card active: the card goes there, not to its item's first passage. */
+  private at: HTMLElement | null = null;
+  /** Where each linked card's line ends, at the card. */
+  private ends = new Map<string, number>();
+  /** The chips in reading order, with their items. Passages of a collapsed section share the chip at its heading. */
+  private chips: { el: HTMLElement; at: HTMLElement; ids: string[] }[] = [];
+  /** The items each underlined value belongs to. */
+  private values = new Map<HTMLElement, string[]>();
   /** Ends the page-wide key listener. */
   private keys = new AbortController();
 
@@ -98,13 +115,13 @@ export class AlignedView {
     root.innerHTML = `
       <div class="al-grid">
         <div class="al-text">${paperHtml(o.doc, o.meta)}</div>
-        <div class="al-gutter"><svg class="al-lines"></svg></div>
+        <div class="al-gutter"><svg class="al-lines"></svg><div class="al-chips" role="toolbar" aria-orientation="vertical" aria-label="Passages and the cards that refer to them"></div></div>
         <div class="al-side">
-          ${linked.length > 1 ? `<div class="al-nav" role="toolbar" aria-label="Step through the ${linked.length} linked cards">
+          ${linked.length > 1 ? `<div class="al-nav" role="toolbar" aria-label="Step through the linked cards">
             <button type="button" data-nav="-1" title="Previous card (k)" aria-label="Previous card">↑ Prev</button>
             <span class="al-pos small muted" aria-live="polite"></span>
             <button type="button" data-nav="1" title="Next card (j)" aria-label="Next card">Next ↓</button></div>` : ""}
-          ${unlinked.length ? `<div class="al-unlinked"><h4>${esc(o.unlinkedLabel)} <span class="muted">${unlinked.length}</span></h4>${unlinked.map((i) => this.card(i)).join("")}</div>` : ""}
+          ${unlinked.length ? `<div class="al-unlinked"><h4>${esc(o.unlinkedLabel)} <span class="muted al-unlinked-n"></span></h4>${unlinked.map((i) => this.card(i)).join("")}</div>` : ""}
           <div class="al-cards">${linked.map((i) => this.card(i)).join("")}</div>
         </div>
       </div>
@@ -113,9 +130,10 @@ export class AlignedView {
     this.side = root.querySelector(".al-side")!;
     this.svg = root.querySelector(".al-lines")!;
     this.readingOrder();
-    this.markRefs();
+    this.markValues();
     this.showMarks();
     this.bind();
+    this.applyFilter();
     this.showActive();
     this.schedule();
     if (restoreFocus) this.cardEl(this.active!)?.focus({ preventScroll: true });
@@ -132,7 +150,43 @@ export class AlignedView {
 
   private card(i: AlignedItem) {
     const flags = (i.flags ?? []).map((f) => `<span class="badge al-flag" data-flag="${esc(f.key)}" title="${esc(f.hint ?? "")}">${esc(f.label)}</span>`).join(" ");
-    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}" data-kind="${esc(i.kind)}" tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}${flags ? `<div class="al-flags">${flags}</div>` : ""}</div>`;
+    return `<div class="al-card ${i.unused ? "off" : ""}" data-id="${esc(i.id)}" data-kind="${esc(i.kind)}" tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}${flags ? `<div class="al-flags">${flags}</div>` : ""}</div>`;
+  }
+
+  private shown(i: AlignedItem) {
+    return shows(this.o.filter, { kind: i.kind, unused: !!i.unused });
+  }
+
+  private item(id: string) {
+    return this.o.items.find((i) => i.id === id)!;
+  }
+
+  /** Show the cards and passages of the items the filter lets through, and draw the legend. */
+  private applyFilter() {
+    for (const c of this.side.querySelectorAll<HTMLElement>(".al-card")) c.hidden = !this.shown(this.item(c.dataset.id!));
+    const unlinked = this.side.querySelector<HTMLElement>(".al-unlinked");
+    if (unlinked) {
+      const n = unlinked.querySelectorAll(".al-card:not([hidden])").length;
+      unlinked.hidden = !n;
+      unlinked.querySelector(".al-unlinked-n")!.textContent = String(n);
+    }
+    this.markRefs();
+    if (this.active && !this.shown(this.item(this.active))) {
+      this.active = null;
+      this.o.onActive?.(null);
+    }
+    this.hotIds = [];
+    this.drawLegend();
+  }
+
+  private drawLegend() {
+    const entries = legend(this.o.items.map((i) => ({ kind: i.kind, unused: !!i.unused })), this.o.kinds, this.o.filter);
+    const focused = this.o.legend.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.show : undefined;
+    const hiding = entries.some((e) => !e.on);
+    this.o.legend.hidden = !entries.length;
+    this.o.legend.innerHTML = entries.map((e) => `<button type="button" class="al-key" data-show="${e.kind === null ? "unused" : `kind:${esc(e.kind)}`}" ${e.kind === null ? "" : `data-kind="${esc(e.kind)}"`} aria-pressed="${e.on}" title="${e.on ? "Hide these in the text and the cards" : "Show these again"}">${esc(e.label)} <span class="al-key-n">${e.count}</span></button>`).join("")
+      + (hiding ? `<button type="button" class="al-key-all" data-show="all">Show all</button>` : "");
+    if (focused) (this.o.legend.querySelector<HTMLElement>(`[data-show="${CSS.escape(focused)}"]`) ?? this.o.legend.querySelector("button"))?.focus();
   }
 
   /** Put the cards in the order of their passages in the text, so Tab follows the same order as the layout and Prev/Next. */
@@ -151,8 +205,10 @@ export class AlignedView {
   }
 
   /** Make `id` the active card (null: none) and lay the cards out around it. */
-  private activate(id: string | null, opts: { reveal?: boolean; focus?: boolean } = {}) {
-    if (id !== this.active) {
+  private activate(id: string | null, opts: { reveal?: boolean; focus?: boolean; at?: HTMLElement } = {}) {
+    const at = opts.at ?? null;
+    if (id !== this.active || at !== this.at) {
+      this.at = at;
       this.active = id;
       this.o.onActive?.(id);
       this.showActive();
@@ -172,9 +228,9 @@ export class AlignedView {
     cur?.setAttribute("aria-current", "true");
     this.paint();
     const pos = this.root.querySelector<HTMLElement>(".al-pos");
-    if (pos && this.order.length) { // before the first layout there is no order yet: nothing to announce
+    if (pos && this.laidOut) { // before the first layout there is no order yet: nothing to announce
       const k = this.active ? this.order.indexOf(this.active) : -1;
-      pos.textContent = k >= 0 ? `${k + 1} of ${this.order.length}` : `${this.order.length} cards`;
+      pos.textContent = k >= 0 ? `${k + 1} of ${this.order.length}` : `${this.order.length} card${this.order.length === 1 ? "" : "s"}`;
     }
   }
 
@@ -191,12 +247,16 @@ export class AlignedView {
     return [...this.grid.querySelectorAll<HTMLElement>(`.al-text [data-hid="${CSS.escape(id)}"]`)];
   }
 
-  /** Tint every passage some item refers to in the colour of its commonest kind (only underlined if just unused items do). */
+  /** Tint every passage some item refers to in the colour of its commonest kind. Unused items only count
+   *  where no used one refers to it: such a passage is just underlined. */
   private markRefs() {
+    this.grid.querySelectorAll(".ref, .ref-off").forEach((e) => e.classList.remove("ref", "ref-off"));
+    for (const el of this.kinds.keys()) delete el.dataset.kind;
+    this.kinds.clear();
     const used = new Map<string, string[]>();
     const unused = new Map<string, string[]>();
-    for (const i of this.o.items) {
-      const to = i.cls?.includes("off") ? unused : used;
+    for (const i of this.o.items.filter((x) => this.shown(x))) {
+      const to = i.unused ? unused : used;
       for (const a of i.anchors) to.set(a, [...(to.get(a) ?? []), i.kind]);
     }
     for (const id of new Set([...used.keys(), ...unused.keys()])) {
@@ -206,6 +266,37 @@ export class AlignedView {
         el.dataset.kind = kind;
         this.kinds.set(el, kind);
       }
+    }
+  }
+
+  /** Underline each printed value in its item's passages (for a figure or table, its caption and cells), if it is
+   *  certain which number is meant. */
+  private markValues() {
+    const cuts = new Map<HTMLElement, { start: number; end: number; ids: string[] }[]>();
+    for (const i of this.o.items) {
+      if (!i.printed) continue;
+      const texts = [...new Set(i.anchors.flatMap((a) => this.els(a)).flatMap((e) => (e.matches(".sent") ? [e] : [...e.querySelectorAll<HTMLElement>(".sent, td, th")])))];
+      const hit = findPrinted(texts.map((e) => e.textContent ?? ""), i.printed);
+      if (!hit) continue;
+      const list = cuts.get(texts[hit.index]) ?? [];
+      cuts.set(texts[hit.index], list);
+      const same = list.find((c) => c.start === hit.start && c.end === hit.end);
+      if (same) same.ids.push(i.id);
+      else if (!list.some((c) => c.start < hit.end && hit.start < c.end)) list.push({ start: hit.start, end: hit.end, ids: [i.id] });
+    }
+    for (const [el, list] of cuts) {
+      const text = el.textContent ?? "";
+      let at = 0;
+      const parts: (string | HTMLElement)[] = [];
+      for (const c of list.sort((a, b) => a.start - b.start)) {
+        const val = document.createElement("span");
+        val.className = "al-val";
+        val.textContent = text.slice(c.start, c.end);
+        this.values.set(val, c.ids);
+        parts.push(text.slice(at, c.start), val);
+        at = c.end;
+      }
+      el.replaceChildren(...parts, text.slice(at));
     }
   }
 
@@ -238,7 +329,7 @@ export class AlignedView {
     });
     text.addEventListener("mouseover", (e) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>("[data-hid]");
-      this.hot(el ? this.o.items.filter((i) => this.covers(i, el)).map((i) => i.id) : []);
+      this.hot(el ? this.o.items.filter((i) => this.shown(i) && this.covers(i, el)).map((i) => i.id) : []);
     });
     text.addEventListener("mouseleave", () => this.hot([]));
     // A collapsed or expanded section moves everything below it.
@@ -268,6 +359,33 @@ export class AlignedView {
         this.activate(c.dataset.id!);
         c.scrollIntoView({ block: "nearest" }); // it moved to its passage: keep it in view
       }
+    });
+    const chips = this.grid.querySelector<HTMLElement>(".al-chips")!;
+    const chipAt = (e: Event) => this.chips.find((c) => c.el === (e.target as HTMLElement).closest(".al-chip"));
+    chips.addEventListener("click", (e) => {
+      const c = chipAt(e);
+      if (c) this.activate(chipNext(c.ids, this.active), { at: c.at }); // the passage is right there: nothing to scroll to
+    });
+    chips.addEventListener("mouseover", (e) => this.hot(chipAt(e)?.ids ?? []));
+    chips.addEventListener("mouseleave", () => this.hot([]));
+    // One stop for Tab; the arrow keys go from chip to chip.
+    chips.addEventListener("keydown", (e) => {
+      const k = this.chips.findIndex((c) => c.el === e.target);
+      const to = { ArrowDown: k + 1, ArrowUp: k - 1, Home: 0, End: this.chips.length - 1 }[e.key];
+      if (k < 0 || to === undefined) return;
+      e.preventDefault();
+      this.chips[to]?.el.focus();
+    });
+    chips.addEventListener("focusin", (e) => this.chips.forEach((c) => (c.el.tabIndex = c.el === e.target ? 0 : -1)));
+    // The legend's element outlives no view: the step draws both anew.
+    this.o.legend.addEventListener("click", (e) => {
+      const show = (e.target as HTMLElement).closest<HTMLElement>("[data-show]")?.dataset.show;
+      if (!show) return;
+      if (show === "all") Object.assign(this.o.filter, noFilter());
+      else toggle(this.o.filter, show === "unused" ? null : show.slice("kind:".length));
+      this.applyFilter();
+      this.layout();
+      this.showActive();
     });
     // j/k and Esc work anywhere on the page while this view is shown, not only with focus inside it. The listener goes
     // away with the view (the step replaces it on every redraw).
@@ -335,18 +453,72 @@ export class AlignedView {
       light(id, "hot");
     }
     if (this.active) light(this.active, "cur");
+    for (const [val, ids] of this.values) {
+      val.classList.toggle("shown", ids.some((id) => this.shown(this.item(id))));
+      val.classList.toggle("hot", ids.some((id) => this.hotIds.includes(id)));
+      val.classList.toggle("cur", !!this.active && ids.includes(this.active));
+    }
+    this.labelChips();
     this.drawLines();
+  }
+
+  /** Rebuild the chips if their passages changed (a section was collapsed), and put each level with its passage. */
+  private placeChips(top: number) {
+    const groups = [...byPassage(this.order.map((id) => ({ id, passages: this.o.items.find((i) => i.id === id)!.anchors.flatMap((a) => this.els(a)).map((e) => this.visible(e)) })))]
+      .sort(([a], [b]) => (a === b ? 0 : before(a, b) ? -1 : 1));
+    const box = this.grid.querySelector<HTMLElement>(".al-chips")!;
+    if (groups.length !== this.chips.length || groups.some(([at, ids], k) => at !== this.chips[k].at || ids.join("\n") !== this.chips[k].ids.join("\n"))) {
+      const focused = this.chips.find((c) => c.el === document.activeElement)?.at;
+      this.chips = groups.map(([at, ids], k) => {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = "al-chip";
+        el.tabIndex = k ? -1 : 0;
+        return { el, at, ids };
+      });
+      box.replaceChildren(...this.chips.map((c) => c.el));
+      this.labelChips();
+      this.chips.find((c) => c.at === focused)?.el.focus({ preventScroll: true });
+    }
+    // The chip's middle is level with the middle of the passage's first line.
+    const anchors = this.chips.map((c) => {
+      const line = c.at.getClientRects()[0] ?? c.at.getBoundingClientRect();
+      const inline = c.at.matches(".sent, summary");
+      return { anchor: line.top - top + (inline ? (line.height - c.el.offsetHeight) / 2 : 0), height: c.el.offsetHeight };
+    });
+    cardTops(anchors, 0, -1, 2).forEach((y, k) => (this.chips[k].el.style.top = `${y}px`));
+  }
+
+  private labelChips() {
+    for (const { el, ids } of this.chips) {
+      const shown = this.active && ids.includes(this.active) ? this.active : ids[0];
+      const items = ids.map((id) => this.o.items.find((i) => i.id === id)!);
+      const names = items.map((i) => i.label ?? i.id);
+      el.textContent = chipText(ids, this.active);
+      el.dataset.kind = items[ids.indexOf(shown)].kind;
+      el.classList.toggle("off", items.every((i) => i.unused));
+      el.classList.toggle("current", shown === this.active);
+      if (shown === this.active) el.setAttribute("aria-current", "true");
+      else el.removeAttribute("aria-current");
+      el.setAttribute("aria-label", ids.length > 1 ? `${shown}, one of ${ids.length} on this passage` : names[0]);
+      el.title = names.slice(0, 12).join("\n") + (names.length > 12 ? `\n… and ${names.length - 12} more` : "") + (ids.length > 1 ? "\nPress to step through them" : "");
+    }
   }
 
   /** Lines for the active card and the hovered one. A passage with several items lights up its cards without lines. */
   private drawLines() {
+    const g = this.grid.getBoundingClientRect();
     const w = (this.svg.parentElement as HTMLElement).offsetWidth;
     const ids = new Set([...(this.hotIds.length === 1 ? this.hotIds : []), ...(this.active ? [this.active] : [])]);
     this.svg.innerHTML = [...ids].map((id) => {
-      const ends = this.ends.get(id);
-      if (!ends) return "";
-      const [y0, y1] = ends;
-      return `<path data-id="${esc(id)}" data-kind="${esc(this.cardEl(id)!.dataset.kind!)}" d="M0,${y0} C${w / 2},${y0} ${w / 2},${y1} ${w},${y1}" />`;
+      const y1 = this.ends.get(id);
+      const own = this.chips.filter((c) => c.ids.includes(id));
+      const chip = ((id === this.active && own.find((c) => c.at === this.at)) || own[0])?.el;
+      if (y1 === undefined || !chip) return "";
+      const x0 = chip.offsetWidth;
+      const y0 = chip.getBoundingClientRect().top - g.top + chip.offsetHeight / 2;
+      const mid = (x0 + w) / 2;
+      return `<path data-id="${esc(id)}" data-kind="${esc(this.cardEl(id)!.dataset.kind!)}" d="M${x0},${y0} C${mid},${y0} ${mid},${y1} ${w},${y1}" />`;
     }).join("");
   }
 
@@ -387,13 +559,15 @@ export class AlignedView {
     const box = this.side.querySelector<HTMLElement>(".al-cards")!;
     const base = box.getBoundingClientRect().top - g.top; // cards are positioned inside the box, below the unlinked list
     // In reading order (the cards box is kept in it): a card whose passages aren't in the text first, at the top.
-    const placed = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")]
+    const placed = [...box.querySelectorAll<HTMLElement>(":scope > .al-card:not([hidden])")]
       .map((c) => {
         const item = this.o.items.find((i) => i.id === c.dataset.id)!;
-        const tops = item.anchors.flatMap((a) => this.els(a)).map((e) => this.visible(e).getBoundingClientRect().top - g.top);
+        const at = item.id === this.active && this.at?.isConnected ? [this.at] : item.anchors.flatMap((a) => this.els(a));
+        const tops = at.map((e) => this.visible(e).getBoundingClientRect().top - g.top);
         return { c, id: item.id, anchor: tops.length ? Math.min(...tops) : base };
       });
     const order = placed.map((p) => p.id);
+    this.laidOut = true;
     if (order.join("\n") !== this.order.join("\n")) {
       this.order = order;
       this.showActive();
@@ -405,8 +579,9 @@ export class AlignedView {
       const top = tops[k];
       p.c.style.top = `${top - base}px`;
       bottom = top + p.c.offsetHeight + GAP;
-      this.ends.set(p.id, [p.anchor + 10, top + 14]);
+      this.ends.set(p.id, top + 14);
     }
+    this.placeChips(g.top);
     box.style.height = `${Math.max(0, bottom - base)}px`;
     this.svg.setAttribute("width", String((this.svg.parentElement as HTMLElement).offsetWidth));
     this.svg.setAttribute("height", String(Math.max(bottom, this.grid.offsetHeight)));
@@ -423,18 +598,18 @@ export function commonest(kinds: string[]): string {
 /**
  * Tops of cards in reading order: each at its anchor or below the card before it. With an active card (index
  * `active`), that card stays at its anchor and the cards before it stack upward from it, as far as the top (`base`)
- * allows; only if they don't fit above is it pushed down.
+ * allows; only if they don't fit above is it pushed down. The chips are placed the same way, closer together.
  */
-export function cardTops(cards: { anchor: number; height: number }[], base: number, active = -1): number[] {
+export function cardTops(cards: { anchor: number; height: number }[], base: number, active = -1, gap = GAP): number[] {
   const tops = cards.map((c) => c.anchor);
   if (active >= 0 && active < cards.length) {
     let limit = Math.max(cards[active].anchor, base);
-    for (let i = active - 1; i >= 0; i--) limit = tops[i] = Math.min(cards[i].anchor, limit - cards[i].height - GAP);
+    for (let i = active - 1; i >= 0; i--) limit = tops[i] = Math.min(cards[i].anchor, limit - cards[i].height - gap);
   }
   let bottom = base;
   for (const [i, c] of cards.entries()) {
     tops[i] = Math.max(tops[i], bottom);
-    bottom = tops[i] + c.height + GAP;
+    bottom = tops[i] + c.height + gap;
   }
   return tops;
 }

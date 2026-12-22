@@ -8,6 +8,7 @@ caption's text in the PDF. Which of the three a file is, is recorded with its re
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable, Container
 from typing import Any
 
 from .coordinates import Source, find_caption, normalize, pdfs, sources
@@ -180,13 +181,17 @@ def listing(pkg: Package) -> list[dict[str, Any]]:
             for r in pkg.load().resources if r.reprocrowd.kind == "figure"]
 
 
-def crop_all(pkg: Package, pdf: str | None = None, scale: float = 2.0) -> list[dict[str, Any]]:
+def crop_all(pkg: Package, pdf: str | None = None, scale: float = 2.0, *, only: Container[str] | None = None,
+             stop: Callable[[], bool] = lambda: False) -> list[dict[str, Any]]:
+    """``only``: these targets instead of all figure targets; ``stop``: asked before each figure, to leave out the rest."""
     out = []
     known = sources(pkg)
     with Gallery(pkg) as gallery:
         for t, _ in Curation(pkg, "targets").effective():
-            if t.type != "figure":
+            if t.type != "figure" or (only is not None and t.id not in only):
                 continue
+            if stop():
+                break
             try:
                 r = _original(pkg, t.id, pdf, scale, known, gallery)
                 out.append({"target": t.id, "ok": True, "path": r["resource"].path, "page": r["page"], "method": r["method"], "note": r["note"]})

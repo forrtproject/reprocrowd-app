@@ -268,7 +268,7 @@ elif "reconciling" in prompt:
          "tables": [{"label": "Table 1", "caption": ["Descriptives."], "rows": [["Group", "M"], ["A", "512.4"]]}]}]}
     if mode == "badschema":
         out = {"sections": [{"title": "x", "paragraphs": [{"sentences": []}]}]}
-elif "RESULTS" in prompt and "Group the results into bundles" in prompt:  # the nested recipe (targets/coastal-island)
+elif "RESULTS" in prompt and "Group the results into bundles" in prompt:  # the nested recipes
     out = {"bundles": [
         {"key": "B1", "kind": "comparison", "description": "Difference in mean response time, A minus B", "measure": "mean difference",
          "refs": ["sec3.p1.s2"], "numbers": [{"role": "point", "expected": "14.30", "unit": "ms"}]},

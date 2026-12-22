@@ -22,7 +22,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, codegen, correction, curation, data_preview, deps, discovery, evidence, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, recreation, report, revision, run, scripts
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, recreation, report, revision, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
@@ -241,6 +241,7 @@ class _Pass:
         self.attempted: set[tuple[str, str]] = set()
         self.install_warnings: list[str] = []
         self.refusals: dict[str, str] = {}
+        self.figures_tried = False
         self.retry_report = state.stage == "report"
         self.key, self.slot = key, slot  # kept, not looked up again: the folder may be renamed meanwhile
         self.cancelled = threading.Event()
@@ -525,9 +526,32 @@ class _Pass:
         ev = evidence.get(self.pkg)
         return latest if ev.results_match_run and ev.stale_reason is None and not ev.stale and not ev.added_since_run else None
 
+    def original_figures(self) -> None:
+        """Get the original figures the package doesn't have yet, for the report to show next to the reproduced ones. They
+        show results, so only once the first attempt is frozen. Without them the report is still complete: a warning."""
+        if self.figures_tried:
+            return
+        self.figures_tried = True
+        wanted = {t.id for t, _ in Curation(self.pkg, "targets").effective() if t.type == "figure"}
+        wanted -= {f["target"] for f in figures.listing(self.pkg)}
+        if self.state.track == "original_code":  # a comparison with the paper itself would no longer hold with an image to compare
+            wanted -= {a.target_id for a in attestations.load(self.pkg).figures}
+        if not wanted:
+            return
+        attempts.reveal(self.pkg, "report")
+        try:
+            failed = [f for f in figures.crop_all(self.pkg, only=wanted, stop=self.cancelled.is_set) if not f["ok"]]
+        except Exception as e:  # noqa: BLE001 - never a reason to withhold the report
+            log.warning("no original figures for %s", self.pkg.id, exc_info=True)
+            failed = [{"target": ", ".join(sorted(wanted)), "error": getattr(e, "message", str(e))}]
+        if failed:
+            self.state.warnings.append("Could not get the original figures of " + "; ".join(f"{f['target']} ({f['error']})" for f in failed))
+
     def report(self, run_job: Job) -> dict[str, int]:
         self.check_cancel()
         self.stage("report")
+        self.original_figures()
+        self.check_cancel()
         out = report.write_report(self.pkg, CompareSettings())
         outcome = AutomationOutcome(report=out["path"], run_job=run_job.id, run_status=run_job.status, matched=out.get("matched"),
                                     reproduced=out.get("reproduced"), package_status=out.get("package_status"), claim_counts=out.get("claim_counts"),
