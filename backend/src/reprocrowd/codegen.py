@@ -116,7 +116,7 @@ def _inline_blind_context(pkg: Package, tpl: Template, previews: dict[str, str],
 
 def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None, blind: bool = True) -> Plan:
     """What a code-generation job would run; nothing is written. The first attempt of a recreation is blinded unless the
-    request turns that off (``blind``); a revision, after the comparison was revealed, never is."""
+    request turns that off (``blind``); a revision after the first attempt is frozen never is."""
     if allow_exec and pkg.load().reprocrowd.track == "original_code":
         raise conflict("track_exec_disallowed", "in an original-code package an agent may not execute code; results come only from the authors' code")
     name, prof = agent_profile(profile)
@@ -185,12 +185,23 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
         from . import report
 
         if allow_exec or not track_b or first or not revise.result or revise.result.type != "run":
-            raise conflict("report_stale", "Automated revisions require an editing-only job after the first report.")
+            raise conflict("report_stale", "Automated revisions require an editing-only job after freezing the first attempt.")
         log = revision.verified_log(pkg, revise)
         if log:
             boundary.allowed.append(pkg.path(log))
         # Like the correction, this prompt is the workflow's. Only the person's instructions go in job.request.
-        prompt += revision.instructions(pkg, report.recorded_comparison(pkg), log)
+        snapshot = revision.baseline(pkg, revise)
+        comparison = None
+        if attempts.run_status(revise.status, revise.result) == "succeeded":
+            comparison = report.recorded_comparison(pkg)
+        else:
+            diagnostics = f"jobs/{revise.id}/problems.json"
+            if pkg.path(diagnostics).is_file():
+                boundary.allowed.append(pkg.path(diagnostics))
+            else:
+                diagnostics = None
+            prompt = revision.failed_run_context(pkg, revise, log, diagnostics) + prompt
+        prompt += revision.instructions(pkg, comparison, log)
     if not blind:
         for dest, text in extra.items():
             atomic_write(pkg.path(dest), text.encode())
@@ -204,7 +215,7 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
             record.summary += " This was a correction before the comparison was revealed."
     elif track_b:
         record = blinding.Blinding(status="not_blinded", file_mask=boundary.backend, planner_saw_results=blinding.planner_saw_results(pkg),
-                                   summary="An informed revision: the comparison had been revealed.")
+                                   summary="An informed revision after the first attempt was frozen.")
     jid = jobs.new_id(pkg)
     # Also stage revision proposals under an OS mask so we can reject edits before changing the project.
     stage = staging.prepare(pkg, boundary.hidden, boundary.allowed) if revise or boundary.backend == "staged" else None
@@ -236,7 +247,7 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
             if job.status == "succeeded":
                 try:
                     with pkg.locked():
-                        revision.apply(pkg, stage, tpl, job, record, revise)
+                        revision.apply(pkg, stage, tpl, job, record, snapshot)
                 except (ApiError, ValueError, staging.StagingRefused) as exc:
                     job.status, job.error = "failed", f"Revision refused: {exc}"
         elif stage is not None and job.status not in ("cancelled", "interrupted"):

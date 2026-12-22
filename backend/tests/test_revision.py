@@ -105,6 +105,14 @@ def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, edit):
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
 
 
+def test_failed_revision_after_a_valid_comparison_can_be_repaired(client, tmp_path):
+    url, state = start(client, tmp_path, "regression")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+    first, failed, final = client.get(url + "/attempts").json()["record"]["attempts"]
+    assert first["outcome"]["statuses"] and final["outcome"]["matched"] == 3
+    assert failed["outcome"]["run_status"] == "run_failed" and not failed["outcome"]["statuses"]
+
+
 def test_edit_during_revision_dependency_check_is_not_run(client, tmp_path, monkeypatch):
     dependencies = automation._Pass.dependencies
 

@@ -22,10 +22,19 @@ else:
     rows = json.loads(Path("comparison.json").read_text())["rows"]
     assert all(r["expected_text"] and r["reproduced_text"] for r in rows[:2]) and rows[2]["cells"]
     pending = [r["target"] for r in rows if r["status"] == "deviation"]
-    assert json.dumps(pending) in prompt and pending
+    if mode == "regression" and len(history) > 1:
+        assert prompt.startswith("The previous analysis failed.") and "historical context" in prompt
+        assert history[-1]["outcome"]["run_status"] == "run_failed"
+    else:
+        assert json.dumps(pending) in prompt and pending
     change = {"basis": "ambiguity", "note": "The input has two measures. Only rt has the reported units.",
               "targets": ["T001", "T002", "T003"], "refs": [{"extraction": "ex-scenario-jats", "id": "sec2.p1.s1"}]}
-    if mode == "local" or len(history) > 1:
+    if mode == "regression":
+        if len(history) == 1:
+            script += "\nraise RuntimeError('failed diagnostic')\n"
+        else:
+            change.update(basis="correction", note="Remove the broken diagnostic after computing the group means.")
+    elif mode == "local" or len(history) > 1:
         assert pending == ["T002"]
         change.update(basis="correction", targets=pending, note="The reported contrast names A first. Reverse the subtraction.")
     elif mode == "two":

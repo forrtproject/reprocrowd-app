@@ -184,7 +184,7 @@ def test_a_failed_first_attempt_is_preserved(client, pkg):
         {"basis": "correction", "note": "the script exited early"}]}).status_code == 201
     s = attempts(client, pkg)["summary"]
     assert s["first"]["run_status"] == "run_failed" and s["first"]["matched"] is None
-    assert "no results (the run failed)" in s["headline"]
+    assert "): run failed." in s["headline"]
     assert attempts(client, pkg)["record"]["attempts"][0]["frozen"]
 
 

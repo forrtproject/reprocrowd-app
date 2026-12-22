@@ -14,7 +14,7 @@ const STEP: Partial<Record<AutomationPlace, number>> = { inputs: 0, targets: 1, 
 const STAGES: Record<AutomationState["stage"], string> = {
   prerequisites: "checking the package", targets: "extracting targets", review: "targets ready", actions: "extracting the analysis plan",
   script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "preparing the authors' code and checking mappings",
-  revision: "revising the analysis after comparison (editing only)",
+  revision: "revising the analysis with reported values (editing only)",
   correction: "correcting the script before comparison (editing only)", mappings: "checking the mappings", consent: "ready to run", dependencies: "installing the packages the scripts need",
   run: "running the analysis", report: "writing the report", done: "done",
 };
@@ -86,7 +86,7 @@ export class AutomationPanel {
   /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */
   private async consent(atRun: boolean, action: AutomationRequest["action"]): Promise<boolean | null> {
     const limit = action === "start" ? this.maxRevisions : this.state?.options.max_revisions ?? 2;
-    const informed = limit ? ` After seeing the comparison, the agent may revise the analysis. This pass allows at most ${limit} revision${limit === 1 ? "" : "s"} in total. The workflow applies these revisions without human review.` : "";
+    const informed = limit ? ` The agent may use reported values and any comparison to revise the analysis, including repairs to a failed run. This pass allows at most ${limit} revision${limit === 1 ? "" : "s"} in total. The workflow applies these revisions without human review.` : "";
     const what = this.w.originalCode
       ? "may call the setup assistant three times, install additional packages outside the sandbox for its repairs or translations and run the code twice per attempt without human review. It enforces available OS isolation. Otherwise, a staged copy can still access other files on this computer"
       : `runs the generated script twice. It may ask the agent for one blinded correction.${informed} After each change it can install new dependencies outside the sandbox and repeat both runs. The script can access files outside the package`;
@@ -186,7 +186,7 @@ export class AutomationPanel {
           : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report. The agent can fix failed or incomplete runs once before seeing any comparison.")}
         ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
         ${original ? "" : `<label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
-        <p id="auto-revisions-help" class="hint">After the first report, the agent can use the comparison to try justified changes. Each revision runs twice. Set 0 to stop at the first report.</p>`}
+        <p id="auto-revisions-help" class="hint">After the first attempt, the agent can repair a failed analysis or investigate differences from the paper. Each revision starts a fresh pair of runs. Set 0 to disable revisions.</p>`}
       </fieldset>
       <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : "Start"}</button></div>
       <p class="hint">Both modes can send paper text to your AI provider before you approve running code. Interpretation, sharing and deposits stay manual.</p>

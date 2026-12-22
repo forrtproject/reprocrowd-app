@@ -577,7 +577,7 @@ class CodegenJobCreate(Req):
     model: str | None = Field(default=None, description="override the profile's model, e.g. a model chosen from the CLI's available ones")
     blind: bool = Field(default=True, description=(
         "first attempt of a recreation: withhold the expected values from the agent (blinded files in jobs/blind/, OS file mask, "
-        "search). false starts it without blinding, recorded as not_blinded. Revisions, after the comparison was revealed, are never blinded"))
+        "search). false starts it without blinding, recorded as not_blinded. Revisions after the first attempt is frozen are never blinded"))
 
 
 class RevisionCreate(Req):

@@ -7,7 +7,7 @@
       "properties": {
         "max_revisions": {
           "default": 2,
-          "description": "Recreation: maximum informed revisions after the first report (0 disables them)",
+          "description": "Recreation: maximum informed revisions after the first attempt (0 disables them)",
           "maximum": 5,
           "minimum": 0,
           "title": "Max Revisions",

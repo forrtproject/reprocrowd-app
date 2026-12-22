@@ -23,6 +23,7 @@ from .package import Package
 from .schemas.attempts import (BLINDING_LABELS, BLINDING_ORDER, AgentJob, Attempt, AttemptBrief, AttemptOutcome, AttemptRun,
                                AttemptsFile, AttemptsSummary, Blinding, RevisionChange, TargetChange)
 from .schemas.common import now
+from .schemas.jobs import RunResult
 from .schemas.manifest import OtherMeta
 
 FILE = "attempts.json"
@@ -170,17 +171,19 @@ def record_agent_end(pkg: Package, job: str, status: str) -> None:
                     return
 
 
-def _run_status(job_status: str, output_errors: list[str], results_file: bool) -> str:
+def run_status(job_status: str, result: RunResult) -> str:
     if job_status != "succeeded":
         return "run_failed"
-    return "outputs_invalid" if output_errors or not results_file else "succeeded"
+    if result.output_errors or not result.results_file or (result.determinism and result.determinism.invalid_runs):
+        return "outputs_invalid"
+    return "succeeded"
 
 
 def record_run(pkg: Package, job, result) -> None:
     """Called when a Track B run ends (before its commit): a run of the open first attempt, a repeat run, or a new revision."""
     snap = result.snapshot or {}
     sha = snapshot_sha256(snap)
-    status = _run_status(job.status, result.output_errors, result.results_file)
+    status = run_status(job.status, result)
     run = AttemptRun(job=job.id, status=status, runs=result.runs, snapshot_sha256=sha, results_sha256=result.results_sha256)
     with pkg.locked():
         f = load(pkg) or _new_file(pkg, ignore=job.id)
@@ -316,7 +319,7 @@ def _without_quotes(pkg: Package, text: str) -> str:
     return out
 
 
-def reveal(pkg: Package, reason: Literal["comparison_revealed", "report"]) -> None:
+def reveal(pkg: Package, reason: Literal["comparison_revealed", "report", "revision_opened"]) -> None:
     """Before the comparison is computed for a person or the report: freeze the open first attempt. While it holds the app's
     blinded agent work, the results must be those of its latest run (409 ``run_required``): an agent allowed to run code can
     write outputs/results.json without a run."""
@@ -414,13 +417,15 @@ def _first_label(b: AttemptBrief) -> str:
     return BLINDING_LABELS[b.blinding_status] + ("; code edited outside the agent" if b.edited_outside_agent else "")
 
 
-_RUN_WORDS = {"run_failed": "the run failed", "outputs_invalid": "the outputs were invalid", "no_run": "not run",
+_RUN_WORDS = {"outputs_invalid": "the outputs were invalid", "no_run": "not run",
               "succeeded": "the results are not those of its run"}
 
 
 def _result_words(b: AttemptBrief) -> str:
     if b.kind == "first" and b.frozen and b.run_status is None:
         return "not recorded (comparisons were shown before this record began)"
+    if b.run_status == "run_failed":
+        return "run failed"
     if b.matched is None:
         return f"no results ({_RUN_WORDS.get(b.run_status or 'no_run', 'not run')})"
     return f"{b.matched} of {b.total} matched"

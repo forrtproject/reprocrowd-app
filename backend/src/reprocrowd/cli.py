@@ -1038,7 +1038,7 @@ def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extracti
             "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model, "max_revisions": max_revisions}
 
 
-_REVISION_HELP = "Recreation only. Maximum informed revisions after the first report (default 2 for new passes, 0 to disable)."
+_REVISION_HELP = "Recreation only. Maximum informed revisions after the first attempt (default 2 for new passes, 0 to disable)."
 _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
               "Recreation may correct the script once before comparison, then revise it after seeing the results. "
               "Computational may apply unreviewed AI repairs and translations and install their dependencies. "
@@ -1338,7 +1338,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
     raise typer.Exit(1 if 1 in codes else 3 if 3 in codes else 0)
 
 
-attempts_cli = typer.Typer(help="Track B: the blinded first attempt and the informed revisions after the comparison (attempts.json).",
+attempts_cli = typer.Typer(help="Track B: the blinded first attempt and the informed revisions that follow (attempts.json).",
                            no_args_is_help=True)
 app.add_typer(attempts_cli, name="attempts")
 

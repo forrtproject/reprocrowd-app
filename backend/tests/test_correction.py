@@ -124,10 +124,11 @@ def test_absent_data_and_disagreement_do_not_trigger_correction(client, tmp_path
     assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == 1
 
 
-def test_readable_withheld_value_skips_correction_and_stops(client, tmp_path):
-    url = setup(client, tmp_path, "null")
+@pytest.mark.parametrize("mode", ["null", "recover"])
+def test_readable_withheld_value_skips_correction_and_stops(client, tmp_path, mode):
+    url = setup(client, tmp_path, mode)
     (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
-    post(client, url, action="start", allow_execution=True)
+    post(client, url, action="start", max_revisions=0, allow_execution=True)
     state = settle(client, url)
     assert (state["status"], state["problem"]["code"]) == ("failed", "run_failed"), state
     assert "T001" in state["problem"]["detail"] and "an error instead of a value" in state["problem"]["detail"]
@@ -137,7 +138,81 @@ def test_readable_withheld_value_skips_correction_and_stops(client, tmp_path):
     first, = client.get(url + "/attempts").json()["record"]["attempts"]
     agent, = first["agent_jobs"]
     assert any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"])
-    assert not (tmp_path / "pkg/report.html").exists()
+    assert not first["frozen"] and not (tmp_path / "pkg/report.html").exists()
+
+
+@pytest.mark.parametrize("mode", ["recover", "twice", "editor_failed", "persistent", "invalid"])
+def test_failed_attempt_can_be_repaired_after_freezing(client, tmp_path, mode):
+    url = setup(client, tmp_path, mode)
+    root = tmp_path / "pkg"
+    if mode == "recover":
+        (root / "notes.txt").write_text("Prior estimate 512.4")
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+    first, *edits = client.get(url + "/attempts").json()["record"]["attempts"]
+    assert first["frozen"] and not first["outcome"]["statuses"]
+    assert first["outcome"]["run_status"] == ("outputs_invalid" if mode == "invalid" else "run_failed")
+    if mode == "recover":
+        assert any("Skipped the correction" in w for w in state["warnings"])
+        assert "correction" not in state["jobs"]
+    if mode == "editor_failed":
+        assert len(first["runs"]) == 1 and first["agent_jobs"][-1]["status"] == "failed"
+    if mode == "twice":
+        assert edits[0]["outcome"]["run_status"] == "run_failed" and not edits[0]["outcome"]["statuses"]
+    assert len(edits) == (2 if mode == "twice" else 1)
+    assert all(a["rationale"] and a["blinding_status"] == "not_blinded" for a in edits)
+    assert edits[-1]["outcome"]["matched"] == 3
+    html = (root / "report.html").read_text(encoding="utf-8")
+    assert state["outcome"]["headline"] in html and "The first attempt produced no valid comparison" in html
+    assert "what the description alone supports" not in html
+    if mode != "invalid":
+        assert f"): run failed. After {len(edits)} informed revision" in html
+
+
+@pytest.mark.parametrize("mode,edits", [("never", 2), ("no_fix", 0)])
+def test_no_valid_revision_means_no_report(client, tmp_path, mode, edits):
+    url = setup(client, tmp_path, mode)
+    root = tmp_path / "pkg"
+    (root / "notes.txt").write_text("Prior estimate 512.4")
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert (state["status"], state["problem"]["code"]) == ("failed", "run_failed"), state
+    assert "Informed revisions were tried" in state["problem"]["detail"] and "T001" in state["problem"]["detail"]
+    assert len(state["revision_jobs"]) == max(1, edits)
+    history = client.get(url + "/attempts").json()["record"]["attempts"]
+    assert len(history) == 1 + edits and all(a["outcome"]["run_status"] == "run_failed" for a in history)
+    assert not (root / "report.html").exists() and not (root / "comparison.json").exists()
+
+
+@pytest.mark.parametrize("changed_log", [False, True])
+def test_resume_before_revising_a_failed_run(client, tmp_path, monkeypatch, changed_log):
+    url = setup(client, tmp_path, "recover")
+    (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
+    start = codegen.start
+
+    def pause(pkg, **kwargs):
+        if kwargs.get("revise"):
+            raise conflict("model_missing", "Test interruption")
+        return start(pkg, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(codegen, "start", pause)
+        post(client, url, action="start", allow_execution=True)
+        state = settle(client, url)
+    assert state["stage"] == "revision" and state["problem"]["code"] == "model_missing", state
+    first, = client.get(url + "/attempts").json()["record"]["attempts"]
+    assert first["frozen"] and first["outcome"]["run_status"] == "run_failed"
+    if changed_log:
+        (tmp_path / "pkg/jobs" / first["outcome"]["run_job"] / "stdout.log").write_text("STEP_ERROR: edited log")
+    post(client, url, action="resume")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    editor = client.get(url + "/jobs").json()[-1]
+    prompt = (tmp_path / "pkg/jobs" / editor["id"] / "stdin.txt").read_text(encoding="utf-8")
+    assert ("unavailable or changed" in prompt) == changed_log and "edited log" not in prompt
+    post(client, url, action="resume", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "succeeded"), ("run", "succeeded")]
 
 
 @pytest.mark.parametrize("mode", ["wrong", "null"])
@@ -228,7 +303,7 @@ def test_complete_table_requires_measured_values(tmp_path, cell, invalid):
 def test_failed_correction_is_not_retried_and_a_manual_repair_is_not_automatic(client, tmp_path):
     url = setup(client, tmp_path, "editor_failed")
     for action in ("start", "resume"):
-        post(client, url, action=action, allow_execution=True)
+        post(client, url, action=action, allow_execution=True, max_revisions=0)
         state = settle(client, url)
         assert state["stage"] == "correction" and state["problem"]["code"] == "codegen_failed", state
         assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "failed")]
@@ -260,7 +335,7 @@ def test_a_new_pass_continues_from_an_earlier_pass_s_code_and_corrects_it(client
 
 def test_one_turn_even_if_run_still_fails_after_resume(client, tmp_path):
     url = setup(client, tmp_path, "persistent")
-    post(client, url, action="start", allow_execution=True)
+    post(client, url, action="start", max_revisions=0, allow_execution=True)
     state = settle(client, url)
     assert state["problem"]["code"] == "run_failed", state
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")] * 2
@@ -282,7 +357,7 @@ def test_resume_at_correction_and_renew_consent(client, tmp_path, monkeypatch, m
         return start(pkg, **kwargs)
 
     monkeypatch.setattr(codegen, "start", pause)
-    post(client, url, action="start", allow_execution=True)
+    post(client, url, action="start", max_revisions=0, allow_execution=True)
     state = settle(client, url)
     assert state["stage"] == "correction" and state["problem"]["code"] == "model_missing", state
     monkeypatch.setattr(codegen, "start", start)
