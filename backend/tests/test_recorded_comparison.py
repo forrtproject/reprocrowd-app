@@ -48,19 +48,19 @@ def accepted(client, P):
     assert client.get(P + "/archive").status_code == 200
 
 
-@pytest.mark.parametrize("what", EDITS)
-def test_an_edited_comparison_is_not_published_track_b(client, pkg, gh, what):  # noqa: F811
+def test_an_edited_comparison_is_not_published_track_b(client, pkg, gh):  # noqa: F811
     from reprocrowd.package import Registry
 
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
     z = mock_zenodo()
     accepted(client, P)  # the unchanged control
-    saved = edit(Registry().get(pkg), EDITS[what])
-    refused(client, P)
-    assert not z["create"].called and gh.writes == []
-    Registry().get(pkg).path("comparison.json").write_bytes(saved)  # put back byte for byte: current again
-    accepted(client, P)
+    for what in EDITS:
+        saved = edit(Registry().get(pkg), EDITS[what])
+        refused(client, P)
+        assert not z["create"].called and gh.writes == []
+        Registry().get(pkg).path("comparison.json").write_bytes(saved)  # put back byte for byte: current again
+        accepted(client, P)
 
 
 def test_an_existing_draft_is_not_published_after_an_edit(client, pkg, monkeypatch):
