@@ -57,7 +57,7 @@ def test_recreation_full_runs_targets_and_actions_concurrently_and_links_produce
     post(client, url, action="start", mode="full")
     state = settle(client, url)
     assert state["problem"]["code"] == "execution_consent_required", state
-    assert max_active == 2 and sorted(tasks_seen[:2]) == ["actions", "targets"] and tasks_seen[2:] == ["same-results"]
+    assert max_active == 2 and sorted(tasks_seen[:2]) == ["actions", "targets"] and tasks_seen[2:] == ["same-results", "step-settings"]
     # Single valid analysis action (A02) deterministically received all three targets without an extra LLM call.
     actions = client.get(url + "/actions").json()
     a02 = next(a["item"] for a in actions if a["item"]["id"] == "A02")
@@ -159,6 +159,31 @@ def test_linked_targets_are_produced_by_one_step_and_a_failed_search_only_warns(
     assert [w for w in state["warnings"] if "links boom" in w] == ["The numbers that report the same result were not linked: links boom"][:fails]
     prompt = (tmp_path / "pkg" / "AGENT_PROMPT.md").read_text(encoding="utf-8")
     assert ("- T001 = T003 row 1 column 1\n" in prompt) is not fails and ("Compute each of these once" in prompt) is not fails
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_agent_is_told_what_is_open_and_a_failed_search_only_warns(client, tmp_path, monkeypatch, fails):
+    url = new_package(client, tmp_path)
+    real_run, calls = llm.run, []
+
+    def fake_run(pkg, task, prompt, **kwargs):
+        if kwargs["recipe"].name.startswith("step-settings/"):
+            calls.append(task)
+            if fails:
+                raise ApiError(502, "llm_call_failed", "settings boom")
+        return real_run(pkg, task, prompt, **kwargs)
+
+    monkeypatch.setattr(llm, "run", fake_run)
+    post(client, url, action="start", mode="full", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed" and len(calls) == 1, state
+    assert [w for w in state["warnings"] if "settings boom" in w] == ["The search for what the paper leaves open in each step failed: settings boom"][:fails]
+    root = tmp_path / "pkg"
+    sent = (root / "jobs" / state["jobs"]["codegen"] / "stdin.txt").read_text(encoding="utf-8")
+    assert ("): One- or two-sided? Options: two-sided; one-sided" in sent) is not fails
+    first = json.loads((root / "attempts.json").read_text(encoding="utf-8"))["attempts"][0]
+    assert not first["agent_jobs"][0]["blinding"]["leaks"]
+    assert "One- or two-sided" not in (root / "AGENT_PROMPT.md").read_text(encoding="utf-8")
 
 
 def test_cross_track_target_reuse_copies_matching_extraction_and_skips_llm(client, tmp_path, monkeypatch):

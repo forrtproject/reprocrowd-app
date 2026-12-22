@@ -22,7 +22,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, same_results, scripts
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, same_results, scripts, step_settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .package import Package, atomic_write, dump_json
@@ -383,6 +383,19 @@ class _Pass:
                 raise
             if e.code != "nothing_to_link":
                 self.state.warnings.append(f"The numbers that report the same result were not linked: {e.message}")
+        self.check_cancel()
+
+    def open_settings(self) -> None:
+        """Find what the paper leaves open in the steps, once, so that the agent can name what it assumes about each. The workflow goes on
+        without that if the search fails."""
+        try:
+            found = step_settings.load(self.pkg)
+            if found.search is None or found.changed_steps:
+                step_settings.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
+        except ApiError as e:
+            if e.code == "llm_call_cancelled":
+                raise
+            self.state.warnings.append(f"The search for what the paper leaves open in each step failed: {e.message}")
         self.check_cancel()
 
     def items(self, kind: Literal["targets", "actions"]) -> list:
@@ -829,6 +842,8 @@ class _Pass:
                 return
             # a failed or unfinished job: the agent goes on from its own work
         stage = "revision" if revise else "correction" if correction is not None else "codegen"
+        if stage == "codegen":
+            self.open_settings()
         self.stage(stage)
 
         def launch() -> Job:
