@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from .attempts import AttemptsFile
 from .automation import AutomationState
 from .common import LlmCallRecord
-from .curation import ActionLlmOutput, ActionsFile, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
+from .curation import ActionLlmOutput, ActionsFile, PassageSelectionLlmOutput, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
 from .comparison import Comparison
@@ -36,12 +36,16 @@ from .descriptive import (
     DescriptiveInventoryLlmOutput,
     DescriptiveLlmOutput,
 )
+from .figure_comparison import FigureComparisonLlmOutput
 from .interpretation import Interpretation, InterpretationLlmOutput
 from .jobs import Job
 from .manifest import Manifest, PackageMeta
 from .paper import PaperEvidence
 from .paper_folder import PaperChecks, PaperFile
+from .main_claims import MainClaimsFile, MainClaimsLlmOutput
 from .original_code import AttestationsFile, OriginalCodeMappingLlmOutput, OriginalCodeSpec, PackageVerdict, RepairPatchRecord, RepairsFile
+from .same_results import SameResultsFile, SameResultsLlmOutput
+from .step_settings import StepSettingsFile, StepSettingsLlmOutput
 
 Kind = Literal["package", "paper", "state", "prompt"]
 
@@ -80,6 +84,7 @@ SCHEMAS: dict[str, Schema] = {
     "target-llm-output": Schema(TargetLlmOutput, "output of the target-extraction prompt", "prompt", "1"),
     "target-nested-llm-output": Schema(TargetNestedLlmOutput, "output of the nested target-extraction prompt", "prompt", "1"),
     "target-nested-compact-llm-output": Schema(TargetNestedCompactLlmOutput, "output of the nested target-extraction prompt that leaves table rows out", "prompt", "1"),
+    "passage-selection-llm-output": Schema(PassageSelectionLlmOutput, "output of the prompt that selects what each extraction reads", "prompt", "1"),
     "action-llm-output": Schema(ActionLlmOutput, "output of the action-extraction prompt", "prompt", "1"),
     "results-schema": Schema(ResultsSchema, "results_schema.json"),
     "analysis-plan": Schema(AnalysisPlan, "analysis_plan.json"),
@@ -93,8 +98,15 @@ SCHEMAS: dict[str, Schema] = {
     "automation": Schema(AutomationState, "jobs/automation.json (the automated workflow's state; local only, never archived)", "state"),
     "attempts": Schema(AttemptsFile, "attempts.json (Track B: the blinded first attempt and informed revisions)"),
     "comparison": Schema(Comparison, "comparison.json (written with the report; also GET …/comparison)"),
+    "figure-comparison-llm-output": Schema(FigureComparisonLlmOutput, "output of the visual figure comparison prompt", "prompt", "1"),
     "original-code": Schema(OriginalCodeSpec, "original_code.json"),
     "original-code-mapping-llm-output": Schema(OriginalCodeMappingLlmOutput, "output of a batched Computational target-mapping prompt", "prompt", "1"),
+    "same-results": Schema(SameResultsFile, "same_results.json (local only, never archived: which printed numbers report the same result)"),
+    "same-results-llm-output": Schema(SameResultsLlmOutput, "output of the prompt that finds numbers reporting the same result", "prompt", "1"),
+    "main-claims": Schema(MainClaimsFile, "main_claims.json (local only, never archived: the paper's main claims and the estimates behind them)"),
+    "main-claims-llm-output": Schema(MainClaimsLlmOutput, "output of the prompt that finds a paper's main claims", "prompt", "1"),
+    "step-settings": Schema(StepSettingsFile, "step_settings.json (local only, never archived: how well the paper specifies each analysis step)"),
+    "step-settings-llm-output": Schema(StepSettingsLlmOutput, "output of the prompt that finds the settings of each analysis step", "prompt", "1"),
     "repairs": Schema(RepairsFile, "repairs.json (local only, never archived)"),
     "repair-patch": Schema(RepairPatchRecord, "repairs/patch.json (archived with original-code packages: the approved repairs as a replayable patch)"),
     "attestations": Schema(AttestationsFile, "attestations.json"),

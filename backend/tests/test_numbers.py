@@ -5,7 +5,7 @@ from reprocrowd.numbers import parse_printed, round_to
 from reprocrowd.compare import compare, compare_target
 from reprocrowd.schemas.curation import Target
 from reprocrowd.schemas.exports import OutputResult
-from reprocrowd.schemas.comparison import CompareSettings
+from reprocrowd.schemas.comparison import CompareSettings, absolute_text, units_text
 
 
 @pytest.mark.parametrize("token,value,exponent", [(".17", ".17", -2), ("0.1700", ".17", -4),
@@ -24,14 +24,14 @@ def row(expected, value, **kwargs):
 def test_precision_and_ties():
     assert row("1.2e-5", 9e-5).status == "deviation"
     assert row("1.2e-5", 1.24e-5).status == "match"
-    assert row(".170", .1749).status == "within"
+    assert row(".170", .1749).status == "partial"
     assert row(".170", .1704).status == "match"
-    assert row("~10.0", 10.4).status == "within"
+    assert row("~10.0", 10.4).status == "partial"
     assert row("<.001", .001001).status == "deviation"
     # A tie matches either neighbour: authors' software rounds half-up or half-even.
     for printed, value in ((".12", .125), (".13", .125), ("2.67", 2.675), ("2.68", 2.675), ("-2.67", -2.675), ("-2.68", -2.675)):
         assert row(printed, value).status == "match", (printed, value)
-    assert row("2.68", 2.6749).status == "within"  # not a tie
+    assert row("2.68", 2.6749).status == "rounding_match"  # not a tie
     assert "2.67 or 2.68 (tie)" in row("2.68", 2.675).reproduced_text
     assert row("<=.05", .055).status == "match" and row("<=.05", .0551).status != "match"
     assert row(">=.06", .055).status == "match" and row(">=.06", .0549).status != "match"
@@ -50,6 +50,120 @@ def test_comparison_keeps_the_digits_that_decide_a_strict_bound():
     t = Target(id="T001", type="table", description="p", expected=[["<.05"]], unreferenced=True, note="test")
     table = compare_target(t, OutputResult(id=t.id, table=[[value]]), CompareSettings())
     assert table.status == "match" and table.cells[0][0].reproduced == str(value)
+
+
+@pytest.mark.parametrize("printed,value,status,units", [
+    ("0.42", .4249, "match", 0), ("0.42", .43, "rounding_match", 1), ("0.42", .41, "rounding_match", 1), ("0.42", .44, "partial", 2),
+    ("0.42", .40, "partial", 2), ("0.42", .47, "partial", 5), ("0.42", .48, "deviation", 6), ("0.42", .37, "partial", 5), ("0.42", .36, "deviation", 6),
+    ("0.170", .176, "deviation", 6), ("78.3", 79.12, "deviation", 8), ("0.011", .0119, "rounding_match", 1), ("-0.42", -.43, "rounding_match", 1),
+    ("0.49", .50, "rounding_match", 1), ("9.9", 10.0, "rounding_match", 1), ("0.99", 1.04, "partial", 5),  # numeric distance, across a carry
+    ("0.42", .475, "partial", 5), ("0.42", .4751, "deviation", 6), ("0.42", .425, "match", 0), ("0.42", .435, "rounding_match", 1),  # the smaller distance at a tie
+    # integers have no rounding match
+    ("91", 91.4, "match", 0), ("91", 90, "partial", 1), ("91", 96, "partial", 5), ("91", 97, "deviation", 6), ("1234", 1235, "partial", 1), ("1234", 1240, "deviation", 6),
+    ("91.0", 91.1, "rounding_match", 1), ("42%", 43, "partial", 1), ("42.0%", 42.1, "rounding_match", 1),
+    # scientific notation: decimals in the mantissa
+    ("1.2e3", 1300, "rounding_match", 1), ("1.2e3", 1700, "partial", 5), ("1.2e3", 1800, "deviation", 6), ("12e2", 1300, "partial", 1),
+    ("1.2e-3", .0013, "rounding_match", 1), ("12e-4", .0013, "partial", 1),
+    # one significant digit: the last digit is also the leading one
+    ("5", 2.64, "deviation", 2), ("5", 6, "partial", 1), ("5", 7, "deviation", 2), ("0.5", .6, "rounding_match", 1), ("0.5", .7, "deviation", 2),
+    (".05", .06, "rounding_match", 1), (".05", .07, "deviation", 2), ("0.001", .003, "deviation", 2), ("9", 10, "partial", 1), ("9", 8, "partial", 1),
+    ("~80", 90, "partial", 1), ("~80", 100, "deviation", 2),
+    ("0.50", .55, "partial", 5), ("50", 55, "partial", 5), ("10", 15, "partial", 5),  # printed zeros count
+    # a printed zero has no significant digit: only its neighbours
+    ("0.00", .004, "match", 0), ("0.00", .01, "rounding_match", 1), ("0.00", -.01, "rounding_match", 1), ("0.00", .02, "deviation", 2), ("0", 1, "partial", 1), ("0", 2, "deviation", 2),
+    # opposite signs, neither of them zero
+    ("0.01", -.004, "deviation", 1), ("0.01", .0, "rounding_match", 1), ("-0.42", .42, "deviation", 84), ("0.02", -.02, "deviation", 4),
+])
+def test_a_number_is_judged_by_units_of_its_last_digit(printed, value, status, units):
+    r = row(printed, value)
+    assert (r.status, r.units_off) == (status, units)
+    strict = compare_target(Target(id="T001", type="number", description="value", expected=printed, unreferenced=True, note="test"),
+                            OutputResult(id="T001", value=value), CompareSettings(rounding_match=False, partial_units=0))
+    assert strict.status == ("match" if status == "match" else "deviation") and strict.units_off == units
+
+
+def test_errors_are_recorded_and_relative_error_decides_nothing():
+    r = row("1234", 1240)
+    assert (r.status, r.absolute_error, r.units_off) == ("deviation", 6, 6) and r.relative_error == pytest.approx(.486, abs=.001)
+    assert row("0.02", .03).relative_error == pytest.approx(50) and row("0.02", .03).status == "rounding_match"
+    zero = row("0.00", .01)
+    assert (zero.absolute_error, zero.relative_error) == (.01, None)  # infinite
+    assert row("0.42", .42).relative_error == 0
+    t = Target(id="T001", type="table", description="d", unreferenced=True, note="test",
+               expected=[["", "M", "CI"], ["a", "1.00", "0.42 [0.10, 0.70]"], ["b", "100", "text"], ["c", "0.00", "2"]])
+    out = [["", "M", "CI"], ["a", 1.04, "0.42 [0.11, 0.79]"], ["b", 102, "text"], ["c", .01, 2]]
+    r = compare_target(t, OutputResult(id=t.id, table=out), CompareSettings())
+    parts = r.cells[1][2].parts
+    assert [(p.status, p.units_off) for p in parts] == [("match", 0), ("rounding_match", 1), ("deviation", 9)]
+    assert r.cells[1][2].units_off == r.units_off == 9 and units_text(r.cells[1][2], "reported") == "off by up to 9 in the last digit"
+    assert (r.status, r.units_off, r.absolute_error) == ("deviation", 9, 2) and r.relative_error == pytest.approx(12.857, abs=.001)
+    r = compare_target(t, OutputResult(id=t.id, table=[["", "M", "CI"], ["a", 1, "0.42 [0.10, 0.70]"], ["b", 100, "text"], ["c", 0, 2]]), CompareSettings())
+    assert (r.status, r.units_off, r.absolute_error, r.relative_error) == ("match", None, None, None)
+
+
+def test_a_rounding_match_counts_as_a_match_and_keeps_its_own_status():
+    """Paper 0.42: 0.41 and 0.43 are green in every total, but told apart from exact matches."""
+    from reprocrowd import badges, revision
+    from reprocrowd.schemas.comparison import matched_count
+
+    targets = [Target(id=i, type="number", description=i, expected="0.42", unreferenced=True, note="test") for i in ("T001", "T002")]
+    targets.append(Target(id="T003", type="table", description="d", expected=[["0.42", "0.42"], ["0.42 (0.10)", "1"]], unreferenced=True, note="test"))
+    result = compare(targets, {"results": [{"id": "T001", "value": .42}, {"id": "T002", "value": .43},
+                                           {"id": "T003", "table": [[.42, .41], ["0.43 (0.10)", 1]]}]}, CompareSettings())
+    assert [(r.status, r.units_off) for r in result.rows] == [("match", 0), ("rounding_match", 1), ("rounding_match", 1)]
+    assert {units_text(r, "reported") for r in result.rows[1:]} == {"off by 1 in the last digit"}
+    assert result.summary == {"match": 1, "rounding_match": 2} and matched_count(result.summary) == 3
+    assert (result.rows[2].matched, result.rows[2].total) == (4, 4) and result.table_cells.matched == 4
+    assert badges.recreation(result).level == "earned" and "3 of 3" in badges.recreation(result).line
+    assert not revision.REVIEW_STATUSES & {r.status for r in result.rows}  # nothing for an informed revision
+    strict = compare(targets, {"results": [{"id": "T002", "value": .43}]}, CompareSettings(rounding_match=False, partial_units=0))
+    assert strict.rows[1].status == "deviation"  # as an original-code verdict compares
+    worst = compare(targets[2:], {"results": [{"id": "T003", "table": [[.43, .44], ["0.42 (0.10)", 1]]}]}, CompareSettings()).rows[0]
+    assert (worst.status, worst.units_off, worst.matched) == ("partial", 2, 3)
+
+
+def test_a_combined_approximate_integer_is_off_in_its_tens_digit():
+    t = Target(id="T001", type="table", description="d", expected=[["~80 (0.42)", "80 (0.42)"]], unreferenced=True, note="test")
+    cells = compare([t], {"results": [{"id": "T001", "table": [["90 (0.42)", "81 (0.42)"]]}]}, CompareSettings()).rows[0].cells[0]
+    assert [units_text(c, "reported") for c in cells] == ["off by 1 in the tens digit", "off by 1 in the last digit"]
+
+
+def test_a_fixed_number_of_decimals_sets_the_unit():
+    def at(rounding, printed, value):
+        t = Target(id="T001", type="number", description="value", expected=printed, unreferenced=True, note="test")
+        r = compare_target(t, OutputResult(id="T001", value=value), CompareSettings(rounding=rounding))
+        return r.status, r.units_off
+    assert at(3, "2.31", 2.3149) == ("partial", 5) and at(1, "2.31", 2.44) == ("rounding_match", 1)
+    assert at(4, "0.05", .0504) == ("partial", 4)  # 0.0500 has three significant digits
+    assert at(0, "0.42", 1.9) == ("deviation", 2) and at(0, "0.42", 1.2) == ("partial", 1)  # no decimal is compared
+    assert at(2, "5", 5.01) == ("partial", 1)  # none is printed
+
+
+def test_bounds_and_information_criteria():
+    for printed, value, status in (("<.05", .049, "match"), ("<.05", .0501, "deviation"), ("<.05", .06, "deviation"), (">10", 9, "deviation"),
+                                   ("<=.05", .06, "deviation"), (">=.05", .04, "deviation")):
+        r = row(printed, value)
+        assert r.status == status, (printed, value)
+        assert (r.absolute_error is None) == (status == "match")  # a satisfied bound has no error
+    # Units of the last digit don't depend on the scale of a likelihood, so these need no rule of their own.
+    for value, status in ((13131.2, "match"), (13133, "partial"), (13036.5, "deviation")):
+        t = Target(id="T001", type="number", description="AIC for model 1", expected="13131", unreferenced=True, note="test")
+        assert compare_target(t, OutputResult(id=t.id, value=value), CompareSettings()).status == status
+
+
+@pytest.mark.parametrize("description,printed,value,noted", [
+    ("p value of the t test", ".04", .0501, "below .05 and the reproduced one is not"), ("Interaction, p", ".051", .049, "not below .05 and the reproduced one is below it"),
+    ("p value", ".03", .04, None), ("p value", ".049", .06, None),  # both below; a deviation
+    ("Mean pain", ".04", .0501, None), ("Effects with p < .05", ".04", .0501, None),
+])
+def test_a_p_value_a_little_off_that_crosses_05_is_noted(description, printed, value, noted):
+    t = Target(id="T001", type="number", description=description, expected=printed, unreferenced=True, note="test")
+    note = compare_target(t, OutputResult(id="T001", value=value), CompareSettings()).note
+    assert (noted in note) if noted else note is None
+    if noted:
+        t = Target(id="T001", type="table", description="d", expected=[["", "M", "p"], ["a", "1.0", printed]], unreferenced=True, note="test")
+        r = compare_target(t, OutputResult(id="T001", table=[["", "M", "p"], ["a", 1.0, value]]), CompareSettings())
+        assert noted in r.cells[1][2].reason and noted in r.note
 
 
 def test_table_operators_and_scientific():
@@ -194,7 +308,7 @@ def test_llm_entry_type_change_preserves_base(client, pkg):
     assert r.status_code == 200 and r.json()["item"]["expected"] is None, r.text
 
 
-def test_percentages_and_criteria():
+def test_percentages():
     for expected, value, unit, wanted in (("0.06", .0632, None, "unparsable"), ("0.06", .0632, "proportion", "deviation"),
                                           ("6.32", .0632, "proportion", "match"), ("81.8", 81.82, None, "match")):
         t = Target(id="T001", type="number", description="share", expected=expected, unit="%", unreferenced=True, note="test")
@@ -206,9 +320,6 @@ def test_percentages_and_criteria():
         assert compare_target(t, OutputResult(id=t.id, value=-.0699712, unit=None), CompareSettings()).status == "unparsable"
     assert row("20.77", 20.768, unit="years").status == "match"
     assert row("<=.050", .052).status == "deviation"
-    for value, wanted in ((13036.5, "deviation"), (13131.2, "match")):
-        t = Target(id="T001", type="number", description="AIC for model 1", expected="13131", unreferenced=True, note="test")
-        assert compare_target(t, OutputResult(id=t.id, value=value), CompareSettings()).status == wanted
 
 
 @pytest.mark.parametrize("expected,observed,matched", [
@@ -247,15 +358,6 @@ def test_a_table_that_lost_its_last_row_is_not_read_as_one_that_lost_its_header(
     # an omitted header is still recognised
     row = compare_target(t, OutputResult(id=t.id, table=[["A", 1.0], ["B", 1.0]]), CompareSettings())
     assert (row.status, row.matched, row.total) == ("match", 2, 2)
-
-
-def test_a_table_described_as_a_likelihood_criterion_gets_no_tolerance():
-    props = dict(type="table", unreferenced=True, note="test", expected=[["Model", "Value"], ["M1", "100.0"], ["M2", "200.0"]])
-    out = OutputResult(id="T001", table=[["Model", "Value"], ["M1", 101.0], ["M2", 200.0]])
-    plain = compare_target(Target(id="T001", description="model fit", **props), out, CompareSettings())
-    aic = compare_target(Target(id="T001", description="AIC of each model", **props), out, CompareSettings())
-    assert plain.cells[1][1].status == "within" and plain.status == "within"
-    assert aic.cells[1][1].status == "deviation" and aic.status == "deviation"
 
 
 def test_percent_scaling_applies_to_scalars_only():
@@ -322,7 +424,7 @@ def test_report_and_live_comparison_accept_the_same_rounding_range(client, pkg):
     for rounding in (-1, 11, True, "invalid"):
         assert client.get(p + "/comparison", params={"rounding": rounding}).status_code == 422
         assert client.put(p + "/report", json={"rounding": rounding}).status_code == 422
-    assert client.get(p + "/comparison", params={"threshold": "inf"}).status_code == 422
+    assert client.get(p + "/comparison", params={"partial_units": 10}).status_code == 422
     assert (root / "comparison.json").read_bytes() == recorded
     # An older report may have been saved with an invalid setting. Guide the user to regenerate it.
     old = json.loads(recorded)
@@ -339,7 +441,7 @@ def test_cli_rejects_invalid_comparison_settings(monkeypatch):
 
     monkeypatch.setattr(cli, "call", lambda *a, **kw: pytest.fail("invalid settings sent to the service"))
     for command in ("compare", "report"):
-        for option, value in (("--rounding", "-1"), ("--rounding", "two"), ("--threshold", "inf")):
+        for option, value in (("--rounding", "-1"), ("--rounding", "two"), ("--partial-units", "10")):
             result = CliRunner().invoke(cli.app, [command, "pkg", option, value])
             assert result.exit_code == 2
             assert option in Text.from_ansi(result.output).plain
@@ -358,7 +460,7 @@ def test_output_thresholds_are_not_measurements(observed):
         {"id": "T002", "table": [[observed, "=.05"]]},
         {"id": "T003", "value": observed},
     ]}, CompareSettings())
-    assert result.policy == "reprocrowd-compare/11"
+    assert result.policy == "reprocrowd-compare/12"
     assert result.summary == {"unparsable": 2, "match": 1}
     assert len(result.output_errors) == 2
     assert all("bound or approximation" in error for error in result.output_errors)
@@ -368,7 +470,6 @@ def test_output_thresholds_are_not_measurements(observed):
     assert table.matched == 1 and category.status == "match"
     assert row(".05", "<.05").status == "unparsable"
     assert row("<.05", ".01").status == "match"
-    assert result.model_validate(result.model_dump() | {"policy": "reprocrowd-compare/4"}).policy.endswith("/4")
 
 
 @pytest.mark.parametrize("value,status", [("  YeS    indeed ", "match"), (" Yes instead ", "deviation")])
@@ -408,7 +509,7 @@ def test_approximate_scalar_target_is_read_to_the_nearest_ten():
     targets = [Target(id="T001", expected="~80", **props), Target(id="T002", expected="80", **props),
                Target(id="T003", expected="~80", **props)]
     result = compare(targets, {"results": [{"id": "T001", "value": 77.77}, {"id": "T002", "value": 77.77},
-                                           {"id": "T003", "value": 74.9}]}, CompareSettings(threshold=0))
+                                           {"id": "T003", "value": 74.9}]}, CompareSettings(rounding_match=False, partial_units=0))
     approx, exact, far = result.rows
     assert approx.status == "match" and approx.quantum == 1 and "nearest 10" in approx.note
     assert exact.status == "deviation" and exact.quantum == 0
@@ -420,7 +521,7 @@ def test_a_hedged_decimal_keeps_its_printed_precision():
     props = dict(type="number", description="Mean rating", unreferenced=True, note="fixture")
     targets = [Target(id="T001", expected="~2.6", **props), Target(id="T002", expected="~2.6", **props), Target(id="T003", expected="~2.6", **props)]
     result = compare(targets, {"results": [{"id": "T001", "value": 2.64}, {"id": "T002", "value": 2.68}, {"id": "T003", "value": 2.55}]},
-                     CompareSettings(threshold=0))
+                     CompareSettings(rounding_match=False, partial_units=0))
     near, far, tie = result.rows
     assert (near.status, near.quantum, far.status, tie.status) == ("match", -1, "deviation", "match")
     assert "nearest 10" not in (near.note or "")
@@ -554,7 +655,7 @@ def test_a_layout_marked_parenthesized_cell_reads_an_output_that_prints_parenthe
 
 def test_the_approximate_note_appears_only_when_the_paper_s_precision_is_used():
     t = Target(id="T001", type="number", expected="~80", description="Mean", unreferenced=True, note="fixture")
-    row = compare([t], {"results": [{"id": "T001", "value": 77.77}]}, CompareSettings(rounding=2, threshold=0)).rows[0]
+    row = compare([t], {"results": [{"id": "T001", "value": 77.77}]}, CompareSettings(rounding=2, rounding_match=False, partial_units=0)).rows[0]
     assert row.status == "deviation" and not (row.note or "").count("nearest 10")
 
 
@@ -564,7 +665,7 @@ def test_approximate_values_match_at_the_nearest_ten_tie_and_in_scientific_notat
     assert approximate_quantum("80e0", "~", 0) == 1 and approximate_quantum("0", "~", 0) == 0 and approximate_quantum("85", "~", 0) == 0
     props = dict(type="number", description="Mean response time", unreferenced=True, note="fixture")
     rows = compare([Target(id="T001", expected="~80", **props), Target(id="T002", expected="~80", **props)],
-                   {"results": [{"id": "T001", "value": 75}, {"id": "T002", "value": 85}]}, CompareSettings(threshold=0)).rows
+                   {"results": [{"id": "T001", "value": 75}, {"id": "T002", "value": 85}]}, CompareSettings(rounding_match=False, partial_units=0)).rows
     assert [r.status for r in rows] == ["match", "match"]
     _, row = _table([["Metric", "Value"], ["Mean", "~80"]], [["Metric", "Value"], ["Mean", 77.77]])
     assert row.status == "match" and row.cells[1][1].status == "match"
@@ -587,12 +688,12 @@ def test_output_bound_must_imply_paper_bound_for_numbers_and_cells(paper, code, 
                Target(id="T002", type="table", expected=[["Statistic"], [paper]], **props)]
     table = [["Statistic"], [code]]
     raw = {"results": [{"id": "T001", "value": code}, {"id": "T002", "table": table}]}
-    result = compare(targets, raw, CompareSettings(rounding=0, threshold=100))
+    result = compare(targets, raw, CompareSettings(rounding=0, partial_units=9))
     assert check_output(raw, targets)[0] == result.output_errors
     assert len(result.output_errors) == (0 if established else 2)
     scalar, tab = result.rows
     assert scalar.status == tab.status == tab.cells[1][0].status == ("match" if established else "unparsable")
-    assert scalar.deviation is None and scalar.reproduced_text == code
+    assert scalar.relative_error is None and scalar.units_off is None and scalar.reproduced_text == code
     facts = table_facts(targets[1], OutputResult(id="T002", table=table))
     if established:
         assert facts == (None, "match", "bound_satisfied", True)
@@ -606,3 +707,7 @@ def test_percentage_bounds_require_a_known_scale():
                                 ("proportion", "<.005", "match"), ("%", "<.01", "match")]:
         result = compare([t], {"results": [{"id": t.id, "value": bound, "unit": unit}]}, CompareSettings())
         assert result.rows[0].status == status and bool(result.output_errors) == (status != "match")
+
+
+def test_absolute_errors_read_as_in_the_app():
+    assert [absolute_text(x) for x in (None, 0.0, .0043946, .0000123, .000001, .00000012, 999.4, 999.6, 1234.5, 12345.6)] == ["—", "0", "0.00439", "0.0000123", "0.000001", "1.2e-7", "999", "1,000", "1,235", "12,346"]

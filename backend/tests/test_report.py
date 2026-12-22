@@ -1,4 +1,5 @@
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -55,7 +56,7 @@ def test_report_and_archive(client, pkg, tmp_path):
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     problem(client.put(P + "/archive"), 409, "report_missing")
 
-    r = client.put(P + "/report", json={"threshold": 2})
+    r = client.put(P + "/report", json={"partial_units": 2})
     assert r.status_code == 201 and r.headers["location"] == f"{P}/report", r.text
     assert r.json()["reproduced"] == "3/4" and r.json()["summary"] == {"match": 3, "missing": 2}
     assert client.put(P + "/report", json={}).status_code == 200
@@ -123,7 +124,7 @@ def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     html = (root / "report.html").read_text()
     assert "<li>Inputs and scripts: none</li><li>Files added: none</li>" in html
     legend = html.split('<p class="legend">')[1].split("</p>")[0]
-    assert all(f">{s}</span>" in legend for s in ("match", "within", "deviation", "missing", "figure", "unparsable"))
+    assert all(f">{s}</span>" in legend for s in ("match", "partial", "deviation", "missing", "figure", "unparsable"))
     assert "Re-run with <code>" in html and "<dt>Pipeline</dt><dd>Monolithic Python script · <code>" in html
 
     (root / "helper.py").write_text("x = 1\n")
@@ -141,6 +142,63 @@ def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     html = (root / "report.html").read_text()
     assert "<dd>template unavailable (unrecognised template) · <code>command unknown</code>" in html
     assert "Re-run with" not in html and "The command to re-run it is unavailable" in html
+
+
+def test_linked_results_with_contradicting_values_are_reported(client, pkg):
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    for value in ("48.2", "8.2", "48.20"):
+        assert client.post(P + "/targets", json={"type": "number", "description": "<b>Share</b>", "expected": value, "refs": REF}).status_code == 201
+    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    compared = (root / "comparison.json").read_bytes()
+    assert "Inconsistent reporting" not in client.get(P + "/report").text
+    ids = [t["item"]["id"] for t in client.get(P + "/targets").json()][-3:]
+    decide = lambda *members: client.post(P + "/same-results/decisions", json={"action": "same", "members": list(members)})  # noqa: E731
+    assert decide(ids[0], ids[2]).status_code == 200
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert "Inconsistent reporting" not in client.get(P + "/report").text  # linked, and they agree
+    assert decide(*ids).status_code == 200
+    problem(client.put(P + "/archive"), 409, "report_stale")
+    assert client.put(P + "/report", json={}).status_code == 200
+    section = client.get(P + "/report").text.split('<section id="inconsistent-reporting"')[1].split("</section>")[0]
+    assert f"<b>48.2</b> ({ids[0]}), <b>8.2</b> ({ids[1]}), <b>48.20</b> ({ids[2]})" in section and "&lt;b&gt;Share" in section
+    archived = client.put(P + "/archive")
+    assert archived.status_code == 201, archived.text
+    assert json.loads((root / "comparison.json").read_bytes())["rows"] == json.loads(compared)["rows"]
+
+
+def test_main_claims_show_how_their_numbers_compared(client, pkg):
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    assert "Main claims" not in client.get(P + "/report").text
+    rows = json.loads((root / "comparison.json").read_bytes())["rows"]
+    number = next(r for r in rows if r["type"] == "number")
+    table = next((r for r in rows if r["type"] == "table"), None)
+    direct = [number["target"]] + ([f"{table['target']}[1,1]"] if table else [])
+    assert client.post(P + "/main-claims/items", json={"quotes": REF, "direct": direct}).status_code == 201
+    problem(client.put(P + "/archive"), 409, "report_stale")
+    assert client.put(P + "/report", json={}).status_code == 200
+    section = client.get(P + "/report").text.split('<section id="main-claims"')[1].split("</section>")[0]
+    assert "A person chose the claims." in section and "Directly supported by" in section
+    assert f'<a href="#target-{number["target"]}">' in section and f'class="st st-{number["status"]}"' in section
+    if table:
+        assert f'class="st st-{table["cells"][1][1]["status"]}"' in section and "row 1 column 1" in section
+    assert json.loads((root / "comparison.json").read_bytes())["rows"] == rows
+    assert client.patch(P + f"/targets/{number['target']}", json={"note": "Checked"}).status_code == 200  # changes nothing that was compared
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert "not compared" not in client.get(P + "/report").text.split('<section id="main-claims"')[1].split("</section>")[0]
+    archived = client.put(P + "/archive")
+    assert archived.status_code == 201, archived.text
+    with zipfile.ZipFile(root / archived.json()["path"]) as z:
+        exported = z.read(next(n for n in z.namelist() if n.endswith("report.html"))).decode()
+    assert "SHA-256" in exported.split('<section id="main-claims"')[1].split("</section>")[0]
 
 
 def test_archive_missing(client, pkg):
@@ -255,3 +313,27 @@ def test_target_links_skip_removed_targets():
     tpl = template_env().from_string('{% import "_report_macros.j2" as rm with context %}{{ rm.tid_links(ids) }}')
     html = tpl.render(ids=["T001", "T002", "T003"], targets={"T002": 1, "T003": 1})
     assert html == '<a href="#target-T002">T002–T003</a>, T001 <span class="sub">(no longer a target)</span>'
+
+
+def test_results_that_did_not_match_come_with_the_furthest_off_first(client, pkg):
+    """The order needs no script: the preview in the app has none. The keys let the report's own script sort by either error."""
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    # T001 prints 2.31, T002 yes, T003 512.4; T004 is a figure the script doesn't write
+    for expected in ("0.00", "5.00", "100"):  # T005 to T007
+        assert client.post(P + "/targets", json={"type": "number", "description": "n", "expected": expected, "unreferenced": True, "note": "n"}).status_code == 201
+    assert client.put(P + "/script", json={"template": "python"}).status_code in (200, 201)  # freezes these too
+    results = [{"id": "T001", "value": 2.33}, {"id": "T002", "value": "no"}, {"id": "T003", "table": [["A", 512.9]]},
+               {"id": "T005", "value": 0.03}, {"id": "T006", "value": 5.5}, {"id": "T007", "value": 104}]
+    (root / "analysis.py").write_text(f"import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({{'results': {results!r}}}, open('outputs/results.json', 'w'))\n")
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    html = (root / "report.html").read_text(encoding="utf-8")
+    table = re.search(r'<table class="sortable">.*?</table>', html, re.S)[0]
+    assert re.findall(r'<tr data-id="(T\d+)"(?: data-units="(\d+)")?', table) == [
+        ("T006", "50"), ("T003", "5"), ("T007", "4"), ("T005", "3"), ("T001", "2"), ("T002", ""), ("T004", "")]
+    assert "<button" not in table and re.findall(r'data-sort="(\w+)"', table) == ["id", "abs", "rel", "units"]
+    assert re.findall(r'data-sort="(\w+)" aria-sort="descending"', table) == ["units"]
+    zero = re.search(r'<tr data-id="T005".*?</tr>', table, re.S)[0]
+    assert 'data-abs="0.03"' in zero and "data-rel" not in zero and ">0.03</td>" in zero and ">—</td>" in zero  # no % of a printed 0
+    assert table.count("<tr") == 8 and html.count('class="sortable"') == 1

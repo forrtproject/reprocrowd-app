@@ -20,6 +20,7 @@ from .errors import ApiError, conflict, invalid
 from .extractions import Passages
 from .package import Package, atomic_write, sha256_file, slug
 from .schemas.common import now
+from .schemas.curation import Target
 from .schemas.exports import AnalysisPlan, PlanStep, ResultsSchema
 from .schemas.jobs import TodoFile, TodoLine, TodoStatus
 from .schemas.manifest import CONTROL_CHARS, OtherMeta, ScriptMeta
@@ -53,6 +54,18 @@ def require_template(template_id: str) -> Template:
     if (tpl := tpls.get(template_id)) is None:
         raise ApiError(400, "unknown_template", f"no template {template_id!r}; available: {', '.join(tpls)}")
     return tpl
+
+
+def usable(tpl: Template) -> bool:
+    """Whether this computer has the program that runs the template. The automated workflow installs the packages it needs before a run."""
+    from .run import find_program  # avoid an import cycle
+
+    return find_program(tpl.command.split()[0]) is not None
+
+
+def default_template() -> str:
+    """What the automated workflow writes when nobody chose: a pipeline in R where R is installed, otherwise Python."""
+    return "targets" if usable(templates()["targets"]) else "python"
 
 
 _BREAKS = re.compile(r"\r\n?|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
@@ -206,7 +219,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                     r.reprocrowd = r.reprocrowd.model_copy(update={"template": tpl.id})  # keeps it marked as edited
             rendered = {f["dest"]: env.get_template(f"{tpl.id}/{f['src']}").render(ctx) for f in tpl.files}
             rendered["README.md"] = env.get_template("_README.md.j2").render(ctx)
-            rendered[AGENT_PROMPT] = agent_prompt(pkg, tpl, blind=blind)
+            rendered[AGENT_PROMPT] = agent_prompt(pkg, tpl, blind=blind, targets=targets)
             rendered = {d: t for d, t in rendered.items() if d not in kept}
             for dest, text in rendered.items():
                 atomic_write(pkg.path(dest), text.encode())
@@ -284,19 +297,31 @@ def todo_status(pkg: Package, tpl: Template) -> TodoStatus:
 
 
 def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_exec: bool = True, blind: bool = True,
-                 inline_context: dict[str, Any] | None = None) -> str:
+                 inline_context: dict[str, Any] | None = None, targets: list[Target] | None = None, open_settings: bool = False) -> str:
     """The coding agent's prompt. ``blind``: the first attempt, which reads the blinded files in jobs/blind/ instead of the
-    targets, plan and extractions (blinding.py)."""
+    targets, plan and extractions (blinding.py). ``targets``: those about to be frozen, by default the frozen ones.
+    ``open_settings``: list what the paper leaves open. AGENT_PROMPT.md goes without: the list can change until the job starts, and
+    blinding searches a prompt file that isn't as generated for reported values, which its rule numbers would match."""
+    from . import step_settings  # avoids an import cycle
     from .blinding import FILES
 
     m = pkg.load()
     used = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
     by_role = {role: [r for r in used if r.reprocrowd.role == role] for role in ("data", "code", "other")}
     text = _env().get_template("_AGENT_PROMPT.md.j2").render(tpl=tpl, inputs=by_role, marker=TODO_MARK, allow_exec=allow_exec,
-                                                              blind=blind, blind_files=FILES, inline_context=inline_context)
+                                                              blind=blind, blind_files=FILES, inline_context=inline_context, same_results=_same_results(pkg, targets),
+                                                              open_settings=step_settings.for_agent(pkg, blind=blind) if open_settings else [])
     if instructions.strip():
         text += f"\nAdditional instructions:\n{instructions.strip()}\n"
     return text
+
+
+def _same_results(pkg: Package, targets: list[Target] | None = None) -> list[str]:
+    """One line per result that the paper reports in several places, naming the places only (same_results.computed_once)."""
+    from . import same_results
+    from .blinding import _output_targets
+
+    return [" = ".join(m.place for m in g) for g in same_results.computed_once(pkg, _output_targets(pkg) if targets is None else targets)]
 
 
 def agent_prompt_written(pkg: Package, instructions: str = "") -> str:

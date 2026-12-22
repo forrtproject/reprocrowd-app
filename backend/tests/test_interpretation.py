@@ -36,12 +36,12 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _track_b_with_report(client, pkg, threshold: float = 5):
+def _track_b_with_report(client, pkg, partial_units: int = 5):
     root = package_with_targets(client, pkg)
     p = f"/v1/packages/{pkg}"
     (root / "analysis.py").write_text(SCRIPT)
     assert wait(client, pkg, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
-    r = client.put(p + "/report", json={"threshold": threshold})
+    r = client.put(p + "/report", json={"partial_units": partial_units})
     assert r.status_code in (200, 201), r.text
     return root, p
 
@@ -77,7 +77,7 @@ def test_opt_in_default_and_preconditions(client, pkg):
 
 def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp_path, monkeypatch):
     _add_fake_profiles(monkeypatch)
-    root, p = _track_b_with_report(client, pkg, threshold=5)
+    root, p = _track_b_with_report(client, pkg, partial_units=5)
 
     cmp_sha_before = _sha(root / "comparison.json")
     ev_sha_before = _sha(root / "evidence" / "execution.json")
@@ -143,7 +143,7 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     assert val["valid"], val["errors"]
 
     # Regenerating report with the SAME settings keeps interpretation current.
-    rep = client.put(p + "/report", json={"threshold": 5})
+    rep = client.put(p + "/report", json={"partial_units": 5})
     assert rep.status_code == 200, rep.text
     assert rep.json()["interpretation"] == "interpretation.json" and rep.json()["interpretation_stale"] is False
     assert "Opt-in · LLM-assisted" in (root / "report.html").read_text()
@@ -161,7 +161,7 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     assert "match" in summary  # not refused
 
     # Changing comparison settings makes interpretation stale: hidden from report.html and blocks archiving.
-    rep2 = client.put(p + "/report", json={"threshold": 10})
+    rep2 = client.put(p + "/report", json={"partial_units": 3})
     assert rep2.status_code == 200, rep2.text
     assert rep2.json()["interpretation"] is None and rep2.json()["interpretation_stale"] is True
     got = client.get(p + "/interpretation").json()
@@ -359,7 +359,7 @@ def test_context_includes_table_cell_diffs_notes_and_rerun_staleness(client, pkg
     )
     (root / "analysis.py").write_text("# Note: using ML rather than REML for AIC comparison\n" + modified)
     assert wait(client, pkg, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
-    assert client.put(p + "/report", json={"threshold": 5}).status_code == 201
+    assert client.put(p + "/report", json={"partial_units": 5}).status_code == 201
 
     pv = client.post(p + "/interpretation:preview", json={}).json()["prompt"]
     assert "ML used instead of REML" in pv
@@ -403,7 +403,7 @@ def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_
     assert _report_title(mk(name="package"), {}, {}) == "(untitled)"
 
     # Track B: the interpretive assessment follows the headline and comes ahead of the full results; so does its contents entry.
-    root, p = _track_b_with_report(client, pkg, threshold=5)
+    root, p = _track_b_with_report(client, pkg, partial_units=5)
     deterministic_b = (root / "report.html").read_text(encoding="utf-8")
     assert client.put(p + "/interpretation", json={}).status_code == 201
     html_b = (root / "report.html").read_text(encoding="utf-8")
@@ -732,7 +732,7 @@ def test_citation_preserves_gap_before_surviving_target_header(client, pkg, monk
 def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monkeypatch):
     """"View prompt used" opens the prompt of the assessment's own call (custom instructions included), never another or a fresh preview;
     a missing or edited prompt shows as unavailable; the shareable ZIP holds neither the prompt nor the assessment; deterministic files stay."""
-    root, p = _track_b_with_report(client, pkg, threshold=5)
+    root, p = _track_b_with_report(client, pkg, partial_units=5)
     deterministic = ("comparison.json", "evidence/execution.json", "outputs/results.json", "targets.json", "results_schema.json", "analysis_plan.json")
     before = {f: _sha(root / f) for f in deterministic}
 
@@ -787,7 +787,7 @@ def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monk
     shutil.rmtree(saved.parent)
     problem(client.get(p + "/interpretation/prompt"), 409, "interpretation_prompt_unavailable")
     assert {f: _sha(root / f) for f in deterministic} == before  # two assessments, an archive and two prompt failures changed none of them
-    assert client.put(p + "/report", json={"threshold": 5}).status_code == 200  # records the comparison again
+    assert client.put(p + "/report", json={"partial_units": 5}).status_code == 200  # records the comparison again
     before = {f: _sha(root / f) for f in deterministic}
     html = (root / "report.html").read_text(encoding="utf-8")
     assert link(html) is None and "is no longer in llm-calls/" in html
@@ -812,11 +812,11 @@ def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monk
 def test_comparison_digest_leaves_out_the_file_version():
     """Assessments saved before comparison.json had a schema_version recorded a digest without it; they stay current."""
     from reprocrowd.curation import canonical_sha256
+    from reprocrowd import versions
     from reprocrowd.interpretation import _comparison_digest
-    from reprocrowd.schemas.comparison import Comparison, CompareSettings
 
-    old = {"settings": CompareSettings().model_dump(mode="json"), "summary": {"match": 1}, "rows": [], "output_errors": [], "output_warnings": []}
-    cmp = Comparison.model_validate(old)
-    assert cmp.schema_version == "1.3"
+    old = {"settings": {"rounding": "reported", "threshold": 5.0}, "summary": {"match": 1}, "rows": [], "output_errors": [], "output_warnings": []}
+    cmp = versions.read("comparison", old)
+    assert cmp.schema_version == "1.0"
     before_the_field = {k: v for k, v in cmp.model_dump(mode="json").items() if k not in ("basis", "schema_version")}  # what was hashed then
     assert _comparison_digest(cmp) == canonical_sha256(before_the_field)

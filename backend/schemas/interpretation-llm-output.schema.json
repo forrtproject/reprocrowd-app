@@ -146,7 +146,7 @@
     },
     "FalseAssuranceFlagLlm": {
       "additionalProperties": false,
-      "description": "A numeric match or within-tolerance result that still carries a substantive unit, estimator, labeling, or scope caveat.",
+      "description": "A numeric match or partial result that still carries a substantive unit, estimator, labeling, or scope caveat.",
       "properties": {
         "title": {
           "maxLength": 240,
@@ -388,7 +388,7 @@
       "type": "string"
     },
     "claim_assessments": {
-      "description": "assessments of non-reproducible, deviating, within-tolerance, blocked, failed, or caveated claims",
+      "description": "assessments of non-reproducible, deviating, partial, blocked, failed, or caveated claims",
       "items": {
         "$ref": "#/$defs/ClaimAssessmentLlm"
       },
@@ -396,7 +396,7 @@
       "type": "array"
     },
     "false_assurance_flags": {
-      "description": "numeric matches or within-tolerance rows that hide unit, estimator, variable-swap, contrast-label, or scope caveats",
+      "description": "numeric matches or partial rows that hide unit, estimator, variable-swap, contrast-label, or scope caveats",
       "items": {
         "$ref": "#/$defs/FalseAssuranceFlagLlm"
       },

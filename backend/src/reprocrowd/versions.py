@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field, RootModel, computed_field
 from .errors import conflict
 from .schemas import SCHEMAS, schema_path
 from .schemas.manifest import Manifest
+from .schemas.tolerance_comparison import ToleranceComparison
 
 MANIFEST = "datapackage.json"
 
@@ -55,7 +56,8 @@ def _read_vetting(name: str, *, legacy: bool) -> Reader:
 # schema name → older version → reader that shows a file of that version as the current model, in memory only
 READERS: dict[str, dict[str, Reader]] = {
     "datapackage": {"1.0": _datapackage_1_0},
-    "comparison": {v: lambda data: SCHEMAS["comparison"].model.model_validate({**data, "schema_version": "1.3"}) for v in ("1.0", "1.1", "1.2")},
+    # Up to 1.3, a number was judged by its relative error. Shown as recorded, never judged again under the current policy.
+    "comparison": {v: ToleranceComparison.model_validate for v in ("1.0", "1.1", "1.2", "1.3")},
     "original-code": {v: lambda data: SCHEMAS["original-code"].model.model_validate(
         {**data, "schema_version": "1.7"}, context={"stored": True}) for v in ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6")},
     "attestations": {"1.0": lambda data: SCHEMAS["attestations"].model.model_validate({**data, "schema_version": "1.1"})},
@@ -289,13 +291,16 @@ def _check_file(name: str, root: Path, rel: str, root_resolved: Path | None = No
 
 def _stored_files(root: Path, manifest: Any) -> list[tuple[str, str]]:
     """(schema name, path) of every stored file with a version: the resources the manifest gives a schema, and the local-only
-    records it doesn't list (repairs.json, job records, model call records)."""
+    records it doesn't list (repairs.json, same_results.json, main_claims.json, step_settings.json, job records, model call records)."""
     by_schema = {schema_path(n): n for n, e in SCHEMAS.items() if e.kind == "package"}
     out: dict[str, str] = {}
     for r in manifest.get("resources") or [] if isinstance(manifest, dict) else []:
         if isinstance(r, dict) and isinstance(r.get("path"), str) and (name := by_schema.get(r.get("jsonSchema"))):
             out[r["path"]] = name
     out.setdefault("repairs.json", "repairs")
+    out.setdefault("same_results.json", "same-results")
+    out.setdefault("main_claims.json", "main-claims")
+    out.setdefault("step_settings.json", "step-settings")
     jobs = root / "jobs"
     if not jobs.is_symlink() and jobs.is_dir():
         for f in jobs.glob("*.json"):

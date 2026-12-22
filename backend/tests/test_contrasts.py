@@ -55,7 +55,7 @@ def test_opposite_directions_require_a_declaration(confined, pkg_a, tmp_path, de
         assert "Equal to the printed value." in claim(v)["reason"]
         assert "Equal to the printed value." not in results  # raw code column keeps the opposite sign
         assert "2.00%" not in results and "0.45%" not in results
-        assert rows[0]["deviation"] == 0
+        assert rows[0]["relative_error"] == 0
         assert [c["status"] for c in v["claims"][:3]] == ["verified", "verified_within_rounding", "verified_within_rounding"]
         assert confined.put(url + "/archive").status_code == 201
 

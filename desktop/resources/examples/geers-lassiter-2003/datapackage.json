@@ -198,19 +198,6 @@
       }
     },
     {
-      "name": "schema-comparison",
-      "path": "schemas/comparison.schema.json",
-      "type": "json",
-      "format": "json",
-      "mediatype": "application/schema+json",
-      "bytes": 14637,
-      "hash": "sha256:d368a513e535861d25d6910712bb8e265ee06fe53b29d2f56343f941b8449b70",
-      "reprocrowd": {
-        "kind": "schema",
-        "added_at": "2026-12-12T14:18:54Z"
-      }
-    },
-    {
       "name": "schema-original-code",
       "path": "schemas/original-code.schema.json",
       "type": "json",
@@ -560,6 +547,32 @@
       }
     },
     {
+      "name": "schema-attempts",
+      "path": "schemas/attempts.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 18198,
+      "hash": "sha256:5bf1b39603943e424dcae7894bdbdf3f4a00c5ed513af08821a05cd320c5f484",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-20T23:16:05Z"
+      }
+    },
+    {
+      "name": "schema-comparison",
+      "path": "schemas/comparison.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 17765,
+      "hash": "sha256:f5b8cd4a27d7c7184ae4d986db347708de210cb4673305777e52cbc5ceba39b7",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-22T05:01:27Z"
+      }
+    },
+    {
       "name": "evidence-log",
       "path": "evidence/run.log",
       "type": "file",
@@ -569,7 +582,7 @@
       "hash": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-20T17:21:50Z"
+        "added_at": "2026-12-22T05:43:44Z"
       }
     },
     {
@@ -583,7 +596,7 @@
       "jsonSchema": "schemas/execution-evidence.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-20T17:21:50Z"
+        "added_at": "2026-12-22T05:43:44Z"
       }
     },
     {
@@ -592,11 +605,11 @@
       "type": "file",
       "format": "html",
       "mediatype": "text/html",
-      "bytes": 161534,
-      "hash": "sha256:ca52297a3ece62e143635e55e5b8b2c588aa29f57f01032300d956658ee9cbc5",
+      "bytes": 168390,
+      "hash": "sha256:373671e983135ee7c6d26700aab67ab79b8f3a4fe66acdfdeaa588ddef1f384c",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-20T17:21:51Z"
+        "added_at": "2026-12-22T05:43:45Z"
       }
     },
     {
@@ -605,25 +618,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 19455,
-      "hash": "sha256:aaccbee827a47b8c25ffdd490671035dc9be31baacdedb24be5c7a8b66106539",
+      "bytes": 22341,
+      "hash": "sha256:143ec37f51fa4fe2def4fe66e187e40c23cf2acff189f8649352d1c87f88524e",
       "jsonSchema": "schemas/comparison.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-20T17:21:51Z"
-      }
-    },
-    {
-      "name": "schema-attempts",
-      "path": "schemas/attempts.schema.json",
-      "type": "json",
-      "format": "json",
-      "mediatype": "application/schema+json",
-      "bytes": 18198,
-      "hash": "sha256:5bf1b39603943e424dcae7894bdbdf3f4a00c5ed513af08821a05cd320c5f484",
-      "reprocrowd": {
-        "kind": "schema",
-        "added_at": "2026-12-20T23:16:05Z"
+        "added_at": "2026-12-22T05:43:45Z"
       }
     }
   ],

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import jobs
 from .package import Package
+from .schemas.comparison import MATCHING
 from .schemas.jobs import JobStatus
 from .schemas.original_code import PackageStatus, PackageVerdict
 from .verdict import headline
@@ -24,7 +25,7 @@ class LastRun(BaseModel):
 
 
 class ComparedCounts(BaseModel):
-    matched: int = Field(ge=0, description="targets that match at the reported precision (exploratory tolerance not counted)")
+    matched: int = Field(ge=0, description="targets that match at the reported precision, exactly or as a rounding match (partial results not counted)")
     total: int = Field(ge=0, description="targets compared")
 
 
@@ -73,7 +74,7 @@ def activity(pkg: Package) -> PackageActivity:
             if not isinstance(data["rows"], list):
                 raise TypeError("rows is not a list")
             rows = [r for r in data["rows"] if r.get("type") != "figure"]
-            out.compared = ComparedCounts(matched=sum(r.get("status") == "match" for r in rows), total=len(rows))
+            out.compared = ComparedCounts(matched=sum(r.get("status") in MATCHING for r in rows), total=len(rows))
         except Exception:  # without readable rows, the counts are unknown
             log.warning("could not read comparison.json of %s", pkg.root, exc_info=True)
     if verdict_rec := _recorded(m, "verdict.json"):

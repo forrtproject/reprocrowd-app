@@ -116,7 +116,7 @@ def printed(value, interval):
     ("> .05", printed(0.06, ["0.055", "0.065"]), "match"),
 ])
 def test_a_value_known_to_its_printed_precision_is_compared_at_that_precision(target, out, status):
-    row = compare_target(num(target), out, CompareSettings(rounding="reported", threshold=0))
+    row = compare_target(num(target), out, CompareSettings(rounding="reported", rounding_match=False, partial_units=0))
     assert row.status == status, row
     assert (undecided(num(target), out, target_exponent(num(target))) is not None) == (status == "unparsable")
     outcome = coarse_outcome(num(target), out, target_exponent(num(target))) if out.interval else None
@@ -139,7 +139,7 @@ def test_a_match_at_the_outputs_precision_is_within_rounding_never_exact():
 
 def test_a_proportion_scales_the_interval():
     t = num("9.7", unit="%")
-    strict = CompareSettings(rounding="reported", threshold=0)
+    strict = CompareSettings(rounding="reported", rounding_match=False, partial_units=0)
     assert compare_target(t, OutputResult(id="T001", value=0.0969, unit="proportion", interval=["0.09685", "0.09695"]), strict).status == "match"
     assert compare_target(t, OutputResult(id="T001", value=0.097, unit="proportion", interval=["0.092", "0.102"]), strict).status == "match"
     # 9.645% to 9.655%: finer than the paper, some of it rounds to 9.7, some to 9.6
@@ -163,7 +163,7 @@ def test_a_zero_width_interval_decides_as_the_point_comparison():
     for comparator in ("=", "~", "<", "<=", ">", ">="):
         for exponent in (-2, -3):
             for v in values:
-                status, _ = compare_num(Decimal("0.05"), v, comparator, exponent, 0)
+                status, _ = compare_num(Decimal("0.05"), v, comparator, exponent, False, 0)
                 assert decide_interval(Decimal("0.05"), comparator, exponent, v, v) is (status == "match"), (comparator, exponent, v)
 
 
@@ -195,7 +195,7 @@ def test_a_rounded_output_whose_interval_straddles_is_compared_at_its_own_precis
     o = rounded(tmp_path, *names, kind=kind)
     assert (o.ok, o.interval) == (True, interval), o
     out = OutputResult(id="T001", value=o.value, interval=o.interval)
-    row = compare_target(num(target), out, CompareSettings(rounding="reported", threshold=0))
+    row = compare_target(num(target), out, CompareSettings(rounding="reported", rounding_match=False, partial_units=0))
     assert row.status == status, row
     if status == "unparsable":
         assert "not comparable at the printed precision" in row.note, row
@@ -203,14 +203,14 @@ def test_a_rounded_output_whose_interval_straddles_is_compared_at_its_own_precis
 
 
 def test_a_rounded_output_decides_when_every_value_agrees(tmp_path):
-    strict = CompareSettings(rounding="reported", threshold=0)
+    strict = CompareSettings(rounding="reported", rounding_match=False, partial_units=0)
     o = rounded(tmp_path, "b", "c")
     out = OutputResult(id="T001", value=o.value, interval=o.interval)
     assert compare_target(num("0.3"), out, strict).status == "match"  # 0.27 to 0.29 all round to 0.3
     assert compare_target(num("< 0.3"), out, strict).status == "match"
     row = compare_target(num("0.35"), out, strict)
-    assert (row.status, round(row.deviation, 1)) == ("deviation", 20.0)  # none does: the deviation of the printed sum
-    assert compare_target(num("0.35"), out, CompareSettings(rounding="reported", threshold=25)).status == "within"
+    assert (row.status, round(row.relative_error, 1)) == ("deviation", 20.0)  # none does: the error of the printed sum
+    assert compare_target(num("0.33"), out, CompareSettings()).status == "unparsable"  # 0.27 is 6 off, 0.29 is 4 off
     o = rounded(tmp_path, "y", kind="log_regex")
     assert compare_target(num("< 0.04"), OutputResult(id="T001", value=o.value, interval=o.interval), strict).status == "deviation"
 
@@ -231,7 +231,7 @@ def test_a_formatted_console_number_keeps_its_precision(tmp_path, line, interval
     (tmp_path / "out.log").write_text(line + "\n")
     o = extract({"artifact_relpath": "out.log", "kind": "log_regex", "selector": {"pattern": r"^Total: (.+)$"}}, tmp_path)
     assert (o.ok, o.interval) == (True, interval), o
-    row = compare_target(num(target), OutputResult(id="T001", value=o.value, interval=o.interval), CompareSettings(rounding="reported", threshold=0))
+    row = compare_target(num(target), OutputResult(id="T001", value=o.value, interval=o.interval), CompareSettings(rounding="reported", rounding_match=False, partial_units=0))
     assert row.status == status, row
 
 
@@ -276,6 +276,7 @@ def test_a_console_print_with_fewer_decimals_is_checked_at_its_own_precision(con
     assert claim(v, "T003")["status"] == "failed_verification"  # 0.268 rounds to 0.27
     c = claim(v, "T004")  # 0.27 at the console's own precision
     assert c["status"] == "failed_verification" and "Differs at the precision the output prints" in c["reason"]
+    assert "Off by 1 in the last digit." in c["reason"]  # said, though a verdict never counts it as partial
     assert (claim(v, "T005")["status"], claim(v, "T005")["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")  # 0.05 vs < 0.05
     assert v["package_status"] == "partial_reproduction"
 
@@ -717,7 +718,7 @@ def test_percent_outputs_scale_exactly_and_a_missing_unit_is_not_a_precision_pro
     # 0.00 is ±0.005% as a percentage but ±0.5% as a proportion: without a unit it can't be compared
     for printed in ("0.00", "0.1"):
         t = Target(id="T001", expected=printed, printed=printed, **pct)
-        row = compare_target(t, OutputResult(id="T001", value=0.0, interval=["-0.005", "0.005"]), CompareSettings(threshold=0))
+        row = compare_target(t, OutputResult(id="T001", value=0.0, interval=["-0.005", "0.005"]), CompareSettings(rounding_match=False, partial_units=0))
         assert row.status == "unparsable" and "percentage or a proportion" in row.note
 
 
@@ -746,41 +747,35 @@ def test_a_strict_bound_operand_decides_its_own_bound(tmp_path):
     assert o.ok and o.value == "significant", o.error_detail
 
 
-def test_the_tolerance_decides_an_interval_only_when_its_whole_range_agrees():
-    from reprocrowd.compare import compare_target
-    props = dict(type="number", description="Mean", unreferenced=True, note="fixture")
-    t = Target(id="T001", expected="0.263", printed="0.263", **props)
-    # 0.26 stands for 0.255-0.265, the paper's 0.263 among them: a match within rounding, before any tolerance
-    assert compare_target(t, OutputResult(id="T001", value=0.26, interval=["0.255", "0.265"]), CompareSettings(threshold=5)).status == "match"
-    # 0.265 stands for 0.2645-0.2655: some values round to the paper's 0.27, some don't, and all are within 5% of it
-    coarse = Target(id="T001", expected="0.27", printed="0.27", **props)
-    assert compare_target(coarse, OutputResult(id="T001", value=0.265, interval=["0.2645", "0.2655"]), CompareSettings(threshold=5)).status == "within"
-    # 0.25 stands for 0.245-0.255: none rounds to 0.263; only the top of the range is within 5% of it
-    row = compare_target(t, OutputResult(id="T001", value=0.25, interval=["0.245", "0.255"]), CompareSettings(threshold=5))
-    assert row.status == "unparsable" and "tolerance" in row.note
-    t = Target(id="T001", expected="5", printed="5", unit="%", **props)
-    assert compare_target(t, OutputResult(id="T001", value="n/a"), CompareSettings()).status == "unparsable"
-
-
-@pytest.mark.parametrize(("value", "threshold", "description", "status"), [
-    # 0.155-0.165 only touches the values that round to 0.17, at the tie: rounding says deviation, then the tolerance decides
-    (0.16, 5, "F", "unparsable"),  # 0.155 is 8.8% from 0.17, 0.165 is 2.9%: partly within 5%
-    (0.165, 10, "F", "within"),  # every value is within 10%, whichever the output prints
-    (0.16, 2, "F", "deviation"),  # none is within 2%
-    (0.165, 10, "AIC", "deviation"),  # a likelihood criterion gets no tolerance
+@pytest.mark.parametrize(("printed", "value", "interval", "partial_units", "status"), [
+    ("0.263", 0.26, ("0.255", "0.265"), 5, "match"),  # the paper's 0.263 is among the values it stands for: rounding decides first
+    ("0.27", 0.265, ("0.2645", "0.2655"), 5, "rounding_match"),  # some values round to 0.27, some to 0.26: all at most one off
+    ("0.27", 0.265, ("0.2645", "0.2655"), 0, "unparsable"),
+    ("0.263", 0.27, ("0.265", "0.275"), 5, "unparsable"),  # 0.265 is 2 off, 0.275 is 12 off
+    ("0.263", 0.28, ("0.275", "0.285"), 5, "deviation"),
+    ("0.17", 0.16, ("0.155", "0.165"), 5, "rounding_match"),  # touches the values that round to 0.17 only at a tie
+    ("0.17", 0.16, ("0.155", "0.165"), 0, "deviation"),
+    ("0.17", 0.18, ("0.1799", "0.1851"), 5, "partial"),  # 1 or 2 off
+    ("0.17", 0.23, ("0.225", "0.235"), 5, "deviation"),  # touches the last partial value only at a tie
+    ("0.05", 0.06, ("0.055", "0.065"), 5, "rounding_match"),
+    ("0.05", 0.07, ("0.065", "0.075"), 5, "deviation"),  # one significant digit: two off is a deviation
+    ("0.01", -0.01, ("-0.015", "-0.005"), 5, "deviation"),  # never across zero
 ])
-def test_the_tolerance_on_an_interval_is_that_of_every_value_it_may_stand_for(value, threshold, description, status):
-    t = num("0.17")
-    t = t.model_copy(update={"description": description})
-    row = compare_target(t, OutputResult(id="T001", value=value, interval=["0.155", "0.165"]), CompareSettings(rounding="reported", threshold=threshold))
+def test_an_interval_is_close_only_if_every_value_it_may_stand_for_is(printed, value, interval, partial_units, status):
+    row = compare_target(num(printed), OutputResult(id="T001", value=value, interval=list(interval)),
+                         CompareSettings(rounding_match=partial_units > 0, partial_units=partial_units))
     assert row.status == status, row
-    assert ("partly within the tolerance" in row.note) == (status == "unparsable")
-    assert "differs at the precision the output prints" in row.note
+    if status == "unparsable":
+        assert "not comparable at the printed precision" in row.note
+    if status == "match":
+        assert row.units_off is None and row.absolute_error == pytest.approx(0.003)  # agrees only at the precision it prints
+    if status in ("rounding_match", "partial"):
+        assert row.units_off == (2 if status == "partial" else 1)  # of the furthest value
 
 
-def test_a_bound_on_an_interval_gets_no_tolerance():
+def test_a_bound_on_an_interval_is_never_partial():
     out = OutputResult(id="T001", value=0.06, interval=["0.055", "0.065"])
-    assert compare_target(num("< 0.05"), out, CompareSettings(rounding="reported", threshold=50)).status == "deviation"
+    assert compare_target(num("< 0.05"), out, CompareSettings(rounding="reported", partial_units=9)).status == "deviation"
 
 
 def test_combinations_stay_exact_beyond_200_digits(tmp_path):
@@ -814,7 +809,7 @@ def test_range_from_four_html_cells_matches_both_printed_endpoints(tmp_path):
         assert (o.ok, o.value, o.interval) == (True, float(printed), interval)
         assert o.operand_values[0][1].count("report.html, table_index=1") == 4
         out = OutputResult(id="T001", value=o.value, interval=o.interval)
-        assert compare_target(num(printed), out, CompareSettings(rounding="reported", threshold=0)).status == "match"
+        assert compare_target(num(printed), out, CompareSettings(rounding="reported", rounding_match=False, partial_units=0)).status == "match"
 
 
 def test_extreme_endpoints_can_come_from_different_sources(tmp_path):

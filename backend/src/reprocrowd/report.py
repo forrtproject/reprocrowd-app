@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from datetime import datetime
@@ -12,7 +13,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict, versions
+from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, main_claims, original_code, paper_export, publication_archive, repairs, same_results, step_settings, verdict, versions
 from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .findings import by_finding
@@ -26,7 +27,8 @@ from . import data_sources, provenance
 from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
-from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
+from .schemas.comparison import (STATUS_LABEL, CompareRow, CompareSettings, Comparison, absolute_text, matched_count, partial_rule,
+                                 relative_text, rounding_rule, units_text)
 from .compare import declared_intervals, table_cell_counts, cell_differences, unchecked_text
 from .schemas.curation import Ref
 from .schemas.descriptive import (
@@ -429,7 +431,7 @@ def _write_recreation(pkg: Package, st: CompareSettings, other: OtherTrack | Non
     numeric = [r for r in cmp.rows if r.type != "figure"]
     interp, interp_stale = _interpretation_context(pkg, cmp, None)
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
-                   reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
+                   numeric=len(numeric), verdict=None, original=None,
                    interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, other=other)
     with pkg.edit() as m:
         _put_report(pkg, m, html)
@@ -444,8 +446,8 @@ def _result(cmp: Comparison | None, numeric: list, *, interp: Interpretation | N
             desc: Descriptive | None = None, desc_stale: str | None = None) -> dict[str, Any]:
     summary = cmp.summary if cmp else {}
     return {"path": REPORT, "comparison": COMPARISON if cmp else None, "summary": summary, "table_cells": cmp.table_cells if cmp else None,
-            "matched": summary.get("match", 0),
-            "within": summary.get("within", 0), "reproduced": f"{summary.get('match', 0)}/{len(numeric)}",
+            "matched": matched_count(summary), "rounding_match": summary.get("rounding_match", 0),
+            "partial": summary.get("partial", 0), "reproduced": f"{matched_count(summary)}/{len(numeric)}",
             "interpretation": interpretation.FILE if interp is not None else None, "interpretation_stale": bool(interp_stale),
             "descriptive": descriptive.FILE if desc is not None else None, "descriptive_stale": bool(desc_stale)}
 
@@ -514,7 +516,7 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
     desc, desc_stale = _descriptive_context(pkg)
-    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                    verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                    descriptive_stale=desc_stale, other=other, validation=val, code_checks=code_checks)
     with pkg.edit() as m:
@@ -570,7 +572,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
             rows, original = _original_context(pkg, targets, spec, v)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
+            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                            verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                            descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
                            validation=_validation, code_checks=_code_checks)
@@ -583,7 +585,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             codegen = _codegen(pkg, execution)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
-                           reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
+                           numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None,
                            other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
                            validation=_validation, code_checks=_code_checks)
@@ -631,10 +633,21 @@ def _report_title(m, work: dict[str, Any], docs: dict[str, Any], pkg: Package | 
     return "(untitled)"
 
 
+def furthest_off(items: list, rows: dict[str, CompareRow] | None = None) -> list:
+    """Results by how many units of the last digit they are off, the furthest first; those without a distance last, in the paper's
+    order. ``items`` are comparison rows, or claims with their ``rows``."""
+    def key(item: Any) -> tuple[bool, int]:
+        row = (rows or {}).get(item.target_id) if rows is not None else item
+        units = row.units_off if row else None
+        return units is None, -(units or 0)
+    return sorted(items, key=key)
+
+
 def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> tuple[list, dict[str, Any]]:
     """Provenance and strict Computational comparisons for the report."""
     nodes = [provenance.TargetNode(t.id, t.description, c.status, verdict.STATUS_LABEL[c.status]) for t, c in zip(targets, v.claims)]
-    strict = verdict.strict_table_rows(pkg, targets, spec)
+    rows = verdict.strict_rows(pkg, targets, spec)
+    strict = {k: r for k, r in rows.items() if r.type == "table"}
     # Keep explanations in the outcome and the numeric count in the narrow Code column.
     for claim in v.claims:
         row = strict.get(claim.target_id)
@@ -646,8 +659,52 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> t
                    "directions": original_code.directions(spec),
                    "table_sources": {m.target_id: operand_artifacts(m) for m in spec.mappings} if spec else {},
                    "review": attestations.current_review(attestations.load(pkg), v) if v.judged_by == "Judged by a person" else None,
-                   "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
+                   "strict_rows": rows, "strict_tables": strict, "strict_cells": table_cell_counts(list(strict.values())) if strict else None,
                    "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
+
+
+def _main_claims(pkg: Package, targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> dict[str, Any] | None:
+    """The paper's main claims, each with how its direct estimates compared: by the verdict for original code, otherwise by the
+    comparison. Nothing is concluded about a claim as a whole."""
+    view, same = main_claims.for_report(pkg, targets)
+    if view is None:
+        return None
+    rows = {r.target: r for r in cmp.rows} if cmp is not None else {}
+    judged = {c.target_id: c for c in v.claims} if v is not None else {}
+
+    def shown(e: main_claims.ClaimEstimate) -> dict[str, Any]:
+        out: dict[str, Any] = {"e": e, "status": None, "label": "not compared", "reproduced": ""}
+        if e.target not in same:
+            return out
+        if v is not None:
+            if c := judged.get(e.target):
+                out |= {"status": c.status, "label": verdict.STATUS_LABEL[c.status] + (" (whole table)" if e.row is not None else ""), "reproduced": c.observed_raw or ""}
+        elif r := rows.get(e.target):
+            if e.row is None or e.col is None:
+                out |= {"status": r.status, "label": STATUS_LABEL[r.status], "reproduced": r.reproduced_text if r.type != "table" else ""}
+            elif r.cells and e.row < len(r.cells) and e.col < len(r.cells[e.row]):
+                cell = r.cells[e.row][e.col]
+                out |= {"status": cell.status, "label": STATUS_LABEL.get(cell.status, cell.status.replace("_", " ")), "reproduced": cell.reproduced}
+        return out
+
+    return {"claims": [{"claim": c, "hashes": [paper_export.digest(q.text) for q in c.quotes], "direct": [shown(e) for e in c.direct], "context": [shown(e) for e in c.context]} for c in view.claims],
+            "search": view.search, "stale": view.stale, "by_person": all(c.by_person for c in view.claims), "mark": _claims_mark(view)}
+
+
+def _claims_mark(view: main_claims.MainClaims | None) -> str:
+    """What the section on main claims shows, kept in the report as a comment; empty when there is no such section."""
+    return hashlib.sha256(json.dumps([[c.model_dump(mode="json") for c in view.claims], view.stale], sort_keys=True).encode()).hexdigest() if view else ""
+
+
+def _step_settings(pkg: Package, plan: AnalysisPlan) -> step_settings.StepSettings | None:
+    """What the paper leaves open in each step of the plan. Advice, so a file that can't be read doesn't stop the report."""
+    if not plan.steps or pkg.load().reprocrowd.track == "original_code":
+        return None
+    try:
+        return step_settings.load(pkg)
+    except ApiError as e:
+        log.warning("%s: the report leaves out the step settings: %s", pkg.id, e.message)
+        return None
 
 
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
@@ -705,6 +762,9 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             for q in item.paper_evidence:
                 if q.extraction and q.passage and ref_kind(q.passage) is not None:
                     cited.append(Ref(extraction=q.extraction, id=q.passage))
+    claims = _main_claims(pkg, targets, cmp, context.get("verdict"))
+    if claims is not None:
+        cited += [Ref(extraction=p.extraction, id=p.id) for x in claims["claims"] for p in (*x["claim"].quotes, *x["claim"].not_extracted)]
     have = {(d["extraction"], d["id"]) for d in passage_list}
     extra = {(r.extraction, r.id): r for r in cited if (r.extraction, r.id) not in have}
     if paper:
@@ -743,11 +803,12 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     snapshots.extend(j.vetting for j in [context.get("codegen"), *assistants] if j)
     snapshots.extend(a.provenance.vetting for a in (interp, desc) if a)
     has_benchmark = any(isinstance(s, ModelBenchmark) and s.benchmark for s in snapshots)
+    repeated, inconsistent = same_results.for_report(pkg, targets)
     return template_env().get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
-        generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
-        plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
+        generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, units_text=units_text, furthest_off=furthest_off, rounding_rule=rounding_rule(st), partial_rule=partial_rule(st), n_match=matched_count(cmp.summary) if cmp else 0, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
+        plan=plan, open_settings=_step_settings(pkg, plan), svg=provenance.svg(graph), lineage=graph.lineage(),
         data_start=data_sources.statement(pkg, execution, spec, tpl.master if tpl else None, {t.id for t in targets}),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         assistants=assistants, has_benchmark=has_benchmark,
@@ -760,7 +821,9 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, inputs_left_out=inputs_left_out,
         corrected=any(attempts.is_correction(j) for j in first_jobs),
         revision_refusals=refusals, attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
-        blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT, **context)
+        blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT,
+        repeated=repeated, inconsistent=inconsistent, reporting_mark=_reporting_mark(repeated, inconsistent),
+        main_claims=claims, **context)
 
 
 @lru_cache(maxsize=1)
@@ -769,7 +832,7 @@ def template_env() -> Environment:
     template is compiled once (and again if its file changes)."""
     env = Environment(loader=PackageLoader("reprocrowd", "templates"), undefined=StrictUndefined, autoescape=True, trim_blocks=True, lstrip_blocks=True)
     env.globals.update(badge_svg=badges.svg, badge_level=badges.LEVEL_LABEL, badge_kind=badges.KIND_LABEL, package_label=verdict.PACKAGE_LABEL)
-    env.filters.update(by_finding=by_finding, model_label=model_label, vetting_label=vetted_models.label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
+    env.filters.update(by_finding=by_finding, absolute_text=absolute_text, relative_text=relative_text, model_label=model_label, vetting_label=vetted_models.label, plain_reason=plain_reason, prose=prose, id_ranges=id_ranges, status_groups=status_groups, shortdate=shortdate, shorthash=shorthash, filesize=_filesize)
     return env
 
 
@@ -837,6 +900,11 @@ def _write_export(pkg: Package, m: Manifest, name: str, rel: str, data: Any, *, 
     pkg.write_json(m, name, rel, data, schema=schema, meta=OtherMeta(kind="export", added_at=now()))
 
 
+def _reporting_mark(repeated: int, inconsistent: list) -> str:
+    """What the section on inconsistent reporting shows, kept in the report as a comment; empty when there is no such section."""
+    return f"{repeated}: " + "; ".join(" = ".join(f"{s.ref.key} {s.comparator or ''}{s.printed}" for s in g) for g in inconsistent) if inconsistent else ""
+
+
 def write_archive(pkg: Package) -> ArchiveInfo:
     jobs.ensure_idle(pkg)
     # one lock from the checks to the archive's record: a resource registered meanwhile (another request) would be in the
@@ -865,6 +933,15 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             shown = shown_block(html_on_disk, kind)
             if shown and (current is None or current.provenance.llm_call_id != shown):
                 raise conflict("report_stale", f"report.html shows a {label} that isn't the current {filename}; regenerate the report before archiving")
+        targets = frozen_targets(pkg)
+        shown_mark = re.search(r"<!--rc:reporting (.*?)-->", html_on_disk)
+        if (shown_mark[1] if shown_mark else "") != str(escape(_reporting_mark(*same_results.for_report(pkg, targets)))):
+            raise conflict("report_stale", "the linked results whose printed values contradict each other have changed since the report was "
+                                           "written; regenerate the report before archiving")
+        shown_claims = re.search(r"<!--rc:main-claims (\w*)-->", html_on_disk)
+        if (shown_claims[1] if shown_claims else "") != _claims_mark(main_claims.for_report(pkg, targets)[0]):
+            raise conflict("report_stale", "the paper's main claims or the estimates behind them have changed since the report was written; "
+                                           "regenerate the report before archiving")
         if val is None:
             code_checks = lint.check_package(pkg)
             val = validate_package(pkg, code_checks=code_checks)
@@ -886,7 +963,6 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if any(w.stage == "semantic" and any(tok in w.message for tok in ("inputs.json", licensing.FILE, "inputs.schema.json", "licenses.schema.json"))
                for w in val.warnings):
             val = validate_package(pkg, code_checks=code_checks)
-        targets = frozen_targets(pkg)
         if v is not None:
             spec = original_code.load_spec(pkg)
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])

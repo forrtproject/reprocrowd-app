@@ -36,7 +36,7 @@
             }
           ],
           "default": null,
-          "description": "master-script template for a new script (default python)",
+          "description": "master-script template for a new script (default targets where R is installed, otherwise python; null when the pass started with an existing script)",
           "title": "Template"
         },
         "targets_recipe": {
@@ -51,6 +51,18 @@
           "default": null,
           "description": "the recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding; null: the default, or the other track's targets whatever their recipe",
           "title": "Targets Recipe"
+        },
+        "select_passages": {
+          "default": true,
+          "description": "ask a model first which passages the extraction of targets and of actions each need; false: they read the whole document, as they do for a short one",
+          "title": "Select Passages",
+          "type": "boolean"
+        },
+        "compare_figures": {
+          "default": false,
+          "description": "after the report, ask the LLM profile what differs between each original and reproduced figure. Advice only, for profiles that take images",
+          "title": "Compare Figures",
+          "type": "boolean"
         },
         "llm_profile": {
           "anyOf": [
@@ -362,8 +374,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "7",
-      "default": "7",
+      "const": "9",
+      "default": "9",
       "title": "Schema Version",
       "type": "string"
     },
@@ -422,6 +434,7 @@
         "dependencies",
         "run",
         "report",
+        "figures",
         "done"
       ],
       "title": "Stage",

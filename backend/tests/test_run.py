@@ -64,15 +64,15 @@ def test_run_and_compare(client, pkg):
     assert [rows[t]["status"] for t in ("T001", "T002", "T003", "T004")] == ["match", "match", "match", "missing"]
     assert rows["T001"]["reproduced_text"].startswith("2.31") and rows["T003"]["matched"] == 1
     assert c["summary"] == {"match": 3, "missing": 1}
-    c = client.get(P + "/comparison", params={"rounding": 3, "threshold": 1}).json()
-    assert c["rows"][0]["status"] == "within" and 0.2 < c["rows"][0]["deviation"] < 0.3
-    assert client.get(P + "/comparison", params={"rounding": 3, "threshold": 0}).json()["rows"][0]["status"] == "deviation"
+    c = client.get(P + "/comparison", params={"rounding": 3}).json()
+    assert c["rows"][0]["status"] == "partial" and c["rows"][0]["units_off"] == 5 and 0.2 < c["rows"][0]["relative_error"] < 0.3
+    assert client.get(P + "/comparison", params={"rounding": 3, "partial_units": 4}).json()["rows"][0]["status"] == "deviation"
     problem(client.get(P + "/comparison", params={"rounding": "lots"}), 422, "request_invalid")
     assert client.get(P + "/validation").json()["valid"]
 
-    # T001 and the table fall within tolerance at this precision. Only T002 matches.
-    result = client.put(P + "/report", json={"rounding": 3, "threshold": 1}).json()
-    assert result["within"] == 2 and result["matched"] == 1
+    # At this precision T001 is 5 units off (partial) and the table's 512.38 is 20 units off. Only T002 matches.
+    result = client.put(P + "/report", json={"rounding": 3}).json()
+    assert result["partial"] == 1 and result["matched"] == 1
     assert client.get(P + "/report").text.count('who-machine">Compared automatically</span>') == result["matched"]
 
     # a failing run leaves no stale results behind
@@ -101,10 +101,10 @@ def test_compare_rules():
 
     assert row({"type": "number", "expected": 0.001, "comparator": "<"}, value=0.0004).status == "match"
     assert row({"type": "number", "expected": 0.001, "comparator": "<"}, value=0.002).status == "deviation"
-    assert row({"type": "number", "expected": 12.0}, value=12.4).status == "within"  # 3.3 % ≤ 5 %
-    assert row({"type": "number", "expected": 12}, value=12.4).deviation > 3
+    assert row({"type": "number", "expected": 12.0}, value=12.4).status == "partial"  # printed as 12.0: 4 tenths off
+    assert row({"type": "number", "expected": 12}, value=12.4).relative_error > 3
     r = row({"type": "table", "expected": [["", "M"], ["A", "1.00"], ["B", "<0.05"]]}, table=[["M"], [1.04], [0.01]])
-    assert (r.status, r.matched, r.total) == ("within", 1, 2)
+    assert (r.status, r.matched, r.total) == ("partial", 1, 2)
     assert row({"type": "categorical", "expected": "Positive"}, value=" positive ").status == "match"
 
 
@@ -272,7 +272,7 @@ def test_two_run_determinism_check(client, pkg):
     assert "Determinism check: run 2 of 2" in client.get(f"{P}/jobs/{job['id']}/stdout").text
     ev = client.get(P + "/evidence").json()
     assert ev["determinism"]["status"] == "identical"
-    assert client.put(P + "/report", json={"threshold": 5}).status_code == 201
+    assert client.put(P + "/report", json={"partial_units": 5}).status_code == 201
     assert "Determinism check (2 runs):" in client.get(P + "/report").text
 
     # 2. Unseeded stochastic drift -> status == "different" with target diff
@@ -441,7 +441,7 @@ json.dump({"results": [{"id": "T001", "value": 2.31, "step": "A01"}]}, open("out
 
     ev = client.get(P + "/evidence").json()
     assert ev["isolation"]["network_denied_by"] == iso["network_denied_by"]
-    assert client.put(P + "/report", json={"threshold": 5}).status_code == 201
+    assert client.put(P + "/report", json={"partial_units": 5}).status_code == 201
     assert "<dt>Clean room</dt>" in client.get(P + "/report").text
 
 
@@ -635,4 +635,11 @@ json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('out
     assert seen == ["custom-run-context", "custom-run-context"]
 
 
-
+def test_a_regenerated_prompt_lists_links_between_new_targets(client, pkg):
+    root = package_with_targets(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    assert client.put(url + "/script", json={"template": "python"}).status_code == 200
+    ids = [client.post(url + "/targets", json={"type": "number", "description": "Share", "expected": "48.2", "refs": REF}).json()["id"] for _ in range(2)]
+    assert client.post(url + "/same-results/decisions", json={"action": "same", "members": ids}).status_code == 200
+    assert client.put(url + "/script", json={"template": "python"}).status_code == 200
+    assert f"- {ids[0]} = {ids[1]}\n" in (root / "AGENT_PROMPT.md").read_text(encoding="utf-8")

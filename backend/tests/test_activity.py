@@ -29,7 +29,7 @@ def test_activity_follows_the_recorded_run_comparison_report_and_deposit(client,
                          stdout=f"jobs/{jid}/stdout.log", stderr=f"jobs/{jid}/stderr.log", events_format="text"))
     m = p.load()
     meta = OtherMeta(kind="report", added_at=t1)
-    rows = [{"type": "number", "status": st} for st in ["match"] * 3 + ["within", "deviation", "deviation"]]
+    rows = [{"type": "number", "status": st} for st in ["match"] * 3 + ["partial", "deviation", "deviation"]]
     rows += [{"type": "figure", "status": "figure"}, {"type": "figure", "status": "missing"}]  # a missing figure is a figure too
     p.path("comparison.json").write_text(json.dumps({"summary": {}, "rows": rows}))
     p.put(m, p.describe("comparison", "comparison.json", type="json", format="json", mediatype="application/json", meta=meta))

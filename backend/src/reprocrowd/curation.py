@@ -410,12 +410,14 @@ class Curation:
 
     def extract_only(self, extraction: str, scope: Scope, *, instructions: str = "", prompt: str | None = None,
                      profile: str | None = None, model: str | None = None, cancel: Event | None = None,
-                     recipe: str | None = None, context: Mapping[str, str] | None = None) -> tuple[extract.Extracted, str]:
+                     recipe: str | None = None, context: Mapping[str, str] | None = None,
+                     selected: extract.Selected | None = None) -> tuple[extract.Extracted, str]:
         """Run the extraction model call without saving yet; returns ``(extracted, source_hash)``."""
         chosen = self.recipe(recipe)
         resource, doc = self._extraction(extraction)
         result = extract.extract(chosen, doc, extraction, calls=self.pkg, scope=scope, instructions=instructions, template=prompt,
-                                 context=self._context() if context is None else context, profile=profile, model=model, cancel=cancel)
+                                 context=self._context() if context is None else context, profile=profile, model=model, cancel=cancel,
+                                 selected=selected)
         return result, resource.hash
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
@@ -547,7 +549,11 @@ class Curation:
         return "\n".join(rows) or "(no input files)"
 
     def _targets_listing(self) -> str:
-        rows = [f"- {t.id} ({t.type}): {t.description}" for t, _ in Curation(self.pkg, "targets").effective()]
+        from . import same_results  # avoid import cycle
+
+        linked = same_results.number_groups(self.pkg)
+        rows = [f"- {t.id} ({t.type}): {t.description}" + (f" (same result as {linked[t.id][0]}: the same step produces both)" if linked.get(t.id, [t.id])[0] != t.id else "")
+                for t, _ in Curation(self.pkg, "targets").effective()]
         return "\n".join(rows) or "(no targets defined yet)"
 
 
@@ -567,7 +573,10 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
 
     Fast path: if there is a single valid analysis action, assign all unassigned targets deterministically (zero LLM calls).
     Multi-action path: issue a compact LLM linking call sending only target IDs/descriptions and action summaries,
-    falling back deterministically on ref/section/token overlap for any remaining unassigned targets."""
+    falling back deterministically on ref/section/token overlap for any remaining unassigned targets.
+    Targets that report the same result are matched once, and the step that computes one of them produces them all."""
+    from . import same_results  # avoid import cycle
+
     if not targets:
         return actions_result
     # Identify valid actions using the same sequential depends_on rule as Curation._save_run.
@@ -589,7 +598,8 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
         item = actions_result.candidates[idx].item
         assert isinstance(item, ActionLlmItem)
         already.update(tid for tid in item.produces if tid in by_id)
-    unassigned = [t for t in targets if t.id not in already]
+    linked = {t: [i for i in ids if i in by_id] for t, ids in same_results.number_groups(pkg).items() if t in by_id}
+    unassigned = [t for t in targets if already.isdisjoint(linked.get(t.id, [t.id])) and linked.get(t.id, [t.id])[0] == t.id]
 
     producers = [idx for idx in valid_indices if isinstance(actions_result.candidates[idx].item, ActionLlmItem)
                  and actions_result.candidates[idx].item.kind == "analysis"] or valid_indices
@@ -665,6 +675,9 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
                         best_key = key
                 added.setdefault(best_key, []).append(t.id)
 
+    # Linked targets that the model had given to different steps go to the step of the first of them.
+    asked = {tid for tids in added.values() for tid in tids}
+    owner = {tid: next((i for given in (already, asked) for i in ids if i in given), tid) for tid, ids in linked.items()}
     updated: list[extract.Candidate] = []
     changed = False
     for c in actions_result.candidates:
@@ -672,6 +685,7 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
             existing_valid = [tid for tid in c.item.produces if tid in by_id]
             extra_valid = [tid for tid in added.get(c.item.key, ()) if tid in by_id]
             produces = list(dict.fromkeys([*existing_valid, *extra_valid]))
+            produces = list(dict.fromkeys(i for tid in produces if owner.get(tid, tid) in produces for i in [tid, *linked.get(tid, ())]))
             if produces != c.item.produces:
                 changed = True
                 new_item = c.item.model_copy(update={"produces": produces})

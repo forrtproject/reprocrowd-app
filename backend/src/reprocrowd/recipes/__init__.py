@@ -1,4 +1,7 @@
-"""Extraction recipes: named, immutable ways of asking a model for targets or actions (issue #269).
+"""Extraction recipes: named, immutable ways of asking a model for targets or actions (issue #269), or for the passages that each of
+these two extractions reads (``passages``: see ``reprocrowd.passages``), which numbers report the same result (``same-results``:
+see ``reprocrowd.same_results``), what the paper's main claims rest on (``main-claims``: see ``reprocrowd.main_claims``), or how well
+the paper specifies each step (``step-settings``: see ``reprocrowd.step_settings``).
 
 A recipe bundles a prompt, the answer format it asks for (a ``prompt`` schema in SCHEMAS) and the adapter that turns such an
 answer into items. Recipes are alternatives, not versions of one another, so they have codenames rather than numbers; what a
@@ -29,9 +32,9 @@ from typing import Literal
 from ..errors import ApiError
 from ..schemas import json_schema
 from ..schemas.common import RecipeUse
-from .adapters import Adapter, compact_actions, compact_nested_targets, compact_targets, flat_actions, flat_targets, nested_targets
+from .adapters import Adapter, compact_actions, compact_nested_targets, compact_targets, flat_actions, flat_targets, main_claims, nested_targets, passage_selection, same_results, step_settings
 
-Task = Literal["targets", "actions"]
+Task = Literal["targets", "actions", "passages", "same-results", "main-claims", "step-settings"]
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,14 @@ _ALL = (
            "rows from the parsed document, parallel section chunking on large papers",
            _prompt("targets-inland-slate-thistle"), "target-nested-compact-llm-output", compact_nested_targets.convert,
            derived_from="targets/windy-russet-thicket"),
+    Recipe("passages", "inland-amber-ember", "what the target and action extractions can each do without, with a reason; tables by caption; one call",
+           _prompt("passages-inland-amber-ember"), "passage-selection-llm-output", passage_selection.convert),
+    Recipe("same-results", "autumn-linen-cavern", "groups of numbers with the same meaning; every value is hidden from the model; one call",
+           _prompt("same-results-autumn-linen-cavern"), "same-results-llm-output", same_results.convert),
+    Recipe("main-claims", "wooded-velvet-meadow", "the paper's main claims as sentences, each with the estimates that directly support it; one call",
+           _prompt("main-claims-wooded-velvet-meadow"), "main-claims-llm-output", main_claims.convert),
+    Recipe("step-settings", "inland-jade-dune", "the decisions in each analysis step and whether the paper settles them; results are hidden from the model; one call",
+           _prompt("step-settings-inland-jade-dune"), "step-settings-llm-output", step_settings.convert),
     Recipe("actions", "mossy-lantern", "ordered list of steps, one call", _prompt("actions-mossy-lantern"), "action-llm-output", flat_actions.convert),
     Recipe("actions", "foggy-linen-hare", "rebuild preparation from the least processed data, one call",
            _prompt("actions"), "action-llm-output", flat_actions.convert, derived_from="actions/mossy-lantern"),
@@ -97,7 +108,10 @@ _ALL = (
            _prompt("actions-compact"), "action-llm-output", compact_actions.convert, derived_from="actions/foggy-linen-hare"),
 )
 RECIPES: dict[str, Recipe] = {r.name: r for r in _ALL}
-DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/starry-copper-plover"}
+DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/starry-copper-plover",
+                              "passages": "passages/inland-amber-ember", "same-results": "same-results/autumn-linen-cavern",
+                              "main-claims": "main-claims/wooded-velvet-meadow",
+                              "step-settings": "step-settings/inland-jade-dune"}
 
 #: Where the records of published recipes are, from the backend's root.
 PUBLISHED = Path("src") / "reprocrowd" / "recipes" / "published"

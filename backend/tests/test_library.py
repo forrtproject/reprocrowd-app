@@ -73,8 +73,8 @@ def test_a_reproduction_from_paper_to_report(ws, tmp_path):
     assert [j.id for j in pkg.jobs()] == [coding.id, running.id] and pkg.job(running.id).record() == record
 
     compared = pkg.compare()
-    assert compared.summary["match"] == 3 and compared.settings.threshold == 5
-    assert pkg.compare(threshold=2).settings.threshold == 2  # a whole number is fine
+    assert compared.summary["match"] == 3 and compared.settings.partial_units == 5
+    assert pkg.compare(partial_units=2).settings.partial_units == 2
     pkg.compare()
     assert pkg.evidence().results_match_run
     assert pkg.write_report() == pkg.path / "report.html" and "fake-agent-1" in (pkg.path / "report.html").read_text(encoding="utf-8")
@@ -152,7 +152,7 @@ def test_a_paper_json_that_links_outside_the_allowed_folders_is_not_read(tmp_pat
 def test_invalid_values_are_api_errors(ws, tmp_path):
     pkg = ws.create_package(tmp_path / "pkg", track="original_code")
     for wrong in (lambda: pkg.set_original_code({"no_such_field": 1}), lambda: pkg.automate(no_such_option="x"), lambda: pkg.automate(mode="some"),
-                  lambda: pkg.compare(threshold=-1), lambda: pkg.compare(threshold="bad"), lambda: pkg.write_report(threshold=None)):
+                  lambda: pkg.compare(partial_units=10), lambda: pkg.compare(partial_units=-1), lambda: pkg.compare(partial_units="bad"), lambda: pkg.write_report(partial_units=None)):
         with pytest.raises(ApiError) as e:
             wrong()
         assert (e.value.status, e.value.code) == (422, "request_invalid") and {"loc", "msg", "type"} == set(e.value.details["errors"][0])

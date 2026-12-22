@@ -260,7 +260,7 @@ def test_literal_search_in_compact_lists_and_short_values():
     assert not informed._check_literals(values, "sample = records[1:]", set())
 
 
-@pytest.mark.parametrize("status", ["within", "unparsable", "missing", "deviation", "figure", "match"])
+@pytest.mark.parametrize("status", ["partial", "unparsable", "missing", "deviation", "figure", "match"])
 def test_revision_gate_and_prompt_agree(monkeypatch, status):
     state = SimpleNamespace(track="recreation", options=automation.AutomationOptions(), revision_jobs=[], stage="report")
     workflow = automation._Pass(None, state, False, "", None)

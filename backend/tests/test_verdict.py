@@ -22,7 +22,7 @@ FACTS = dict(
     provenance=["unmodified_author_code", "technical_adaptation", "approved_change", "translated", "translated_with_approved_change", "reconstructed",
                 "code_correction", None],
     spec_changing_patch=[False, True], different=[None, "other sample"], figure=[None, "pending", "match", "mismatch"],
-    row=["match", "within", "deviation", "missing", "unparsable", "figure", None],
+    row=["match", "rounding_match", "partial", "deviation", "missing", "unparsable", "figure", None],
     basis=["exact", "rounded", "tie", "bound_satisfied", "categorical_exact", None])
 
 
@@ -51,7 +51,7 @@ def test_every_claim_gets_the_first_tier_that_applies():
             assert (d.status == "verified_within_rounding") == (d.basis in ("rounded", "tie"))
         if d.status == "failed_verification":
             assert d.reason == "Did not reproduce in this environment." and d.basis is None
-            assert f.row in ("deviation", "within") or (f.row == "figure" and f.figure == "mismatch")
+            assert f.row in ("deviation", "partial", "rounding_match") or (f.row == "figure" and f.figure == "mismatch")
 
 
 def test_figures_need_an_attestation():
@@ -168,7 +168,7 @@ def number(printed, **kw):
 ])
 def test_number_basis(printed, kw, value, unit, basis):
     t, out = number(printed, **kw), OutputResult(id="T001", value=value, unit=unit)
-    row, = compare([t], {"results": [out.model_dump()]}, CompareSettings(threshold=0)).rows
+    row, = compare([t], {"results": [out.model_dump()]}, CompareSettings(rounding_match=False, partial_units=0)).rows
     assert row.status == "match"
     assert verdict.number_basis(t, out) == basis
     assert decide_claim(ClaimFacts(row=row.status, basis=basis)).status == ("verified_within_rounding" if basis in ("rounded", "tie") else "verified")

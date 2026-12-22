@@ -16,7 +16,9 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% else %}
 {% set toc = [("summary", "Summary", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + other_sections + [("recreation", "Recreation", "")] + ([("attempts", "First attempt and revisions", "")] if attempts else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
+{% set toc = toc + ([("main-claims", "Main claims", "")] if main_claims else []) %}
 {% set toc = toc + ([("what-was-not-checked", "What was not checked", "")] if coverage is not none else []) %}
+{% set toc = toc + ([("inconsistent-reporting", "Inconsistent reporting", "")] if inconsistent else []) %}
 {% set toc = toc + ([("passages", "Source passages", "")] if passage_list else []) + [("provenance", "Provenance", ""), ("files", "Sources and files", "")] %}
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -40,8 +42,8 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% else %}
 {{ chk.stub("computational", ns) }}
 {{ chk.stub("descriptive", ns) }}
-{% set n_match = cmp.summary.get("match", 0) %}{% set n_within = cmp.summary.get("within", 0) %}
-{% set off = cmp.rows|rejectattr("status", "in", ["match", "figure"])|list %}{% set n_fig = cmp.rows|selectattr("status", "equalto", "figure")|list|length %}
+{% set n_rounding = cmp.summary.get("rounding_match", 0) %}{% set n_partial = cmp.summary.get("partial", 0) %}
+{% set off = cmp.rows|rejectattr("status", "in", ["match", "rounding_match", "figure"])|list %}{% set n_fig = cmp.rows|selectattr("status", "equalto", "figure")|list|length %}
 <section id="recreation"><h2>{{ rm.num(ns) }}Recreation</h2>
 {{ chk.head("recreation") }}
 <p class="prose data-start">{{ data_start }}</p>
@@ -56,7 +58,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% endif %} The comparison below uses the latest revision. <a href="#attempts">Review changes and departures.</a></p>
 {% endif %}<p class="{{ 'prose' if attempts and attempts.revisions else 'verdict-line' }}">{% if numeric %}{{ n_match }} of {{ numeric }} selected results compared automatically match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
 {{ cov.scope() }}
-<p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}. Text comparisons ignore case and extra whitespace. {% if n_within %}Another {{ n_within }} {{ "is" if n_within == 1 else "are" }} within {{ settings.threshold }}% of the printed value (exploratory tolerance; does not count as a match).{% else %}Deviations above {{ settings.threshold }}% are flagged.{% endif %}</p>
+<p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}. Text comparisons ignore case and extra whitespace. {% if n_rounding %}{{ n_rounding }} of the matches {{ "is a rounding match" if n_rounding == 1 else "are rounding matches" }}: {{ rounding_rule }}. {% endif %}{% if n_partial %}Another {{ n_partial }} {{ "is" if n_partial == 1 else "are" }} partial: {{ partial_rule }}. {{ "It does" if n_partial == 1 else "They do" }} not count as {{ "a match" if n_partial == 1 else "matches" }}.{% endif %}</p>
 <ul class="caveats">
 {% if evidence.determinism %}<li>Determinism check ({{ evidence.determinism.runs }} runs): {{ evidence.determinism.status }}. {{ evidence.determinism.summary }}</li>{% endif %}
 {% if attempts and not attempts.revisions %}<li>{{ attempts.headline }} <a href="#attempts">See the attempts.</a></li>{% endif %}
@@ -68,13 +70,13 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% if cmp.output_errors %}<div class="callout"><b>outputs/results.json does not have the required format:</b><ul>{% for e in cmp.output_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
 {% if cmp.output_warnings %}<details><summary>{{ cmp.output_warnings|length }} coverage warning{{ "s" if cmp.output_warnings|length != 1 }}</summary><ul class="trace">{% for e in cmp.output_warnings %}<li>{{ e }}</li>{% endfor %}</ul></details>{% endif %}
 {% if off %}<h3>Results that did not match ({{ off|length }})</h3>
-{{ rm.cmp_table(off, anchor=false, with_trace=false, link=true) }}
+{{ rm.cmp_table(furthest_off(off), anchor=false, with_trace=false, link=true, sortable=true) }}
 <p class="src-note" style="margin-top:.5rem">Each ID links to its full entry under <a href="#results">All results</a>.</p>
 {% elif cmp.rows and not n_fig %}<p>Every selected result matches.</p>{% elif numeric %}<p>Every selected result that is compared automatically matches; the figures are compared visually.</p>{% endif %}
 </section>
 {% include "_report_attempts.html.j2" %}
 <section id="results"><h2>{{ rm.num(ns) }}All results</h2>
-<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · deviations above {{ settings.threshold }}% flagged{% if evidence.track == "recreation" %} · automated comparison{% endif %}</p>
+<p class="src-note">Deterministic comparison · rounding {{ "as reported in the paper" if settings.rounding == "reported" else settings.rounding ~ " decimals" }} · rounding match: {{ rounding_rule }} · partial: {{ partial_rule }}{% if evidence.track == "recreation" %} · automated comparison{% endif %}</p>
 {% if cmp.rows %}{{ rm.cmp_table(cmp.rows, who="machine" if evidence.track == "recreation" else none) }}{% else %}<p>There are no results to compare.</p>{% endif %}
 </section>
 
@@ -106,7 +108,9 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 <dt>Evidence</dt><dd><a href="evidence/execution.json">Machine-readable evidence</a> · {% if evidence.log_path %}<a href="evidence/run.log">Run log{% if evidence.log_truncated %} (tail only){% endif %}</a>{% else %}Run log unavailable{% endif %}<div class="sub">Process evidence does not independently verify the scientific method or each result.</div></dd>
 </dl></section>
 
+{% macro assumption(a) %}{{ a.text or "(no text)" }} <span class="where"><code>{{ a.path }}</code> line {{ a.line }}</span>{% endmacro %}
 <section id="plan" class="appendix"><h2>{{ rm.num(ns) }}Analysis plan</h2>
+{% if open_settings and open_settings.search %}<p class="prose src-note">{% if open_settings.settings %}A model ({{ open_settings.search.model }}) read the paper without its results and listed the decisions in each step. “Unspecified” marks one that the paper leaves open, “assumed” one that a person, the data or the coding agent settled.{% else %}A model ({{ open_settings.search.model }}) looked for decisions that the paper leaves open and found none.{% endif %} This is advice: it can miss decisions, and no result above depends on it.{% if open_settings.stale %} The plan has changed since the search.{% endif %}</p>{% endif %}
 {% set loads = plan.steps|selectattr("kind", "equalto", "load")|rejectattr("refs")|rejectattr("note")|list %}
 {% set bulk = loads|length > 5 %}{% set load_ids = loads|map(attribute="id")|list %}
 {% if bulk %}<div class="group"><h4>{{ loads|length }} load steps</h4><p class="ids">{{ (loads|map(attribute="id")|id_ranges)|join(", ") }}</p>
@@ -117,12 +121,45 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% for s in plan.steps if not (bulk and s.id in load_ids) %}<div class="ep" id="step-{{ s.id }}"><h4>{{ s.id }} · {{ s.summary }}</h4>
 <p>{{ s.kind }}{% if s.depends_on %} · depends on {{ s.depends_on|join(", ") }}{% endif %}{% if s.produces %} · produces {{ rm.trunc((s.produces|id_ranges)|join(", "), 160) }}{% endif %}{% if s.refs %} · source {% for ref in s.refs %}{{ rm.passage_link(ref) }}{{ ", " if not loop.last }}{% endfor %}{% endif %}</p>
 {% if s.inputs %}<p>Inputs: <code>{{ s.inputs|join(", ") }}</code></p>{% endif %}
-{% if s.note %}<p>Note: {{ s.note }}</p>{% endif %}</div>
-{% endfor %}{% if not plan.steps %}<p>No steps.</p>{% endif %}
+{% if s.note %}<p>Note: {{ s.note }}</p>{% endif %}
+{% set here = open_settings.settings|rejectattr("label", "equalto", "unambiguous")|selectattr("actions.0", "equalto", s.id)|list if open_settings else [] %}
+{% if here %}<ul class="settings">
+{% for x in here %}<li><b class="set-{{ x.label }}">{{ x.label|capitalize }}</b> {{ x.question }}{% if x.actions|length > 1 %} <span class="where">(also {{ x.actions[1:]|join(", ") }})</span>{% endif %}
+{% if x.label == "assumed" and x.chosen_by != "agent" %}<div class="sub">{{ {"person": "Chosen by a person", "data": "Taken from the data"}[x.chosen_by] }}: {{ x.value }}</div>{% endif %}
+{% for a in x.assumptions %}<div class="sub">{{ "Chosen by the coding agent" if x.chosen_by == "agent" else "The code says" }}: {{ assumption(a) }}</div>{% endfor %}
+{% if x.detail %}<div class="sub">{{ x.detail }}</div>{% endif %}
+{% if x.options and x.label == "unspecified" %}<div class="sub">Options: {{ x.options|join("; ") }}</div>{% endif %}</li>
+{% endfor %}</ul>{% endif %}</div>
+{% endfor %}{% if open_settings and open_settings.unpredicted %}<div class="ep"><h4>{{ "Other assumptions" if open_settings.settings else "Assumptions" }} in the code</h4><ul class="settings">
+{% for a in open_settings.unpredicted %}<li>{% if a.action %}<b>{{ a.action }}</b> {% endif %}{{ assumption(a) }}</li>
+{% endfor %}</ul></div>{% endif %}
+{% if not plan.steps %}<p>No steps.</p>{% endif %}
 </section>
 {% endif %}
 
+{% if main_claims %}
+<!--rc:main-claims {{ main_claims.mark }}-->
+{% macro estimate(x) %}<a href="#target-{{ x.e.target }}">{{ x.e.target }}</a>{% if x.e.row is not none %} row {{ x.e.row }} column {{ x.e.col }}{% endif %}{% if x.e.printed %}: <b>{{ rm.trunc(x.e.printed, 60) }}</b>{% endif %} <span class="where">{{ rm.trunc(x.e.description, 140) }}</span> · {% if x.status %}<span class="st st-{{ x.status }}">{{ x.label }}</span>{% else %}{{ x.label }}{% endif %}{% if x.reproduced %} <span class="where">reproduced {{ rm.trunc(x.reproduced, 60) }}</span>{% endif %}{% if x.e.through %}<div class="sub">Linked as the same result as {{ x.e.through }}. The link can be wrong.</div>{% endif %}{% endmacro %}
+{% macro passage(p) %}{% set key = p.extraction ~ ":" ~ p.id %}{% if key in passage_anchors %}{{ rm.passage_link(p) }}{% else %}<code>{{ p.extraction }} {{ p.id }}</code>{% endif %}{% endmacro %}
+<section id="main-claims"><h2>{{ rm.num(ns) }}Main claims</h2>
+<p class="prose">What the paper mainly claims, and how the numbers that directly support each claim compared. {% if main_claims.by_person or not main_claims.search %}A person chose the claims.{% else %}A model ({{ main_claims.search.model }}) chose the claims and the numbers, except where marked, and it can be wrong.{% endif %} This changes no comparison or verdict, and it doesn't say whether a claim as a whole holds. Table rows and columns count from 0.{% if main_claims.stale %} The targets or the text have changed since the claims were found.{% endif %}</p>
+{% for x in main_claims.claims %}<div class="ep claim">{% for q in x.claim.quotes %}<p>{% if paper_export %}{{ q.place }} · {{ passage(q) }} · <code title="{{ x.hashes[loop.index0] }}">SHA-256 {{ x.hashes[loop.index0]|shorthash }}…</code>{% else %}<q>{{ q.text }}</q> <span class="where">{{ q.place }} · {{ passage(q) }}</span>{% endif %}</p>{% endfor %}
+{% if x.claim.by_person and main_claims.search %}<p>{{ "Corrected" if x.claim.corrected else "Added" }} by a person.</p>{% endif %}
+{% if x.direct %}<p><b>Directly supported by</b></p><ul>{% for e in x.direct %}<li>{{ estimate(e) }}</li>{% endfor %}</ul>{% elif not x.claim.not_extracted %}<p><b>{{ "No supporting number is linked to this claim." if x.claim.by_person else "No number in the paper was found that directly supports this claim." }}</b></p>{% endif %}
+{% if x.claim.not_extracted %}<p><b>Not checked:</b> the paper reports a direct estimate that isn't among the targets, in {% for p in x.claim.not_extracted %}{{ p.place }} ({{ passage(p) }}){{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+{% if x.context %}<details><summary>Related results ({{ x.context|length }})</summary><ul>{% for e in x.context %}<li>{{ estimate(e) }}</li>{% endfor %}</ul></details>{% endif %}</div>
+{% endfor %}</section>
+{% endif %}
+
 {{ cov.section(ns) }}
+
+{% if inconsistent %}
+<!--rc:reporting {{ reporting_mark }}-->
+<section id="inconsistent-reporting" class="appendix"><h2>{{ rm.num(ns) }}Inconsistent reporting</h2>
+<p class="prose">The paper reports {{ repeated }} result{{ "s" if repeated != 1 }} in more than one place. For {{ inconsistent|length }} of them, the printed values contradict each other even allowing for rounding, so they can't all be right. A model or a person judged that these numbers report the same result. Each number is compared by itself, and this list changes no comparison or verdict. Table rows and columns count from 0.</p>
+<ul>{% for group in inconsistent %}<li>{% for n in group %}<b>{% if n.comparator and n.comparator != "=" %}{{ n.comparator }} {% endif %}{{ n.printed }}</b> ({{ n.ref.place }}){{ ", " if not loop.last }}{% endfor %}{% set t = targets.get(group[0].ref.target) %}{% if t and t.type == "number" %}<div class="sub">{{ t.description }}</div>{% endif %}</li>{% endfor %}</ul>
+</section>
+{% endif %}
 
 {% if passage_list %}
 <section id="passages" class="appendix"><h2>{{ rm.num(ns) }}Source passages</h2>
@@ -135,7 +172,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 
 <section id="provenance" class="appendix"><h2>{{ rm.num(ns) }}Result provenance</h2>
 <p class="prose">From the paper and the input files (top) to the targets (bottom). Click a node to highlight everything it was made from and everything made from it; click it again to clear. Dashed lines: text a step or target refers to.</p>
-<p class="legend">{% for k in ["paper", "fulltext", "data", "extraction", "passage", "step"] %}<span style="background:{{ colors[k] }}">{{ k }}</span>{% endfor %}{% for s in (["match", "within", "deviation", "missing", "figure", "unparsable"] if verdict is none else verdict.counts|list) %}<span style="background:{{ colors[s] }}">{{ s }}</span>{% endfor %}</p>
+<p class="legend">{% for k in ["paper", "fulltext", "data", "extraction", "passage", "step"] %}<span style="background:{{ colors[k] }}">{{ k }}</span>{% endfor %}{% for s in (["match", "rounding_match", "partial", "deviation", "missing", "figure", "unparsable"] if verdict is none else verdict.counts|list) %}<span style="background:{{ colors[s] }}">{{ s|replace("rounding_match", "rounding match") }}</span>{% endfor %}</p>
 <div class="dagwrap">{{ svg|safe }}</div>
 <script type="application/json" id="lineage">{{ lineage|tojson }}</script>
 <script>
@@ -153,6 +190,32 @@ function focusNode(id) {
   dag.querySelectorAll("path").forEach((p) => { if (keep.has(p.dataset.from) && keep.has(p.dataset.to)) p.classList.add("on"); });
 }
 if (dag) dag.querySelectorAll(".node").forEach((g) => g.addEventListener("click", () => focusNode(g.dataset.node)));
+document.querySelectorAll("table.sortable").forEach((table) => {
+  const body = table.tBodies[0], heads = [...table.tHead.querySelectorAll("th[data-sort]")];
+  heads.forEach((th) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.append(...th.childNodes);
+    th.append(button);
+    button.addEventListener("click", () => {
+      const key = th.dataset.sort, now = th.getAttribute("aria-sort");
+      const dir = now ? (now === "descending" ? "ascending" : "descending") : key === "id" ? "ascending" : "descending";
+      heads.forEach((h) => h.removeAttribute("aria-sort"));
+      th.setAttribute("aria-sort", dir);
+      const groups = [];  // a result's row and the rows with its details
+      for (const tr of body.rows) if (tr.dataset.id) groups.push([tr]); else groups.at(-1).push(tr);
+      const byId = (a, b) => a[0].dataset.id.localeCompare(b[0].dataset.id, "en", { numeric: true });
+      const value = (g) => g[0].dataset[key], sign = dir === "ascending" ? 1 : -1;
+      groups.sort((a, b) => {
+        if (key === "id") return sign * byId(a, b);
+        const x = value(a), y = value(b);  // a result without this error comes last either way
+        if (x === undefined || y === undefined) return (x === undefined) - (y === undefined) || byId(a, b);
+        return sign * (x - y) || byId(a, b);
+      });
+      body.append(...groups.flat());
+    });
+  });
+});
 </script>
 </section>
 

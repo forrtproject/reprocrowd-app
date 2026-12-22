@@ -31,8 +31,8 @@ from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import attempts, attestations, automation, evidence, extractor, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
-from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, metadata, original_code, original_code_agent, repairs, scripts
+from .. import attempts, attestations, automation, evidence, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
+from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found, request_errors
@@ -346,7 +346,9 @@ def list_converters():
 
 @api.get("/templates", tags=["service"], response_model=list[M.TemplateView], summary="Master-script templates")
 def list_templates():
-    return [M.TemplateView(id=t.id, label=t.label, language=t.language, command=t.command, master=t.master) for t in scripts.templates().values()]
+    default = scripts.default_template()
+    return [M.TemplateView(id=t.id, label=t.label, language=t.language, command=t.command, master=t.master, usable=scripts.usable(t), automatic=t.id == default)
+            for t in scripts.templates().values()]
 
 
 # ---------- packages ----------
@@ -863,6 +865,102 @@ def import_targets(pkg: Pkg, body: M.TargetsImport):
     return curation.import_targets(pkg, [i.model_dump(exclude_unset=True) for i in body.items], body.source_namespace)
 
 
+@api.get("/packages/{pkg}/same-results", tags=["targets"], response_model=same_results.SameResults, summary="Which printed numbers report the same result",
+         description="For the current targets and table cells: groups that are linked, groups that may be the same result, and whether the "
+                     "values in each agree. No comparison or verdict depends on it.", responses=errors("package_invalid"))
+def get_same_results(pkg: Pkg):
+    return same_results.load(pkg)
+
+
+@api.post("/packages/{pkg}/same-results", tags=["targets"], response_model=same_results.SameResults, summary="Ask a model which numbers report the same result",
+          description="One call, with every value hidden from the model. Replaces the last search and keeps what a person decided.",
+          responses=errors("nothing_to_link", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_same_results(pkg: Pkg, body: M.SameResultsFind = Body(default_factory=M.SameResultsFind)):
+    return same_results.find(pkg, profile=body.llm_profile, model=body.llm_model)
+
+
+@api.post("/packages/{pkg}/same-results/decisions", tags=["targets"], response_model=same_results.SameResults, summary="Link or separate numbers, or undo that",
+          responses=errors("not_found", "links_contradict", "package_invalid"))
+def post_same_results_decision(pkg: Pkg, body: M.SameResultsDecision):
+    return same_results.decide(pkg, body.action, body.members, body.others)
+
+
+@api.get("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="The paper's main claims and the estimates behind them",
+         description="Each claim is quoted from the paper, with the targets and table cells that directly support it; none is an answer too. "
+                     "Advisory: no comparison, verdict or attestation depends on it.", responses=errors("package_invalid"))
+def get_main_claims(pkg: Pkg):
+    return main_claims.load(pkg)
+
+
+@api.post("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="Ask a model for the paper's main claims",
+          description="One call. Replaces the last search and keeps what a person added, corrected or removed.",
+          responses=errors("no_cited_targets", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_main_claims(pkg: Pkg, body: M.MainClaimsFind = Body(default_factory=M.MainClaimsFind)):
+    return main_claims.find(pkg, profile=body.llm_profile, model=body.llm_model)
+
+
+@api.post("/packages/{pkg}/main-claims/items", tags=["targets"], response_model=main_claims.MainClaims, summary="Add a main claim by hand", status_code=201,
+          responses=errors("not_found", "request_invalid", "package_invalid"))
+def post_main_claim(pkg: Pkg, body: M.MainClaimContent, response: Response):
+    created(response, f"/v1/packages/{pkg.id}/main-claims")  # the new one is among them; there is no resource for a single claim
+    return main_claims.add(pkg, body.quotes, body.direct, body.context, body.not_extracted)
+
+
+@api.put("/packages/{pkg}/main-claims/items/{claim}", tags=["targets"], response_model=main_claims.MainClaims, summary="Correct a main claim",
+         description="Replaces its sentences and links. The model's version is kept to go back to.",
+         responses=errors("not_found", "request_invalid", "package_invalid"))
+def put_main_claim(pkg: Pkg, claim: str, body: M.MainClaimContent):
+    return main_claims.correct(pkg, claim, body.quotes, body.direct, body.context, body.not_extracted)
+
+
+@api.post("/packages/{pkg}/main-claims/items/{claim}/remove", tags=["targets"], response_model=main_claims.MainClaims, summary="Say that this isn't a main claim",
+          description="A claim added by hand is deleted. One of the model's stays away after a new search too, and can be restored.",
+          responses=errors("not_found", "package_invalid"))
+def remove_main_claim(pkg: Pkg, claim: str):
+    return main_claims.remove(pkg, claim)
+
+
+@api.post("/packages/{pkg}/main-claims/items/{claim}/restore", tags=["targets"], response_model=main_claims.MainClaims, summary="Undo a correction or a removal",
+          responses=errors("not_found", "package_invalid"))
+def restore_main_claim(pkg: Pkg, claim: str):
+    return main_claims.restore(pkg, claim)
+
+
+@api.get("/packages/{pkg}/step-settings", tags=["actions"], response_model=step_settings.StepSettings, summary="How well the paper specifies each analysis step",
+         description="The decisions (settings) in each step: unambiguous (the paper states it), unspecified, or assumed (a person, the data or the coding "
+                     "agent chose a value), and what the current code assumes. No comparison or verdict depends on it.", responses=errors("package_invalid"))
+def get_step_settings(pkg: Pkg):
+    return step_settings.load(pkg)
+
+
+@api.post("/packages/{pkg}/step-settings", tags=["actions"], response_model=step_settings.StepSettings, summary="Ask a model for the settings of each analysis step",
+          description="One call, with the paper's results and the expected values hidden from the model. Replaces the last search and keeps what a person decided.",
+          responses=errors("no_steps", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_step_settings(pkg: Pkg, body: M.StepSettingsFind = Body(default_factory=M.StepSettingsFind)):
+    return step_settings.find(pkg, profile=body.llm_profile, model=body.llm_model)
+
+
+@api.post("/packages/{pkg}/step-settings/items", tags=["actions"], response_model=step_settings.StepSettings, summary="Add a setting", status_code=201,
+          responses=errors("not_found", "quote_not_found", "request_invalid", "package_invalid"))
+def add_step_setting(pkg: Pkg, body: M.StepSettingAdd, response: Response):
+    created(response, f"/v1/packages/{pkg.id}/step-settings")  # the new one is among them; there is no resource for a single setting
+    return step_settings.add(pkg, body.model_dump(exclude_unset=True))
+
+
+@api.patch("/packages/{pkg}/step-settings/items/{id}", tags=["actions"], response_model=step_settings.StepSettings, summary="Correct, settle or remove a setting",
+           responses=errors("not_found", "quote_not_found", "request_invalid", "package_invalid"))
+def patch_step_setting(pkg: Pkg, id: str, body: M.StepSettingPatch):
+    changes = body.model_dump(exclude_unset=True)
+    return step_settings.edit(pkg, id, changes, removed=changes.pop("removed", None))
+
+
+@api.delete("/packages/{pkg}/step-settings/items/{id}/review", tags=["actions"], response_model=step_settings.StepSettings,
+            summary="Forget what a person changed in a setting", description="The model's setting counts again; one that a person added is deleted.",
+            responses=errors("not_found", "package_invalid"))
+def reset_step_setting(pkg: Pkg, id: str):
+    return step_settings.reset(pkg, id)
+
+
 @api.post("/packages/{pkg}/targets:freeze", tags=["targets"], response_model=ResultsSchema, summary="Freeze the enabled targets",
           description="Writes `results_schema.json` from the enabled targets, without actions or a master script. In an original-code "
                       "package, confirmations of extraction mappings that were given for other targets are cleared.",
@@ -1203,11 +1301,11 @@ def delete_automation(pkg: Pkg):
 @api.get("/packages/{pkg}/comparison", tags=["comparison"], response_model=Comparison, summary="Compare reproduced results with the targets",
          description="Reads `outputs/results.json` and compares it with the targets of `results_schema.json` (the ones the code "
                      "was written against). Numbers are rounded to the reported decimals (`rounding=reported`) or to a fixed "
-                     "number; a deviation up to `threshold` % counts as within tolerance; tables are compared cell by cell.",
+                     "number; one that then differs by 1 unit of its last decimal is a rounding match, which counts as a match, and any other that differs by at most `partial_units` units of the last digit is partial (by 1 if the paper prints a single significant digit); tables are compared cell by cell.",
          responses=errors("script_missing", "results_missing", "run_required", "job_running"))
 def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|[0-9]|10)$")] = "reported",
-                   threshold: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 5):
-    st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), threshold=threshold)
+                   partial_units: Annotated[int, Query(ge=0, le=9)] = 5):
+    st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), partial_units=partial_units)
     return run.comparison(pkg, st)
 
 
@@ -1272,7 +1370,24 @@ def put_verdict_review(pkg: Pkg, body: M.VerdictReviewCreate):
     return attestations.endorse(pkg, expected=body.expected, reviewed_by=body.reviewed_by)
 
 
-# ---------- figure attestations (before the figure crops: …/figures/attestations is not a crop) ----------
+# ---------- figure comparisons and attestations (before the routes that take a target id) ----------
+
+
+@api.get("/packages/{pkg}/figures/comparison", tags=["report"], response_model=figure_check.FigureComparisons,
+         summary="Read the saved advisory figure comparisons",
+         description="Marks each result stale if the target or either image is gone, either image changed, or the prompt or answer format changed.", responses=errors("package_invalid"))
+def get_figure_comparison(pkg: Pkg):
+    return figure_check.load(pkg)
+
+
+@api.post("/packages/{pkg}/figures/comparison", tags=["report"], response_model=figure_check.FigureComparisons,
+          summary="Ask a model to compare reproduced figures with the originals",
+          description="Sends one pair of images per enabled figure that needs a check. Requires a profile that runs `codex exec`. "
+                      "Returns saved results and reasons for skipped figures. The advice stays local and changes no attestation, verdict or report.",
+          responses=errors("comparison_missing", "unknown_profile", "images_unsupported", "job_running", "automation_running",
+                           "llm_call_cancelled", "package_invalid"))
+def post_figure_comparison(pkg: Pkg, body: M.FigureComparisonRequest = Body(default_factory=M.FigureComparisonRequest)):
+    return figure_check.compare(pkg, profile=body.llm_profile, model=body.llm_model, only=body.targets)
 
 
 @api.get("/packages/{pkg}/figures/attestations", tags=["original-code"], response_model=AttestationsFile, summary="Reviews of the Computational verdict and individual figures",

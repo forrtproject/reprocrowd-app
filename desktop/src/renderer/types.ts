@@ -222,11 +222,17 @@ export interface LlmCall {
 export interface InterpretationPrompt { call_id: string; path: string; template: "default" | "custom"; instructions: string; profile: string; model: string; effort: string; argv: string[]; started_at: string; prompt: string }
 export interface PromptPreview { available: boolean; output_protocol: string; exec_restriction: "tool_allowlist" | "cli_settings" | "unsupported" | "not_applicable"; timeout_s: number; structured_output: boolean; prompt: string; argv: string[]; profile: string; model: string; effort: string; output_schema?: string | null; env?: Record<string, string> }
 export interface LlmEntry<T> { base: T; edit?: Partial<T> | null; disabled?: boolean; disabled_reason?: string | null }
+/** What a call's prompt showed of the paper, and who chose it. */
+export interface Shown {
+  selected_by: "whole_document" | "request" | "selection" | "fallback" | "follow_up"; passages: string[]; characters: number; table_cells: boolean; sha256: string;
+  chunk?: { number: number; of: number };
+  selection?: { call: string | null; left_out: { id: string; title: string; reason: string }[]; note: string | null };
+}
 export interface LlmRun<T> {
   id: string;
   disabled?: boolean;
   disabled_reason?: string | null;
-  request: { extraction?: string; scope?: { sections?: string[]; items?: string[] }; instructions?: string; [k: string]: unknown };
+  request: { extraction?: string; scope?: { sections?: string[]; items?: string[] }; instructions?: string; shown?: Shown; [k: string]: unknown };
   call: LlmCall;
   entries: LlmEntry<T>[];
   rejected?: { item: unknown; errors: string[] }[];
@@ -234,7 +240,8 @@ export interface LlmRun<T> {
 export interface CurationFile<T> { schema_version: string; kind: "targets" | "actions"; manual: T[]; llm_runs: LlmRun<T>[] }
 export interface TargetsFile extends CurationFile<Target> { kind: "targets"; bundles: TargetBundle[] }
 
-export interface TemplateView { id: string; label: string; language: string; command: string; master: string }
+/** `usable`: its program is on this computer; `automatic`: what the automated workflow uses when nothing is chosen. */
+export interface TemplateView { id: string; label: string; language: string; command: string; master: string; usable: boolean; automatic: boolean }
 export interface LlmProfile { available: boolean; name: string; default: boolean; argv: string[]; model: string; effort: string; timeout_s: number; output: string }
 export interface AgentProfile extends LlmProfile { exec_restriction: "tool_allowlist" | "cli_settings" | "unsupported"; tools: string[]; exec_tools: string[]; events: string; no_exec_argv?: string[]; no_exec_env?: Record<string, string> }
 export interface Converter { name: string; configured: boolean; output: string; detail: string }
@@ -368,21 +375,23 @@ export interface Job {
 }
 export interface JobEvent { seq: number; kind: "start" | "text" | "tool_use" | "tool_result" | "result" | "log"; text: string; tool?: string | null; is_error?: boolean | null }
 
-export type Status = "match" | "within" | "deviation" | "missing" | "figure" | "unparsable";
+export type Status = "match" | "rounding_match" | "partial" | "deviation" | "missing" | "figure" | "unparsable";
 /** A table cell may also be one the Computational mapping declares the authors' code doesn't produce, or one that can't be checked because
  *  parts are missing or its source is ambiguous. Neither counts towards the total, and both are disclosed. */
 export type CellStatus = Status | "not_produced" | "not_checked";
-export interface NumericPart { printed: string; comparator?: string | null; quantum: number; reproduced: string; status: Status }
-export interface Cell { parts?: NumericPart[] | null; expected: string; reproduced: string; status: CellStatus; deviation?: number | null; reason?: string | null }
+/** How far an output is from the printed value (a table: its largest over the numbers that differ). `units_off`, in units of the last
+ *  digit compared, decides the status; the others are for reading and sorting. */
+export interface NumericErrors { absolute_error?: number | null; units_off?: number | null; relative_error?: number | null }
+export interface NumericPart extends NumericErrors { printed: string; comparator?: string | null; quantum: number; reproduced: string; status: Status }
+export interface Cell extends NumericErrors { parts?: NumericPart[] | null; printed?: string | null; comparator?: string | null; expected: string; reproduced: string; status: CellStatus; quantum?: number | null; reason?: string | null }
 export interface TableCellCounts { tables: number; matched: number; total: number; not_produced: number }
-export interface CompareRow {
+export interface CompareRow extends NumericErrors {
   target: string;
   type: ResultType;
   description: string;
   status: Status;
   expected_text: string;
   reproduced_text: string;
-  deviation?: number | null;
   cells?: Cell[][] | null;
   matched?: number | null;
   total?: number | null;
@@ -392,17 +401,18 @@ export interface CompareRow {
   quantum?: number | null;
   refs: Ref[];
 }
-export interface CompareSettings { rounding: "reported" | number; threshold: number }
+export interface CompareSettings { rounding: "reported" | number; rounding_match?: boolean; partial_units: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
-export type ComparePolicy = "reprocrowd-compare/11" | "reprocrowd-compare/10" | "reprocrowd-compare/9" | "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
-export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
+export type ComparePolicy = "reprocrowd-compare/12";
+export interface Comparison { policy: ComparePolicy; rounding_mode: "either_direction_at_ties"; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }
 export interface Issue { stage: string; resource?: string | null; message: string }
 export interface ValidationReport { valid: boolean; errors: Issue[]; warnings: Issue[] }
 export interface ReportResult {
   matched: number;
-  within: number;
+  rounding_match: number;
+  partial: number;
   path: string;
   comparison: string | null;
   summary: Record<string, number>;
@@ -450,6 +460,8 @@ export interface AttemptBrief {
   blinding_status: BlindingStatus;
   run_status: "succeeded" | "run_failed" | "outputs_invalid" | "no_run" | null;
   matched: number | null;
+  partial: number | null;
+  /** Recorded up to reprocrowd-compare/11: within its relative tolerance. */
   within: number | null;
   total: number | null;
   frozen: boolean;
@@ -556,6 +568,7 @@ export interface Interpretation {
     attestations_sha256: string | null;
     run_job_id: string | null;
     compare_rounding: "reported" | number | null;
+    /** The relative tolerance of a comparison recorded up to reprocrowd-compare/11. */
     compare_threshold: number | null;
     context_sha256: string | null;
     created_at: string;
@@ -887,6 +900,45 @@ export interface ArchiveInfo {
 }
 export interface CropOutcome { target: string; ok: boolean; path?: string | null; page?: number | null; method?: "published" | "crop" | "page" | null; note?: string | null; error?: string | null; code?: string | null }
 export interface FigureOriginal { target: string; path: string; method: "published" | "crop" | "page"; page?: number | null; source?: string | null }
+/** A printed number: a number target, or one number in a table target's cell (`key`: T001, T006[3,1], T006[3,1]#1). */
+export interface LinkedNumber { key: string; target: string; row?: number | null; col?: number | null; part: number; printed: string; comparator?: string | null; description: string; place: string }
+export interface LinkedGroup { members: LinkedNumber[]; quantity?: string | null; by_person: boolean; agreement: "same" | "rounded" | "conflict"; conflicts: [string, string][] }
+/** Which numbers report the same result. No comparison depends on it. */
+export interface SameResults {
+  linked: LinkedGroup[]; unsure: LinkedGroup[]; separated: [string, string][]; stale: boolean; changed_targets: string[]; numbers: number;
+  search?: { call: string; model: string; recipe: string; found_at: string } | null;
+}
+/** A passage that a main claim quotes, and where it is. */
+export interface ClaimPassage extends Ref { text: string; place: string }
+/** A target or table cell behind a main claim. `through`: the claim names that number, and this one is linked as the same result. */
+export interface ClaimEstimate { key: string; target: string; row?: number | null; col?: number | null; printed: string; description: string; place: string; through?: string | null }
+export interface MainClaim { id: string; quotes: ClaimPassage[]; direct: ClaimEstimate[]; context: ClaimEstimate[]; not_extracted: ClaimPassage[]; by_person: boolean; corrected: boolean }
+/** The paper's main claims. No comparison depends on them. */
+export interface MainClaims {
+  claims: MainClaim[]; removed: { id: string; quotes: ClaimPassage[] }[]; stale: boolean; changed_targets: string[];
+  search?: { call: string; model: string; recipe: string; found_at: string } | null;
+}
+export type SettingLabel = "unspecified" | "assumed" | "unambiguous";
+export type SettingAspect = "sample" | "missing_data" | "coding" | "groups" | "measure" | "test" | "interval" | "model" | "multiple_testing" | "other";
+/** An `# ASSUMPTION:` comment in the current code. */
+export interface SettingAssumption { text: string; path: string; line: number; action?: string | null }
+/** One decision that whoever codes a step has to make. */
+export interface StepSettingBase {
+  id: string; actions: string[]; aspect: SettingAspect; question: string; stated?: { ref: Ref; quote: string } | null; detail?: string | null;
+  options: string[]; targets: string[]; value?: string | null; chosen_by?: "person" | "data" | "agent" | null;
+}
+export interface StepSetting extends StepSettingBase { label: SettingLabel; reviewed: boolean; changed_steps: string[]; assumptions: SettingAssumption[] }
+/** How well the paper specifies each step. No comparison depends on it. */
+export interface StepSettings {
+  settings: StepSetting[]; removed: StepSettingBase[]; steps: Record<string, SettingLabel>; unpredicted: SettingAssumption[]; stale: boolean; changed_steps: string[];
+  search?: { call: string; model: string; recipe: string; found_at: string } | null;
+}
+/** A model's advice on a figure; it never decides a match. */
+export interface FigureComparison {
+  target: string; judgement: "looks_same" | "differs" | "cannot_tell"; differences: string[]; confidence: "low" | "medium" | "high"; summary: string;
+  original_sha256: string; reproduced_sha256: string; call: string; model: string; compared_at: string; stale: boolean;
+}
+export interface FigureComparisons { figures: FigureComparison[]; skipped: { target: string; reason: string }[] }
 export interface CoordinateReport { fulltext: string; format: string; has_coordinates: boolean; figures: number; tables: number; pdf: string | null; pdf_match: "verified" | "provenance" | "mismatch" | "unknown" | null }
 export interface ZenodoDeposit {
   id: string;
@@ -958,18 +1010,20 @@ export interface AutomationOptions {
   extraction?: string | null;
   template?: string | null;
   targets_recipe?: string | null;
+  select_passages?: boolean;
+  compare_figures?: boolean;
   llm_profile?: string | null;
   llm_model?: string | null;
   agent_profile?: string | null;
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "7";
+  schema_version: "9";
   revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;
-  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "done";
+  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "figures" | "done";
   track: PackageTrack | null;
   options: AutomationOptions;
   job: string | null;

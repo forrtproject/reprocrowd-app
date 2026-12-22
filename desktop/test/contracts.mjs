@@ -16,8 +16,18 @@ globalThis.window = { reprocrowd: {} };
   panel.maxRevisions = 0;
   assert.equal(panel.request('start', true).max_revisions, 0);
   assert.equal(panel.request('resume', true).max_revisions, undefined);
-  assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions/);
   assert.equal(panel.request('start', true).targets_recipe, null);
+  assert.equal(panel.request('start', true).select_passages, true);
+  assert.match(panel.html(), /id="auto-passages" type="checkbox" checked/);
+  panel.selectPassages = false;
+  assert.equal(panel.request('start', true).select_passages, false);
+  assert.equal(panel.request('start', true).compare_figures, false);  // off until asked for
+  assert.match(panel.html(), /id="auto-figures" type="checkbox"  /);
+  panel.compareFigures = true;
+  assert.equal(panel.request('start', true).compare_figures, true);
+  assert.match(panel.html(), /id="auto-figures" type="checkbox" checked/);
+  assert.equal('select_passages' in panel.request('resume', true), false);
+  assert.doesNotMatch(panel.html(), /id="auto-passages" type="checkbox" checked/);
   assert.equal('targets_recipe' in panel.request('resume', true), false);  // the pass keeps its choice
   const offered = [...panel.html().matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(offered.length, 2);
@@ -25,10 +35,51 @@ globalThis.window = { reprocrowd: {} };
   panel.targetsRecipe = offered[0];
   assert.equal(panel.request('start', true).targets_recipe, offered[0]);
   assert.match(panel.html(), /<option value="targets\/[^"]+" selected>/);
+  assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions|auto-template/);
+  // the form of the analysis code: the workflow's default is preselected, and a script the package has is kept
+  const template = (id, label, usable, automatic) => ({ id, label, command: `${id}-program run`, usable, automatic });
+  panel.templates = [template('python', 'Python script', true, false), template('snakemake', 'Snakemake', false, false), template('targets', 'R targets pipeline', true, true)];
+  assert.match(panel.html(), /id="auto-template"[^>]*><option value="targets" selected >R targets pipeline<\/option>/);
+  assert.match(panel.html(), /value="snakemake"  disabled>Snakemake \(snakemake-program not found\)/);
+  assert.equal(panel.request('start', true).template, undefined);
+  panel.template = 'python';
+  assert.match(panel.html(), /value="python" selected/);
+  assert.equal(panel.request('start', true).template, 'python');
+  panel.scriptTemplate = 'targets';
+  assert.match(panel.html(), /id="auto-template" disabled.*value="targets" selected.*already has an analysis script/s);
+  assert.equal(panel.request('start', true).template, undefined);
   panel.state = { status: 'running', stage: 'revision' };
   assert.match(panel.html(), /id="auto-show" data-step="4">Show progress/);
   panel.state = { status: 'running', stage: 'correction' };
   assert.match(panel.html(), /id="auto-show" data-step="4">Show progress/);
+}
+{
+  const { loadUiState } = await load('src/renderer/state.ts');
+  const units = (compare) => loadUiState({ compare }).compare;
+  assert.deepEqual(units({ rounding: 2, threshold: 1 }), { rounding: 2, partial_units: 5 });  // saved by an earlier version, which had a percentage
+  assert.deepEqual([0, 3, '4', 12, -1, '', 'x', null].map((v) => units({ partial_units: v }).partial_units), [0, 3, 4, 9, 0, 5, 5, 5]);
+  const { compareHtml, sortedRows, unitsText } = await load('src/renderer/repro/run.ts');
+  const row = { type: 'number', status: 'partial', units_off: 1, quantum: -2, expected_text: '0.50' };
+  assert.equal(unitsText(row, 'reported'), 'off by 1 in the last digit');
+  assert.equal(unitsText({ ...row, status: 'rounding_match' }, 'reported'), 'off by 1 in the last digit');
+  assert.equal(unitsText({ ...row, type: 'table', units_off: 4 }, 'reported'), 'off by up to 4 in the last digit');
+  assert.equal(unitsText(row, 3), 'off by 1 in decimal 3');
+  assert.equal(unitsText({ ...row, status: 'match', units_off: 0 }, 'reported'), '');
+  const result = (target, absolute_error, relative_error, units_off) => ({ ...row, target, absolute_error, relative_error, units_off, refs: [], description: '', reproduced_text: '' });
+  const rows = [result('T001', 0.01, 2, 1), result('T002', null, null, null), result('T003', 1234.5, 1, 9), result('T004', 0.02, null, 2)];
+  const order = (key, dir) => sortedRows(rows, { key, dir }).map((r) => r.target).join(' ');
+  assert.equal(order('absolute_error', 'descending'), 'T003 T004 T001 T002');
+  assert.equal(order('absolute_error', 'ascending'), 'T001 T004 T003 T002');  // no error: last either way
+  assert.equal(order('relative_error', 'descending'), 'T001 T003 T002 T004');
+  assert.equal(order('id', 'descending'), 'T004 T003 T002 T001');
+  assert.deepEqual(sortedRows([result('T1000'), result('T200')], { key: 'id', dir: 'ascending' }).map((r) => r.target), ['T200', 'T1000']);
+  const table = compareHtml({ rows, settings: { rounding: 'reported', partial_units: 5 }, summary: {}, output_errors: [] }, [], undefined, [], { key: 'units_off', dir: 'descending' });
+  assert.deepEqual([...table.matchAll(/<tbody data-row="(\w+)">/g)].map((m) => m[1]), ['T003', 'T004', 'T001', 'T002']);
+  assert.match(table, /<th data-sort="units_off" aria-sort="descending"><button type="button"/);
+  assert.ok(table.includes('<td>1,235</td>'));  // as absolute_text() in the backend
+  assert.ok(table.includes('<td>0.02</td><td>—</td>'));  // no % error when the paper prints 0
+  assert.equal(table.match(/aria-sort/g).length, 1);
+  assert.match(table, /<td>1,235<\/td><td>1.00%<\/td>/);
 }
 const { statusBadge } = await load('src/renderer/repro/jobs.ts');
 const agent = { type: 'original_code_assist', status: 'succeeded', request: { model: 'sonnet' } };
@@ -131,7 +182,88 @@ assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_ver
     ['# s', '⋯ 1 sentence', '(p.s2)', '(p.s3)', 'p.s4', '(p.s5)', '(p.s6)', '⋯ 1 sentence']);
   assert.deepEqual(show(['p.s4'], [], cut('One is here.', 'It was high.', '(M = 2, SD = 1)', 'Quoted.')), ['# s', '⋯ 1 sentence', '(p.s2)', '(p.s3)', 'p.s4']);
 }
-const { parseTableRows, parseOptions } = await load('src/renderer/repro/curation.ts');
+// A model's advice on a figure is marked as such, says when it is out of date and is escaped.
+const { adviceHtml } = await load('src/renderer/repro/run.ts');
+assert.equal(adviceHtml(undefined), '');
+const advice = adviceHtml({ target: 'T001', judgement: 'differs', differences: ['<b>Panel B</b> has fewer points'], confidence: 'low', summary: 'One panel differs.', model: 'm', stale: true });
+for (const part of ['AI advice: differs', 'Out of date', '&lt;b&gt;Panel B', "doesn't count as a match"]) assert.ok(advice.includes(part), part);
+assert.ok(!adviceHtml({ target: 'T001', judgement: 'looks_same', differences: [], confidence: 'high', summary: 'Same.', model: 'm', stale: false }).includes('Out of date'));
+// How well the paper specifies the steps: a step's badge is its least certain decision, in words, and what people type is checked.
+{
+  const { flagsOf, settingsHtml, settingsSummary, formProblem, formBody } = await load('src/renderer/repro/step-settings.ts');
+  const setting = (id, label, actions, more = {}) => ({ id, label, actions, aspect: 'test', question: `Which <i>${id}</i>?`, options: [], targets: [], reviewed: false, changed_steps: [], assumptions: [], ...more });
+  const said = { text: 'blanks are zero', path: 'analysis.py', line: 7, action: 'A01' };
+  const r = { settings: [setting('S001', 'unspecified', ['A01', 'A02'], { options: ['Welch', 'Student'] }), setting('S002', 'assumed', ['A01'], { value: 'x', chosen_by: 'agent', assumptions: [said] }),
+      setting('S003', 'unambiguous', ['A03'], { value: 'paired', stated: { ref: { extraction: 'e', id: 'sec2.p1.s2' }, quote: 'a paired t-test' } })],
+    removed: [setting('S004', 'unspecified', ['A01'])], steps: { A01: 'unspecified', A02: 'unspecified', A03: 'unambiguous' }, unpredicted: [{ ...said, text: 'rows are people' }], stale: true, changed_steps: ['A02'], search: { call: 'c', model: 'm', recipe: 'r', found_at: '' } };
+  assert.deepEqual(['A01', 'A03', 'A09'].map((a) => flagsOf(r, a).map((f) => [f.key, f.label])), [[['unspecified', '1 unspecified']], [['unambiguous', 'unambiguous']], []]);
+  assert.deepEqual(flagsOf(undefined, 'A01'), []);
+  assert.equal(settingsSummary(r), '1 unspecified · 1 assumed · 1 unambiguous');
+  const o = { open: true, busy: false, only: null, steps: ['A01', 'A02', 'A03'].map((id) => ({ id, summary: `Step ${id}` })) };
+  const html = settingsHtml(r, o);
+  for (const part of ['Which &lt;i&gt;S001', 'data-option="1"', 'The coding agent assumed: <b>blanks are zero</b>', '“a paired t-test”', '1 step new or changed since the search', 'rows are people', 'data-ss="restore"']) assert.ok(html.includes(part), part);
+  const only = settingsHtml(r, { ...o, only: 'assumed' });
+  assert.ok(only.includes('data-setting="S002"') && !only.includes('data-setting="S001"') && !only.includes('rows are people'));
+  assert.equal(settingsHtml({ ...r, settings: [] }, { ...o, steps: [] }), '');
+  const form = { actions: ['A01'], aspect: 'test', question: ' Which? ', settled: 'open', value: 'Welch', detail: '', quote: 'a paired', passage: ' s1 ' };
+  assert.equal(formProblem(form), '');
+  assert.deepEqual(formBody(form, 'e'), { actions: ['A01'], aspect: 'test', question: 'Which?', detail: null, value: null, stated: null });
+  assert.deepEqual(formBody({ ...form, settled: 'stated' }, 'e').stated, { ref: { extraction: 'e', id: 's1' }, quote: 'a paired' });
+  assert.ok(['question', 'value'].every((k) => formProblem({ ...form, settled: 'chosen', [k]: ' ' })) && formProblem({ ...form, actions: [] }) && formProblem({ ...form, settled: 'stated', passage: '' }));
+}
+
+// Same results: contradictions are shown first and named, uncertain groups can be decided, and the paper's words are escaped.
+{
+  const { sameResultsHtml, summaryText, alsoHtml, parseKeys, decisionOf } = await load('src/renderer/repro/same-results.ts');
+  const number = (key, printed, more = {}) => ({ key, target: key.slice(0, 4), part: 0, printed, description: `About ${key}`, place: 'Results', ...more });
+  const group = (agreement, quantity, ...members) => ({ members, quantity, by_person: false, agreement, conflicts: [] });
+  const cell = number('T006[3,1]', '8.95', { row: 3, col: 1, place: 'Table 2' });
+  const same = { linked: [group('rounded', '<b>Change</b>', number('T001', '8.9'), cell), group('conflict', 'Share', number('T002', '48.2'), number('T003', '8.2'), number('T004', '48.2'))],
+    unsure: [group('same', null, number('T005', '0.01', { comparator: '<' }), number('T007', '0.01'))], separated: [['T001', 'T008']], stale: true, changed_targets: ['T009'], numbers: 9, search: { call: 'c', model: 'm', recipe: 'r', found_at: '' } };
+  assert.equal(summaryText(same), '2 results printed more than once · 1 with values that differ · 1 uncertain');
+  const html = sameResultsHtml(same, true, false);
+  assert.ok(html.indexOf('Share') < html.indexOf('&lt;b&gt;Change') && html.indexOf('Uncertain') < html.indexOf('Share'));
+  for (const part of ['values differ', '1 target new or changed since the search', '&lt; 0.01', 'data-list="linked" data-index="1"', 'Table 2, About T006[3,1]', 'T001 and T008']) assert.ok(html.includes(part), part);
+  assert.equal(html.match(/data-sr="split"/g).length, 3);  // only where separating one number leaves a link
+  assert.equal(sameResultsHtml({ ...same, separated: [], numbers: 1 }, true, false), '');
+  assert.ok(alsoHtml(same, 'T001').includes('8.95') && alsoHtml(same, 'T002').includes('values differ') && alsoHtml(same, 'T005') === '' && alsoHtml(undefined, 'T001') === '');
+  assert.deepEqual(parseKeys('t001, T006[3, 1] and T006 [3,1]#1; T001'), { keys: ['T001', 'T006[3,1]', 'T006[3,1]#1'], bad: [] });
+  for (const typo of ['T001x', 'T01', 'T006[3,1]#', 'T006[3]', 'T006[3,1']) assert.ok(parseKeys(`${typo}, T002`).bad.length, typo);
+  const button = (sr, list, index, data = {}) => ({ dataset: { sr, ...data }, closest: () => list && { dataset: { list, index } } });
+  assert.deepEqual(decisionOf(same, button('split', 'linked', '1', { key: 'T003' })), { action: 'different', members: ['T003'], others: ['T002', 'T004'] });
+  assert.deepEqual(decisionOf(same, button('same', 'unsure', '0')), { action: 'same', members: ['T005', 'T007'] });
+  assert.deepEqual(decisionOf(same, button('unseparate', null, '', { key: 'T001', other: 'T008' })), { action: 'undo', members: ['T001', 'T008'] });
+}
+// Main claims: no support is said, support through a same-result link is marked, the paper's words are escaped, and what people type is checked.
+{
+  const { claimsSummary, mainClaimsHtml, claimItems, claimFlags, readClaim, passagesText } = await load('src/renderer/repro/main-claims.ts');
+  const at = (id, extraction = 'e') => ({ extraction, id, text: `<i>${id}</i>`, place: 'Abstract' });
+  const est = (key, more = {}) => ({ key, target: key.slice(0, 4), printed: '-0.6', description: `About ${key}`, place: 'Results', ...more });
+  const claim = (id, quotes, more = {}) => ({ id, quotes, direct: [], context: [], not_extracted: [], by_person: false, corrected: false, ...more });
+  const r = { claims: [claim('F1', [at('s1'), at('s9', 'other')], { direct: [est('T001'), est('T006[3,1]', { through: 'T001' })] }), claim('F2', [at('s2')]),
+      claim('P1', [at('s3')], { by_person: true, corrected: true, not_extracted: [at('tab2')] })],
+    removed: [{ id: 'R1', quotes: [at('s4')] }], stale: true, changed_targets: ['T009'], search: { call: 'c', model: 'm', recipe: 'r', found_at: '' } };
+  assert.equal(claimsSummary(r), '3 claims · 2 without a supporting target');
+  assert.equal(claimsSummary({ ...r, claims: [], removed: [] }), 'The model found none');
+  const html = mainClaimsHtml(r, true, false);
+  for (const part of ['&lt;i&gt;s1', 'via T001', 'No number in the paper was found', "isn't a target yet", '1 target new or changed since the search', 'data-claim="R1"']) assert.ok(html.includes(part), part);
+  assert.ok(!html.includes('<i>') && html.match(/No number in the paper was found/g).length === 1);
+  assert.deepEqual(claimItems(r, 'e').map((i) => [i.id, i.kind, i.anchors]), [['Claim 1', 'claim', ['s1']], ['Claim 2', 'claim', ['s2']], ['Claim 3', 'claim', ['s3']]]);
+  assert.deepEqual(['T001', 'T006', 'T002'].map((t) => claimFlags(r, t).map((f) => f.label)), [['main claim'], ['main claim, via T001'], []]);
+  assert.deepEqual(claimFlags(undefined, 'T001'), []);
+  const form = { quotes: 's1, other#s9', direct: 't001 T006[3, 1]', context: '', not_extracted: 'tab2' };
+  assert.deepEqual(readClaim(form, 'e'), { problem: '', body: { quotes: [{ extraction: 'e', id: 's1' }, { extraction: 'other', id: 's9' }], direct: ['T001', 'T006[3,1]'], context: [], not_extracted: [{ extraction: 'e', id: 'tab2' }] } });
+  assert.equal(passagesText(readClaim(form, 'e').body.quotes, 'e'), form.quotes);
+  for (const bad of [{ quotes: ' ' }, { direct: 'T1' }, { direct: 'T006[3,1]#1' }, { context: 'T001' }]) assert.ok(readClaim({ ...form, ...bad }, 'e').problem);
+}
+const { parseTableRows, parseOptions, shownHtml } = await load('src/renderer/repro/curation.ts');
+// A run says what its call was shown and what was left out why; runs from before this was recorded say nothing.
+assert.equal(shownHtml(undefined), '');
+const shown = { selected_by: 'selection', passages: ['sec1.p1.s1', 'tab1'], characters: 1200, table_cells: false, sha256: 'sha256:0', chunk: { number: 1, of: 2 },
+  selection: { call: 'targets-1', left_out: [{ id: 'sec2', title: '<b>Introduction</b>', reason: 'background' }], note: null } };
+const shownText = shownHtml(shown);
+for (const part of ['2 passages, 1,200 characters, tables by caption only', 'part 1 of 2', 'targets-1', '1 left out', '&lt;b&gt;Introduction&lt;/b&gt;: background']) assert.ok(shownText.includes(part), part);
+assert.ok(!shownHtml({ ...shown, selected_by: 'request', selection: undefined }).includes('left out'));
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);
 // a categorical target's answers: 2 to 8, as the backend accepts; an empty field means none

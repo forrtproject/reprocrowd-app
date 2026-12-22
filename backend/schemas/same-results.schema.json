@@ -1,0 +1,277 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/same-results.schema.json",
+  "title": "SameResultsFile (same_results.json (local only, never archived: which printed numbers report the same result))",
+  "$defs": {
+    "FoundGroup": {
+      "additionalProperties": false,
+      "description": "Numbers that the model says report one result.",
+      "properties": {
+        "quantity": {
+          "description": "the model's words for the result; it hadn't seen the values",
+          "title": "Quantity",
+          "type": "string"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/ResultRef"
+          },
+          "minItems": 2,
+          "title": "Members",
+          "type": "array"
+        },
+        "certainty": {
+          "enum": [
+            "same",
+            "unsure"
+          ],
+          "title": "Certainty",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quantity",
+        "members",
+        "certainty"
+      ],
+      "title": "FoundGroup",
+      "type": "object"
+    },
+    "RecipeUse": {
+      "additionalProperties": false,
+      "description": "How a model was asked for targets or actions (recipes/).",
+      "properties": {
+        "name": {
+          "description": "the recipe, e.g. targets/linen-lantern",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "description": "hash of the prompt, the answer format and the adapter that were used; with a custom prompt not the recipe's published one",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "custom_prompt": {
+          "default": false,
+          "description": "a caller-supplied prompt took the place of the recipe's own; its answer format and adapter were used",
+          "title": "Custom Prompt",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "RecipeUse",
+      "type": "object"
+    },
+    "ResultRef": {
+      "additionalProperties": false,
+      "description": "One printed number: a number target, or a number in a cell of a table target. Counted from 0 in the target's rows.",
+      "else": {
+        "properties": {
+          "col": {
+            "type": "null"
+          },
+          "part": {
+            "const": 0
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "row": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row"
+        ]
+      },
+      "properties": {
+        "target": {
+          "pattern": "^T\\d{3,}$",
+          "title": "Target",
+          "type": "string"
+        },
+        "row": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "table targets only",
+          "title": "Row"
+        },
+        "col": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "table targets only",
+          "title": "Col"
+        },
+        "part": {
+          "default": 0,
+          "description": "which number of a cell that prints several, such as 4.5 (1.2)",
+          "minimum": 0,
+          "title": "Part",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "then": {
+        "properties": {
+          "col": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "col"
+        ]
+      },
+      "title": "ResultRef",
+      "type": "object"
+    },
+    "SameResultsRun": {
+      "additionalProperties": false,
+      "description": "One model call that looked for numbers reporting the same result.",
+      "properties": {
+        "call": {
+          "description": "id of the model call in llm-calls/",
+          "title": "Call",
+          "type": "string"
+        },
+        "recipe": {
+          "$ref": "#/$defs/RecipeUse"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "model_used": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Used"
+        },
+        "found_at": {
+          "format": "date-time",
+          "title": "Found At",
+          "type": "string"
+        },
+        "seen": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "target id -> SHA-256 of the target as the model was asked about it; a link of a target that changed since is no longer used",
+          "title": "Seen",
+          "type": "object"
+        },
+        "groups": {
+          "items": {
+            "$ref": "#/$defs/FoundGroup"
+          },
+          "title": "Groups",
+          "type": "array"
+        }
+      },
+      "required": [
+        "call",
+        "recipe",
+        "model",
+        "found_at",
+        "seen",
+        "groups"
+      ],
+      "title": "SameResultsRun",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "same_results.json (local only). What a person decided is kept apart from what the model found, so finding again keeps it.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "kind": {
+      "const": "same-results",
+      "default": "same-results",
+      "title": "Kind",
+      "type": "string"
+    },
+    "run": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SameResultsRun"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the last search"
+    },
+    "same": {
+      "description": "pairs a person says report the same result",
+      "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "$ref": "#/$defs/ResultRef"
+          },
+          {
+            "$ref": "#/$defs/ResultRef"
+          }
+        ],
+        "type": "array"
+      },
+      "title": "Same",
+      "type": "array"
+    },
+    "different": {
+      "description": "pairs a person says don't",
+      "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "$ref": "#/$defs/ResultRef"
+          },
+          {
+            "$ref": "#/$defs/ResultRef"
+          }
+        ],
+        "type": "array"
+      },
+      "title": "Different",
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

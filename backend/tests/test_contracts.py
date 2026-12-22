@@ -91,7 +91,7 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     p = f"/v1/packages/{pkg}"
     # Writes beside outputs/: a scratch file, and a change to the script itself. Both stay in the staged copy, with or without
     # the OS sandbox around it, so the package and the run's evidence look the same on every system.
-    (root / "analysis.py").write_text(SCRIPT.replace("2.3149", "2.4") + "open('Rplots.pdf','w').write('fixture')\n"
+    (root / "analysis.py").write_text(SCRIPT.replace("2.3149", "2.34") + "open('Rplots.pdf','w').write('fixture')\n"
                                       "open('analysis.py','a').write('# changed by the run\\n')\n")
     script = (root / "analysis.py").read_bytes()
     job = run(client, pkg)
@@ -101,9 +101,9 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     assert not (root / "Rplots.pdf").exists() and (root / "analysis.py").read_bytes() == script
     assert "Rplots.pdf" not in {r["path"] for r in client.get(p + "/manifest").json()["resources"]}
     assert ev["targets"][0]["step_evidence"] == "declared_matches_plan"
-    result = client.put(p + "/report", json={"threshold": 10})
+    result = client.put(p + "/report", json={"partial_units": 5})
     assert result.status_code == 201, result.text
-    assert result.json()["matched"] == 2 and result.json()["within"] == 1
+    assert result.json()["matched"] == 2 and result.json()["partial"] == 1
     assert client.put(p + "/archive").status_code == 201
     # Use a retrieved origin just as existing deposit tests do; no remote publication.
     from reprocrowd.package import Registry
@@ -115,7 +115,7 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     preview = client.post(p + "/deposits:preview", json={"creators": ME})
     assert preview.status_code == 200, preview.text
     desc = preview.json()["metadata"]["description"]
-    assert "2 of 3" in desc and "1 more within" in desc
+    assert "2 of 3" in desc and "1 more partial (off by at most 5 in the last printed digit" in desc
     archive = Registry().get(pkg).load().reprocrowd.archive
     with zipfile.ZipFile(root / archive.path) as z:
         archived = json.loads(z.read("evidence/execution.json"))
@@ -128,7 +128,7 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     run(client, pkg)
     problem(client.put(p + "/archive"), 409, "report_stale")
     problem(client.post(p + "/deposits:preview", json={"creators": ME}), 409, "report_stale")
-    assert client.put(p + "/report", json={"threshold": 10}).status_code == 200
+    assert client.put(p + "/report", json={"partial_units": 5}).status_code == 200
     assert client.put(p + "/archive").status_code == 200
     (root / "outputs/results.json").write_text('{"results":[]}')
     assert client.get(p + "/evidence").json()["results_match_run"] is False

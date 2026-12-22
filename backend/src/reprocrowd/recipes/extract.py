@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path
@@ -57,8 +57,19 @@ class Candidate:
     errors: list[str] = field(default_factory=list)
 
 
-#: Who chose the passages an extraction shows: nobody, or the caller's scope.
-SelectedBy = Literal["whole_document", "request"]
+#: Who chose the passages an extraction shows: nobody, the caller's scope, the selection step (passages.py), nobody because that
+#: step failed, or the code, which reads what the selection left out but prints numbers.
+SelectedBy = Literal["whole_document", "request", "selection", "fallback", "follow_up"]
+
+
+@dataclass(frozen=True)
+class Selected:
+    """How the automated workflow chose an extraction's scope, as recorded with its runs."""
+
+    by: SelectedBy
+    call: str | None = None  # the selection's call in llm-calls/
+    left_out: list[dict[str, str]] = field(default_factory=list)  # {"id", "title", "reason"}: what this extraction isn't shown
+    note: str | None = None  # why the selection couldn't be used
 
 
 @dataclass(frozen=True)
@@ -68,12 +79,14 @@ class Shown:
     passages: list[str]  # the ids it may cite, in the document's order
     text: str
     table_cells: bool  # False: tables appear with their caption only
-    selected_by: SelectedBy
+    selected: Selected
     chunk: tuple[int, int] | None = None  # (number, of how many) when a paper was read in chunks
 
     def record(self) -> dict[str, Any]:
-        out = {"selected_by": self.selected_by, "passages": self.passages, "sha256": f"sha256:{hashlib.sha256(self.text.encode()).hexdigest()}",
+        out = {"selected_by": self.selected.by, "passages": self.passages, "sha256": f"sha256:{hashlib.sha256(self.text.encode()).hexdigest()}",
                "characters": len(self.text), "table_cells": self.table_cells}
+        if self.selected.by in ("selection", "fallback", "follow_up"):
+            out["selection"] = {"call": self.selected.call, "left_out": self.selected.left_out, "note": self.selected.note}
         return out | ({"chunk": {"number": self.chunk[0], "of": self.chunk[1]}} if self.chunk else {})
 
 
@@ -277,31 +290,34 @@ def prompt(recipe: Recipe, doc: Document, scope: Scope = Scope(), *, instruction
 
 def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, scope: Scope = Scope(), instructions: str = "",
             template: str | None = None, context: Mapping[str, str] | None = None, profile: str | None = None,
-            model: str | None = None, cancel: Event | None = None) -> Extracted:
+            model: str | None = None, cancel: Event | None = None, selected: Selected | None = None) -> Extracted:
     """Ask a model for ``recipe.task`` in ``doc``, the extraction called ``name``. ``calls``: the package the call is made for, or
-    the folder whose llm-calls/ gets its record (``llm.run_outside``). The other arguments are as for ``prompt``.
+    the folder whose llm-calls/ gets its record (``llm.run_outside``). ``selected``: who chose ``scope``
+    when it isn't the caller's own choice. The other arguments are as for ``prompt``.
 
     Raises the errors of ``llm.run``, and ``llm_output_invalid`` when the answer isn't JSON or its adapter can't read it."""
-    selected_by = "whole_document" if scope.empty() else "request"
+    if recipe.task not in ITEMS:
+        raise invalid("request_invalid", f"{recipe.name} doesn't extract targets or actions")
+    selected = selected or Selected("whole_document" if scope.empty() else "request")
     if getattr(recipe.adapter, "CHUNKED", False) and template is None:
         check_scope(doc, scope)
         if scopes := chunk_scopes(doc, scope):
             return _extract_chunked(recipe, doc, name, scopes, calls=calls, instructions=instructions, context=context,
-                                    profile=profile, model=model, cancel=cancel, selected_by=selected_by)
+                                    profile=profile, model=model, cancel=cancel, selected=selected)
     return _extract_single(recipe, doc, name, calls=calls, scope=scope, instructions=instructions, template=template,
-                           context=context, profile=profile, model=model, cancel=cancel, selected_by=selected_by)
+                           context=context, profile=profile, model=model, cancel=cancel, selected=selected)
 
 
 def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, scope: Scope = Scope(),
                     instructions: str = "", template: str | None = None, context: Mapping[str, str] | None = None,
-                    profile: str | None = None, model: str | None = None, cancel: Any = None, selected_by: SelectedBy, chunk: tuple[int, int] | None = None) -> Extracted:
+                    profile: str | None = None, model: str | None = None, cancel: Any = None, selected: Selected, chunk: tuple[int, int] | None = None) -> Extracted:
     """One call. ``chunk``: (number, of how many) when it reads one chunk of a paper; its number goes before the bundle keys of its
     answer, which are unique in that answer only."""
     key_prefix = _chunk_prefix(chunk[0]) if chunk else ""
     text, supplied = prompt(recipe, doc, scope, instructions=instructions, template=template, context=context)
     index = doc.index()
     shown = Shown([i for i in index if i in supplied], _document(recipe, doc, scope)[0], _with_tables(recipe),
-                  selected_by, chunk)
+                  selected, chunk)
     shown_scope = effective_scope(doc, scope, exclude_backmatter=True, supplied=supplied)
     common = {"profile_name": profile, "instructions": instructions, "recipe": recipe.use(template), "schema": recipe.schema,
               "model": model, "cancel": cancel}
@@ -401,7 +417,7 @@ def _tree_keys(res: Extracted) -> dict[str, tuple[Any, ...]]:
     return {k: content(outermost(k)) for k in bundles}
 
 
-def _without_emptied(res: Extracted, kept: list[Candidate], dropped: list[Candidate]) -> list[Candidate]:
+def _without_emptied(res: Extracted | ChunkExtracted, kept: list[Candidate], dropped: list[Candidate]) -> list[Candidate]:
     """The bundles of a chunk, except those left with nothing in or below them because all of it repeated another chunk."""
     parents = {c.item.key: c.item.parent for c in res.bundles if not c.errors}
 
@@ -427,7 +443,7 @@ def _is_cancel_error(exc: BaseException) -> bool:
 
 def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scope], *, calls: Package | Path,
                      instructions: str = "", context: Mapping[str, str] | None = None, profile: str | None = None,
-                     model: str | None = None, cancel: Event | None = None, selected_by: SelectedBy) -> Extracted:
+                     model: str | None = None, cancel: Event | None = None, selected: Selected) -> Extracted:
     local_cancel = Event()
     combined = _CombinedCancel(cancel, local_cancel)
     results: list[Extracted | None] = [None] * len(scopes)
@@ -435,7 +451,7 @@ def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scop
 
     def run_chunk(idx: int, chunk_scope: Scope) -> tuple[int, Extracted]:
         return idx, _extract_single(recipe, doc, name, calls=calls, scope=chunk_scope, instructions=instructions,
-                                    template=None, context=context, profile=profile, model=model, cancel=combined, selected_by=selected_by,
+                                    template=None, context=context, profile=profile, model=model, cancel=combined, selected=selected,
                                     chunk=(idx + 1, len(scopes)))
 
     with ThreadPoolExecutor(max_workers=min(CHUNK_MAX_WORKERS, len(scopes))) as pool:
@@ -525,6 +541,23 @@ def _resolve_table_rows(raw: Any, index: Mapping[str, tuple[str, object]]) -> An
     if not rows:
         return raw  # document lacks rows: keep model-supplied rows if present
     return raw | {"expected": [list(row) for row in rows]}
+
+
+def with_follow_up(first: Extracted, more: Extracted) -> Extracted:
+    """``first`` with the items of a second extraction of the same document that aren't in it yet. Each call stays a part of its own, saved
+    as a run with what it was shown. ``answer`` has both answers whole, with F. before the second one's bundle keys."""
+    parts = first.chunks or (ChunkExtracted(first.scope, first.call, first.candidates, first.bundles, first.shown),)
+    known = {_dedup_key(c.item) for c in first.candidates if c.item is not None and not c.errors}
+    repeated = [c for c in more.candidates if c.item is not None and not c.errors and _dedup_key(c.item) in known]
+    added = []
+    for part in more.chunks or (ChunkExtracted(more.scope, more.call, more.candidates, more.bundles, more.shown),):
+        kept = [c for c in part.candidates if not any(c is r for r in repeated)]
+        dropped = [c for c in part.candidates if any(c is r for r in repeated)]
+        added.append(replace(part, candidates=kept, bundles=_without_emptied(part, kept, dropped)))
+    answer = {k: [*(first.answer.get(k) or []), *(_prefixed(raw, "F.", "key", "parent", "bundle") for raw in more.answer.get(k) or [])]
+              for k in {**first.answer, **more.answer}}
+    return replace(first, answer=answer, candidates=first.candidates + [c for part in added for c in part.candidates],
+                   bundles=first.bundles + [c for part in added for c in part.bundles], chunks=(*parts, *added))
 
 
 def _candidate(task: Task, raw: Any, name: str, index: Mapping[str, tuple[str, object]], supplied: set[str],

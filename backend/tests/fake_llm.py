@@ -21,6 +21,14 @@ if mode == "garbage":
     print("Sorry, I can't help with that.")
     sys.exit(0)
 
+elif "Find the numbers that report **the same result**" in prompt:
+    out = {"groups": []} if mode != "badschema" else {"groups": "none"}
+elif "Name the paper's **main claims**" in prompt:
+    sentence, target = re.search(r"^(S\d+): ", prompt, re.M), re.search(r"^(T\d+): ", prompt, re.M)
+    out = {"claims": [{"quotes": [sentence[1]], "direct": [target[1]] if target else [], "context": [], "not_extracted": []}] if sentence else []} if mode != "badschema" else {"claims": "none"}
+elif "List the SETTINGS of the analysis steps" in prompt:
+    steps = re.findall(r"^- (A\d+) \(", prompt, re.M)
+    out = {"settings": [{"steps": steps[-1:], "aspect": "test", "question": "One- or two-sided?", "status": "open", "options": ["two-sided", "one-sided"], "targets": []}]} if mode != "badschema" else {"settings": "none"}
 elif "interpretive assessment" in prompt.lower():
     tids = re.findall(r"^- \*\*(T\d+)\*\*", prompt, re.M) or ["T001"]
     ref_match = re.search(r"\[(ex-[^:\]]+):([^\]]+)\]", prompt)
@@ -262,6 +270,10 @@ elif "descriptive reproducibility check" in prompt.lower():
             "reported_analyses": full_analyses,
             "code_only": code_only_items,
         }
+elif "Say what each of them can do without" in prompt:
+    out = {"targets": [{"id": "sec2", "reason": "only the methods"}], "actions": [{"id": "sec3", "reason": "only results"}]}
+    if mode == "badschema":
+        out = {"targets": ["sec2"]}
 elif "reconciling" in prompt:
     out = {"title": "A Test Paper", "sections": [
         {"title": "Results", "level": 1, "paragraphs": [{"sentences": ["The effect was significant, t(38) = 2.31, p = .026."]}],

@@ -1,10 +1,10 @@
 // Step 6: run the master script (a job of the backend, with its log streaming in), then compare the reproduced
-// results with the targets: numbers by the reported rounding and a tolerance, tables cell by cell, figures side by
+// results with the targets: numbers by the reported rounding and the distance in the last digit, tables cell by cell, figures side by
 // side with crops of the originals.
-import { ApiError, host, pkg } from "../api";
+import { ApiError, cliOf, host, pkg } from "../api";
 import { sandboxControls, sandboxPlatform, stagedNote } from "../isolation";
-import type { AttemptsView, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureOriginal, Blocker, PackageVerdict, Job, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
-import { FIGURE_HEIGHT } from "../state";
+import type { AttemptsView, Cell, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureComparison, FigureComparisons, FigureOriginal, Blocker, PackageVerdict, Job, LlmProfile, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
+import { FIGURE_HEIGHT, partialUnits } from "../state";
 import { blobUrl, confirmDialog, dataUrl, esc, showError, trunc, when } from "../util";
 import { summaryHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
@@ -31,7 +31,7 @@ export async function packageImage(sub: string): Promise<{ data: ArrayBuffer; ty
   return { data: f.data, type: imageType(sub, f.type) };
 }
 
-export const STATUS_LABEL: Record<Status, string> = { match: "match", within: "within tolerance", deviation: "deviation", missing: "missing", figure: "compare visually", unparsable: "unparsable" };
+export const STATUS_LABEL: Record<Status, string> = { match: "match", rounding_match: "rounding match", partial: "partial", deviation: "deviation", missing: "missing", figure: "compare visually", unparsable: "unparsable" };
 
 /** "176 of 190 table cells", with cells the code doesn't produce. */
 export function tableCellsText(tc?: { matched: number; total: number; not_produced: number } | null): string {
@@ -47,8 +47,11 @@ export class RunStep implements Step {
   private script?: ScriptState;
   private codeChecks?: CodeCheckReport;
   private cmp?: Comparison;
+  private cmpSort: CompareSort = { key: "id", dir: "ascending" };
   private cmpError?: string;
   private originals: FigureOriginal[] = [];
+  private figureAdvice: FigureComparison[] = [];
+  private adviceSeq = 0;
   private urls: string[] = [];
   private codeChecksSeq = 0;
   private runTwice?: boolean;
@@ -65,6 +68,13 @@ export class RunStep implements Step {
   constructor(private w: Wizard) {}
 
   async load() {
+    const advice = ++this.adviceSeq;
+    void pkg.get<FigureComparisons>("/figures/comparison").then((r) => {
+      if (advice !== this.adviceSeq) return;
+      const changed = JSON.stringify(r.figures) !== JSON.stringify(this.figureAdvice);
+      this.figureAdvice = r.figures;
+      if (changed && this.w.steps[this.w.step] === this) this.w.draw();
+    }, () => { if (advice === this.adviceSeq) this.figureAdvice = []; });
     if (this.w.originalCode) {
       // Start following any active job before reading verdict and comparison, so its completion triggers a reload.
       await this.job.load();
@@ -137,7 +147,7 @@ export class RunStep implements Step {
   private async loadComparison() {
     const c = this.w.app.state.compare;
     try {
-      this.cmp = await pkg.get<Comparison>("/comparison", { rounding: String(c.rounding), threshold: c.threshold });
+      this.cmp = await pkg.get<Comparison>("/comparison", { rounding: String(c.rounding), partial_units: c.partial_units });
       this.cmpError = undefined;
     } catch (e) {
       this.cmp = undefined;
@@ -177,7 +187,7 @@ export class RunStep implements Step {
     const original = this.w.originalCode;
     const twice = this.runTwice ?? original;
     const unconfined = sandboxControls(this.isolation).allowUnconfined;
-    const busy = ["run-start", "stop", "attest", "endorse", "crop"].some((key) => this.w.running.has(key));
+    const busy = ["run-start", "stop", "attest", "endorse", "crop", "figure-advice"].some((key) => this.w.running.has(key));
     const det = original ? res?.claim_determinism : res?.determinism;
     const attesting = original ? {
       disabled: !!running || busy,
@@ -207,11 +217,12 @@ export class RunStep implements Step {
       <div class="card-head"><h3>${original ? "Exploratory comparison" : "Comparison"}</h3><span class="spacer"></span>
         ${this.cmp?.rows.some((r) => r.type === "figure") ? `<label title="Height of figures in the table">Figure size <input id="rp-figsize" type="range" min="${FIGURE_HEIGHT.min}" max="${FIGURE_HEIGHT.max}" step="20" value="${st.figureHeight}" /></label>` : ""}
         <label>Rounding <select id="rp-round"><option value="reported" ${c.rounding === "reported" ? "selected" : ""}>as reported</option>${Array.from({ length: 11 }, (_, d) => `<option value="${d}" ${c.rounding === d ? "selected" : ""}>${d} decimal${d === 1 ? "" : "s"}</option>`).join("")}</select></label>
-        <label>Exploratory tolerance ±<input id="rp-thr" type="number" min="0" step="0.5" value="${c.threshold}" style="width:5em" />%</label>
-        <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF" ${original && (running || busy) ? "disabled" : ""}>Get original figures</button></div>
+        <label title="A number off by 1 in its last decimal is a rounding match and counts as a match. Any other counts as partial if it is off by at most this many units of the last digit, or by 1 if the paper prints a single significant digit. Bounds such as p &lt; .05 are never partial. A partial result is not a match.">Partial up to ±<input id="rp-partial" type="number" min="0" max="9" step="1" value="${c.partial_units}" style="width:4em" /> in the last digit</label>
+        <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF" ${original && (running || busy) ? "disabled" : ""}>Get original figures</button>
+        ${this.originals.length && this.cmp?.rows.some((r) => r.status === "figure") ? `<button id="rp-figure-advice" class="llm-action" title="Ask a model what differs between each original and reproduced figure. Advice only." ${running || busy ? "disabled" : ""}>Compare figures with AI…</button>` : ""}</div>
       ${!original && this.held ? `<div class="gen-row"><div><b>First attempt still open</b><div class="hint">Revealing the comparison freezes the first attempt: its code, runs and results stay on record, and later changes count as informed revisions. Run the analysis as often as you like before that; an unchanged rerun is a repeat run of the same attempt.</div>${this.attemptsError ? `<div class="hint warn-inline">The record of attempts could not be read (${esc(this.attemptsError)}); the comparison stays hidden until you reveal it.</div>` : ""}</div><button id="rp-reveal-cmp" class="primary" ${running || this.w.running.has("reveal") ? "disabled" : ""}>Reveal the comparison</button></div>` : ""}
       ${!original && !this.held && this.attempts?.summary ? summaryHtml(this.attempts.summary) : ""}
-      ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals, attesting) : ""}
+      ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals, attesting, this.figureAdvice, this.cmpSort) : ""}
     </div>`;
     const log = body.querySelector<HTMLElement>("#rp-log");
     if (log) appendEvents(log, this.job.events, true);
@@ -296,13 +307,23 @@ export class RunStep implements Step {
       await this.loadComparison();
       if (!original || this.w.steps[this.w.step] === this) this.w.draw();
     };
+    // Moves the rows without a redraw, so that opened cell comparisons, loaded figures and the focus stay.
+    body.querySelectorAll<HTMLButtonElement>(".tbl-compare th[data-sort] > button").forEach((b) => b.addEventListener("click", () => {
+      const th = b.closest("th")!, key = th.dataset.sort as CompareSort["key"], { key: was, dir } = this.cmpSort;
+      this.cmpSort = { key, dir: was === key ? (dir === "ascending" ? "descending" : "ascending") : key === "id" ? "ascending" : "descending" };
+      const table = th.closest("table")!;
+      table.querySelectorAll("th[aria-sort]").forEach((h) => h.removeAttribute("aria-sort"));
+      th.setAttribute("aria-sort", this.cmpSort.dir);
+      const bodies = new Map([...table.tBodies].map((t) => [t.dataset.row, t]));
+      table.append(...sortedRows(this.cmp!.rows, this.cmpSort).map((r) => bodies.get(r.target)!));
+    }));
     body.querySelector<HTMLSelectElement>("#rp-round")!.addEventListener("change", (e) => {
       const v = (e.target as HTMLSelectElement).value;
       c.rounding = v === "reported" ? "reported" : Number(v);
       recompare();
     });
-    body.querySelector<HTMLInputElement>("#rp-thr")!.addEventListener("change", (e) => {
-      c.threshold = Math.max(0, Number((e.target as HTMLInputElement).value) || 0);
+    body.querySelector<HTMLInputElement>("#rp-partial")!.addEventListener("change", (e) => {
+      c.partial_units = partialUnits((e.target as HTMLInputElement).value);
       recompare();
     });
     // Rescales live, without a redraw (which would load the images again).
@@ -313,6 +334,7 @@ export class RunStep implements Step {
     });
     figsize?.addEventListener("change", () => this.w.app.save());
     body.querySelector("#rp-reveal-cmp")?.addEventListener("click", () => this.w.busy("reveal", "Revealing the comparison", () => this.reveal()));
+    body.querySelector("#rp-figure-advice")?.addEventListener("click", () => void this.compareFigures());
     body.querySelector("#rp-crop")!.addEventListener("click", async () => {
       const out = await this.w.busy("crop", "Getting the original figures", () => pkg.put<CropOutcome[]>("/figures", {}));
       const bad = out?.data.filter((o) => !o.ok) ?? [];
@@ -341,6 +363,18 @@ export class RunStep implements Step {
       ${unconfined ? `<label class="inline"><input id="rp-unconfined" type="checkbox" ${this.allowUnconfined ? "checked" : ""} ${disabled ? "disabled" : ""} /> Allow unconfined run (no OS sandbox)</label>` : ""}`;
   }
 
+  /** Images need a profile that takes them, which only the Codex CLI is known to do: the one chosen for LLM steps, or the first. */
+  private async compareFigures() {
+    const st = this.w.app.state;
+    const profiles = (await host.service<LlmProfile[]>("/v1/llm-profiles")).filter((p) => p.available && cliOf(p.argv) === "codex" && p.argv[1] === "exec");
+    const profile = profiles.find((p) => p.name === st.llmProfile) ?? profiles[0];
+    if (!profile) return showError("Comparing figures", new Error("Only the Codex CLI is known to take images. Install it and sign in, or add a profile that runs codex exec."));
+    if (!await confirmDialog("Compare figures with AI", `<p>Sends each original figure and its reproduction to the provider of profile <b>${esc(profile.name)}</b> (${esc(profile.model)}), one call per figure. Figures already compared are skipped.</p>
+      <p class="hint">The answers are advice shown next to the figures. They stay in this package and never count as a match, a review or part of the verdict.</p>`, "Compare")) return;
+    const out = await this.w.busy("figure-advice", "Comparing the figures", () => pkg.post<FigureComparisons>("/figures/comparison", { llm_profile: profile.name }));
+    if (out?.skipped.length) showError("Comparing some figures", new Error(out.skipped.map((s) => `${s.target}: ${s.reason}`).join("\n")));
+  }
+
   private async attest(row: CompareRow, button: HTMLButtonElement) {
     button.disabled = true;
     // The run shown now: the attestation is refused if a newer run replaces it before saving, even with identical figures.
@@ -359,7 +393,7 @@ export class RunStep implements Step {
         <figure><figcaption>Original</figcaption>${original ? `<img src="${esc(original.url)}" alt="Original figure" />` :
           `<p class="hint">Compare with the figure in the paper. To see it here, use Get original figures first.</p>`}</figure>
         <figure><figcaption>Reproduced</figcaption><img src="${esc(reproduced.url)}" alt="Reproduced figure" /></figure>
-      </div>`, [["match", "Match"], ["mismatch", "Mismatch"]], true);
+      </div>${adviceHtml(this.figureAdvice.find((a) => a.target === row.target))}`, [["match", "Match"], ["mismatch", "Mismatch"]], true);
       if (!review) return;
       // busy shows a refusal (attestation_stale included) and reloads the step, so the reviewer sees the run and figures as they are now
       await this.w.busy("attest", "Recording figure attestation", () => pkg.attestFigure(row.target, {
@@ -473,19 +507,60 @@ function codeChecksHtml(cc: CodeCheckReport): string {
   return `<details class="warn-soft"><summary>Static code checks: ${cc.findings.length} advisory warning${cc.findings.length === 1 ? "" : "s"}</summary><ul>${items}</ul></details>`;
 }
 
-interface FigureReview { disabled: boolean; recorded: Map<string, FigureAttestation> }
+const ADVICE = { looks_same: "looks the same", differs: "differs", cannot_tell: "can't tell" };
 
-export function compareHtml(cmp: Comparison, originals: FigureOriginal[] = [], review?: FigureReview): string {
-  const summary = `<p class="small">Matches follow the selected rounding. Strict &lt; and &gt; bounds use unrounded values. Exploratory tolerance (±${cmp.settings.threshold}%) is shown separately.</p><p class="summary">${Object.entries(cmp.summary).map(([k, v]) => `<span class="st st-${k}">${STATUS_LABEL[k as Status] ?? k}: ${v}</span>`).join(" ")}${cmp.table_cells?.total ? ` <span class="muted">· ${esc(tableCellsText(cmp.table_cells))}</span>` : ""}</p>`;
-  const problems = cmp.output_errors.length ? `<div class="warn"><ul>${cmp.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : "";
-  const rows = cmp.rows.map((r) => rowHtml(r, originals.find((o) => o.target === r.target), review)).join("");
-  return problems + summary + `<table class="tbl-list tbl-compare"><colgroup><col class="c-id" /><col /><col class="c-reported" /><col class="c-reproduced" /><col class="c-dev" /><col class="c-status" /></colgroup><thead><tr><th>ID</th><th>Result</th><th>Reported</th><th>Reproduced</th><th>Dev.</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+/** What a model said about a figure, marked as advice. */
+export function adviceHtml(a: FigureComparison | undefined): string {
+  if (!a) return "";
+  return `<div class="small"><b>AI advice: ${ADVICE[a.judgement]}</b> <span class="muted">(${esc(a.confidence)} confidence, ${esc(a.model)})</span>${a.stale ? ` <span class="warn-inline">Out of date: a figure or the prompt changed since.</span>` : ""}
+    <p>${esc(a.summary)}</p>${a.differences.length ? `<ul>${a.differences.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
+    <p class="muted">Advice only. It doesn't count as a match or a review.</p></div>`;
 }
 
-function rowHtml(r: CompareRow, original?: FigureOriginal, review?: FigureReview): string {
+interface FigureReview { disabled: boolean; recorded: Map<string, FigureAttestation> }
+
+export function compareHtml(cmp: Comparison, originals: FigureOriginal[] = [], review?: FigureReview, advice: FigureComparison[] = [], sort: CompareSort = { key: "id", dir: "ascending" }): string {
+  const summary = `<p class="small">Matches follow the selected rounding. Strict &lt; and &gt; bounds use unrounded values.${cmp.settings.rounding !== 0 ? " Rounding match: off by 1 in the last decimal. It counts as a match." : ""}${cmp.settings.partial_units ? ` Partial: off by at most ${cmp.settings.partial_units} in the last digit${cmp.settings.partial_units > 1 ? ", or by 1 if only one significant digit is printed" : ""}. A partial result is not a match.` : ""}</p><p class="summary">${Object.entries(cmp.summary).map(([k, v]) => `<span class="st st-${k}">${STATUS_LABEL[k as Status] ?? k}: ${v}</span>`).join(" ")}${cmp.table_cells?.total ? ` <span class="muted">· ${esc(tableCellsText(cmp.table_cells))}</span>` : ""}</p>`;
+  const problems = cmp.output_errors.length ? `<div class="warn"><ul>${cmp.output_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : "";
+  const rows = sortedRows(cmp.rows, sort).map((r) => `<tbody data-row="${esc(r.target)}">${rowHtml(r, cmp.settings.rounding, originals.find((o) => o.target === r.target), review, advice.find((a) => a.target === r.target))}</tbody>`).join("");
+  const head = (key: CompareSort["key"], label: string, title: string) => `<th data-sort="${key}"${sort.key === key ? ` aria-sort="${sort.dir}"` : ""}><button type="button" title="${title}">${label}</button></th>`;
+  return problems + summary + `<table class="tbl-list tbl-compare"><colgroup><col class="c-id" /><col /><col class="c-reported" /><col class="c-reproduced" /><col class="c-abs" /><col class="c-rel" /><col class="c-status" /></colgroup><thead><tr>${head("id", "ID", "Sort by ID")}<th>Result</th><th>Reported</th><th>Reproduced</th>${head("absolute_error", "Abs. error", "Sort by absolute error (a table by its worst cell)")}${head("relative_error", "% error", "Sort by error in % of the paper's value (a table by its worst cell)")}${head("units_off", "Status", "Sort by how far off in the last digit (a table by its worst cell)")}</tr></thead>${rows}</table>`;
+}
+
+export interface CompareSort { key: "id" | "absolute_error" | "relative_error" | "units_off"; dir: "ascending" | "descending" }
+
+/** The rows in the order chosen in the table's heading. Those without the error sorted by come last, whichever the direction. */
+export function sortedRows(rows: CompareRow[], { key, dir }: CompareSort): CompareRow[] {
+  const sign = dir === "ascending" ? 1 : -1;
+  if (key === "id") return [...rows].sort((a, b) => sign * a.target.localeCompare(b.target, "en", { numeric: true }));
+  return [...rows].sort((a, b) => {
+    const x = a[key], y = b[key];
+    return x == null || y == null ? Number(x == null) - Number(y == null) : sign * (x - y);
+  });
+}
+
+/** An absolute error: three significant digits, or whole numbers from 1,000; as absolute_text() in the backend. */
+function absoluteText(x: number | null | undefined): string {
+  if (x == null) return "—";
+  return x >= 999.5 ? Math.round(x).toLocaleString("en-US") : String(Number(x.toPrecision(3)));
+}
+
+/** "off by 1 in the last digit" of a number (or a table's worst one) that isn't an exact match, as units_text() in the backend. */
+export function unitsText(x: CompareRow | Cell, rounding: "reported" | number): string {
+  if (!x.units_off || (x.status !== "rounding_match" && x.status !== "partial" && x.status !== "deviation")) return "";
+  const n = x.units_off < 1000 ? String(x.units_off) : "more than 999";
+  const worst = "parts" in x && x.parts?.length ? x.parts.reduce((a, b) => ((b.units_off ?? 0) > (a.units_off ?? 0) ? b : a)) : null;
+  const tens = worst ? worst.quantum === 1 && worst.comparator === "~" : x.quantum === 1 && /^[~≈]/.test("expected_text" in x ? x.expected_text : x.expected);
+  const place = rounding !== "reported" ? (rounding ? `decimal ${rounding}` : "the units digit")
+    : tens ? "the tens digit" : "the last digit";
+  return `off by ${("type" in x ? x.type === "table" : x.parts) && x.units_off > 1 ? "up to " : ""}${n} in ${place}`;
+}
+
+function rowHtml(r: CompareRow, rounding: "reported" | number, original?: FigureOriginal, review?: FigureReview, advice?: FigureComparison): string {
+  const offBy = unitsText(r, rounding);
   const main = `<tr><td><b>${esc(r.target)}</b></td><td>${esc(trunc(r.description, 200))}</td><td>${esc(r.expected_text)}</td>
     <td>${esc(trunc(r.reproduced_text, 60))}${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td>
-    <td>${r.deviation != null && Number.isFinite(r.deviation) ? `${r.deviation.toFixed(2)}%` : ""}</td><td class="st st-${r.status}">${STATUS_LABEL[r.status]}</td></tr>`;
+    <td>${absoluteText(r.absolute_error)}</td><td>${r.relative_error != null ? `${r.relative_error.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%` : "—"}</td><td><span class="st st-${r.status}">${STATUS_LABEL[r.status]}</span>${offBy ? `<div class="muted small">${offBy}</div>` : ""}</td></tr>`;
   if (r.type === "figure") {
     const rep = r.status === "figure" ? `<img data-src="/files/${r.reproduced_text.split("/").map(encodeURIComponent).join("/")}" alt="(reproduced figure not readable)" />` : `<span class="muted">not produced</span>`;
     const kind = original?.method === "published" ? "published image" : original?.method === "page" ? `full page ${original.page}, no exact crop` : "";
@@ -494,9 +569,9 @@ function rowHtml(r: CompareRow, original?: FigureOriginal, review?: FigureReview
       <button data-attest="${esc(r.target)}" ${review.disabled ? "disabled" : ""}>Attest figure…</button>
       ${recorded ? `<span class="small">${recorded.verdict === "match" ? "Match" : "Mismatch"} · ${esc(recorded.attested_by)}</span>` : ""}
     </div>` : "";
-    return main + `<tr><td></td><td colspan="5"><div class="figs"><figure><figcaption>Original${kind ? ` <span class="muted">(${kind})</span>` : ""}</figcaption><img data-src="/figures/${encodeURIComponent(r.target)}" alt="(not yet: Get original figures)" /></figure><figure><figcaption>Reproduced</figcaption>${rep}</figure></div>${actions}</td></tr>`;
+    return main + `<tr><td></td><td colspan="6"><div class="figs"><figure><figcaption>Original${kind ? ` <span class="muted">(${kind})</span>` : ""}</figcaption><img data-src="/figures/${encodeURIComponent(r.target)}" alt="(not yet: Get original figures)" /></figure><figure><figcaption>Reproduced</figcaption>${rep}</figure></div>${adviceHtml(advice)}${actions}</td></tr>`;
   }
   if (r.cells)
-    return main + `<tr><td></td><td colspan="5"><details><summary>Cells (${r.matched ?? 0}/${r.total ?? 0}${r.not_produced ? `; ${r.not_produced} not produced by the code` : ""})</summary><div class="tbl-wrap"><table class="cells">${r.cells.map((row) => `<tr>${row.map((c) => `<td class="st-${c.status}" title="reported ${esc(c.expected)}${c.deviation != null ? ` · dev ${c.deviation.toFixed(2)}%` : ""}${c.reason ? ` · ${c.status === "not_produced" ? "not produced by the code: " : ""}${esc(c.reason)}` : ""}">${esc(c.reproduced)}<br><small>${esc(c.expected)}</small></td>`).join("")}</tr>`).join("")}</table></div></details></td></tr>`;
+    return main + `<tr><td></td><td colspan="6"><details><summary>Cells (${r.matched ?? 0}/${r.total ?? 0}${r.not_produced ? `; ${r.not_produced} not produced by the code` : ""})</summary><div class="tbl-wrap"><table class="cells">${r.cells.map((row) => `<tr>${row.map((c) => `<td class="st-${c.status}" title="reported ${esc(c.expected)}${unitsText(c, rounding) && ` · ${unitsText(c, rounding)}`}${c.relative_error != null ? ` · error ${c.relative_error.toFixed(2)}%` : ""}${c.reason ? ` · ${c.status === "not_produced" ? "not produced by the code: " : ""}${esc(c.reason)}` : ""}">${esc(c.reproduced)}<br><small>${esc(c.expected)}</small></td>`).join("")}</tr>`).join("")}</table></div></details></td></tr>`;
   return main;
 }

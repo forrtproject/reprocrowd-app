@@ -59,6 +59,16 @@ Rules:
 {% if allow_exec %}8. When finished, run the pipeline once if you can and fix errors.
 {% else %}8. Do not run the analysis. The user or workflow may run it separately after consent.
 {% endif %}
+{% if same_results %}
+The paper reports some results in more than one place. Compute each of these once, with one variable, and write it to every place listed. Rows and columns of a table count from 0, with the header row as row 0; "number 2" is the second number in the cell.
+{% for line in same_results %}- {{ line }}
+{% endfor %}
+{% endif %}
+{% if open_settings %}
+The paper leaves these decisions open. The list can be incomplete or wrong: where the paper does settle one, follow the paper. Where a person decided, do what they decided. Otherwise choose the most plausible reading, and name the decision in the comment at that place, as in "# ASSUMPTION [S003]: ...". Leave the brackets out for an assumption that isn't listed.
+{% for line in open_settings %}- {{ line }}
+{% endfor %}
+{% endif %}
 If a step fails, print "STEP_ERROR:" with the step id and a diagnostic, and include the reason in each affected result's note. If the required data are absent from the supplied inputs, instead start the note with "DATA_UNAVAILABLE:" and explain what is absent. Use that prefix only for confirmed absence, never for a failed read, uncertain coding or a mapping error. A run fails if any result it writes has no value (null, an empty table or a missing figure) or a step error, unless its note starts with "DATA_UNAVAILABLE:".
 {% if inline_context %}
 

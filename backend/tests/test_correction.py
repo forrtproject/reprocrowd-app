@@ -124,38 +124,64 @@ def test_absent_data_and_disagreement_do_not_trigger_correction(client, tmp_path
     assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == 1
 
 
-@pytest.mark.parametrize("mode", ["null", "recover"])
-def test_readable_withheld_value_skips_correction_and_stops(client, tmp_path, mode):
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("when", ["before_start", "before_correction"])
+def test_readable_withheld_value_is_recorded_and_the_correction_still_runs(client, tmp_path, monkeypatch, when, staged):
+    """The first attempt goes ahead with a withheld value in a readable file (recorded as a leak), so its correction does too:
+    skipping it would not make the attempt more blind, only leave the crashed run uncorrected. A value that only the correction
+    could read still lowers the attempt's blinding status."""
+    if staged:
+        unconfined(monkeypatch)
+    url = setup(client, tmp_path, "null")
+    planted = tmp_path / "pkg/planted_leak.txt"
+    if when == "before_start":
+        planted.write_text("Prior estimate 512.4")
+    else:
+        real = correction.feedback
+
+        def plant(pkg, job, target_ids):
+            planted.write_text("Prior estimate 512.4")
+            return real(pkg, job, target_ids)
+
+        monkeypatch.setattr(correction, "feedback", plant)
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+    assert not any("Skipped the correction" in w for w in state["warnings"])
+    assert "512.4" not in str(state["warnings"])
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "succeeded"), ("run", "succeeded")]
+    first, = client.get(url + "/attempts").json()["record"]["attempts"]
+    initial, second = first["agent_jobs"]
+    assert any(hit["where"] == "planted_leak.txt" for hit in second["blinding"]["leaks"]), second
+    assert any(hit["where"] == "planted_leak.txt" for hit in initial["blinding"]["leaks"]) == (when == "before_start")
+    assert "before the comparison was revealed" in second["blinding"]["summary"]
+    assert second["blinding"]["status"] != "blinded" and first["blinding_status"] == second["blinding"]["status"]
+
+
+@pytest.mark.parametrize("mode", ["recover", "never"])
+def test_without_revisions_a_failed_correction_stops(client, tmp_path, mode):
     url = setup(client, tmp_path, mode)
-    (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
     post(client, url, action="start", max_revisions=0, allow_execution=True)
     state = settle(client, url)
     assert (state["status"], state["problem"]["code"]) == ("failed", "run_failed"), state
     assert "T001" in state["problem"]["detail"] and "an error instead of a value" in state["problem"]["detail"]
-    assert any("Skipped the correction" in w for w in state["warnings"])
-    assert "512.4" not in str(state["warnings"])
-    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")] * 2
     first, = client.get(url + "/attempts").json()["record"]["attempts"]
-    agent, = first["agent_jobs"]
-    assert any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"])
-    assert not first["frozen"] and not (tmp_path / "pkg/report.html").exists()
+    assert len(first["agent_jobs"]) == 2 and not first["frozen"] and not (tmp_path / "pkg/report.html").exists()
 
 
 @pytest.mark.parametrize("mode", ["recover", "twice", "editor_failed", "persistent", "invalid"])
 def test_failed_attempt_can_be_repaired_after_freezing(client, tmp_path, mode):
     url = setup(client, tmp_path, mode)
     root = tmp_path / "pkg"
-    if mode == "recover":
-        (root / "notes.txt").write_text("Prior estimate 512.4")
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
     first, *edits = client.get(url + "/attempts").json()["record"]["attempts"]
     assert first["frozen"] and not first["outcome"]["statuses"]
     assert first["outcome"]["run_status"] == ("outputs_invalid" if mode == "invalid" else "run_failed")
-    if mode == "recover":
-        assert any("Skipped the correction" in w for w in state["warnings"])
-        assert "correction" not in state["jobs"]
+    if mode in ("recover", "twice"):
+        assert "correction" in state["jobs"] and not any("Skipped the correction" in w for w in state["warnings"])
     if mode == "editor_failed":
         assert len(first["runs"]) == 1 and first["agent_jobs"][-1]["status"] == "failed"
     if mode == "twice":
@@ -175,7 +201,6 @@ def test_failed_attempt_can_be_repaired_after_freezing(client, tmp_path, mode):
 def test_no_valid_revision_means_no_report(client, tmp_path, mode, edits):
     url = setup(client, tmp_path, mode)
     root = tmp_path / "pkg"
-    (root / "notes.txt").write_text("Prior estimate 512.4")
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
     assert (state["status"], state["problem"]["code"]) == ("failed", "run_failed"), state
@@ -190,10 +215,9 @@ def test_no_valid_revision_means_no_report(client, tmp_path, mode, edits):
 def test_literal_refusal_after_a_failed_first_attempt(client, tmp_path, mode, limit):
     url = setup(client, tmp_path, mode)
     root = tmp_path / "pkg"
-    (root / "notes.txt").write_text("Prior estimate 512.4")
     post(client, url, action="start", allow_execution=True, max_revisions=limit)
     state = settle(client, url)
-    _, failed, refused, *rest = client.get(url + "/jobs").json()
+    _, _, _, failed, refused, *rest = client.get(url + "/jobs").json()
     assert failed["status"] == "failed" and refused["status"] == "failed", state
     reason = refused["result"]["revision_refusal"]
     assert "literal expected value for T002" in reason and reason in state["warnings"]
@@ -225,7 +249,6 @@ def test_literal_refusal_after_a_failed_first_attempt(client, tmp_path, mode, li
 @pytest.mark.parametrize("changed_log", [False, True])
 def test_resume_before_revising_a_failed_run(client, tmp_path, monkeypatch, changed_log):
     url = setup(client, tmp_path, "recover")
-    (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
     start = codegen.start
 
     def pause(pkg, **kwargs):
@@ -244,7 +267,7 @@ def test_resume_before_revising_a_failed_run(client, tmp_path, monkeypatch, chan
         (tmp_path / "pkg/jobs" / first["outcome"]["run_job"] / "stdout.log").write_text("STEP_ERROR: edited log")
     post(client, url, action="resume")
     assert settle(client, url)["problem"]["code"] == "execution_consent_required"
-    _, failed, editor = client.get(url + "/jobs").json()
+    _, _, _, failed, editor = client.get(url + "/jobs").json()
     prompt = (tmp_path / "pkg/jobs" / editor["id"] / "stdin.txt").read_text(encoding="utf-8")
     assert ("unavailable or changed" in prompt) == changed_log and "edited log" not in prompt
     hint, = failed["result"]["failure_hints"]
@@ -253,7 +276,7 @@ def test_resume_before_revising_a_failed_run(client, tmp_path, monkeypatch, chan
         assert (tmp_path / "pkg" / failed["stdout"]).read_text() == "STEP_ERROR: edited log"
     post(client, url, action="resume", allow_execution=True)
     assert settle(client, url)["status"] == "completed"
-    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "succeeded"), ("run", "succeeded")]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed")] * 2 + [("codegen", "succeeded"), ("run", "succeeded")]
 
 
 @pytest.mark.parametrize("mode", ["wrong", "null"])

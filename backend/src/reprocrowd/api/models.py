@@ -18,6 +18,7 @@ from ..schemas.descriptive import Descriptive
 from ..schemas.interpretation import Interpretation
 from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
+from ..schemas.step_settings import Aspect, StatedIn
 from ..schemas.manifest import DoiCheck, PaperSharing, PaperSource, Resource, Role, Submitter, ZenodoCreator
 from ..schemas.original_code import SHA256, ClaimStatus, ExtractionMapping, Judgement, LineEdit, OriginalCodeSpec, PackageStatus, PackageVerdict, PatchCategory
 
@@ -77,6 +78,8 @@ class TemplateView(BaseModel):
     language: str
     command: str
     master: str
+    usable: bool = Field(description="whether this computer has the program that runs it")
+    automatic: bool = Field(description="whether the automated workflow uses it when no template is chosen")
 
 
 # ---------- packages ----------
@@ -676,8 +679,9 @@ class SyncReport(BaseModel):
 
 
 class ReportResult(BaseModel):
-    matched: int = Field(description="targets with status match (same as summary.match)")
-    within: int = Field(description="targets within the exploratory tolerance (same as summary.within)")
+    matched: int = Field(description="targets that match, exactly or as a rounding match (summary.match + summary.rounding_match)")
+    rounding_match: int = Field(description="those of the matched targets that are off by 1 in the last decimal (same as summary.rounding_match)")
+    partial: int = Field(description="targets that are partial: at most `partial_units` units off in the last digit (same as summary.partial)")
     path: str
     comparison: str | None = Field(description="null: a blocked original-code package, which has no results to compare")
     summary: dict[str, int]
@@ -946,7 +950,76 @@ class PilotPreview(BaseModel):
     existing: dict[str, Any] | None = Field(description="the local record if this run key was submitted before")
 
 
-# ---------- figure crops ----------
+# ---------- same results ----------
+
+
+class SameResultsFind(Req):
+    llm_profile: str | None = Field(default=None, description="LLM profile, by default the default one")
+    llm_model: str | None = Field(default=None, description="override the profile's model")
+
+
+class SameResultsDecision(Req):
+    action: Literal["same", "different", "undo"] = Field(description="same: all members report one result. different: no member reports the same result as any of "
+                                                                     "the others (without others: as another member). undo: forget what was decided between them")
+    members: list[str] = Field(description="numbers by key: T001, T006[3,1] for a table cell (row and column counted from 0), T006[3,1]#1 for the second number in it")
+    others: list[str] = Field(default_factory=list, description="numbers by key, for different and undo")
+
+
+# ---------- main claims ----------
+
+
+class MainClaimsFind(Req):
+    llm_profile: str | None = Field(default=None, description="LLM profile, by default the default one")
+    llm_model: str | None = Field(default=None, description="override the profile's model")
+
+
+class MainClaimContent(Req):
+    quotes: list[Ref] = Field(min_length=1, description="the sentences that state the claim, the clearest first")
+    direct: list[str] = Field(default_factory=list, description="the estimates that the claim asserts, by key: T001, or T006[3,1] for a table cell (row and column counted from 0)")
+    context: list[str] = Field(default_factory=list, description="related results that the claim doesn't assert, by key")
+    not_extracted: list[Ref] = Field(default_factory=list, description="sentences, tables or figures that report a direct estimate which isn't a target")
+
+
+# ---------- step settings ----------
+
+
+class StepSettingsFind(Req):
+    llm_profile: str | None = Field(default=None, description="LLM profile, by default the default one")
+    llm_model: str | None = Field(default=None, description="override the profile's model")
+
+
+class StepSettingPatch(Req):
+    """Fields left out stay as they are."""
+
+    actions: list[str] | None = Field(default=None, description="ids of the analysis steps it belongs to")
+    aspect: Aspect | None = None
+    question: str | None = Field(default=None, description="what has to be decided")
+    stated: StatedIn | None = Field(default=None, description="where the paper settles it, with a quote that is in that passage; null: it doesn't")
+    detail: str | None = Field(default=None, description="what the paper leaves open")
+    options: list[str] | None = Field(default=None, description="plausible choices")
+    targets: list[str] | None = Field(default=None, description="ids of the targets it can change")
+    value: str | None = Field(default=None, description="the value to use, which makes the setting assumed, chosen by a person; null: none")
+    removed: bool | None = Field(default=None, description="true: it isn't a setting of this analysis; false: it is after all")
+
+
+class StepSettingAdd(Req):
+    actions: list[str]
+    aspect: Aspect
+    question: str
+    stated: StatedIn | None = None
+    detail: str | None = None
+    options: list[str] = Field(default_factory=list)
+    targets: list[str] = Field(default_factory=list)
+    value: str | None = None
+
+
+# ---------- figure comparisons and crops ----------
+
+
+class FigureComparisonRequest(Req):
+    llm_profile: str | None = Field(default=None, description="LLM profile that accepts images")
+    llm_model: str | None = Field(default=None, description="override the profile's model")
+    targets: list[str] | None = Field(default=None, description="figure target ids to check, by default all enabled figures")
 
 
 class CropRequest(Req):

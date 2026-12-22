@@ -17,7 +17,7 @@ from unittest.mock import Mock, call
 import pytest
 from fastapi.testclient import TestClient
 
-from reprocrowd import attempts, automation, deps, evidence, figures, jobs, llm, recipes
+from reprocrowd import attempts, automation, deps, evidence, figure_check, figures, jobs, llm, passages, recipes
 from reprocrowd.errors import conflict
 from reprocrowd.package import Registry
 from reprocrowd.schemas.jobs import UnavailableDependency
@@ -523,7 +523,7 @@ def test_reviewed_targets_changed_during_codegen_prevent_launch(client, tmp_path
     monkeypatch.setattr(automation.codegen, "start", edit_target)
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
-    assert state["problem"]["code"] == "script_stale"
+    assert state["problem"]["code"] == "script_stale", state["problem"]
     assert job_types(client, url) == [("codegen", "succeeded")]
 
 
@@ -1050,3 +1050,149 @@ def test_an_unknown_template_is_refused_before_any_model_call(client, tmp_path):
     r = client.post(url + "/automation", json={"action": "start", "template": "nope"})
     assert r.status_code == 400 and r.json()["code"] == "unknown_template"
     assert client.get(url + "/automation").json() is None and not runs(client, url, "targets")
+
+
+@pytest.mark.parametrize("has_r, default", [(True, "targets"), (False, "python")])
+def test_without_a_choice_the_template_follows_the_computer(client, tmp_path, monkeypatch, real_default_template, has_r, default):
+    from reprocrowd import run
+
+    find = run.find_program
+    monkeypatch.setattr(run, "find_program", lambda name: ["Rscript"] if name == "Rscript" and has_r else None if name == "Rscript" else find(name))
+    listed = {t["id"]: t for t in client.get("/v1/templates").json()}
+    assert [t for t in listed if listed[t]["automatic"]] == [default] and listed["targets"]["usable"] is has_r
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets")
+    s = settle(client, url)
+    assert s["problem"]["code"] == "targets_review" and s["options"]["template"] == default
+
+
+def test_an_existing_script_needs_no_template_choice(client, tmp_path):
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", template="r", agent_profile="fail")
+    assert settle(client, url)["problem"]["code"] == "codegen_failed"
+    client.delete(url + "/automation")
+    post(client, url, action="start", agent_profile="fail")
+    s = settle(client, url)
+    assert s["options"]["template"] is None and not [w for w in s["warnings"] if "template" in w]
+    assert client.get(url + "/script").json()["template"] == "r"
+
+
+def _shown(client, url, kind):
+    return [r["request"]["shown"] for r in client.get(f"{url}/{kind}/runs").json()]
+
+
+def _selections(root: Path) -> int:
+    calls = [json.loads(p.read_text()) for p in (root / "llm-calls").glob("*/call.json")]
+    return sum((c["recipe"] or {}).get("name", "").startswith("passages/") for c in calls)
+
+
+@pytest.mark.parametrize("mode", ["full", "review_targets"])
+def test_a_pass_selects_what_each_extraction_reads(client, tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(passages, "MIN_CHARS", 0)
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start", mode=mode, allow_execution=True)
+    s = settle(client, url)
+    if mode == "review_targets":
+        assert s["problem"]["code"] == "targets_review"
+        post(client, url, action="resume", allow_execution=True)
+        s = settle(client, url)
+    assert s["status"] == "completed" and s["outcome"]["matched"] == 3 and not any("select" in w for w in s["warnings"]), s
+    targets, actions = _shown(client, url, "targets"), _shown(client, url, "actions")
+    assert {x["selected_by"] for x in targets + actions} == {"selection"} and _selections(root) == 1  # the resumed pass reuses it
+    assert not any(i.startswith("sec2") for x in targets for i in x["passages"]) and not any(i.startswith("sec3") for x in actions for i in x["passages"])
+    assert targets[0]["selection"]["left_out"] == [{"id": "sec2", "title": "Methods", "reason": "only the methods"}]
+    assert client.get(url + "/validation").json()["valid"]
+
+
+def test_a_pass_can_read_the_whole_paper(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(passages, "MIN_CHARS", 0)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", select_passages=False)
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    assert {x["selected_by"] for kind in ("targets", "actions") for x in _shown(client, url, kind)} == {"whole_document"}
+    assert _selections(Path(client.get(url).json()["path"])) == 0
+
+
+def test_a_failed_selection_is_a_warning(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(passages, "MIN_CHARS", 0)
+    real = llm.run
+
+    def run(pkg, task, prompt, *, recipe=None, profile_name=None, **kw):
+        failing = recipe is not None and recipe.name.startswith("passages/")
+        return real(pkg, task, prompt, recipe=recipe, profile_name="fail" if failing else profile_name, **kw)
+
+    monkeypatch.setattr(llm, "run", run)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start")
+    s = settle(client, url)
+    assert s["problem"]["code"] == "execution_consent_required"
+    assert sum("read the whole document" in w for w in s["warnings"]) == 1
+    assert {x["selected_by"] for kind in ("targets", "actions") for x in _shown(client, url, kind)} == {"fallback"}
+
+
+def test_a_pass_compares_figures_only_when_asked_and_never_fails_for_it(client, tmp_path, monkeypatch):
+    asked = []
+
+    def compare(pkg, *, profile, model, cancel, in_workflow):
+        assert in_workflow and pkg.path("report.html").is_file()  # the report comes first
+        asked.append(profile)
+        return figure_check.FigureComparisons(skipped=[figure_check.SkippedFigure(target="T004", reason="No reproduced figure is available.")])
+
+    monkeypatch.setattr(figures, "crop_all", lambda pkg, **kw: [])
+
+    def run(name, **options):
+        url = new_package(client, tmp_path, name)
+        post(client, url, action="start", mode="review_targets", allow_execution=True, **options)
+        settle(client, url)
+        assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
+        post(client, url, action="resume", allow_execution=True)
+        s = settle(client, url)
+        assert s["status"] == "completed" and s["outcome"]["report"], s
+        return [w for w in s["warnings"] if "compared" in w]
+
+    assert "codex exec" in run("no-images", compare_figures=True)[0]  # the test profile isn't a Codex one
+    monkeypatch.setattr(figure_check, "compare", compare)
+    assert run("off") == [] and asked == []
+    assert run("on", compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == [None]
+
+
+@pytest.mark.parametrize("track", ["recreation", "original_code"])
+def test_a_pass_stopped_while_comparing_figures_resumes_without_another_run(client, tmp_path, sandboxed, monkeypatch, track):
+    if track == "recreation":
+        url = new_package(client, tmp_path)
+    else:
+        url, _ = original(client, tmp_path)
+        put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")]))
+        assert put.status_code in (200, 201), put.text
+    stops = [True, False]
+
+    def compare_figures(self):
+        self.stage("figures")
+        if stops.pop(0):
+            self.cancelled.set()
+        self.check_cancel()
+
+    monkeypatch.setattr(automation._Pass, "compare_figures", compare_figures)
+    post(client, url, action="start", allow_execution=True)
+    s = settle(client, url)
+    assert (s["status"], s["stage"]) == ("cancelled", "figures") and s["outcome"]["report"], s
+    first = s["outcome"]["run_job"]
+    post(client, url, action="resume")
+    s = settle(client, url)
+    assert s["status"] == "completed" and s["outcome"]["run_job"] == first and len(runs := [j for j in client.get(url + "/jobs").json() if j["type"] == "run"]) == 1, (s, runs)
+
+
+def test_a_cancel_after_the_last_figure_still_cancels(client, tmp_path, monkeypatch):
+    def compare(pkg, *, cancel, **kw):
+        cancel.set()
+        return figure_check.FigureComparisons()
+
+    monkeypatch.setattr(figures, "crop_all", lambda pkg, **kw: [])
+    monkeypatch.setattr(figure_check, "compare", compare)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets", allow_execution=True, compare_figures=True)
+    settle(client, url)
+    assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
+    post(client, url, action="resume", allow_execution=True)
+    assert settle(client, url)["status"] == "cancelled"

@@ -213,7 +213,7 @@ def test_combined_cell_and_undirected_wording(confined, pkg_a, tmp_path):
     row, number = pkg_a.read_json("comparison.json")["rows"]
     assert (row["matched"], row["total"], row["not_produced"]) == (1, 1, 0)
     assert row["cells"][1][2]["status"] == "not_checked" and row["cells"][1][2]["reason"] == why
-    assert number["status"] == "match" and number["deviation"] == 0
+    assert number["status"] == "match" and number["relative_error"] == 0
     assert number["reproduced_text"] == "-3.2  (-3.2)"
     assert pkg_a.read_json("outputs/results.json")["results"][1]["value"] == -3.2
     html = pkg_a.path("report.html").read_text()

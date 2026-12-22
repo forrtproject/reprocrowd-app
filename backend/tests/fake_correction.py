@@ -69,7 +69,7 @@ elif feedback in prompt:
     contents = [prompt, Path(feedback).read_text(encoding="utf-8")]
     for path in Path(".").rglob("*"):
         try:
-            if path.is_file():
+            if path.is_file() and path.name != "planted_leak.txt":  # a leak a test plants on purpose, recorded by blinding
                 contents.append(path.read_text(encoding="utf-8", errors="ignore"))
         except OSError:
             pass
@@ -99,7 +99,7 @@ path.write_text(json.dumps({"results": [{"id": f"T{i:03}", "value": v} for i, v 
         raise SystemExit(1)
     if mode == "persistent":
         script = "raise SystemExit(4)"
-    if mode in ("unchanged", "invalid", "twice", "never"):
+    if literal_retry or mode in ("unchanged", "invalid", "twice", "never", "recover", "no_fix"):  # the correction leaves the failure
         script = Path("analysis.py").read_text()
 elif mode == "mixed":
     script += """

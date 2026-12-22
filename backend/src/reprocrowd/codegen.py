@@ -130,7 +130,7 @@ def plan(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: s
     if (not allow_exec and pkg.load().reprocrowd.track == "recreation" and cli_name(argv) == "codex"
             and CODEX_FILES_ARGS in argv and f"mcp_servers.rc_files.command='{sys.executable}'" in argv):
         argv[argv.index(CODEX_FILES_ARGS)] = CODEX_FILES_ARGS[:-1] + f', "--edit-master", "{tpl.master}"]'
-    prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec, blind=blind)
+    prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec, blind=blind, open_settings=True)
     prompt += _prompt_suffix(pkg, tpl, argv, allow_exec=allow_exec, blind=blind)
     return Plan(name, prof, tpl, tools, argv, prompt, env, blind)
 
@@ -171,7 +171,7 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
     if not allow_exec and blind and first:
         if inlined := _inline_blind_context(pkg, tpl, previews, extra, include_master=correction is None):
             inline_ctx, inline_written = inlined
-            prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec, blind=blind, inline_context=inline_ctx)
+            prompt = agent_prompt(pkg, tpl, instructions, allow_exec=allow_exec, blind=blind, inline_context=inline_ctx, open_settings=True)
             prompt += _prompt_suffix(pkg, tpl, argv, allow_exec=allow_exec, blind=blind)
             written = f"{written}\n{inline_written}" if written else inline_written
     if correction is not None:
@@ -213,8 +213,8 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
     if first:  # the blinded files, the mask and the search; refuses (blinding_leak) before anything is committed
         boundary, record = blinding.prepare(pkg, boundary, prompt, blind=blind, written=written, extra=extra)
         if correction is not None:
-            if record.leaks:
-                raise conflict("blinding_leak", "A readable file contains a withheld value. The correction was not started.")
+            # A value the agent can read is recorded (status partial, with the leaks), as for the first attempt; refusing here
+            # would not make the attempt more blind, only leave a crashed run uncorrected.
             record.summary += " This was a correction before the comparison was revealed."
     elif track_b:
         record = blinding.Blinding(status="not_blinded", file_mask=boundary.backend, planner_saw_results=blinding.planner_saw_results(pkg),

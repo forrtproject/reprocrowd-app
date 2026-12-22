@@ -430,7 +430,7 @@
         },
         "request": {
           "additionalProperties": true,
-          "description": "what was asked: extraction, scope and shown (what the prompt showed of the document: passages, the ids that could be cited; sha256 and characters of that text; table_cells, false when tables had their caption only; selected_by, whole_document or request; chunk, its number and of how many, when the text was read in chunks)",
+          "description": "what was asked: extraction, scope and shown (what the prompt showed of the document: passages, the ids that could be cited; sha256 and characters of that text; table_cells, false when tables had their caption only; selected_by, whole_document, request, or in the automated workflow selection (a model chose, see the selection key: its call and what it left out why), fallback (that failed, so everything was shown) or follow_up (what had been left out but prints numbers); chunk, its number and of how many, when the text was read in chunks)",
           "title": "Request",
           "type": "object"
         },

@@ -9,7 +9,6 @@ from __future__ import annotations
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 import json
-import math
 import os
 import sys
 import threading
@@ -500,6 +499,156 @@ def curation_commands(kind: str) -> typer.Typer:
 app.add_typer(curation_commands("targets"), name="target")
 app.add_typer(curation_commands("actions"), name="action")
 
+sr = typer.Typer(help="Which printed numbers report the same result, in the text and in tables. Name them by key: T001, 'T006[3,1]' for a table "
+                      "cell (row and column counted from 0), 'T006[3,1]#1' for the second number in it. Quote keys with brackets.", no_args_is_help=True)
+app.add_typer(sr, name="same-results")
+_OTHERS = typer.Option([], "--from", help="only separate the keys from this number, repeatable")
+
+
+def _decide(pkg: str, action: str, keys: list[str], others: list[str]) -> None:
+    out(call("POST", f"/packages/{pkg}/same-results/decisions", {"action": action, "members": keys, "others": others}))
+
+
+@sr.command("show")
+def same_results_show(pkg: str):
+    """The linked and uncertain numbers, and whether their values agree."""
+    out(call("GET", f"/packages/{pkg}/same-results"))
+
+
+@sr.command("find")
+def same_results_find(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                      model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Ask a model, with every value hidden from it. Keeps what you linked or separated."""
+    out(call("POST", f"/packages/{pkg}/same-results", {"llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+
+
+@sr.command("link")
+def same_results_link(pkg: str, keys: list[str]):
+    """These numbers all report the same result."""
+    _decide(pkg, "same", keys, [])
+
+
+@sr.command("separate")
+def same_results_separate(pkg: str, keys: list[str], others: list[str] = _OTHERS):
+    """These numbers report different results."""
+    _decide(pkg, "different", keys, others)
+
+
+@sr.command("undo")
+def same_results_undo(pkg: str, keys: list[str], others: list[str] = _OTHERS):
+    """Forget what you decided between these numbers; the last search counts again."""
+    _decide(pkg, "undo", keys, others)
+
+
+mc = typer.Typer(help="The paper's main claims, quoted, and the estimates that directly support each. Name sentences as EXTRACTION#ID "
+                      "(ex-paper#sec1.p1.s2) and estimates by key: T001, 'T006[3,1]' for a table cell (row and column counted from 0).", no_args_is_help=True)
+app.add_typer(mc, name="main-claims")
+_DIRECT = typer.Option([], "--direct", help="an estimate that the claim asserts, repeatable")
+_CONTEXT = typer.Option([], "--context", help="a related result that the claim doesn't assert, repeatable")
+_NOT_EXTRACTED = typer.Option([], "--not-extracted", help="where the paper reports a direct estimate that isn't a target, repeatable")
+
+
+def _passage(text: str) -> dict[str, str]:
+    extraction, sep, item = text.partition("#")
+    if not sep:
+        raise typer.BadParameter(f"{text}: name a passage as EXTRACTION#ID, such as ex-paper#sec1.p1.s2")
+    return {"extraction": extraction, "id": item}
+
+
+def _claim(quotes: list[str], direct: list[str], context: list[str], not_extracted: list[str]) -> dict[str, Any]:
+    return {"quotes": [_passage(q) for q in quotes], "direct": direct, "context": context, "not_extracted": [_passage(p) for p in not_extracted]}
+
+
+@mc.command("show")
+def main_claims_show(pkg: str):
+    """The claims, what supports them, and what you removed."""
+    out(call("GET", f"/packages/{pkg}/main-claims"))
+
+
+@mc.command("find")
+def main_claims_find(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                     model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Ask a model. Keeps what you added, corrected or removed."""
+    out(call("POST", f"/packages/{pkg}/main-claims", {"llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+
+
+@mc.command("add")
+def main_claims_add(pkg: str, quotes: list[str], direct: list[str] = _DIRECT, context: list[str] = _CONTEXT, not_extracted: list[str] = _NOT_EXTRACTED):
+    """Add a claim that these sentences state."""
+    out(call("POST", f"/packages/{pkg}/main-claims/items", _claim(quotes, direct, context, not_extracted)))
+
+
+@mc.command("correct")
+def main_claims_correct(pkg: str, claim: str, quotes: list[str], direct: list[str] = _DIRECT, context: list[str] = _CONTEXT,
+                        not_extracted: list[str] = _NOT_EXTRACTED):
+    """Replace a claim's sentences and links."""
+    out(call("PUT", f"/packages/{pkg}/main-claims/items/{claim}", _claim(quotes, direct, context, not_extracted)))
+
+
+@mc.command("remove")
+def main_claims_remove(pkg: str, claim: str):
+    """This isn't a main claim."""
+    out(call("POST", f"/packages/{pkg}/main-claims/items/{claim}/remove"))
+
+
+@mc.command("restore")
+def main_claims_restore(pkg: str, claim: str):
+    """Undo a correction or a removal."""
+    out(call("POST", f"/packages/{pkg}/main-claims/items/{claim}/restore"))
+
+
+sts = typer.Typer(help="How well the paper specifies each analysis step. A setting is a decision that can change a number: unambiguous (the paper "
+                       "states it), unspecified, or assumed (somebody chose a value).", no_args_is_help=True)
+app.add_typer(sts, name="step-settings")
+
+
+@sts.command("show")
+def step_settings_show(pkg: str):
+    """The settings of each step, and what the current code assumes."""
+    out(call("GET", f"/packages/{pkg}/step-settings"))
+
+
+@sts.command("find")
+def step_settings_find(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                       model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Ask a model, with the paper's results hidden from it. Keeps what you decided."""
+    out(call("POST", f"/packages/{pkg}/step-settings", {"llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+
+
+@sts.command("add")
+def step_settings_add(pkg: str, question: str, step: list[str] = typer.Option(..., help="A01, repeatable"), aspect: str = typer.Option("other", help="what it is about"),
+                      value: Optional[str] = typer.Option(None, help="the value to use"), option: list[str] = typer.Option([], help="a plausible choice, repeatable"),
+                      target: list[str] = typer.Option([], help="a target it can change, repeatable"),
+                      detail: Optional[str] = typer.Option(None, help="what the paper leaves open")):
+    """Add a decision that the paper leaves open."""
+    out(call("POST", f"/packages/{pkg}/step-settings/items", {"actions": step, "aspect": aspect, "question": question, "options": option, "targets": target,
+                                                              "value": value, "detail": detail}))
+
+
+@sts.command("choose")
+def step_settings_choose(pkg: str, id: str, value: Optional[str] = typer.Argument(None, help="leave out to take the choice back")):
+    """Say which value to use for a setting that the paper leaves open."""
+    out(call("PATCH", f"/packages/{pkg}/step-settings/items/{id}", {"value": value}))
+
+
+@sts.command("quote")
+def step_settings_quote(pkg: str, id: str, passage: str = typer.Argument(..., help="the id of the passage, such as sec3.p2.s1"), quote: str = typer.Argument(..., help="its words that settle it"),
+                        extraction: str = typer.Option("ex-jats", help="the extraction the passage is in"), value: Optional[str] = typer.Option(None, help="what the paper states")):
+    """The paper does state it: give the words."""
+    out(call("PATCH", f"/packages/{pkg}/step-settings/items/{id}", {"stated": {"ref": {"extraction": extraction, "id": passage}, "quote": quote}, "value": value}))
+
+
+@sts.command("remove")
+def step_settings_remove(pkg: str, id: str):
+    """This isn't a setting of the analysis. A new search leaves it out too."""
+    out(call("PATCH", f"/packages/{pkg}/step-settings/items/{id}", {"removed": True}))
+
+
+@sts.command("reset")
+def step_settings_reset(pkg: str, id: str):
+    """Forget what you changed in a setting."""
+    out(call("DELETE", f"/packages/{pkg}/step-settings/items/{id}/review"))
+
 
 # ---------- script ----------
 
@@ -729,29 +878,34 @@ def evidence_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="mac
         typer.echo(f"Added since run: {', '.join(data['added_since_run']) or 'none'}; targets: {len(data['targets'])} (process-level evidence)")
 
 
-def _comparison_options(rounding: str, threshold: float) -> dict:
+_PARTIAL_HELP = "units of the last printed digit up to which a number that doesn't match counts as partial"
+
+
+def _comparison_options(rounding: str, partial_units: int) -> dict:
     if rounding != "reported" and rounding not in {str(n) for n in range(11)}:
         raise typer.BadParameter('use "reported" or a number of decimals from 0 to 10', param_hint="--rounding")
-    if not math.isfinite(threshold) or threshold < 0:
-        raise typer.BadParameter("use a finite, non-negative percentage", param_hint="--threshold")
-    return {"rounding": rounding if rounding == "reported" else int(rounding), "threshold": threshold}
+    return {"rounding": rounding if rounding == "reported" else int(rounding), "partial_units": partial_units}
 
 
 @app.command("compare")
 def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
-                threshold: float = typer.Option(5, help="% deviation counted as within tolerance"), as_json: bool = typer.Option(False, "--json")):
+                partial_units: int = typer.Option(5, min=0, max=9, help=_PARTIAL_HELP), as_json: bool = typer.Option(False, "--json")):
     """Compare the reproduced results with the targets. For a recreation this reveals the comparison, which freezes the first
     attempt (rc attempts show)."""
-    c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, threshold))
+    c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, partial_units))
     if as_json:
         out(c)
         return
-    labels = {"match": "✓", "within": "≈", "deviation": "✗", "missing": "∅", "figure": "🖼", "unparsable": "?"}
+    from .schemas.comparison import CompareRow, CompareSettings, partial_rule, rounding_rule, units_text
+
+    settings = CompareSettings.model_validate(c["settings"])
+    labels = {"match": "✓", "rounding_match": "✓", "partial": "≈", "deviation": "✗", "missing": "∅", "figure": "🖼", "unparsable": "?"}
     for r in c["rows"]:
-        dev = f"  ({r['deviation']:.1f} %)" if r.get("deviation") not in (None, 0) else ""
+        dev = f"  ({r['relative_error']:.1f} %)" if r.get("relative_error") else ""
+        dev += f"  {off}" if (off := units_text(CompareRow.model_validate(r), settings.rounding)) else ""
         typer.echo(f"{labels[r['status']]} {r['target']:6} expected {r['expected_text']:<18} got {r['reproduced_text']}{dev}  {r['description'][:50]}")
     typer.echo("  ".join(f"{k}: {v}" for k, v in c["summary"].items()))
-    typer.echo(f"Policy {c['policy']}, rounding {c['rounding_mode']}; within {c['settings']['threshold']}% is exploratory.")
+    typer.echo(f"Policy {c['policy']}, rounding {c['rounding_mode']}; rounding match: {rounding_rule(settings)}, partial: {partial_rule(settings)}.")
     for e in c["output_errors"] + c["output_warnings"]:
         typer.echo(f"results.json: {e}", err=True)
 
@@ -763,9 +917,24 @@ class _FiguresGroup(typer.core.TyperGroup):
         return super().parse_args(ctx, ["get", *args] if args and args[0] not in self.commands and args[0] != "--help" else args)
 
 
-fig = typer.Typer(help="Original figures, and how people judge the reproduced ones. `rc figures PKG [TARGET]` gets the originals.", cls=_FiguresGroup,
+fig = typer.Typer(help="Original figures, advisory comparisons and human reviews. `rc figures PKG [TARGET]` gets the originals.", cls=_FiguresGroup,
                   no_args_is_help=True)
 app.add_typer(fig, name="figures")
+
+
+@fig.command("compare")
+def figures_compare(pkg: str, target: Optional[list[str]] = typer.Argument(None, help="figure target ids, by default all enabled figures"),
+                    profile: Optional[str] = typer.Option(None, help="LLM profile that runs codex exec"),
+                    model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Ask a model to compare reproduced figures with the originals. The advice stays local."""
+    body = {"llm_profile": profile, "llm_model": model, "targets": target or None}
+    out(call("POST", f"/packages/{pkg}/figures/comparison", body, timeout=LLM_TIMEOUT))
+
+
+@fig.command("comparison")
+def figures_comparison(pkg: str):
+    """Show the saved figure comparisons and whether each is stale."""
+    out(call("GET", f"/packages/{pkg}/figures/comparison"))
 
 
 @fig.command("attest")
@@ -1033,15 +1202,21 @@ def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
     _auto_report(_auto_drive(pkg, body))
 
 
-def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions) -> dict:
+def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages, compare_figures) -> dict:
     return {"action": action, "mode": mode, "allow_execution": allow_execution, "extraction": extraction, "template": template,
-            "targets_recipe": targets_recipe, "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model, "max_revisions": max_revisions}
+            "targets_recipe": targets_recipe, "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model, "max_revisions": max_revisions,
+            "select_passages": select_passages, "compare_figures": compare_figures}
 
 
+_PASSAGES_HELP = ("Ask the model first which passages each extraction needs (default for new passes; a short paper is always read whole), "
+                  "or let both read the whole paper.")
+_FIGURES_HELP = ("After the report, send each original figure and its reproduction to the LLM profile and ask what differs (default no). "
+                 "Advice only. Needs a profile that runs codex exec.")
 _REVISION_HELP = "Recreation only. Maximum informed revisions after the first attempt (default 2 for new passes, 0 to disable)."
 _RECIPE_HELP = ("Recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding. "
                 "Used only while the package has no targets. The other track's targets are then reused only if this recipe made them. "
                 "Without this option they are reused in any case, and the default recipe is used if there are none.")
+_TEMPLATE_HELP = "Recreation only. Template for a new master script (rc script templates; default targets where R is installed, otherwise python)."
 _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
               "Recreation may correct the script once before comparison, then revise it after seeing the results. "
               "Computational may apply unreviewed AI repairs and translations and install their dependencies. "
@@ -1052,26 +1227,30 @@ _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run
 def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to the local report) or review-targets (stop after the targets)"),
                      allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                      extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
-                     template: Optional[str] = typer.Option(None, help="master-script template for a new script (default python)"),
+                     template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP),
                      targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
                      max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
+                     select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
+                     compare_figures: Optional[bool] = typer.Option(None, "--compare-figures/--no-compare-figures", help=_FIGURES_HELP),
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Start the automated workflow on a package that has its paper (parsed) and inputs."""
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions), follow_)
+    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages, compare_figures), follow_)
 
 
 @auto.command("resume")
 def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
-                      extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
+                      extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
                       targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
                       max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
+                      select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
+                      compare_figures: Optional[bool] = typer.Option(None, "--compare-figures/--no-compare-figures", help=_FIGURES_HELP),
                       agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                       follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
-    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions), follow_)
+    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages, compare_figures), follow_)
 
 
 @auto.command("status")
@@ -1313,12 +1492,14 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
               check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + ". Naming descriptive opts in to its model call."),
               only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
-              extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
+              extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
               targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
               max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
+              select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
+              compare_figures: Optional[bool] = typer.Option(None, "--compare-figures/--no-compare-figures", help=_FIGURES_HELP),
               agent_profile: Optional[str] = None, agent_model: Optional[str] = None):
     """Run chosen checks or the saved execution workflows. Descriptive needs explicit opt-in on each invocation.
-    Reuses current results. Exit 3 on pauses, 1 on failures, 2 if unreachable."""
+    Reuses current results: options for a pass, --compare-figures included, don't apply to them (rc figures compare does it alone). Exit 3 on pauses, 1 on failures, 2 if unreachable."""
     if check and (only or descriptive):
         raise typer.BadParameter("use --check on its own to name all checks")
     if only not in (None, *PAPER_TRACKS):
@@ -1327,7 +1508,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
         raise typer.BadParameter(CHECK_HELP)
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions)
+    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages, compare_figures)
     tracks = (only,) if only else None
     if check:
         descriptive = "descriptive" in check
@@ -1442,10 +1623,11 @@ def coordinates_cmd(pkg: str):
 
 
 @app.command("report")
-def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'), threshold: float = 5,
+def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
+               partial_units: int = typer.Option(5, min=0, max=9, help=_PARTIAL_HELP),
                open_: bool = typer.Option(False, "--open", help="open report.html in the browser")):
     """Create the report (report.html, comparison.json; original code: also verdict.json)."""
-    r = call("PUT", f"/packages/{pkg}/report", _comparison_options(rounding, threshold))
+    r = call("PUT", f"/packages/{pkg}/report", _comparison_options(rounding, partial_units))
     out(r)
     if open_:
         import webbrowser

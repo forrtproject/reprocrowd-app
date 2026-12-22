@@ -67,6 +67,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "unknown_ids": (422, "Ids are not in the extraction"),
     # LLM calls
     "unknown_profile": (400, "No LLM profile with this name is configured"),
+    "images_unsupported": (409, "The selected LLM profile cannot take images"),
     "unknown_recipe": (400, "No extraction recipe with this name is registered for this task"),
     "model_missing": (409, "Neither the profile nor the request names a model; runs never use a CLI's default model"),
     "model_not_passed": (409, "The profile's command line has no {model} placeholder, so the CLI would use its own default"),
@@ -88,6 +89,11 @@ CATALOG: dict[str, tuple[int, str]] = {
     "llm_entry": (409, "LLM entries are disabled, not deleted"),
     "manual_item": (409, "Not applicable to items added by hand"),
     "reason_without_disable": (422, "A reason is given only when leaving an item out"),
+    "no_cited_targets": (409, "No target has a place in the paper yet"),
+    "nothing_to_link": (409, "There are fewer than two printed numbers among the targets"),
+    "no_steps": (409, "There are no analysis steps yet"),
+    "quote_not_found": (422, "The quoted words are not in the passage"),
+    "links_contradict": (409, "Two numbers would be linked through another one and also separated"),
     "duplicate_external_id": (409, "The external id is repeated, or already stands for another target"),
     # original code (Track A)
     "track_mismatch": (409, "Not available in this package's track"),
@@ -120,6 +126,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "first_attempt": (409, "The first attempt has no rationale: it is what the paper's description gave"),
     "package_invalid": (409, "The package doesn't validate"),
     "report_missing": (409, "Create the report first"),
+    "comparison_missing": (409, "Create a report with a comparison first"),
     "archive_missing": (409, "Create the archive first"),
     # figure crops
     "not_a_figure_target": (422, "Crops are made for figure targets"),

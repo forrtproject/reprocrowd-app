@@ -99,6 +99,20 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
     assert not {n for n in names if n.startswith("jobs/") or n in ("repairs.json", "evidence/run.log")}
 
 
+def test_main_claims_show_the_verdicts_status_of_their_numbers(confined, pkg_a, tmp_path):
+    from reprocrowd import extractions, main_claims
+    from reprocrowd.schemas.common import now
+    from reprocrowd.schemas.manifest import ExtractionMeta
+    from test_main_claims import paper, ref
+
+    extractions._store(pkg_a, "ex-x", paper(), ExtractionMeta(added_at=now(), method="parse", fulltexts=["ft-x"]), False)
+    url = one(confined, pkg_a, tmp_path, 1.23, "1.23", refs=[ref("sec2.p1.s1").model_dump()], unreferenced=False)
+    main_claims.add(pkg_a, [ref("sec1.p1.s3")], ["T001"])
+    counts = report(confined, url)["claim_counts"]
+    section = pkg_a.path("report.html").read_text().split('<section id="main-claims"')[1].split("</section>")[0]
+    assert f'<span class="st st-verified">{verdict.STATUS_LABEL["verified"]}</span>' in section and counts["verified"] == 1
+
+
 def test_evidence_hashes_once_per_request(confined, pkg_a, tmp_path, monkeypatch):
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "data.csv": "n\n21\n"},
                        targets=[target(42)] * 3, mappings=[cell(f"T00{i}") for i in (1, 2, 3)])
@@ -149,16 +163,20 @@ def test_reproduced_original_in_a_real_sandbox(client, pkg_a, tmp_path):
 
 
 def test_number_claims(confined, pkg_a, tmp_path):
-    v = verdict_of(confined, one(confined, pkg_a, tmp_path, 1.5, "1.23"))
+    url = one(confined, pkg_a, tmp_path, 1.5, "1.23")
+    v = verdict_of(confined, url)
     assert (claim(v)["status"], v["package_status"]) == ("failed_verification", "failed_reproduction")
     assert claim(v)["reason"] == "Did not reproduce in this environment." and claim(v)["deviation"] > 20 and claim(v)["observed_raw"] == "1.5"
+    report(confined, url)
+    html = pkg_a.path("report.html").read_text(encoding="utf-8")
+    assert '<tr id="target-T001" data-id="T001" data-units="27" data-abs="0.27"' in html and '<td class="n hide-sm">0.27</td><td class="n hide-sm">21.95%</td>' in html
 
 
 def test_report_settings_never_reach_the_verdict(confined, pkg_a, tmp_path):
     url = one(confined, pkg_a, tmp_path, 1.4, "1.23")
-    for settings_ in ({"rounding": 0}, {"threshold": 50}):
+    for settings_, close in (({"rounding": 0}, (1, 0)), ({"partial_units": 9}, (0, 0)), ({"rounding": 1}, (0, 1))):
         r = report(confined, url, **settings_)
-        assert r["matched"] + r["within"] == 1  # the exploratory comparison is lenient
+        assert (r["matched"], r["partial"]) == close  # the exploratory comparison is lenient
         assert r["package_status"] == "failed_reproduction" and r["claim_counts"]["failed_verification"] == 1
         assert claim(read(pkg_a, "verdict.json"))["status"] == "failed_verification"
 

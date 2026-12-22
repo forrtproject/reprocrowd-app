@@ -27,7 +27,7 @@ from .schemas.exports import AnalysisPlan, PlanStep
 from .schemas.manifest import Manifest
 from .schemas.original_code import OriginalCodeSpec
 
-COLORS = {"match": "#2e7d32", "within": "#b58900", "deviation": "#c62828", "missing": "#757575", "figure": "#1565c0",
+COLORS = {"match": "#2e7d32", "rounding_match": "#558b2f", "partial": "#b58900", "deviation": "#c62828", "missing": "#757575", "figure": "#1565c0",
           "unparsable": "#6a1b9a", "paper": "#37474f", "fulltext": "#5d4037", "data": "#455a64", "extraction": "#00695c",
           "passage": "#8d6e63", "step": "#2a5aa0",
           "verified": "#2e7d32", "verified_within_rounding": "#558b2f", "different_specification": "#6a1b9a",

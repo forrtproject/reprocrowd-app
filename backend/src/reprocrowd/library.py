@@ -34,8 +34,9 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 
 from pydantic import BaseModel, ValidationError
 
-from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, fulltexts, inputs,
-               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, recipes, report, run, scripts, usage,
+from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, figure_check, fulltexts, inputs,
+               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, papers, recipes, report, run, same_results, scripts,
+               step_settings, usage,
                validation, verdict, versions)
 from .config import Settings
 from .errors import ApiError, invalid, not_found, request_errors
@@ -46,7 +47,7 @@ from .recipes.extract import Extracted, extract as run_recipe
 from .schemas.badges import BadgeKind
 from .schemas.automation import AutomationState, Mode
 from .schemas.comparison import Comparison, CompareSettings
-from .schemas.curation import Action, LlmRun, Target
+from .schemas.curation import Action, LlmRun, Ref, Target
 from .schemas.descriptive import Descriptive
 from .schemas.document import Document
 from .schemas.evidence import ExecutionEvidence
@@ -461,6 +462,82 @@ class PackageHandle:
         return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe)
 
     @_changes
+    def find_same_results(self, *, profile: str | None = None, model: str | None = None) -> same_results.SameResults:
+        """Ask a model which printed numbers report the same result, with every value hidden from it. Keeps what a person decided."""
+        return same_results.find(self._pkg, profile=profile, model=model)
+
+    @_changes
+    def decide_same_results(self, action: same_results.Action, members: Sequence[str], others: Sequence[str] = ()) -> same_results.SameResults:
+        """Link (``same``) or separate (``different``) numbers by key, such as ``T001`` or ``T006[3,1]``, or ``undo`` that. With
+        ``others``, only pairs of a member and one of the others are meant."""
+        return same_results.decide(self._pkg, action, members, others)
+
+    @_reads
+    def same_results(self) -> same_results.SameResults:
+        """The linked and uncertain numbers as they hold for the current targets, and whether their values agree."""
+        return same_results.load(self._pkg)
+
+    @_changes
+    def find_main_claims(self, *, profile: str | None = None, model: str | None = None) -> main_claims.MainClaims:
+        """Ask a model for the paper's main claims, as quotes, and the targets and table cells that directly support each. Keeps what a
+        person decided."""
+        return main_claims.find(self._pkg, profile=profile, model=model)
+
+    @_changes
+    def add_main_claim(self, quotes: Sequence[Ref], *, direct: Sequence[str] = (), context: Sequence[str] = (),
+                       not_extracted: Sequence[Ref] = ()) -> main_claims.MainClaims:
+        """Add a claim by hand: the sentences that state it and, by key (``T001``, or ``T006[3,1]`` for a table cell), the estimates that
+        support it directly and those that are only context. ``not_extracted``: where the paper reports one that isn't a target."""
+        return main_claims.add(self._pkg, quotes, direct, context, not_extracted)
+
+    @_changes
+    def correct_main_claim(self, id: str, quotes: Sequence[Ref], *, direct: Sequence[str] = (), context: Sequence[str] = (),
+                           not_extracted: Sequence[Ref] = ()) -> main_claims.MainClaims:
+        """Replace a claim's sentences and links, as in ``add_main_claim``."""
+        return main_claims.correct(self._pkg, id, quotes, direct, context, not_extracted)
+
+    @_changes
+    def remove_main_claim(self, id: str) -> main_claims.MainClaims:
+        """Say that a claim isn't a main claim; a later search doesn't bring it back."""
+        return main_claims.remove(self._pkg, id)
+
+    @_changes
+    def restore_main_claim(self, id: str) -> main_claims.MainClaims:
+        """Undo a correction or a removal."""
+        return main_claims.restore(self._pkg, id)
+
+    @_reads
+    def main_claims(self) -> main_claims.MainClaims:
+        """The paper's main claims as they hold for the current text and targets."""
+        return main_claims.load(self._pkg)
+
+    @_changes
+    def find_step_settings(self, *, profile: str | None = None, model: str | None = None) -> step_settings.StepSettings:
+        """Ask a model which decisions each analysis step needs and whether the paper settles them, with the paper's results hidden
+        from it. Keeps what a person decided."""
+        return step_settings.find(self._pkg, profile=profile, model=model)
+
+    @_reads
+    def step_settings(self) -> step_settings.StepSettings:
+        """The settings of the current analysis steps, each unambiguous, unspecified or assumed, and what the current code assumes."""
+        return step_settings.load(self._pkg)
+
+    @_changes
+    def add_step_setting(self, **fields: Any) -> step_settings.StepSettings:
+        """Add a setting by hand. ``fields`` are those of ``schemas.step_settings.SettingFields``, without ``chosen_by``."""
+        return step_settings.add(self._pkg, fields)
+
+    @_changes
+    def edit_step_setting(self, id: str, *, removed: bool | None = None, **changes: Any) -> step_settings.StepSettings:
+        """Correct a setting, choose its ``value``, or take it out with ``removed=True``. The model's own version is kept."""
+        return step_settings.edit(self._pkg, id, changes, removed=removed)
+
+    @_changes
+    def reset_step_setting(self, id: str) -> step_settings.StepSettings:
+        """Forget what a person changed in a setting. One that a person added is deleted."""
+        return step_settings.reset(self._pkg, id)
+
+    @_changes
     def freeze_targets(self) -> ResultsSchema:
         """Fix the enabled targets as those the analysis has to produce."""
         return curation.freeze_targets(self._pkg)
@@ -589,10 +666,21 @@ class PackageHandle:
     # ---------- results ----------
 
     @_reads
-    def compare(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Comparison:
+    def compare(self, *, rounding: Literal["reported"] | int = "reported", partial_units: int = 5) -> Comparison:
         """Compare the results with the targets. Ends the blinded first attempt. ``rounding``: to the decimals the paper reports,
-        or to a number of decimals; ``threshold``: the deviation in % that still counts as within tolerance."""
-        return run.comparison(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": threshold}))
+        or to a number of decimals; ``partial_units``: how many units of the last digit off still count as partial (0 to 9)."""
+        return run.comparison(self._pkg, _valid(CompareSettings, {"rounding": rounding, "partial_units": partial_units}))
+
+    @_changes
+    def compare_figures(self, targets: Sequence[str] | None = None, *, profile: str | None = None,
+                        model: str | None = None) -> figure_check.FigureComparisons:
+        """Ask a model to compare new or changed figures. The advice stays local."""
+        return figure_check.compare(self._pkg, only=targets, profile=profile, model=model)
+
+    @_reads
+    def figure_comparison(self) -> figure_check.FigureComparisons:
+        """Read the saved figure comparisons and check whether each is stale."""
+        return figure_check.load(self._pkg)
 
     @_reads
     def verdict(self) -> PackageVerdict:
@@ -628,9 +716,9 @@ class PackageHandle:
                                     paper_budget=paper_budget, code_budget=code_budget)[0]
 
     @_changes
-    def write_report(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Path:
+    def write_report(self, *, rounding: Literal["reported"] | int = "reported", partial_units: int = 5) -> Path:
         """Write report.html, with the comparison or verdict it shows."""
-        return self._pkg.path(report.write_report(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": threshold}))["path"])
+        return self._pkg.path(report.write_report(self._pkg, _valid(CompareSettings, {"rounding": rounding, "partial_units": partial_units}))["path"])
 
     @_changes
     def write_archive(self) -> Path:
