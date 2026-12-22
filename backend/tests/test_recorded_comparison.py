@@ -5,7 +5,6 @@ import zipfile
 from datetime import timedelta
 
 import httpx
-import pytest
 import respx
 
 from test_api import problem

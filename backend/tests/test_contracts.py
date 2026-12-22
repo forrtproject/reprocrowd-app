@@ -2,10 +2,7 @@
 import contextlib
 import hashlib
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 import tomllib
 import zipfile
 
