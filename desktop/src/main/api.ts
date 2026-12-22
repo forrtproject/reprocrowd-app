@@ -783,9 +783,10 @@ export function makeApi(wc: WebContents) {
     },
 
     // ---------- Zenodo, for the window's package ----------
+    /** Loads whenever the report step opens, so it must not use the keychain either; depositing reads the token. */
     zenodoAccount: async () => {
       const s = loadSettings();
-      return { sandbox: s.zenodo.sandbox, hasToken: !!(await zenodoToken(s.zenodo.sandbox)), creator: s.zenodo.creator, community: s.zenodo.community };
+      return { sandbox: s.zenodo.sandbox, hasToken: hasSecret(zenodoKey(serverOf(s.zenodo.sandbox))), creator: s.zenodo.creator, community: s.zenodo.community };
     },
     zenodoStatus: async () => get<any>("/v1/zenodo", { sandbox: loadSettings().zenodo.sandbox }, 10_000),
     depositPreview: async (opts: { note: string; exclude?: string[] }) =>

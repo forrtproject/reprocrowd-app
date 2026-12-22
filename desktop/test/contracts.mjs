@@ -645,7 +645,7 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   }
   assert.deepEqual([presets.agent.empty.timeout_s, presets.llm.empty.timeout_s], [7200, 1800]);
 }
-{ // The start page never uses the keychain: macOS may ask for a password there, and an unanswered prompt keeps the app from quitting.
+{ // The start page, the report step and the update check never use the keychain: macOS may ask for a password there, and an unanswered prompt keeps the app from quitting.
   const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
   const { createRequire } = await import('node:module');
   const { tmpdir } = await import('node:os');
@@ -654,7 +654,9 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   try {
     const used = [];
     const safeStorage = new Proxy({}, { get: (_, name) => () => { used.push(name); throw new Error('keychain used'); } });
-    const electron = { app: { getPath: () => dir, on() {} }, safeStorage };
+    const requests = [];
+    const net = { fetch: async (url, options) => { requests.push(options); return new Response('', { status: 404 }); } };
+    const electron = { app: { getPath: () => dir, getVersion: () => '0.0.0', on() {} }, net, safeStorage };
     const bundled = await build({ entryPoints: ['src/main/api.ts'], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron', 'electron-updater'] });
     const module = { exports: {} };
     const real = createRequire(import.meta.url);
@@ -664,13 +666,18 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ zenodo: { sandbox: false, creator: { name: 'Doe, Jo' } } }));
     writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ 'zenodo-token:zenodo': 'c2VhbGVk' }));
     assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, hasToken: true });
+    assert.equal((await api.zenodoAccount()).hasToken, true); // the report step
+    process.env.REPROCROWD_UPDATE_SERVER = 'http://127.0.0.1:9'; // the notify check on every system; net.fetch is replaced
+    await api.checkForUpdates();
+    assert.deepEqual(requests.map((o) => o.credentials), ['omit']); // cookies would open the encrypted cookie store
     assert.deepEqual(used, []);
   } finally {
+    delete process.env.REPROCROWD_UPDATE_SERVER;
     rmSync(dir, { recursive: true, force: true });
   }
   const library = readFileSync('src/renderer/library.ts', 'utf8');
   assert.match(library, /host\.getSetup\(\)/);
-  assert.doesNotMatch(library, /getConfig|zenodoAccount/, 'the start page asks getSetup, which leaves the keychain alone');
+  assert.doesNotMatch(library, /getConfig/, 'the start page asks getSetup, which leaves the keychain alone');
 }
 { // a backend with another API is refused with a reason
   const { BACKEND_API, apiMismatch } = await load('src/main/compat.ts');

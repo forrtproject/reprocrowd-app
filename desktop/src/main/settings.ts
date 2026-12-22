@@ -149,7 +149,7 @@ export async function getSecret(key: string): Promise<string | undefined> {
 }
 
 /** Whether a secret is kept, without reading it: on macOS any use of safeStorage may open a password prompt, and the
- * app can't finish quitting until that is answered. Nothing the app does by itself at start may call safeStorage. */
+ * app can't finish quitting until that is answered. Nothing that loads by itself (the start page, a workflow step) may call safeStorage. */
 export const hasSecret = (key: string) => sessionSecrets.has(key) || typeof readJson(secretsFile())[key] === "string";
 
 /** sessionOnly: keep the value in memory until the app quits, and drop any saved copy. */
