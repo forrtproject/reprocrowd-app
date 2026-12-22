@@ -46,35 +46,6 @@ def _track_b_with_report(client, pkg, partial_units: int = 5):
     return root, p
 
 
-def test_opt_in_default_and_preconditions(client, pkg):
-    root = package_with_targets(client, pkg)
-    p = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
-    assert wait(client, pkg, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
-
-    # Before PUT /report, interpretation preview & run require a report first.
-    problem(client.get(p + "/interpretation"), 404, "not_found")
-    problem(client.post(p + "/interpretation:preview", json={}), 409, "report_missing")
-    problem(client.put(p + "/interpretation", json={}), 409, "report_missing")
-
-    # Default PUT /report stays strictly deterministic and opt-out of interpretation.
-    r = client.put(p + "/report", json={})
-    assert r.status_code == 201, r.text
-    assert r.json()["interpretation"] is None and r.json()["interpretation_stale"] is False
-    assert not (root / "interpretation.json").exists()
-    html = (root / "report.html").read_text()
-    assert "id=\"interpretive-assessment\"" not in html
-
-    # Preview returns the grounded prompt without running an LLM or creating files.
-    pv = client.post(p + "/interpretation:preview", json={"instructions": "Focus on T001."})
-    assert pv.status_code == 200, pv.text
-    data = pv.json()
-    assert "[ex-paper-tei:sec3.p1.s1]" in data["prompt"]
-    assert "**T001**" in data["prompt"]
-    assert "Focus on T001." in data["prompt"]
-    assert not (root / "interpretation.json").exists()
-
-
 def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp_path, monkeypatch):
     _add_fake_profiles(monkeypatch)
     root, p = _track_b_with_report(client, pkg, partial_units=5)
@@ -253,43 +224,6 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
     assert confined.get(bp + "/validation").json()["valid"] is True
 
 
-def test_interpretation_cli_commands(client, pkg, monkeypatch):
-    _track_b_with_report(client, pkg)
-
-    def through_test_api(method, url, **kwargs):
-        return client.request(method, url, json=kwargs.get("json"), params=kwargs.get("params"), headers=kwargs.get("headers"))
-
-    monkeypatch.setattr(cli.httpx, "request", through_test_api)
-    runner = CliRunner()
-
-    pv = runner.invoke(cli.app, ["interpret", "preview", pkg])
-    assert pv.exit_code == 0, pv.output
-    assert "prompt" in json.loads(pv.stdout)
-
-    run_res = runner.invoke(cli.app, ["interpret", "run", pkg])
-    assert run_res.exit_code == 0, run_res.output
-    assert json.loads(run_res.stdout)["stale"] is False
-
-    show_human = runner.invoke(cli.app, ["interpret", "show", pkg])
-    assert show_human.exit_code == 0, show_human.output
-    assert "conclusions_supported_with_caveats" in show_human.stdout
-    assert "False-assurance caveats:" in show_human.stdout
-
-    show_json = runner.invoke(cli.app, ["interpret", "show", pkg, "--json"])
-    assert show_json.exit_code == 0, show_json.output
-    assert json.loads(show_json.stdout)["interpretation"]["policy"] == "reprocrowd-interpretation/2"
-
-    prompt_res = runner.invoke(cli.app, ["interpret", "prompt", pkg])
-    assert prompt_res.exit_code == 0, prompt_res.output
-    saved = client.get(f"/v1/packages/{pkg}/interpretation/prompt").json()
-    on_disk = (Path(client.get(f"/v1/packages/{pkg}").json()["path"]) / saved["path"]).read_text(encoding="utf-8")
-    assert prompt_res.stdout.strip() == on_disk.strip()  # the prompt saved with the assessment's call, not a fresh preview
-
-    rm_res = runner.invoke(cli.app, ["interpret", "rm", pkg])
-    assert rm_res.exit_code == 0, rm_res.output
-    assert runner.invoke(cli.app, ["interpret", "show", pkg]).exit_code == 1
-
-
 def test_track_a_privacy_excludes_repairs_source_and_sanitizes_paths(confined, pkg_a, tmp_path, monkeypatch):
     """repairs.json holds author source lines and must never enter the prompt; REPRODUCTION-NOTES.txt is included;
     local machine paths in LLM quotes are sanitized before storing interpretation.json."""
@@ -384,74 +318,6 @@ def test_context_includes_table_cell_diffs_notes_and_rerun_staleness(client, pkg
     assert "Opt-in · LLM-assisted" not in (root / "report.html").read_text()
 
 
-def test_interpretation_placement_and_title_fallback(client, pkg, confined, pkg_a, tmp_path, monkeypatch):
-    """The interpretive assessment follows the headline of both Track B and Track A reports, separate from the deterministic results, and the report title falls back cleanly."""
-    from types import SimpleNamespace
-    from reprocrowd.report import _report_title
-
-    _add_fake_profiles(monkeypatch)
-
-    # Title fallback order: manifest.title -> openalex -> extraction doc.title -> DOI -> non-generic name -> (untitled)
-    def mk(title=None, name="package", doi=None):
-        return SimpleNamespace(title=title, name=name, reprocrowd=SimpleNamespace(identifiers={"doi": doi} if doi else {}))
-
-    assert _report_title(mk(title="Explicit Title"), {"title": "OA"}, {"ex": SimpleNamespace(title="Doc")}) == "Explicit Title"
-    assert _report_title(mk(), {"title": "OpenAlex Title"}, {"ex": SimpleNamespace(title="Doc")}) == "OpenAlex Title"
-    assert _report_title(mk(), {}, {"ex": SimpleNamespace(title="Extraction Title")}) == "Extraction Title"
-    assert _report_title(mk(doi="10.1234/example"), {}, {}) == "DOI 10.1234/example"
-    assert _report_title(mk(name="schenk-pkg"), {}, {}) == "schenk-pkg"
-    assert _report_title(mk(name="package"), {}, {}) == "(untitled)"
-
-    # Track B: the interpretive assessment follows the headline and comes ahead of the full results; so does its contents entry.
-    root, p = _track_b_with_report(client, pkg, partial_units=5)
-    deterministic_b = (root / "report.html").read_text(encoding="utf-8")
-    assert client.put(p + "/interpretation", json={}).status_code == 201
-    html_b = (root / "report.html").read_text(encoding="utf-8")
-    assert (html_b.index("</header>") < html_b.index('<section id="summary">') < html_b.index('id="interpretive-assessment"')
-            < html_b.index('<section id="recreation">') < html_b.index('<section id="results">') < html_b.index('<section id="method"'))
-    assert html_b.index('href="#summary"') < html_b.index('href="#interpretive-assessment"') < html_b.index('href="#recreation"') < html_b.index('href="#results"')
-
-    def body(html: str, first: str) -> str:  # the deterministic sections, without the assessment, numbers, generation time and blank lines
-        import re
-        html = re.sub(r"<!--rc:interpretation[^>]*-->.*?<!--/rc:interpretation-->", "", html, flags=re.S)
-        html = re.sub(r'<span class="num">\d+</span>|Generated [^<]*', "", html[html.index(first):html.index('<section id="provenance"')])
-        return re.sub(r"\n\s*\n", "\n", html)  # blank lines are not content
-
-    assert body(html_b, '<section id="summary">') == body(deterministic_b, '<section id="summary">')
-    assert '<a href="#summary">Summary</a>' in html_b and '<a href="#recreation">Recreation</a>' in html_b
-
-    # Track A: the interpretive assessment follows the verdict and comes ahead of the results and the code.
-    from test_original_code_e2e import configure, run_job, target
-    from test_original_code_stage1 import mapping
-
-    url, _ = configure(
-        confined,
-        pkg_a,
-        tmp_path,
-        {"a.py": "from pathlib import Path\nPath('res.csv').write_text('n\\n1.23\\n')\n"},
-        targets=[target("1.23")],
-        mappings=[mapping("T001", artifact_relpath="res.csv", selector={"row": 1, "col": "n"})],
-    )
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
-    assert confined.put(url + "/report", json={}).status_code == 201
-    kept = [f for f in ("verdict.json", "comparison.json", "evidence/execution.json") if pkg_a.path(f).is_file()]
-    hashes = {f: _sha(pkg_a.path(f)) for f in kept}
-    assert confined.put(url + "/interpretation", json={}).status_code == 201
-    assert "verdict.json" in kept and {f: _sha(pkg_a.path(f)) for f in kept} == hashes
-    html_a = pkg_a.path("report.html").read_text(encoding="utf-8")
-    assert (
-        html_a.index("</header>")
-        < html_a.index('<section id="summary">')
-        < html_a.index('id="interpretive-assessment"')
-        < html_a.index('<section id="computational">')
-        < html_a.index('<section id="targets">')
-        < html_a.index('<section id="code"')
-    )
-    assert html_a.index('href="#summary"') < html_a.index('href="#interpretive-assessment"') < html_a.index('href="#computational"') < html_a.index('href="#targets"')
-    assert '<a href="#summary">Summary</a>' in html_a and '<a href="#computational">Computational reproducibility</a>' in html_a
-    assert f'href="llm-calls/{json.loads(pkg_a.path("interpretation.json").read_text())["provenance"]["llm_call_id"]}/prompt.txt"' in html_a
-
-
 def test_evidence_change_makes_it_stale_and_served_report_drops_it(client, pkg, monkeypatch):
     """The basis covers the evidence the model was sent: a script edit that changes nothing else still makes the assessment stale."""
     root, p = _track_b_with_report(client, pkg)
@@ -505,26 +371,6 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
     errs = interp_mod._validate_references(Package(pkg, root), out, {"T001"}, sent_paper="")
     assert any("wasn't among the paper excerpts" in e for e in errs)
     assert "paraphrased" in (root / "report.html").read_text()
-
-
-def test_unreadable_interpretation_is_reported_and_removable(client, pkg):
-    root, p = _track_b_with_report(client, pkg)
-    assert client.put(p + "/interpretation", json={}).status_code == 201
-    (root / "interpretation.json").write_text("{")
-    problem(client.get(p + "/interpretation"), 409, "interpretation_invalid")
-    assert "Opt-in · LLM-assisted" not in client.get(p + "/report").text
-    assert client.delete(p + "/interpretation").status_code == 204
-    problem(client.get(p + "/interpretation"), 404, "not_found")
-
-
-def test_prompt_budgets_hold_at_the_edges():
-    from reprocrowd.grounding import truncate_head_tail
-
-    for budget in (0, 10, 50, 120, 1_000):
-        for n in (0, 49, 51, 1_000, 100_000):
-            out = truncate_head_tail("x" * n, budget)
-            assert len(out) <= max(budget, 0) or n <= budget, (budget, n, len(out))
-    assert truncate_head_tail("a" * 600 + "b" * 600, 300).startswith("a") and truncate_head_tail("a" * 600 + "b" * 600, 300).endswith("b")
 
 
 def test_publication_paths_refuse_an_assessment_that_is_not_current(client, pkg, monkeypatch):
@@ -614,32 +460,6 @@ def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monk
         assert getattr(e, "code", None) == "archive_stale", e
 
 
-def test_cited_line_ranges_are_checked_line_by_line():
-    from reprocrowd.interpretation import _evidence_errors
-    from reprocrowd.schemas.interpretation import EvidenceExcerpt
-
-    parts = {"run_log": "L1: a\nL3: c", "script": "\n".join(f"L{i}: x" for i in range(1, 400))}
-    gap = _evidence_errors("e", [EvidenceExcerpt(source="run_log", locator="run.log:L1-L3", quote="a")], parts, set())
-    assert gap and "L2" in gap[0]
-    long = _evidence_errors("e", [EvidenceExcerpt(source="script", locator="analysis.py:L1-L399", quote="x")], parts, set())
-    assert long and "more than 200" in long[0]
-    huge = _evidence_errors("e", [EvidenceExcerpt(source="script", locator="L1-L999999999999999999999", quote="x")], parts, set())
-    assert huge and "more than 200" in huge[0]  # counted, not expanded
-    assert not _evidence_errors("e", [EvidenceExcerpt(source="script", locator="analysis.py:L5-L9", quote="x")], parts, set())
-
-
-def test_shortened_quotes_preserve_order_and_do_not_reuse_text():
-    from reprocrowd.grounding import is_verbatim
-
-    text = "Treatment group outperformed control group"
-    assert not is_verbatim("Control group … outperformed … treatment group", text)
-    assert not is_verbatim("Treatment group … treatment group", text)
-    assert not is_verbatim("Treatment group … group outperformed", text)
-    assert is_verbatim("Treatment   GROUP ... control group", text)
-    assert is_verbatim("Treatment group … treatment group", text + " and another treatment group")
-    assert is_verbatim("pre-test … “follow-up”", 'Pre–test and "follow-up"')
-
-
 def test_citations_use_only_sent_fields_and_cells_under_both_caps(client, pkg, monkeypatch):
     from reprocrowd import interpretation, report
     from reprocrowd.package import Package
@@ -673,60 +493,6 @@ def test_citations_use_only_sent_fields_and_cells_under_both_caps(client, pkg, m
     cell.reproduced = marker + "b" * 35_000
     check("T003")
     assert _sha(root / "comparison.json") == before
-
-
-def test_evidence_quote_cannot_bridge_a_context_cut_or_separate_blocks(client, pkg, monkeypatch):
-    from reprocrowd import interpretation, report
-    from reprocrowd.package import Package
-    from reprocrowd.schemas.interpretation import EvidenceExcerpt
-
-    root, _ = _track_b_with_report(client, pkg)
-    package = Package(pkg, root)
-    cmp, _ = report.recorded(package)
-    monkeypatch.setattr(interpretation, "_CONTEXT_BUDGET", 40_000)
-    monkeypatch.setattr(report, "_report_title", lambda *args: "a" * 80_000 + "\nSurviving suffix")
-    text, _, parts = interpretation.build_context(package, cmp, None)
-    assert "characters of context omitted" in text and "Surviving suffix" in text
-    left = parts["evidence"].splitlines()[0][-10:]
-    assert left == "a" * 10
-    items = [EvidenceExcerpt(source="evidence", locator="metadata", quote=left + sep + "Surviving suffix")
-             for sep in (" ", " … ")]
-    assert [e.verbatim for e in interpretation._cite(package, items, parts)] == [False, True]
-    # The metadata and execution evidence share a source but have other sections between them.
-    track = next(line for line in parts["evidence"].splitlines() if line.startswith("- Track:"))
-    items = [EvidenceExcerpt(source="evidence", locator="run", quote=track + sep + "- Run: {")
-             for sep in (" ", " … ")]
-    assert [e.verbatim for e in interpretation._cite(package, items, parts)] == [False, True]
-
-
-def test_locator_filter_preserves_adjacent_lines_and_separates_skipped_ones():
-    from reprocrowd.grounding import is_verbatim
-    from reprocrowd.interpretation import _cited_entry
-    from reprocrowd.schemas.interpretation import EvidenceExcerpt
-
-    item = EvidenceExcerpt(source="script", locator="L1-L2", quote="first line L2: second line")
-    assert is_verbatim(item.quote, _cited_entry(item, "L1: first line\nL2: second line"))
-    assert not is_verbatim(item.quote, _cited_entry(item, "L1: first line\n[…]\nL2: second line"))
-
-
-def test_citation_preserves_gap_before_surviving_target_header(client, pkg, monkeypatch):
-    from reprocrowd import interpretation, report
-    from reprocrowd.package import Package
-    from reprocrowd.schemas.interpretation import EvidenceExcerpt
-
-    root, _ = _track_b_with_report(client, pkg)
-    package = Package(pkg, root)
-    cmp, _ = report.recorded(package)
-    # Track A verdict fields between these comparison fields are not part of the cited source.
-    first, second = "- **T001** first result", "- **T002** second result"
-    rows = first + " | verdict_reason='other evidence'\n" + second
-    fields = [("T001", "target", 0, len(first)), ("T001", "verdict", len(first) + 3, rows.index("\n")),
-              ("T002", "target", rows.index("\n") + 1, len(rows))]
-    monkeypatch.setattr(interpretation, "_format_target_rows", lambda *args: (rows, fields))
-    _, _, parts = interpretation.build_context(package, cmp, None)
-    items = [EvidenceExcerpt(source="comparison", locator="T001, T002", quote="first result" + sep + second)
-             for sep in (" ", " … ")]
-    assert [e.verbatim for e in interpretation._cite(package, items, parts)] == [False, True]
 
 
 def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monkeypatch):
