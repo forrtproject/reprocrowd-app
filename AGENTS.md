@@ -76,7 +76,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 
 Install checkout dependencies once with `npm ci` (in `desktop/`) and `uv sync --project backend --locked` (at the repository root). Run `npm` commands in `desktop/` and `uv` commands at the root.
 
-Run `npm run typecheck` locally before opening a PR, and these offline checks before committing:
+Run these offline checks before committing (`npm run build` includes the typecheck):
 
 ```sh
 npm run test:contracts
@@ -85,7 +85,7 @@ uv run --project backend reprocrowd-schemas check backend
 uv run --project backend pytest backend/tests -q -n auto --dist worksteal
 ```
 
-The full backend suite needs `python3` on PATH. **Live checks** require explicit authorisation: see [`docs/testing.md`](docs/testing.md#additional-targeted-checks).
+The full backend suite takes several minutes and needs `python3` on PATH. Run it in the background, and don't switch branches in a worktree while it or another agent is running there. A change only to documentation that CI [runs no checks for](docs/testing.md#what-ci-runs) doesn't need these checks. **Live checks** require explicit authorisation: see [`docs/testing.md`](docs/testing.md#additional-targeted-checks).
 
 ## Pull request expectations
 
