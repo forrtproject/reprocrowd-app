@@ -681,7 +681,8 @@ if not _marker.exists() and "reprocrowd-run-2-" not in _os.environ.get("HOME", "
 @pytest.mark.parametrize("change,error", [
     ('    _rows.insert(0, {"id": "T001", "value": 1.0})\n    _res.write_text(_json.dumps(_data))', "duplicate id"),
     ("    _res.unlink()", "did not write outputs/results.json"),
-], ids=["duplicate", "missing"])
+    ('    _res.write_text("{not json")', "not valid JSON"),
+], ids=["duplicate", "missing", "malformed"])
 def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(client, tmp_path, change, error, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])

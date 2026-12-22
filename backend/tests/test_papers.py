@@ -358,6 +358,20 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     assert 'id="descriptive" class="check-stub"' not in html_b and summary.count("Machine assessed") == 1
 
 
+def test_an_edited_comparison_is_not_current(client, tmp_path, sandboxed):
+    paper = make_paper(client, tmp_path)
+    a, b = paper["packages"]["original_code"]["id"], paper["packages"]["recreation"]["id"]
+    url, pkg = configure_track_a(client, a, tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    assert client.get(f"/v1/packages/{b}/other-track").json()["current"] is True
+    cmp = json.loads(pkg.path("comparison.json").read_text())
+    cmp["summary"] = {"edited": True}
+    pkg.path("comparison.json").write_text(json.dumps(cmp))
+    other = client.get(f"/v1/packages/{b}/other-track").json()
+    assert other["current"] is False and "comparison.json changed" in other["stale_reason"]
+
+
 def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(client, tmp_path, rc):
     paper = make_paper(client, tmp_path)
     root = paper["path"]

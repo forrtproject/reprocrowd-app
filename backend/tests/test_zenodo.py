@@ -955,6 +955,33 @@ def test_publishing_names_the_submitter_on_a_draft_that_already_lists_them(clien
     assert not z["update"].called
 
 
+@respx.mock
+def test_cli_publish_names_the_submitter(client, pkg, monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+
+    mock_openalex()
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    z = mock_zenodo()
+    d = client.post(P + "/deposits", json={"zenodo_token": "t", "creators": [{"name": "Roe, R"}]}).json()
+    real = httpx.request
+
+    def route(method, url, **kw):
+        if url.startswith(cli._state["url"]):
+            return client.request(method, url, json=kw.get("json"), params=kw.get("params"), headers=kw.get("headers"))
+        return real(method, url, **kw)
+    monkeypatch.setattr(cli.httpx, "request", route)
+    monkeypatch.setenv("REPROCROWD_ZENODO_TOKEN", "t")
+    runner = CliRunner()
+    no = runner.invoke(cli.app, ["zenodo", "publish", pkg, d["id"], "--yes"])
+    assert no.exit_code != 0 and "ORCID iD missing" in no.output and not z["publish"].called
+    ok = runner.invoke(cli.app, ["zenodo", "publish", pkg, d["id"], "--yes", "--orcid", "0000-0002-1694-233X"])
+    assert ok.exit_code == 0, ok.output
+    assert "Responsible submitter: Roe, R (ORCID iD 0000-0002-1694-233X; entered by you, not confirmed by ORCID sign-in)" in ok.output
+    assert json.loads(ok.stdout)["submitter"]["orcid"] == "0000-0002-1694-233X"
+
+
 def test_check_zip_finds_files_the_inventories_dont_describe(tmp_path):
     import hashlib
 

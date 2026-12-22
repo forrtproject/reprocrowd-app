@@ -1232,6 +1232,28 @@ def test_code_budget_override_is_recorded_and_staleness_uses_it(client, tmp_path
     assert stale and "author scripts" in reason
 
 
+def test_descriptive_budget_settings(client, tmp_path):
+    from reprocrowd.config import load_settings
+
+    cfg = tmp_path / "budgets.toml"
+    cfg.write_text("[descriptive]\npaper_budget = 250000\ncode_budget = 150000\nscript_budget = 50000\nmax_workers = 4\n")
+    s = load_settings(cfg)
+    assert (s.descriptive_paper_budget, s.descriptive_code_budget, s.descriptive_script_budget, s.descriptive_max_workers) == (250_000, 150_000, 50_000, 4)
+    d = load_settings(tmp_path / "missing.toml")
+    assert (d.descriptive_paper_budget, d.descriptive_code_budget, d.descriptive_script_budget, d.descriptive_max_workers) == (400_000, 250_000, 250_000, 6)
+    assert client.get("/v1/descriptive-budgets").json() == {"paper": 400_000, "code": 250_000, "script": 250_000}
+    _, _, p = _create_track_a_fixture_pkg(client, tmp_path, "budget-limits")
+    assert client.post(p + "/descriptive:preview", json={"paper_budget": 10}).status_code == 422
+    too_big = tmp_path / "too-big.toml"
+    too_big.write_text("[descriptive]\npaper_budget = 6000000\n")
+    with pytest.raises(ValidationError, match="paper_budget|descriptive_paper_budget"):
+        load_settings(too_big)
+    bad_workers = tmp_path / "bad-workers.toml"
+    bad_workers.write_text("[descriptive]\nmax_workers = 20\n")
+    with pytest.raises(ValidationError, match="max_workers|descriptive_max_workers"):
+        load_settings(bad_workers)
+
+
 def test_archive_scan_says_how_to_fix_a_descriptive_summary_that_repeats_the_paper():
     """The model's free-text summaries can't be paraphrased in place, so the refusal names the descriptive commands."""
     from reprocrowd import paper_export, publication_archive

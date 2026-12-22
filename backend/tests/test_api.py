@@ -684,6 +684,17 @@ def test_download_keeps_the_query_string(tmp_path):
 
 
 @respx.mock
+def test_jats_no_pmcid(client):
+    work = WORK | {"ids": {"openalex": "https://openalex.org/W2", "doi": "https://doi.org/10.1234/nopmc"}}
+    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:10\.1234/nopmc.*").mock(return_value=httpx.Response(200, json=work))
+    respx.get(url__regex=r"https://www\.ebi\.ac\.uk/europepmc/webservices/rest/search.*").mock(return_value=httpx.Response(200, json={"resultList": {"result": []}}))
+    r = client.get("/v1/jats", params={"doi": "10.1234/nopmc"})
+    j = r.json()
+    assert r.status_code == 200, r.text
+    assert not j["available"] and j["pmcid"] is None and "no PMCID" in j["reason"]
+
+
+@respx.mock
 def test_acquire_preview_and_selection(client, pkg, monkeypatch):
     """`…/acquire:preview` lists the files with sizes without downloading; `selected` limits `…/acquire`."""
     from reprocrowd import acquire

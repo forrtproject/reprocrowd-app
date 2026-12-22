@@ -225,7 +225,7 @@ def test_fingerprint_normalizes_whitespace_and_unicode():
     assert paper_export.digest(candidate.replace(".", "!")) != expected
 
 
-@pytest.mark.parametrize("outcome", ["stale", "interrupted", "success"])
+@pytest.mark.parametrize("outcome", ["stale", "redirect", "interrupted", "success"])
 @respx.mock
 def test_cli_archive_download_keeps_previous_file_on_failure(tmp_path, outcome):
     from typer.testing import CliRunner

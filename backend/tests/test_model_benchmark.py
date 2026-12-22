@@ -121,7 +121,7 @@ def test_no_list_is_distinct_from_legacy(monkeypatch):
 
 
 @pytest.mark.parametrize("damage", ["page", "row", "version", "duplicate", "reference",
-                                    "identity", "alias", "score", "nonfinite"])
+                                    "identity", "alias", "conflicting-alias", "score", "nonfinite"])
 def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
     previous = build(*fixture()).model_copy(update={"list_version": "earlier"})
     monkeypatch.setattr(vm, "PUBLISHED", (previous,))
@@ -136,6 +136,7 @@ def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
         case "reference": mapping.pop(0)
         case "identity": mapping[1]["slug"] = "other"
         case "alias": mapping[1]["aliases"] = ["fixture-2"]
+        case "conflicting-alias": mapping[2]["aliases"] = ["fixture-2"]
         case "score": ref["evaluations"][INDEX] = True
         case "nonfinite": ref["evaluations"][INDEX] = float("nan")
     with pytest.raises(ValueError):

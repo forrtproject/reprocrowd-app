@@ -340,6 +340,19 @@ def test_gitlab_follows_pages(tmp_path):
     assert first.calls[0].request.url.params["per_page"] == "100"
 
 
+def test_manuscript_text_uses_the_jats_full_text(tmp_path):
+    from reprocrowd import fulltexts
+    pkg = _make_pkg(tmp_path)
+    for name in ("paper.docling.json", "paper.jats.xml"):  # the JSON one first: it must not be picked
+        with open(FIXTURES / name, "rb") as f:
+            fulltexts.add_upload(pkg, name, f)
+    text = acquire.manuscript_text(pkg)
+    assert text.strip()
+    # A non-XML full text (Docling JSON) is scanned too, not just the JATS XML.
+    docling = pkg.load().by_kind("fulltext")[0].name
+    assert acquire.manuscript_text(pkg, docling).strip()
+
+
 # ---------------------------------------------------------------- which full text is scanned
 
 FIXTURES = Path(__file__).parent / "fixtures"

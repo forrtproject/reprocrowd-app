@@ -407,6 +407,19 @@ def test_report_and_live_comparison_accept_the_same_rounding_range(client, pkg):
     assert stale.status_code == 409 and stale.json()["code"] == "report_stale"
 
 
+def test_cli_rejects_invalid_comparison_settings(monkeypatch):
+    from rich.text import Text
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+
+    monkeypatch.setattr(cli, "call", lambda *a, **kw: pytest.fail("invalid settings sent to the service"))
+    for command in ("compare", "report"):
+        for option, value in (("--rounding", "-1"), ("--rounding", "two"), ("--partial-units", "10")):
+            result = CliRunner().invoke(cli.app, [command, "pkg", option, value])
+            assert result.exit_code == 2
+            assert option in Text.from_ansi(result.output).plain
+
+
 @pytest.mark.parametrize("observed", [">.01", "≤ .05", "~.05"])
 def test_output_thresholds_are_not_measurements(observed):
     props = dict(description="p", unreferenced=True, note="fixture")

@@ -175,6 +175,7 @@ def rounded(tmp_path, *names, kind="derived_value"):
 @pytest.mark.parametrize(("names", "kind", "interval", "target", "status"), [
     # the paper's value is one the output may stand for: it agrees at the output's precision
     (("b", "c"), "derived_value", ["0.27", "0.29"], "0.28", "match"),  # 0.28 by its printed terms, though it may round to 0.27 or 0.29
+    (("b", "c"), "derived_value", ["0.27", "0.29"], "0.29", "match"),  # the end of the range counts
     (("a", "g"), "derived_value", ["1.415", "1.525"], "1.5", "match"),  # mixed precision: 1.17 + 0.26 = 1.43 would round to 1.4
     (("a", "g"), "derived_value", ["1.415", "1.525"], "1.53", "deviation"),  # 1.525 to 1.535 only touches it, at the tie
     (("a", "g"), "derived_value", ["1.415", "1.525"], "1.4", "unparsable"),  # 1.415 to 1.45 rounds to 1.4: undecided, not failed

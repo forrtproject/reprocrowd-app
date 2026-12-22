@@ -31,7 +31,7 @@ def setup(client, tmp_path, mode):
     return url
 
 
-@pytest.mark.parametrize("mode", ["fail", "first", "bound"])
+@pytest.mark.parametrize("mode", ["fail", "first", "error", "bound"])
 def test_correct_before_reveal(client, tmp_path, monkeypatch, mode):
     unconfined(monkeypatch)
     url = setup(client, tmp_path, mode)

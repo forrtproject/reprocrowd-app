@@ -225,7 +225,7 @@ def test_a_failed_follow_up_keeps_the_first_results(pkg, monkeypatch):
         extract(pkg, passages.select(pkg, "ex-paper"))
 
 
-@pytest.mark.parametrize("bad", ["Sorry, no.", '{"targets": ["sec2"], "actions": []}',
+@pytest.mark.parametrize("bad", ["Sorry, no.", '{"targets": []}', '{"targets": ["sec2"], "actions": []}',
                                  None])
 def test_an_unusable_selection_means_the_whole_document(pkg, monkeypatch, bad):
     if bad is None:  # leaves the action extraction nothing: a paper without a methods section
