@@ -213,28 +213,16 @@ def test_a_console_operand_that_cant_decide_a_predicate_stays_unverifiable(confi
 NOT_COMPUTED = {"code": "not_computed_by_code", "detail": "the scripts never compute it", "target_ids": ["T004"]}
 
 
-def mixed_package(confined, pkg_a, tmp_path, blocked=("T004",)):
+def mixed_package(confined, pkg_a, tmp_path):
     code = writes(res__csv="n,m\n42,7\n", t__csv=CSV)
     cells = [mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm"),
              mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "m"}, author="llm"),
              mapping("T003", artifact_relpath="res.csv", selector={"row": 1, "col": "n"}),
              mapping("T005", kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW]), author="llm")]
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, entrypoints=[py()], mappings=cells,
-                       targets=[target("42"), target("8"), target("42"), target("0.08"), table_target()], suggested_blockers=[NOT_COMPUTED | {"target_ids": list(blocked)}])
+                       targets=[target("42"), target("8"), target("42"), target("0.08"), table_target()], suggested_blockers=[NOT_COMPUTED | {"target_ids": ["T002", "T004"]}])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     return url
-
-
-def test_the_verdict_counts_what_a_model_did_and_says_so(confined, pkg_a, tmp_path):
-    url = mixed_package(confined, pkg_a, tmp_path)
-    p = verdict_of(confined, url)
-    assert (p["package_status"], p["judged_by"]) == ("partial_reproduction", "Judged by AI")
-    assert p["counts"] == {"verified": 3, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 1}
-    got = {c["target_id"]: (c["status"], c["judged_by"]) for c in p["claims"]}
-    assert got == {"T001": ("verified", "Judged by AI"), "T002": ("failed_verification", "Judged by AI"), "T003": ("verified", "Judged by a person"),
-                   "T004": ("unverifiable_blocked", "Judged by AI"), "T005": ("verified", "Judged by AI")}
-    assert claim(p, "T004")["reason"] == "not_computed_by_code: the scripts never compute it" and claim(p, "T004")["blocker_code"] == "not_computed_by_code"
-    assert [b["code"] for b in p["ai_blockers"]] == ["not_computed_by_code"]
 
 
 def test_a_report_on_a_persons_work_names_the_reviewer(confined, pkg_a, tmp_path):
@@ -307,13 +295,6 @@ def test_a_blocker_the_backend_found_is_nobodys_confirmation():
         assert (v.blocker_code, d.tier, v.judged_by, counted) == ("missing_input", 2, who, None)
 
 
-def test_a_suggested_blocker_cannot_hide_a_mapped_claim_that_fails(confined, pkg_a, tmp_path):
-    url = mixed_package(confined, pkg_a, tmp_path, blocked=("T002", "T004"))
-    p = verdict_of(confined, url)
-    assert (claim(p, "T002")["status"], claim(p, "T002")["judged_by"]) == ("failed_verification", "Judged by AI")
-    assert claim(p, "T004")["blocker_code"] == "not_computed_by_code"
-
-
 def test_archive_and_badge_share_one_verdict(confined, pkg_a, tmp_path):
     url = mixed_package(confined, pkg_a, tmp_path)
     result = report(confined, url)
@@ -343,6 +324,13 @@ def test_one_review_endorses_the_package_without_confirming_its_claims(confined,
     url = mixed_package(confined, pkg_a, tmp_path)
     report(confined, url)
     before = verdict_of(confined, url)
+    assert (before["package_status"], before["judged_by"]) == ("partial_reproduction", "Judged by AI")
+    assert before["counts"] == {"verified": 3, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 1}
+    # T002 is mapped and fails: the blocker suggested for it can't hide that
+    assert {c["target_id"]: (c["status"], c["judged_by"]) for c in before["claims"]} == {
+        "T001": ("verified", "Judged by AI"), "T002": ("failed_verification", "Judged by AI"), "T003": ("verified", "Judged by a person"),
+        "T004": ("unverifiable_blocked", "Judged by AI"), "T005": ("verified", "Judged by AI")}
+    assert claim(before, "T004")["reason"] == "not_computed_by_code: the scripts never compute it" and claim(before, "T004")["blocker_code"] == "not_computed_by_code"
     mappings = pkg_a.path("original_code.json").read_bytes()
     body = {"expected": before, "reviewed_by": "Example reviewer"}
     for bad in ({"reviewed_by": "   "}, {"expected": before | {"package_status": "reproduced_original"}}):

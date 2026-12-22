@@ -63,7 +63,8 @@ def test_a_manifest_another_process_wrote_before_the_job_is_not_the_agents(assis
     path = pkg_a.path("datapackage.json")
     path.write_bytes(json.dumps(json.loads(path.read_bytes())).encode())  # the same manifest, written by someone else
     written = path.read_bytes()
-    ok(assist(""))
+    res = ok(assist(""))  # the agent does nothing
+    assert res["changed_files"] == [] and res["ports_created"] == [] and res.get("commit_after") is None
     assert json.loads(path.read_bytes()) == json.loads(written)
 
 
@@ -185,11 +186,6 @@ print('done')
     assert approve_port(confined, pkg_a, url, "E02").status_code == 200
 
 
-def test_an_agent_that_does_nothing(assist, study, pkg_a):
-    res = ok(assist())
-    assert res["changed_files"] == [] and res["ports_created"] == [] and res.get("commit_after") is None
-
-
 def test_manual_assistant_drops_previews_after_deselection(confined, assist, study, pkg_a):
     url, names = study
     preview = "jobs/data-preview-1.txt"
@@ -291,16 +287,14 @@ def test_an_older_saved_disclosure_doesnt_reject_the_assistant_or_the_package(co
 def test_inputs_are_restored(confined, assist, study, pkg_a, code, path):
     url, _ = study
     before, manifest = input_bytes(pkg_a), pkg_a.path("datapackage.json").read_bytes()
-    res = refused(assist(code), path)
+    job = assist(code)
+    res = refused(job, path)
     assert input_bytes(pkg_a) == before
+    if "write_text" in code:  # what the agent wrote is kept aside
+        assert pkg_a.path(f"jobs/{job['id']}/rejected/{path.split()[0]}").read_text() == "x"
     assert [r.path for r in pkg_a.load().by_kind("input")] == [r["path"] for r in json.loads(manifest)["resources"] if r["path"].startswith("inputs/")]
     assert res["allow_install"] is False
     assert run_job(confined, pkg_a, url)["status"] == "succeeded"
-
-
-def test_undone_changes_are_kept_aside(assist, study, pkg_a):
-    job = assist("Path('inputs/proj/a.py').write_text('from the agent')")
-    assert pkg_a.path(f"jobs/{job['id']}/rejected/inputs/proj/a.py").read_text() == "from the agent"
 
 
 def test_inputs_are_restored_when_the_agent_fails_or_install_is_allowed(confined, assist, study, pkg_a):
@@ -343,19 +337,13 @@ def test_results_cant_be_fabricated(confined, assist, study, pkg_a):
     assert verdict_of(confined, url)["package_status"] == "reproduced_original"
 
 
-def test_registered_files_are_restored(confined, assist, study, pkg_a):
-    rel = "results_schema.json"
-    url, _ = study
-    run_job(confined, pkg_a, url, runs=2)
-    report(confined, url)
-    before = pkg_a.path(rel).read_bytes()
-    refused(assist(f"Path({rel!r}).write_text('{{}}')"), f"{rel} was changed")
-    assert pkg_a.path(rel).read_bytes() == before and confined.get(url + "/validation").json()["valid"]
-
-
-def test_run_records_are_restored(confined, assist, study, pkg_a):
+def test_run_records_and_registered_files_are_restored(confined, assist, study, pkg_a):
     url, _ = study
     run = run_job(confined, pkg_a, url, runs=2)["id"]
+    report(confined, url)
+    schema = pkg_a.path("results_schema.json").read_bytes()
+    refused(assist("Path('results_schema.json').write_text('{}')"), "results_schema.json was changed")
+    assert pkg_a.path("results_schema.json").read_bytes() == schema and confined.get(url + "/validation").json()["valid"]
     attempt = pkg_a.path(f"jobs/{run}/attempt.json").read_bytes()
     refused(assist(f"Path('jobs/{run}/attempt.json').write_text('{{}}')\nshutil.copy('jobs/{run}.json', 'jobs/job-20990101-000000-ffff.json')"),
             f"jobs/{run}/attempt.json was changed", "jobs/job-20990101-000000-ffff.json was created")
