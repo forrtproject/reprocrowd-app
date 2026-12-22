@@ -73,6 +73,16 @@ const { checkedCounts } = await load('src/renderer/repro/original-code.ts');
 assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_verification: 1, unverifiable_blocked: 1, different_specification: 1}),
   '3 of 4 checked results reproduced · 1 did not reproduce · 2 not checked');
 
+// The OpenAlex abstract is part of the reader's text only where the paper's own text has none.
+{
+  const { readerDoc } = await load('src/renderer/paper.ts');
+  const meta = { abstract_inverted_index: { We: [0], 'asked.': [1] } };
+  const titles = (title) => readerDoc({ sections: [{ id: 's', title, level: 1, paragraphs: [] }], figures: [], tables: [] }, meta).sections.map((s) => s.title);
+  assert.deepEqual(titles('Methods'), ['Abstract', 'Methods']);
+  assert.deepEqual(titles('Abstract'), ['Abstract']);
+  assert.deepEqual(readerDoc(undefined, meta).sections[0].paragraphs[0].sentences, [{ id: 'm-abs0', text: 'We asked.' }]); // also without a document
+}
+
 // Focused view: every heading, the quoted passages with a sentence of context each side, and gaps for the rest.
 {
   const { focusPlan, LOOSE } = await load('src/renderer/repro/focus.ts');
