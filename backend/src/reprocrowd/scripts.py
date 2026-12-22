@@ -297,16 +297,20 @@ def todo_status(pkg: Package, tpl: Template) -> TodoStatus:
 
 
 def agent_prompt(pkg: Package, tpl: Template, instructions: str = "", *, allow_exec: bool = True, blind: bool = True,
-                 inline_context: dict[str, Any] | None = None, targets: list[Target] | None = None) -> str:
+                 inline_context: dict[str, Any] | None = None, targets: list[Target] | None = None, open_settings: bool = False) -> str:
     """The coding agent's prompt. ``blind``: the first attempt, which reads the blinded files in jobs/blind/ instead of the
-    targets, plan and extractions (blinding.py). ``targets``: those about to be frozen, by default the frozen ones."""
+    targets, plan and extractions (blinding.py). ``targets``: those about to be frozen, by default the frozen ones.
+    ``open_settings``: list what the paper leaves open. AGENT_PROMPT.md goes without: the list can change until the job starts, and
+    blinding searches a prompt file that isn't as generated for reported values, which its rule numbers would match."""
+    from . import step_settings  # avoids an import cycle
     from .blinding import FILES
 
     m = pkg.load()
     used = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
     by_role = {role: [r for r in used if r.reprocrowd.role == role] for role in ("data", "code", "other")}
     text = _env().get_template("_AGENT_PROMPT.md.j2").render(tpl=tpl, inputs=by_role, marker=TODO_MARK, allow_exec=allow_exec,
-                                                              blind=blind, blind_files=FILES, inline_context=inline_context, same_results=_same_results(pkg, targets))
+                                                              blind=blind, blind_files=FILES, inline_context=inline_context, same_results=_same_results(pkg, targets),
+                                                              open_settings=step_settings.for_agent(pkg, blind=blind) if open_settings else [])
     if instructions.strip():
         text += f"\nAdditional instructions:\n{instructions.strip()}\n"
     return text
