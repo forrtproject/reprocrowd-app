@@ -75,6 +75,21 @@ assert.throws(() => parseOptions('a|b|c|d|e|f|g|h|i'), /2 to 8 possible answers 
 assert.throws(() => parseOptions('Favors  M1 | favors m1 | no difference'), /must differ.*"favors m1"/);
 assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M10']);
 
+// An abstract from OpenAlex is split into sentences without losing any of it.
+{
+  const { splitSentences } = await load('src/renderer/paper.ts');
+  for (const [text, sentences] of [
+    ['The mean was 3.5 units. It rose (p < .05). Done.', ['The mean was 3.5 units.', 'It rose (p < .05).', 'Done.']],
+    ['Smith et al. (2020) differ, e.g. Fig. 2 vs. Table 1. Why? "We asked." 12 replied', ['Smith et al. (2020) differ, e.g. Fig. 2 vs. Table 1.', 'Why?', '"We asked."', '12 replied']],
+    ['J. K. Lee found d = .4, i.e. small. ... and no more', ['J. K. Lee found d = .4, i.e. small. ... and no more']],
+    ['The U.S. Department and J.R.R. Tolkien (e.g.) Agreed. Next', ['The U.S. Department and J.R.R. Tolkien (e.g.) Agreed.', 'Next']],
+    ['', []],
+  ]) {
+    assert.deepEqual(splitSentences(text), sentences);
+    assert.equal(sentences.join(' '), text);
+  }
+}
+
 // Reader view: the active card stays level with its passage; the cards before it stack upward, not pushing it down.
 {
   const { cardTops } = await load('src/renderer/repro/aligned.ts');

@@ -6,9 +6,24 @@ import { Float, SectionNode, sectionTree } from "./doc";
 import type { Document, Sentence } from "./types";
 import { esc } from "./util";
 
+/** Words that end in a period inside a sentence, not at its end: abbreviations, initials and acronyms with periods. */
+const ABBREVIATION = /(?:^|[\s("'“‘[])(?:al|approx|ca|cf|dr|eds?|eqs?|figs?|mr|mrs|ms|prof|refs?|vol|vs|(?:[A-Z]\.)*[A-Z])\.["'”’)\]]*$/i;
+
+/** Plain text as sentences. It is only ever cut at whitespace, so nothing is lost: joined with spaces, the sentences
+ *  are the text again. A cut needs closing punctuation before it and something that can start a sentence after it. */
+export function splitSentences(text: string): string[] {
+  const out: string[] = [];
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const last = out[out.length - 1];
+    if (last !== undefined && !(/[.!?]["'”’)\]]*$/.test(last) && /^["'“‘([]*[\p{Lu}\p{N}]/u.test(word) && !ABBREVIATION.test(last))) out[out.length - 1] = `${last} ${word}`;
+    else out.push(word);
+  }
+  return out;
+}
+
 export function metaParts(meta: any, doc?: Document) {
   const text = reconstructAbstract(meta?.abstract_inverted_index);
-  const abstract: Sentence[] = text ? (text.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) ?? [text]).map((t, i) => ({ id: `m-abs${i}`, text: t.trim() })) : [];
+  const abstract: Sentence[] = splitSentences(text).map((t, i) => ({ id: `m-abs${i}`, text: t }));
   return {
     title: (meta?.title as string | undefined) ?? doc?.title ?? undefined,
     authors: ((meta?.authorships ?? []) as any[]).map((a) => a.author?.display_name).filter(Boolean) as string[],
