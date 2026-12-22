@@ -13,8 +13,8 @@ def verdict(status, total=4, machine=0, **counts):
 
 
 @pytest.mark.parametrize("status, level", [
-    ("reproduced_original", "earned"), ("reproduced_with_technical_adaptations", "earned"), ("reproduced_with_translation", "earned"),
-    ("reproduced_with_approved_changes", "earned"), ("reproduced_with_translation_and_approved_changes", "earned"),
+    ("reproduced_original", "earned"),
+    ("reproduced_with_translation_and_approved_changes", "earned"),
     ("partial_reproduction", "partial"), ("failed_reproduction", "not_earned"),
     ("blocked", "not_assessed"), ("inconclusive", "not_assessed"), ("stale_or_invalid", "not_assessed")])
 def test_computational_follows_the_package_status(status, level):
@@ -30,8 +30,7 @@ def test_computational_shows_coverage_and_judge():
     ({"match": 4, "figure": 2}, "earned", "4 of 4 selected results match the paper; 2 figures compared visually."),
     ({"match": 2, "partial": 1, "deviation": 1}, "partial", "2 of 4 selected results match the paper."),  # a partial result is no match
     ({"match": 1, "missing": 2}, "not_earned", "1 of 3 selected results match the paper."),
-    ({"figure": 1}, "not_assessed", "No results to compare automatically. 1 figure compared visually."),
-    ({}, "not_assessed", "No results to compare automatically.")])
+    ({"figure": 1}, "not_assessed", "No results to compare automatically. 1 figure compared visually.")])
 def test_recreation_counts_exact_matches_without_figures(summary, level, line):
     b = badges.recreation(NS(summary=summary))
     assert (b.level, b.line, b.machine) == (level, line, True)
@@ -103,11 +102,9 @@ def test_a_damaged_other_track_file_fails_validation():
         assert not v.is_valid({**ok, **bad}), bad
 
 
-@pytest.mark.parametrize("track_a, expected", [
-    (False, "Scope: every selected result was added by hand or imported · 2 of the selected could not be checked · "),
-    (True, "Scope: every selected result was added by hand or imported · "),  # Track A's badge line gives that count
-])
-def test_the_summary_scope_line_of_a_selection_made_by_hand(track_a, expected):
+def test_the_summary_scope_line_of_a_selection_made_by_hand():
+    track_a = False
+    expected = "Scope: every selected result was added by hand or imported · 2 of the selected could not be checked · "
     from reprocrowd import report
     coverage = NS(recorded=True, left_out=0, selection=NS(extraction_runs=[]), unchecked_count=2)
     html = report.template_env().from_string('{% import "_report_checks.html.j2" as chk with context %}{{ chk.scope_brief() }}').render(

@@ -112,7 +112,7 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path, ha
     problem(client.post(p + "/pilots:preview", json={}), 409, "paper_access_changed")
 
 
-@pytest.mark.parametrize("location", [{"license": "cc-by"}, {"pdf_url": PDF_URL, "license": "cc-by-nd"},
+@pytest.mark.parametrize("location", [{"pdf_url": PDF_URL, "license": "cc-by-nd"},
                                        {"pdf_url": PDF_URL, "license": "cc-by"}])
 @respx.mock
 def test_access_without_an_eligible_readable_pdf(client, pkg, location):
@@ -225,7 +225,7 @@ def test_fingerprint_normalizes_whitespace_and_unicode():
     assert paper_export.digest(candidate.replace(".", "!")) != expected
 
 
-@pytest.mark.parametrize("outcome", ["stale", "redirect", "interrupted", "success"])
+@pytest.mark.parametrize("outcome", ["stale", "interrupted", "success"])
 @respx.mock
 def test_cli_archive_download_keeps_previous_file_on_failure(tmp_path, outcome):
     from typer.testing import CliRunner

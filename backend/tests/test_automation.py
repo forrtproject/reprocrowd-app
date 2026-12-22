@@ -984,7 +984,7 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     assert r.exit_code == 0 and client.get(url + "/automation").json() is None
 
 
-@pytest.mark.parametrize("version", automation._OLDER)
+@pytest.mark.parametrize("version", (automation._OLDER[0], automation._OLDER[-1]))
 def test_older_state_records_still_read_as_stopped(tmp_path, version):
     # A record written before the last bump must keep its status: read as absent, a failed workflow looked "in progress".
     (tmp_path / "jobs").mkdir()

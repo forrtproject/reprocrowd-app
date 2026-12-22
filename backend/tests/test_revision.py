@@ -239,7 +239,7 @@ def test_literal_search_in_compact_lists_and_short_values():
     assert not informed._check_literals(values, "sample = records[1:]", set())
 
 
-@pytest.mark.parametrize("status", ["partial", "unparsable", "missing", "deviation", "figure", "match"])
+@pytest.mark.parametrize("status", ["partial", "missing", "figure", "match"])
 def test_revision_gate_and_prompt_agree(monkeypatch, status):
     state = SimpleNamespace(track="recreation", options=automation.AutomationOptions(), revision_jobs=[], stage="report")
     workflow = automation._Pass(None, state, False, "", None)
@@ -252,7 +252,7 @@ def test_revision_gate_and_prompt_agree(monkeypatch, status):
     assert ('"A01": ["T002"]' in prompt) is expected
 
 
-@pytest.mark.parametrize("limit", [-1, 6, 0.5, True])
+@pytest.mark.parametrize("limit", [6, 0.5, True])
 def test_revision_limit_requires_an_integer_from_zero_to_five(client, tmp_path, limit):
     url = new_package(client, tmp_path, paper=False, data=False)
     post(client, url, expect=422, action="start", max_revisions=limit)

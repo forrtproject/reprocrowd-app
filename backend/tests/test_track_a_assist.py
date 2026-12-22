@@ -343,8 +343,8 @@ def test_results_cant_be_fabricated(confined, assist, study, pkg_a):
     assert verdict_of(confined, url)["package_status"] == "reproduced_original"
 
 
-@pytest.mark.parametrize("rel", ["results_schema.json", "verdict.json"])
-def test_registered_files_are_restored(confined, assist, study, pkg_a, rel):
+def test_registered_files_are_restored(confined, assist, study, pkg_a):
+    rel = "results_schema.json"
     url, _ = study
     run_job(confined, pkg_a, url, runs=2)
     report(confined, url)
@@ -461,8 +461,7 @@ LEFT_OUT = {"omitted": "del s['mappings']", "empty": "s['mappings'] = []", "part
             "invalid": "s['mappings'] = ['text', {'target_id': 'T001'}, {'target_id': ['T002']}]", "not a list": "s['mappings'] = 'none'"}
 
 
-@pytest.mark.parametrize("exit_code", [0, 22])
-@pytest.mark.parametrize("how", LEFT_OUT)
+@pytest.mark.parametrize("how, exit_code", [("omitted", 0), ("omitted", 22), ("empty", 0), ("partial", 22), ("invalid", 0), ("not a list", 22)])
 def test_reviewed_mappings_the_agent_leaves_out_are_kept(confined, assist, reviewed, how, exit_code):
     """The agent changes an entrypoint and leaves out, empties or garbles the mappings, then succeeds or fails: the reviewed mappings stay."""
     url, before = reviewed

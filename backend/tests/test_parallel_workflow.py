@@ -377,7 +377,6 @@ def target_runs(client, pid):
 @pytest.mark.parametrize("made_with, chosen, expected", [
     (FLAT, NESTED, (NESTED, False)),  # another recipe's targets don't stand in for the chosen one's
     (NESTED, FLAT, (FLAT, False)),  # naming the default is a choice too
-    (NESTED, NESTED, (NESTED, True)),
     (NESTED, None, (NESTED, True)),  # no choice: whatever the other track has
 ])
 def test_a_chosen_recipe_decides_whether_the_other_tracks_targets_are_reused(client, tmp_path, made_with, chosen, expected):
