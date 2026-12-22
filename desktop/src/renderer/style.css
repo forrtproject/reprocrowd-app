@@ -658,6 +658,7 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-text .ref-off .al-val.shown { border-bottom-style: dotted; }
 .al-text .al-val.hot { background: var(--panel); border-radius: 2px; box-shadow: 0 0 0 1px var(--kind); }
 .al-text .al-val.cur { background: var(--kind); color: var(--panel); border-radius: 2px; box-shadow: 0 0 0 2px var(--kind); }
+.al-text .meta-card .sent { cursor: auto; }
 .al-text span.sent.ref-off { text-decoration: underline dotted; text-decoration-color: var(--muted); text-underline-offset: 3px; }
 /* The focused view: context and reopened text recede in colour, not in opacity, so they stay readable. */
 .al-text .ctx { color: var(--muted); }

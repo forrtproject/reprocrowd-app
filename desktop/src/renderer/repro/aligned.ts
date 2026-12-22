@@ -429,7 +429,7 @@ export class AlignedView {
       }
       if ((e.target as HTMLElement).closest("summary") || String(window.getSelection() ?? "").trim()) return;
       const el = (e.target as HTMLElement).closest<HTMLElement>(".sent[data-hid], figure[data-hid]");
-      if (!el) return;
+      if (!el || el.closest(".meta-card")) return; // the OpenAlex abstract isn't in the paper's file, so nothing can refer to it
       const id = el.dataset.hid!;
       if (this.o.marked.has(id)) this.o.marked.delete(id);
       else this.o.marked.add(id);
