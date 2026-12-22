@@ -130,8 +130,6 @@ else:
 @pytest.mark.parametrize("mode", ["pending", "rewrite"])
 def test_translation_approval_across_rounds(client, tmp_path, monkeypatch, mode):
     url, pkg = package(client, tmp_path, {"study.sps": "DESCRIPTIVES VARIABLES=n.", "data.csv": DATA})
-    if mode == "case" and not pkg.path("inputs/proj/STUDY.SPS").is_file():
-        pytest.skip("needs case-insensitive filesystem")
     if mode == "pending":
         pkg.path("ports").mkdir()
         pkg.path("ports/model.py").write_text(SCRIPT)
@@ -144,12 +142,9 @@ if first:
 elif mode == "rewrite":
     port.write_text(source)
 s["entrypoints"] = [{"id": "E01", "runner": "python_script", "ported_from": "inputs/proj/study.sps",
-                     "path": "ports/Model.py" if mode == "case" else "ports/model.py",
+                     "path": "ports/model.py",
                      "port_rationale": "python translation" if first else "clarified rationale"}]
-if mode == "rejected-spec" and first:
-    s["entrypoints"][0]["runner"] = "invalid"
-elif not (mode == "rationale" and first):
-    s["mappings"] = [mapping]
+s["mappings"] = [mapping]
 """)
     ep = original_code.get_spec(pkg).entrypoints[0]
     if mode == "pending":
@@ -158,19 +153,17 @@ elif not (mode == "rationale" and first):
         return
     assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
     assert ep.port_approved_by == repairs.AI_ATTESTER
-    # The mapping-only round keeps the rationale of the translation already executed.
-    assert (ep.port_rationale == "clarified rationale") == (mode in ("rejected-spec", "rewrite"))
+    assert ep.port_rationale == "clarified rationale"
 
 
 def test_ai_can_replace_its_own_failed_edit(client, tmp_path, monkeypatch):
-    in_place = True
     url, pkg = package(client, tmp_path, {"main.py": "raise ValueError(0)\n" + SCRIPT, "data.csv": DATA})
-    state = automate(client, url, monkeypatch, f"in_place = {in_place}\n" + """
+    state = automate(client, url, monkeypatch, """
 plan = json.loads(p.read_text()) if p.exists() else {"patches":[]}
 plan["patches"].append({"target_file":"inputs/proj/main.py", "category":"bugfix", "rationale":"remove stop",
     "edits":[{"start_line":1,"end_line":1,"expected_lines":["raise ValueError(0)"],
               "replacement_lines":["pass" if p.exists() else "raise ValueError(1)"]}]})
-if in_place and p.exists():
+if p.exists():
     plan["patches"][0]["edits"] = plan["patches"].pop()["edits"]
 p.write_text(json.dumps(plan))
 s["mappings"] = [mapping]

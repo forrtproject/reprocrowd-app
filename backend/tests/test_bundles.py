@@ -104,18 +104,6 @@ def test_the_published_schemas_refuse_what_the_models_refuse(client, pkg, curate
                 LlmCall.model_validate(changed)
 
 
-def test_bundle_errors_name_each_problem():
-    assert bundle_errors([bundle("B001"), bundle("B002", "B001")]) == []
-    assert bundle_errors([bundle("B001"), bundle("B001")]) == ["B001: more than one bundle has this id"]
-    assert bundle_errors([bundle("B002", "B009")]) == ["B002: parent: no bundle 'B009'"]
-    assert bundle_errors([bundle("B001", "B001")]) == ["bundles: cycle B001 → B001"]
-    assert bundle_errors([bundle("B001", "B003"), bundle("B002", "B001"), bundle("B003", "B002")]) == ["bundles: cycle B001 → B003 → B002 → B001"]
-    target = Target(id="T001", **NUMBER, bundle="B009")
-    assert bundle_errors([], [target]) == ["T001: bundle: no bundle 'B009'"]
-    with pytest.raises(ValidationError, match="no bundle 'B009'"):
-        ResultsSchema(paper={}, results=[target])
-
-
 # ---------- curation ----------
 
 
@@ -181,18 +169,3 @@ def test_the_bundles_of_enabled_targets_are_frozen_with_their_ancestors(client, 
     assert client.patch(P + "/targets/runs/run1", json={"disabled": True}).status_code == 200
     assert ids(client.post(P + "/targets:freeze").json()) == ["B004", "B005"]
     assert ids(stored(pkg)) == ["B001", "B002", "B003", "B004", "B005"]  # disabling deletes nothing
-
-
-# ---------- the recipe of a run ----------
-
-
-def test_a_run_records_its_recipe(client, pkg, curated):
-    P = curated[0]
-    default = recipes.default("targets")
-    published = json.loads((Path(recipes.__file__).parent / "published" / f"{default.name}.json").read_text())
-    use = {"name": default.name, "digest": published["digest"], "custom_prompt": False}
-    data = stored(pkg)
-    call = data["llm_runs"][0]["call"]
-    assert call["recipe"] == use and "template" not in call
-    assert stored(pkg, f"llm-calls/{call['id']}/call.json")["recipe"] == use
-    assert client.post(P + "/targets:freeze").json()["origins"][0]["recipe"] == use

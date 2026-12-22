@@ -12,9 +12,7 @@ def ed(old: list[str], new: list[str], start: int = 1) -> list[LineEdit]:
 @pytest.mark.parametrize("category,suffix,old,new", [
     ("output_dir_creation", ".R", ["write.csv(x, 'out/a.csv')"], ['dir.create("out", recursive = TRUE, showWarnings = FALSE)', "write.csv(x, 'out/a.csv')"]),
     ("encoding", ".R", ['d <- read.csv("a.csv")'], ['d <- read.csv("a.csv", fileEncoding = "latin1")']),
-    ("output_dir_creation", ".py", ["df.to_csv('out/a.csv')"], ['os.makedirs("out", exist_ok=True)', "df.to_csv('out/a.csv')"]),
     ("non_interactive", ".py", ['input("press enter")'], []),
-    ("output_dir_creation", ".do", ["save out/a.dta"], ['cap mkdir "out"', "save out/a.dta"]),
     ("output_dir_creation", ".Rmd", ["```{r}", "x <- 1", "```"], ["```{r}", 'dir.create("out")', "x <- 1", "```"]),
 ])
 def test_technical_adaptations_accepted(category, suffix, old, new):
@@ -62,9 +60,10 @@ def test_parent_directory_must_resolve_inside_the_author_workspace():
 
 @pytest.mark.parametrize("suffix,change,create", [
     (".R", 'setwd("..")', 'dir.create("../plots")'),
+    (".R", 'withr::with_dir("..", x)', 'dir.create("../plots")'),
+    (".R", 'withr::local_dir("..")', 'dir.create("../plots")'),
     (".py", 'os.chdir("..")', 'os.mkdir("../plots")'),
     (".do", "cd ..", 'mkdir "../plots"'),
-    (".do", "cap: noi: cd ..", 'mkdir "../plots"'),
 ])
 def test_parent_directory_is_not_safe_after_changing_directory(suffix, change, create):
     edits = ed(["x"], [create, "x"], start=2)

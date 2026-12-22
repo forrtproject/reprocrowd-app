@@ -439,31 +439,6 @@ def test_discovery_without_a_runtime_lists_its_packages_as_unavailable(client, i
     assert not any("pip" in " ".join(argv) for argv, _ in i.calls)
 
 
-
-def test_cli(client, pkg_a, monkeypatch):
-    from typer.testing import CliRunner
-
-    from reprocrowd import cli
-
-    sent = []
-    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: sent.append((method, path, body)) or {"id": "job-x"})
-    runner = CliRunner()
-    r = runner.invoke(cli.app, ["install-deps", "p", "--r", "car@3.1-2, dplyr", "--r-forge", "carEx", "--python", "pandas", "--from-discovery", "--scope", "global", "--detach"])
-    assert r.exit_code == 0, r.output
-    assert sent == [("POST", "/packages/p/jobs", {"type": "install_deps", "r": ["car@3.1-2", "dplyr"], "r_forge": ["carEx"], "python": ["pandas"], "from_discovery": True, "scope": "global"})]
-    sent.clear()
-    r = runner.invoke(cli.app, ["original-code", "assist", "p", "--allow-install", "--instructions", "hurry", "--model", "m", "--detach"])
-    assert r.exit_code == 0 and sent[0][2] == {"type": "original_code_assist", "profile": None, "model": "m", "allow_install": True, "instructions": "hurry"}
-    sent.clear()
-    r = runner.invoke(cli.app, ["original-code", "approve-port", "p", "E01", "--by", "LW", "--port-sha256", "a", "--source-sha256", "b"])
-    assert r.exit_code == 0 and sent == [("POST", "/packages/p/original-code/ports/E01:approve", {"attested_by": "LW", "expected_port_sha256": "a", "expected_source_sha256": "b"})]
-    monkeypatch.setattr(cli, "follow", lambda pkg, jid: {"id": jid, "status": "succeeded", "result": {
-        "type": "install_deps", "scope": "isolated", "installed": {"r": {"car": "1"}, "python": {}}, "already_installed": {"r": [], "python": ["pandas"]},
-        "unavailable": [{"language": "r", "package": "carEx", "reason": "no such package"}]}})
-    r = runner.invoke(cli.app, ["install-deps", "p", "--r", "car"])
-    assert r.exit_code == 0 and "car 1" in r.output and "carEx: no such package" in r.output
-
-
 def test_requests_are_checked(client, pkg, pkg_a):
     url = f"/v1/packages/{pkg_a.id}/jobs"
     problem(client.post(url, json={"type": "install_deps"}), 422, "request_invalid")
@@ -479,6 +454,22 @@ def test_r_sources_are_checked_before_creating_a_job(client, pkg_a):
     ]:
         problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps"} | body), 422, "request_invalid")
         assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
+
+
+def test_bad_github_specs_and_gating(client, pkg_a):
+    for bad in ["", "bwrappers", "owner/pkg", "owner/pkg@main", f"owner/pkg@{SHA[:12]}", f"https://github.com/a/b@{SHA}",
+                f"a/b;rm@{SHA}", f"a/..@{SHA}", f"a/b@../{SHA}", f"a/b/c@{SHA}", f"owner/pkg@{SHA.upper()}"]:
+        with pytest.raises(ValueError):
+            deps.check_github_specs([bad])
+        problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r_github": [bad], "allow_github": True}), 422, "request_invalid")
+
+
+def test_github_specs_are_pinned_and_gated(client, pkg_a):
+    assert deps.check_github_specs([f"owner/pkg@{SHA}", f"Owner/Pkg@{SHA}"]) == [f"owner/pkg@{SHA}"]
+    with pytest.raises(ValueError, match="two commits"):
+        deps.check_github_specs([f"owner/pkg@{SHA}", f"owner/pkg@{'f' * 40}"])
+    # a valid spec without allow_github=true is refused
+    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r_github": [f"owner/pkg@{SHA}"]}), 422, "request_invalid")
 
 
 

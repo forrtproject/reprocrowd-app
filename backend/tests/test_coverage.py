@@ -168,22 +168,18 @@ def headline(html: str) -> str:
 
 
 def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_path):
-    second = "unmapped"
-    complete = False
     url = f"/v1/packages/{pkg_a.id}"
     for t in (target("42"), target("7")):
         assert confined.post(url + "/targets", json=t).status_code == 201
     _left_out_llm_target(pkg_a, "T003", "a robustness check")
-    m2 = {"confirmed": {"confirmed_by": "Reviewer"}, "unconfirmed": {"outputs_seen": True}}  # a person wrote it with the outputs in view
-    mappings = [cell("T001", confirmed_by="Reviewer")] + (
-        [mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "m"}, **m2[second])] if second in m2 else [])
+    mappings = [cell("T001", confirmed_by="Reviewer")]
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n,m\n42,7\n")}, entrypoints=[py()], mappings=mappings, targets=[])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     before = verdict_of(confined, url)
     report(confined, url)
     v = json.loads(pkg_a.path("verdict.json").read_text())
     assert v["disabled_targets"] == ["T003"] and v["total_targets"] == 2
-    assert v["counts"]["verified"] == (2 if complete else 1) and v["counts"]["unverifiable_blocked"] == (0 if complete else 1)
+    assert v["counts"]["verified"] == 1 and v["counts"]["unverifiable_blocked"] == 1
     before["basis"].pop("created_at")
     after = verdict_of(confined, url)
     after["basis"].pop("created_at")
@@ -199,11 +195,8 @@ def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_
     assert 'id="left-out-T003"' in s and "Reason: a robustness check" in s and "a secondary estimate" in s
     assert "2 selected targets were added by hand or imported (T001–T002)" in s
     assert "<b>run1</b>: shown the whole of <code>ex-gone</code>" in s
-    if complete:
-        assert "None: every selected result was checked." in s
-    else:
-        assert "<h4>Could not be computed (1)</h4>" in s and "Awaiting a person" not in s
-        assert 'Not located in the code&#39;s output (1): <a href="#target-T002">T002</a>' in s and 'href="#not-checked"' in s
+    assert "<h4>Could not be computed (1)</h4>" in s and "Awaiting a person" not in s
+    assert 'Not located in the code&#39;s output (1): <a href="#target-T002">T002</a>' in s and 'href="#not-checked"' in s
     anchors_resolve(html)
 
     archived = confined.put(url + "/archive")

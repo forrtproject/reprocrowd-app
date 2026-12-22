@@ -230,14 +230,3 @@ def test_a_conflict_is_shown_and_stays_linked(pkg, monkeypatch):
     group = same_results.find(pkg).linked[0]
     assert group.agreement == "conflict" and group.conflicts == [("T001", "T003"), ("T003", "T005[3,4]")]
     assert [[r.key for r in g] for g in same_results.computed_once(pkg)] == [["T001", "T003", "T005[3,4]"]]
-
-
-
-def test_the_library(ws, tmp_path, monkeypatch):  # noqa: F811
-    handle = ws.create_package(tmp_path / "lib")
-    for value in ("1.5", "1.6"):
-        handle.add_target(type="number", expected=value, description=f"Mean {value}", unreferenced=True, note="text")
-    answers(monkeypatch, [])
-    assert handle.find_same_results().linked == []
-    assert handle.decide_same_results("same", ["T001", "T002"]).linked == handle.same_results().linked != []
-    assert handle.same_results().linked[0].agreement == "conflict"

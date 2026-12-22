@@ -23,8 +23,8 @@ def scalar(i, col, statistic=None):
     return mapping(f"T{i:03}", artifact_relpath="res.csv", selector={"row": 1, "col": col}, author="llm", **reversal)
 
 
-def test_opposite_directions_require_a_declaration(confined, pkg_a, tmp_path):
-    declared = True
+@pytest.mark.parametrize("declared", [True, False])
+def test_opposite_directions_require_a_declaration(confined, pkg_a, tmp_path, declared):
     code = writes(res__csv="estimate,lower,upper,t,z,F,p,SE\n-0.459,-0.673,-0.245,-2.61,-2.54,6.81,0.01,0.18\n")
     # Separate paper endpoints are scalar targets. Select the code's upper endpoint for the paper's lower one and vice versa.
     cols = ["estimate", "upper", "lower", "t", "z", "F", "p", "SE"]

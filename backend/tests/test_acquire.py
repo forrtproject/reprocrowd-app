@@ -264,9 +264,9 @@ def test_preview_marks_files_already_fetched(tmp_path, monkeypatch):
 
 
 @respx.mock
-def test_download_refuses_local_addresses(tmp_path):
+@pytest.mark.parametrize("url", ["http://[::ffff:10.0.0.1]/x", "http://router.internal.test/admin"])
+def test_download_refuses_local_addresses(tmp_path, url):
     """Issue #91: a repository's download URL can't point the app at the user's own network."""
-    url = "http://router.internal.test/admin"
     route = respx.get(url).mock(return_value=httpx.Response(200, content=b"secret"))
     with pytest.raises(ApiError, match="local or private address"):
         acquire._download(url, tmp_path / "f", 1000)
@@ -641,6 +641,22 @@ def test_github_truncated_listing_is_reported(tmp_path, monkeypatch):
     out = acquire.acquire(_make_pkg(tmp_path))
     assert [r.path for r in out["resources"]] == ["inputs/a.R"]
     assert "only part of owner/repo" in out["failures"][0]["error"]
+
+
+@respx.mock
+def test_acquire_fetches_the_commit_the_preview_showed(tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo/tree/dev")
+    _gh_refs(heads=[("dev", {"type": "commit", "sha": SHA_B})], first="dev")
+    _gh_tree(SHA_B, ["analysis.R"])
+    pkg = _make_pkg(tmp_path)
+    shown = acquire.preview(pkg)
+    commits = {f'{l["repo"]}:{l["source"]}': l["commit"] for l in shown["links"]}
+    assert commits == {"github:owner/repo/tree/dev": SHA_B}
+    _gh_refs(heads=[("dev", {"type": "commit", "sha": SHA_C})], first="dev")  # pushed to meanwhile
+    moved = respx.get(f"{GH}/git/trees/{SHA_C}?recursive=1")
+    out = acquire.acquire(pkg, selected=[f["key"] for f in shown["files"]], commits=commits)
+    assert [r.reprocrowd.origin.commit for r in out["resources"]] == [SHA_B]
+    assert not moved.called
 
 
 

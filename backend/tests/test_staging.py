@@ -92,6 +92,16 @@ def test_links_and_project_edits_meanwhile_are_refused(client, pkg, tmp_path):
         staging.cleanup(stage)
 
 
+def test_the_temporary_folder_must_be_outside_every_project(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    monkeypatch.setattr(staging.tempfile, "mkdtemp", lambda prefix: str((package.root / "tmp-inside").mkdir() or package.root / "tmp-inside"))
+    from reprocrowd.errors import ApiError
+
+    with pytest.raises(ApiError, match="inside a project"):
+        staging.prepare(package, [package.root / "inputs"], [])
+    assert not (package.root / "tmp-inside").exists()
+
+
 def _agent(monkeypatch, script):
     monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(
         argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))

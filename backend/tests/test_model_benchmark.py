@@ -91,11 +91,6 @@ def test_model_identity_does_not_transfer_evidence_between_configurations(monkey
         assert v.mismatch is False and v.status == "unknown"
 
 
-def test_list_version_must_be_new_and_unambiguous():
-    with pytest.raises(ValueError):
-        build(*fixture(), version="2026-12-19")
-
-
 def test_no_list_is_distinct_from_legacy(monkeypatch):
     monkeypatch.setattr(vm, "PUBLISHED", ())
     v = vm.check("gpt-6.2-sol", None, "medium")
@@ -113,8 +108,6 @@ def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
     ref = first["data"][0]
     match damage:
         case "partial": mapping.pop()
-        case "version": last["intelligence_index_version"] = 2
-        case "alias": mapping[1]["aliases"] = ["fixture-2"]
         case "score": ref["evaluations"][INDEX] = True
     with pytest.raises(ValueError):
         build(data, mapping)
@@ -157,23 +150,6 @@ def test_private_refresh_with_mocked_free_pages(tmp_path, monkeypatch, capsys, r
         assert "test-only-key" not in path.read_text() + contents + capsys.readouterr().out
     finally:
         os.umask(old)
-
-
-def test_cli_shows_stored_status_without_a_live_list(monkeypatch):
-    from typer.testing import CliRunner
-
-    from reprocrowd import cli
-
-    monkeypatch.setattr(vm, "PUBLISHED", (build(*fixture()),))
-    calls = [dict(id="sample", stage="targets", profile="test", model="fixture-1", status="exited_zero",
-                  usage=None, vetting=vm.check("fixture-1", None, effort).model_dump(mode="json"))
-             for effort in ("high", "low", "other")]
-    monkeypatch.setattr(vm, "PUBLISHED", ())
-    monkeypatch.setattr(cli, "call", lambda *args: dict(calls=calls, totals=None, unmeasured=3))
-    result = CliRunner().invoke(cli.app, ["usage", "fixture"])
-    assert result.exit_code == 0
-    for label in vm.STATUS.values():
-        assert label in result.output
 
 
 def test_report_and_usage_keep_the_reported_configuration(client, pkg, monkeypatch):

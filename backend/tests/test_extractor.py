@@ -160,10 +160,14 @@ def test_rds_exact_scalar_vector_data_frame_and_matrix(rds_artifact):
     assert get({"key": "matrix"}).table == [["", "A", "B"], ["r1", 1, 3], ["r2", 2, 4]]
 
 
-def test_rds_does_not_dispatch_class_methods(rds_artifact, tmp_path):
-    selector, expected = '[{"key":"hostile"},{"key":"safe"}]', '{"value":42}'
+@pytest.mark.parametrize(("selector", "expected"), [
+    ('[{"key":"hostile"},{"key":"safe"}]', '{"value":42}'),
+    ('[{"key":"labels"}]', '{"value":["b","a"]}'),
+])
+def test_rds_does_not_dispatch_class_methods(rds_artifact, tmp_path, selector, expected):
     # Load deliberate methods into the same R interpreter as the extractor.
     # Their invocation would produce a different value and a visible side effect.
+    # A factor's labels carry a class too (issue #129).
     script = tmp_path / "check-dispatch.R"
     output = tmp_path / "out.json"
     (tmp_path / "spec.json").write_text(selector)

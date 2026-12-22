@@ -152,6 +152,13 @@ def test_wide_table_maps_to_stacked_estimates_and_standard_errors(confined, pkg_
     assert comparison["rows"][0]["cells"][2][1]["expected"] == "(0.10)"
 
 
+def test_reproduced_original_in_a_real_sandbox(client, pkg_a, tmp_path):
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("no OS sandbox on this machine")
+    v = verdict_of(client, one(client, pkg_a, tmp_path, 1.234, "1.23"))
+    assert (v["package_status"], v["confined"], claim(v)["match_basis"]) == ("reproduced_original", True, "rounded"), v
+
+
 def test_reviewed_predicates_distinguish_contradictions_from_unusable_evidence(confined, pkg_a, tmp_path):
     t = target("human rated significantly higher", type="categorical")
     selector = {"conditions": [
@@ -880,9 +887,24 @@ def test_required_failure_grades_the_results_that_ran(confined, pkg_a, tmp_path)
     pilot = pilot_copy._verdict(v)
     assert "1 of 2 required scripts failed" in pilot_copy.summary_line({"verdict": pilot})
     for changes in ({"failed_required_scripts": 3}, {"required_scripts": True}, {"run_complete": False},
+                    {"run_complete": 1}, {"judged_by": "Judged by human"}, {"judged_by": "unknown"},
                     {"package_status": "reproduced_original"}):
         with pytest.raises(pilot_copy.Refused):
             pilot_copy._verdict(v | changes)
+
+
+def test_exact_tokens_survive_lookup_and_comparison(confined, pkg_a, tmp_path):
+    # A double would turn the first into a rounding tie and the second into equality.
+    csv = "id,n\n1,1.23500000000000000001\n2,01\n"
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv=csv, res__json='{"p":0.0499999999999999999}')},
+                       targets=[target("1.23"), target("<.05"), target("01", type="categorical"), target("1", type="categorical")],
+                       mappings=[cell(), mapping("T002", artifact_relpath="res.json", kind="json_pointer", selector={"pointer": "/p"}),
+                                 *(mapping(t, artifact_relpath="res.csv", selector={"row": 2, "col": "n"}) for t in ("T003", "T004"))])
+    run_job(confined, pkg_a, url, runs=2)
+    v = verdict_of(confined, url)
+    assert [x["status"] for x in v["claims"]] == ["failed_verification", "verified", "verified", "failed_verification"]
+    assert claim(v, "T002")["bound_satisfied"]
+    assert report(confined, url)["package_status"] == "partial_reproduction"
 
 
 def test_one_failed_repeat_uses_the_successful_script(confined, pkg_a, tmp_path, monkeypatch):

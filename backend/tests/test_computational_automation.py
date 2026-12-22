@@ -133,13 +133,12 @@ def test_execution_consent_uses_validated_installer_and_keeps_agent_editing_only
 
 
 def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch):
-    available = True
     from pathlib import Path
 
     from reprocrowd import deps
     from test_track_a_deps import Installer
 
-    installer = Installer(pypi=["rcdemo"] if available else [])
+    installer = Installer(pypi=["rcdemo"])
 
     def offline_install(ctx, argv, cwd, env):
         result = installer(ctx, argv, cwd, env)
@@ -157,15 +156,10 @@ def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch):
     jobs = client.get(url + "/jobs").json()
     assert state["status"] == "completed", state
     assert all(j["request"]["exec_restriction"] == "tool_allowlist" for j in jobs if j["type"] == "original_code_assist")
-    if available:
-        assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run"]
-        assert state["installed_packages"]["python"] == {"rcdemo": "3.0"}
-        assert jobs[1]["result"]["installed"]["python"] == {"rcdemo": "3.0"}
-        assert state["outcome"]["matched"] == 1
-    else:
-        assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run", "original_code_assist"]
-        assert any("rcdemo" in warning for warning in state["warnings"])
-        assert "could not install rcdemo" in pkg.path(f"jobs/{jobs[-1]['id']}/stdin.txt").read_text()
+    assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run"]
+    assert state["installed_packages"]["python"] == {"rcdemo": "3.0"}
+    assert jobs[1]["result"]["installed"]["python"] == {"rcdemo": "3.0"}
+    assert state["outcome"]["matched"] == 1
     assert state["schema_version"] == "10"
 
 

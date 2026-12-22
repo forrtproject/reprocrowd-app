@@ -374,8 +374,8 @@ def test_real_blocked_run_and_independent_descriptive_evidence(client, tmp_path,
     assert not (root / "recreation/descriptive.json").exists()
 
 
-def test_mixed_deposit_never_shared_as_study_data(client, tmp_path):
-    archive = True
+@pytest.mark.parametrize("archive", [False, True])
+def test_mixed_deposit_never_shared_as_study_data(client, tmp_path, archive):
     import zipfile
 
     paper = make_paper(client, tmp_path)

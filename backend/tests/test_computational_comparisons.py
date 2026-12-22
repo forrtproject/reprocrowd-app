@@ -165,8 +165,7 @@ def plot(timestamp, line=80, caption="20010101000000"):
 
 
 def test_repeat_ignores_only_pdf_info_dates(confined, pkg_a, tmp_path, monkeypatch):
-    change = {}
-    one, two = plot("20200615090000"), plot("20200615090004", **change)
+    one, two = plot("20200615090000"), plot("20200615090004")
     collect = original_code_run._collect
 
     def write_plot(workspace, baseline, staged_hashes, folder, *args):
@@ -179,16 +178,12 @@ def test_repeat_ignores_only_pdf_info_dates(confined, pkg_a, tmp_path, monkeypat
     job = run_job(confined, pkg_a, url, runs=2)
     assert job["status"] == "succeeded"
     result = job["result"]["claim_determinism"]
-    expected = "different" if change else "identical"
-    assert result["status"] == verdict_of(confined, url)["claim_determinism_status"] == expected
+    assert result["status"] == verdict_of(confined, url)["claim_determinism_status"] == "identical"
     records = pkg_a.read_json(job["result"]["attempt_file"])["runs"]
     first, second = [r["extractions"][0]["figure_sha256"] for r in records]
     assert first != second and pkg_a.path("outputs/figures/T001.pdf").read_bytes() == two
-    if change:
-        assert result["differences"][0]["kind"] == "file_changed"
-    else:
-        assert "PDF creation or modification dates" in result["summary"]
-        assert original_code.claim_determinism([r["extractions"] for r in records], 2).status == "different"
-        # A timestamp-only edit after the run is still tampering with the recorded evidence.
-        pkg_a.path("outputs/figures/T001.pdf").write_bytes(one)
-        assert claim(verdict_of(confined, url))["blocker_code"] == "stale_or_invalid"
+    assert "PDF creation or modification dates" in result["summary"]
+    assert original_code.claim_determinism([r["extractions"] for r in records], 2).status == "different"
+    # A timestamp-only edit after the run is still tampering with the recorded evidence.
+    pkg_a.path("outputs/figures/T001.pdf").write_bytes(one)
+    assert claim(verdict_of(confined, url))["blocker_code"] == "stale_or_invalid"

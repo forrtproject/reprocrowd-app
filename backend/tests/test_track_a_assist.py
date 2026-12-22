@@ -161,6 +161,16 @@ def test_settings_from_nothing(confined, assist, pkg_a, tmp_path):
     assert not pkg_a.path("results_schema.json").exists()
 
 
+def test_manual_assistant_drops_previews_after_deselection(confined, assist, study, pkg_a):
+    url, names = study
+    preview = "jobs/data-preview-1.txt"
+    first = assist(f"assert Path({preview!r}).is_file() and {preview!r} in prompt")
+    ok(first)
+    assert first["request"]["data_previews"] == {preview: sha256_file(pkg_a.path(preview))}
+    assert confined.patch(url + "/inputs/" + names["data.dta"], json={"used": False}).status_code == 200
+    ok(assist("assert not list(Path('jobs').glob('data-preview-*.txt')) and 'data-preview-' not in prompt"))
+
+
 def test_bad_proposals_are_rejected_not_fatal(confined, assist, study, pkg_a):
     url, _ = study
     before = pkg_a.path("original_code.json").read_bytes()
@@ -320,25 +330,19 @@ def reviewed(confined, pkg_a, tmp_path):
 
 
 EDIT = "s = json.loads(Path('original_code.json').read_text())\n{}\nPath('original_code.json').write_text(json.dumps(s))\n"
-LEFT_OUT = {"omitted": "del s['mappings']", "empty": "s['mappings'] = []", "partial": "s['mappings'] = s['mappings'][1:]",
-            "invalid": "s['mappings'] = ['text', {'target_id': 'T001'}, {'target_id': ['T002']}]", "not a list": "s['mappings'] = 'none'"}
 
 
 def test_reviewed_mappings_the_agent_leaves_out_are_kept(confined, assist, reviewed):
-    """The agent changes an entrypoint and leaves out, empties or garbles the mappings, then succeeds or fails: the reviewed mappings stay."""
-    how, exit_code = ("omitted", 0)
+    """When the agent changes an entrypoint and omits mappings, the reviewed mappings are preserved."""
     url, before = reviewed
-    job = assist(EDIT.format("s['entrypoints'][0]['required'] = False\n" + LEFT_OUT[how]) + (f"sys.exit({exit_code})" if exit_code else ""))
-    assert job["status"] == ("failed" if exit_code else "succeeded") and job["result"]["violations"] == [], job
+    job = assist(EDIT.format("s['entrypoints'][0]['required'] = False\ndel s['mappings']"))
+    assert job["status"] == "succeeded" and job["result"]["violations"] == [], job
     s = confined.get(url + "/original-code").json()
     assert s["mappings"] == before
-    rejected = "\n".join(job["result"]["rejected"])
-    if how == "not a list":  # a file invalid outside its lists is rejected whole
-        assert s["entrypoints"][0]["required"] is True and "mappings is not a list" in rejected
-        return
     assert s["entrypoints"][0]["required"] is False
+    rejected = "\n".join(job["result"]["rejected"])
     assert any(r.startswith("original_code.json: mapping T001 ") and "the stored mapping is kept" in r for r in job["result"]["rejected"]), rejected
-    assert ("mapping T002" in rejected) == (how != "partial"), rejected
+    assert "mapping T002" in rejected, rejected
 
 
 def test_the_entrypoint_a_reviewed_mapping_reads(confined, assist, reviewed):

@@ -133,10 +133,12 @@ def test_unclear_integer_column_is_hidden_and_rows_remain_distinct():
     assert blinded_grid(rows)[1:] == [["# [row 2]", "#"], ["# [row 3]", "#"]]
     t = Target.model_validate(target(rows, type="table") | {"id": "T001"})
     assert {v.value for v in blinding.withheld_values([t], mapping=True)} == {18, 23, 25, 36}
-
-
-def test_first_measurement_is_not_an_integer_level():
     assert blinded_grid([["n", "Group"], ["12", "A"]])[1][0] == "#"
+
+
+def test_a_stacked_heading_must_unambiguously_name_a_level():
+    rows = [["Group", "Sample"], ["Rate", "N"], ["18", "23"], ["25", "36"]]
+    assert blinded_grid(rows)[2:] == [["# [row 3]", "#"], ["# [row 4]", "#"]]
 
 
 def test_results_in_labels_stay_hidden_and_masked_axes_are_distinct(confined, pkg_a, tmp_path):

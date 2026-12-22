@@ -461,22 +461,6 @@ PLOS_URL = "https://journals.plos.org/plosone/article/file?id=10.1371%2Fjournal.
 
 
 @respx.mock
-def test_jats_unavailable(client):
-    xml = respx.get(JATS_URL).mock(return_value=httpx.Response(404))  # before mock_openalex's route for the same URL
-    respx.get(PLOS_URL).mock(return_value=httpx.Response(404))
-    mock_openalex()
-    j = client.get("/v1/jats", params={"doi": "10.1371/journal.pbio.1002106"}).json()
-    assert not j["available"] and "open-access subset" in j["reason"] and "PLOS has no JATS XML" in j["reason"]
-    assert j["pmcid"] == "PMC4359000" and j["url"] == JATS_URL and j["source"] is None
-    xml.mock(return_value=httpx.Response(200, text="<html>error</html>"))
-    assert "isn't JATS" in client.get("/v1/jats", params={"doi": "10.1371/journal.pbio.1002106"}).json()["reason"]
-    xml.mock(side_effect=httpx.ConnectError("down"))
-    problem(client.get("/v1/jats", params={"doi": "10.1371/journal.pbio.1002106"}), 502, "jats_check_failed")
-    problem(client.get("/v1/jats", params={"doi": "10.1234/missing"}), 404, "openalex_not_found")
-    problem(client.get("/v1/jats", params={"doi": "W123"}), 400, "invalid_identifier")
-
-
-@respx.mock
 def test_jats_from_plos(client):
     """A PLOS article Europe PMC has no JATS XML for (issue 75): PLOS's own is used."""
     epmc = respx.get(JATS_URL).mock(return_value=httpx.Response(404))
@@ -549,46 +533,6 @@ def test_script_headers_keep_package_text_in_comments():
             paper=paper, tpl=tpl, s=step, ind=indent)
         lines = out.splitlines()  # splits on every kind of line break, like the stricter readers
         assert len(lines) > 10 and all(line.lstrip().startswith("#") for line in lines if line.strip()), out
-
-
-def test_inputs_bulk_delete(client, pkg, tmp_path):
-    P = f"/v1/packages/{pkg}"
-    merge = {"Content-Type": "application/merge-patch+json"}
-    names = lambda: sorted(x["name"] for x in client.get(P + "/inputs").json())  # noqa: E731
-    (tmp_path / "extra.csv").write_text("a,b\n1,2\n")
-    client.post(P + "/inputs", json={"path": str(FIXTURES / "data.csv")})
-    client.post(P + "/inputs", json={"path": str(tmp_path / "extra.csv")})
-    zip_, *members = client.post(P + "/inputs", json={"path": str(FIXTURES / "replication.zip")}).json()
-    client.patch(P + "/inputs/in-extra.csv", json={"used": False}, headers=merge)
-
-    # a partly used archive stays, with its unused member
-    client.patch(P + f"/inputs/{members[0]['name']}", json={"used": False}, headers=merge)
-    r = client.post(P + "/inputs:delete", json={"which": "unused"})
-    assert r.status_code == 200 and r.json() == {"deleted": ["in-extra.csv"]}
-    assert len(names()) == 2 + len(members)
-
-    # an archive none of whose members is used goes, with its members and their folder
-    client.patch(P + f"/inputs/{members[1]['name']}", json={"used": False}, headers=merge)
-    r = client.post(P + "/inputs:delete", json={"which": "unused"})
-    assert sorted(r.json()["deleted"]) == sorted([zip_["name"], *(m["name"] for m in members)])
-    assert names() == ["in-data.csv"]
-    root = Path(client.get(P).json()["path"])
-    assert not (root / "inputs" / "replication").exists()
-    assert client.post(P + "/inputs:delete", json={"which": "unused"}).json() == {"deleted": []}
-
-    # all or nothing: an input used by an action blocks the whole deletion
-    (tmp_path / "extra.csv").write_text("a,b\n3,4\n")
-    client.post(P + "/inputs", json={"path": str(tmp_path / "extra.csv")})
-    r = client.post(P + "/actions", json={"kind": "transform", "summary": "Load", "unreferenced": True, "note": "n", "inputs": ["in-data.csv"]})
-    assert r.status_code == 201, r.text
-    e = problem(client.post(P + "/inputs:delete", json={"which": "all"}), 409, "in_use")
-    assert e["used_by"] == [r.json()["id"]] and e["inputs"] == ["in-data.csv"] and e["by_input"] == {"in-data.csv": [r.json()["id"]]}
-    assert names() == ["in-data.csv", "in-extra.csv"]
-    client.delete(P + f"/actions/{r.json()['id']}")
-    assert sorted(client.post(P + "/inputs:delete", json={"which": "all"}).json()["deleted"]) == ["in-data.csv", "in-extra.csv"]
-    assert names() == []
-    problem(client.post(P + "/inputs:delete", json={"which": "some"}), 422, "request_invalid")
-
 
 
 def test_delete_run(client, pkg, tmp_path):

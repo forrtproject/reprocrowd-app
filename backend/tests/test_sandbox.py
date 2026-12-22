@@ -98,6 +98,24 @@ else:
 
 
 @macos
+def test_live_cannot_signal_unrelated_process(scratch):
+    with subprocess.Popen(["/bin/sleep", "30"], start_new_session=True) as host:
+        try:
+            _mac_python("""
+import errno, os, signal, sys
+try:
+    os.kill(int(sys.argv[1]), signal.SIGTERM)
+except PermissionError as error:
+    assert error.errno == errno.EPERM
+else:
+    raise AssertionError('signalled host process')
+""", scratch, args=[host.pid])
+            assert host.poll() is None
+        finally:
+            sandbox.kill_process_tree(host, grace_s=0.1)
+
+
+@macos
 def test_strict_profile_isolates_single_input_and_output_file(tmp_path, scratch):
     source = tmp_path / "input.rds"
     source.write_text("test bytes")
@@ -144,24 +162,20 @@ else:
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_kill_process_tree_reaps_background_child():
-    detached = True
     code = """
 import subprocess, sys
 child = subprocess.Popen(
     [sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); time.sleep(30)"],
-    stdout=subprocess.PIPE, text=True, start_new_session=sys.argv[1] == "True",
+    stdout=subprocess.PIPE, text=True, start_new_session=True,
 )
 assert child.stdout.readline().strip() == "ready"
 print(child.pid, flush=True)
-if sys.argv[1] == "True":
-    child.wait()
+child.wait()
 """
-    with subprocess.Popen([sys.executable, "-c", code, str(detached)], stdout=subprocess.PIPE,
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE,
                           text=True, start_new_session=True) as parent:
         pid = int(parent.stdout.readline())
         try:
-            if not detached:
-                parent.wait(timeout=5)
             sandbox.kill_process_tree(parent, grace_s=0.1)
             assert all(child != pid for child, _, _ in sandbox._processes())
         finally:

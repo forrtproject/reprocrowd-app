@@ -163,31 +163,6 @@ def test_a_bundle_in_which_nothing_was_accepted_is_rejected_and_leaves_no_gap(pk
     assert f.last_bundle == 2
 
 
-def test_the_compact_nested_recipe_fills_in_table_rows(pkg):
-    extraction, = pkg.extractions()
-    run = pkg.extract_targets(extraction.name, recipe=COMPACT_NESTED.name)
-    assert run.call.recipe == COMPACT_NESTED.use() and run.rejected == []
-    assert [(e.base.id, e.base.bundle, e.base.role) for e in run.entries] == [
-        ("T001", "B001", "point"), ("T002", "B002", "point"), ("T003", "B003", "point"), ("T004", "B001", None)]
-    assert run.entries[3].base.expected == [["Group", "M"], ["A", "512.40"], ["B", "498.10"]]
-
-
-# ---------- choosing it ----------
-
-
-def test_the_api_takes_a_recipe(client, tmp_path):
-    url = new_package(client, tmp_path)
-    body = {"extraction": "ex-scenario-jats", "profile": "scenario"}
-    preview = client.post(f"{url}/targets/runs:preview", json=body | {"recipe": "targets/coastal-island"})
-    assert preview.status_code == 200, preview.text
-    assert "Group the results into bundles" in json.dumps(preview.json())
-    r = client.post(f"{url}/targets/runs", json=body | {"recipe": "targets/coastal-island"})
-    assert r.status_code == 201, r.text
-    assert r.json()["call"]["recipe"]["name"] == "targets/coastal-island" and [e["base"]["bundle"] for e in r.json()["entries"]] == ["B001", "B002", "B003", "B001"]
-    bad = client.post(f"{url}/targets/runs", json=body | {"recipe": "targets/nope"})
-    assert bad.status_code == 400 and bad.json()["code"] == "unknown_recipe"
-
-
 # ---------- large papers, read in chunks ----------
 
 

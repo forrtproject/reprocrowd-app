@@ -200,3 +200,23 @@ def test_images_and_selected_targets(pkg_a, vision, monkeypatch):
     result = figure_check.compare(pkg_a, profile="vision", only=targets)
     assert [item.target for item in result.figures] == targets and not result.skipped
     assert sizes[:2] == [(2000, 80), (10, 5)] and max(sizes[2]) <= 2000
+
+
+def test_a_failed_read_never_replaces_the_saved_results(pkg_a, vision, monkeypatch):
+    record(pkg_a, "png", "png")
+    figure_check.compare(pkg_a, profile="vision", only=["T001"])
+    saved = pkg_a.path(figure_check.FILE).read_bytes()
+
+    real = Path.read_bytes
+
+    def unreadable(path):
+        if path.name == "comparison.json" and path.parent.name == "figures":
+            raise PermissionError(13, "locked")
+        return real(path)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_bytes", unreadable)
+        for read in (figure_check.load, lambda pkg: figure_check.compare(pkg, profile="vision")):
+            with pytest.raises(ApiError, match="could not be read"):
+                read(pkg_a)
+    assert pkg_a.path(figure_check.FILE).read_bytes() == saved

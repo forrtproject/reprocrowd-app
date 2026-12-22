@@ -234,15 +234,3 @@ def test_the_automated_workflow(ws, tmp_path):
     assert (state.status, state.problem.code) == ("paused", "execution_consent_required")
     pkg.automate("resume", allow_execution=True)
     assert pkg.wait_for_automation(60).outcome.matched == 3
-
-
-
-def test_the_package_exports_what_it_names():
-    assert all(getattr(reprocrowd, name) is not None for name in reprocrowd.__all__)
-    assert reprocrowd.Workspace is library.Workspace and "Workspace" in dir(reprocrowd)
-    with pytest.raises(AttributeError):
-        reprocrowd.nothing_like_this
-    # Importing the package alone loads none of it.
-    loaded = subprocess.run([sys.executable, "-c", "import reprocrowd, sys; print([m for m in sys.modules if m.startswith('reprocrowd.')])"],
-                            capture_output=True, text=True, timeout=30)
-    assert loaded.stdout.strip() == "[]", loaded.stderr

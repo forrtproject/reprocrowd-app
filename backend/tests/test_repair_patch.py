@@ -274,13 +274,11 @@ def test_without_the_inputs_or_a_locator_nothing_is_uploaded(gh, confined, publi
     assert len([j for j in jobs.list_jobs(pkg) if j.type == "run"]) == runs
 
 
-def test_a_repair_that_repeats_an_original_line_is_published_only_if_allowed(confined, pkg_a, tmp_path):
-    redistribution, status = "restricted", 409
+def test_a_repair_that_repeats_an_original_line_is_refused_when_restricted(confined, pkg_a, tmp_path):
     url, names = configure(confined, pkg_a, tmp_path, {"a.py": A}, targets=[target(42)],
                            mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"})],
                            entrypoints=[entry(path="a.py", runner="python_script")],
-                           source_bundle={"source_url": "https://example.org/d", "license_info": {"redistribution_allowed": redistribution}})
-    rep = confined, url + "/repairs", names, pkg_a
+                           source_bundle={"source_url": "https://example.org/d", "license_info": {"redistribution_allowed": "restricted"}})
     moved = {"start_line": 3, "end_line": 3, "expected_lines": ["secret_model_value = 2"],
              "replacement_lines": ["secret_model_value = 2", "keep_this_context_line = 1"]}
     approve(confined, url, confined.post(url + "/repairs", json={"target_file": "inputs/proj/a.py", "category": "bugfix", "rationale": "moved",
@@ -288,9 +286,8 @@ def test_a_repair_that_repeats_an_original_line_is_published_only_if_allowed(con
     run_job(confined, pkg_a, url, runs=2)
     report(confined, url)
     r = confined.put(url + "/archive")
-    assert r.status_code == status, r.text
-    if status == 409:
-        assert r.json()["code"] == "repair_patch_unavailable" and "P01" in r.json()["detail"]
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "repair_patch_unavailable" and "P01" in r.json()["detail"]
 
 
 def test_a_patch_that_doesn_t_replay_or_match_what_the_run_staged_is_never_archived(confined, pkg_a, tmp_path):

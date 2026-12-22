@@ -344,6 +344,36 @@ def test_an_edit_between_request_and_preparation_stops_the_run(portable, pkg_a, 
     assert not pkg_a.path("outputs/results.json").exists()
 
 
+def test_a_run_cancelled_while_preparing_keeps_the_last_outputs(portable, pkg_a, tmp_path, monkeypatch):
+    """#130: the previous results go only once the new run starts; cancelling during preparation leaves a valid package."""
+    import threading
+
+    from reprocrowd.package import Registry
+    from reprocrowd.validation import validate_package
+
+    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "open('res.csv', 'w').write('n\\n42\\n')\n"})
+    assert run_job(portable, pkg_a, url)["status"] == "succeeded"
+    before = pkg_a.path("outputs/results.json").read_bytes()
+    preparing, release, real = threading.Event(), threading.Event(), jobs.start_custom
+
+    def slow(pkg, *, prepare, **kwargs):
+        def late():
+            prepare()
+            preparing.set()
+            release.wait(10)
+        return real(pkg, prepare=late, **kwargs)
+
+    monkeypatch.setattr(jobs, "start_custom", slow)
+    jid = start(portable, url)
+    assert preparing.wait(30)
+    try:
+        assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
+    finally:
+        release.set()
+    assert wait(portable, pkg_a.id, jid)["status"] == "cancelled"
+    assert pkg_a.path("outputs/results.json").read_bytes() == before and validate_package(Registry().get(pkg_a.id)).valid
+
+
 def test_parallel_repeats_overlap_and_preserve_log_order(portable, pkg_a, tmp_path):
     """Repeat 1 and Repeat 2 overlap concurrently in independent scratch workspaces and write ordered, non-interleaved sections to stdout.log."""
     code = """

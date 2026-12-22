@@ -817,3 +817,62 @@ def test_doi_search_is_cached_and_reports_the_rate_limit(client, pkg, gh):
     assert gh.calls["search"] == 2 and reads() == 1  # the releases are read once a minute for all papers
     gh.search_limited = True
     problem(client.get("/v1/github-pilots/records", params={"doi": "10.1000/b"}), 429, "github_rate_limited")
+
+
+def test_resuming_from_another_github_account_is_refused_before_writing(client, pkg, gh):
+    """The run's comment names the first account's fork and is never rewritten, so another login can't resume it."""
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    assert client.post(P + "/pilots", json=body()).json()["files_repo"] == FORK
+    gh.tokens[TOKEN] = "bob"
+    writes = list(gh.writes)
+    err = problem(client.post(P + "/pilots", json=body()), 409, "pilot_other_login")
+    assert err["files_repo"] == FORK and gh.writes == writes and "bob/reprocrowd-pilots" not in gh.repos
+    gh.tokens[TOKEN] = USER
+    assert client.post(P + "/pilots", json=body()).status_code == 200
+
+
+def test_private_repository_is_refused_before_writing(client, pkg, gh):
+    ready_published(client, pkg)
+    gh.private = True
+    err = problem(client.post(f"/v1/packages/{pkg}/pilots", json=body()), 403, "github_forbidden")
+    assert "public" in err["detail"] and gh.writes == []
+
+
+def test_assets_without_a_digest_are_not_accepted(client, pkg, gh):
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    gh.digests = False
+    problem(client.post(P + "/pilots", json=body()), 409, "pilot_release_mismatch")
+    assert all(r["draft"] for r in gh.releases[FORK])  # never published unverified
+
+
+def test_archive_from_before_paper_access_is_refused_for_every_submission(client, pkg, gh):
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.manifest import ArchiveInfo
+
+    P = f"/v1/packages/{pkg}"
+    ready_published(client, pkg)
+    with Registry().get(pkg).edit() as m:
+        m.reprocrowd.archive = ArchiveInfo.model_validate(m.reprocrowd.archive.model_dump(
+            exclude={"paper_access", "pdf_status", "source_manifest_sha256", "annotated_passages"}))
+    problem(client.get(P + "/archive"), 409, "archive_stale")
+    for url in ("/deposits:preview", "/pilots:preview", "/submissions"):
+        err = problem(client.post(P + url, json={}), 409, "archive_stale")
+        assert "paper access policy" in err["detail"], url
+    assert gh.writes == []
+
+
+def test_exported_licence_schema_states_the_same_rule():
+    import jsonschema
+    from reprocrowd.schemas import json_schema
+    schema = json_schema("licenses")
+    good = {"policy": "reprocrowd-licensing/1", "rules": {}, "files": [
+        {"path": "inputs/data.csv", "kind": "input", "rights": "third-party", "license": None},
+        {"path": "analysis.py", "kind": "script", "rights": "ours", "license": "MIT"}]}
+    jsonschema.validate(good, schema)
+    for bad in ({"path": "inputs/data.csv", "kind": "input", "rights": "third-party", "license": "CC-BY-4.0"},
+                {"path": "analysis.py", "kind": "script", "rights": "ours", "license": None},
+                {"path": "analysis.py", "kind": "script", "rights": "ours"}):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(good | {"files": [bad]}, schema)

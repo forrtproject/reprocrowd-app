@@ -201,37 +201,20 @@ def test_unattended_setup_recovers_the_missing_producer(confined, pkg_a, tmp_pat
 
 
 def test_unavailable_preparation_uses_supplied_data_and_counts_failure(confined, pkg_a, tmp_path, monkeypatch):
-    reason = "failed"
     # A broken producer leaves a plausible, but unusable, partial file in its workspace.
-    tree = {"a.py": ANALYSIS, "z.py": PREP + "raise RuntimeError('incomplete')\n", "clean.csv": SWAPPED}
-    if reason != "missing":
-        tree["raw.csv"] = RAW
+    tree = {"a.py": ANALYSIS, "z.py": PREP + "raise RuntimeError('incomplete')\n", "clean.csv": SWAPPED, "raw.csv": RAW}
     url, _ = configure(confined, pkg_a, tmp_path, tree, targets=[target("9")],
                        entrypoints=[py(), py("z.py", id="E02")], mappings=[cell()])
     before = pkg_a.read_json("original_code.json")
-    assert bool(before["quarantine_preexisting"]) == (reason != "missing")
-    if reason == "timeout":
-        run = original_code_run._run_step
-
-        def timeout(ctx, cmd, argv, env, log_path, scratch):
-            if log_path.name.endswith("_E02.log"):
-                log_path.parent.mkdir(parents=True, exist_ok=True)
-                log_path.write_text("Starting preparation")
-                return 1, "timeout"
-            return run(ctx, cmd, argv, env, log_path, scratch)
-
-        monkeypatch.setattr(original_code_run, "_run_step", timeout)
-    # Exercise both the full setup budget and an assistant with no further changes.
-    change = 's["entrypoints"][1]["args"].append("retry")' if reason == "failed" else ""
-    state = automate(confined, url, monkeypatch, change)
+    assert before["quarantine_preexisting"]
+    state = automate(confined, url, monkeypatch, 's["entrypoints"][1]["args"].append("retry")')
     assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
     spec = pkg_a.read_json("original_code.json")
     assert not spec["quarantine_preexisting"] and spec["mappings"][0]["uses_shipped_intermediate"]
     jobs = [j for j in confined.get(url + "/jobs").json() if j["type"] == "run"]
-    assert len(jobs) == {"missing": 1, "failed": 5, "unchanged": 2, "timeout": 2}[reason]
-    if reason != "missing":
-        assert jobs[0]["status"] == "failed"
-        assert spec["preparation"]["E02"]["failed_run"] == jobs[-2]["id"]
+    assert len(jobs) == 5
+    assert jobs[0]["status"] == "failed"
+    assert spec["preparation"]["E02"]["failed_run"] == jobs[-2]["id"]
     assert "clean.csv" in jobs[-1]["result"]["staged_sha256"]
     runs = pkg_a.read_json(jobs[-1]["result"]["attempt_file"])["runs"]
     assert len(runs) == 2
@@ -241,7 +224,7 @@ def test_unavailable_preparation_uses_supplied_data_and_counts_failure(confined,
     assert verdict["claims"][0]["status"] == "verified" and verdict["package_status"] == "partial_reproduction"
     html = pkg_a.path("report.html").read_text(encoding="utf-8")
     assert "Starts from the authors’ processed data." in html
-    assert ("preparation script was missing" if reason == "missing" else "The preparation script failed.") in html
+    assert "The preparation script failed." in html
 
 
 def test_retry_with_partial_supplied_files_skips_consumer(confined, pkg_a, tmp_path, monkeypatch):

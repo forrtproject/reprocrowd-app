@@ -39,6 +39,22 @@ def test_claude_isolate_argv_blocks_user_customizations_and_session_persistence(
     assert "--safe-mode" in interactive and "--no-session-persistence" not in interactive
 
 
+def test_no_model_process_can_consult_the_users_advisor_model(tmp_path, monkeypatch):
+    """--safe-mode keeps the advisorModel of the user's settings: a second model that costs a minute per job and is in no record."""
+    from reprocrowd import config, jobs
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "0")
+    script = tmp_path / "claude"
+    script.write_text(f"#!{sys.executable}\nimport os, sys\nsys.stdin.read()\nprint(os.environ.get('CLAUDE_CODE_DISABLE_ADVISOR_TOOL'))\n")
+    script.chmod(0o755)
+    if os.name == "nt":  # which runs no script by its first line
+        source, script = script, tmp_path / "claude.cmd"
+        script.write_text(f'@"{sys.executable}" "{source}" %*\n', encoding="utf-8")
+    profile = config.LlmProfile(argv=[str(script), "-p", "--model", "{model}", "--effort", "{effort}"], model="m", effort="low")
+    with config.using(config.Settings(llm_default_profile="p", llm_profiles={"p": profile})):
+        call = llm.run_outside(tmp_path, "interpretation", "hello", profile_name=None, instructions="", template="default")
+    assert call.output.strip() == "1" and jobs.job_env()["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] == "1"
+
+
 def test_codex_isolate_argv_disables_project_docs_and_sets_approval_policy_never():
     argv = isolate_argv(["codex", "exec", "--json", "-m", "gpt-6.2-sol", "-s", "workspace-write"])
     assert ["-c", 'approval_policy="never"'] == argv[-4:-2]

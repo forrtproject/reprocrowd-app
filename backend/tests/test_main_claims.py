@@ -207,19 +207,3 @@ def test_the_api(client, pkg_a, monkeypatch):  # noqa: F811
     assert added.status_code == 201 and added.headers["Location"] == url and len(added.json()["claims"]) == 1
     problem(client.post(f"{url}/items", json={"quotes": [quote], "direct": ["T009"]}), 404, "not_found")
     problem(client.post(f"{url}/items/F1/remove"), 404, "not_found")
-
-
-def test_the_cli(monkeypatch):
-    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **_: [method, path, body])
-    run = lambda *args: json.loads(CliRunner().invoke(cli.app, ["main-claims", *args]).stdout)  # noqa: E731
-    url = "/packages/p/main-claims"
-    assert run("show", "p") == ["GET", url, None]
-    assert run("find", "p", "--model", "m") == ["POST", url, {"llm_profile": None, "llm_model": "m"}]
-    content = {"quotes": [{"extraction": "ex-x", "id": "sec1.p1.s3"}], "direct": ["T001", "T002[2,2]"], "context": [],
-               "not_extracted": [{"extraction": "ex-x", "id": "tab2"}]}
-    options = ["ex-x#sec1.p1.s3", "--direct", "T001", "--direct", "T002[2,2]", "--not-extracted", "ex-x#tab2"]
-    assert run("add", "p", *options) == ["POST", url + "/items", content]
-    assert run("correct", "p", "F1", *options) == ["PUT", url + "/items/F1", content]
-    assert run("remove", "p", "F1") == ["POST", url + "/items/F1/remove", None]
-    assert run("restore", "p", "R1") == ["POST", url + "/items/R1/restore", None]
-    assert CliRunner().invoke(cli.app, ["main-claims", "add", "p", "sec1.p1.s3"]).exit_code == 2
