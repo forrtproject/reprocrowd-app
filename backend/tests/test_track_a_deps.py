@@ -410,7 +410,7 @@ def test_new_packages_ignore_the_folder(client, pkg_a):
     (pkg_a.root / ".git/info/exclude").write_text("mine\n")
     for _ in range(2):
         gitrepo.ensure(pkg_a)
-    assert (pkg_a.root / ".git/info/exclude").read_text().splitlines() == ["mine", "/.reprocrowd/"]
+    assert (pkg_a.root / ".git/info/exclude").read_text().splitlines() == ["mine", "/.reprocrowd/", "/llm-calls/"]
 
 
 def test_discovery_recognises_isolated_python_packages(client, pkg_a, tmp_path):

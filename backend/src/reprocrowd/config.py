@@ -59,15 +59,16 @@ class AgentProfile(BaseModel):
 # Claude Code's .claude/settings.json (hooks run commands), .mcp.json (MCP servers start without asking in -p mode)
 # and CLAUDE.md; Codex's AGENTS.md; OpenCode's AGENTS.md and CLAUDE.md (#91). For Claude Code, `--safe-mode`,
 # `--disable-slash-commands`, and `--no-session-persistence` (in print mode) also stop personal user customizations
-# (plugins, skills, hooks, CLAUDE.md, advisor models) from bloating context or adding extra model calls while keeping
-# OAuth sign-in, model selection, built-in tools, and permissions intact. They are added when a command is built, so
+# (plugins, skills, hooks, CLAUDE.md) from bloating context or adding extra model calls while keeping
+# OAuth sign-in, model selection, built-in tools, and permissions intact. The user's `advisorModel` survives all of these: it lets the
+# agent consult a second model, which takes a minute or more per job and is in no record, so ISOLATION_ENV switches it off. They are added when a command is built, so
 # configurations written before them get them too. Checked with Claude Code 2.1 and codex-cli 0.152. OpenCode
 # documents no switch for a project opencode.json; adopting a folder that has one warns about it.
 _ISOLATION_ARGS = {
     "claude": ["--setting-sources", "user", "--strict-mcp-config", "--safe-mode", "--disable-slash-commands"],
     "codex": ["-c", "project_doc_max_bytes=0"],
 }
-ISOLATION_ENV = {"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"}
+ISOLATION_ENV = {"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"}
 
 # Codex top-level options that consume the next argv token before any subcommand.
 _CODEX_VALUE_FLAGS = frozenset({
