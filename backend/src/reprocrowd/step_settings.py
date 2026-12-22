@@ -139,10 +139,10 @@ def assumptions_in(text: str, path: str) -> list[tuple[Assumption, list[str]]]:
 def _in_code(pkg: Package) -> list[tuple[Assumption, list[str]]]:
     out = []
     for r in [r for r in pkg.load().resources if r.reprocrowd.kind in ("script", "code")]:
-        if r.path.lower().endswith((".py", ".r", ".rmd", ".qmd", ".smk", ".do")) or r.path == "Snakefile":
+        if r.path.lower().endswith((".py", ".r", ".rmd", ".qmd", ".smk", ".do", ".ado")) or r.path == "Snakefile":
             try:
-                out += assumptions_in(pkg.path(r.path).read_text(encoding="utf-8"), r.path)
-            except (OSError, UnicodeDecodeError, ApiError):
+                out += assumptions_in(pkg.path(r.path).read_text(encoding="utf-8", errors="replace"), r.path)
+            except (OSError, ApiError):
                 continue
     return out
 
