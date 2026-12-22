@@ -15,11 +15,12 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from dataclasses import dataclass, field
+import hashlib
 import json
 from pathlib import Path
 from threading import Event
 import time
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ValidationError
 
@@ -57,6 +58,22 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class Shown:
+    """What one call's prompt shows of the document, as recorded with its run (``LlmRun.request["shown"]``)."""
+
+    passages: list[str]  # the ids it may cite, in the document's order
+    text: str
+    table_cells: bool  # False: tables appear with their caption only
+    selected_by: Literal["whole_document", "request"]  # who chose them: nobody, or the caller's scope
+    chunk: tuple[int, int] | None = None  # (number, of how many) when a paper was read in chunks
+
+    def record(self) -> dict[str, Any]:
+        out = {"selected_by": self.selected_by, "passages": self.passages, "sha256": f"sha256:{hashlib.sha256(self.text.encode()).hexdigest()}",
+               "characters": len(self.text), "table_cells": self.table_cells}
+        return out | ({"chunk": {"number": self.chunk[0], "of": self.chunk[1]}} if self.chunk else {})
+
+
+@dataclass(frozen=True)
 class ChunkExtracted:
     """One chunk of a parallel section-chunked extraction, with its exact scope and unmodified LLM call."""
 
@@ -64,6 +81,7 @@ class ChunkExtracted:
     call: LlmCall
     candidates: list[Candidate]
     bundles: list[Candidate] = field(default_factory=list)
+    shown: Shown | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +96,8 @@ class Extracted:
     scope: Scope = field(default_factory=Scope)
     #: Individual chunk results when parallel section chunking ran (empty for single-call extractions).
     chunks: tuple[ChunkExtracted, ...] = ()
+    #: What the call was shown of the document; for a paper read in chunks, what the first chunk was (``chunks`` has the others).
+    shown: Shown | None = None
 
     @property
     def chunk_calls(self) -> tuple[LlmCall, ...]:
@@ -219,6 +239,15 @@ def chunk_scopes(doc: Document, *, min_chars: int = CHUNK_MIN_CHARS, min_groups:
     return scopes if len(scopes) >= 2 else None
 
 
+def _document(recipe: Recipe, doc: Document, scope: Scope) -> tuple[str, set[str]]:
+    """The document as the recipe's prompt shows it, and the ids of the passages in it."""
+    return listing_with_ids(doc, scope, with_tables=_with_tables(recipe), exclude_backmatter=True)
+
+
+def _with_tables(recipe: Recipe) -> bool:
+    return bool(getattr(recipe.adapter, "WITH_TABLES", True))
+
+
 def prompt(recipe: Recipe, doc: Document, scope: Scope = Scope(), *, instructions: str = "", template: str | None = None,
            context: Mapping[str, str] | None = None) -> tuple[str, set[str]]:
     """The prompt, and the ids of the passages it shows: the only ones the answer may cite. ``template``: the caller's prompt in
@@ -228,8 +257,7 @@ def prompt(recipe: Recipe, doc: Document, scope: Scope = Scope(), *, instruction
     missing = [k for k in CONTEXT[recipe.task] if k not in context]
     if missing:
         raise invalid("request_invalid", f"a {recipe.task} prompt needs {', '.join(missing)}", {"missing": missing})
-    with_tables = bool(getattr(recipe.adapter, "WITH_TABLES", True))
-    document, supplied = listing_with_ids(doc, scope, with_tables=with_tables, exclude_backmatter=True)
+    document, supplied = _document(recipe, doc, scope)
     values = {
         "document": document,
         "schema": recipe.schema_text,
@@ -256,9 +284,14 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
 
 def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, scope: Scope = Scope(),
                     instructions: str = "", template: str | None = None, context: Mapping[str, str] | None = None,
-                    profile: str | None = None, model: str | None = None, cancel: Any = None, key_prefix: str = "") -> Extracted:
-    """One call. ``key_prefix`` goes before the bundle keys of its answer, which are unique in that answer only."""
+                    profile: str | None = None, model: str | None = None, cancel: Any = None, chunk: tuple[int, int] | None = None) -> Extracted:
+    """One call. ``chunk``: (number, of how many) when it reads one chunk of a paper; its number goes before the bundle keys of its
+    answer, which are unique in that answer only."""
+    key_prefix = _chunk_prefix(chunk[0]) if chunk else ""
     text, supplied = prompt(recipe, doc, scope, instructions=instructions, template=template, context=context)
+    index = doc.index()
+    shown = Shown([i for i in index if i in supplied], _document(recipe, doc, scope)[0], _with_tables(recipe),
+                  "whole_document" if chunk or scope.empty() else "request", chunk)
     shown_scope = effective_scope(doc, scope, exclude_backmatter=True, supplied=supplied)
     common = {"profile_name": profile, "instructions": instructions, "recipe": recipe.use(template), "schema": recipe.schema,
               "model": model, "cancel": cancel}
@@ -275,10 +308,10 @@ def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package 
         found = recipe.adapter(answer)
     except ValueError as e:
         raise llm.output_invalid(call, "schema", [str(e)])
-    index = doc.index()
     resolve_tables = bool(getattr(recipe.adapter, "RESOLVE_TABLE_ROWS", False))
     if found.bundles is None:
-        return Extracted(recipe, call, answer, [_candidate(recipe.task, raw, name, index, supplied, resolve_tables=resolve_tables) for raw in found.items], scope=shown_scope)
+        return Extracted(recipe, call, answer, [_candidate(recipe.task, raw, name, index, supplied, resolve_tables=resolve_tables) for raw in found.items],
+                         scope=shown_scope, shown=shown)
     if key_prefix:
         found = Converted([_prefixed(raw, key_prefix, "bundle") for raw in found.items],
                           [_prefixed(raw, key_prefix, "key", "parent") for raw in found.bundles])
@@ -294,7 +327,7 @@ def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package 
             elif c.item.bundle not in by_key:
                 c.errors.append(f"bundle: no bundle {c.item.bundle!r} in the answer")
         items.append(c)
-    return Extracted(recipe, call, answer, items, bundles, scope=shown_scope)
+    return Extracted(recipe, call, answer, items, bundles, scope=shown_scope, shown=shown)
 
 
 def _chunk_prefix(number: int) -> str:
@@ -393,7 +426,7 @@ def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scop
     def run_chunk(idx: int, chunk_scope: Scope) -> tuple[int, Extracted]:
         return idx, _extract_single(recipe, doc, name, calls=calls, scope=chunk_scope, instructions=instructions,
                                     template=None, context=context, profile=profile, model=model, cancel=combined,
-                                    key_prefix=_chunk_prefix(idx + 1))
+                                    chunk=(idx + 1, len(scopes)))
 
     with ThreadPoolExecutor(max_workers=min(CHUNK_MAX_WORKERS, len(scopes))) as pool:
         futures = {pool.submit(copy_context().run, run_chunk, i, sc): i for i, sc in enumerate(scopes)}
@@ -456,12 +489,13 @@ def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scop
             call=res.call,
             candidates=kept_by_chunk[chunk_idx] + rejected_by_chunk[chunk_idx],
             bundles=_without_emptied(res, kept_by_chunk[chunk_idx] + rejected_by_chunk[chunk_idx], dropped_by_chunk[chunk_idx]),
+            shown=res.shown,
         )
         for chunk_idx, res in enumerate(completed)
     )
     bundles = [c for ch in chunks for c in ch.bundles]
     answer = _joined([res.answer for res in completed]) if bundles else {"targets": [c.raw for c in merged]}
-    return Extracted(recipe, completed[0].call, answer, merged, bundles, chunks=chunks)
+    return Extracted(recipe, completed[0].call, answer, merged, bundles, chunks=chunks, shown=completed[0].shown)
 
 
 def _resolve_table_rows(raw: Any, index: Mapping[str, tuple[str, object]]) -> Any:
