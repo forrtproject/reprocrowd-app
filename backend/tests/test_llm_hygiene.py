@@ -38,6 +38,45 @@ def test_claude_isolate_argv_blocks_user_customizations_and_session_persistence(
     assert "--safe-mode" in interactive and "--no-session-persistence" not in interactive
 
 
+def test_codex_isolate_argv_disables_project_docs_and_sets_approval_policy_never():
+    argv = isolate_argv(["codex", "exec", "--json", "-m", "gpt-6.2-sol", "-s", "workspace-write"])
+    assert ["-c", 'approval_policy="never"'] == argv[-4:-2]
+    assert ["-c", "project_doc_max_bytes=0"] == argv[-2:]
+
+    # Leading global options before exec (or alias e) still inject approval_policy="never".
+    global_exec = isolate_argv(["codex", "--disable", "apps", "-c", "foo=1", "exec", "--json"])
+    assert ["-c", 'approval_policy="never"'] == global_exec[-4:-2]
+    global_alias = isolate_argv(["codex", "--search", "e", "--json"])
+    assert ["-c", 'approval_policy="never"'] == global_alias[-4:-2]
+
+    # Explicit non-never approval settings (separate and attached) are preserved without injecting a conflicting never.
+    for explicit in (
+        ["codex", "exec", "-c", 'approval_policy="on-request"'],
+        ["codex", "exec", "--config", 'approval_policy="on-request"'],
+        ["codex", "exec", '--config=approval_policy="on-request"'],
+        ["codex", "exec", '-capproval_policy="on-request"'],
+        ["codex", "exec", "-a", "on-request"],
+        ["codex", "exec", "-a=on-request"],
+        ["codex", "exec", "--ask-for-approval", "on-request"],
+        ["codex", "exec", "--ask-for-approval=on-request"],
+        ["codex", "--approve-for-me", "exec", "--json"],
+    ):
+        res = isolate_argv(explicit)
+        assert res[:len(explicit)] == explicit
+        assert 'approval_policy="never"' not in res
+        assert res[-2:] == ["-c", "project_doc_max_bytes=0"]
+
+    # Attached project_doc_max_bytes is not duplicated either.
+    attached_doc = isolate_argv(["codex", "exec", "--config=project_doc_max_bytes=1024"])
+    assert attached_doc.count("project_doc_max_bytes=0") == 0
+
+    # Non-exec subcommands (with or without leading global options) do not receive approval_policy="never".
+    for non_exec in (["codex", "review"], ["codex", "--disable", "apps", "review"]):
+        res = isolate_argv(non_exec)
+        assert not any("approval_policy" in a for a in res)
+        assert res[-2:] == ["-c", "project_doc_max_bytes=0"]
+
+
 def test_text_only_llm_calls_disable_tools_for_claude_and_codex(monkeypatch):
     for name in ("claude", "codex"):
         monkeypatch.setitem(settings().llm_profiles, name, _default_profiles()[name])

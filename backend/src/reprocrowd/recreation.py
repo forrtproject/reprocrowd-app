@@ -28,16 +28,21 @@ _PRIVATE = (".git", "archive", "jobs", "llm-calls")
 # Antigravity's agy keeps its settings and conversations under ~/.gemini (shared with Google's other CLIs).
 AGY_STATE = [".gemini"]
 # CLIs whose desktop sign-in lives in the system keyring (Secret Service over
-# the session D-Bus, macOS Keychain), which the sandbox does not expose. They
-# work inside it only with an API key from the environment.
+# the session D-Bus on Linux, macOS Keychain), which the sandbox does not expose
+# unless explicitly listed in MACOS_KEYCHAIN_LOGIN below. Otherwise they work
+# inside the sandbox only with an API key from the environment.
 KEYRING_LOGIN = {"agy": ("Antigravity", "GEMINI_API_KEY")}
-# Claude Code keeps its macOS sign-in in the login keychain (its Linux sign-in is a
-# file under ~/.claude). sandbox-exec denies reads of the home folder, so the
-# keychain file must be readable for the CLI to sign in. The keychain API still
-# enforces per-item permissions, but the networked CLI and its children can read
-# and copy the encrypted file itself: a residual risk to host credentials, outside
-# Track B's package-isolation guarantee.
-MACOS_KEYCHAIN_LOGIN = {"claude": ["Library/Keychains/login.keychain-db"]}
+# Claude Code and Antigravity keep their macOS sign-ins in the login keychain
+# (Claude Code's Linux sign-in is under ~/.claude; Antigravity's uses Secret
+# Service over D-Bus on Linux). sandbox-exec denies reads of the home folder,
+# so the keychain file must be readable for these CLIs to sign in on macOS.
+# The keychain API still enforces per-item permissions, but the networked CLI
+# and its children can read and copy the encrypted file itself: a residual risk
+# to host credentials, outside Track B's package-isolation guarantee.
+MACOS_KEYCHAIN_LOGIN = {
+    "claude": ["Library/Keychains/login.keychain-db"],
+    "agy": ["Library/Keychains/login.keychain-db"],
+}
 
 
 def author_code(r: Resource) -> bool:
@@ -75,11 +80,13 @@ class Access:
         """Refuse a model CLI that cannot sign in inside this sandbox, before anything is recorded."""
         if self.backend not in ("macos_sandbox_exec", "linux_bwrap"):
             return
+        if self.backend == "macos_sandbox_exec" and childenv.cli_name(argv) in MACOS_KEYCHAIN_LOGIN:
+            return
         entry = KEYRING_LOGIN.get(Path(argv[0]).stem.lower()) if argv else None
         if entry and not {**os.environ, **(env or {})}.get(entry[1]):
             name, key = entry
-            raise conflict("isolation_unavailable", f"{name} keeps its sign-in in the system keyring, which Track B's sandbox does not "
-                           f"expose. Set {key} to use it in Track B, or choose another profile.")
+            raise conflict("isolation_unavailable", f"{name} keeps its sign-in in the system keyring, which the OS sandbox does not "
+                           f"expose. Set {key} to use it in the sandbox, or choose another profile.")
 
     def wrap(self, argv: list[str], *, scratch: Path | None = None, libraries: tuple[Path, ...] = (),
              logs: tuple[Path, ...] = (), readonly: tuple[Path, ...] = (), root: Path | None = None) -> list[str]:
@@ -97,6 +104,7 @@ class Access:
         # An analysis gets a disposable home and no provider credentials. Model
         # CLIs need their own login, caches and network to deliver the request.
         adapter_dir = None
+        pkg_parent = None
         state = []
         keychain = []
         if scratch is None:
@@ -108,8 +116,11 @@ class Access:
                 "agy": AGY_STATE,
             }
             state = [home / name for name in locations.get(cli, [])]
-            keychain = [home / name for name in MACOS_KEYCHAIN_LOGIN.get(childenv.cli_name(argv), [])]  # not claude.py
-            runtime.extend([Path(__file__).resolve().parent, home / ".local/share/uv/python"])
+            keychain = [home / name for name in MACOS_KEYCHAIN_LOGIN.get(childenv.cli_name(argv), [])]  # not claude.py / agy.py
+            pkg_dir = Path(__file__).resolve().parent
+            if not home.is_relative_to(pkg_dir.parent):
+                pkg_parent = pkg_dir.parent
+            runtime.extend([pkg_dir, home / ".local/share/uv/python"])
             # A configured interpreter may launch a provider adapter by absolute
             # path. Only sibling Python modules need their contents exposed.
             if len(argv) > 1 and Path(argv[1]).is_absolute() and argv[1].endswith(".py"):
@@ -131,6 +142,10 @@ class Access:
                 rules.append(f"(allow file-read-data (subpath {json.dumps(str(p), ensure_ascii=False)}))")
             for p in keychain:
                 rules.append(f"(allow file-read-data (literal {json.dumps(str(p), ensure_ascii=False)}))")
+            if pkg_parent is not None:
+                # Editable installs import reprocrowd from a source tree under $HOME (e.g. mcp_files under -I).
+                # A literal allows listing only that parent folder so Python's importer finds the package directory.
+                rules.append(f"(allow file-read-data (literal {json.dumps(str(pkg_parent), ensure_ascii=False)}))")
             if adapter_dir is not None:
                 # Python lists this directory to discover imports. A literal allows
                 # listing only, and the package masks below still take precedence.
