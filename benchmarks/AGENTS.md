@@ -49,10 +49,12 @@ The script must:
 
 - **Ask for live calls explicitly.** Without `--live` it makes no model calls and says what it would run. Agents need a person's authorisation for each live evaluation. It never runs in CI, and no test imports it.
 - **Stop at a limit.** It requires a maximum spend, or a maximum number of calls for subscription sign-ins, and counts earlier attempts towards it when it resumes. Follow the billing safeguards in ["Live provider checks"](../docs/contracts.md#live-provider-checks-explicit-never-in-ci).
-- **Resume.** Running the same command again reuses finished work only if its inputs, settings and versions are the same.
+- **Resume.** Running the same command again reuses finished work only if its inputs, settings and versions are the same. Try this once without `--live` before the first live run.
 - **Record versions:** the app commit (refuse uncommitted changes), the script's own commit, provider CLI versions, models, effort, recipe codenames, and the SHA-256 of each input and answer key.
 - **Report everything.** Failed, excluded and unfinished cases appear in the results, with the spread between repeats. It never drops or retries a case silently.
 - **Write outside Git,** to a folder given as an argument or to `test-output/`.
+
+While it runs, leave its checkout alone, because the script reads the app's code from there. Edit and switch branches in another worktree.
 
 Fix the metrics and exclusion rules before the first live run: commit the script first, run it from that commit, and add the write-up in a later commit. The write-up copies the script's table unchanged. Neither the script nor any check reads the write-up, because [docs are never an input](../AGENTS.md#what-not-to-break).
 
