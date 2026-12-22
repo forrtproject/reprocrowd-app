@@ -605,12 +605,17 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .cur-reader > .card-head { position: sticky; top: -10px; z-index: 4; background: var(--panel); padding: 8px 0 4px; margin-top: -8px; }
 .card-head .seg { margin-left: 8px; }
 .al-host { position: relative; margin-top: 6px; }
-.al-grid { display: grid; grid-template-columns: minmax(0, 1fr) 40px minmax(300px, 380px); position: relative; }
+.al-grid { display: grid; grid-template-columns: minmax(0, 1fr) 96px minmax(300px, 380px); position: relative; }
 .al-text { min-width: 0; padding: 0 6px 48px 0; }
 .al-text article.reader { max-width: 780px; margin: 0 0 0 auto; }
 .al-gutter { position: relative; }
 .al-lines { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
 .al-lines path { fill: none; stroke: var(--kind); stroke-width: 2; }
+.al-chip { position: absolute; left: 0; height: 18px; padding: 0 5px; border: 1px solid color-mix(in srgb, var(--kind) 55%, transparent); border-left: 3px solid var(--kind); border-radius: 4px; background: var(--panel); color: var(--ink); font: 600 11px/16px var(--mono); white-space: nowrap; max-width: 88px; overflow: hidden; text-overflow: ellipsis; }
+.al-chip:hover { background: color-mix(in srgb, var(--kind) 14%, var(--panel)); }
+.al-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.al-chip.current { background: color-mix(in srgb, var(--kind) 26%, var(--panel)); border-color: var(--kind); }
+.al-chip.off { border-style: dotted; border-left-width: 1px; color: var(--muted); }
 .al-side { position: relative; min-width: 0; }
 .al-cards { position: relative; }
 .al-cards > .al-card { position: absolute; left: 0; right: 0; }
@@ -634,7 +639,7 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-text .ref, .al-text .hot, .al-text .cur { background: color-mix(in srgb, var(--kind, var(--accent)) var(--tint), transparent); }
 .al-text .ref { --tint: 11%; } .al-text .hot { --tint: 22%; } .al-text .cur { --tint: 32%; }
 .al-text span.sent { transition: background-color .15s; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-.al-text span.sent.ref { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--kind) 60%, transparent); text-underline-offset: 3px; }
+.al-text span.sent.ref { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--kind) 45%, transparent); text-underline-offset: 3px; }
 .al-text span.sent.ref-off { text-decoration: underline dotted; text-decoration-color: var(--muted); text-underline-offset: 3px; }
 .al-text p.ref, .al-text figure.ref, .al-text h2.ref, .al-text h3.ref, .al-text h4.ref, .al-text h5.ref { box-shadow: -8px 0 0 -5px var(--kind); }
 .al-text figure.ref { border-left-color: var(--kind); }

@@ -137,9 +137,18 @@ assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M
   }
 }
 
+// Reader view: chips for the passages.
+{
+  const { byPassage, chipNext, chipText } = await load('src/renderer/repro/passages.ts');
+  assert.deepEqual([...byPassage([{ id: 'A', passages: ['p', 'q', 'p'] }, { id: 'B', passages: ['p'] }])], [['p', ['A', 'B']], ['q', ['A']]]);
+  assert.deepEqual([chipText(['A'], null), chipText(['A', 'B', 'C'], null), chipText(['A', 'B', 'C'], 'B')], ['A', 'A +2', 'B +2']);
+  assert.deepEqual([null, 'A', 'B', 'elsewhere'].map((active) => chipNext(['A', 'B'], active)), ['A', 'B', 'A', 'A']);
+}
+
 // Reader view: the active card stays level with its passage; the cards before it stack upward, not pushing it down.
 {
   const { cardTops, commonest } = await load('src/renderer/repro/aligned.ts');
+  assert.deepEqual(cardTops([{ anchor: 5, height: 18 }, { anchor: 5, height: 18 }], 0, -1, 2), [5, 25]); // chips, closer together
   assert.equal(commonest(['table', 'number', 'number']), 'number');
   assert.equal(commonest(['table', 'number']), 'table');
   const many = [0, 1, 2, 3].map(() => ({ anchor: 300, height: 50 })); // four comments on one sentence
