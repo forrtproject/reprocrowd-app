@@ -1109,17 +1109,24 @@ _SEARCHES = {"link_same_results": automation.same_results, "find_step_settings":
              "find_main_claims": automation.main_claims}
 
 
+def _mock_searches(monkeypatch) -> dict[str, Mock]:
+    monkeypatch.setattr(automation.main_claims, "keep", Mock())
+    mocks = {name: Mock() for name in _SEARCHES}
+    for name, module in _SEARCHES.items():
+        monkeypatch.setattr(module, "search" if name == "find_main_claims" else "find", mocks[name])
+    return mocks
+
+
 @pytest.mark.parametrize("off", [None, *_SEARCHES])
 def test_optional_searches_run_unless_switched_off(client, tmp_path, monkeypatch, off):
-    for module in _SEARCHES.values():
-        monkeypatch.setattr(module, "find", Mock())
+    mocks = _mock_searches(monkeypatch)
     url = new_package(client, tmp_path)
     post(client, url, action="start", allow_execution=True, **({off: False} if off else {}))
     state = settle(client, url)
     assert state["status"] == "completed", state
-    for name, module in _SEARCHES.items():
+    for name, mock in mocks.items():
         assert state["options"][name] is (name != off)
-        assert module.find.call_count == (0 if name == off else 1)
+        assert mock.call_count == (0 if name == off else 1)
 
 
 @pytest.mark.parametrize("mode", ["full", "review_targets"])
@@ -1165,12 +1172,11 @@ def test_targets_edited_in_the_review_are_searched_for_same_results_again(client
 
 
 def test_a_computational_pass_searches_only_for_the_main_claims(client, tmp_path, sandboxed, monkeypatch):
-    for module in _SEARCHES.values():
-        monkeypatch.setattr(module, "find", Mock())
+    mocks = _mock_searches(monkeypatch)
     url, _ = original(client, tmp_path)
     post(client, url, action="start", allow_execution=True)
     assert settle(client, url)["status"] == "completed"
-    assert {name: module.find.call_count for name, module in _SEARCHES.items()} == {
+    assert {name: mock.call_count for name, mock in mocks.items()} == {
         "link_same_results": 0, "find_step_settings": 0, "find_main_claims": 1}
 
 

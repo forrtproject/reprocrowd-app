@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
 from contextvars import copy_context
 from typing import Callable, Literal
 
@@ -32,6 +32,7 @@ from .schemas.common import now
 from .schemas.comparison import CompareSettings
 from .schemas.curation import Target
 from .schemas.jobs import InstallDepsResult, Job, OriginalCodeAssistResult, RunResult, UnavailableDependency
+from .schemas.main_claims import MainClaimsRun
 from .schemas.original_code import COMPOUND_KINDS, OriginalCodeSpec
 
 log = logging.getLogger("reprocrowd.automation")
@@ -232,6 +233,8 @@ def stop_all() -> None:
     for p in passes:
         with p.phase_lock:
             pass
+        if (claims := p.claims) is not None:
+            wait([claims], timeout=5)  # its call ends as soon as it sees the cancellation
 
 
 def _dump(state: AutomationState | None) -> dict | None:
@@ -253,6 +256,7 @@ class _Pass:
         self.cancelled = threading.Event()
         self.interrupted = False
         self.phase_lock = threading.Lock()
+        self.claims: Future[MainClaimsRun] | None = None  # the search for the main claims, running beside the other steps
 
     def stage(self, stage: Stage, job: str | None = None) -> None:
         with _lock:
@@ -290,6 +294,12 @@ class _Pass:
             self.state.status = "failed"
             self.state.problem = AutomationProblem(code="internal_error", detail=f"{type(e).__name__}: {e}")
         finally:
+            try:
+                self.keep_main_claims()  # also of a pass that stops early: they were paid for
+            except ApiError:
+                pass  # cancelled, as the pass is
+            except Exception:  # never leave a record that says running
+                log.exception("the main claims of %s were not kept", self.pkg.id)
             with _lock:
                 if self.state.status != "completed" and self.interrupted:
                     self.state.status = "interrupted"
@@ -392,21 +402,44 @@ class _Pass:
                 self.state.warnings.append(f"The numbers that report the same result were not linked: {e.message}")
         self.check_cancel()
 
-    def main_claims(self) -> None:
-        """Find the paper's main claims, once, when the targets are settled: people and the report see which numbers matter most. Nothing
-        in the workflow reads them, so it goes on without them if the search fails."""
-        if not self.state.options.find_main_claims:
+    def start_main_claims(self) -> None:
+        """Look for the paper's main claims, once, when the targets are settled: people and the report see which numbers matter most.
+        Nothing in the workflow reads them, so the search runs beside the next steps. ``keep_main_claims`` waits for it."""
+        if not self.state.options.find_main_claims or self.claims is not None:
             return
         try:
             found = main_claims.load(self.pkg)
-            if found.search is None or found.stale:
-                main_claims.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
+        except ApiError as e:
+            self.state.warnings.append(f"The search for the paper's main claims failed: {e.message}")
+            return
+        if found.search is not None and not found.stale:
+            return
+        self.check_cancel()
+        self.pkg.path("llm-calls").mkdir(exist_ok=True)  # a blinded agent's file mask covers only what is there when it starts
+        opts, context, claims = self.state.options, copy_context(), Future()
+
+        def search() -> None:
+            try:
+                claims.set_result(context.run(main_claims.search, self.pkg, profile=opts.llm_profile, model=opts.llm_model, cancel=self.cancelled))
+            except BaseException as e:  # noqa: BLE001 - raised again where the pass waits for it
+                claims.set_exception(e)
+
+        self.claims = claims
+        threading.Thread(target=search, daemon=True, name=f"main-claims-{self.pkg.id}").start()
+
+    def keep_main_claims(self) -> None:
+        """Wait for the search and save what it found; the workflow goes on without the claims if it failed. Not before the first attempt
+        has run: the file quotes results, and the mask of a blinded agent that already works wouldn't cover it."""
+        if self.claims is None:
+            return
+        claims, self.claims = self.claims, None
+        try:
+            main_claims.keep(self.pkg, claims.result(), cancel=self.cancelled)
         except ApiError as e:
             if e.code == "llm_call_cancelled":
                 raise
             if e.code != "no_cited_targets":
                 self.state.warnings.append(f"The search for the paper's main claims failed: {e.message}")
-        self.check_cancel()
 
     def open_settings(self) -> None:
         """Find what the paper leaves open in the steps, once, so that the agent can name what it assumes about each. The workflow goes on
@@ -485,19 +518,27 @@ class _Pass:
         def run_actions():
             return passages.read(cur_a, source, chosen, profile=opts.llm_profile, model=opts.llm_model, cancel=cancel, context=action_ctx)
 
+        def keep_targets(res) -> list:
+            cur_t._save_run(res[0], source, res[0].scope, res[1], self.cancelled)
+            self.state.warnings.extend(res[2])
+            self.check_cancel()
+            targets = self._require_items(cur_t, "targets", fresh=True)
+            self.same_results()  # needs only the targets, so it runs beside the actions; also if those fail: these targets are kept
+            return targets
+
         with self.phase_lock:
             self.check_cancel()
             chosen = self.passages(source)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 ft = pool.submit(copy_context().run, run_targets)
                 fa = pool.submit(copy_context().run, run_actions)
-                t_res = a_res = None
+                targets = a_res = None
                 t_err = a_err = None
                 for fut in as_completed((ft, fa)):
                     try:
                         res = fut.result()
                         if fut is ft:
-                            t_res = res
+                            targets = keep_targets(res)
                         else:
                             a_res = res
                     except BaseException as exc:
@@ -515,12 +556,7 @@ class _Pass:
                 raise t_err
             if t_err is not None:
                 raise t_err
-            assert t_res is not None
-            cur_t._save_run(t_res[0], source, t_res[0].scope, t_res[1], self.cancelled)
-            self.state.warnings.extend(t_res[2])
-            self.check_cancel()
-            targets = self._require_items(cur_t, "targets", fresh=True)
-            self.same_results()  # before the actions are saved, also if they failed: these targets are kept
+            assert targets is not None
             self.stage("actions")
             if a_err is not None:
                 raise a_err
@@ -631,6 +667,7 @@ class _Pass:
         self.check_cancel()
         self.stage("report")
         self.original_figures()
+        self.keep_main_claims()
         self.check_cancel()
         out = report.write_report(self.pkg, CompareSettings())
         outcome = AutomationOutcome(report=out["path"], run_job=run_job.id, run_status=run_job.status, matched=out.get("matched"),
@@ -691,7 +728,7 @@ class _Pass:
             self.stage("review")
             self.review()
             self.items("actions")
-        self.main_claims()
+        self.start_main_claims()
         tpl = self.script()
         self.code(tpl)
         # A stop before launching the correction keeps the original run and its diagnostics.
@@ -937,7 +974,7 @@ class _Pass:
         self.items("targets")
         self.stage("review")
         self.review()
-        self.main_claims()
+        self.start_main_claims()
         self.stage("setup")
         try:
             spec = original_code.load_spec(self.pkg)
