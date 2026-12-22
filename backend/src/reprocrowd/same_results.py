@@ -376,10 +376,8 @@ def decide(pkg: Package, action: Action, members: Sequence[str], others: Sequenc
 # ---------- what planning and coding use ----------
 
 
-def computed_once(pkg: Package, targets: Sequence[Target] | None = None) -> list[list[ResultRef]]:
-    """The groups of numbers that one computation gives. Only which numbers: neither the values nor whether they agree, and in the order
-    of the targets, so nothing tells a blinded agent which printing the paper is right about. ``targets``: the frozen ones; a number of
-    a target that has changed since, or isn't one of them, is left out."""
+def _linked_now(pkg: Package, targets: Sequence[Target] | None = None) -> list[list[Slot]]:
+    """The linked numbers, in the order of the targets; none if they can't be read. ``targets``: see ``computed_once``."""
     try:
         f, current, slots, digests = _read(pkg)
     except (ApiError, OSError, ValueError) as e:
@@ -391,7 +389,21 @@ def computed_once(pkg: Package, targets: Sequence[Target] | None = None) -> list
     order = {k: n for n, k in enumerate(slots)}
     clusters = _linked(f, _current(f, digests, slots), slots)
     groups = {id(c): sorted(c, key=order.__getitem__) for c in clusters.of.values() if len(c) > 1}
-    return [[slots[k].ref for k in keys] for keys in sorted(groups.values(), key=lambda keys: order[keys[0]])]
+    return [[slots[k] for k in keys] for keys in sorted(groups.values(), key=lambda keys: order[keys[0]])]
+
+
+def computed_once(pkg: Package, targets: Sequence[Target] | None = None) -> list[list[ResultRef]]:
+    """The groups of numbers that one computation gives. Only which numbers: neither the values nor whether they agree, and in the order
+    of the targets, so nothing tells a blinded agent which printing the paper is right about. ``targets``: the frozen ones; a number of
+    a target that has changed since, or isn't one of them, is left out."""
+    return [[s.ref for s in group] for group in _linked_now(pkg, targets)]
+
+
+def for_report(pkg: Package, targets: Sequence[Target]) -> tuple[int, list[list[Slot]]]:
+    """How many results the paper reports in several places, and those whose printings can't all be right. For after the comparison
+    was revealed only: it has the values."""
+    groups = _linked_now(pkg, targets)
+    return len(groups), [g for g in groups if any(agreement(a, b) == "conflict" for a, b in combinations(g, 2))]
 
 
 def number_groups(pkg: Package) -> dict[str, list[str]]:

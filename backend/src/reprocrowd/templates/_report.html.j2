@@ -17,6 +17,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% set toc = [("summary", "Summary", "")] + ([("interpretive-assessment", "Interpretive assessment", "ai")] if has_interp else []) + other_sections + [("recreation", "Recreation", "")] + ([("attempts", "First attempt and revisions", "")] if attempts else []) + [("results", "All results", ""), ("method", "How it was run", ""), ("plan", "Analysis plan", "")] %}
 {% endif %}
 {% set toc = toc + ([("what-was-not-checked", "What was not checked", "")] if coverage is not none else []) %}
+{% set toc = toc + ([("inconsistent-reporting", "Inconsistent reporting", "")] if inconsistent else []) %}
 {% set toc = toc + ([("passages", "Source passages", "")] if passage_list else []) + [("provenance", "Provenance", ""), ("files", "Sources and files", "")] %}
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -119,6 +120,14 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% endif %}
 
 {{ cov.section(ns) }}
+
+{% if inconsistent %}
+<!--rc:reporting {{ reporting_mark }}-->
+<section id="inconsistent-reporting" class="appendix"><h2>{{ rm.num(ns) }}Inconsistent reporting</h2>
+<p class="prose">The paper reports {{ repeated }} result{{ "s" if repeated != 1 }} in more than one place. For {{ inconsistent|length }} of them, the printed values contradict each other even allowing for rounding, so they can't all be right. A model or a person judged that these numbers report the same result. Each number is compared by itself, and this list changes no comparison or verdict. Table rows and columns count from 0.</p>
+<ul>{% for group in inconsistent %}<li>{% for n in group %}<b>{% if n.comparator and n.comparator != "=" %}{{ n.comparator }} {% endif %}{{ n.printed }}</b> ({{ n.ref.place }}){{ ", " if not loop.last }}{% endfor %}{% set t = targets.get(group[0].ref.target) %}{% if t and t.type == "number" %}<div class="sub">{{ t.description }}</div>{% endif %}</li>{% endfor %}</ul>
+</section>
+{% endif %}
 
 {% if passage_list %}
 <section id="passages" class="appendix"><h2>{{ rm.num(ns) }}Source passages</h2>

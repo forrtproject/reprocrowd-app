@@ -317,12 +317,7 @@ def _same_results(pkg: Package, targets: list[Target] | None = None) -> list[str
     from . import same_results
     from .blinding import _output_targets
 
-    def place(m) -> str:
-        if m.row is None:
-            return m.target
-        return f"{m.target} row {m.row} column {m.col}" + (f" number {m.part + 1}" if m.part else "")
-
-    return [" = ".join(place(m) for m in g) for g in same_results.computed_once(pkg, _output_targets(pkg) if targets is None else targets)]
+    return [" = ".join(m.place for m in g) for g in same_results.computed_once(pkg, _output_targets(pkg) if targets is None else targets)]
 
 
 def agent_prompt_written(pkg: Package, instructions: str = "") -> str:

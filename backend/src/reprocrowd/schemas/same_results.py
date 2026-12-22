@@ -37,6 +37,13 @@ class ResultRef(Model):
             return self.target
         return f"{self.target}[{self.row},{self.col}]" + (f"#{self.part}" if self.part else "")
 
+    @property
+    def place(self) -> str:
+        """The key in words."""
+        if self.row is None:
+            return self.target
+        return f"{self.target} row {self.row} column {self.col}" + (f" number {self.part + 1}" if self.part else "")
+
 
 Certainty = Literal["same", "unsure"]
 

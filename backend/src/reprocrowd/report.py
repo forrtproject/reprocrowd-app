@@ -12,7 +12,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, verdict, versions
+from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, same_results, verdict, versions
 from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .findings import by_finding
@@ -755,6 +755,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     snapshots.extend(j.vetting for j in [context.get("codegen"), *assistants] if j)
     snapshots.extend(a.provenance.vetting for a in (interp, desc) if a)
     has_benchmark = any(isinstance(s, ModelBenchmark) and s.benchmark for s in snapshots)
+    repeated, inconsistent = same_results.for_report(pkg, targets)
     return template_env().get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
@@ -772,7 +773,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, inputs_left_out=inputs_left_out,
         corrected=any(attempts.is_correction(j) for j in first_jobs),
         revision_refusals=refusals, attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
-        blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT, **context)
+        blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT,
+        repeated=repeated, inconsistent=inconsistent, reporting_mark=_reporting_mark(repeated, inconsistent), **context)
 
 
 @lru_cache(maxsize=1)
@@ -849,6 +851,11 @@ def _write_export(pkg: Package, m: Manifest, name: str, rel: str, data: Any, *, 
     pkg.write_json(m, name, rel, data, schema=schema, meta=OtherMeta(kind="export", added_at=now()))
 
 
+def _reporting_mark(repeated: int, inconsistent: list) -> str:
+    """What the section on inconsistent reporting shows, kept in the report as a comment; empty when there is no such section."""
+    return f"{repeated}: " + "; ".join(" = ".join(f"{s.ref.key} {s.comparator or ''}{s.printed}" for s in g) for g in inconsistent) if inconsistent else ""
+
+
 def write_archive(pkg: Package) -> ArchiveInfo:
     jobs.ensure_idle(pkg)
     # one lock from the checks to the archive's record: a resource registered meanwhile (another request) would be in the
@@ -877,6 +884,11 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             shown = shown_block(html_on_disk, kind)
             if shown and (current is None or current.provenance.llm_call_id != shown):
                 raise conflict("report_stale", f"report.html shows a {label} that isn't the current {filename}; regenerate the report before archiving")
+        targets = frozen_targets(pkg)
+        shown_mark = re.search(r"<!--rc:reporting (.*?)-->", html_on_disk)
+        if (shown_mark[1] if shown_mark else "") != str(escape(_reporting_mark(*same_results.for_report(pkg, targets)))):
+            raise conflict("report_stale", "the linked results whose printed values contradict each other have changed since the report was "
+                                           "written; regenerate the report before archiving")
         if val is None:
             code_checks = lint.check_package(pkg)
             val = validate_package(pkg, code_checks=code_checks)
@@ -898,7 +910,6 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         if any(w.stage == "semantic" and any(tok in w.message for tok in ("inputs.json", licensing.FILE, "inputs.schema.json", "licenses.schema.json"))
                for w in val.warnings):
             val = validate_package(pkg, code_checks=code_checks)
-        targets = frozen_targets(pkg)
         if v is not None:
             spec = original_code.load_spec(pkg)
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
