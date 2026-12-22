@@ -64,6 +64,11 @@ The paper reports some results in more than one place. Compute each of these onc
 {% for line in same_results %}- {{ line }}
 {% endfor %}
 {% endif %}
+{% if open_settings %}
+The paper leaves these decisions open. The list can be incomplete or wrong: where the paper does settle one, follow the paper. Where a person decided, do what they decided. Otherwise choose the most plausible reading, and name the decision in the comment at that place, as in "# ASSUMPTION [S003]: ...". Leave the brackets out for an assumption that isn't listed.
+{% for line in open_settings %}- {{ line }}
+{% endfor %}
+{% endif %}
 If a step fails, print "STEP_ERROR:" with the step id and a diagnostic, and include the reason in each affected result's note. If the required data are absent from the supplied inputs, instead start the note with "DATA_UNAVAILABLE:" and explain what is absent. Use that prefix only for confirmed absence, never for a failed read, uncertain coding or a mapping error. A run fails if any result it writes has no value (null, an empty table or a missing figure) or a step error, unless its note starts with "DATA_UNAVAILABLE:".
 {% if inline_context %}
 
