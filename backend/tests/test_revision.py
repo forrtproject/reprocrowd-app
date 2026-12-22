@@ -138,7 +138,7 @@ def test_retry_can_apply_but_uses_remaining_budget(client, tmp_path, monkeypatch
         assert refused["error"] not in report.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("mode,limit,edits,runs", [("noop", 5, 1, 1), ("same", 2, 1, 2),
+@pytest.mark.parametrize("mode,limit,edits,runs", [("shared", 0, 0, 1), ("noop", 5, 1, 1), ("same", 2, 1, 2),
                                                    ("two", 1, 1, 2), ("two", 2, 2, 3)])
 def test_revision_stopping_rules(client, tmp_path, mode, limit, edits, runs):
     url, state = start(client, tmp_path, mode, max_revisions=limit)

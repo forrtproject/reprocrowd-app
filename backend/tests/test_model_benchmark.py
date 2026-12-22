@@ -99,7 +99,7 @@ def test_zero_is_a_score_even_for_the_reference():
     assert build(data, mapping).lookup("fixture-1", "low").status == "meets"
 
 
-@pytest.mark.parametrize("version", ["  ", "2026-12-19"])
+@pytest.mark.parametrize("version", ["", "  ", "2026-12-19 ", "2026-12-19"])
 def test_list_version_must_be_new_and_unambiguous(version):
     with pytest.raises(ValueError):
         build(*fixture(), version=version)
@@ -120,8 +120,9 @@ def test_no_list_is_distinct_from_legacy(monkeypatch):
     assert vm.historical_check("gpt-6.2-sol", None).vetted
 
 
-@pytest.mark.parametrize("damage", ["page", "row", "version", "duplicate", "reference",
-                                    "identity", "alias", "conflicting-alias", "score", "nonfinite", "date", "evaluations", "page-type"])
+@pytest.mark.parametrize("damage", ["page", "row", "partial", "version", "duplicate", "reference", "missing", "variant", "wrong-row",
+                                    "identity", "effort", "alias", "score", "nonfinite", "reused", "date", "evaluations",
+                                    "conflicting-alias", "page-type"])
 def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
     previous = build(*fixture()).model_copy(update={"list_version": "earlier"})
     monkeypatch.setattr(vm, "PUBLISHED", (previous,))
@@ -129,12 +130,17 @@ def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
     first, last = data["pages"]
     ref = first["data"][0]
     match damage:
+        case "partial": mapping.pop()
         case "page": data["pages"].pop()
         case "row": last["data"].pop()
         case "version": last["intelligence_index_version"] = 2
         case "duplicate": last["data"][0] = ref
         case "reference": mapping.pop(0)
+        case "missing": ref["evaluations"].clear()
+        case "variant": ref["name"] = mapping[0]["name"] = "GPT-6.2 Sol Mini (medium)"
+        case "wrong-row": mapping[0]["id"] = "1"
         case "identity": mapping[1]["slug"] = "other"
+        case "effort": mapping[0]["effort"] = "high"
         case "alias": mapping[1]["aliases"] = ["fixture-2"]
         case "conflicting-alias": mapping[2]["aliases"] = ["fixture-2"]
         case "date": data["extract_date"] = 0
@@ -142,6 +148,7 @@ def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
         case "page-type": first["pagination"]["page"] = True
         case "score": ref["evaluations"][INDEX] = True
         case "nonfinite": ref["evaluations"][INDEX] = float("nan")
+        case "reused": mapping.append(mapping[0])
     with pytest.raises(ValueError):
         build(data, mapping)
     assert vm.PUBLISHED == (previous,)
@@ -252,7 +259,7 @@ def test_first_reviewed_list(monkeypatch):
         assert vm.check(model, None, "high").status == "unknown"
 
 
-@pytest.mark.parametrize("model,effort", [("gemini-helium", "high"), ("opus", "max")])
+@pytest.mark.parametrize("model,effort", [("gemini-helium", "high"), ("gemini-helium-high", "medium"), ("opus", "max")])
 def test_unversioned_names_still_require_a_reviewed_pair(model, effort):
     data, mapping = fixture()
     mapping[1].update(model=model, effort=effort)
