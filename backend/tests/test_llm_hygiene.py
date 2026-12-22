@@ -1,6 +1,7 @@
 """Tests for CLI isolation hygiene, AJV strictTypes schema normalization, backmatter stripping, and Claude usage accounting."""
 from __future__ import annotations
 
+import os
 import hashlib
 import json
 
@@ -128,6 +129,9 @@ def test_claude_safe_mode_upgrade_hint_on_old_cli(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     fake_claude.chmod(0o755)
+    if os.name == "nt":  # which runs no script by its first line
+        script, fake_claude = fake_claude, tmp_path / "claude.cmd"
+        fake_claude.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
     profile = LlmProfile(argv=[str(fake_claude), "-p", "--model", "{model}", "--effort", "{effort}"],
                          model="claude-opus-5-5", effort="high", output="claude-json")
     monkeypatch.setitem(settings().llm_profiles, "claude", profile)

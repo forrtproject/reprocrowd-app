@@ -576,6 +576,7 @@ def test_a_virtual_environment_is_importable_when_confined(tmp_path):
     assert (r.returncode, r.stdout.strip()) == (0, "7"), r.stderr
 
 
+@pytest.mark.skipif(os.name == "nt", reason="bubblewrap arguments; Windows finds no program without an extension")
 def test_a_cli_installed_as_a_link_starts_in_the_sandbox(tmp_path, monkeypatch):
     """Claude Code's installer puts ~/.local/bin/claude as a link to its versioned binary: only binding the target left the
     name the PATH lookup finds missing inside bubblewrap (execvp: No such file or directory)."""
