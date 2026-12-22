@@ -269,9 +269,10 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   );
   const anchors = await win.evaluate((ids) => ids.map((id) => document.querySelector(`.al-text [data-hid="${CSS.escape(id)}"]`).getBoundingClientRect().top), picks);
   for (const [i, g] of geo.sort((a, b) => a.id.localeCompare(b.id)).entries()) assert.ok(g.top >= anchors[i] - 1 && g.top < anchors[i] + 200, `${g.id} at ${g.top}, its passage at ${anchors[i]}`);
-  assert.equal(await win.locator(".al-lines path").count(), 3);
+  assert.equal(await win.locator(".al-lines path").count(), 0, "only the active or hovered card has a line");
   await win.locator(`.al-cards .al-card[data-id="T002"]`).hover();
   assert.ok(await win.locator(`.al-text [data-hid="${picks[1]}"]`).evaluate((e) => e.classList.contains("hot")), "hovering a card lights up its passage");
+  assert.equal(await win.locator(".al-lines path").count(), 1);
   await win.locator(`.al-cards .al-card[data-id="T002"]`).scrollIntoViewIfNeeded();
   await shot("04a-targets-reader");
 

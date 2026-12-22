@@ -257,6 +257,11 @@ export class CurationStep implements Step {
     return [...manual, ...runs.flatMap((g) => g.rows)];
   }
 
+  /** A target's type, or a step's kind. */
+  private kindOf(v: Item): string {
+    return this.kind === "targets" ? (v as Target).type : (v as Action).kind;
+  }
+
   private cardHtml(r: Row): string {
     const v = r.value;
     const off = !!(r.entry?.disabled || r.run?.disabled);
@@ -281,8 +286,7 @@ export class CurationStep implements Step {
       const links = [a.inputs.length && `inputs ${a.inputs.join(", ")}`, a.depends_on.length && `after ${a.depends_on.join(", ")}`, a.produces.length && `produces ${a.produces.join(", ")}`].filter(Boolean).join(" · ");
       detail = `<div class="al-desc">${esc(a.summary)}</div>${links ? `<div class="small">${esc(links)}</div>` : ""}`;
     }
-    const kindBadge = this.kind === "targets" ? (v as Target).type : (v as Action).kind;
-    return `<div class="al-card-head">${use}<b>${esc(v.id)}</b><span class="badge">${esc(kindBadge)}</span>${r.entry?.edit ? `<span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}<span class="spacer"></span>${actions}</div>
+    return `<div class="al-card-head">${use}<b>${esc(v.id)}</b><span class="badge al-kind">${esc(this.kindOf(v))}</span>${r.entry?.edit ? `<span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}<span class="spacer"></span>${actions}</div>
       ${detail}<div class="small muted">${origin}${v.unreferenced ? ` · no passage${v.note ? `: ${esc(v.note)}` : ""}` : ""}${other ? ` · ${other} reference${other > 1 ? "s" : ""} to another text` : ""}</div>`;
   }
 
@@ -291,9 +295,10 @@ export class CurationStep implements Step {
     const items: AlignedItem[] = this.allRows().map((r) => ({
       id: r.value.id,
       anchors: r.value.refs.filter((x) => x.extraction === jats).map((x) => x.id),
+      kind: this.kindOf(r.value),
       html: this.cardHtml(r),
       cls: [r.entry?.disabled || r.run?.disabled ? "off" : "", r.manual ? "manual" : ""].join(" "),
-      label: [r.value.id, this.kind === "targets" ? (r.value as Target).type : (r.value as Action).kind, r.entry?.disabled || r.run?.disabled ? "not used" : ""].filter(Boolean).join(", "),
+      label: [r.value.id, this.kindOf(r.value), r.entry?.disabled || r.run?.disabled ? "not used" : ""].filter(Boolean).join(", "),
     }));
     const noun = NOUN[this.kind];
     // The card list's Prev/Next bar sticks just below the step's sticky header, whose height changes when it wraps.
