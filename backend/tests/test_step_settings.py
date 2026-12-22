@@ -6,7 +6,7 @@ import json
 import pytest
 from typer.testing import CliRunner
 
-from reprocrowd import blinding, cli, extractions, files, llm, recipes, step_settings, versions
+from reprocrowd import blinding, cli, extractions, files, llm, recipes, scripts, step_settings, versions
 from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.schemas.common import now
@@ -251,6 +251,25 @@ def test_the_library(ws, tmp_path, monkeypatch):  # noqa: F811
     assert handle.edit_step_setting("S001", value="3 seconds").settings[0].chosen_by == "person"
     assert handle.add_step_setting(actions=["A01"], aspect="other", question="?").settings[1].id == "S002"
     assert handle.reset_step_setting("S002").settings[0].id == "S001"
+
+
+def test_the_coding_agent_is_told_what_is_open_and_no_reported_value(pkg, monkeypatch):
+    tpl = next(iter(scripts.templates().values()))
+    assert "leaves these decisions open" not in scripts.agent_prompt(pkg, tpl, open_settings=True)
+    answers(monkeypatch, [TRIM, TEST, SEX])
+    step_settings.find(pkg)
+    step_settings.add(pkg, {"actions": ["A02"], "aspect": "measure", "question": "Is 417.3 the mean?", "value": "the mean, 417.3"})
+    prompt = scripts.agent_prompt(pkg, tpl, open_settings=True)
+    assert "- S001 (A01): From which reading time on is a trial left out? Options: 3 seconds; 2.5 SD\n" in prompt
+    assert "- S003 (A01, A02): Which code is which group? The data suggest: 1 is the fast group\n" in prompt
+    assert "- S004 (A02): Is [withheld] the mean? Decided by a person: the mean, [withheld]\n" in prompt
+    assert "417.3" not in prompt and "S002" not in prompt  # the paper states that one
+    assert "417.3" in scripts.agent_prompt(pkg, tpl, blind=False, open_settings=True)
+    script(pkg, "# ==== A01 [transform]: Drop slow trials ====\n# ASSUMPTION [S001]: 3 seconds\n")
+    assert scripts.agent_prompt(pkg, tpl, open_settings=True) == prompt
+    assert "S001" not in scripts.agent_prompt(pkg, tpl)  # AGENT_PROMPT.md
+    pkg.path(step_settings.FILE).write_text("{")
+    assert "leaves these decisions open" not in scripts.agent_prompt(pkg, tpl, open_settings=True)
 
 
 def test_the_report_lists_what_the_paper_leaves_open(client, tmp_path, monkeypatch):

@@ -321,6 +321,34 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
     return load(pkg)
 
 
+# ---------- for the coding agent ----------
+
+
+def for_agent(pkg: Package, *, blind: bool = True) -> list[str]:
+    """One line per setting that the paper doesn't settle, for the coding agent's prompt. ``blind``: a person may have written a reported
+    value into one, so those are withheld. A file that can't be read is
+    no reason to stop the job."""
+    with pkg.locked():
+        try:
+            f = _load(pkg)
+        except ApiError as e:
+            log.warning("%s: the agent isn't told what the paper leaves open: %s", pkg.id, e.message)
+            return []
+        actions = {a.id: a for a in _actions(pkg)}
+    clean = BlindView(pkg).redact if blind else str
+    out = []
+    for s in _view(f, actions, []).settings:
+        if s.label == "unambiguous" or s.changed_steps:  # a step that changed since: the question may no longer apply
+            continue
+        line = f"{s.id} ({', '.join(s.actions)}): {s.question}"
+        if s.value is not None:
+            line += f" {'Decided by a person' if s.chosen_by == 'person' else 'The data suggest'}: {s.value}"
+        elif s.options:
+            line += f" Options: {'; '.join(s.options)}"
+        out.append(clean(" ".join(line.split())))
+    return out
+
+
 # ---------- a person's decisions ----------
 
 _EDITABLE = {"actions", "aspect", "question", "stated", "detail", "options", "targets", "value"}
