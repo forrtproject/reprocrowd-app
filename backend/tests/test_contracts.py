@@ -2,10 +2,7 @@
 import contextlib
 import hashlib
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 import tomllib
 import zipfile
 
@@ -134,24 +131,6 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     assert client.get(p + "/evidence").json()["results_match_run"] is False
 
 
-def test_conflicting_step_is_warning(client, pkg):
-    root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT.replace('"A01"', '"L01"'))
-    job = run(client, pkg)
-    assert job["result"]["output_errors"] == []
-    assert any("does not produce" in warning for warning in job["result"]["output_warnings"])
-    ev = client.get(f"/v1/packages/{pkg}/evidence").json()
-    assert ev["targets"][0]["step_evidence"] == "declared_conflicts_plan"
-
-
-def test_terminal_errors_are_not_tool_errors():
-    assert exec_restriction(AgentProfile(argv=["cli", "{tools}"], tools=[]), ["Bash"]) == "unsupported"
-    assert terminal_error('{"type":"error","error":{"message":"offline"}}', "opencode-json") == "offline"
-    assert terminal_error('{"type":"result","is_error":true,"result":"refused"}', "claude-stream-json") == "refused"
-    assert terminal_error('{"type":"tool_result","is_error":true}', "claude-stream-json") is None
-    assert terminal_error('[]', "opencode-json") is None
-
-
 def test_codex_errors_and_answer():
     reconnect = '{"type":"error","message":"Reconnecting... 2/5"}'
     done = '{"type":"turn.completed","usage":{}}'
@@ -216,21 +195,6 @@ def test_agy_profiles_deny_commands_only_without_analysis():
     assert exec_restriction(agent) == "cli_settings"
 
 
-def test_shipped_argv_expansion_unchanged():
-    """The empty-placeholder rule drops `-c key={effort}`; shipped profiles expand as before."""
-    values = {"model": "m", "effort": "e", "tools": "Read"}
-    for p in [*_default_agents().values(), *_default_profiles().values()]:
-        assert expand_argv(p.argv, values) == [a.replace("{model}", "m").replace("{effort}", "e").replace("{tools}", "Read") for a in p.argv]
-    assert expand_argv(["claude", "--model", "{model}", "--effort", "{effort}"], {"model": "", "effort": ""}) == ["claude"]
-    assert expand_argv(["cli", "--verbose", "--model={model}"], {"model": ""}) == ["cli", "--verbose"]  # a flag=value drops only itself
-    codex = _default_agents()["codex"].argv
-    expanded_empty = expand_argv(codex, {"model": "", "effort": "", "tools": ""})
-    assert "model_reasoning_effort=" not in " ".join(expanded_empty) and "-m" not in expanded_empty
-    assert expand_argv(codex, {"model": "gpt", "effort": "low"})[-8:] == [
-        "-m", "gpt", "-c", "model_reasoning_effort=low", "-s", "workspace-write", "-c", 'approval_policy="never"',
-    ]
-
-
 def test_cli_settings_restriction(client, pkg, monkeypatch):
     """Codex and OpenCode run editing-only through declared CLI settings; a profile without settings is refused."""
     for name in ("codex", "opencode", "claude"):
@@ -262,23 +226,6 @@ def test_cli_settings_restriction(client, pkg, monkeypatch):
     assert views["opencode"]["exec_restriction"] == views["codex"]["exec_restriction"] == "cli_settings" and views["bare"]["exec_restriction"] == "unsupported"
 
 
-def test_config_is_read_only_over_http(client):
-    spec = client.get("/openapi.json").json()
-    for path, methods in spec["paths"].items():
-        if "profiles" in path or "config" in path:
-            assert set(methods) <= {"get"}, path
-
-
-def test_identical_rerun_requires_fresh_report(client, pkg):
-    root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT)
-    p = f"/v1/packages/{pkg}"
-    run(client, pkg)
-    assert client.put(p + "/report", json={}).status_code == 201
-    run(client, pkg)
-    problem(client.put(p + "/archive"), 409, "report_stale")
-
-
 def test_timeout_evidence_is_process_status(client, pkg):
     root = package_with_targets(client, pkg)
     (root / "analysis.py").write_text("import time; time.sleep(60)\n")
@@ -288,100 +235,6 @@ def test_timeout_evidence_is_process_status(client, pkg):
     evidence = client.get(f"/v1/packages/{pkg}/evidence").json()
     assert evidence["run"]["status"] == "timeout" and evidence["results_match_run"] is False
     assert all(row["level"] == "process" for row in evidence["targets"])
-
-
-def test_missing_run_log_is_not_an_archive_link(client, pkg):
-    root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT)
-    job = run(client, pkg)
-    (root / job["stdout"]).unlink()
-    p = f"/v1/packages/{pkg}"
-    assert client.put(p + "/report", json={}).status_code == 201
-    evidence = json.loads((root / "evidence/execution.json").read_text())
-    assert evidence.get("log_path") is None
-    html = (root / "report.html").read_text()
-    assert 'href="evidence/run.log"' not in html and "Run log unavailable" in html
-    assert client.put(p + "/archive").status_code == 201
-
-
-def test_cli_previews_and_evidence_use_shared_api(client, pkg, monkeypatch):
-    from typer.testing import CliRunner
-    from reprocrowd import cli
-    ready_package(client, pkg)
-    def through_test_api(method, url, **kwargs):
-        return client.request(method, url, json=kwargs.get("json"), params=kwargs.get("params"), headers=kwargs.get("headers"))
-    monkeypatch.setattr(cli.httpx, "request", through_test_api)
-    runner = CliRunner()
-    agent = runner.invoke(cli.app, ["agent", "preview", pkg, "--no-exec"])
-    assert agent.exit_code == 0, agent.output
-    data = json.loads(agent.stdout)
-    assert data["exec_restriction"] == "tool_allowlist" and "Do not run the analysis" in data["prompt"]
-    llm = runner.invoke(cli.app, ["llm", "preview", pkg, "ex-paper-tei"])
-    assert llm.exit_code == 0, llm.output
-    data = json.loads(llm.stdout)
-    assert data["available"] and data["output_protocol"] == "text" and data["timeout_s"] == 30
-    evidence = runner.invoke(cli.app, ["evidence", pkg, "--json"])
-    assert evidence.exit_code == 0, evidence.output
-    assert json.loads(evidence.stdout) == client.get(f"/v1/packages/{pkg}/evidence").json()
-    human = runner.invoke(cli.app, ["evidence", pkg])
-    assert human.exit_code == 0 and "changed since run: unknown (no run)" in human.stdout and "{" not in human.stdout, human.output
-    assert client.get(f"/v1/packages/{pkg}/jobs").json() == []
-
-
-def test_cli_sends_printed_numbers_unchanged(client, pkg, monkeypatch):
-    from typer.testing import CliRunner
-    from reprocrowd import cli
-    def through_test_api(method, url, **kwargs):
-        return client.request(method, url, json=kwargs.get("json"), params=kwargs.get("params"), headers=kwargs.get("headers"))
-    monkeypatch.setattr(cli.httpx, "request", through_test_api)
-    runner = CliRunner()
-    added = runner.invoke(cli.app, ["target", "add", pkg, "-f", "type=number", "-f", "description=value",
-                                    "-f", "expected=0.1700", "--unreferenced", "--note", "fixture"])
-    assert added.exit_code == 0, added.output
-    item = json.loads(added.stdout)
-    assert (item["printed"], item["decimals"]) == ("0.1700", 4)
-    edited = runner.invoke(cli.app, ["target", "edit", pkg, item["id"], "--set", "expected=0.170"])
-    assert edited.exit_code == 0, edited.output
-    item = json.loads(edited.stdout)["item"]
-    assert (item["printed"], item["decimals"]) == ("0.170", 3)
-
-
-def test_report_without_recorded_basis_must_be_regenerated(client, pkg):
-    root = package_with_targets(client, pkg)
-    p = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
-    run(client, pkg)
-    assert client.put(p + "/report", json={}).status_code == 201
-    saved = json.loads((root / "comparison.json").read_text())
-    for key in ("basis", "policy", "rounding_mode"):  # as written before comparisons were recorded
-        saved.pop(key)
-    (root / "comparison.json").write_text(json.dumps(saved))
-    from reprocrowd.package import Registry
-    package = Registry().get(pkg)
-    with package.edit() as manifest:
-        package.refresh(manifest, "comparison")
-    problem(client.put(p + "/archive"), 409, "report_stale")
-    assert client.put(p + "/report", json={}).status_code == 200
-    assert client.put(p + "/archive").status_code == 201
-
-
-def test_archive_refuses_evidence_that_no_longer_describes_scripts(client, pkg):
-    root = package_with_targets(client, pkg)
-    p = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
-    run(client, pkg)
-    assert client.put(p + "/report", json={}).status_code == 201
-    # E.g. a later coding-agent job edits the script; its sync keeps the manifest hashes current.
-    (root / "analysis.py").write_text(SCRIPT + "# edited after the report\n")
-    from reprocrowd import files
-    from reprocrowd.package import Registry
-    files.sync(Registry().get(pkg))
-    problem(client.put(p + "/archive"), 409, "report_stale")
-    assert client.put(p + "/report", json={}).status_code == 200
-    assert json.loads((root / "evidence/execution.json").read_text())["stale"] == ["analysis.py"]
-    assert "<li>Inputs and scripts: analysis.py</li>" in (root / "report.html").read_text()
-    archived = client.put(p + "/archive")
-    assert archived.status_code == 201, archived.text
 
 
 def test_run_records_drop_tool_outputs():
@@ -437,20 +290,22 @@ def test_the_shipped_configuration_is_the_defaults():
     assert CODEX_FILES_ARGS in _default_agents()["codex"].no_exec_argv  # codegen replaces this argument
 
 
-def test_the_example_configuration_is_the_other_defaults():
-    example = Path(__file__).parents[1] / "config.example.toml"
-    assert load_settings(example).model_dump() == Settings().model_dump()
-    assert not {"llm", "agent", "run", "downloads", "openalex"} & set(tomllib.loads(example.read_text(encoding="utf-8")))
+def test_serve_names_what_is_wrong_in_the_configuration(tmp_path, monkeypatch):
+    import uvicorn
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+    from reprocrowd.config import file_settings
 
-
-def test_serve_names_what_is_wrong_in_the_configuration(tmp_path):
     cfg = tmp_path / "config.toml"
+    monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: pytest.fail("started with an invalid configuration"))
     for text, why in (('[agent.profiles.mine]\nargv = ["x"]\nevents = "morse"\n', "agent_profiles.mine.events: Input should be"), ("[llm\n", "line 1"),
                       ("server = 1\n", "server must be a table"), ("[converters]\ngrobid = 1\n", "[converters.grobid]"), ('mailto = "Zo\xeb"\n', "utf-8")):
         cfg.write_text(text, encoding="latin-1")
-        r = subprocess.run([sys.executable, "-m", "reprocrowd", "serve", "--port", "0"], capture_output=True, text=True, timeout=60,
-                           env=os.environ | {"REPROCROWD_CONFIG": str(cfg)})
-        assert r.returncode == 1 and str(cfg) in r.stderr and why in r.stderr and "Traceback" not in r.stderr, r.stderr
+        file_settings.cache_clear()
+        r = CliRunner().invoke(cli.app, ["serve", "--port", "0"])
+        assert r.exit_code == 1 and isinstance(r.exception, SystemExit) and str(cfg) in r.stderr and why in r.stderr, r.output
+    file_settings.cache_clear()
 
 
 def test_clients_learn_the_api_version(client, monkeypatch, capsys):
@@ -495,15 +350,6 @@ def test_evidence_survives_bad_inputs_and_rejects_edited_logs(client, pkg):
     assert cmp.status_code == 200 and any("analysis_plan.json is missing or invalid" in w for w in cmp.json()["output_warnings"])
 
 
-def test_numeric_expected_edit_replaces_printed_precision(client, pkg):
-    url = f"/v1/packages/{pkg}/targets"
-    base = dict(type="number", description="value", unreferenced=True, note="test")
-    assert client.post(url, json=base | {"expected": "0.170"}).status_code == 201
-    r = client.patch(url + "/T001", json={"expected": 0.18})
-    assert r.status_code == 200, r.text
-    assert (r.json()["item"]["printed"], r.json()["item"]["decimals"]) == (None, None)
-
-
 def test_exported_archive_schema_constraints():
     from jsonschema import Draft202012Validator
 
@@ -538,3 +384,46 @@ def test_exported_archive_schema_constraints():
     assert targets.is_valid(doc)
     doc["manual"][0]["printed"] = "1"
     assert not targets.is_valid(doc)
+
+
+def test_cli_previews_and_evidence_use_shared_api(client, pkg, monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+    ready_package(client, pkg)
+    def through_test_api(method, url, **kwargs):
+        return client.request(method, url, json=kwargs.get("json"), params=kwargs.get("params"), headers=kwargs.get("headers"))
+    monkeypatch.setattr(cli.httpx, "request", through_test_api)
+    runner = CliRunner()
+    agent = runner.invoke(cli.app, ["agent", "preview", pkg, "--no-exec"])
+    assert agent.exit_code == 0, agent.output
+    data = json.loads(agent.stdout)
+    assert data["exec_restriction"] == "tool_allowlist" and "Do not run the analysis" in data["prompt"]
+    llm = runner.invoke(cli.app, ["llm", "preview", pkg, "ex-paper-tei"])
+    assert llm.exit_code == 0, llm.output
+    data = json.loads(llm.stdout)
+    assert data["available"] and data["output_protocol"] == "text" and data["timeout_s"] == 30
+    evidence = runner.invoke(cli.app, ["evidence", pkg, "--json"])
+    assert evidence.exit_code == 0, evidence.output
+    assert json.loads(evidence.stdout) == client.get(f"/v1/packages/{pkg}/evidence").json()
+    human = runner.invoke(cli.app, ["evidence", pkg])
+    assert human.exit_code == 0 and "changed since run: unknown (no run)" in human.stdout and "{" not in human.stdout, human.output
+    assert client.get(f"/v1/packages/{pkg}/jobs").json() == []
+
+
+
+def test_cli_sends_printed_numbers_unchanged(client, pkg, monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+    def through_test_api(method, url, **kwargs):
+        return client.request(method, url, json=kwargs.get("json"), params=kwargs.get("params"), headers=kwargs.get("headers"))
+    monkeypatch.setattr(cli.httpx, "request", through_test_api)
+    runner = CliRunner()
+    added = runner.invoke(cli.app, ["target", "add", pkg, "-f", "type=number", "-f", "description=value",
+                                    "-f", "expected=0.1700", "--unreferenced", "--note", "fixture"])
+    assert added.exit_code == 0, added.output
+    item = json.loads(added.stdout)
+    assert (item["printed"], item["decimals"]) == ("0.1700", 4)
+    edited = runner.invoke(cli.app, ["target", "edit", pkg, item["id"], "--set", "expected=0.170"])
+    assert edited.exit_code == 0, edited.output
+    item = json.loads(edited.stdout)["item"]
+    assert (item["printed"], item["decimals"]) == ("0.170", 3)

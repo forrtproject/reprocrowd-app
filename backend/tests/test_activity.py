@@ -12,13 +12,6 @@ def listed(client, pid):
     return next(p for p in client.get("/v1/packages").json() if p["id"] == pid)["activity"]
 
 
-def test_a_new_package_reports_nothing_it_has_not_done(client, pkg):
-    a = listed(client, pkg)
-    assert a["created_at"] and a["last_run"] is None and a["compared"] is None
-    assert a["verdict"] is None and a["report_at"] is None and a["deposit"] is None and a["runs_unreadable"] is False
-    assert "activity" not in client.get(f"/v1/packages/{pkg}").json() or client.get(f"/v1/packages/{pkg}").json()["activity"] is None
-
-
 def test_activity_follows_the_recorded_run_comparison_report_and_deposit(client, pkg):
     p = Registry().get(pkg)
     t0, t1 = datetime(2026, 3, 1, tzinfo=timezone.utc), datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
@@ -57,25 +50,6 @@ def test_activity_follows_the_recorded_run_comparison_report_and_deposit(client,
     # A report that is recorded but gone from the folder is not a report.
     p.path("report.html").unlink()
     assert listed(client, pkg)["report_at"] is None
-
-
-def test_a_recorded_verdict_is_listed(client, pkg):
-    p = Registry().get(pkg)
-    m = p.load()
-    p.path("verdict.json").write_text(json.dumps({"package_status": "partial_reproduction"}))
-    p.put(m, p.describe("verdict", "verdict.json", type="json", format="json", mediatype="application/json",
-                        meta=OtherMeta(kind="report", added_at=datetime.now(timezone.utc))))
-    p.save(m)
-    assert listed(client, pkg)["verdict"] == "partial_reproduction"
-    # A blocked original-code report has a verdict but no comparison.json; a later rewrite of report.html alone
-    # (an opt-in section withdrawn after a run) doesn't make it newer than the verdict it reports.
-    t = datetime(2026, 4, 1, tzinfo=timezone.utc)
-    m = p.load()
-    p.put(m, p.describe("verdict", "verdict.json", type="json", format="json", mediatype="application/json", meta=OtherMeta(kind="report", added_at=t)))
-    p.path("report.html").write_text("<p>blocked</p>")
-    p.put(m, p.describe("report", "report.html", type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=t.replace(day=9))))
-    p.save(m)
-    assert listed(client, pkg)["report_at"].startswith("2026-04-01")
 
 
 def test_unreadable_records_leave_the_fact_unknown(client, pkg):

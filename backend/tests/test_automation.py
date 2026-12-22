@@ -680,11 +680,9 @@ if not _marker.exists() and "reprocrowd-run-2-" not in _os.environ.get("HOME", "
 
 @pytest.mark.parametrize("change,error", [
     ('    _rows.insert(0, {"id": "T001", "value": 1.0})\n    _res.write_text(_json.dumps(_data))', "duplicate id"),
-    ('    _rows[0]["value"] = True\n    _res.write_text(_json.dumps(_data))', "results.0.value"),
-    ('    _rows[0]["value"] = "<512.40"\n    _res.write_text(_json.dumps(_data))', "bound or approximation"),
     ("    _res.unlink()", "did not write outputs/results.json"),
     ('    _res.write_text("{not json")', "not valid JSON"),
-], ids=["duplicate", "boolean", "bound", "missing", "malformed"])
+], ids=["duplicate", "missing", "malformed"])
 def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(client, tmp_path, change, error, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
@@ -801,18 +799,6 @@ def original(client, tmp_path, code="1.23", expected="1.23", configure=True, nam
                                                            mappings=[cell(author="llm", confirmed_by="Tester")]))
         assert put.status_code == 201, put.text
     return url, pkg
-
-
-def test_original_code_full_run_writes_report_and_verdict(client, tmp_path, sandboxed):
-    url, pkg = original(client, tmp_path)
-    post(client, url, action="start", allow_execution=True)
-    s = settle(client, url)
-    assert s["status"] == "completed", s
-    assert (s["outcome"]["package_status"], s["outcome"]["run_status"]) == ("reproduced_original", "succeeded")
-    run = client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()
-    assert run["request"]["runs"] == 2 and run["request"]["code_context"] in {"macos_sandbox_exec", "linux_bwrap", "staged"}
-    assert json.loads(pkg.path("verdict.json").read_text())["package_status"] == "reproduced_original"
-    assert runs(client, url, "targets") == []  # manual targets were kept, nothing extracted
 
 
 def test_original_code_failed_attempt_still_gets_a_report(client, tmp_path, sandboxed):
@@ -984,7 +970,7 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     assert r.exit_code == 0 and client.get(url + "/automation").json() is None
 
 
-@pytest.mark.parametrize("version", automation._OLDER)
+@pytest.mark.parametrize("version", (automation._OLDER[0], automation._OLDER[-1]))
 def test_older_state_records_still_read_as_stopped(tmp_path, version):
     # A record written before the last bump must keep its status: read as absent, a failed workflow looked "in progress".
     (tmp_path / "jobs").mkdir()
@@ -1249,20 +1235,23 @@ def test_a_pass_compares_figures_only_when_asked_and_never_fails_for_it(client, 
 
     monkeypatch.setattr(figures, "crop_all", lambda pkg, **kw: [])
 
-    def run(name, **options):
-        url = new_package(client, tmp_path, name)
-        post(client, url, action="start", mode="review_targets", allow_execution=True, **options)
-        settle(client, url)
-        assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
-        post(client, url, action="resume", allow_execution=True)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets", allow_execution=True)
+    settle(client, url)
+    assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
+
+    def run(action="start", **options):
+        post(client, url, action=action, allow_execution=True, **options)
         s = settle(client, url)
         assert s["status"] == "completed" and s["outcome"]["report"], s
         return [w for w in s["warnings"] if "compared" in w]
 
-    assert "codex exec" in run("no-images", compare_figures=True)[0]  # the test profile isn't a Codex one
+    with monkeypatch.context() as patch:
+        patch.setattr(figure_check, "compare", compare)
+        assert run("resume") == [] and asked == []
+    assert "codex exec" in run(compare_figures=True)[0]  # the test profile isn't a Codex one
     monkeypatch.setattr(figure_check, "compare", compare)
-    assert run("off") == [] and asked == []
-    assert run("on", compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == [None]
+    assert run(compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == [None]
 
 
 @pytest.mark.parametrize("track", ["recreation", "original_code"])

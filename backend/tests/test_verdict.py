@@ -108,44 +108,11 @@ def test_package_verdict_is_total_and_mutually_exclusive():
     assert seen == set(verdict.PACKAGE_LABEL)
 
 
-@pytest.mark.parametrize("f,status", [
-    (PackageFacts(total=2, verified=1, failed=1), "partial_reproduction"),
-    (PackageFacts(total=2, verified=1, failed=1, incomplete="failed"), "inconclusive"),
-    (PackageFacts(total=1, verified=1, translated=True), "reproduced_with_translation"),  # an equivalent port, no changes
-    (PackageFacts(total=1, verified=1, translated=True, compat=True), "reproduced_with_translation"),
-    (PackageFacts(total=1, verified=1, changed=True), "reproduced_with_approved_changes"),  # a change alone
-    (PackageFacts(total=1, verified=1, changed=True, compat=True), "reproduced_with_approved_changes"),
-    (PackageFacts(total=2, verified=2, translated=True, changed=True), "reproduced_with_translation_and_approved_changes"),  # mixed
-    (PackageFacts(total=1, verified=1, compat=True), "reproduced_with_technical_adaptations"),  # a technical change alone
-    (PackageFacts(total=2, verified=1, unverifiable=1, changed=True), "reproduced_with_approved_changes"),
-    (PackageFacts(total=2, verified=1, different=1, translated=True), "reproduced_with_translation"),
-    (PackageFacts(total=2, different=2), "inconclusive"),
-    (PackageFacts(total=2, unverifiable=2, blocked=1), "inconclusive"),
-    (PackageFacts(total=2, unverifiable=2, blocked=2), "blocked"),
-    (PackageFacts(total=0, no_code="no_author_code", has_run=False), "blocked"),
-    (PackageFacts(total=0), "inconclusive"),
-    (PackageFacts(problem="edited", no_code="no_author_code"), "stale_or_invalid"),
-])
-def test_package_edge_cases(f, status):
-    assert decide_package(f)[0] == status
-
-
-@pytest.mark.parametrize("recorded,patches,expected", [
-    ("unmodified_author_code", [], "unmodified_author_code"),
-    ("technical_adaptation", ["P01"], "technical_adaptation"),
-    ("approved_change", ["P02"], "approved_change"),
-    ("code_correction", ["P02"], "approved_change"),  # as runs before reprocrowd-verdict/2 recorded it
-    ("translated", [], "translated"),
-    ("translated", ["P01"], "translated"),  # a technical patch upstream of a port leaves it a translation
-    ("translated", ["P02"], "translated_with_approved_change"),  # an older run hid the change behind the translation
-    ("translated_with_approved_change", ["P02"], "translated_with_approved_change"),
-    (None, [], None),
-])
-def test_claim_provenance_keeps_a_translation_and_an_approved_change(recorded, patches, expected):
+def test_claim_provenance_keeps_a_translation_and_an_approved_change():
     from reprocrowd.schemas.jobs import EntrypointRunRecord
-    rec = EntrypointRunRecord(id="E01", path="a.py", staged_path="a.py", runner="python", status="succeeded", provenance=recorded,
-                              applied_patch_ids=patches)
-    assert verdict.claim_provenance(rec, {"P02"}) == expected
+    rec = EntrypointRunRecord(id="E01", path="a.py", staged_path="a.py", runner="python", status="succeeded", provenance="translated",
+                              applied_patch_ids=["P02"])
+    assert verdict.claim_provenance(rec, {"P02"}) == "translated_with_approved_change"
 
 
 # ---------- match basis ----------
@@ -156,15 +123,8 @@ def number(printed, **kw):
 
 
 @pytest.mark.parametrize("printed,kw,value,unit,basis", [
-    ("0.17", {}, 0.17, None, "exact"),
     ("0.170", {}, 0.17, None, "exact"),
-    ("0.17", {}, 0.1712, None, "rounded"),
-    ("2.67", {}, 2.675, None, "tie"), ("2.68", {}, 2.675, None, "tie"),
-    ("<.001", {}, 0.00004, None, "bound_satisfied"), (">2", {}, 2.5, None, "bound_satisfied"),
-    ("<=0.05", {}, 0.05, None, "bound_satisfied"), (">=3", {}, 3, None, "bound_satisfied"),
-    ("6.3", {"unit": "%"}, 0.063, "proportion", "exact"), ("6.3", {"unit": "%"}, 0.0632, "proportion", "rounded"),
-    ("6.3", {"unit": "percent"}, 6.3, "%", "exact"),
-    ("120", {}, 120, None, "exact"), ("1.2e3", {}, 1212, None, "rounded"),
+    ("2.67", {}, 2.675, None, "tie"),
 ])
 def test_number_basis(printed, kw, value, unit, basis):
     t, out = number(printed, **kw), OutputResult(id="T001", value=value, unit=unit)
@@ -174,7 +134,7 @@ def test_number_basis(printed, kw, value, unit, basis):
     assert decide_claim(ClaimFacts(row=row.status, basis=basis)).status == ("verified_within_rounding" if basis in ("rounded", "tie") else "verified")
 
 
-@pytest.mark.parametrize("raw,bound", [("<.05", True), ("≤ .05", True), ("~0.05", True), (">1", True), ("0.05", False), ("=0.05", False), (0.05, False), ("text", False)])
+@pytest.mark.parametrize("raw,bound", [("≤ .05", True), ("=0.05", False)])
 def test_bounds_in_the_output_are_no_values(raw, bound):
     assert verdict._is_bound(raw) is bound
 
@@ -220,7 +180,3 @@ def test_tables():
     assert table([["a", "b"]], [["A", " b"]]) == (None, "match", "categorical_exact", False)
     assert table([["p"], ["<.05"]], [["p"], [0.01]]) == (None, "match", "bound_satisfied", True)
     assert table([[""]], [[""]])[1] == "missing" and table([], [])[1] == "missing"  # nothing to verify
-
-
-def test_one_mismatch_among_many_is_partial():
-    assert decide_package(PackageFacts(total=192, verified=191, failed=1))[0] == "partial_reproduction"

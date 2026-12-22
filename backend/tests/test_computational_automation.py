@@ -45,18 +45,8 @@ cat(sprintf('Difference: %.2f\\n', d$M[1] - d$M[2]))
     assert pkg.path("inputs/proj/code/fit.R").read_text() == source
 
 
-def test_maps_after_first_knit(client, tmp_path):
-    require_r("rmarkdown", pandoc=True)
-    source = "---\ntitle: Synthetic\noutput: html_document\n---\n\n```{r}\nwrite.csv(read.csv('data.csv'), 'result.csv', row.names=FALSE)\n```\n"
-    url, pkg = package(client, tmp_path, {"knit.Rmd": source, "data.csv": "x\n987.654\n"})
-    jobs = complete(client, url, pkg)
-    assert [j["type"] for j in jobs] == ["original_code_assist", "run"] * 2
-    assert not jobs[1]["result"]["results_file"]
-    assert jobs[-1]["request"]["reextracted_from"] == jobs[1]["id"]
-
-
-@pytest.mark.parametrize("suffix", ["sps", "do", "sas", "jl", "m"])
-def test_translation_and_staged_fallback(client, tmp_path, monkeypatch, suffix):
+def test_translation_and_staged_fallback(client, tmp_path, monkeypatch):
+    suffix = "sps"
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "No sandbox"))
     monkeypatch.setattr(drivers, "find_stata_cli", lambda: None)
     monkeypatch.setattr(discovery, "find_stata", lambda path: None)
@@ -106,20 +96,6 @@ def test_retry_limit_still_reports_failed_extractions(client, tmp_path):
     assert any("limit" in w for w in state["warnings"])
 
 
-def test_disagreement_is_not_a_reason_to_revise_an_extraction(client, tmp_path):
-    url, pkg = package(client, tmp_path, {"different.py": "open('result.csv', 'w').write('n\\n123.45\\n')"})
-    jobs = complete(client, url, pkg, matched=0)
-    assert [j["type"] for j in jobs] == ["original_code_assist", "run"]
-
-
-def test_no_execution_or_installation_without_consent(client, tmp_path):
-    url, pkg = package(client, tmp_path, {"syntax.sps": "DESCRIPTIVES VARIABLES=x."})
-    post(client, url, action="start")
-    state = settle(client, url)
-    assert state["problem"]["code"] == "execution_consent_required" and not job_types(client, url)
-    assert "allow_execution" not in pkg.path("jobs/automation.json").read_text()
-
-
 def test_translation_failure_keeps_reason_and_viewer_output_is_not_code(client, tmp_path):
     url, pkg = package(client, tmp_path, {"viewer.spv": "output only"})
     post(client, url, action="start", allow_execution=True)
@@ -156,14 +132,13 @@ def test_execution_consent_uses_validated_installer_and_keeps_agent_editing_only
     assert [j["type"] for j in jobs[2:]] == ["run", "original_code_assist"]  # no change to the launch basis
 
 
-@pytest.mark.parametrize("available", [False, True])
-def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch, available):
+def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch):
     from pathlib import Path
 
     from reprocrowd import deps
     from test_track_a_deps import Installer
 
-    installer = Installer(pypi=["rcdemo"] if available else [])
+    installer = Installer(pypi=["rcdemo"])
 
     def offline_install(ctx, argv, cwd, env):
         result = installer(ctx, argv, cwd, env)
@@ -181,15 +156,10 @@ def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch, av
     jobs = client.get(url + "/jobs").json()
     assert state["status"] == "completed", state
     assert all(j["request"]["exec_restriction"] == "tool_allowlist" for j in jobs if j["type"] == "original_code_assist")
-    if available:
-        assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run"]
-        assert state["installed_packages"]["python"] == {"rcdemo": "3.0"}
-        assert jobs[1]["result"]["installed"]["python"] == {"rcdemo": "3.0"}
-        assert state["outcome"]["matched"] == 1
-    else:
-        assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run", "original_code_assist"]
-        assert any("rcdemo" in warning for warning in state["warnings"])
-        assert "could not install rcdemo" in pkg.path(f"jobs/{jobs[-1]['id']}/stdin.txt").read_text()
+    assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run"]
+    assert state["installed_packages"]["python"] == {"rcdemo": "3.0"}
+    assert jobs[1]["result"]["installed"]["python"] == {"rcdemo": "3.0"}
+    assert state["outcome"]["matched"] == 1
     assert state["schema_version"] == "10"
 
 

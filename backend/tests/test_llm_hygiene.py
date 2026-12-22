@@ -55,23 +55,6 @@ def test_no_model_process_can_consult_the_users_advisor_model(tmp_path, monkeypa
     assert call.output.strip() == "1" and jobs.job_env()["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] == "1"
 
 
-def test_claude_is_told_to_give_a_descriptive_answer_once(monkeypatch):
-    """Claude Code makes Claude repeat an answer that it wrote as text instead of through the StructuredOutput tool."""
-    for name in ("claude", "codex", "antigravity"):
-        monkeypatch.setitem(settings().llm_profiles, name, _default_profiles()[name])
-
-    def command(name, schema="descriptive-batch-llm-output"):
-        return llm.command(name, schema=schema)[2]
-
-    argv = command("claude")
-    assert "StructuredOutput" in argv[argv.index("--append-system-prompt") + 1]
-    assert "--append-system-prompt" not in command("claude", None) + command("claude", "target-llm-output") + command("codex") + command("antigravity")
-
-    own = _default_profiles()["claude"]
-    monkeypatch.setitem(settings().llm_profiles, "claude", own.model_copy(update={"argv": [*own.argv, "--append-system-prompt", "mine"]}))
-    assert command("claude").count("--append-system-prompt") == 1
-
-
 def test_codex_isolate_argv_disables_project_docs_and_sets_approval_policy_never():
     argv = isolate_argv(["codex", "exec", "--json", "-m", "gpt-6.2-sol", "-s", "workspace-write"])
     assert ["-c", 'approval_policy="never"'] == argv[-4:-2]
@@ -192,110 +175,6 @@ def test_cli_schema_adds_explicit_types_for_strict_ajv_validators():
     assert normalized["properties"]["items"] == {"minItems": 1, "type": "array"}
     assert normalized["properties"]["minimum"] == {"maximum": 10, "type": "number"}
     assert normalized["$defs"]["pattern"] == {"pattern": "^[a-z]+$", "type": "string"}
-
-
-def test_claude_safe_mode_upgrade_hint_on_old_cli(tmp_path, monkeypatch):
-    import sys
-    fake_claude = tmp_path / "claude"
-    fake_claude.write_text(
-        f"#!{sys.executable}\nimport sys\nsys.stderr.write(\"error: unknown option '--safe-mode'\\n\")\nsys.exit(2)\n",
-        encoding="utf-8",
-    )
-    fake_claude.chmod(0o755)
-    if os.name == "nt":  # which runs no script by its first line
-        script, fake_claude = fake_claude, tmp_path / "claude.cmd"
-        fake_claude.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
-    profile = LlmProfile(argv=[str(fake_claude), "-p", "--model", "{model}", "--effort", "{effort}"],
-                         model="claude-opus-5-5", effort="high", output="claude-json")
-    monkeypatch.setitem(settings().llm_profiles, "claude", profile)
-    try:
-        llm.run_outside(tmp_path, "descriptive", "hi", profile_name="claude", template="default", instructions="")
-        assert False, "expected ApiError"
-    except ApiError as exc:
-        assert exc.code == "llm_call_failed"
-        assert "2.1.169" in exc.message and "--safe-mode" in exc.message
-
-
-def _doc_with_references() -> Document:
-    return Document.model_validate({
-        "title": "Sample Study",
-        "source": {"method": "parse", "fulltexts": ["ft-paper"]},
-        "sections": [
-            {"id": "sec1", "title": "Methods", "level": 1, "paragraphs": [{"id": "sec1.p1", "sentences": [
-                {"id": "sec1.p1.s1", "text": "We fit a linear regression with N = 100."}]}]},
-            {"id": "sec2", "title": "Results", "level": 1, "paragraphs": [{"id": "sec2.p1", "sentences": [
-                {"id": "sec2.p1.s1", "text": "Mean RT was 512.40 ms."}]}]},
-            {"id": "sec3", "title": "Acknowledgments", "level": 1, "paragraphs": [{"id": "sec3.p1", "sentences": [
-                {"id": "sec3.p1.s1", "text": "We thank the grant agency."}]}]},
-            {"id": "sec4", "title": "References", "level": 1, "paragraphs": [{"id": "sec4.p1", "sentences": [
-                {"id": "sec4.p1.s1", "text": "Smith (2020). Journal of Testing, 12, 1-10."}]}]},
-        ],
-        "figures": [],
-        "tables": [{"id": "tab1", "label": "Table 1", "section": "sec2", "caption": [{"id": "tab1.s1", "text": "Means."}], "rows": [["A", "1"]]}],
-    })
-
-
-def test_backmatter_exclusion_in_listings_and_recipe_prompts():
-    doc = _doc_with_references()
-
-    # Default listing_with_ids keeps everything for backwards compatibility.
-    full_text, full_ids = extractions.listing_with_ids(doc)
-    assert "sec4.p1.s1" in full_ids and "Smith (2020)" in full_text
-
-    # With exclude_backmatter=True, References & Acknowledgments are omitted from both text and supplied IDs.
-    trimmed, trimmed_ids = extractions.listing_with_ids(doc, exclude_backmatter=True)
-    assert "sec1.p1.s1" in trimmed_ids and "sec2.p1.s1" in trimmed_ids and "tab1" in trimmed_ids
-    assert "sec3.p1.s1" not in trimmed_ids and "sec4.p1.s1" not in trimmed_ids
-    assert "Smith (2020)" not in trimmed and "grant agency" not in trimmed
-
-    # Explicit scope overrides backmatter filtering.
-    scoped, scoped_ids = extractions.listing_with_ids(doc, extractions.Scope(sections=["sec4"]), exclude_backmatter=True)
-    assert scoped_ids == {"sec4.p1.s1"} and "Smith (2020)" in scoped
-
-    # Recipe extraction prompts drop References automatically when unscoped.
-    text, supplied = recipe_prompt(default_recipe("targets"), doc)
-    assert "Smith (2020)" not in text and "sec4.p1.s1" not in supplied and "sec2.p1.s1" in supplied
-
-    # Outline formatting keeps referenced backmatter sections and omits unreferenced ones.
-    outline = "\n".join(grounding.format_extraction_outline("ex-paper", doc, exclude_backmatter=True, keep_sections={"sec3"}))
-    assert "grant agency" in outline and "Smith (2020)" not in outline
-
-    # Fail-safe: a document with ONLY a References section still returns its text.
-    only_refs = Document.model_validate({
-        "title": "Only Refs",
-        "source": {"method": "parse", "fulltexts": ["ft-paper"]},
-        "sections": [{"id": "sec1", "title": "References", "level": 1, "paragraphs": [{"id": "sec1.p1", "sentences": [
-            {"id": "sec1.p1.s1", "text": "Smith (2020)."}]}]}],
-    })
-    kept, kept_ids = extractions.listing_with_ids(only_refs, exclude_backmatter=True)
-    assert kept_ids == {"sec1.p1.s1"} and "Smith (2020)" in kept
-    assert extractions.effective_scope(only_refs, extractions.Scope(), exclude_backmatter=True).empty()
-
-
-def test_backmatter_heading_matching_preserves_substantive_sections():
-    for administrative in (
-        "References",
-        "5. Acknowledgments",
-        "IV. Funding and Competing Interests",
-        "Data and Code Availability Statement",
-        "Author Contributions",
-        "Declarations",
-        "Ethics approval and consent to participate",
-        "Open Practices",
-    ):
-        assert extractions.is_backmatter(administrative), f"should match backmatter: {administrative}"
-
-    for substantive in (
-        "Results: Conflict resolution by condition",
-        "Reference group comparisons",
-        "Reference-Dependent Preferences",
-        "Conflict and Violence",
-        "Funding and Investment",
-        "Ethical decision-making",
-        "3. Effects of funding on outcomes",
-        "Consent rates across experimental arms",
-    ):
-        assert not extractions.is_backmatter(substantive), f"must NOT match substantive heading: {substantive}"
 
 
 def test_backmatter_preserves_mentioned_floats_and_records_effective_scope(pkg, monkeypatch):

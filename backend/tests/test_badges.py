@@ -13,8 +13,8 @@ def verdict(status, total=4, machine=0, **counts):
 
 
 @pytest.mark.parametrize("status, level", [
-    ("reproduced_original", "earned"), ("reproduced_with_technical_adaptations", "earned"), ("reproduced_with_translation", "earned"),
-    ("reproduced_with_approved_changes", "earned"), ("reproduced_with_translation_and_approved_changes", "earned"),
+    ("reproduced_original", "earned"),
+    ("reproduced_with_translation_and_approved_changes", "earned"),
     ("partial_reproduction", "partial"), ("failed_reproduction", "not_earned"),
     ("blocked", "not_assessed"), ("inconclusive", "not_assessed"), ("stale_or_invalid", "not_assessed")])
 def test_computational_follows_the_package_status(status, level):

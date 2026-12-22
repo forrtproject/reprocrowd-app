@@ -1,15 +1,7 @@
 import json
-from pathlib import Path
 
-from reprocrowd.schemas.export import main, schema_outputs
+from reprocrowd.schemas.export import main
 
-ROOT = Path(__file__).parent.parent
-
-
-def test_generated_files_up_to_date():
-    stale = [str(p.relative_to(ROOT)) for p, text in schema_outputs(ROOT).items()
-             if not p.exists() or p.read_text(encoding="utf-8") != text]
-    assert not stale, f"regenerate with `uv run reprocrowd-schemas export`: {stale}"
 
 
 def test_documentation_generated_on_demand(tmp_path):

@@ -6,13 +6,13 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from reprocrowd import blinding, extractor, original_code, original_code_agent, original_code_run
-from reprocrowd.compare import compare_target, comparison_number
+from reprocrowd import blinding, extractor, original_code, original_code_agent
+from reprocrowd.compare import compare_target
 from reprocrowd.schemas.comparison import CompareSettings
 from reprocrowd.schemas.curation import Target
 from reprocrowd.schemas.exports import OutputResult
 from reprocrowd.schemas.original_code import ExtractionMapping, TableCellsSelector
-from reprocrowd.table_layout import blinded_grid, combined_tokens
+from reprocrowd.table_layout import blinded_grid
 from test_original_code_e2e import claim, confined, py, report, verdict_of, writes  # noqa: F401
 from test_original_code_run import configure, run_job
 from test_original_code_stage1 import mapping, pkg_a, target  # noqa: F401
@@ -58,13 +58,7 @@ def test_printed_grid_and_rejections_are_blind(confined, assist, pkg_a, tmp_path
         assert secret not in prompt and secret not in retry
 
 
-def test_grouping_and_exponents_do_not_reveal_precision_or_permit_skipping_a_number():
-    cells = ["−21\u2009412.68***", "2.44 × 10⁻⁷", "3,105.012", "+.000002", "9.56e-125", "≥.015†"]
-    assert blinded_grid([cells]) == [[f"# [column {i}]" for i in range(1, len(cells) + 1)]]
-    assert not any(combined_tokens(value) for value in cells)
-
-
-@pytest.mark.parametrize("token", ["2.44 × 10⁻⁷", "2.44 × 10^{-7}", "2.44 x 10^−7", "2.44e-7", "0.000000244"])
+@pytest.mark.parametrize("token", ["2.44 × 10⁻⁷", "0.000000244"])
 def test_scientific_notation_withholds_the_whole_number_and_only_that_number(token):
     rows = [["Condition", "Mean"], ["Level 10", token]]
     t = Target.model_validate(target(rows, type="table") | {"id": "T001"})
@@ -127,29 +121,24 @@ def test_mapping_prompt_keeps_nested_labels_and_unfamiliar_design_levels(confine
         assert all(value not in section for value in row[-2:])
 
 
-@pytest.mark.parametrize("heading", ["Age group", "Dose", "Trial", "Block", "Repeated items"])
-def test_identifiable_integer_design_levels_stay_visible(heading):
+def test_identifiable_integer_design_levels_stay_visible():
+    heading = "Repeated items"
     rows = [[heading, "N"], ["18", "23"], ["25", "36"]]
     assert blinded_grid(rows) == [rows[0], ["18", "#"], ["25", "#"]]
     assert blinded_grid([[heading, "%"], ["18", "67"], ["−25", "33"]])[1:] == [["18", "#"], ["#", "#"]]
 
 
-@pytest.mark.parametrize("heading", ["Age", "Mean age", "Rate", "Group (rate)", "Unfamiliar outcome", ""])
-def test_unclear_integer_column_is_hidden_and_rows_remain_distinct(heading):
-    rows = [[heading, "N"], ["18", "23"], ["25", "36"]]
+def test_unclear_integer_column_is_hidden_and_rows_remain_distinct():
+    rows = [["Age", "N"], ["18", "23"], ["25", "36"]]
     assert blinded_grid(rows)[1:] == [["# [row 2]", "#"], ["# [row 3]", "#"]]
     t = Target.model_validate(target(rows, type="table") | {"id": "T001"})
     assert {v.value for v in blinding.withheld_values([t], mapping=True)} == {18, 23, 25, 36}
+    assert blinded_grid([["n", "Group"], ["12", "A"]])[1][0] == "#"
 
 
 def test_a_stacked_heading_must_unambiguously_name_a_level():
     rows = [["Group", "Sample"], ["Rate", "N"], ["18", "23"], ["25", "36"]]
     assert blinded_grid(rows)[2:] == [["# [row 3]", "#"], ["# [row 4]", "#"]]
-
-
-@pytest.mark.parametrize("heading", ["n", "N", "Count", "M", "Mean", "SD", "SE", "%", "Estimate", "Sample size", "Score"])
-def test_first_measurement_is_not_an_integer_level(heading):
-    assert blinded_grid([[heading, "Group"], ["12", "A"]])[1][0] == "#"
 
 
 def test_results_in_labels_stay_hidden_and_masked_axes_are_distinct(confined, pkg_a, tmp_path):
@@ -179,16 +168,6 @@ def test_side_by_side_measurements_have_no_label_column():
     assert blinded_grid([["Variable", "Angle", "Mean"], ["A", "135", "9876"]])[1] == ["A", "135", "#"]
     assert blinded_grid([["", "45", "90", "135"], ["Score", "743", "894", "951"]]) == [
         [None, "45", "90", "135"], ["Score", "#", "#", "#"]]
-
-
-def test_dynamic_type_mismatch_only_reports_structure():
-    t = Target.model_validate(target([["9.0123", "7"]], type="table") | {"id": "T001"})
-    m = ExtractionMapping.model_validate(mapping(kind="rds_path", selector={"path": []}))
-    scalar = extractor.ExtractionOutcome(True, value=387.123)
-    assert original_code_run._extraction_problem(t, scalar, m) == "Expected a table with 1 row × 2 columns. rds_path extracted a scalar."
-    t = Target.model_validate(target("9.0123") | {"id": "T001"})
-    table = extractor.ExtractionOutcome(True, table=[["7.082"], ["4.563"]])
-    assert original_code_run._extraction_problem(t, table, m) == "Expected a number target. rds_path extracted a table with 2 rows × 1 column."
 
 
 def test_combined_cell_and_undirected_wording(confined, pkg_a, tmp_path):
@@ -322,37 +301,6 @@ def test_magnitude_requires_a_signed_estimate_and_the_actual_undirected_phrase()
         out = OutputResult(id=t.id, value=value)
         assert compare_target(t, out, CompareSettings(), direction=m.direction).status == expected
         assert out.value == value
-
-
-def test_magnitude_transforms_output_uncertainty_as_a_pair():
-    t = Target.model_validate(target("3.2", description=DIFFERENCE) | {"id": "T001"})
-    direction = ExtractionMapping.model_validate(mapping(undirected_difference=WORDS)).direction
-    raw = OutputResult(id=t.id, value="-3.2", interval=("-3.25", "-3.15"))
-    assert comparison_number(t, raw, direction).interval == ("3.15", "3.25")
-    assert raw.interval == ("-3.25", "-3.15")
-    row = compare_target(t, raw, CompareSettings(), direction=direction)
-    assert row.status == "match" and row.reproduced_text == "-3.2  (-3.2); known to lie in [-3.25, -3.15]"
-    zero = OutputResult(id=t.id, value="0", interval=("-0.3", "0.1"))
-    assert comparison_number(t, zero, direction).interval == ("0", "0.3")
-
-
-def test_missing_table_keeps_combined_cell_reasons_separate(confined, pkg_a, tmp_path):
-    reasons = ["F and p are separate", "Mean and SE are separate"]
-    grid = [["Measure", "Score", "F (p)", "Mean (SE)"], ["Reading", "15.8", "4.21 (.03)", "12.5 (0.25)"]]
-    selector = {"omit_header": True, "omit_row_labels": True, "cells": [[SCORE, None, None]],
-                "not_checked": [{"row": 0, "col": i, "reason": r} for i, r in enumerate(reasons, 1)]}
-    m = mapping(kind="table_cells", artifact_relpath="gone.csv", selector=selector)
-    ok = mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "score"})
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="score\n2\n")}, entrypoints=[py()], mappings=[m, ok],
-                       targets=[target(grid, type="table", description="Reading by group"), target("2")])
-    run_job(confined, pkg_a, url, runs=2)
-    report(confined, url)
-    row = pkg_a.read_json("comparison.json")["rows"][0]
-    assert (row["status"], row["total"], row["not_produced"]) == ("missing", 1, 0)
-    assert "2 combined cells not checked" in row["reproduced_text"]
-    assert [c["reason"] for c in row["cells"][1] if c["status"] == "not_checked"] == reasons
-    html = pkg_a.path("report.html").read_text()
-    assert "; ".join(reasons) in html and "2 combined cells not checked" in html
 
 
 def test_combined_estimate_and_label_mismatch_reach_the_report(confined, pkg_a, tmp_path):

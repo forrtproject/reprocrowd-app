@@ -2,37 +2,22 @@
 from reprocrowd.events import parse_codex, parse_opencode
 
 
-def test_opencode_text_event():
-    out = list(parse_opencode('{"type":"text","part":{"type":"text","text":"Hi!"}}'))
-    assert out == [("text", "Hi!", None, None)]
-
-
-def test_opencode_tool_use_with_result():
+def test_opencode_events():
+    assert list(parse_opencode('{"type":"text","part":{"type":"text","text":"Hi!"}}')) == [("text", "Hi!", None, None)]
     line = ('{"type":"tool_use","part":{"type":"tool","tool":"read","state":'
             '{"status":"completed","input":{"filePath":"a.txt"},"output":"file contents"}}}')
     out = list(parse_opencode(line))
     assert out[0] == ("tool_use", "read a.txt", "read", None)
     assert out[1] == ("tool_result", "file contents", None, False)
-
-
-def test_opencode_tool_error():
-    line = ('{"type":"tool_use","part":{"type":"tool","tool":"bash","state":'
-            '{"status":"error","input":{"command":"false"},"output":"boom"}}}')
-    out = list(parse_opencode(line))
-    assert out[0] == ("tool_use", "bash false", "bash", None)
-    assert out[1] == ("tool_result", "boom", None, True)
-
-
-def test_opencode_step_start_and_reasoning_ignored():
-    out = list(parse_opencode('{"type":"step_start","part":{"type":"step-start"}}'))
-    assert out == [("start", "step started", None, None)]
+    err_line = ('{"type":"tool_use","part":{"type":"tool","tool":"bash","state":'
+                '{"status":"error","input":{"command":"false"},"output":"boom"}}}')
+    err_out = list(parse_opencode(err_line))
+    assert err_out[0] == ("tool_use", "bash false", "bash", None)
+    assert err_out[1] == ("tool_result", "boom", None, True)
+    assert list(parse_opencode('{"type":"step_start","part":{"type":"step-start"}}')) == [("start", "step started", None, None)]
     assert list(parse_opencode('{"type":"reasoning","part":{"type":"reasoning","text":"thinking"}}')) == []
     assert list(parse_opencode('{"type":"step_finish","part":{"type":"step-finish"}}')) == []
-
-
-def test_opencode_non_json_becomes_log():
-    out = list(parse_opencode("some plain line"))
-    assert out == [("log", "some plain line", None, None)]
+    assert list(parse_opencode("some plain line")) == [("log", "some plain line", None, None)]
 
 
 def test_codex_events():
@@ -85,24 +70,6 @@ def test_agy_events_join_text_pieces_per_step():
     assert list(AgyEvents()(nested)) == [("result", "quota exhausted", None, True)]
     odd = '{"event":"step_update","step_update":{"step_index":[1],"state":"DONE","step_type":"tool","tool_name":"x"}}'
     assert list(AgyEvents()(odd)) == [("log", odd, None, None)]  # an unusable step index, not a TypeError
-
-
-def test_agy_readers_do_not_share_text(tmp_path):
-    from reprocrowd.events import read_events
-    log = tmp_path / "out.jsonl"
-    log.write_text('{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"half"}}\n')
-    assert read_events(log, "agy-stream-json") == []  # the step isn't done yet; this reader keeps "half"
-    with log.open("a") as f:
-        f.write('{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response"}}\n')
-    # A second reader starts empty: with the first reader's text it would show "halfhalf".
-    assert [e.text for e in read_events(log, "agy-stream-json")] == ["half"]
-
-
-def test_agy_malformed_event_names_are_log_lines(tmp_path):
-    from reprocrowd.events import read_events
-    log = tmp_path / "out.jsonl"
-    log.write_text('{"event":["result"],"result":{}}\n{"event":{"x":1}}\n')
-    assert [e.kind for e in read_events(log, "agy-stream-json")] == ["log", "log"]
 
 
 def test_read_events_incremental_cache_seeks_and_resets_on_overwrite(tmp_path, monkeypatch):

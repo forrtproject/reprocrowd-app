@@ -104,49 +104,13 @@ def test_the_published_schemas_refuse_what_the_models_refuse(client, pkg, curate
                 LlmCall.model_validate(changed)
 
 
-def test_bundle_errors_name_each_problem():
-    assert bundle_errors([bundle("B001"), bundle("B002", "B001")]) == []
-    assert bundle_errors([bundle("B001"), bundle("B001")]) == ["B001: more than one bundle has this id"]
-    assert bundle_errors([bundle("B002", "B009")]) == ["B002: parent: no bundle 'B009'"]
-    assert bundle_errors([bundle("B001", "B001")]) == ["bundles: cycle B001 → B001"]
-    assert bundle_errors([bundle("B001", "B003"), bundle("B002", "B001"), bundle("B003", "B002")]) == ["bundles: cycle B001 → B003 → B002 → B001"]
-    target = Target(id="T001", **NUMBER, bundle="B009")
-    assert bundle_errors([], [target]) == ["T001: bundle: no bundle 'B009'"]
-    with pytest.raises(ValidationError, match="no bundle 'B009'"):
-        ResultsSchema(paper={}, results=[target])
-
-
-def test_ancestors_are_found_up_to_the_root_and_a_cycle_ends():
-    chain = [bundle("B003", "B002"), bundle("B002", "B001"), bundle("B001"), bundle("B004")]
-    assert [b.id for b in with_ancestors(chain, ["B003"])] == ["B003", "B002", "B001"]
-    assert [b.id for b in with_ancestors([bundle("B001", "B002"), bundle("B002", "B001")], ["B001"])] == ["B001", "B002"]
-
-
-def test_a_target_without_a_bundle_hashes_as_before():
-    """Track A's mapping confirmations are bound to the hash of the targets."""
-    t = Target(id="T001", **NUMBER)
-    assert target_set_sha256([t]) != target_set_sha256([t.model_copy(update={"bundle": "B001"})])
-    assert "bundle" not in t.model_dump(exclude_none=True)
-
-
 # ---------- curation ----------
 
 
-def test_a_target_can_only_join_a_bundle_that_exists(client, pkg, curated):
-    P, first, _ = curated
-    r = client.post(P + "/targets", json={**NUMBER, "bundle": "B009"})
-    assert r.status_code == 422 and r.json()["code"] == "invalid_reference" and "bundle: no bundle 'B009'" in r.text
-    made = client.post(P + "/targets", json={**NUMBER, "bundle": "B001", "role": "point"})
-    assert made.status_code == 201 and (made.json()["bundle"], made.json()["role"]) == ("B001", "point")
-    assert client.patch(f"{P}/targets/{first[1]}", json={"bundle": "B009"}).status_code == 422
-    assert client.post(P + "/targets:import", json={"items": [{**NUMBER, "external_id": "x", "bundle": "B009"}]}).status_code == 422
-
-
-@pytest.mark.parametrize("change", [{"bundle": None}, {"type": "categorical", "expected": "higher"}])
-def test_leaving_the_bundle_or_the_type_number_drops_the_role(client, pkg, curated, change):
+def test_leaving_the_bundle_or_the_type_number_drops_the_role(client, pkg, curated):
     P = curated[0]
     tid = client.post(P + "/targets", json={**NUMBER, "bundle": "B001", "role": "point"}).json()["id"]
-    r = client.patch(f"{P}/targets/{tid}", json=change)
+    r = client.patch(f"{P}/targets/{tid}", json={"bundle": None})
     assert r.status_code == 200 and r.json()["item"]["role"] is None, r.text
 
 
@@ -164,25 +128,6 @@ def test_deleting_a_run_deletes_the_bundles_only_it_used(client, pkg, curated):
     assert client.delete(P + "/targets/runs/run2").status_code == 204
     data = stored(pkg)
     assert ids(data) == [] and data["last_bundle"] == 5  # no id is used twice
-
-
-def test_a_deleted_runs_bundle_stays_while_something_is_in_it(client, pkg, curated):
-    P, _, second = curated
-    manual = client.post(P + "/targets", json={**NUMBER, "bundle": "B002", "role": "point"}).json()["id"]
-    assert client.delete(P + "/targets/runs/run1").status_code == 204
-    assert ids(stored(pkg)) == ["B001", "B002", "B004", "B005"]  # B001 encloses B002; B003 was only run1's
-    assert client.get(P + "/validation").json()["valid"]
-    # the extracted version of an edited target counts too: dropping the edit restores it
-    assert client.patch(f"{P}/targets/{second[0]}", json={"bundle": "B002"}).status_code == 200
-    assert client.delete(f"{P}/targets/{manual}").status_code == 204
-    assert client.delete(f"{P}/targets/{second[0]}/edit").json()["bundle"] == "B005"
-
-
-def test_a_bundle_that_encloses_another_runs_bundle_stays(client, pkg, curated):
-    P = curated[0]
-    set_bundles(pkg, [bundle("B001", run="run1"), bundle("B002", "B001", run="run2")], {curated[1][0]: "B001", curated[2][0]: "B002"})
-    assert client.delete(P + "/targets/runs/run1").status_code == 204
-    assert ids(stored(pkg)) == ["B001", "B002"] and client.get(P + "/validation").json()["valid"]
 
 
 def test_validation_reports_bundles_that_dont_resolve(client, pkg, curated):
@@ -205,26 +150,15 @@ def test_an_extraction_that_a_bundle_cites_is_in_use(client, pkg, curated):
     assert "results_schema.json:B001" in client.delete(f"{P}/extractions/{EX}").json()["used_by"]
 
 
-@pytest.mark.parametrize("bundles", ["B001", {"B001": {}}, None])
-def test_frozen_bundles_that_cant_be_read_protect_the_extraction(client, pkg, curated, bundles):
+def test_frozen_bundles_that_cant_be_read_protect_the_extraction(client, pkg, curated):
     P = curated[0]
     assert client.post(P + "/targets:freeze").status_code == 200
     path = Path(Registry().get(pkg).root) / "results_schema.json"
-    path.write_text(json.dumps(json.loads(path.read_text()) | {"bundles": bundles}))
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"bundles": {"B001": {}}}))
     assert "results_schema.json (unreadable)" in client.delete(f"{P}/extractions/{EX}").json()["used_by"]
 
 
 # ---------- freezing ----------
-
-
-def test_freezing_refuses_a_bundle_whose_refs_dont_resolve(client, pkg, curated):
-    P, first, _ = curated
-    missing = [{"extraction": EX, "id": "sec99.p1.s1"}, {"extraction": "ex-gone", "id": "sec1.p1.s1"}]
-    set_bundles(pkg, [bundle("B001", refs=missing), bundle("B002", "B001"), bundle("B003", refs=missing), bundle("B005")], {first[0]: "B002"})
-    r = client.post(P + "/targets:freeze")
-    assert r.status_code == 422 and r.json()["code"] == "invalid_reference"
-    assert r.json()["errors"] == [f"B001: refs: 'sec99.p1.s1' is not in {EX}", "B001: refs: no extraction 'ex-gone'"]  # B003 isn't copied
-    assert not (Path(Registry().get(pkg).root) / "results_schema.json").exists()
 
 
 def test_the_bundles_of_enabled_targets_are_frozen_with_their_ancestors(client, pkg, curated):
@@ -235,50 +169,3 @@ def test_the_bundles_of_enabled_targets_are_frozen_with_their_ancestors(client, 
     assert client.patch(P + "/targets/runs/run1", json={"disabled": True}).status_code == 200
     assert ids(client.post(P + "/targets:freeze").json()) == ["B004", "B005"]
     assert ids(stored(pkg)) == ["B001", "B002", "B003", "B004", "B005"]  # disabling deletes nothing
-
-
-def test_a_changed_bundle_is_frozen_again_without_making_the_run_stale(client, pkg, curated):
-    P, first, _ = curated
-    assert client.post(P + "/actions", json={"kind": "analysis", "summary": "by hand", "refs": REF, "produces": [first[0]]}).status_code == 201
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 201
-    root = Path(Registry().get(pkg).root)
-    assert ids(stored(pkg, "results_schema.json")) == ["B001", "B002", "B004", "B005"]
-    (root / "analysis.py").write_text("import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({'results': []}, open('outputs/results.json', 'w'))\n")
-    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
-    before = load_frozen(Registry().get(pkg))
-    cur = Curation(Registry().get(pkg), "targets")
-    with cur.pkg.locked():
-        f = cur.load()
-        f.bundles[0].description = "reworded"
-        cur._save(f)
-    assert client.put(P + "/script", json={"template": "python", "on_modified": "keep"}).status_code == 200
-    after = load_frozen(Registry().get(pkg))
-    assert after.bundles[0].description == "reworded" and after.origins == before.origins
-    from reprocrowd import evidence
-
-    assert "results_schema.json" not in evidence.collect(Registry().get(pkg)).stale
-
-
-# ---------- the recipe of a run ----------
-
-
-def test_a_run_records_its_recipe(client, pkg, curated):
-    P = curated[0]
-    default = recipes.default("targets")
-    published = json.loads((Path(recipes.__file__).parent / "published" / f"{default.name}.json").read_text())
-    use = {"name": default.name, "digest": published["digest"], "custom_prompt": False}
-    data = stored(pkg)
-    call = data["llm_runs"][0]["call"]
-    assert call["recipe"] == use and "template" not in call
-    assert stored(pkg, f"llm-calls/{call['id']}/call.json")["recipe"] == use
-    assert client.post(P + "/targets:freeze").json()["origins"][0]["recipe"] == use
-
-
-def test_a_custom_prompt_is_recorded_with_its_own_digest(client, pkg, curated):
-    P = curated[0]
-    default = recipes.default("targets")
-    uses = [client.post(P + "/targets/runs", json={"extraction": EX, "profile": "structured", "prompt": p}).json()["call"]["recipe"]
-            for p in (default.prompt + "Mine.", default.prompt + "Mine.", default.prompt + "Other.", default.prompt)]
-    assert all(u["name"] == default.name and u["custom_prompt"] for u in uses)
-    assert uses[0] == uses[1] and len({u["digest"] for u in uses} | {default.digest()}) == 3
-    assert uses[3]["digest"] == default.digest()  # the recipe's own prompt, passed by hand

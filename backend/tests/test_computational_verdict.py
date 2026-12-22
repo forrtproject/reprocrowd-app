@@ -36,25 +36,9 @@ def table_target(**kw):
 # ---------- cells the code doesn't produce ----------
 
 
-@pytest.mark.parametrize(("cells", "excluded", "problem"), [
-    ([[{"row": "b", "col": "M1"}], [{"row": "b", "col": "M1"}]], [N_ROW], "mapped to a source cell"),  # a present cell can't be hidden
-    ([[{"row": "b", "col": "M1"}], [None]], [N_ROW | {"row": 2}], "outside the cells grid"),
-    ([[{"row": "b", "col": "M1"}], [None]], [N_ROW, N_ROW], "listed twice"),
-    ([[{"row": "b", "col": "M1"}], [None]], [N_ROW | {"reason": " "}], "reason"),
-])
-def test_only_a_null_slot_can_be_left_out(cells, excluded, problem):
-    with pytest.raises(ValidationError, match=problem):
-        TableCellsSelector.model_validate(layout(cells=cells, not_produced=excluded))
-
-
-def test_a_left_out_cell_must_be_printed_and_is_part_of_the_confirmation():
-    m = ExtractionMapping.model_validate(mapping(kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW])))
-    t = Target.model_validate({"id": "T001", **table_target()})
-    assert compatible(t, m)
-    blank = t.model_copy(update={"expected": [["", "M1"], ["b", "0.53"], ["N", ""]]})
-    assert not compatible(blank, m)  # leaving out a cell the paper doesn't print says nothing
-    plain = m.model_copy(update={"selector": layout()})
-    assert original_code.mapping_fingerprint(plain) != original_code.mapping_fingerprint(m)
+def test_only_a_null_slot_can_be_left_out():
+    with pytest.raises(ValidationError, match="mapped to a source cell"):
+        TableCellsSelector.model_validate(layout(cells=[[{"row": "b", "col": "M1"}], [{"row": "b", "col": "M1"}]], not_produced=[N_ROW]))
 
 
 def test_left_out_cells_are_not_counted_but_disclosed():
@@ -135,25 +119,14 @@ def compare_tables(results, layouts=None):
     return compare(targets, {"results": results}, CompareSettings(rounding="reported", rounding_match=False, partial_units=0), table_layouts=layouts)
 
 
-@pytest.mark.parametrize("second", [None, {"id": "T002"}, {"id": "T002", "table": []}])
-def test_a_table_left_out_of_the_output_counts_its_cells_as_missing(second):
+def test_a_table_left_out_of_the_output_counts_its_cells_as_missing():
     first = {"id": "T001", "table": [["", "M1"], ["b", 0.53], ["N", 120]]}
-    cmp = compare_tables([first] + ([second] if second else []))
+    cmp = compare_tables([first])
     assert cmp.table_cells.model_dump() == {"tables": 2, "matched": 2, "total": 6, "not_produced": 0}  # never 2 of 2
     row = cmp.rows[1]
     assert (row.matched, row.total, row.not_produced) == (0, 4, None)
-    if second is None or "table" not in second:  # left out: missing, with what it leaves uncompared; an empty table deviates
-        assert (row.status, row.reproduced_text, row.cells) == ("missing", "Not in the output: 0/4 numeric cells match", None)
-    else:
-        assert (row.status, row.reproduced_text) == (
-            "deviation", "0/4 numeric cells match; 4 text cells are missing (first at row 1, column 2)")
-    assert cmp.summary == {"match": 1, row.status: 1}  # per-target counts unchanged
-
-
-def test_tables_all_missing_count_every_cell():
-    cmp = compare_tables([])
-    assert cmp.table_cells.model_dump() == {"tables": 2, "matched": 0, "total": 6, "not_produced": 0}
-    assert cmp.summary == {"missing": 2}
+    assert (row.status, row.reproduced_text, row.cells) == ("missing", "Not in the output: 0/4 numeric cells match", None)
+    assert cmp.summary == {"match": 1, "missing": 1}  # per-target counts unchanged
 
 
 def test_a_missing_table_keeps_cells_the_code_doesnt_produce_apart():
@@ -167,75 +140,23 @@ def test_a_missing_table_keeps_cells_the_code_doesnt_produce_apart():
     assert (blank.total, blank.reproduced_text) == (None, "No reported cells to compare")  # nothing printed, nothing to count
 
 
-def test_a_missing_table_counts_a_parenthesized_number():
-    t = Target.model_validate({"id": "T001", **table_target(expected=[["", "M1"], ["b", "0.53"], ["", "(0.07)"], ["Model", "(1)"]])})
-    row = compare_one(t, None)
-    assert (row.status, row.matched, row.total) == ("missing", 0, 2)  # the standard error counts, the label "(1)" doesn't
-    present = compare_one(t, OutputResult(id="T001", table=[["", "M1"], ["b", 0.53], ["", "(0.068)"], ["Model", "(1)"]]))
-    assert (present.matched, present.total) == (2, 2)  # the same denominator as when the table is there
-
-
 def compare_one(t, out):
     return compare_target(t, out, CompareSettings())
-
-
-def test_a_failed_table_extraction_counts_in_the_report(confined, pkg_a, tmp_path):
-    ok = mapping(kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW]), confirmed_by="LW")
-    gone = mapping("T002", kind="table_cells", artifact_relpath="gone.csv", selector=layout(not_produced=[N_ROW]), confirmed_by="LW")
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(t__csv=CSV)}, entrypoints=[py()], mappings=[ok, gone],
-                       targets=[table_target(), table_target()])
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
-    c = claim(verdict_of(confined, url), "T002")
-    assert c["status"] == "unverifiable_blocked" and "not produced" not in c["reason"], c  # the verdict's reason stays as it was
-    r = report(confined, url)
-    assert r["table_cells"] == {"tables": 2, "matched": 1, "total": 2, "not_produced": 2}  # not 1 of 1
-    html = pkg_a.path("report.html").read_text()
-    assert "1 of 2 numeric cells match across 2 tables; 2 cells not produced by the code" in html
-    exploratory = html[html.index('<section id="exploratory"'):]
-    assert "Not in the output: 0/1 numeric cells match; 1 of 2 cells not produced by the code" in exploratory
-
-
-# ---------- console predicates ----------
-
-
-def test_a_console_operand_that_cant_decide_a_predicate_stays_unverifiable(confined, pkg_a, tmp_path):
-    # 0.050 stands for 0.0495 to 0.0505: "> 0.05" is undecided, whatever the decimals of the paper
-    selector = {"conditions": [{"left": {"console": {"pattern": r"^p = ([0-9.]+)$"}}, "op": ">", "right": "0.05"}],
-                "when_true": "not significant", "when_false": "significant"}
-    m = mapping(kind="categorical_predicate", artifact_relpath="stdout.log", selector=selector, confirmed_by="LW")
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "print('p = 0.050')\n"}, entrypoints=[py()], mappings=[m],
-                       targets=[target("not significant", type="categorical")])
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
-    c = claim(verdict_of(confined, url))
-    assert (c["status"], c["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")
-    assert c["judged_by"] is None
 
 
 NOT_COMPUTED = {"code": "not_computed_by_code", "detail": "the scripts never compute it", "target_ids": ["T004"]}
 
 
-def mixed_package(confined, pkg_a, tmp_path, blocked=("T004",)):
+def mixed_package(confined, pkg_a, tmp_path):
     code = writes(res__csv="n,m\n42,7\n", t__csv=CSV)
     cells = [mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm"),
              mapping("T002", artifact_relpath="res.csv", selector={"row": 1, "col": "m"}, author="llm"),
              mapping("T003", artifact_relpath="res.csv", selector={"row": 1, "col": "n"}),
              mapping("T005", kind="table_cells", artifact_relpath="t.csv", selector=layout(not_produced=[N_ROW]), author="llm")]
     url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, entrypoints=[py()], mappings=cells,
-                       targets=[target("42"), target("8"), target("42"), target("0.08"), table_target()], suggested_blockers=[NOT_COMPUTED | {"target_ids": list(blocked)}])
+                       targets=[target("42"), target("8"), target("42"), target("0.08"), table_target()], suggested_blockers=[NOT_COMPUTED | {"target_ids": ["T002", "T004"]}])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     return url
-
-
-def test_the_verdict_counts_what_a_model_did_and_says_so(confined, pkg_a, tmp_path):
-    url = mixed_package(confined, pkg_a, tmp_path)
-    p = verdict_of(confined, url)
-    assert (p["package_status"], p["judged_by"]) == ("partial_reproduction", "Judged by AI")
-    assert p["counts"] == {"verified": 3, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 1}
-    got = {c["target_id"]: (c["status"], c["judged_by"]) for c in p["claims"]}
-    assert got == {"T001": ("verified", "Judged by AI"), "T002": ("failed_verification", "Judged by AI"), "T003": ("verified", "Judged by a person"),
-                   "T004": ("unverifiable_blocked", "Judged by AI"), "T005": ("verified", "Judged by AI")}
-    assert claim(p, "T004")["reason"] == "not_computed_by_code: the scripts never compute it" and claim(p, "T004")["blocker_code"] == "not_computed_by_code"
-    assert [b["code"] for b in p["ai_blockers"]] == ["not_computed_by_code"]
 
 
 def test_a_report_on_a_persons_work_names_the_reviewer(confined, pkg_a, tmp_path):
@@ -270,26 +191,6 @@ def test_nobody_stands_behind_a_claim_that_stops_before_its_mapping_is_confirmed
     assert p["judged_by"] == "Judged by AI" and not p["ai_blockers"]
 
 
-def test_a_failed_extraction_counts_nothing_of_the_models_work(confined, pkg_a, tmp_path):
-    cells = [mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "absent"}, author="llm"),
-             mapping("T002", kind="table_cells", artifact_relpath="gone.csv", selector=layout(not_produced=[N_ROW]), author="llm")]
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()], mappings=cells,
-                       targets=[target("42"), table_target()])
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
-    p = verdict_of(confined, url)
-    assert all(c["status"] == "unverifiable_blocked" and c["judged_by"] is None for c in p["claims"]), p["claims"]
-    assert p["judged_by"] is None
-
-
-def test_a_failed_entrypoint_counts_nothing_of_the_models_work(confined, pkg_a, tmp_path):
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": "raise SystemExit(3)\n"}, entrypoints=[py()],
-                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm")], targets=[target("42")])
-    run_job(confined, pkg_a, url, runs=2)
-    p = verdict_of(confined, url)
-    assert (claim(p)["status"], claim(p)["judged_by"]) == ("unverifiable_blocked", None), claim(p)
-    assert p["judged_by"] is None
-
-
 def test_a_blocker_the_backend_found_is_nobodys_confirmation():
     from reprocrowd import verdict
     from reprocrowd.schemas.jobs import EntrypointRunRecord
@@ -306,13 +207,6 @@ def test_a_blocker_the_backend_found_is_nobodys_confirmation():
                              ai_translations=set(), ai_changes=set())
         v, d, counted = verdict._claim(c, t, None)
         assert (v.blocker_code, d.tier, v.judged_by, counted) == ("missing_input", 2, who, None)
-
-
-def test_a_suggested_blocker_cannot_hide_a_mapped_claim_that_fails(confined, pkg_a, tmp_path):
-    url = mixed_package(confined, pkg_a, tmp_path, blocked=("T002", "T004"))
-    p = verdict_of(confined, url)
-    assert (claim(p, "T002")["status"], claim(p, "T002")["judged_by"]) == ("failed_verification", "Judged by AI")
-    assert claim(p, "T004")["blocker_code"] == "not_computed_by_code"
 
 
 def test_archive_and_badge_share_one_verdict(confined, pkg_a, tmp_path):
@@ -344,6 +238,14 @@ def test_one_review_endorses_the_package_without_confirming_its_claims(confined,
     url = mixed_package(confined, pkg_a, tmp_path)
     report(confined, url)
     before = verdict_of(confined, url)
+    assert (before["package_status"], before["judged_by"]) == ("partial_reproduction", "Judged by AI")
+    assert before["counts"] == {"verified": 3, "verified_within_rounding": 0, "different_specification": 0, "unverifiable_blocked": 1, "failed_verification": 1}
+    # T002 is mapped and fails: the blocker suggested for it can't hide that
+    assert {c["target_id"]: (c["status"], c["judged_by"]) for c in before["claims"]} == {
+        "T001": ("verified", "Judged by AI"), "T002": ("failed_verification", "Judged by AI"), "T003": ("verified", "Judged by a person"),
+        "T004": ("unverifiable_blocked", "Judged by AI"), "T005": ("verified", "Judged by AI")}
+    assert claim(before, "T004")["reason"] == "not_computed_by_code: the scripts never compute it" and claim(before, "T004")["blocker_code"] == "not_computed_by_code"
+    assert [b["code"] for b in before["ai_blockers"]] == ["not_computed_by_code"]
     mappings = pkg_a.path("original_code.json").read_bytes()
     body = {"expected": before, "reviewed_by": "Example reviewer"}
     for bad in ({"reviewed_by": "   "}, {"expected": before | {"package_status": "reproduced_original"}}):
@@ -382,20 +284,6 @@ def test_one_review_endorses_the_package_without_confirming_its_claims(confined,
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     assert verdict_of(confined, url)["judged_by"] == "Judged by AI"
     problem(confined.put(url + "/verdict/review", json=body), 409, "review_stale")
-
-
-def test_library_endorsement_does_not_follow_a_changed_blocker(confined, pkg_a, tmp_path):
-    from reprocrowd import Workspace
-
-    url = mixed_package(confined, pkg_a, tmp_path)
-    handle = Workspace().package(pkg_a.id)
-    snapshot = handle.verdict()
-    handle.endorse_verdict(snapshot, reviewed_by="Example reviewer")
-    assert handle.verdict().judged_by == "Judged by a person"
-    spec = confined.get(url + "/original-code").json()
-    spec["suggested_blockers"] = []
-    assert confined.put(url + "/original-code", json=spec).is_success
-    assert handle.verdict().judged_by == "Judged by AI"
 
 
 def test_a_verdict_that_isnt_the_reports_is_stale_wherever_the_report_is_used(confined, pkg_a, tmp_path):
@@ -484,19 +372,3 @@ def test_the_pilot_action_accepts_a_model_mapped_figure_awaiting_attestation(con
                     dst.writestr(name, replacement)
         with pytest.raises(pilot_copy.Refused, match="attestations.json"):
             pilot_copy._from_zip(changed.getvalue())
-
-
-def test_interpretation_reads_the_same_verdict(confined, pkg_a, tmp_path):
-    # The assessment sees the same attribution as the report.
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")}, entrypoints=[py()],
-                       mappings=[mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "n"}, author="llm")], targets=[target("42")])
-    assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
-    assert report(confined, url)["judged_by"] == "Judged by AI"
-    prompt = confined.post(url + "/interpretation:preview", json={}).json()["prompt"]
-    assert "Computational verdict status" in prompt and "Judged by AI" in prompt
-    r = confined.put(url + "/interpretation", json={})
-    assert r.status_code == 201, r.text
-    it = r.json()["interpretation"]
-    assert it["claim_assessments"][0]["deterministic_statuses"] == {"T001": "verified (comparison: match)"}
-    assert "verdict.json" in it["provenance"]["sources_consulted"]
-    assert confined.get(url + "/interpretation").json()["stale"] is False

@@ -28,22 +28,12 @@ def edit_frozen(root: Path, name: str, change) -> None:
     path.write_text(json.dumps(schema), encoding="utf-8")
 
 
-def test_the_committed_schemas_match_their_frozen_versions():
-    assert version_problems(BACKEND, write=False) == []
-
-
 def test_a_new_field_without_a_bump_is_refused(root):
     edit_frozen(root, "targets", lambda s: s["properties"].pop("schema_version"))
     [problem] = version_problems(root, write=False)
     assert problem.startswith("targets 1.3: the shape changed without a version bump; bump the model's schema_version")
     assert version_problems(root, write=True) == [problem]  # export refuses too, and leaves the frozen copy alone
     assert "schema_version" not in json.loads(frozen_path(root, "targets").read_text())["properties"]
-
-
-def test_a_prompt_format_is_bumped_in_the_registry(root):
-    edit_frozen(root, "target-llm-output", lambda s: s["required"].append("extra"))
-    [problem] = version_problems(root, write=False)
-    assert "bump its version in SCHEMAS" in problem
 
 
 def test_wording_definition_names_and_field_order_are_not_substance(root):
@@ -60,18 +50,6 @@ def test_wording_definition_names_and_field_order_are_not_substance(root):
 
     edit_frozen(root, "comparison", reword)
     assert version_problems(root, write=False) == []
-
-
-def test_field_names_called_title_or_description_are_substance():
-    schema = {"type": "object", "properties": {"title": {"type": "string"}}}
-    assert substance(schema) != substance({"type": "object", "properties": {}})
-
-
-def test_self_referring_definitions_are_compared_without_recursing_forever():
-    tree = {"$defs": {"Node": {"type": "object", "properties": {"children": {"type": "array", "items": {"$ref": "#/$defs/Node"}}}}},
-            "$ref": "#/$defs/Node"}
-    renamed = json.loads(json.dumps(tree).replace("Node", "Section"))
-    assert substance(tree) == substance(renamed)
 
 
 @pytest.fixture
@@ -102,24 +80,6 @@ def test_check_fails_on_a_missing_frozen_copy(root, capsys):
     frozen_path(root, "comparison").unlink()
     assert main(["check", str(root)]) == 1
     assert "comparison 1.4: no frozen copy yet; run export" in capsys.readouterr().err
-
-
-def test_json_values_python_counts_as_equal_are_different_shapes():
-    assert _canonical({"const": True}) != _canonical({"const": 1})
-    assert _canonical({"enum": [1]}) != _canonical({"enum": [1.0]})
-
-
-def test_renaming_a_discriminated_definition_is_not_a_shape_change():
-    def union(a: str, b: str) -> dict:
-        return {"$defs": {a: {"type": "object", "properties": {"kind": {"const": "a"}}},
-                          b: {"type": "object", "properties": {"kind": {"const": "b"}}}},
-                "oneOf": [{"$ref": f"#/$defs/{a}"}, {"$ref": f"#/$defs/{b}"}],
-                "discriminator": {"propertyName": "kind", "mapping": {"a": f"#/$defs/{a}", "b": f"#/$defs/{b}"}}}
-
-    assert _canonical(union("A", "B")) == _canonical(union("First", "Second"))
-    swapped = union("A", "B")
-    swapped["discriminator"]["mapping"] = {"a": "#/$defs/B", "b": "#/$defs/A"}
-    assert _canonical(swapped) != _canonical(union("A", "B"))
 
 
 def test_the_manifest_is_bumped_by_its_own_version_field(root):

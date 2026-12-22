@@ -1774,4 +1774,3 @@ def test_check_eligibility_matches_build_context_coverage(client, tmp_path):
         limits = DescriptiveBudgets(paper=paper_limit, code=50_000, script=50_000)
         ctx = descriptive.build_context(pkg_md, limits)
         assert descriptive.check_eligibility(pkg_md, limits) == (ctx.coverage.complete, len(ctx.coverage.omitted))
-

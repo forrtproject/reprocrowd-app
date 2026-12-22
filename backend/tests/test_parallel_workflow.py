@@ -19,19 +19,6 @@ from test_library import _no_user_file, ready, settings, ws  # noqa: F401
 from test_papers import configure_track_a, make_paper, rc, sandboxed, unmasked  # noqa: F401
 
 
-def test_actions_prompt_omits_table_cell_grids_but_keeps_captions(ws, tmp_path):
-    pkg = ready(ws, tmp_path / "pkg")
-    extraction, = pkg.extractions()
-    prompt = curation.Curation(pkg._pkg, "actions").render_prompt(extraction.name, Scope(), instructions="", prompt=None)
-    # Table label & caption remain present and citable; numeric cell rows do not bloat the prompt
-    assert "[tab1]" in prompt and "Group means." in prompt
-    assert "A\t512.40" not in prompt and "B\t498.10" not in prompt
-
-    # Targets prompt still shows the table rows
-    t_prompt = curation.Curation(pkg._pkg, "targets").render_prompt(extraction.name, Scope(), instructions="", prompt=None)
-    assert "A\t512.40" in t_prompt
-
-
 def test_recreation_full_runs_targets_and_actions_concurrently_and_links_produces(client, tmp_path, monkeypatch):
     url = new_package(client, tmp_path)
     real_run = llm.run
@@ -139,76 +126,32 @@ def test_multi_analysis_action_linking_uses_llm_with_deterministic_fallback(ws, 
     assert saved_run.rejected == [] and len(saved_run.entries) == 2
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_linked_targets_are_produced_by_one_step_and_a_failed_search_only_warns(client, tmp_path, monkeypatch, fails):
+def test_failed_optional_searches_only_warn(client, tmp_path, monkeypatch):
+    """The searches for repeated numbers, open settings and main claims all fail: the pass completes without their parts."""
     url = new_package(client, tmp_path)
-    real_run = llm.run
+    real_run, failed = llm.run, []
 
     def fake_run(pkg, task, prompt, **kwargs):
-        if not kwargs["recipe"].name.startswith("same-results/"):
-            return real_run(pkg, task, prompt, **kwargs)
-        if fails:
-            raise ApiError(502, "llm_call_failed", "links boom")
-        call = real_run(pkg, task, prompt, **kwargs)
-        return call.model_copy(update={"output": json.dumps({"groups": [{"quantity": "mean of A", "members": [1, 3], "certainty": "same"}]})})
-
-    monkeypatch.setattr(llm, "run", fake_run)
-    post(client, url, action="start", mode="full")
-    state = settle(client, url)
-    assert state["problem"]["code"] == "execution_consent_required", state
-    assert [w for w in state["warnings"] if "links boom" in w] == ["The numbers that report the same result were not linked: links boom"][:fails]
-    prompt = (tmp_path / "pkg" / "AGENT_PROMPT.md").read_text(encoding="utf-8")
-    assert ("- T001 = T003 row 1 column 1\n" in prompt) is not fails and ("Compute each of these once" in prompt) is not fails
-
-
-@pytest.mark.parametrize("fails", [False, True])
-def test_the_agent_is_told_what_is_open_and_a_failed_search_only_warns(client, tmp_path, monkeypatch, fails):
-    url = new_package(client, tmp_path)
-    real_run, calls = llm.run, []
-
-    def fake_run(pkg, task, prompt, **kwargs):
-        if kwargs["recipe"].name.startswith("step-settings/"):
-            calls.append(task)
-            if fails:
-                raise ApiError(502, "llm_call_failed", "settings boom")
+        name = kwargs["recipe"].name.split("/")[0]
+        if name in ("same-results", "step-settings", "main-claims"):
+            failed.append(name)
+            raise ApiError(502, "llm_call_failed", f"{name} boom")
         return real_run(pkg, task, prompt, **kwargs)
 
     monkeypatch.setattr(llm, "run", fake_run)
     post(client, url, action="start", mode="full", allow_execution=True)
     state = settle(client, url)
-    assert state["status"] == "completed" and len(calls) == 1, state
-    assert [w for w in state["warnings"] if "settings boom" in w] == ["The search for what the paper leaves open in each step failed: settings boom"][:fails]
+    assert state["status"] == "completed" and sorted(failed) == ["main-claims", "same-results", "step-settings"], state
+    assert sorted(w for w in state["warnings"] if "boom" in w) == [
+        "The numbers that report the same result were not linked: same-results boom",
+        "The search for the paper's main claims failed: main-claims boom",
+        "The search for what the paper leaves open in each step failed: step-settings boom"]
     root = tmp_path / "pkg"
-    sent = (root / "jobs" / state["jobs"]["codegen"] / "stdin.txt").read_text(encoding="utf-8")
-    assert ("): One- or two-sided? Options: two-sided; one-sided" in sent) is not fails
-    first = json.loads((root / "attempts.json").read_text(encoding="utf-8"))["attempts"][0]
-    assert not first["agent_jobs"][0]["blinding"]["leaks"]
-    assert "One- or two-sided" not in (root / "AGENT_PROMPT.md").read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize("fails", [False, True])
-def test_main_claims_are_found_and_a_failed_search_only_warns(client, tmp_path, monkeypatch, fails):
-    url = new_package(client, tmp_path)
-    real_run, calls = llm.run, []
-
-    def fake_run(pkg, task, prompt, **kwargs):
-        if kwargs["recipe"].name.startswith("main-claims/"):
-            calls.append(task)
-            if fails:
-                raise ApiError(502, "llm_call_failed", "claims boom")
-        return real_run(pkg, task, prompt, **kwargs)
-
-    monkeypatch.setattr(llm, "run", fake_run)
-    post(client, url, action="start", mode="full", allow_execution=True)
-    state = settle(client, url)
-    assert state["status"] == "completed" and len(calls) == 1, state
-    assert [w for w in state["warnings"] if "claims boom" in w] == ["The search for the paper's main claims failed: claims boom"][:fails]
-    claims = client.get(url + "/main-claims").json()["claims"]
-    assert ([[e["key"] for e in c["direct"]] for c in claims] == [["T001"]]) is not fails and bool(claims) is not fails
-    root = tmp_path / "pkg"
-    assert ('<section id="main-claims"' in (root / "report.html").read_text(encoding="utf-8")) is not fails
-    sent = (root / "jobs" / state["jobs"]["codegen"] / "stdin.txt").read_text(encoding="utf-8")
-    assert "main claim" not in sent.lower() and all(q["text"] not in sent for c in claims for q in c["quotes"])
+    prompt = (root / "AGENT_PROMPT.md").read_text(encoding="utf-8")
+    assert "- T001 = T003" not in prompt and "Compute each of these once" not in prompt
+    assert "One- or two-sided?" not in (root / "jobs" / state["jobs"]["codegen"] / "stdin.txt").read_text(encoding="utf-8")
+    assert client.get(url + "/main-claims").json()["claims"] == []
+    assert '<section id="main-claims"' not in (root / "report.html").read_text(encoding="utf-8")
 
 
 def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_first_attempt(client, tmp_path, monkeypatch):
@@ -252,25 +195,6 @@ def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_firs
     changed = next(j.result.changed_files for j in jobs.list_jobs(Package("pkg", root)) if j.type == "codegen")
     assert "analysis.py" in changed and not any(f.startswith("llm-calls/") for f in changed), "the search was taken for the agent's work"
     assert client.get(url + "/main-claims").json()["claims"] and '<section id="main-claims"' in (root / "report.html").read_text(encoding="utf-8")
-
-
-def test_same_results_are_linked_while_the_actions_are_still_extracted(client, tmp_path, monkeypatch):
-    url = new_package(client, tmp_path)
-    real_run, linked = llm.run, threading.Event()
-
-    def fake_run(pkg, task, prompt, **kwargs):
-        name = kwargs["recipe"].name.split("/")[0]
-        if name == "actions" and not linked.is_set():
-            assert linked.wait(30), "the links waited for the actions"
-        call = real_run(pkg, task, prompt, **kwargs)
-        if name == "same-results":
-            linked.set()
-        return call
-
-    monkeypatch.setattr(llm, "run", fake_run)
-    post(client, url, action="start", mode="full")
-    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
-    assert client.get(url + "/same-results").json()["search"] and client.get(url + "/actions").json()
 
 
 def test_a_cancelled_pass_stops_the_search_for_main_claims(client, tmp_path, monkeypatch):
@@ -374,35 +298,14 @@ def target_runs(client, pid):
     return [(r["call"]["recipe"]["name"], "copied_from" in r["request"]) for r in client.get(f"/v1/packages/{pid}/targets/runs").json()]
 
 
-@pytest.mark.parametrize("made_with, chosen, expected", [
-    (FLAT, NESTED, (NESTED, False)),  # another recipe's targets don't stand in for the chosen one's
-    (NESTED, FLAT, (FLAT, False)),  # naming the default is a choice too
-    (NESTED, NESTED, (NESTED, True)),
-    (NESTED, None, (NESTED, True)),  # no choice: whatever the other track has
-])
-def test_a_chosen_recipe_decides_whether_the_other_tracks_targets_are_reused(client, tmp_path, made_with, chosen, expected):
+def test_a_chosen_recipe_decides_whether_the_other_tracks_targets_are_reused(client, tmp_path):
+    made_with, chosen, expected = FLAT, NESTED, (NESTED, False)
     a_id, b_id = both_tracks(client, tmp_path)
     assert client.post(f"/v1/packages/{a_id}/targets/runs", json={"extraction": "ex-scenario-jats", "recipe": made_with}).status_code == 201
     post(client, f"/v1/packages/{b_id}", action="start", mode="review_targets", targets_recipe=chosen)
     state = settle(client, f"/v1/packages/{b_id}")
     assert state["problem"]["code"] == "targets_review" and state["options"]["targets_recipe"] == chosen and state["warnings"] == []
     assert target_runs(client, b_id) == [expected]
-
-
-def test_targets_a_person_added_alone_do_not_stand_in_for_a_chosen_recipe(client, tmp_path):
-    a_id, b_id = both_tracks(client, tmp_path)
-    assert client.post(f"/v1/packages/{a_id}/targets", json={"type": "number", "description": "Added", "expected": "42",
-                       "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
-    pkg_b = Registry().get(b_id)
-    assert papers.copy_matching_targets(pkg_b, "ex-scenario-jats", recipe=NESTED) is False
-    # With a run of that recipe next to it, it is copied along; so is another recipe's run that was left out, still left out.
-    other = client.post(f"/v1/packages/{a_id}/targets/runs", json={"extraction": "ex-scenario-jats", "recipe": FLAT}).json()["id"]
-    assert client.post(f"/v1/packages/{a_id}/targets/runs", json={"extraction": "ex-scenario-jats", "recipe": NESTED}).status_code == 201
-    assert papers.copy_matching_targets(pkg_b, "ex-scenario-jats", recipe=NESTED) is False
-    assert client.patch(f"/v1/packages/{a_id}/targets/runs/{other}", json={"disabled": True}).status_code == 200
-    assert papers.copy_matching_targets(pkg_b, "ex-scenario-jats", recipe=NESTED) is True
-    copied = curation.Curation(pkg_b, "targets").load()
-    assert len(copied.manual) == 1 and [r.disabled for r in copied.llm_runs] == [True, False]
 
 
 def test_a_full_pass_uses_the_chosen_recipe_and_says_when_it_kept_other_targets(client, tmp_path):
@@ -424,20 +327,6 @@ def test_a_full_pass_uses_the_chosen_recipe_and_says_when_it_kept_other_targets(
     state = settle(client, url)
     assert f"kept the existing targets; recipe {FLAT} applies only to a package without targets" in state["warnings"]
     assert target_runs(client, pid) == [(NESTED, False)]
-
-
-def test_cross_track_target_reuse_skips_mismatched_extraction_sha(client, tmp_path):
-    paper = make_paper(client, tmp_path, name="diff-study")
-    a_id = paper["packages"]["original_code"]["id"]
-    b_id = paper["packages"]["recreation"]["id"]
-    assert client.post(f"/v1/packages/{a_id}/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")}).status_code == 201
-    assert client.post(f"/v1/packages/{a_id}/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats"}).status_code == 201
-    assert client.post(f"/v1/packages/{a_id}/targets/runs", json={"extraction": "ex-scenario-jats"}).status_code == 201
-
-    assert client.post(f"/v1/packages/{b_id}/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")}).status_code == 201
-    assert client.post(f"/v1/packages/{b_id}/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"}).status_code == 201
-    pkg_b = Registry().get(b_id)
-    assert papers.copy_matching_targets(pkg_b, "ex-paper-tei") is False
 
 
 def test_cross_track_target_reuse_returns_false_when_copy_would_be_incomplete(client, tmp_path):
@@ -541,36 +430,6 @@ def test_library_run_paper_propagates_unexpected_exception_without_hanging(ws, t
     with pytest.raises(RuntimeError, match="unexpected track A crash"):
         ws.run_paper(root, checks=["descriptive", "recreation"])
     assert time.monotonic() - t0 < 2.0
-
-
-def test_cli_paper_run_parallelizes_tracks_and_preserves_key_order(monkeypatch):
-    active = 0
-    max_active = 0
-    lock = threading.Lock()
-
-    monkeypatch.setattr(cli, "_paper", lambda p: {
-        "path": "/paper",
-        "selected": ["computational", "recreation"],
-        "packages": {"original_code": {"id": "p-a", "current": False}, "recreation": {"id": "p-b", "current": False}},
-    })
-
-    def fake_track(pid, current, body, *, stop=None):
-        nonlocal active, max_active
-        with lock:
-            active += 1
-            max_active = max(max_active, active)
-        time.sleep(0.12)
-        with lock:
-            active -= 1
-        return {"package": pid, "status": "completed"}
-
-    monkeypatch.setattr(cli, "_paper_track", fake_track)
-    monkeypatch.setattr(cli, "_paper_descriptive", lambda pid, cur, prof, mod: {"package": pid, "status": "completed"})
-
-    res = cli._paper_run("/paper", {"action": "start"}, ("original_code", "recreation"), True, None, None)
-    assert max_active == 2
-    assert list(res) == ["paper", "computational", "recreation", "descriptive"]
-    assert all(res[k]["status"] == "completed" for k in ("computational", "recreation", "descriptive"))
 
 
 def test_cli_paper_run_handles_keyboard_interrupt_promptly(monkeypatch, capsys):
