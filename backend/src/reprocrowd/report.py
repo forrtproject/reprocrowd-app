@@ -762,7 +762,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         cited += [r for item in (*interp.claim_assessments, *interp.false_assurance_flags, *interp.paper_error_candidates, *interp.scope_and_limitations)
                   for r in item.paper_refs]
     if desc is not None:
-        for item in [*desc.reported_analyses, *desc.shared_differences, *(d for a in desc.reported_analyses for d in a.dimensions)]:
+        for item in [*desc.reported_analyses, *desc.shared_differences, *(d for a in desc.reported_analyses for d in [*a.dimensions, *a.shared_dimensions])]:
             for q in item.paper_evidence:
                 if q.extraction and q.passage and ref_kind(q.passage) is not None:
                     cited.append(Ref(extraction=q.extraction, id=q.passage))

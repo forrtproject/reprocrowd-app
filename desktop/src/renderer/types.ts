@@ -618,6 +618,8 @@ export interface DescriptiveSummary {
   reported_analyses: (AssessmentCitations & {
     id: string; shared_difference_ids: number[]; title: string; evidence_unverified: boolean; status: DescriptiveRowStatus; summary: string;
     dimensions: (AssessmentCitations & { dimension: string; status: string; note?: string; paper_says: string; code_does: string })[];
+    /** Differences that a shared difference accounts for (absent before schema 1.7). */
+    shared_dimensions?: (AssessmentCitations & { dimension: string; shared_difference_id: number; paper_says: string; code_does: string })[];
   })[];
   data_corrections: (AssessmentCitations & { description: string; question: string; paper_disclosure: string })[];
   code_only: (AssessmentCitations & { id: string; title: string; description: string })[];

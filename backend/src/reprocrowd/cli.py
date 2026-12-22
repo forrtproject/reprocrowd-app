@@ -1794,13 +1794,17 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo(f"Code citation ranges repaired · {coverage['repaired_citations']}")
     if coverage.get("dropped_questions"):
         typer.echo(f"Malformed or unverified questions omitted · {coverage['dropped_questions']}")
-    c = d["counts"]
+    from .schemas.descriptive import count_phrases
+
+    shared = d.get("shared_differences", [])
+    tally = count_phrases(d["counts"], len(shared), len({a for rule in shared for a in rule["affected_analyses"]}),
+                          material=" in the material inspected")
     typer.echo(
         f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · {vetting_label(d['provenance'].get('vetting'))} · code quotes {d['basis']['code_quotes']}): "
-        f"{c['consistent']} consistent in the material inspected, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear"
+        f"{'; '.join(tally) if shared else ', '.join(tally)}"
     )
     typer.echo(d["summary"])
-    if shared := d.get("shared_differences"):
+    if shared:
         typer.echo(f"Shared differences ({len(shared)})")
         for rule in shared:
             typer.echo(f"  Shared difference {rule['id']} · {rule['dimension']} · affects {', '.join(rule['affected_analyses'])}")
@@ -1816,6 +1820,8 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
             links = ", ".join(f"shared difference {k}" for k in a.get("shared_difference_ids", []))
             suffix = (" apart from " if a["status"] == "consistent" else " · also affected by ") + links if links else ""
             typer.echo(f"  - {a['id']} ({a['status']}{dims}{suffix}) · {a['title']}")
+            for dim in a.get("shared_dimensions", []):
+                typer.echo(f"    {dim['dimension']}: counted under shared difference {dim['shared_difference_id']}")
             if a.get("evidence_unverified"):
                 typer.echo("    Analysis-level evidence unverified.")
             for dim in a["dimensions"]:

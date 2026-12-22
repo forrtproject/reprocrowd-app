@@ -79,6 +79,7 @@ from .schemas.descriptive import (
     DescriptiveInventoryLlmOutput,
     DescriptiveLlmOutput,
     DescriptiveProvenance,
+    DescriptiveSameCauseLlmOutput,
     DimensionCheck,
     InspectedScript,
     InventoryAnalysisLlm,
@@ -90,6 +91,9 @@ from .schemas.descriptive import (
     ReportedAnalysisLlm,
     SharedDifference,
     SharedDifferenceExtrasLlm,
+    SharedDimensionCheck,
+    comparable_dimensions,
+    count_phrases,
     derive_row_status,
 )
 from .schemas.manifest import OtherMeta
@@ -101,10 +105,12 @@ LLM_OUTPUT_SCHEMA = "descriptive-llm-output"
 INVENTORY_LLM_OUTPUT_SCHEMA = "descriptive-inventory-llm-output"
 BATCH_LLM_OUTPUT_SCHEMA = "descriptive-batch-llm-output"
 EXTRAS_LLM_OUTPUT_SCHEMA = "descriptive-extras-llm-output"
+SAME_CAUSE_LLM_OUTPUT_SCHEMA = "descriptive-same-cause-llm-output"
 PROMPT_NAME = "descriptive"
 INVENTORY_PROMPT_NAME = "descriptive_inventory"
 BATCH_PROMPT_NAME = "descriptive_batch"
 EXTRAS_PROMPT_NAME = "descriptive_extras"
+SAME_CAUSE_PROMPT_NAME = "descriptive_same_cause"
 _BATCH_SIZE = 5
 
 #: Author script suffixes inspected by the descriptive check (derived from discovery constants).
@@ -629,7 +635,7 @@ def basis(
         detail = f" ({len(omitted)} script(s) omitted: {'; '.join(f'{o.path}: {o.reason}' for o in omitted[:3])})" if omitted else ""
         raise conflict("descriptive_inputs_missing", f"no readable author scripts found among used inputs{detail}")
     return DescriptiveBasis(
-        policy="reprocrowd-descriptive/5",
+        policy="reprocrowd-descriptive/6",
         paper_sha256=paper_sha,
         code_sha256=_code_digest(included, omitted),
         code_quotes=code_quotes_policy(pkg),
@@ -647,7 +653,8 @@ def for_export(d: Descriptive) -> Descriptive:
     cleared. Code quotes follow ``code_quotes_policy`` already."""
     def rows(items):
         return [row.model_copy(update={"paper_evidence": [q.model_copy(update={"quote": None}) for q in row.paper_evidence],
-                                       **({"dimensions": rows(row.dimensions)} if hasattr(row, "dimensions") else {})}) for row in items]
+                                       **{k: rows(getattr(row, k)) for k in ("dimensions", "shared_dimensions") if hasattr(row, k)}})
+                for row in items]
     return d.model_copy(update={
         "provenance": d.provenance.model_copy(update={"sub_call_ids": []}),
         "reported_analyses": rows(d.reported_analyses),
@@ -661,7 +668,7 @@ def load(pkg: Package) -> Descriptive | None:
     if not p.is_file():
         return None
     saved = versions.read("descriptive", pkg.read_json(FILE))
-    rows = [*saved.reported_analyses, *saved.shared_differences, *(dc for a in saved.reported_analyses for dc in a.dimensions)]
+    rows = [*saved.reported_analyses, *saved.shared_differences, *(dc for a in saved.reported_analyses for dc in [*a.dimensions, *a.shared_dimensions])]
     if any(q.quote is None for row in rows for q in row.paper_evidence):
         raise ValueError("a paper citation has no quote; only the shareable ZIP's copy leaves quotes out")
     return saved
@@ -1007,7 +1014,8 @@ def preview(
             "Phase 1 sends only the paper text below to inventory reported analyses; "
             "Phase 2 fans out balanced batches and a cross-cutting pass (shared differences, "
             "code-only items, data corrections) in parallel, each prefixed with the exact paper "
-            "and author scripts below for prompt caching.\n\n"
+            "and author scripts below for prompt caching. If analyses differ and there are shared differences, "
+            "one short follow-up call decides which of those findings restate a shared difference.\n\n"
         )
         text = header + text
     name, prof, argv, structured = llm.command(profile, read_files=False, schema=LLM_OUTPUT_SCHEMA, model=model)
@@ -1479,12 +1487,10 @@ def _ground_findings(pkg: Package, parsed: DescriptiveLlmOutput, ctx: _BuiltCont
         return _clean_prose(pkg, text, redactor)
 
     reported: list[ReportedAnalysis] = []
-    counts = {"consistent": 0, "differs": 0, "not_found_in_code": 0, "unclear": 0}
     for idx, item in enumerate(parsed.reported_analyses, 1):
         row = _ground_analysis(pkg, idx, f"D{idx:02d}", item, ctx, redactor)
         if row is None:
             continue
-        counts[row.status] += 1
         reported.append(row)
 
     # Resolve explicit links only after grounding the analyses. A common line or
@@ -1512,13 +1518,12 @@ def _ground_findings(pkg: Package, parsed: DescriptiveLlmOutput, ctx: _BuiltCont
         shared.append(SharedDifference(id=key, dimension=rule.dimension, affected_analyses=[a.id for a in rows],
                                        paper_says=clean(rule.paper_says), code_does=clean(rule.code_does),
                                        paper_evidence=paper, code_evidence=code))
-    if shared:
-        counts["shared_differences"] = len(shared)
+    _cover_exact_restatements(reported, shared)
 
     code_only, corrections = _ground_code_only_and_corrections(pkg, parsed.code_only, parsed.data_corrections, ctx, redactor)
     if coverage.dropped:
         coverage.complete = False
-    return reported, counts, code_only, corrections, shared
+    return reported, _count(reported, shared), code_only, corrections, shared
 
 
 def _citations_overlap(a: CodeCitation, b: CodeCitation) -> bool:
@@ -1547,37 +1552,69 @@ def _same_upstream_claim(dim: DimensionCheck, rule: SharedDifference) -> bool:
     return norm(dim.paper_says) == norm(rule.paper_says) and norm(dim.code_does) == norm(rule.code_does)
 
 
-def _deduplicate_shared_row_dimensions(reported: list[ReportedAnalysis], shared: list[SharedDifference]) -> None:
-    """Drop local 'differs' dimensions already covered by a verified shared difference when the row retains its own assessment."""
-    if not shared:
-        return
-    shared_by_id = {rule.id: rule for rule in shared}
+def _cover(reported: list[ReportedAnalysis], row: ReportedAnalysis, dim: DimensionCheck, rule: SharedDifference) -> None:
+    """Count one finding under the shared difference that accounts for it, link the analysis and derive its status again."""
+    row.dimensions = [d for d in row.dimensions if d is not dim]
+    row.shared_dimensions = [*row.shared_dimensions, SharedDimensionCheck(**dict(dim), shared_difference_id=rule.id)]
+    if rule.id not in row.shared_difference_ids:
+        row.shared_difference_ids = sorted([*row.shared_difference_ids, rule.id])
+        rule.affected_analyses = [a.id for a in reported if rule.id in a.shared_difference_ids]
+    row.status, row.differing_dimensions = derive_row_status(
+        bool(row.code_evidence) or row.evidence_unverified, row.dimensions,
+        evidence_unverified=row.evidence_unverified, covered=True)
+
+
+def _cover_exact_restatements(reported: list[ReportedAnalysis], shared: list[SharedDifference]) -> None:
+    """Cover the findings of linked analyses that repeat a shared difference on the same dimension and citations."""
+    by_id = {rule.id: rule for rule in shared}
     for row in reported:
-        if not row.shared_difference_ids:
-            continue
-        row_rules = [shared_by_id[k] for k in row.shared_difference_ids if k in shared_by_id]
-        if not row_rules:
-            continue
-        kept: list[DimensionCheck] = list(row.dimensions)
-        changed = False
-        for dim in list(kept):
-            if dim.status != "differs" or not dim.code_evidence:
-                continue
-            covered = any(_same_upstream_claim(dim, rule) for rule in row_rules)
-            if not covered:
-                continue
-            candidate = [d for d in kept if d is not dim]
-            if not any(d.status != "unverified" for d in candidate):
-                continue  # keep at least one supported local assessment on the row
-            kept = candidate
-            changed = True
-        if changed:
-            row.dimensions = kept
-            row.status, row.differing_dimensions = derive_row_status(
-                bool(row.code_evidence) or row.evidence_unverified,
-                row.dimensions,
-                evidence_unverified=row.evidence_unverified,
-            )
+        for dim in [d for d in row.dimensions if d.status == "differs"]:
+            rule = next((by_id[k] for k in row.shared_difference_ids if _same_upstream_claim(dim, by_id[k])), None)
+            if rule is not None:
+                _cover(reported, row, dim, rule)
+
+
+@dataclass
+class _OpenFinding:
+    """A difference on one analysis that a shared difference on a comparable dimension might account for."""
+
+    row: ReportedAnalysis
+    dim: DimensionCheck
+    candidates: list[SharedDifference]
+
+
+def _open_findings(reported: list[ReportedAnalysis], shared: list[SharedDifference]) -> list[_OpenFinding]:
+    found = [_OpenFinding(row, dim, [rule for rule in shared if comparable_dimensions(dim.dimension, rule.dimension)])
+             for row in reported for dim in row.dimensions if dim.status == "differs"]
+    return [f for f in found if f.candidates]
+
+
+def _render_same_cause(findings: list[_OpenFinding]) -> str:
+    def claim(item: DimensionCheck | SharedDifference) -> dict[str, Any]:
+        return {
+            "dimension": item.dimension, "paper_says": item.paper_says, "code_does": item.code_does,
+            "paper_quotes": [q.quote for q in item.paper_evidence],
+            "code_locations": [f"{c.path}{f' (cell {c.cell})' if c.cell else ''}:L{c.line_start}-L{c.line_end}" for c in item.code_evidence],
+        }
+
+    rules = {rule.id: rule for f in findings for rule in f.candidates}
+    return llm.render(
+        llm.load_prompt(SAME_CAUSE_PROMPT_NAME),
+        {
+            "schema": json_schema_text(SAME_CAUSE_LLM_OUTPUT_SCHEMA),
+            "shared": json.dumps([{"id": k, **claim(rules[k])} for k in sorted(rules)], indent=1, ensure_ascii=False),
+            "findings": json.dumps([
+                {"finding": n, "candidates": [rule.id for rule in f.candidates], "analysis": f.row.title, **claim(f.dim),
+                 **({"note": f.dim.note} if f.dim.note else {})}
+                for n, f in enumerate(findings, 1)], indent=1, ensure_ascii=False),
+        },
+        required=("schema", "shared", "findings"),
+    )
+
+
+def _count(reported: list[ReportedAnalysis], shared: list[SharedDifference]) -> dict[str, int]:
+    counts = {status: sum(r.status == status for r in reported) for status in ("consistent", "differs", "not_found_in_code", "unclear")}
+    return counts | ({"shared_differences": len(shared)} if shared else {})
 
 
 def _ground_map_reduce(
@@ -1586,7 +1623,7 @@ def _ground_map_reduce(
     extras: DescriptiveExtrasLlmOutput | None,
     ctx: _BuiltContext,
     redactor: _CodeRedactor | None,
-) -> tuple[list[ReportedAnalysis], dict[str, int], list[CodeOnlyItem], list[DataCorrection], list[SharedDifference]]:
+) -> tuple[list[ReportedAnalysis], list[CodeOnlyItem], list[DataCorrection], list[SharedDifference]]:
     """Phase 3 deterministic merge & grounding of parallel map-reduce batch and extras outputs."""
     coverage = ctx.coverage
 
@@ -1660,14 +1697,7 @@ def _ground_map_reduce(
                 if key not in row.shared_difference_ids:
                     row.shared_difference_ids = sorted([*row.shared_difference_ids, key])
 
-    _deduplicate_shared_row_dimensions(reported, shared)
-
-    counts: dict[str, int] = {
-        status_name: sum(r.status == status_name for r in reported)
-        for status_name in ("consistent", "differs", "not_found_in_code", "unclear")
-    }
-    if shared:
-        counts["shared_differences"] = len(shared)
+    _cover_exact_restatements(reported, shared)
 
     code_only, corrections = _ground_code_only_and_corrections(
         pkg,
@@ -1678,7 +1708,7 @@ def _ground_map_reduce(
     )
     if coverage.dropped:
         coverage.complete = False
-    return reported, counts, code_only, corrections, shared
+    return reported, code_only, corrections, shared
 
 
 def _synthesize_summary(
@@ -1695,20 +1725,10 @@ def _synthesize_summary(
     if coverage.dropped or coverage.dropped_questions:
         return "Only verified findings are shown."
     if reported:
-        tally_parts: list[str] = []
-        for key, one, many in (
-            ("consistent", "consistent", "consistent"),
-            ("differs", "differs", "differ"),
-            ("not_found_in_code", "not found in code", "not found in code"),
-            ("unclear", "unclear", "unclear"),
-        ):
-            n = counts.get(key, 0)
-            if n:
-                tally_parts.append(f"{n} {one if n == 1 else many}")
-        lead = f"Checked {len(reported)} reported {'analysis' if len(reported) == 1 else 'analyses'}: {', '.join(tally_parts)}."
+        affected = len({a for rule in shared for a in rule.affected_analyses})
+        tally = [p for p in count_phrases(counts, len(shared), affected) if not p.startswith("0 ")]
+        lead = f"Checked {len(reported)} reported {'analysis' if len(reported) == 1 else 'analyses'}: {'; '.join(tally) if shared else ', '.join(tally)}."
         extra_bits: list[str] = []
-        if shared:
-            extra_bits.append(f"{len(shared)} shared difference{'s' if len(shared) != 1 else ''}")
         if code_only:
             extra_bits.append(f"{len(code_only)} additional code observation{'s' if len(code_only) != 1 else ''}")
         if extra_bits:
@@ -2017,6 +2037,69 @@ def _run_extras_worker(
     return _ExtrasWorkerResult(calls=calls, call_ids=call_ids, parsed=None, notes=notes, error=last_err)
 
 
+def _match_same_cause(
+    pkg: Package,
+    reported: list[ReportedAnalysis],
+    shared: list[SharedDifference],
+    coverage: DescriptiveCoverage,
+    *,
+    profile: str | None,
+    model: str | None,
+    stop: _CancelSignal,
+) -> tuple[list[Any], list[str]]:
+    """Ask once which remaining findings only restate a shared difference, and cover those.
+
+    Whether two descriptions have one cause is a judgement: restatements cite other sentences and other lines than the shared
+    difference, while a distinct finding can cite the very same ones. The model only picks among candidates that the code
+    allows; linking, statuses and counts follow from its picks. If it gives no usable answer, every finding stays."""
+    findings = _open_findings(reported, shared)
+    if not findings:
+        return [], []
+    prompt_text = _render_same_cause(findings)
+    calls: list[Any] = []
+    call_ids: list[str] = []
+    last_err: ApiError | None = None
+    for _ in range(2):
+        _check_cancelled(stop)
+        try:
+            call = _run_llm_call(pkg, prompt_text, profile=profile, template="default", instructions="",
+                                 schema=SAME_CAUSE_LLM_OUTPUT_SCHEMA, model=model, cancel=stop)
+        except ApiError as exc:
+            if stop.is_set() or exc.code == "llm_call_cancelled" or exc.code not in _RETRYABLE_WORKER_ERROR_CODES:
+                raise
+            last_err = exc
+            if (cid := _extract_error_call_id(exc)) is not None:
+                call_ids.append(cid)
+            continue
+        calls.append(call)
+        call_ids.append(call.id)
+        _check_cancelled(stop)
+        try:
+            matches = DescriptiveSameCauseLlmOutput.model_validate(llm.output_json(call)).matches
+        except ValidationError as e:
+            last_err = llm.output_invalid(call, "schema", pydantic_errors(e))
+            continue
+        except ValueError as e:
+            last_err = llm.output_invalid(call, "json", [str(e)])
+            continue
+        allowed = {n: {rule.id: rule for rule in f.candidates} for n, f in enumerate(findings, 1)}
+        if sorted(m.finding for m in matches) != list(allowed) or any(
+            m.shared_difference_id is not None and m.shared_difference_id not in allowed[m.finding] for m in matches
+        ):
+            last_err = llm.output_invalid(call, "schema", ["matches must list each finding once with one of its candidates or null"])
+            continue
+        for m in sorted(matches, key=lambda m: m.finding):
+            if m.shared_difference_id is not None:
+                f = findings[m.finding - 1]
+                _cover(reported, f.row, f.dim, allowed[m.finding][m.shared_difference_id])
+        return calls, call_ids
+    coverage.dropped.append(
+        f"Matching of findings with shared differences omitted after retry ({_worker_error_label(last_err)}). "
+        "Some analyses may repeat a shared difference.")
+    coverage.complete = False
+    return calls, call_ids
+
+
 def _generate_single(
     pkg: Package,
     ctx: _BuiltContext,
@@ -2176,30 +2259,34 @@ def _generate_map_reduce(
 
     _check_cancelled(stop)
 
-    # Phase 3: deterministic merge, grounding, shared-difference linking, and summary synthesis.
-    phase2_calls: list[Any] = []
-    phase2_call_ids: list[str] = []
+    # Phase 3: deterministic merge and grounding, same-cause matching, and summary synthesis.
+    sub_calls: list[Any] = []
+    sub_call_ids: list[str] = []
     ordered_analyses: list[tuple[int, BatchReportedAnalysisLlm]] = []
     first_worker_error: ApiError | None = None
     for br in batch_results:
-        phase2_calls.extend(br.calls)
-        phase2_call_ids.extend(br.call_ids)
+        sub_calls.extend(br.calls)
+        sub_call_ids.extend(br.call_ids)
         br.notes.merge_into(coverage)
         if br.error is not None and first_worker_error is None:
             first_worker_error = br.error
         for inv_idx in br.indices:
             if inv_idx in br.items:
                 ordered_analyses.append((inv_idx, br.items[inv_idx]))
-    phase2_calls.extend(extras_result.calls)
-    phase2_call_ids.extend(extras_result.call_ids)
+    sub_calls.extend(extras_result.calls)
+    sub_call_ids.extend(extras_result.call_ids)
     extras_result.notes.merge_into(coverage)
     if extras_result.error is not None and first_worker_error is None:
         first_worker_error = extras_result.error
 
     redactor = None if ctx.basis.code_quotes == "included" else _build_redactor(ctx)
-    reported, counts, code_only, corrections, shared = _ground_map_reduce(
+    reported, code_only, corrections, shared = _ground_map_reduce(
         pkg, ordered_analyses, extras_result.parsed, ctx, redactor,
     )
+    match_calls, match_call_ids = _match_same_cause(pkg, reported, shared, coverage, profile=profile, model=model, stop=stop)
+    sub_calls.extend(match_calls)
+    sub_call_ids.extend(match_call_ids)
+    counts = _count(reported, shared)
     _check_cancelled(stop)
     if not (reported or code_only or corrections):
         if first_worker_error is not None:
@@ -2209,7 +2296,7 @@ def _generate_map_reduce(
     model_used = inv_call.model_used
     vetting = inv_call.vetting
     if model_used is None:
-        for sub_call in phase2_calls:
+        for sub_call in sub_calls:
             if sub_call.model_used is not None:
                 model_used = sub_call.model_used
                 vetting = sub_call.vetting
@@ -2231,7 +2318,7 @@ def _generate_map_reduce(
         basis=ctx.basis,
         provenance=DescriptiveProvenance(
             llm_call_id=inv_call.id,
-            sub_call_ids=phase2_call_ids,
+            sub_call_ids=sub_call_ids,
             profile=inv_call.profile,
             model=inv_call.model,
             model_used=model_used,

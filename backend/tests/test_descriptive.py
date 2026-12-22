@@ -154,7 +154,7 @@ def test_pre_report_never_run_track_a_and_later_report(client, tmp_path, monkeyp
     view = r.json()
     assert view["stale"] is False and view["stale_reason"] is None and view["in_report"] is False
     d = view["descriptive"]
-    assert d["policy"] == d["basis"]["policy"] == "reprocrowd-descriptive/5"
+    assert d["policy"] == d["basis"]["policy"] == "reprocrowd-descriptive/6"
     for legacy in ({}, {"policy": "reprocrowd-descriptive/1"}):
         raw = d.copy()
         raw.pop("policy")
@@ -618,14 +618,14 @@ def test_cli_descriptive_commands(client, tmp_path, monkeypatch):
     assert r_prev.exit_code == 0 and "inputs/analysis.R" in r_prev.output
 
     r_run = runner.invoke(cli.app, ["descriptive", "run", pkg_id, "--profile", "desc-ok"])
-    assert r_run.exit_code == 0 and "reprocrowd-descriptive/5" in r_run.output
+    assert r_run.exit_code == 0 and "reprocrowd-descriptive/6" in r_run.output
 
     r_show = runner.invoke(cli.app, ["descriptive", "show", pkg_id])
     assert r_show.exit_code == 0 and "D01 (differs [variable, inference])" in r_show.output and "C01" in r_show.output
     assert "Additional observations from the scripts (1, excluded from reported analysis counts)" in r_show.output
 
     r_json = runner.invoke(cli.app, ["descriptive", "show", pkg_id, "--json"])
-    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/5"
+    assert r_json.exit_code == 0 and json.loads(r_json.output)["descriptive"]["policy"] == "reprocrowd-descriptive/6"
 
     r_rm = runner.invoke(cli.app, ["descriptive", "rm", pkg_id])
     assert r_rm.exit_code == 0
@@ -1705,7 +1705,7 @@ def test_shared_links_agree_in_schema_and_python(client, tmp_path, monkeypatch):
     validator.validate(reordered)
     for ids in (["D01", "D01"], ["D01", "X02"], ["D01", "D2"], [f"D{i:02}" for i in range(1, 42)]):
         rejected(saved | {"shared_differences": [rule | {"affected_analyses": ids}]})
-    for version in range(1, 5):
+    for version in range(1, 5):  # 5 also allows shared differences
         old = f"reprocrowd-descriptive/{version}"
         rejected(saved | {"policy": old, "basis": saved["basis"] | {"policy": old}})
     rejected({k: v for k, v in saved.items() if k != "policy"})

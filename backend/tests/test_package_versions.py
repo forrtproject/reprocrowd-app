@@ -660,7 +660,7 @@ def test_starting_over_is_refused_inside_the_earlier_package_or_without_one(clie
     assert _snapshot(_root(client, pkg)) == before
 
 
-@pytest.mark.parametrize("descriptive_version", ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"])
+@pytest.mark.parametrize("descriptive_version", ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"])
 def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_version):
     legacy = descriptive_version == "1.0"
     root = tmp_path / "historical"
@@ -680,11 +680,13 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
         assert shown.pop("schema_version") == SCHEMAS[name].version
         assert data["schema_version"] == version
         if name == "descriptive":
-            assert shown["provenance"].pop("sub_call_ids") == []
-            assert shown.pop("shared_differences") == []
+            assert shown["provenance"].pop("sub_call_ids") == data["provenance"].pop("sub_call_ids", [])
+            assert shown.pop("shared_differences") == data.pop("shared_differences", [])
             assert shown.pop("data_corrections") == []
+            given = {row["id"]: row for row in data["reported_analyses"]}
             for row in shown["reported_analyses"]:
-                assert row.pop("shared_difference_ids") == []
+                assert row.pop("shared_dimensions") == []
+                assert row.pop("shared_difference_ids") == given[row["id"]].pop("shared_difference_ids", [])
                 assert row.pop("evidence_unverified") is False
             assert shown["coverage"].pop("omitted_citations") == 0
             assert shown["coverage"].pop("dropped") == []

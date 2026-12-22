@@ -10,7 +10,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {%- macro code_ev(items) -%}
 {% if items %}<ol class="ev">{% for ev in items %}<li><span class="where">Code · {{ code_loc(ev) }} <span class="hash" title="{{ ev.sha256 }}">{{ ev.sha256|shorthash }}…</span>{% if not ev.verbatim %} · <i title="Model snippet was not matched word for word at the cited lines">quote not verified verbatim</i>{% endif %}{% if ev.quote is none %} · <span class="muted">quote withheld (licence)</span>{% endif %}</span>{% if ev.quote is not none %}<pre class="code-q"><code>{{ ev.quote }}</code></pre>{% endif %}</li>{% endfor %}</ol>{% endif %}
 {%- endmacro -%}
-{%- macro dim_symbol(st) -%}{% if st == "consistent" %}<span class="dm dm-consistent" title="Consistent">✓</span>{% elif st == "differs" %}<span class="dm dm-differs" title="Differs">≠</span>{% elif st == "unverified" %}<span class="dm dm-unclear" title="Unverified citation">!</span>{% elif st == "unclear" %}<span class="dm dm-unclear" title="Unclear">?</span>{% else %}<span class="dm dm-none" title="Not assessed">·</span>{% endif %}{%- endmacro -%}
+{%- macro dim_symbol(st) -%}{% if st == "shared" %}<span class="dm dm-differs" title="Counted under a shared difference">S</span>{% elif st == "consistent" %}<span class="dm dm-consistent" title="Consistent">✓</span>{% elif st == "differs" %}<span class="dm dm-differs" title="Differs">≠</span>{% elif st == "unverified" %}<span class="dm dm-unclear" title="Unverified citation">!</span>{% elif st == "unclear" %}<span class="dm dm-unclear" title="Unclear">?</span>{% else %}<span class="dm dm-none" title="Not assessed">·</span>{% endif %}{%- endmacro -%}
 {% macro analysis_status(a) -%}
 <span class="st st-desc-{{ a.status }}">{{ desc_labels.row_status[a.status] }}</span>{% if a.shared_difference_ids %} {{ "apart from" if a.status == "consistent" else "· also affected by" }}
 {% for key in a.shared_difference_ids %}<a class="desc-ref" href="#desc-shared-{{ key }}">shared difference {{ key }}</a>{{ ", " if not loop.last }}{% endfor %}{% endif %}
@@ -35,9 +35,9 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {% if D.coverage.dropped_questions %}<p>Malformed or unverified questions omitted · {{ D.coverage.dropped_questions }}</p>{% endif %}
 
 <div class="desc-counts">
-{% if D.shared_differences %}<span class="dc dc-differs"><b>{{ D.shared_differences|length }}</b> shared difference{{ "s" if D.shared_differences|length != 1 }}</span>{% endif %}
+{% if D.shared_differences %}<span class="dc dc-differs"><b>{{ D.shared_differences|length }}</b> shared difference{{ "s" if D.shared_differences|length != 1 }} affecting {{ D.shared_differences|map(attribute="affected_analyses")|sum(start=[])|unique|list|length }} analyses</span>{% endif %}
 <span class="dc dc-consistent"><b>{{ D.counts.get("consistent", 0) }}</b> consistent{{ " on their own steps" if D.shared_differences }}</span>
-<span class="dc dc-differs"><b>{{ D.counts.get("differs", 0) }}</b> {{ "differs" if D.counts.get("differs", 0) == 1 else "differ" }}{{ " locally" if D.shared_differences }}</span>
+<span class="dc dc-differs"><b>{{ D.counts.get("differs", 0) }}</b> {% if D.shared_differences %}with further differences{% else %}{{ "differs" if D.counts.get("differs", 0) == 1 else "differ" }}{% endif %}</span>
 <span class="dc dc-not_found_in_code"><b>{{ D.counts.get("not_found_in_code", 0) }}</b> not found in code</span>
 <span class="dc dc-unclear"><b>{{ D.counts.get("unclear", 0) }}</b> unclear</span>
 </div>
@@ -56,10 +56,10 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 
 {% if D.reported_analyses %}
 <h3 id="desc-reported">Reported analyses <span class="count">({{ D.reported_analyses|length }})</span></h3>
-<p class="intro"><b>✓</b> supports the stated method, <b>≠</b> contradicts it, <b>?</b> leaves a stated claim unresolved, <b>!</b> citation unverified, <b>·</b> not assessed. A contradiction takes precedence. Open an analysis to see the evidence and what would resolve any uncertainty.</p>
+<p class="intro"><b>✓</b> supports the stated method, <b>≠</b> contradicts it, <b>?</b> leaves a stated claim unresolved, <b>!</b> citation unverified, <b>·</b> not assessed{% if D.shared_differences %}, <b>S</b> contradicts it through a shared difference listed above, which counts once{% endif %}. A contradiction takes precedence. Open an analysis to see the evidence and what would resolve any uncertainty.</p>
 <div class="tw"><table class="desc-matrix"><thead><tr><th>ID</th><th>Analysis</th><th>Status</th>{% for dim in desc_dims %}<th class="dm-col" title="{{ desc_labels.dimension_def[dim] }}">{{ desc_labels.dimension_short[dim] }}</th>{% endfor %}</tr></thead><tbody>
 {% for a in D.reported_analyses %}
-{% set by_dim = {} %}{% for dc in a.dimensions %}{% if by_dim.update({dc.dimension: dc.status}) %}{% endif %}{% endfor %}
+{% set by_dim = {} %}{% for dc in a.dimensions %}{% if by_dim.update({dc.dimension: dc.status}) %}{% endif %}{% endfor %}{% for dc in a.shared_dimensions %}{% if by_dim.update({dc.dimension: "shared"}) %}{% endif %}{% endfor %}
 <tr{% if a.status == "differs" %} class="attn"{% endif %}>
 <td class="id"><a href="#desc-{{ a.id }}">{{ a.id }}</a></td>
 <td><a href="#desc-{{ a.id }}">{{ a.title }}</a></td>
@@ -77,7 +77,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <div class="body">{{ a.summary|prose }}</div>
 {% if a.status == "not_found_in_code" and D.coverage.omitted %}<p class="src-note warnline">Note: one or more author scripts were omitted; this analysis may live in an omitted script.</p>{% endif %}
 
-{% if a.dimensions %}
+{% if a.dimensions or a.shared_dimensions %}
 <div class="tw"><table class="desc-detail"><thead><tr><th>Dimension</th><th>Paper says</th><th>Code does</th><th>Status</th></tr></thead><tbody>
 {% for dc in a.dimensions %}
 <tr{% if dc.status == "differs" %} class="attn"{% endif %}>
@@ -89,6 +89,15 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {% if dc.paper_evidence or dc.code_evidence %}
 <tr class="desc-ev-row"><td></td><td colspan="3">{{ paper_ev(dc.paper_evidence) }}{{ code_ev(dc.code_evidence) }}</td></tr>
 {% endif %}
+{% endfor %}
+{% for dc in a.shared_dimensions %}
+<tr>
+<td class="dim-name">{{ desc_labels.dimension[dc.dimension] }}</td>
+<td>{{ dc.paper_says }}</td>
+<td>{{ dc.code_does }}</td>
+<td>Counted under <a class="desc-ref" href="#desc-shared-{{ dc.shared_difference_id }}">shared difference {{ dc.shared_difference_id }}</a></td>
+</tr>
+<tr class="desc-ev-row"><td></td><td colspan="3">{{ paper_ev(dc.paper_evidence) }}{{ code_ev(dc.code_evidence) }}</td></tr>
 {% endfor %}
 </tbody></table></div>
 {% endif %}

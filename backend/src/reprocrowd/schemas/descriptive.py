@@ -32,7 +32,7 @@ from pydantic import ConfigDict, Field, ValidationInfo, model_validator
 
 from .common import Model, Vetting
 
-DescriptivePolicy = Literal["reprocrowd-descriptive/5", "reprocrowd-descriptive/4", "reprocrowd-descriptive/3", "reprocrowd-descriptive/2", "reprocrowd-descriptive/1"]
+DescriptivePolicy = Literal["reprocrowd-descriptive/6", "reprocrowd-descriptive/5", "reprocrowd-descriptive/4", "reprocrowd-descriptive/3", "reprocrowd-descriptive/2", "reprocrowd-descriptive/1"]
 DescriptiveTaxonomy = Literal["cummins-elson-devito-2026"]
 
 MAX_CITED_LINES = 200
@@ -104,6 +104,18 @@ DIMENSIONS: dict[DescriptiveDimension, tuple[str, str, str]] = {
 
 DIMENSION_LABEL: dict[str, str] = {k: v[0] for k, v in DIMENSIONS.items()}
 DIMENSION_SHORT_LABEL: dict[str, str] = {k: v[1] for k, v in DIMENSIONS.items()}
+
+#: Dimensions under which two readers plausibly file the same discrepancy. A shared difference can cover an analysis's own
+#: finding only on the same dimension or on one of these pairs.
+NEIGHBOURING_DIMENSIONS: tuple[frozenset[DescriptiveDimension], ...] = (
+    frozenset({"test", "parameter_model"}),
+    frozenset({"coding", "transformation"}),
+)
+
+
+def comparable_dimensions(a: DescriptiveDimension, b: DescriptiveDimension) -> bool:
+    return a == b or frozenset({a, b}) in NEIGHBOURING_DIMENSIONS
+
 
 RowStatus = Literal["consistent", "differs", "not_found_in_code", "unclear"]
 AnalysisId = Annotated[str, Field(pattern=r"^D\d{2,}$")]
@@ -403,6 +415,20 @@ class DescriptiveExtrasLlmOutput(Model):
     code_only: list[CodeOnlyItemLlm] = Field(default_factory=list, max_length=20)
 
 
+class SameCauseLlm(Model):
+    """Whether one shared difference fully accounts for one finding recorded on a single analysis."""
+
+    finding: int = Field(strict=True, ge=1, description="number of the finding, as listed")
+    shared_difference_id: DifferenceId | None = Field(
+        description="id of the candidate shared difference that is the same discrepancy, or null when none fully accounts for the finding")
+
+
+class DescriptiveSameCauseLlmOutput(Model):
+    """Structured JSON returned by Phase 3 (same-cause matching) of the descriptive check."""
+
+    matches: list[SameCauseLlm] = Field(min_length=1, max_length=280, description="exactly one entry for each listed finding")
+
+
 # ---------- Stored artifact models (descriptive.json) ----------
 
 
@@ -468,7 +494,17 @@ class DimensionCheck(_DimensionEvidence):
         return self
 
 
-def derive_row_status(found_in_code: bool, dims: list[DimensionCheck], *, evidence_unverified: bool = False) -> tuple[RowStatus, list[DescriptiveDimension]]:
+class SharedDimensionCheck(DimensionCheck):
+    """A difference found on one analysis that a shared difference fully accounts for."""
+
+    status: Literal["differs"]
+    shared_difference_id: DifferenceId = Field(description="the shared difference that is the same discrepancy")
+
+
+def derive_row_status(found_in_code: bool, dims: list[DimensionCheck], *, evidence_unverified: bool = False,
+                      covered: bool = False) -> tuple[RowStatus, list[DescriptiveDimension]]:
+    """Judge an analysis by its own steps. ``covered``: a shared difference accounts for at least one of its findings, so
+    having nothing else assessed leaves no difference of its own rather than an open question."""
     if not found_in_code:
         return "not_found_in_code", []
     if len({d.dimension for d in dims}) != len(dims):
@@ -476,7 +512,7 @@ def derive_row_status(found_in_code: bool, dims: list[DimensionCheck], *, eviden
     differing = [d.dimension for d in dims if d.status == "differs"]
     if differing:
         return "differs", differing
-    if evidence_unverified or not dims or any(d.status in ("unclear", "unverified") for d in dims):
+    if evidence_unverified or not (dims or covered) or any(d.status in ("unclear", "unverified") for d in dims):
         return "unclear", []
     return "consistent", []
 
@@ -505,11 +541,16 @@ class ReportedAnalysis(Model):
     id: AnalysisId
     title: str
     paper_description: str
-    status: RowStatus = Field(description="backend-derived from found_in_code and dimension statuses")
+    status: RowStatus = Field(description="backend-derived from found_in_code and the statuses in dimensions; "
+                                          "differences in shared_dimensions don't count here")
     differing_dimensions: list[DescriptiveDimension] = Field(default_factory=list, description="backend-derived list of dimensions judged 'differs'")
     summary: str
     shared_difference_ids: list[DifferenceId] = Field(default_factory=list, max_length=40, json_schema_extra={"uniqueItems": True})
-    dimensions: list[DimensionCheck] = Field(default_factory=list)
+    dimensions: list[DimensionCheck] = Field(default_factory=list, description="assessment of the analysis's own steps")
+    shared_dimensions: list[SharedDimensionCheck] = Field(
+        default_factory=list, max_length=7,
+        description="differences found on this analysis that a shared difference accounts for; reported and counted once, "
+                    "under that shared difference")
     evidence_unverified: bool = Field(default=False, description="A primary citation side failed, but a dimension remains supported")
     paper_evidence: list[PaperQuote]
     code_evidence: list[CodeCitation] = Field(default_factory=list)
@@ -517,20 +558,24 @@ class ReportedAnalysis(Model):
 
     @model_validator(mode="after")
     def _check_derived(self):
+        assessed = [*self.dimensions, *self.shared_dimensions]
         if self.evidence_unverified:
             if self.paper_evidence and self.code_evidence:
                 raise ValueError("unverified analysis evidence requires a missing side")
-            if not any(d.status != "unverified" for d in self.dimensions) or any(
+            if not any(d.status != "unverified" for d in assessed) or any(
                 d.status != "unverified" and (not (self.paper_evidence or d.paper_evidence) or not (self.code_evidence or d.code_evidence))
-                for d in self.dimensions
+                for d in assessed
             ):
                 raise ValueError("an analysis with unverified evidence requires independently supported dimensions")
-        elif not self.paper_evidence or (self.dimensions and not self.code_evidence):
+        elif not self.paper_evidence or (assessed and not self.code_evidence):
             raise ValueError("missing analysis evidence")
         expected = derive_row_status(bool(self.code_evidence) or self.evidence_unverified, self.dimensions,
-                                     evidence_unverified=self.evidence_unverified)
+                                     evidence_unverified=self.evidence_unverified, covered=bool(self.shared_dimensions))
         if (self.status, self.differing_dimensions) != expected:
             raise ValueError("stored analysis status or differing dimensions disagree with the evidence")
+        dims = [d.dimension for d in assessed]
+        if len(set(dims)) != len(dims):
+            raise ValueError("each dimension may appear at most once per reported analysis")
         return self
 
 
@@ -643,30 +688,35 @@ class Descriptive(Model):
     model_config = ConfigDict(json_schema_extra={
         "allOf": [{
             "if": {"required": ["policy"], "properties": {
-                "policy": {"const": "reprocrowd-descriptive/5"},
-                "basis": {"required": ["policy"], "properties": {"policy": {"const": "reprocrowd-descriptive/5"}}},
+                "policy": {"enum": ["reprocrowd-descriptive/5", "reprocrowd-descriptive/6"]},
+                "basis": {"required": ["policy"], "properties": {"policy": {"enum": ["reprocrowd-descriptive/5", "reprocrowd-descriptive/6"]}}},
             }},
             "else": {"properties": {
                 "shared_differences": {"maxItems": 0},
                 "reported_analyses": {"items": {"properties": {"shared_difference_ids": {"maxItems": 0}}}},
                 "counts": {"properties": {"shared_differences": {"const": 0}}},
             }},
+        }, {
+            "if": {"required": ["policy"], "properties": {"policy": {"const": "reprocrowd-descriptive/6"}}},
+            "else": {"properties": {"reported_analyses": {"items": {"properties": {"shared_dimensions": {"maxItems": 0}}}}}},
         }],
-        "if": {"required": ["policy"], "properties": {"policy": {"enum": ["reprocrowd-descriptive/3", "reprocrowd-descriptive/4", "reprocrowd-descriptive/5"]}}},
+        "if": {"required": ["policy"], "properties": {"policy": {"enum": ["reprocrowd-descriptive/3", "reprocrowd-descriptive/4", "reprocrowd-descriptive/5", "reprocrowd-descriptive/6"]}}},
         "then": {"properties": {"reported_analyses": {"items": {
             "if": {"properties": {"status": {"const": "not_found_in_code"}}},
-            "then": {"properties": {"dimensions": {"maxItems": 0}, "code_evidence": {"maxItems": 0},
+            "then": {"properties": {"dimensions": {"maxItems": 0}, "shared_dimensions": {"maxItems": 0}, "code_evidence": {"maxItems": 0},
                                     "shared_difference_ids": {"maxItems": 0}, "paper_evidence": {"minItems": 1}, "evidence_unverified": {"const": False}}},
             "else": {"required": ["dimensions", "code_evidence"], "properties": {
-                "dimensions": {"minItems": 1, "items": _CURRENT_DIMENSION_RULES},
-            }, "if": {"required": ["evidence_unverified"], "properties": {"evidence_unverified": {"const": True}}},
+                "dimensions": {"items": _CURRENT_DIMENSION_RULES},
+            }, "anyOf": [{"properties": {"dimensions": {"minItems": 1}}},
+                         {"required": ["shared_dimensions"], "properties": {"shared_dimensions": {"minItems": 1}}}],
+                "if": {"required": ["evidence_unverified"], "properties": {"evidence_unverified": {"const": True}}},
                 "then": {"properties": {"status": {"enum": ["differs", "unclear"]}}},
                 "else": {"properties": {"code_evidence": {"minItems": 1}, "paper_evidence": {"minItems": 1}}},
             },
         }}}},
     })
 
-    schema_version: Literal["1.6"] = "1.6"
+    schema_version: Literal["1.7"] = "1.7"
     policy: DescriptivePolicy = "reprocrowd-descriptive/1"  # older files could omit this field
     taxonomy: DescriptiveTaxonomy = "cummins-elson-devito-2026"
     advisory_notice: str = ADVISORY_NOTICE
@@ -684,17 +734,19 @@ class Descriptive(Model):
     def _check_policies(self):
         if self.policy != self.basis.policy:
             raise ValueError("policy must match basis.policy")
-        if self.policy in ("reprocrowd-descriptive/3", "reprocrowd-descriptive/4", "reprocrowd-descriptive/5"):
+        if self.policy not in ("reprocrowd-descriptive/1", "reprocrowd-descriptive/2"):
             for row in self.reported_analyses:
-                if row.code_evidence or row.evidence_unverified:
+                if (row.code_evidence or row.evidence_unverified) and (row.dimensions or not row.shared_dimensions):
                     _check_matched_dimensions(row.dimensions)
-        dimensions = [dim for row in self.reported_analyses for dim in row.dimensions]
+        dimensions = [dim for row in self.reported_analyses for dim in [*row.dimensions, *row.shared_dimensions]]
         shared = {item.id: item for item in self.shared_differences}
         if len(shared) != len(self.shared_differences) or len(shared) != self.counts.get("shared_differences", 0):
             raise ValueError("shared differences must have unique ids and be counted once")
-        if shared and self.policy != "reprocrowd-descriptive/5":
-            raise ValueError("shared differences require Descriptive policy 5")
-        if self.policy == "reprocrowd-descriptive/5":
+        if shared and self.policy not in ("reprocrowd-descriptive/5", "reprocrowd-descriptive/6"):
+            raise ValueError("shared differences require Descriptive policy 5 or later")
+        if self.policy != "reprocrowd-descriptive/6" and any(row.shared_dimensions for row in self.reported_analyses):
+            raise ValueError("shared_dimensions require Descriptive policy 6")
+        if self.policy in ("reprocrowd-descriptive/5", "reprocrowd-descriptive/6"):
             for status in get_args(RowStatus):
                 if self.counts.get(status, 0) != sum(r.status == status for r in self.reported_analyses):
                     raise ValueError(f"{status} count must reflect the analyses' own steps")
@@ -702,13 +754,16 @@ class Descriptive(Model):
             refs = row.shared_difference_ids
             if len(set(refs)) != len(refs) or set(refs) - shared.keys() or (refs and row.status == "not_found_in_code"):
                 raise ValueError("invalid shared difference reference")
+            if any(d.shared_difference_id not in refs or not comparable_dimensions(d.dimension, shared[d.shared_difference_id].dimension)
+                   for d in row.shared_dimensions):
+                raise ValueError("a covered finding must name a shared difference that is linked to its analysis and on a comparable dimension")
         for key, finding in shared.items():
             affected = [row.id for row in self.reported_analyses if key in row.shared_difference_ids]
             if sorted(affected) != sorted(finding.affected_analyses):  # the schema requires distinct ids, not an order
                 raise ValueError("shared difference must list exactly the analyses that reference it")
         claims = [*self.reported_analyses, *dimensions, *self.shared_differences]
         citations = [ev for item in [*claims, *self.code_only, *self.data_corrections] for ev in item.code_evidence]
-        if self.policy in ("reprocrowd-descriptive/4", "reprocrowd-descriptive/5"):
+        if self.policy in ("reprocrowd-descriptive/4", "reprocrowd-descriptive/5", "reprocrowd-descriptive/6"):
             if not self.coverage.dropped and (any(dim.status == "unverified" for dim in dimensions) or any(r.evidence_unverified for r in self.reported_analyses)):
                 raise ValueError("coverage must identify unverified dimensions")
             if any(not ev.verbatim for ev in citations) or any(
@@ -718,3 +773,14 @@ class Descriptive(Model):
         if self.basis.code_quotes == "withheld" and any(ev.quote is not None for ev in citations):
             raise ValueError("stored code citations must have quote=null when basis.code_quotes == 'withheld'")
         return self
+
+
+def count_phrases(counts: dict[str, int], shared: int, affected: int, *, material: str = "") -> list[str]:
+    """The counts in words, shared causes first and apart from the differences specific to one analysis."""
+    n = {k: counts.get(k, 0) for k in get_args(RowStatus)}
+    if not shared:
+        return [f"{n['consistent']} consistent{material}", f"{n['differs']} {'differs' if n['differs'] == 1 else 'differ'}",
+                f"{n['not_found_in_code']} not found in code", f"{n['unclear']} unclear"]
+    return [f"{shared} shared difference{'' if shared == 1 else 's'} affecting {affected} {'analysis' if affected == 1 else 'analyses'}",
+            f"{n['differs']} {'analysis' if n['differs'] == 1 else 'analyses'} with further differences" if n["differs"] else "no further differences",
+            f"{n['consistent']} consistent on their own steps{material}", f"{n['not_found_in_code']} not found in code", f"{n['unclear']} unclear"]

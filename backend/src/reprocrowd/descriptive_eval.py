@@ -208,6 +208,10 @@ def _rows(d: Descriptive) -> dict[str, dict]:
     for rule in d.shared_differences:
         for rid in rule.affected_analyses:
             rows[rid]["dims"][rule.dimension] = "differs"
+    # A covered finding can sit on a neighbouring dimension of its shared difference.
+    for r in d.reported_analyses:
+        for c in r.shared_dimensions:
+            rows[r.id]["dims"][c.dimension] = "differs"
     return rows
 
 
@@ -216,7 +220,7 @@ def _citations(d: Descriptive) -> dict[tuple, bool]:
     out = {}
     for r in d.reported_analyses:
         for kind, evs, dim in [("paper", r.paper_evidence, None), ("code", r.code_evidence, None),
-                               *[(k, getattr(c, f"{k}_evidence"), c.dimension) for c in r.dimensions for k in ("paper", "code")]]:
+                               *[(k, getattr(c, f"{k}_evidence"), c.dimension) for c in [*r.dimensions, *r.shared_dimensions] for k in ("paper", "code")]]:
             out |= {(r.id, kind, dim, i): ev.verbatim for i, ev in enumerate(evs)}
     for rule in d.shared_differences:
         for kind, citations in (("paper", rule.paper_evidence), ("code", rule.code_evidence)):

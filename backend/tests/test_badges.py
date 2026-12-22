@@ -38,7 +38,7 @@ def test_recreation_counts_exact_matches_without_figures(summary, level, line):
 
 
 def desc(statuses, *, code_only=(), complete=True, omitted=0):
-    return NS(shared_differences=[], reported_analyses=[NS(status=s) for s in statuses], code_only=[NS(kind=k) for k in code_only],
+    return NS(shared_differences=[], reported_analyses=[NS(status=s, dimensions=[s]) for s in statuses], code_only=[NS(kind=k) for k in code_only],
               coverage=NS(complete=complete and not omitted, omitted=[NS()] * omitted))
 
 

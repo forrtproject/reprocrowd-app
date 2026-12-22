@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/descriptive-same-cause-llm-output.schema.json",
+  "title": "DescriptiveSameCauseLlmOutput (output of the Phase 3 same-cause matching of the descriptive-reproducibility check; prompt format 1)",
+  "$defs": {
+    "SameCauseLlm": {
+      "additionalProperties": false,
+      "description": "Whether one shared difference fully accounts for one finding recorded on a single analysis.",
+      "properties": {
+        "finding": {
+          "description": "number of the finding, as listed",
+          "minimum": 1,
+          "title": "Finding",
+          "type": "integer"
+        },
+        "shared_difference_id": {
+          "anyOf": [
+            {
+              "maximum": 40,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "id of the candidate shared difference that is the same discrepancy, or null when none fully accounts for the finding",
+          "title": "Shared Difference Id"
+        }
+      },
+      "required": [
+        "finding",
+        "shared_difference_id"
+      ],
+      "title": "SameCauseLlm",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Structured JSON returned by Phase 3 (same-cause matching) of the descriptive check.",
+  "properties": {
+    "matches": {
+      "description": "exactly one entry for each listed finding",
+      "items": {
+        "$ref": "#/$defs/SameCauseLlm"
+      },
+      "maxItems": 280,
+      "minItems": 1,
+      "title": "Matches",
+      "type": "array"
+    }
+  },
+  "required": [
+    "matches"
+  ],
+  "type": "object"
+}

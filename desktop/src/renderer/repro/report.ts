@@ -12,6 +12,8 @@ import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import { scriptFreeReport } from "./report-preview";
 import type { Step, Wizard } from "./wizard";
 
+const dimensionLabel = (dim: string) => esc(dim === "parameter_model" ? "Parameter / model" : dim[0].toUpperCase() + dim.slice(1));
+
 function citations(item: AssessmentCitations) {
   return (item.paper_evidence ?? []).map((p) => `<blockquote>${p.quote ? `“${esc(p.quote)}”` : "Quote omitted"}
     <small>${esc([p.extraction, p.passage].filter(Boolean).join(" · "))}${!p.quote || p.verbatim ? "" : " · Paraphrased"}</small></blockquote>`).join("") +
@@ -381,9 +383,11 @@ export class ReportStep implements Step {
     const shared = d?.shared_differences ?? [];
     const counts = d
       ? [
-          shared.length ? `${shared.length} shared difference${shared.length === 1 ? "" : "s"}` : "",
+          shared.length ? `${shared.length} shared difference${shared.length === 1 ? "" : "s"} affecting ${new Set(shared.flatMap((rule) => rule.affected_analyses)).size} analyses` : "",
           `${d.counts.consistent ?? 0} consistent${shared.length ? " on their own steps" : ""}`,
-          `${d.counts.differs ?? 0} differ${d.counts.differs === 1 ? "s" : ""}${shared.length ? " locally" : ""}`,
+          shared.length
+            ? d.counts.differs ? `${d.counts.differs} with further differences` : "no further differences"
+            : `${d.counts.differs ?? 0} differ${d.counts.differs === 1 ? "s" : ""}`,
           d.counts.not_found_in_code ? `${d.counts.not_found_in_code} not found` : "",
           d.counts.unclear ? `${d.counts.unclear} unclear` : "",
         ].filter(Boolean).join(" · ")
@@ -439,9 +443,11 @@ export class ReportStep implements Step {
           <p>${esc(row.summary)}</p>
           ${row.evidence_unverified ? "<p>Analysis-level evidence unverified.</p>" : ""}
           ${citations(row)}
-          ${row.dimensions.map((dim) => `<h4>${esc(dim.dimension === "parameter_model" ? "Parameter / model" : dim.dimension[0].toUpperCase() + dim.dimension.slice(1))} · ${esc(dim.status.replaceAll("_", " "))}</h4>
+          ${row.dimensions.map((dim) => `<h4>${dimensionLabel(dim.dimension)} · ${esc(dim.status.replaceAll("_", " "))}</h4>
             <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>
             ${dim.note ? `<p>${esc(dim.note)}</p>` : ""}${citations(dim)}`).join("")}
+          ${(row.shared_dimensions ?? []).map((dim) => `<h4>${dimensionLabel(dim.dimension)} · counted under shared difference ${dim.shared_difference_id}</h4>
+            <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>${citations(dim)}`).join("")}
         </details>`).join("") : ""}
         ${this.assessmentOnly && d.code_only.length ? `<details><summary>Only in the scripts (${d.code_only.length})</summary>
           ${d.code_only.map((item) => `<h4>${esc(item.title)}</h4><p>${esc(item.description)}</p>${citations(item)}`).join("")}</details>` : ""}

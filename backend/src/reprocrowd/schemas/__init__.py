@@ -35,6 +35,7 @@ from .descriptive import (
     DescriptiveExtrasLlmOutput,
     DescriptiveInventoryLlmOutput,
     DescriptiveLlmOutput,
+    DescriptiveSameCauseLlmOutput,
 )
 from .figure_comparison import FigureComparisonLlmOutput
 from .interpretation import Interpretation, InterpretationLlmOutput
@@ -118,6 +119,7 @@ SCHEMAS: dict[str, Schema] = {
     "descriptive-inventory-llm-output": Schema(DescriptiveInventoryLlmOutput, "output of Phase 1 (paper-only inventory) of the descriptive-reproducibility check", "prompt", "1"),
     "descriptive-batch-llm-output": Schema(DescriptiveBatchLlmOutput, "output of a Phase 2 analysis batch of the descriptive-reproducibility check", "prompt", "1"),
     "descriptive-extras-llm-output": Schema(DescriptiveExtrasLlmOutput, "output of the Phase 2 extras pass (shared differences, code-only, data corrections) of the descriptive-reproducibility check", "prompt", "1"),
+    "descriptive-same-cause-llm-output": Schema(DescriptiveSameCauseLlmOutput, "output of the Phase 3 same-cause matching of the descriptive-reproducibility check", "prompt", "1"),
     "other-track": Schema(OtherTrack, "other_track.json (written with the report of a package in a reproduction folder: the other track's badges)"),
     "paper": Schema(PaperFile, "paper.json (in a reproduction folder: one package per track)", "paper"),
 }
