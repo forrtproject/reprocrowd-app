@@ -957,13 +957,14 @@ export interface AutomationOptions {
   max_revisions?: number;
   extraction?: string | null;
   template?: string | null;
+  targets_recipe?: string | null;
   llm_profile?: string | null;
   llm_model?: string | null;
   agent_profile?: string | null;
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "6";
+  schema_version: "7";
   revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;

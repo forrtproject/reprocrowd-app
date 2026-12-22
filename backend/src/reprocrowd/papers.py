@@ -199,10 +199,11 @@ def sibling_package(pkg: Package) -> Package | None:
     return _sibling(pkg)
 
 
-def copy_matching_targets(pkg: Package, extraction: str) -> bool:
+def copy_matching_targets(pkg: Package, extraction: str, *, recipe: str | None = None) -> bool:
     """Copy curated targets from the sibling track when its referenced extraction has the exact same content SHA-256
-    as ``extraction`` in ``pkg``. Runs at curation time before Track B blinding/codegen/run. Returns True when copied."""
-    from .curation import Curation
+    as ``extraction`` in ``pkg``. ``recipe``: the recipe someone chose for the targets; the targets are
+    copied then only if every enabled one that a model extracted comes from it, so that the choice isn't passed over. None: whatever recipe they come from. Runs at curation time before Track B blinding/codegen/run. Returns True when copied."""
+    from .curation import Curation, ran_recipe
     from .schemas.curation import Ref, TargetsFile, with_ancestors
 
     cur = Curation(pkg, "targets")
@@ -243,6 +244,10 @@ def copy_matching_targets(pkg: Package, extraction: str) -> bool:
         # Unreferenced manual targets (e.g. hand-added test targets with no extraction ref) are never copied.
         for item, _ in effective:
             if not item.refs or any(ref.extraction not in matching for ref in item.refs):
+                return False
+        if recipe is not None:
+            used = {origin["run"] for _, origin in effective if origin["source"] == "llm"}
+            if not used or not all(ran_recipe(r, recipe) for r in sib_f.llm_runs if r.id in used):
                 return False
         active_bundle_ids = {item.bundle for item, _ in effective if item.bundle is not None}
         active_bundles = with_ancestors(sib_f.bundles, active_bundle_ids)

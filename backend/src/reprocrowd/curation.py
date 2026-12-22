@@ -682,6 +682,12 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
                              actions_result.bundles, scope=actions_result.scope, chunks=actions_result.chunks)
 
 
+def ran_recipe(run: LlmRun, recipe: str) -> bool:
+    """Whether the run asked with the recipe called ``recipe``, in its own words."""
+    use = run.call.recipe
+    return use is not None and use.name == recipe and not use.custom_prompt
+
+
 def left_out_reason(run, entry) -> str | None:
     """Why an extracted item is left out: its run's reason when the whole run is, else (or when the run gave none) its own."""
     return (run.disabled_reason if run.disabled else None) or (entry.disabled_reason if entry.disabled else None)

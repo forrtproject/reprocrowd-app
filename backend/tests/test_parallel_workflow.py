@@ -178,6 +178,77 @@ def test_cross_track_target_reuse_copies_matching_extraction_and_skips_llm(clien
     assert client.get(f"/v1/packages/{b_id}/validation").json()["valid"]
 
 
+NESTED, FLAT = "targets/inland-slate-thistle", recipes.DEFAULTS["targets"]
+
+
+def both_tracks(client, tmp_path) -> tuple[str, str]:
+    """The packages of a paper whose tracks have the same parsed text; the analysis files are in the Recreation package."""
+    paper = make_paper(client, tmp_path, name="shared-study")
+    ids = [paper["packages"][t]["id"] for t in ("original_code", "recreation")]
+    for pid in ids:
+        assert client.post(f"/v1/packages/{pid}/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")}).status_code == 201
+        assert client.post(f"/v1/packages/{pid}/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats"}).status_code == 201
+    assert client.post(f"/v1/packages/{ids[1]}/inputs", json={"path": str(FIXTURES / "data.csv")}).status_code == 201
+    return ids[0], ids[1]
+
+
+def target_runs(client, pid):
+    """(recipe, whether it was copied from the other track) of each run that extracted targets."""
+    return [(r["call"]["recipe"]["name"], "copied_from" in r["request"]) for r in client.get(f"/v1/packages/{pid}/targets/runs").json()]
+
+
+@pytest.mark.parametrize("made_with, chosen, expected", [
+    (FLAT, NESTED, (NESTED, False)),  # another recipe's targets don't stand in for the chosen one's
+    (NESTED, FLAT, (FLAT, False)),  # naming the default is a choice too
+    (NESTED, NESTED, (NESTED, True)),
+    (NESTED, None, (NESTED, True)),  # no choice: whatever the other track has
+])
+def test_a_chosen_recipe_decides_whether_the_other_tracks_targets_are_reused(client, tmp_path, made_with, chosen, expected):
+    a_id, b_id = both_tracks(client, tmp_path)
+    assert client.post(f"/v1/packages/{a_id}/targets/runs", json={"extraction": "ex-scenario-jats", "recipe": made_with}).status_code == 201
+    post(client, f"/v1/packages/{b_id}", action="start", mode="review_targets", targets_recipe=chosen)
+    state = settle(client, f"/v1/packages/{b_id}")
+    assert state["problem"]["code"] == "targets_review" and state["options"]["targets_recipe"] == chosen and state["warnings"] == []
+    assert target_runs(client, b_id) == [expected]
+
+
+def test_targets_a_person_added_alone_do_not_stand_in_for_a_chosen_recipe(client, tmp_path):
+    a_id, b_id = both_tracks(client, tmp_path)
+    assert client.post(f"/v1/packages/{a_id}/targets", json={"type": "number", "description": "Added", "expected": "42",
+                       "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
+    pkg_b = Registry().get(b_id)
+    assert papers.copy_matching_targets(pkg_b, "ex-scenario-jats", recipe=NESTED) is False
+    # With a run of that recipe next to it, it is copied along; so is another recipe's run that was left out, still left out.
+    other = client.post(f"/v1/packages/{a_id}/targets/runs", json={"extraction": "ex-scenario-jats", "recipe": FLAT}).json()["id"]
+    assert client.post(f"/v1/packages/{a_id}/targets/runs", json={"extraction": "ex-scenario-jats", "recipe": NESTED}).status_code == 201
+    assert papers.copy_matching_targets(pkg_b, "ex-scenario-jats", recipe=NESTED) is False
+    assert client.patch(f"/v1/packages/{a_id}/targets/runs/{other}", json={"disabled": True}).status_code == 200
+    assert papers.copy_matching_targets(pkg_b, "ex-scenario-jats", recipe=NESTED) is True
+    copied = curation.Curation(pkg_b, "targets").load()
+    assert len(copied.manual) == 1 and [r.disabled for r in copied.llm_runs] == [True, False]
+
+
+def test_a_full_pass_uses_the_chosen_recipe_and_says_when_it_kept_other_targets(client, tmp_path):
+    _, pid = both_tracks(client, tmp_path)
+    url = f"/v1/packages/{pid}"
+    post(client, url, expect=400, action="start", targets_recipe="targets/no-such-recipe")
+    assert client.get(url + "/automation").json() is None
+    post(client, url, action="start", mode="full", targets_recipe=NESTED)  # targets and actions at the same time
+    state = settle(client, url)
+    assert state["problem"]["code"] == "execution_consent_required" and target_runs(client, pid) == [(NESTED, False)]
+    assert client.get(url + "/actions/runs").json()[0]["call"]["recipe"]["name"] == recipes.DEFAULTS["actions"]
+    post(client, url, action="resume")  # the choice is kept, and its own targets need no warning
+    state = settle(client, url)
+    assert state["problem"]["code"] == "execution_consent_required" and state["options"]["targets_recipe"] == NESTED
+    assert not any("kept the existing targets" in w for w in state["warnings"])
+
+    assert client.delete(url + "/automation").status_code == 204
+    post(client, url, action="start", mode="review_targets", targets_recipe=FLAT)
+    state = settle(client, url)
+    assert f"kept the existing targets; recipe {FLAT} applies only to a package without targets" in state["warnings"]
+    assert target_runs(client, pid) == [(NESTED, False)]
+
+
 def test_cross_track_target_reuse_skips_mismatched_extraction_sha(client, tmp_path):
     paper = make_paper(client, tmp_path, name="diff-study")
     a_id = paper["packages"]["original_code"]["id"]
