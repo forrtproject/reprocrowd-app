@@ -1,0 +1,24 @@
+# Backend guide
+
+For changes in `backend/`. The [root guide](../AGENTS.md) applies too. Paths and commands are relative to the repository root.
+
+## Generated files
+
+| Path | Committed? | How to update |
+| --- | --- | --- |
+| `backend/schemas/*.schema.json` | **Yes** — never hand-edit | Run `uv run --project backend reprocrowd-schemas export backend` (or `npm run schemas` in `desktop/`) and verify with `uv run --project backend reprocrowd-schemas check backend` |
+| `backend/schemas/config-profiles.json` | **Yes** — never hand-edit | Written by the same `export` from the profile models in `config.py`; the desktop app is built with it and with `backend/src/reprocrowd/default-config.toml` (edit that one by hand) |
+| `backend/schemas/frozen/<name>/<version>.schema.json` | **Yes** — written once by `export` for each new version, never edited or removed (CI checks) | Change a stored file's shape → bump its `schema_version` (prompt formats: their version in `SCHEMAS`) and run `export`; `check` fails on a shape change without a bump |
+| `backend/src/reprocrowd/recipes/published/<task>/<codename>.json` | **Yes** — written once by `export` for each new extraction recipe, never edited or removed (CI checks) | Change a target or action prompt, its answer format or its adapter → add a new recipe with a new codename (see `recipes/__init__.py`); `check` fails when a published one changed |
+| `backend/docs/schemas.md`, `backend/docs/openapi.json` | **No** (gitignored) | Generate the Markdown reference and OpenAPI snapshot locally with `uv run --project backend reprocrowd-schemas docs backend` |
+| `desktop/build/`, `desktop/dist/`, `test-output/` (also under `desktop/`) | **No** (gitignored) — never commit | Rebuilt locally via `npm run build`, `npm run bundle-backend`, `npm run dist`, or test runs |
+
+## Supported Python versions
+
+The backend follows [SPEC 0](https://scientific-python.org/specs/spec-0000/): it supports the Python versions released in the last three years, as the scientific Python libraries its users run alongside it do. Today that means Python 3.13 and later (`requires-python` in `backend/pyproject.toml`). The floor moves to 3.14 in October 2027.
+
+- **Raise the floor on the SPEC 0 schedule**, in a PR of its own, and never as a side effect of a feature that wants newer syntax.
+- **Lower it only when a user needs an older version.** Lowering breaks no one; raising does. So we don't promise versions ahead of demand.
+- **Write code for the floor.** CI runs the backend tests on the floor version (`--python` in `.github/actions/setup-backend/action.yml`), which is the check that counts: static tools such as vermin miss some newer syntax and APIs.
+- **An optional extra may need a newer Python** without raising the floor for everyone.
+- **`backend/.python-version` is the development and bundled version, not the floor.** The desktop app ships its own interpreter, and `desktop/scripts/bundle-backend.mjs` reads this file. It may move ahead of the floor once the dependencies support the newer version; CI must then test both.
