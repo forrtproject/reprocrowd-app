@@ -1,18 +1,29 @@
 # Benchmarks guide
 
-For changes in `benchmarks/`. The [root guide](../AGENTS.md) applies too. Copy [`TEMPLATE.md`](TEMPLATE.md) for a new benchmark and add it to the index in [`README.md`](README.md).
+For changes in `benchmarks/`. The [root guide](../AGENTS.md) applies too. Copy [`TEMPLATE.md`](TEMPLATE.md) for a new benchmark. The folder listing is the index, so adding a benchmark changes no shared file.
 
 ## What goes here
 
 - **Two files per benchmark:** `<name>.md` (the write-up, with the template's headings) and `<name>.py` (the script that runs it; another language is fine if the setup needs it).
+- **Name:** `YYYY-MM-DD-<what-is-compared>`, such as `2026-12-22-target-recipes-by-effort`, with the date the script was first committed. Don't rename it later.
 - **Nothing else.** No raw outputs, packages, paper text or answer keys. The script takes the answer key's path as an argument, and the write-up gives the key's SHA-256.
 - **Complete runs only.** An entry needs a complete run of the evaluation from its script. One-off attempts, and debugging done before that run, don't qualify.
 - **Post early.** Once a setup has run properly from start to finish, open a PR promptly, with status `preliminary` if its setup or conclusions may still change, so that the team knows about it and can give feedback.
 - **Nothing private.** No credentials, personal details, private data or paths from your computer. Name a person who checked something by role or, if they agree, by GitHub login. Follow each paper's licence, and quote no more of it than a result needs.
 
+## Check earlier benchmarks first
+
+Before designing a benchmark, read the earlier ones on the same question or part of the workflow ([list them](README.md#list-the-benchmarks) from up-to-date `main`), and the open PRs that add one:
+
+```sh
+gh pr list --limit 200 --json number,title,files --jq '.[] | select(any(.files[]; .path | startswith("benchmarks/"))) | "\(.number) \(.title)"'
+```
+
+Build on what they showed and don't repeat them without a reason. A larger sample after a pilot, a replication, or a new model or set of papers is a good reason. The write-up's "Earlier benchmarks" part must link the related ones and say what they showed and what this one adds. If there are none, it says "none found" and what was searched.
+
 ## Supervision label
 
-Every write-up has one of these labels directly under its title, and its index row has the same one. The label says what a reader can rely on, so when unsure, use `Fully autonomous`.
+Every write-up starts, directly under its title, with the template's `- Supervision:` and `- Status:` lines. Keep their form exactly, because the [listing command](README.md#list-the-benchmarks) searches for them. `Supervision` has one of the two labels below. It says what a reader can rely on, so when unsure, use `Fully autonomous`.
 
 **`Human supervised`**: a person did or checked all three parts below, in the version that is reported.
 
@@ -28,7 +39,7 @@ These don't count as checking:
 - checking a sample or skimming (say so in the write-up, with the sample's size)
 - a review by a model, whichever one it is, or an agent's statement that a person checked
 
-Below the label, the template's table says who did and who checked each part: a person, or which model. Fill it in for every benchmark, so that mixed cases are clear. A change to a checked part undoes its check until a person checks the change. Agents never change a label to `Human supervised` unless a person has told them, for that benchmark, that they checked each part.
+Below these lines, the template's table says who did and who checked each part: a person, or which model. Fill it in for every benchmark, so that mixed cases are clear. A change to a checked part undoes its check until a person checks the change. Agents never change a label to `Human supervised` unless a person has told them, for that benchmark, that they checked each part.
 
 ## The script
 

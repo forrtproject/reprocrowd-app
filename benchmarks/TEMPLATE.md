@@ -1,8 +1,12 @@
-<!-- Copy to <name>.md. Keep every heading; write "None" or "Not applicable: why" instead of removing one. The rules are in AGENTS.md. -->
+<!-- Copy to YYYY-MM-DD-<what-is-compared>.md. Keep every heading, and the form of the Supervision and Status lines; write "None" or "Not applicable: why" instead of removing one. The rules are in AGENTS.md. -->
 
 # Benchmark title
 
-**Supervision: Fully autonomous** <!-- or: Human supervised. See "Supervision label" in AGENTS.md. -->
+- Supervision: Fully autonomous
+- Status: preliminary
+- Date run: YYYY-MM-DD
+
+<!-- Supervision: "Fully autonomous" or "Human supervised"; see "Supervision label" in AGENTS.md. Status: "preliminary", "final" or "superseded by [name](name.md)". Date run: first and last day if longer. -->
 
 | Part | Done by | Checked by a person |
 | --- | --- | --- |
@@ -10,14 +14,15 @@
 | Adjudication | script's rules, person or model | no, none needed, or: all cases (role, date) |
 | Final write-up | person (role), or model | no, or: yes (role, date) |
 
-**Status:** preliminary, final or superseded (link the newer one)
-
-**Date run:** YYYY-MM-DD (first and last day if longer)
-
 ## Goal
 
 - **Question:** what this measures, in one sentence.
 - **Decision it informs:** what we would do differently depending on the answer.
+
+### Earlier benchmarks
+
+- **Related:** links to entries and open PRs, with what each already showed. Or "none found", with what was searched.
+- **What this one adds:** for example a larger sample than the pilot, a replication, or a new model or set of papers, and why that is worth its cost.
 
 ## Setup
 
