@@ -1039,17 +1039,25 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
             for key in protected:
                 ai_ports.pop(key, None)
 
+            def may_change(rel: str) -> bool:
+                return rel in (original_code.FILE, repairs.FILE) or (rel.startswith(PORTS) and rel.lower().endswith((".r", ".py")))
+
             def discard(rel: str) -> bool:
                 if mapping_only and (rel == repairs.FILE or rel.startswith(PORTS)):
                     b.rejected.append(f"Mapping rounds cannot change {rel}. The file was left unchanged.")
+                    return True
+                if stage.key(rel) not in stage.staged and not may_change(rel):
+                    # A new file the step may not keep, such as notes or a scratch script: harmless, so it is left
+                    # out rather than failing the job. Changes to staged files still refuse the whole copy.
+                    b.rejected.append(f"{rel} was left out. Setup keeps only original_code.json, repairs.json and "
+                                      "translations in ports/ ending in .R or .py; put notes in your reply.")
                     return True
                 if stage.key(rel) not in protected:
                     return False
                 b.rejected.append(f"Translation {rel} was left unchanged. Create a new file instead of overwriting an existing translation.")
                 return True
 
-            changed = staging.copy_back(stage, pkg, lambda rel: rel in (original_code.FILE, repairs.FILE)
-                                        or (rel.startswith(PORTS) and rel.lower().endswith((".r", ".py"))), discard=discard)
+            changed = staging.copy_back(stage, pkg, may_change, discard=discard)
             for path in changed:
                 if path.startswith(PORTS):
                     key = stage.key(path)
