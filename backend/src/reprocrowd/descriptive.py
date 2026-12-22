@@ -105,7 +105,9 @@ PROMPT_NAME = "descriptive"
 INVENTORY_PROMPT_NAME = "descriptive_inventory"
 BATCH_PROMPT_NAME = "descriptive_batch"
 EXTRAS_PROMPT_NAME = "descriptive_extras"
-_BATCH_SIZE = 5
+#: Analyses per parallel call. The slowest call sets the pace, and writing the answer takes most of its time, so calls get few analyses
+#: as long as all of them can run at once (_batch_size).
+_MIN_BATCH_SIZE, _MAX_BATCH_SIZE = 3, 5
 
 #: Author script suffixes inspected by the descriptive check (derived from discovery constants).
 SCRIPT_SUFFIXES: frozenset[str] = (
@@ -1757,7 +1759,12 @@ class _CancelSignal(Event):
         return super().is_set() or (self._parent is not None and self._parent.is_set())
 
 
-def _partition_indices(n: int, batch_size: int = _BATCH_SIZE) -> list[list[int]]:
+def _batch_size(n: int, workers: int) -> int:
+    """The fewest analyses per call that need no second round of calls; one worker is for the extras."""
+    return min(_MAX_BATCH_SIZE, max(_MIN_BATCH_SIZE, math.ceil(n / max(1, workers - 1))))
+
+
+def _partition_indices(n: int, batch_size: int) -> list[list[int]]:
     """Split 0..n-1 into balanced contiguous batches of at most ``batch_size`` items."""
     if n <= 0:
         return []
@@ -2123,7 +2130,7 @@ def _generate_map_reduce(
     inv_notes.merge_into(coverage)
 
     inventory = inv_parsed.reported_analyses
-    batch_slices = _partition_indices(len(inventory), _BATCH_SIZE)
+    batch_slices = _partition_indices(len(inventory), _batch_size(len(inventory), settings().descriptive_max_workers))
     max_workers = max(1, min(settings().descriptive_max_workers, len(batch_slices) + 1))
 
     # Phase 2: parallel fan-out across analysis batches + cross-cutting extras worker.
