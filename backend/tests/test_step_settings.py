@@ -15,7 +15,9 @@ from reprocrowd.schemas.manifest import ExtractionMeta
 from test_api import problem
 from test_fast_targets import _make_call
 from test_library import _no_user_file, settings, ws  # noqa: F401
+from test_jobs import wait
 from test_original_code_stage1 import pkg_a  # noqa: F401
+from test_run import SCRIPT, package_with_targets
 
 TRIM = {"steps": ["A01"], "aspect": "sample", "question": "From which reading time on is a trial left out?", "status": "open",
         "detail": "No limit is given.", "options": ["3 seconds", "2.5 SD"], "targets": ["T001", "T099"]}
@@ -249,3 +251,23 @@ def test_the_library(ws, tmp_path, monkeypatch):  # noqa: F811
     assert handle.edit_step_setting("S001", value="3 seconds").settings[0].chosen_by == "person"
     assert handle.add_step_setting(actions=["A01"], aspect="other", question="?").settings[1].id == "S002"
     assert handle.reset_step_setting("S002").settings[0].id == "S001"
+
+
+def test_the_report_lists_what_the_paper_leaves_open(client, tmp_path, monkeypatch):
+    from reprocrowd.package import Registry
+
+    made = client.post("/v1/packages", json={"path": str(tmp_path / "study"), "identifier": "10.1371/journal.pbio.1002106"}).json()["id"]
+    root, P = package_with_targets(client, made), f"/v1/packages/{made}"
+    p = Registry().get(made)
+    step = [a.id for a, _ in Curation(p, "actions").effective()][-1]
+    answers(monkeypatch, [{**TRIM, "steps": [step], "targets": []}, {**TEST, "steps": [step], "question": "Which <b>test</b>?"},
+                          {**SEX, "steps": [step], "value": "1 is fast"}])
+    client.post(P + "/step-settings", json={})
+    (root / "analysis.py").write_text(f"# ==== {step} [analysis]: x ====\n# ASSUMPTION [S001]: left out from 3 s\n# ASSUMPTION: blanks are zero\n# ASSUMPTION [S003]: 1 is slow\n" + SCRIPT)
+    assert wait(client, made, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    html = client.get(P + "/report").text
+    plan = html[html.index('id="plan"'):html.index("</section>", html.index('id="plan"'))]
+    assert '<b class="set-assumed">Assumed</b> From which reading time' in plan and "Chosen by the coding agent: left out from 3 s" in plan
+    assert '<b class="set-unspecified">Unspecified</b> Which &lt;b&gt;test' in plan  # its quote isn't in this paper
+    assert "Taken from the data: 1 is fast" in plan and "The code says: 1 is slow" in plan and "Other assumptions in the code" in plan and "blanks are zero" in plan
