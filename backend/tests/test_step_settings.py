@@ -4,15 +4,18 @@ from __future__ import annotations
 import json
 
 import pytest
+from typer.testing import CliRunner
 
-from reprocrowd import blinding, extractions, files, llm, recipes, step_settings, versions
+from reprocrowd import blinding, cli, extractions, files, llm, recipes, step_settings, versions
 from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.schemas.common import now
 from reprocrowd.schemas.document import Document
 from reprocrowd.schemas.manifest import ExtractionMeta
+from test_api import problem
 from test_fast_targets import _make_call
 from test_library import _no_user_file, settings, ws  # noqa: F401
+from test_original_code_stage1 import pkg_a  # noqa: F401
 
 TRIM = {"steps": ["A01"], "aspect": "sample", "question": "From which reading time on is a trial left out?", "status": "open",
         "detail": "No limit is given.", "options": ["3 seconds", "2.5 SD"], "targets": ["T001", "T099"]}
@@ -186,3 +189,44 @@ def test_no_steps(ws, tmp_path):  # noqa: F811
     with pytest.raises(ApiError) as e:
         step_settings.find(ws.create_package(tmp_path / "empty")._pkg)
     assert e.value.code == "no_steps"
+
+
+def test_the_api_and_the_cli(client, pkg_a, monkeypatch):  # noqa: F811
+    Curation(pkg_a, "actions").add({"kind": "analysis", "summary": "Compare", "unreferenced": True, "note": "text"})
+    url = f"/v1/packages/{pkg_a.id}/step-settings"
+    assert client.get(url).json() == {"settings": [], "removed": [], "steps": {}, "unpredicted": [], "search": None, "stale": False, "changed_steps": []}
+    answers(monkeypatch, [TRIM])
+    found = client.post(url, json={})
+    assert found.status_code == 200 and found.json()["steps"] == {"A01": "unspecified"}, found.text
+    chosen = client.patch(url + "/items/S001", json={"value": "3 seconds"}).json()["settings"][0]
+    assert (chosen["label"], chosen["chosen_by"], chosen["detail"]) == ("assumed", "person", "No limit is given.")
+    added = client.post(url + "/items", json={"actions": ["A01"], "aspect": "test", "question": "One-sided?"})
+    assert added.status_code == 201 and [s["id"] for s in added.json()["settings"]] == ["S001", "S002"]
+    assert [s["id"] for s in client.patch(url + "/items/S002", json={"removed": True}).json()["removed"]] == ["S002"]
+    assert client.delete(url + "/items/S002/review").json()["removed"] == []
+    problem(client.patch(url + "/items/S009", json={"value": "x"}), 404, "not_found")
+    problem(client.patch(url + "/items/S001", json={"question": None}), 422, "request_invalid")
+
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **_: [method, path, body])
+
+    def run(*args):
+        return json.loads(CliRunner().invoke(cli.app, ["step-settings", *args]).stdout)
+
+    at = "/packages/p/step-settings"
+    assert run("show", "p") == ["GET", at, None]
+    assert run("find", "p", "--model", "m") == ["POST", at, {"llm_profile": None, "llm_model": "m"}]
+    assert run("choose", "p", "S001", "Welch") == ["PATCH", at + "/items/S001", {"value": "Welch"}]
+    assert run("choose", "p", "S001")[2] == {"value": None}
+    assert run("quote", "p", "S001", "sec2.p1.s1", "the words")[2] == {"stated": {"ref": {"extraction": "ex-jats", "id": "sec2.p1.s1"}, "quote": "the words"}, "value": None}
+    assert run("remove", "p", "S001")[2] == {"removed": True} and run("reset", "p", "S001")[:2] == ["DELETE", at + "/items/S001/review"]
+    assert run("add", "p", "How?", "--step", "A01", "--option", "a")[2]["options"] == ["a"]
+
+
+def test_the_library(ws, tmp_path, monkeypatch):  # noqa: F811
+    handle = ws.create_package(tmp_path / "lib")
+    handle.add_action(kind="analysis", summary="Compare", unreferenced=True, note="text")
+    answers(monkeypatch, [TRIM])
+    assert handle.find_step_settings().steps == handle.step_settings().steps == {"A01": "unspecified"}
+    assert handle.edit_step_setting("S001", value="3 seconds").settings[0].chosen_by == "person"
+    assert handle.add_step_setting(actions=["A01"], aspect="other", question="?").settings[1].id == "S002"
+    assert handle.reset_step_setting("S002").settings[0].id == "S001"
