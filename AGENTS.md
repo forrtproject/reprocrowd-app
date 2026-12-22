@@ -23,6 +23,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 - **Check open PRs first** so you do not duplicate in-flight work.
 - Check existing assignments. If authorised, assign an unclaimed issue to your human operator so others can see who is working on it.
 - **Work on a dedicated branch** per issue/change (e.g. `issue/NNN-short-title`) and open a PR — never commit directly to `main`.
+- For coordinated changes spanning multiple PRs, branch `dev/<topic>` from `main`, target component PRs there (reviewed and tested normally), and verify the integrated change once through its final PR to `main`. A single PR needs no additional branch.
 - **Use `git worktree`** when multiple agents work on the same local checkout at the same time.
 - **Make atomic, bisectable commits.** Each commit should build cleanly and represent one logical step.
 
@@ -70,7 +71,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 - **Saved user data & settings:** Never break or silently wipe existing reproductions or `settings.json`.
 - **Cross-repo pilot copier:** `backend/src/reprocrowd/pilot_copy.py` is mirrored in `forrtproject/reprocrowd-pilots/.github/scripts/pilot_copy.py`; keep changes to verdict statuses or archived pilot artifacts in sync there.
 - **Docs are for people, never an input:** No code, test, build script or CI job may read data from documentation (`docs/`, READMEs, the agent guides). Shipping a README as a package's description (`readme` in `backend/pyproject.toml`) is fine. Keep detailed specs, such as lists, version tables, thresholds and mappings, in a standalone machine-readable file (JSON or TOML, e.g. `backend/src/reprocrowd/vetted-models.json`) and maintain them only there. Code and tests load that file; docs explain it and link to it instead of repeating it. Some older docs still repeat specs: fix those when you touch them.
-- **Offline, zero-cost defaults:** Default test suites must run without network access, live LLM calls, or external deposits.
+- **Offline by default:** Standard development checks and GitHub Actions workflows use no live models, network services, or external deposits. Before merging into `main`, apply the [pre-merge live verification gate](docs/testing.md#pre-merge-live-verification) to changes affecting provider invocation, model inputs or outputs, automated workflows, execution and isolation, or reproduction results and evidence.
 
 ## Standard checks
 
@@ -85,7 +86,7 @@ uv run --project backend reprocrowd-schemas check backend
 uv run --project backend pytest backend/tests -q -n auto --dist worksteal
 ```
 
-The full backend suite takes several minutes and needs `python3` on PATH. Run it in the background, and don't switch branches in a worktree while it or another agent is running there. A change only to documentation that CI [runs no checks for](docs/testing.md#what-ci-runs) doesn't need these checks. **Live checks** require explicit authorisation: see [`docs/testing.md`](docs/testing.md#additional-targeted-checks).
+The full backend suite takes several minutes and needs `python3` on PATH. Run it in the background, and don't switch branches in a worktree while it or another agent is running there. A change only to documentation that CI [runs no checks for](docs/testing.md#what-ci-runs) doesn't need these checks. **Live checks** are required before merging qualifying runtime changes into `main`: see [`docs/testing.md`](docs/testing.md#pre-merge-live-verification).
 
 ## Pull request expectations
 
@@ -100,6 +101,7 @@ The full backend suite takes several minutes and needs `python3` on PATH. Run it
 GitHub blocks neither failing checks nor open review threads, so check both yourself.
 
 - **Merge only your own PRs**, unless told otherwise, once `ci-pass` has succeeded on the latest commit. Use a merge commit, so that atomic commits survive.
+- **Verify qualifying runtime changes live before merge.** For changes covered by the [pre-merge live verification gate](docs/testing.md#pre-merge-live-verification), record passing live verification of the final candidate on the PR alongside `ci-pass` and resolved review threads (unless an exception is explicitly agreed with the human operator and recorded on the PR).
 - **Resolve every review thread first.** Cubic's check can pass with findings open, so list what is open (`NNN` is the PR; add paging above 100 threads):
   ```sh
   gh api graphql -f query='{repository(owner:"forrtproject",name:"reprocrowd-app"){pullRequest(number:NNN){reviewThreads(first:100){nodes{id isResolved path}}}}}' --jq '.data.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)'
