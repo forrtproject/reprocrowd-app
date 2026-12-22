@@ -930,6 +930,21 @@ def test_preview_tells_unknown_sizes_from_empty_files_and_reports_the_warning_th
 
 
 @respx.mock
+def test_github_peels_only_tags_the_link_could_mean(tmp_path):
+    """Each annotated tag costs a request of the anonymous rate limit: v1.0.1 (a prefix match for v1.0) isn't peeled.
+    A 404 from matching-refs means no such refs."""
+    respx.get(f"{GH}/git/matching-refs/heads/v1.0").mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
+    respx.get(f"{GH}/git/matching-refs/tags/v1.0").mock(return_value=httpx.Response(200, json=[
+        {"ref": "refs/tags/v1.0", "object": {"type": "tag", "sha": "d" * 40}},
+        {"ref": "refs/tags/v1.0.1", "object": {"type": "tag", "sha": "e" * 40}}]))
+    wanted = respx.get(f"{GH}/git/tags/{'d' * 40}").mock(return_value=httpx.Response(200, json={"object": {"type": "commit", "sha": SHA_B}}))
+    other = respx.get(f"{GH}/git/tags/{'e' * 40}").mock(return_value=httpx.Response(200, json={"object": {"type": "commit", "sha": SHA_C}}))
+    _gh_tree(SHA_B, ["a.R"])
+    assert [r.reprocrowd.origin.commit for r in acquire.fetch(_make_pkg(tmp_path), _gh_link("v1.0"))] == [SHA_B]
+    assert wanted.called and not other.called
+
+
+@respx.mock
 def test_preview_lists_a_file_with_an_unusable_name(tmp_path, monkeypatch):
     """A name the package can't store doesn't end the link's listing: the other files stay choosable."""
     monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo")
