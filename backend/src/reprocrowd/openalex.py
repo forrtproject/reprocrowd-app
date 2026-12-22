@@ -43,6 +43,9 @@ class Deadline:
         left = max(1.0, self.end - _now())
         return min(left, cap) if cap else left
 
+    def over(self) -> bool:
+        return _now() >= self.end
+
 
 def _client(timeout: float = 60) -> httpx.Client:
     return httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": USER_AGENT})
@@ -153,16 +156,21 @@ def candidates(work: dict[str, Any], pmcid_timeout: float = CHECK_TIMEOUT) -> tu
     return out, notes
 
 
-def download(c: Candidate, dest, max_bytes: int) -> None:
+def download(c: Candidate, dest, max_bytes: int, timeout: float | None = None) -> None:
+    """``timeout``: seconds for the whole download, checked with every chunk (httpx's own bounds only each wait), so it can
+    be exceeded by one wait; None: no limit in all."""
+    deadline = Deadline(timeout) if timeout else None
     url, params = c.download_url()  # params=None: an empty dict would drop the query string already in the URL
     try:
-        with _client() as client, client.stream("GET", url, params=params or None, headers={"Accept": "application/pdf,application/xml;q=0.9,*/*;q=0.5"}) as r:
+        with _client(min(60, timeout) if timeout else 60) as client, client.stream("GET", url, params=params or None, headers={"Accept": "application/pdf,application/xml;q=0.9,*/*;q=0.5"}) as r:
             if r.status_code != 200:
                 raise ApiError(502, "download_failed", f"{c.label}: HTTP {r.status_code}", {"url": c.url})
             n = 0
             with open(dest, "wb") as f:
                 for chunk in r.iter_bytes():
                     n += len(chunk)
+                    if deadline and _now() > deadline.end:
+                        raise ApiError(502, "download_failed", f"{c.label}: not complete within {timeout:.0f} s", {"url": c.url})
                     if n > max_bytes:
                         raise ApiError(502, "download_failed", f"{c.label}: larger than {max_bytes // 2**20} MB", {"url": c.url})
                     f.write(chunk)

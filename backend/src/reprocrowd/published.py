@@ -1,5 +1,6 @@
 """Figures as published: the image file a JATS full text names, from Europe PMC's archive of the article's files, or
-for PLOS's own JATS, whose <graphic> names the figure by its DOI, the image PLOS serves for that DOI.
+for a PLOS article, the image PLOS serves for the figure's DOI. PLOS's own JATS names the figure by that DOI; Europe PMC's
+copy names a file, from which the DOI follows. If PLOS doesn't have a figure whose DOI was derived, the archive is tried.
 
 JATS has no coordinates, but its <graphic> names the figure's file, so no PDF or crop is needed. A figure is connected to
 its <fig> by caption and by label; they must not disagree. The archive is untrusted input: only the named image is read
@@ -31,8 +32,12 @@ MAX_IMAGE_MB = 64
 PNG_MODES = {"1", "L", "LA", "I", "I;16", "P", "RGB", "RGBA"}
 # How PLOS's JATS names a figure (its DOI), and where PLOS serves it: the original (often TIFF) first, then a large PNG.
 PLOS_FIGURE = re.compile(r"info:doi/(10\.1371/journal\.[a-z]+\.\d{7}\.g\d{3})")
+PLOS_ARTICLE = re.compile(r"10\.1371/journal\.([a-z]+\.\d{7})")
 PLOS_IMAGE = "https://journals.plos.org/plosone/article/figure/image"
 PLOS_SIZES = ("original", "large")
+# Seconds to fetch the images of one request in all, and one of PLOS's (each can be exceeded by the wait it ends in): a slow source mustn't hold up the PDF's figures.
+BUDGET = 180
+PLOS_TIMEOUT = 45
 
 
 class Unavailable(Exception):
@@ -68,6 +73,9 @@ class Gallery:
                 self.graphics |= {g.file: g for g in fmt.graphics(path)}
                 self.pmcid = self.pmcid or fmt.pmcid(path)
         self.pmcid = self.pmcid or m.reprocrowd.identifiers.get("pmcid")
+        known = m.reprocrowd.identifier
+        self.doi = known.value if known and known.scheme == "doi" else m.reprocrowd.identifiers.get("doi")
+        self._deadline: openalex.Deadline | None = None  # starts with the first download
         self._folder: tempfile.TemporaryDirectory | None = None
         self._archive: zipfile.ZipFile | None = None
         self._failed: str | None = None
@@ -95,6 +103,23 @@ class Gallery:
             return None
         return by_caption or by_label
 
+    def _plos_doi(self, file: str) -> tuple[str, bool] | None:
+        """The DOI of a PLOS figure and whether the full text gives it. If not, it is derived from the file's name
+        ("pgph.0001995.g001.jpg"), which must be that of a figure of the package's own article."""
+        if m := PLOS_FIGURE.fullmatch(file):
+            return m[1], True
+        article = PLOS_ARTICLE.fullmatch((self.doi or "").lower().removeprefix("https://doi.org/"))
+        stem, _ = _stem_and_extension(file)
+        if article and re.fullmatch(re.escape(article[1]) + r"\.g\d{3}", stem):
+            return f"10.1371/journal.{stem}", False
+        return None
+
+    def _download(self, candidate: openalex.Candidate, dest: Path, max_bytes: int, cap: float | None = None) -> None:
+        self._deadline = self._deadline or openalex.Deadline(BUDGET)
+        if self._deadline.over():
+            raise Unavailable(f"{candidate.label}: not asked, fetching the figures already took {BUDGET} s")
+        openalex.download(candidate, dest, max_bytes, self._deadline.left(cap))
+
     @property
     def url(self) -> str:
         return f"{openalex.EUROPEPMC}/{self.pmcid}/supplementaryFiles"
@@ -111,7 +136,7 @@ class Gallery:
             dest = Path(self._folder.name) / "article.zip"
             candidate = openalex.Candidate("published", f"Europe PMC files of {self.pmcid}", self.url, "zip", dest.name)
             try:
-                openalex.download(candidate, dest, settings().max_download_mb * 2**20)
+                self._download(candidate, dest, settings().max_download_mb * 2**20)
                 self._archive = zipfile.ZipFile(dest)
             except ApiError as e:
                 raise Unavailable(e.message)
@@ -162,7 +187,7 @@ class Gallery:
             url = f"{PLOS_IMAGE}?{urlencode({'size': size, 'id': doi})}"
             dest = Path(self._folder.name) / f"plos-{doi.rsplit('/', 1)[-1]}-{size}"  # the DOI's suffix is a safe name
             try:
-                openalex.download(openalex.Candidate("published", f"PLOS figure {doi}", url, "image", dest.name), dest, MAX_IMAGE_MB * 2**20)
+                self._download(openalex.Candidate("published", f"PLOS figure {doi}", url, "image", dest.name), dest, MAX_IMAGE_MB * 2**20, PLOS_TIMEOUT)
                 _read(dest)  # PLOS may answer with something that isn't an image: then the next size
                 return dest, url
             except ApiError as e:
@@ -177,14 +202,24 @@ class Gallery:
         graphic = self.find(fig)
         if graphic is None:
             return None
-        if m := PLOS_FIGURE.fullmatch(graphic.file):
-            image, url = self._plos(m[1])
-            return (image if image.mode in PNG_MODES else image.convert("RGB")), url
-        archive = self._open()
-        member = self._member(archive, graphic.file)
+        plos_problem = ""
+        if plos := self._plos_doi(graphic.file):
+            doi, given = plos
+            try:
+                image, url = self._plos(doi)
+                return (image if image.mode in PNG_MODES else image.convert("RGB")), url
+            except Unavailable as e:
+                if given:
+                    raise
+                plos_problem = f"{e}; "
+        try:
+            archive = self._open()
+            member = self._member(archive, graphic.file)
+        except Unavailable as e:
+            raise Unavailable(f"{plos_problem}{e}")
         try:
             image = Image.open(io.BytesIO(archive.read(member)))
             image.load()
         except (UnidentifiedImageError, OSError, zipfile.BadZipFile, Image.DecompressionBombError) as e:
-            raise Unavailable(f"{member.filename} can't be read: {e}")
+            raise Unavailable(f"{plos_problem}{member.filename} can't be read: {e}")
         return (image if image.mode in PNG_MODES else image.convert("RGB")), f"{self.url}#{member.filename}"
