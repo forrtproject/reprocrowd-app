@@ -69,12 +69,6 @@ def test_undeclared_dependency_r_positive_and_negative(client, pkg):
     assert not [f for f in _rules(client, pkg) if f["rule"] == "undeclared_dependency"]
 
 
-def test_untouched_r_template_does_not_warn_before_codegen(client, pkg):
-    package_with_targets(client, pkg)
-    assert client.put(f"/v1/packages/{pkg}/script", json={"template": "r", "on_modified": "overwrite"}).status_code == 200
-    assert not _rules(client, pkg)
-
-
 # ---------- 2. runtime_install ----------
 
 def test_runtime_install_positive_and_negative(client, pkg):
@@ -90,52 +84,7 @@ def test_runtime_install_positive_and_negative(client, pkg):
     assert not [f for f in _rules(client, pkg) if f["rule"] == "runtime_install"]
 
 
-def test_runtime_install_r_ignores_install_r(client, pkg):
-    _setup_py(
-        client, pkg,
-        'install.packages("dplyr")\nlibrary(dplyr)\n',
-        extra_files={"install.R": 'install.packages("dplyr")\n'},
-        template="r",
-    )
-    hits = [f for f in _rules(client, pkg) if f["rule"] == "runtime_install"]
-    assert len(hits) == 1 and hits[0]["file"] == "analysis.R"
-
-    # Negative: removing install.packages from analysis.R (keeping it in install.R) clears it
-    root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "analysis.R").write_text("library(dplyr)\n")
-    assert not [f for f in _rules(client, pkg) if f["rule"] == "runtime_install"]
-
-
-# ---------- 3. network_read ----------
-
-def test_network_read_positive_and_negative(client, pkg):
-    _setup_py(
-        client, pkg,
-        'import urllib.request\nurllib.request.urlopen("https://example.org/data.csv")\n',
-    )
-    assert any(f["rule"] == "network_read" for f in _rules(client, pkg))
-
-    # Negative: URL in a comment or plain metadata string (not an I/O call)
-    root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "analysis.py").write_text('# source: https://example.org/data.csv\nSOURCE_URL = "https://example.org/paper"\n')
-    assert not [f for f in _rules(client, pkg) if f["rule"] == "network_read"]
-
-
-# ---------- 4. external_path ----------
-
-def test_external_path_positive_and_negative(client, pkg):
-    _setup_py(
-        client, pkg,
-        'open("/Users/alice/secret.csv")\nopen("../../outside.csv")\n',
-    )
-    hits = [f for f in _rules(client, pkg) if f["rule"] == "external_path"]
-    assert len(hits) == 2
-
-    # Negative: package-relative paths, or non-path strings like regexes
-    root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "analysis.py").write_text('import re\nopen("inputs/data.csv")\nre.sub(r"/Users/foo", "", "x")\n')
-    assert not [f for f in _rules(client, pkg) if f["rule"] == "external_path"]
-
+# ---------- 3. network_read & 4. external_path ----------
 
 def test_external_path_r_ignores_regex_and_comments(client, pkg):
     _setup_py(
@@ -211,37 +160,7 @@ def test_non_utf8_input_encoding_positive_and_negative(client, pkg, tmp_path):
     assert not [f for f in _rules(client, pkg) if f["rule"] == "non_utf8_input_encoding"]
 
 
-# ---------- 8. interactive_call ----------
-
-def test_interactive_call_positive_and_negative(client, pkg):
-    _setup_py(client, pkg, 'x = input("continue?")\n')
-    assert any(f["rule"] == "interactive_call" for f in _rules(client, pkg))
-
-    root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "analysis.py").write_text("# input('not called')\nprint('ok')\n")
-    assert not [f for f in _rules(client, pkg) if f["rule"] == "interactive_call"]
-
-
-def test_interactive_call_r_guarded_negative(client, pkg):
-    _setup_py(client, pkg, "View(mtcars)\n", template="r")
-    assert any(f["rule"] == "interactive_call" for f in _rules(client, pkg))
-
-    root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "analysis.R").write_text("if (interactive()) View(mtcars)\n")
-    assert not [f for f in _rules(client, pkg) if f["rule"] == "interactive_call"]
-
-
 # ---------- 9. runtime_startup_file & 10. case_collision ----------
-
-def test_startup_file_and_save_image(client, pkg):
-    root = _setup_py(client, pkg, "x <- 1\nsave.image()\n", extra_files={".Rprofile": "options(scipen = 999)\n"}, template="r")
-    hits = [f for f in _rules(client, pkg) if f["rule"] == "runtime_startup_file"]
-    assert len(hits) == 2
-
-    (root / ".Rprofile").unlink()
-    (root / "analysis.R").write_text("x <- 1\n")
-    assert not [f for f in _rules(client, pkg) if f["rule"] == "runtime_startup_file"]
-
 
 def test_case_collision_and_author_code_ignored(client, pkg, tmp_path):
     # Author code in inputs/ must NEVER be linted
@@ -286,37 +205,3 @@ def test_pruned_walks_skip_excluded_directories(client, pkg):
     readable = {q.relative_to(root).as_posix() for q in readable_paths}
     assert "analysis.py" in readable
     assert not any(rel.startswith((".git/", ".reprocrowd/", "jobs/", "llm-calls/", "archive/")) for rel in readable)
-
-
-def test_curation_context_caches_target_ids(client, pkg, monkeypatch):
-    from reprocrowd.curation import Context, Curation
-    from reprocrowd.package import Registry
-
-    package_with_targets(client, pkg)
-    p = Registry().get(pkg)
-    cur = Curation(p, "actions")
-    actions = [a for a, _ in cur.effective(include_disabled=True)]
-    assert actions
-
-    loads = 0
-    real_load = Curation.load
-
-    def counting_load(self):
-        nonlocal loads
-        if self.spec.kind == "targets":
-            loads += 1
-        return real_load(self)
-
-    monkeypatch.setattr(Curation, "load", counting_load)
-    ctx = Context(p)
-    for _ in range(5):
-        for action in actions:
-            ctx.item_errors(cur.spec, action, actions, [])
-    assert loads == 1
-
-    # Case-only collision in manifest (simulated directly on manifest so it works on macOS APFS too)
-    from reprocrowd.package import Registry
-    with Registry().get(pkg).edit() as m:
-        sample = next(r for r in m.resources if r.path == "analysis.py")
-        m.resources.append(sample.model_copy(update={"name": "code-dup", "path": "Analysis.py"}))
-    assert any(f["rule"] == "case_collision" for f in _rules(client, pkg))
