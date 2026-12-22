@@ -1192,6 +1192,21 @@ def _mapping_batch_prefix(pkg: Package, spec: OriginalCodeSpec, job: Job, withhe
         f"{scripts_index or '(none)'}\n\n"
         "## Produced artifacts and stdout.log index\n"
         f"{artifact_index or '(none)'}\n\n"
+        "## Mapping object format\n"
+        'Each item in "mappings" MUST use these exact top-level keys (no aliases like entrypoint_id, selector_type, file, or note):\n'
+        '- Required: "target_id" (e.g. "T001"), "entrypoint" (enabled entrypoint id, e.g. "E01"), '
+        '"artifact_relpath" (path relative to the entrypoint artifact folder, or "stdout.log"), '
+        '"kind" (one of csv_cell, tsv_cell, csv_table, tsv_table, json_pointer, xlsx_cell, xlsx_table, html_table, '
+        'log_regex, rds_path, figure_file, table_cells, categorical_predicate, derived_value), and "selector" (object matching kind).\n'
+        '- Optional (top-level siblings of "selector", never inside "selector"): "unit" ("%" or "proportion"), '
+        '"reversed_contrast" ({"code_label": "...", "paper_wording": "...", "statistic": "estimate"|"t"|"z"|"lower"|"upper"}), '
+        '"undirected_difference" (true), "specification_status" ("same" or "different"), "specification_note" (required when "different"), '
+        '"uses_shipped_intermediate" (true).\n'
+        "Examples:\n"
+        '- {"target_id": "T001", "entrypoint": "E01", "artifact_relpath": "results.csv", "kind": "csv_cell", "selector": {"row": "group_a", "col": "mean"}}\n'
+        '- {"target_id": "T002", "entrypoint": "E01", "artifact_relpath": "stdout.log", "kind": "log_regex", "selector": {"pattern": "^Mean difference = ([-0-9.]+)$"}}\n'
+        '- {"target_id": "T003", "entrypoint": "E01", "artifact_relpath": "summary.csv", "kind": "categorical_predicate", "selector": {"conditions": [{"left": {"row": "treat", "col": "p"}, "op": "<", "right": "0.05"}], "when_true": "significant", "when_false": "not significant"}}\n'
+        '- Suggested blocker: {"code": "not_computed_by_code", "detail": "Script omits this robustness check.", "target_ids": ["T004"]}\n\n'
         "## Mapping selector rules\n"
         '- csv_cell / tsv_cell: {"row": 1 or "row_label", "col": 0 or "col_header"} (artifact_relpath relative to entrypoint artifact folder).\n'
         '- csv_table / tsv_table: {} (whole CSV/TSV table matching manuscript layout).\n'
@@ -1272,6 +1287,9 @@ def _admit_parallel_proposals(
                 continue
             candidate = dict(entry)
             request = candidate.pop("undirected_difference", None)
+            for optional_default in ("specification_status", "uses_shipped_intermediate"):
+                if candidate.get(optional_default) is None:
+                    candidate.pop(optional_default, None)
             try:
                 x = ExtractionMapping.model_validate(candidate)
                 problems = original_code.mapping_reference_errors(x, ids, known)
@@ -1386,12 +1404,19 @@ def map_targets_parallel(
                 boundary=boundary, no_tools=True,
             )
         try:
-            parsed = OriginalCodeMappingLlmOutput.model_validate(llm.output_json(call))
-        except (ValueError, ValidationError) as e:
-            return batch_ids, [], [], [f"parallel mapping batch ({batch_ids[0]}..{batch_ids[-1]}): invalid output ({_problem(e)})"], call.id
+            payload = llm.output_json(call)
+            if not isinstance(payload, dict) or not (set(payload) <= {"mappings", "suggested_blockers"}):
+                extra = sorted(set(payload) - {"mappings", "suggested_blockers"}) if isinstance(payload, dict) else []
+                raise ValueError(f"unexpected keys: {', '.join(extra)}" if extra else "expected a JSON object")
+            raw_mappings = payload.get("mappings", [])
+            raw_blockers = payload.get("suggested_blockers", [])
+            if not isinstance(raw_mappings, list) or not isinstance(raw_blockers, list):
+                raise ValueError("mappings and suggested_blockers must be arrays")
+        except ValueError as e:
+            return batch_ids, [], [], [f"parallel mapping batch ({batch_ids[0]}..{batch_ids[-1]}): invalid output ({e})"], call.id
         batch_set = set(batch_ids)
-        raw_m = [m for m in parsed.mappings if m.get("target_id") in batch_set]
-        raw_b = list(parsed.suggested_blockers)
+        raw_m = [m for m in raw_mappings if not isinstance(m, dict) or m.get("target_id") in batch_set]
+        raw_b = list(raw_blockers)
         return batch_ids, raw_m, raw_b, [], call.id
 
     all_mappings: list[dict[str, Any]] = []

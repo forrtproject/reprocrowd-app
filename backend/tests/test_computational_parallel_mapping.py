@@ -460,3 +460,64 @@ def test_parallel_mapping_direction_rejected_triggers_mapping_retry_round(client
     assert mapping_only is True
     assert unread == set()
     assert original_code_agent.direction_rejected(rejected)
+
+
+def test_parallel_mapping_prompt_schema_and_per_item_fault_isolation(client, tmp_path, sandboxed, monkeypatch):
+    """Typed prompt schema v2 names exact ExtractionMapping keys, and one malformed item never drops valid siblings."""
+    from reprocrowd.schemas import json_schema
+
+    schema = json_schema("original-code-mapping-llm-output")
+    proposal_def = schema["$defs"]["ParallelMappingProposal"]
+    assert set(proposal_def["required"]) == {"target_id", "entrypoint", "artifact_relpath", "kind", "selector"}
+    assert proposal_def["additionalProperties"] is False
+
+    csv_text = "name,val\nitem_1,10.5\nitem_2,20.5\nitem_3,30.5\n"
+    script = f"import pathlib\npathlib.Path('res.csv').write_text({csv_text!r})\n"
+    url = new_package(client, tmp_path, name="faultiso", track="original_code", paper=False, data=False)
+    pkg = Registry().get("faultiso")
+    add_inputs(client, pkg, tmp_path, {"compute.py": script}, name="proj")
+    for i in range(1, 4):
+        assert client.post(url + "/targets", json=target(f"{i * 10}.5", description=f"Item {i}")).status_code == 201
+    assert client.put(url + "/original-code", json=spec(author_root="inputs/proj", entrypoints=[py("inputs/proj/compute.py")], mappings=[])).status_code == 201
+    job_dict = run_job(client, pkg, url, runs=1)
+    from reprocrowd import jobs as jobs_mod
+    job_obj = jobs_mod.load(pkg, job_dict["id"])
+    targets = {t.id: t for t in original_code.mapping_targets(pkg, None).values()}
+
+    captured_prompts: list[str] = []
+    mixed_payload = json.dumps({
+        "mappings": [
+            # Valid item with explicit nulls on optional default fields (as structured-output CLIs can emit).
+            {
+                "target_id": "T001", "entrypoint": "E01", "artifact_relpath": "res.csv",
+                "kind": "csv_cell", "selector": {"row": "item_1", "col": "val"},
+                "specification_status": None, "uses_shipped_intermediate": None,
+            },
+            # Malformed item using invented keys must be dropped individually without breaking T001 or T003.
+            {
+                "target_id": "T002", "entrypoint_id": "E01", "artifact_relpath": "res.csv",
+                "selector_type": "csv_cell", "selector": {"row": "item_2", "col": "val"},
+            },
+            {
+                "target_id": "T003", "entrypoint": "E01", "artifact_relpath": "res.csv",
+                "kind": "csv_cell", "selector": {"row": "item_3", "col": "val"},
+            },
+        ],
+        "suggested_blockers": [],
+    })
+
+    def fake_run(p, task, prompt_text, **kw):
+        captured_prompts.append(prompt_text)
+        return LlmCall(
+            id="reconcile-faultiso", task=task, profile="scenario", argv=["fake"], model="fake-1", effort="low",
+            template="default", prompt=prompt_text, output=mixed_payload, output_format="text", started_at=now(), duration_ms=5, exit_code=0,
+        )
+
+    monkeypatch.setattr(llm, "run", fake_run)
+    res = original_code_agent.map_targets_parallel(pkg, job_obj, targets, unread={"T001", "T002", "T003"})
+    assert captured_prompts
+    assert "## Mapping object format" in captured_prompts[0]
+    assert '"entrypoint": "E01"' in captured_prompts[0] and '"kind": "csv_cell"' in captured_prompts[0]
+    assert sorted(res.admitted) == ["T001", "T003"]
+    assert any("T002" in r for r in res.rejected)
+    assert sorted(m.target_id for m in original_code.get_spec(pkg).mappings) == ["T001", "T003"]

@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/original-code-mapping-llm-output.schema.json",
+  "title": "OriginalCodeMappingLlmOutput (output of a batched Computational target-mapping prompt; prompt format 2)",
+  "$defs": {
+    "ParallelBlockerProposal": {
+      "additionalProperties": false,
+      "description": "One proposed unaccepted blocker for targets the authors' code never computes.",
+      "properties": {
+        "code": {
+          "description": "Blocker code, typically 'not_computed_by_code'",
+          "enum": [
+            "no_author_code",
+            "unsupported_language",
+            "missing_runtime",
+            "missing_dependency",
+            "missing_input",
+            "private_data",
+            "license_restricted",
+            "entrypoint_failed",
+            "inaccessible_output",
+            "isolation_unavailable",
+            "rds_requires_sandbox",
+            "unverified_extraction",
+            "not_computed_by_code"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Short explanation referencing the code or outputs",
+          "title": "Detail",
+          "type": "string"
+        },
+        "entrypoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entrypoint"
+        },
+        "target_ids": {
+          "description": "Affected target IDs such as ['T005']",
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "code",
+        "detail"
+      ],
+      "title": "ParallelBlockerProposal",
+      "type": "object"
+    },
+    "ParallelMappingProposal": {
+      "additionalProperties": false,
+      "description": "One proposed Computational extraction mapping (without server-owned confirmation or hash fields).",
+      "properties": {
+        "target_id": {
+          "description": "Frozen target ID such as T001",
+          "title": "Target Id",
+          "type": "string"
+        },
+        "entrypoint": {
+          "description": "Enabled entrypoint ID such as E01 (exact key is 'entrypoint', never 'entrypoint_id')",
+          "title": "Entrypoint",
+          "type": "string"
+        },
+        "artifact_relpath": {
+          "description": "Produced file relative to the entrypoint artifact folder, or 'stdout.log'",
+          "title": "Artifact Relpath",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Extraction kind (exact key is 'kind', never 'selector_type')",
+          "enum": [
+            "csv_cell",
+            "tsv_cell",
+            "csv_table",
+            "tsv_table",
+            "json_pointer",
+            "xlsx_cell",
+            "xlsx_table",
+            "html_table",
+            "log_regex",
+            "rds_path",
+            "figure_file",
+            "table_cells",
+            "categorical_predicate",
+            "derived_value"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "selector": {
+          "additionalProperties": true,
+          "description": "Selector object matching the chosen kind",
+          "title": "Selector",
+          "type": "object"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "enum": [
+                "%",
+                "proportion"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "reversed_contrast": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReversedContrast"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "undirected_difference": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Undirected Difference"
+        },
+        "specification_status": {
+          "default": "same",
+          "enum": [
+            "same",
+            "different"
+          ],
+          "title": "Specification Status",
+          "type": "string"
+        },
+        "specification_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Specification Note"
+        },
+        "uses_shipped_intermediate": {
+          "default": false,
+          "title": "Uses Shipped Intermediate",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "target_id",
+        "entrypoint",
+        "artifact_relpath",
+        "kind",
+        "selector"
+      ],
+      "title": "ParallelMappingProposal",
+      "type": "object"
+    },
+    "ReversedContrast": {
+      "additionalProperties": false,
+      "description": "The two labels establish opposite directions. Only signed statistics can change sign.\nFor separate interval endpoints, select the code's upper bound for the paper's lower one and vice versa.",
+      "properties": {
+        "code_label": {
+          "maxLength": 250,
+          "pattern": "\\S",
+          "title": "Code Label",
+          "type": "string"
+        },
+        "paper_wording": {
+          "maxLength": 500,
+          "pattern": "\\S",
+          "title": "Paper Wording",
+          "type": "string"
+        },
+        "statistic": {
+          "enum": [
+            "estimate",
+            "t",
+            "z",
+            "lower",
+            "upper"
+          ],
+          "title": "Statistic",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code_label",
+        "paper_wording",
+        "statistic"
+      ],
+      "title": "ReversedContrast",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Output format of a batched Computational target-mapping prompt.",
+  "properties": {
+    "mappings": {
+      "description": "Extraction mappings for targets in this batch (exact ExtractionMapping keys, without confirmation or hash fields)",
+      "items": {
+        "$ref": "#/$defs/ParallelMappingProposal"
+      },
+      "title": "Mappings",
+      "type": "array"
+    },
+    "suggested_blockers": {
+      "description": "Unaccepted blocker suggestions for targets in this batch that the authors' code does not compute (e.g. code 'not_computed_by_code')",
+      "items": {
+        "$ref": "#/$defs/ParallelBlockerProposal"
+      },
+      "title": "Suggested Blockers",
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

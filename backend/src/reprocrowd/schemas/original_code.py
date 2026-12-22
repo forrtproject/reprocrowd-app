@@ -1033,14 +1033,39 @@ class PackageVerdict(Model):
     claims: list[ClaimVerdict] = Field(default_factory=list)
 
 
+class ParallelMappingProposal(Model):
+    """One proposed Computational extraction mapping (without server-owned confirmation or hash fields)."""
+
+    target_id: str = Field(description="Frozen target ID such as T001")
+    entrypoint: str = Field(description="Enabled entrypoint ID such as E01 (exact key is 'entrypoint', never 'entrypoint_id')")
+    artifact_relpath: str = Field(description="Produced file relative to the entrypoint artifact folder, or 'stdout.log'")
+    kind: ExtractionKind = Field(description="Extraction kind (exact key is 'kind', never 'selector_type')")
+    selector: dict[str, Any] = Field(description="Selector object matching the chosen kind")
+    unit: Literal["%", "proportion"] | None = None
+    reversed_contrast: ReversedContrast | None = None
+    undirected_difference: bool | None = None
+    specification_status: Literal["same", "different"] = "same"
+    specification_note: str | None = None
+    uses_shipped_intermediate: bool = False
+
+
+class ParallelBlockerProposal(Model):
+    """One proposed unaccepted blocker for targets the authors' code never computes."""
+
+    code: BlockerCode = Field(description="Blocker code, typically 'not_computed_by_code'")
+    detail: str = Field(description="Short explanation referencing the code or outputs")
+    entrypoint: str | None = None
+    target_ids: list[str] = Field(default_factory=list, description="Affected target IDs such as ['T005']")
+
+
 class OriginalCodeMappingLlmOutput(Model):
     """Output format of a batched Computational target-mapping prompt."""
 
-    mappings: list[dict[str, Any]] = Field(
+    mappings: list[ParallelMappingProposal] = Field(
         default_factory=list,
-        description="Extraction mappings for targets in this batch (same shape as original_code.json mappings, without confirmation or hash fields)",
+        description="Extraction mappings for targets in this batch (exact ExtractionMapping keys, without confirmation or hash fields)",
     )
-    suggested_blockers: list[dict[str, Any]] = Field(
+    suggested_blockers: list[ParallelBlockerProposal] = Field(
         default_factory=list,
         description="Unaccepted blocker suggestions for targets in this batch that the authors' code does not compute (e.g. code 'not_computed_by_code')",
     )
