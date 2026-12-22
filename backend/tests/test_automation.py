@@ -1027,6 +1027,24 @@ def test_the_targets_pipeline_reaches_the_report(client, tmp_path, r_targets, ag
     assert set(results) == {"T001", "T002", "T003"} and s["outcome"]["matched"]
 
 
+def test_a_run_never_starts_from_stored_targets_results(client, tmp_path, r_targets):
+    """Results of steps already run in the package (someone ran the pipeline there) are computed again, in both repeats."""
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start", template="targets", agent_profile="targets-ok")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    subprocess.run(["Rscript", "-e", "targets::tar_make()"], cwd=root, check=True, capture_output=True)
+    assert (root / "_targets").is_dir()
+    shutil.rmtree(root / "outputs")
+    job = client.post(url + "/jobs", json={"type": "run", "runs": 2}).json()["id"]
+    end = time.monotonic() + 60
+    while (rec := client.get(f"{url}/jobs/{job}").json())["status"] in ("queued", "running") and time.monotonic() < end:
+        time.sleep(0.1)
+    assert rec["status"] == "succeeded", rec
+    log = (root / "jobs" / job / "stdout.log").read_text()
+    assert "skipped" not in log.replace("0 skipped", "") and "a02 completed" in log
+
+
 def test_an_unknown_template_is_refused_before_any_model_call(client, tmp_path):
     url = new_package(client, tmp_path)
     r = client.post(url + "/automation", json={"action": "start", "template": "nope"})
