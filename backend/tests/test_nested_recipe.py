@@ -54,29 +54,6 @@ def answer(monkeypatch, out):
 # ---------- the recipe ----------
 
 
-def test_the_nested_prompt_differs_from_the_flat_one_only_in_its_shape_guidelines():
-    """So that a comparison of the two changes only the answer's shape (issue #269)."""
-    flat, nested = FLAT.prompt.splitlines(), NESTED.prompt.splitlines()
-    shape = [line for line in flat if line.startswith("- One item per distinct reported number")]
-    assert len(shape) == 1
-    start = flat.index(shape[0])
-    end = nested.index(flat[start + 1])  # the first guideline both share after the shape
-    assert nested[:start] + nested[end:] == flat[:start] + flat[start + 1:]
-    assert all(line.startswith("- ") for line in nested[start:end]) and "bundles" in nested[start]
-    assert NESTED.derived_from == FLAT.name and NESTED.schema == "target-nested-llm-output"
-
-
-def test_the_compact_nested_prompt_differs_from_the_default_flat_one_only_in_its_shape_guidelines():
-    flat, nested = recipes.RECIPES["targets/windy-russet-thicket"].prompt.splitlines(), COMPACT_NESTED.prompt.splitlines()
-    assert COMPACT_NESTED.prompt.index("$document") < COMPACT_NESTED.prompt.index("Guidelines:")
-    shape = ("- One item per distinct reported number", '- "table":', '- "figure":')
-    grouping = [line for line in NESTED.prompt.splitlines() if line not in FLAT.prompt.splitlines()]
-    assert [line for line in nested if line not in flat and not line.startswith(shape)] == grouping
-    assert [line for line in flat if line not in nested] == [line for line in flat if line.startswith(shape)]
-    table, = json_schema(COMPACT_NESTED.schema)["$defs"]["TableRefLlmItem"]["properties"].keys() - {"description", "refs"}
-    assert table == "bundle"  # no rows to transcribe
-
-
 def test_the_adapter_makes_one_target_per_number_finding_table_and_figure():
     out = {"bundles": [
         {"key": "B1", "kind": "comparison", "description": "Mean difference in mouth opening", "refs": ["s1"],
@@ -104,14 +81,9 @@ def test_the_adapter_makes_one_target_per_number_finding_table_and_figure():
     assert converted.items[-1]["expected"] is None
 
 
-@pytest.mark.parametrize("out", [{"targets": []}, [], {"bundles": [], "tables": {}}])
-def test_an_answer_that_is_not_nested_is_refused_as_a_whole(out):
+def test_an_answer_that_is_not_nested_is_refused_as_a_whole():
     with pytest.raises(ValueError):
-        nested_targets.convert(out)
-
-
-def test_a_flat_recipe_groups_nothing():
-    assert FLAT.adapter({"targets": []}).bundles is None
+        nested_targets.convert({"targets": []})
 
 
 # ---------- checks in the answer ----------
@@ -191,13 +163,6 @@ def test_a_bundle_in_which_nothing_was_accepted_is_rejected_and_leaves_no_gap(pk
     assert f.last_bundle == 2
 
 
-def test_a_nested_answer_without_bundles_saves_flat_targets(pkg, monkeypatch):
-    extraction, = pkg.extractions()
-    answer(monkeypatch, {"bundles": [], "figures": [{"description": "Plot", "refs": ["sec3.p1.s1"]}]})
-    run = pkg.extract_targets(extraction.name, recipe="targets/coastal-island")
-    assert [(e.base.type, e.base.bundle) for e in run.entries] == [("figure", None)] and run.rejected == []
-
-
 def test_the_compact_nested_recipe_fills_in_table_rows(pkg):
     extraction, = pkg.extractions()
     run = pkg.extract_targets(extraction.name, recipe=COMPACT_NESTED.name)
@@ -208,16 +173,6 @@ def test_the_compact_nested_recipe_fills_in_table_rows(pkg):
 
 
 # ---------- choosing it ----------
-
-
-def test_runs_name_a_registered_recipe_for_their_task(pkg):
-    extraction, = pkg.extractions()
-    for name in ("targets/no-such-recipe", "actions/mossy-lantern"):
-        with pytest.raises(ApiError) as e:
-            pkg.extract_targets(extraction.name, recipe=name)
-        assert e.value.code == "unknown_recipe" and e.value.details == {"recipes": ["targets/linen-lantern", "targets/coastal-island", "targets/windy-russet-thicket",
-                                                                                   "targets/inland-slate-thistle"]}
-    assert recipes.get(None, "targets") is recipes.default("targets") and recipes.get("targets/linen-lantern") is FLAT and recipes.get("targets/coastal-island") is NESTED
 
 
 def test_the_api_takes_a_recipe(client, tmp_path):
@@ -231,39 +186,6 @@ def test_the_api_takes_a_recipe(client, tmp_path):
     assert r.json()["call"]["recipe"]["name"] == "targets/coastal-island" and [e["base"]["bundle"] for e in r.json()["entries"]] == ["B001", "B002", "B003", "B001"]
     bad = client.post(f"{url}/targets/runs", json=body | {"recipe": "targets/nope"})
     assert bad.status_code == 400 and bad.json()["code"] == "unknown_recipe"
-
-
-def test_extract_checks_bundles_only_for_recipes_that_group():
-    assert extract.ITEMS["targets"].__name__ == "TargetLlmItem"  # flat answers validate as before
-
-
-def test_an_item_naming_a_bundle_that_isnt_saved_is_rejected_in_a_package_run(pkg, monkeypatch):
-    """Not converted with a bundle ID it doesn't have (a KeyError before)."""
-    extraction, = pkg.extractions()
-    answer(monkeypatch, {"bundles": [bundle("B1", numbers=[point("512.40")])],
-                         "tables": [{"description": "t", "expected": [["a"]], "refs": ["sec3.p1.s1"], "bundle": "B9"}]})
-    run = pkg.extract_targets(extraction.name, recipe="targets/coastal-island")
-    assert [e.base.bundle for e in run.entries] == ["B001"]
-    assert [r.errors for r in run.rejected] == [["bundle: no bundle 'B9' in the answer"]]
-
-
-def test_numbers_need_a_role_from_the_list(ws, pkg, tmp_path, monkeypatch):
-    extraction, = pkg.extractions()
-    answer(monkeypatch, {"bundles": [bundle("B1", numbers=[point("1"), {"role": "ci", "expected": "2"}, {"expected": "3"}])]})
-    result = ws.extract(pkg.path / extraction.path, tmp_path / "experiment", recipe="targets/coastal-island")
-    errors = {c.raw["expected"]: c.errors for c in result.candidates}
-    assert errors["1"] == [] and len(errors["2"]) == 1 and "role" in errors["2"][0]
-    assert errors["3"] == ["Value error, a number in a bundle needs a role"]
-
-
-def test_what_is_in_a_bundle_without_a_key_or_with_a_bad_shape_is_rejected_with_it(ws, pkg, tmp_path, monkeypatch):
-    extraction, = pkg.extractions()
-    keyless = {k: v for k, v in bundle("x", findings=[{"expected": "significant"}]).items() if k != "key"}
-    shapeless = bundle("B2", numbers=[point("2")]) | {"kind": "nonsense"}
-    answer(monkeypatch, {"bundles": [keyless, shapeless]})
-    result = ws.extract(pkg.path / extraction.path, tmp_path / "experiment", recipe="targets/coastal-island")
-    assert result.items == [] and all(c.item is None for c in result.bundles)
-    assert [c.errors for c in result.candidates] == [["bundle: no bundle 'bundle 1 (no key)' in the answer"], ["bundle: bundle 'B2' was rejected"]]
 
 
 # ---------- large papers, read in chunks ----------

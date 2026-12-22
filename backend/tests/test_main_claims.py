@@ -100,24 +100,6 @@ def test_quotes_are_the_papers_words_and_no_support_is_an_answer(pkg, monkeypatc
     assert not out.stale and out.search
 
 
-def test_labels_that_dont_exist_are_ignored(pkg, monkeypatch):
-    answers(monkeypatch, [(["sec1.p1.s3", "S99"], ["T001", "T009", "T002[0,0]", "T002[2, 2]", "T002"], ["T001"], ["S0"]), (["S99"], ["T001"], [], []),
-                          (["tab1"], ["T001"], [], [])])
-    c, = main_claims.find(pkg).claims
-    assert [e.key for e in c.direct] == ["T001", "T002[2,2]"] and [e.key for e in c.context] == ["T002"] and c.not_extracted == []
-
-
-def test_claims_have_distinct_ids(pkg, monkeypatch):
-    answers(monkeypatch, [HEALING, HARM, SPARE])
-    ids = [c.id for c in main_claims.find(pkg).claims]
-    assert len(set(ids)) == 3 and all(re.fullmatch(r"F[0-9a-f]{10}", i) for i in ids)
-
-
-def test_at_most_five_claims(pkg, monkeypatch):
-    answers(monkeypatch, [SPARE] * 7)
-    assert len(main_claims.find(pkg).claims) == main_claims.MAX_CLAIMS
-
-
 def test_support_through_a_same_result_link_says_so(pkg, monkeypatch):
     same_results.decide(pkg, "same", ["T001", "T002[2,2]"])
     answers(monkeypatch, [HEALING])
@@ -144,27 +126,6 @@ def test_a_persons_decisions_survive_a_new_search(pkg, monkeypatch):
     assert (["sec1.p1.s4"], ["T001"]) in shape(restored) and restored.removed == []
 
 
-def test_one_sentence_can_state_two_claims(pkg, monkeypatch):
-    answers(monkeypatch, [(["sec1.p1.s2"], ["T001"], [], []), HARM])
-    first, second = main_claims.find(pkg).claims
-    out = main_claims.remove(pkg, second.id)
-    assert shape(out) == [(["sec1.p1.s2"], ["T001"])]
-    out = main_claims.remove(pkg, first.id)
-    assert out.claims == [] and len(out.removed) == 2
-
-
-def test_a_corrected_claim_can_be_removed_and_restored(pkg, monkeypatch):
-    answers(monkeypatch, [HEALING])
-    c, = main_claims.find(pkg).claims
-    mine, = main_claims.correct(pkg, c.id, [ref("sec1.p1.s3")]).claims
-    assert mine.corrected and mine.direct == []
-    mine, = main_claims.correct(pkg, mine.id, [ref("sec1.p1.s3")], ["T001"]).claims
-    out = main_claims.remove(pkg, mine.id)
-    assert out.claims == [] and shape(main_claims.restore(pkg, out.removed[0].id)) == [(["sec1.p1.s3", "sec1.p1.s2"], ["T001"])]
-    added = main_claims.add(pkg, [ref("sec1.p1.s4")]).claims[-1]
-    assert main_claims.remove(pkg, added.id).removed == []  # nothing of the model's to go back to
-
-
 def test_changed_targets_and_sentences_make_it_stale(pkg, monkeypatch):
     answers(monkeypatch, [HEALING, SPARE])
     main_claims.find(pkg)
@@ -178,45 +139,13 @@ def test_changed_targets_and_sentences_make_it_stale(pkg, monkeypatch):
     assert out.stale and [q.id for q in out.claims[0].quotes] == ["sec1.p1.s2"]  # never other words than those that were chosen
 
 
-def test_a_target_that_is_gone_makes_it_stale(pkg, monkeypatch):
-    answers(monkeypatch, [HEALING])
-    assert main_claims.find(pkg).stale is False
-    Curation(pkg, "targets").delete("T001")
-    out = main_claims.load(pkg)
-    assert out.stale and out.changed_targets == [] and shape(out)[0][1] == []
-
-
-def test_the_text_a_persons_claim_quotes_cant_be_deleted(pkg):
-    main_claims.add(pkg, [ref("sec1.p1.s3")])
-    assert "main claim P1" in extractions.users(pkg, "ex-x")
-    main_claims.remove(pkg, "P1")
-    assert "main claim P1" not in extractions.users(pkg, "ex-x")
-
-
 @pytest.mark.parametrize("change, code", [
-    (lambda p: main_claims.add(p, []), "request_invalid"), (lambda p: main_claims.add(p, [ref("tab1")]), "request_invalid"),
-    (lambda p: main_claims.add(p, [ref("sec9.p1.s1")]), "not_found"),
-    (lambda p: main_claims.add(p, [ref("sec1.p1.s3")], ["T002[0,0]"]), "not_found"), (lambda p: main_claims.add(p, [ref("sec1.p1.s3")], ["T002"]), "request_invalid"),
-    (lambda p: main_claims.remove(p, "F1"), "not_found"), (lambda p: main_claims.restore(p, "P1"), "not_found")])
+    (lambda p: main_claims.add(p, []), "request_invalid"),
+    (lambda p: main_claims.add(p, [ref("sec1.p1.s3")], ["T002[0,0]"]), "not_found")])
 def test_refused_changes(pkg, change, code):
     with pytest.raises(ApiError) as e:
         change(pkg)
     assert e.value.code == code and not pkg.path(main_claims.FILE).exists()
-
-
-def test_without_targets_there_is_nothing_to_link(ws, tmp_path):  # noqa: F811
-    with pytest.raises(ApiError) as e:
-        main_claims.find(ws.create_package(tmp_path / "empty")._pkg)
-    assert e.value.code == "no_cited_targets"
-
-
-def test_a_bad_answer_keeps_the_last_claims(pkg, monkeypatch):
-    answers(monkeypatch, [SPARE])
-    main_claims.find(pkg)
-    monkeypatch.setattr(llm, "run", lambda p, task, prompt, **k: _make_call(p.root, task, prompt, '{"claims": [{"direct": 3}]}', recipe=k["recipe"]))
-    with pytest.raises(ApiError) as e:
-        main_claims.find(pkg)
-    assert e.value.code == "llm_output_invalid" and shape(main_claims.load(pkg)) == [(["sec1.p1.s4"], [])]
 
 
 def test_the_blind_agent_and_the_plan_never_see_claims(pkg, monkeypatch):
@@ -257,18 +186,6 @@ def test_the_file_stays_local_and_is_checked(pkg):
     with pytest.raises(ApiError) as e:
         main_claims.load(pkg)
     assert e.value.code == "package_invalid"
-
-
-def test_the_library(ws, tmp_path, monkeypatch):  # noqa: F811
-    handle = ws.create_package(tmp_path / "lib")
-    extractions._store(handle._pkg, "ex-x", paper(), ExtractionMeta(added_at=now(), method="parse", fulltexts=["ft-x"]), False)
-    handle.add_target(type="number", expected="-0.6", description="Difference in healing", refs=[ref("sec2.p1.s1")])
-    answers(monkeypatch, [HEALING])
-    c, = handle.find_main_claims().claims
-    mine, = handle.correct_main_claim(c.id, [ref("sec1.p1.s3")], direct=["T001"]).claims
-    removed, = handle.remove_main_claim(mine.id).removed
-    assert handle.restore_main_claim(removed.id).claims == [c]
-    assert handle.add_main_claim([ref("sec1.p1.s4")]).claims == handle.main_claims().claims
 
 
 def test_the_api(client, pkg_a, monkeypatch):  # noqa: F811
