@@ -73,7 +73,7 @@ class ModelVetting(Model):
         {"if": {"properties": {"vetted": {"const": True}}}, "then": _present("entry"), "else": {"not": _present("entry")}},
     ]})
 
-    list_version: str = Field(description="version of the vetted-model list checked against (docs/contracts.md lists every version)")
+    list_version: str = Field(description="version of the vetted-model list checked against (vetted-models.json in the reprocrowd package has every version)")
     requested: str | None = Field(default=None, min_length=1, description="the model passed to the CLI")
     reported: str | None = Field(default=None, min_length=1, description="the model identified from the CLI output: named by Claude's stream-json and "
                                                           "Antigravity's init event, inferred from Claude's modelUsage. None when the output "

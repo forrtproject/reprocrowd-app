@@ -58,6 +58,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 - **Process lifecycle & locking:** Quitting the app or cancelling/timing out a job must stop child processes cleanly without leaving orphaned backends or analysis runs. Package mutations must respect package locking.
 - **Saved user data & settings:** Never break or silently wipe existing reproductions or `settings.json`.
 - **Cross-repo pilot copier:** `backend/src/reprocrowd/pilot_copy.py` is mirrored in `forrtproject/reprocrowd-pilots/.github/scripts/pilot_copy.py`; keep changes to verdict statuses or archived pilot artifacts in sync there.
+- **Docs are for people, never an input:** No code, test, build script or CI job may read data from documentation (`docs/`, READMEs, this file). Keep detailed specs, such as lists, version tables, thresholds and mappings, in a standalone machine-readable file (JSON or TOML, e.g. `backend/src/reprocrowd/vetted-models.json`) and maintain them only there. Code and tests load that file; docs explain it and link to it instead of repeating it.
 - **Offline, zero-cost defaults:** Default test suites must run without network access, live LLM calls, or external deposits.
 
 ## Desktop UI conventions
@@ -85,7 +86,7 @@ Install checkout dependencies once with `npm ci` (in `desktop/`) and `uv sync --
 
 ### Standard offline checks
 
-Run `npm run typecheck` locally before opening a PR. In `.github/workflows/test.yml`, changes in `desktop/`, `backend/src/` or `backend/schemas/` trigger `desktop`, and changes in `backend/` (excluding `backend/README.md` and `backend/docs/`), `docs/contracts.md` or the example packages trigger `backend` and the Windows process checks. Changes in `.github/` or `.gitattributes` trigger both sets of checks. `macos-sandbox` runs focused sandbox and staging tests when a PR touches the sandbox code, its tests, the workflow or the shared backend setup. Pushes to `main` run all these checks. Merge when `ci-pass` succeeds. When a test starts reading another module's files, add them to that job's filter.
+Run `npm run typecheck` locally before opening a PR. In `.github/workflows/test.yml`, changes in `desktop/`, `backend/src/` or `backend/schemas/` trigger `desktop`, and changes in `backend/` (excluding `backend/README.md` and `backend/docs/`) or the example packages trigger `backend` and the Windows process checks. Changes in `.github/` or `.gitattributes` trigger both sets of checks. `macos-sandbox` runs focused sandbox and staging tests when a PR touches the sandbox code, its tests, the workflow or the shared backend setup. Pushes to `main` run all these checks. Merge when `ci-pass` succeeds. When a test starts reading another module's files, add them to that job's filter.
 
 `.github/workflows/nightly.yml` runs the full backend suite on Ubuntu (with bubblewrap), macOS and Windows when `main` has changed since its last run, whatever that run's outcome, or whenever triggered manually.
 

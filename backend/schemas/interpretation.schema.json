@@ -913,7 +913,7 @@
       "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
       "properties": {
         "list_version": {
-          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "description": "version of the vetted-model list checked against (vetted-models.json in the reprocrowd package has every version)",
           "title": "List Version",
           "type": "string"
         },

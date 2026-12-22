@@ -1,17 +1,14 @@
-"""Advisory, offline model recommendations. Historical flags are never reinterpreted."""
+"""Advisory, offline model recommendations. Historical flags are never reinterpreted. The lists are in vetted-models.json."""
 from __future__ import annotations
 
 import re
-from datetime import date
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, model_validator
 
 from .schemas.common import BenchmarkSource, Model, ModelBenchmark, ModelVetting, Vetting
 
-LISTS: dict[str, tuple[str, ...]] = {
-    "2026-12-19": ("opus", "neon", "sol"),
-}
 LEGACY = "2026-12-19"
 ListVersion = Annotated[str, Field(pattern=r"^\S+$")]
 
@@ -102,74 +99,17 @@ class RecommendationList(Model):
         return next((d for d in self.decisions if d.effort == effort and (name == d.model or name in d.aliases)), None)
 
 
-# Append reviewed lists in release order. Never fall back to family membership.
-PUBLISHED: tuple[RecommendationList, ...] = (
-    RecommendationList(
-        list_version="2026-12-20",
-        benchmark=BenchmarkSource(
-            source="Artificial Analysis Intelligence Index",
-            index_version="5.1",
-            extract_date=date(2026, 12, 20),
-            reference="gpt-6.2-sol",
-            reference_effort="medium",
-        ),
-        decisions=[
-            Decision(model="claude-fable-5-2", effort="low", status="meets"),
-            Decision(model="claude-fable-5-2", effort="medium", status="meets"),
-            Decision(model="claude-fable-5-2", effort="high", status="meets"),
-            Decision(model="claude-fable-5-2", effort="xhigh", status="meets"),
-            Decision(model="claude-fable-5-2", effort="max", status="meets"),
-            Decision(model="claude-haiku-5-5", effort="low", status="below"),
-            Decision(model="claude-haiku-5-5", effort="medium", status="below"),
-            Decision(model="claude-haiku-5-5", effort="high", status="below"),
-            Decision(model="claude-haiku-5-5", effort="xhigh", status="below"),
-            Decision(model="claude-haiku-5-5", effort="max", status="below"),
-            Decision(model="claude-opus-5-5", effort="low", status="below"),
-            Decision(model="claude-opus-5-5", effort="medium", status="below"),
-            Decision(model="claude-opus-5-5", effort="high", status="meets"),
-            Decision(model="claude-opus-5-5", effort="xhigh", status="meets"),
-            Decision(model="claude-opus-5-5", effort="max", status="meets"),
-            Decision(model="claude-sonnet-5-5", effort="low", status="below"),
-            Decision(model="claude-sonnet-5-5", effort="medium", status="below"),
-            Decision(model="claude-sonnet-5-5", effort="high", status="below"),
-            Decision(model="claude-sonnet-5-5", effort="xhigh", status="below"),
-            Decision(model="claude-sonnet-5-5", effort="max", status="meets"),
-            Decision(model="gemini-4-carbon-high", effort="high", status="meets"),
-            Decision(model="gemini-4-carbon-low", effort="low", status="meets"),
-            Decision(model="gemini-4-carbon-medium", effort="medium", status="meets"),
-            Decision(model="gemini-4-hydrogen-high", effort="high", status="below"),
-            Decision(model="gemini-4-hydrogen-low", effort="low", status="below"),
-            Decision(model="gemini-4-hydrogen-medium", effort="medium", status="below"),
-            Decision(model="gemini-4-hydrogen-xhigh", effort="xhigh", status="meets"),
-            Decision(model="gemini-4-neon-high", effort="high", status="meets"),
-            Decision(model="gemini-4-neon-low", effort="low", status="below"),
-            Decision(model="gemini-4-neon-medium", effort="medium", status="meets"),
-            Decision(model="gemini-4-neon-xhigh", effort="xhigh", status="meets"),
-            Decision(model="gemini-helium-high", effort="high", status="meets"),
-            Decision(model="gemini-helium-xhigh", effort="xhigh", status="meets"),
-            Decision(model="gpt-6-luna", effort="low", status="below"),
-            Decision(model="gpt-6-luna", effort="medium", status="below"),
-            Decision(model="gpt-6-luna", effort="high", status="below"),
-            Decision(model="gpt-6-luna", effort="xhigh", status="below"),
-            Decision(model="gpt-6-luna", effort="max", status="below"),
-            Decision(model="gpt-6.1-terra", effort="low", status="below"),
-            Decision(model="gpt-6.1-terra", effort="medium", status="below"),
-            Decision(model="gpt-6.1-terra", effort="high", status="below"),
-            Decision(model="gpt-6.1-terra", effort="xhigh", status="below"),
-            Decision(model="gpt-6.1-terra", effort="max", status="below"),
-            Decision(model="gpt-6.2-sol", effort="low", status="below"),
-            Decision(model="gpt-6.2-sol", effort="medium", status="meets"),
-            Decision(model="gpt-6.2-sol", effort="high", status="meets"),
-            Decision(model="gpt-6.2-sol", effort="xhigh", status="meets"),
-            Decision(model="gpt-6.2-sol", effort="max", status="meets"),
-            Decision(model="gpt-6.3-astra", effort="low", status="below"),
-            Decision(model="gpt-6.3-astra", effort="medium", status="meets"),
-            Decision(model="gpt-6.3-astra", effort="high", status="meets"),
-            Decision(model="gpt-6.3-astra", effort="xhigh", status="meets"),
-            Decision(model="gpt-6.3-astra", effort="max", status="meets"),
-        ],
-    ),
-)
+class _Lists(Model):
+    """vetted-models.json. Append reviewed lists in release order; published ones never change."""
+
+    families: dict[ListVersion, tuple[str, ...]]  # the frozen historical lists, by version
+    recommendations: tuple[RecommendationList, ...]
+
+
+_LISTS = _Lists.model_validate_json(Path(__file__).with_name("vetted-models.json").read_bytes())
+LISTS = _LISTS.families
+# Never fall back to family membership.
+PUBLISHED = _LISTS.recommendations
 
 
 def _identity(name: str, current: RecommendationList | None) -> str:

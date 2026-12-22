@@ -484,11 +484,7 @@ The provisional reference is GPT-6.2 Sol at medium effort in the **same dated [A
 
 `list_version` identifies an immutable ReproCrowd list. Its `benchmark` records the source, index version, extract date, reference and reference effort. The first reviewed list, `2026-12-20`, uses Intelligence Index v5.1 and provider-specific model and effort mappings. Records created without a list retain their unknown status and omit both fields. See the [monthly review procedure](model-benchmark.md). The app never contacts the benchmark service. No scores or rankings are exported.
 
-**Vetted models.** Historical family flags keep their original meaning. The initial list matched whole ASCII tokens in the reported name, regardless of release or effort. It used the requested name only when the CLI reported none. Records keep their stored `vetted` and `entry`, and earlier records have no flag. The historical family list is frozen.
-
-| Version | Entries |
-| --- | --- |
-| `2026-12-19` | `opus`, `neon`, `sol` |
+**Vetted models.** Historical family flags keep their original meaning. The initial list matched whole ASCII tokens in the reported name, regardless of release or effort. It used the requested name only when the CLI reported none. Records keep their stored `vetted` and `entry`, and earlier records have no flag. The historical family list is frozen. Every list version is in [`vetted-models.json`](../backend/src/reprocrowd/vetted-models.json).
 
 **Stored versions.** The current JSON schemas enforce the same model, mismatch, effort and provenance requirements as the backend. The backend also checks these relationships when opening older records read-only.
 
