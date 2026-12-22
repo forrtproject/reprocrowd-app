@@ -3,7 +3,7 @@
 One command runs everything, from the papers and the answer key to the results table (benchmarks/AGENTS.md):
 
     uv run --project backend python benchmarks/2026-12-22-step-specification.py \
-        --live --max-calls 9 --answer-key <folder>/key.json --out <folder>
+        --live --max-calls 10 --answer-key <folder>/key.json --out <folder>
 
 Without --live it makes no model calls: it scores the finished ones in --out and says which are missing. For each paper the script makes
 a package with the paper's text, data, targets and analysis steps from the answer key's folder, and runs the app's own search
