@@ -47,7 +47,7 @@ RESULTS_SECTION = re.compile(r"\b(abstract|results?|findings|discussion|conclusi
 SENSITIVE = ("results_schema.json", "targets.json", "actions.json", "analysis_plan.json", "attempts.json", "comparison.json",
              "report.html", "verdict.json", "provisional.json", "interpretation.json", "descriptive.json", "other_track.json", "licenses.json",
              "inputs.json", "datapackage.json", "README.md", "attestations.json", "original_code.json", "repairs.json", "same_results.json",
-             "step_settings.json",
+             "main_claims.json", "step_settings.json",
              "REPRODUCTION-NOTES.txt", "extractions", "fulltext", "fulltexts", "metadata", "figures", "evidence")
 _SENSITIVE_KINDS = {"fulltext", "extraction", "figure", "curation", "export", "report", "metadata"}
 #: A number as printed in running text: 512.40, .05, 1,234, 1.2e-3, 512.4ms. Not part of a version (4.2.1) or a word (T001).

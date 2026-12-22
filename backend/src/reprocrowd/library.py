@@ -35,7 +35,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 from pydantic import BaseModel, ValidationError
 
 from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, figure_check, fulltexts, inputs,
-               interpretation, jobs, lifecycle, metadata, original_code, original_code_agent, papers, recipes, report, run, same_results, scripts,
+               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, papers, recipes, report, run, same_results, scripts,
                step_settings, usage,
                validation, verdict, versions)
 from .config import Settings
@@ -47,7 +47,7 @@ from .recipes.extract import Extracted, extract as run_recipe
 from .schemas.badges import BadgeKind
 from .schemas.automation import AutomationState, Mode
 from .schemas.comparison import Comparison, CompareSettings
-from .schemas.curation import Action, LlmRun, Target
+from .schemas.curation import Action, LlmRun, Ref, Target
 from .schemas.descriptive import Descriptive
 from .schemas.document import Document
 from .schemas.evidence import ExecutionEvidence
@@ -476,6 +476,40 @@ class PackageHandle:
     def same_results(self) -> same_results.SameResults:
         """The linked and uncertain numbers as they hold for the current targets, and whether their values agree."""
         return same_results.load(self._pkg)
+
+    @_changes
+    def find_main_claims(self, *, profile: str | None = None, model: str | None = None) -> main_claims.MainClaims:
+        """Ask a model for the paper's main claims, as quotes, and the targets and table cells that directly support each. Keeps what a
+        person decided."""
+        return main_claims.find(self._pkg, profile=profile, model=model)
+
+    @_changes
+    def add_main_claim(self, quotes: Sequence[Ref], *, direct: Sequence[str] = (), context: Sequence[str] = (),
+                       not_extracted: Sequence[Ref] = ()) -> main_claims.MainClaims:
+        """Add a claim by hand: the sentences that state it and, by key (``T001``, or ``T006[3,1]`` for a table cell), the estimates that
+        support it directly and those that are only context. ``not_extracted``: where the paper reports one that isn't a target."""
+        return main_claims.add(self._pkg, quotes, direct, context, not_extracted)
+
+    @_changes
+    def correct_main_claim(self, id: str, quotes: Sequence[Ref], *, direct: Sequence[str] = (), context: Sequence[str] = (),
+                           not_extracted: Sequence[Ref] = ()) -> main_claims.MainClaims:
+        """Replace a claim's sentences and links, as in ``add_main_claim``."""
+        return main_claims.correct(self._pkg, id, quotes, direct, context, not_extracted)
+
+    @_changes
+    def remove_main_claim(self, id: str) -> main_claims.MainClaims:
+        """Say that a claim isn't a main claim; a later search doesn't bring it back."""
+        return main_claims.remove(self._pkg, id)
+
+    @_changes
+    def restore_main_claim(self, id: str) -> main_claims.MainClaims:
+        """Undo a correction or a removal."""
+        return main_claims.restore(self._pkg, id)
+
+    @_reads
+    def main_claims(self) -> main_claims.MainClaims:
+        """The paper's main claims as they hold for the current text and targets."""
+        return main_claims.load(self._pkg)
 
     @_changes
     def find_step_settings(self, *, profile: str | None = None, model: str | None = None) -> step_settings.StepSettings:

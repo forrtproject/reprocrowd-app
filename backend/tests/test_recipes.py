@@ -34,7 +34,7 @@ def test_the_registered_recipes_are_as_published():
 
 
 def test_each_task_has_a_default_for_it():
-    assert set(recipes.DEFAULTS) == {"targets", "actions", "passages", "same-results", "step-settings"}
+    assert set(recipes.DEFAULTS) == {"targets", "actions", "passages", "same-results", "main-claims", "step-settings"}
     assert all(recipes.default(task).task == task for task in recipes.DEFAULTS)
 
 

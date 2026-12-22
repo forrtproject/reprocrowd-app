@@ -540,6 +540,63 @@ def same_results_undo(pkg: str, keys: list[str], others: list[str] = _OTHERS):
     _decide(pkg, "undo", keys, others)
 
 
+mc = typer.Typer(help="The paper's main claims, quoted, and the estimates that directly support each. Name sentences as EXTRACTION#ID "
+                      "(ex-paper#sec1.p1.s2) and estimates by key: T001, 'T006[3,1]' for a table cell (row and column counted from 0).", no_args_is_help=True)
+app.add_typer(mc, name="main-claims")
+_DIRECT = typer.Option([], "--direct", help="an estimate that the claim asserts, repeatable")
+_CONTEXT = typer.Option([], "--context", help="a related result that the claim doesn't assert, repeatable")
+_NOT_EXTRACTED = typer.Option([], "--not-extracted", help="where the paper reports a direct estimate that isn't a target, repeatable")
+
+
+def _passage(text: str) -> dict[str, str]:
+    extraction, sep, item = text.partition("#")
+    if not sep:
+        raise typer.BadParameter(f"{text}: name a passage as EXTRACTION#ID, such as ex-paper#sec1.p1.s2")
+    return {"extraction": extraction, "id": item}
+
+
+def _claim(quotes: list[str], direct: list[str], context: list[str], not_extracted: list[str]) -> dict[str, Any]:
+    return {"quotes": [_passage(q) for q in quotes], "direct": direct, "context": context, "not_extracted": [_passage(p) for p in not_extracted]}
+
+
+@mc.command("show")
+def main_claims_show(pkg: str):
+    """The claims, what supports them, and what you removed."""
+    out(call("GET", f"/packages/{pkg}/main-claims"))
+
+
+@mc.command("find")
+def main_claims_find(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                     model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Ask a model. Keeps what you added, corrected or removed."""
+    out(call("POST", f"/packages/{pkg}/main-claims", {"llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+
+
+@mc.command("add")
+def main_claims_add(pkg: str, quotes: list[str], direct: list[str] = _DIRECT, context: list[str] = _CONTEXT, not_extracted: list[str] = _NOT_EXTRACTED):
+    """Add a claim that these sentences state."""
+    out(call("POST", f"/packages/{pkg}/main-claims/items", _claim(quotes, direct, context, not_extracted)))
+
+
+@mc.command("correct")
+def main_claims_correct(pkg: str, claim: str, quotes: list[str], direct: list[str] = _DIRECT, context: list[str] = _CONTEXT,
+                        not_extracted: list[str] = _NOT_EXTRACTED):
+    """Replace a claim's sentences and links."""
+    out(call("PUT", f"/packages/{pkg}/main-claims/items/{claim}", _claim(quotes, direct, context, not_extracted)))
+
+
+@mc.command("remove")
+def main_claims_remove(pkg: str, claim: str):
+    """This isn't a main claim."""
+    out(call("POST", f"/packages/{pkg}/main-claims/items/{claim}/remove"))
+
+
+@mc.command("restore")
+def main_claims_restore(pkg: str, claim: str):
+    """Undo a correction or a removal."""
+    out(call("POST", f"/packages/{pkg}/main-claims/items/{claim}/restore"))
+
+
 sts = typer.Typer(help="How well the paper specifies each analysis step. A setting is a decision that can change a number: unambiguous (the paper "
                        "states it), unspecified, or assumed (somebody chose a value).", no_args_is_help=True)
 app.add_typer(sts, name="step-settings")
