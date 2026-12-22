@@ -170,6 +170,37 @@ def test_linked_results_with_contradicting_values_are_reported(client, pkg):
     assert json.loads((root / "comparison.json").read_bytes())["rows"] == json.loads(compared)["rows"]
 
 
+def test_main_claims_show_how_their_numbers_compared(client, pkg):
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    assert "Main claims" not in client.get(P + "/report").text
+    rows = json.loads((root / "comparison.json").read_bytes())["rows"]
+    number = next(r for r in rows if r["type"] == "number")
+    table = next((r for r in rows if r["type"] == "table"), None)
+    direct = [number["target"]] + ([f"{table['target']}[1,1]"] if table else [])
+    assert client.post(P + "/main-claims/items", json={"quotes": REF, "direct": direct}).status_code == 201
+    problem(client.put(P + "/archive"), 409, "report_stale")
+    assert client.put(P + "/report", json={}).status_code == 200
+    section = client.get(P + "/report").text.split('<section id="main-claims"')[1].split("</section>")[0]
+    assert "A person chose the claims." in section and "Directly supported by" in section
+    assert f'<a href="#target-{number["target"]}">' in section and f'class="st st-{number["status"]}"' in section
+    if table:
+        assert f'class="st st-{table["cells"][1][1]["status"]}"' in section and "row 1 column 1" in section
+    assert json.loads((root / "comparison.json").read_bytes())["rows"] == rows
+    assert client.patch(P + f"/targets/{number['target']}", json={"note": "Checked"}).status_code == 200  # changes nothing that was compared
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert "not compared" not in client.get(P + "/report").text.split('<section id="main-claims"')[1].split("</section>")[0]
+    archived = client.put(P + "/archive")
+    assert archived.status_code == 201, archived.text
+    with zipfile.ZipFile(root / archived.json()["path"]) as z:
+        exported = z.read(next(n for n in z.namelist() if n.endswith("report.html"))).decode()
+    assert "SHA-256" in exported.split('<section id="main-claims"')[1].split("</section>")[0]
+
+
 def test_archive_missing(client, pkg):
     problem(client.get(f"/v1/packages/{pkg}/archive"), 409, "archive_missing")
     problem(client.get(f"/v1/packages/{pkg}/report"), 409, "report_missing")

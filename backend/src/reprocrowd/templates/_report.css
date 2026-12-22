@@ -157,6 +157,7 @@ dl.scope dd ul{margin:.3rem 0;padding-left:1.2rem}
 ul.settings{font:.86rem/1.55 var(--sans);color:var(--muted);margin:.4rem 0 0;padding-left:1.1rem}
 .settings b{color:var(--ink)}.settings .set-unspecified{color:var(--warn)}.settings .set-assumed{color:var(--fig)}
 .ep p{font:.86rem/1.55 var(--sans);color:var(--muted);margin:.2rem 0}
+.claim q{color:var(--ink)}.claim ul{font:.86rem/1.55 var(--sans);margin:.2rem 0 .4rem;padding-left:1.1rem}
 .repair{border-top:1px solid var(--rule);padding:.8rem 0;max-width:48rem}
 .repair h4{font-size:.95rem}
 .repair .meta{margin:.2rem 0 .3rem}
