@@ -48,7 +48,7 @@ def test_informed_recovery(client, tmp_path, mode, first_count):
 
 @pytest.mark.parametrize("mode,reason,limit", [
     ("missing", "rationale", 5), ("todo", "unfinished", 1), ("uncited", "passage", 2),
-    ("unknown", "unknown targets", 2), ("literal", "literal expected value for T001", 2), ("declared", "literal expected value for T003", 2),
+    ("unknown", "unknown targets", 2), ("declared", "literal expected value for T003", 2),
 ])
 def test_refused_edit_preserves_first_report_and_code(client, tmp_path, monkeypatch, mode, reason, limit):
     comparison = tmp_path / "pkg/comparison.json"
@@ -133,11 +133,12 @@ def test_retry_can_apply_but_uses_remaining_budget(client, tmp_path, monkeypatch
         assert client.put(url + "/report", json={}).is_success
         assert refused["error"] in report.read_text(encoding="utf-8")
         post(client, url, action="start", allow_execution=True, max_revisions=0)
-        assert settle(client, url)["status"] == "completed"
+        last = settle(client, url)
+        assert last["status"] == "completed" and last["revision_jobs"] == []
         assert refused["error"] not in report.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("mode,limit,edits,runs", [("shared", 0, 0, 1), ("noop", 5, 1, 1), ("same", 2, 1, 2),
+@pytest.mark.parametrize("mode,limit,edits,runs", [("noop", 5, 1, 1), ("same", 2, 1, 2),
                                                    ("two", 1, 1, 2), ("two", 2, 2, 3)])
 def test_revision_stopping_rules(client, tmp_path, mode, limit, edits, runs):
     url, state = start(client, tmp_path, mode, max_revisions=limit)

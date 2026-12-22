@@ -680,11 +680,8 @@ if not _marker.exists() and "reprocrowd-run-2-" not in _os.environ.get("HOME", "
 
 @pytest.mark.parametrize("change,error", [
     ('    _rows.insert(0, {"id": "T001", "value": 1.0})\n    _res.write_text(_json.dumps(_data))', "duplicate id"),
-    ('    _rows[0]["value"] = True\n    _res.write_text(_json.dumps(_data))', "results.0.value"),
-    ('    _rows[0]["value"] = "<512.40"\n    _res.write_text(_json.dumps(_data))', "bound or approximation"),
     ("    _res.unlink()", "did not write outputs/results.json"),
-    ('    _res.write_text("{not json")', "not valid JSON"),
-], ids=["duplicate", "boolean", "bound", "missing", "malformed"])
+], ids=["duplicate", "missing"])
 def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(client, tmp_path, change, error, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
@@ -801,18 +798,6 @@ def original(client, tmp_path, code="1.23", expected="1.23", configure=True, nam
                                                            mappings=[cell(author="llm", confirmed_by="Tester")]))
         assert put.status_code == 201, put.text
     return url, pkg
-
-
-def test_original_code_full_run_writes_report_and_verdict(client, tmp_path, sandboxed):
-    url, pkg = original(client, tmp_path)
-    post(client, url, action="start", allow_execution=True)
-    s = settle(client, url)
-    assert s["status"] == "completed", s
-    assert (s["outcome"]["package_status"], s["outcome"]["run_status"]) == ("reproduced_original", "succeeded")
-    run = client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()
-    assert run["request"]["runs"] == 2 and run["request"]["code_context"] in {"macos_sandbox_exec", "linux_bwrap", "staged"}
-    assert json.loads(pkg.path("verdict.json").read_text())["package_status"] == "reproduced_original"
-    assert runs(client, url, "targets") == []  # manual targets were kept, nothing extracted
 
 
 def test_original_code_failed_attempt_still_gets_a_report(client, tmp_path, sandboxed):

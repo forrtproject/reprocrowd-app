@@ -139,16 +139,41 @@ def test_multi_analysis_action_linking_uses_llm_with_deterministic_fallback(ws, 
     assert saved_run.rejected == [] and len(saved_run.entries) == 2
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_linked_targets_are_produced_by_one_step_and_a_failed_search_only_warns(client, tmp_path, monkeypatch, fails):
+def test_failed_optional_searches_only_warn(client, tmp_path, monkeypatch):
+    """The searches for repeated numbers, open settings and main claims all fail: the pass completes without their parts."""
+    url = new_package(client, tmp_path)
+    real_run, failed = llm.run, []
+
+    def fake_run(pkg, task, prompt, **kwargs):
+        name = kwargs["recipe"].name.split("/")[0]
+        if name in ("same-results", "step-settings", "main-claims"):
+            failed.append(name)
+            raise ApiError(502, "llm_call_failed", f"{name} boom")
+        return real_run(pkg, task, prompt, **kwargs)
+
+    monkeypatch.setattr(llm, "run", fake_run)
+    post(client, url, action="start", mode="full", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed" and sorted(failed) == ["main-claims", "same-results", "step-settings"], state
+    assert sorted(w for w in state["warnings"] if "boom" in w) == [
+        "The numbers that report the same result were not linked: same-results boom",
+        "The search for the paper's main claims failed: main-claims boom",
+        "The search for what the paper leaves open in each step failed: step-settings boom"]
+    root = tmp_path / "pkg"
+    prompt = (root / "AGENT_PROMPT.md").read_text(encoding="utf-8")
+    assert "- T001 = T003" not in prompt and "Compute each of these once" not in prompt
+    assert "One- or two-sided?" not in (root / "jobs" / state["jobs"]["codegen"] / "stdin.txt").read_text(encoding="utf-8")
+    assert client.get(url + "/main-claims").json()["claims"] == []
+    assert '<section id="main-claims"' not in (root / "report.html").read_text(encoding="utf-8")
+
+
+def test_linked_targets_are_produced_by_one_step(client, tmp_path, monkeypatch):
     url = new_package(client, tmp_path)
     real_run = llm.run
 
     def fake_run(pkg, task, prompt, **kwargs):
         if not kwargs["recipe"].name.startswith("same-results/"):
             return real_run(pkg, task, prompt, **kwargs)
-        if fails:
-            raise ApiError(502, "llm_call_failed", "links boom")
         call = real_run(pkg, task, prompt, **kwargs)
         return call.model_copy(update={"output": json.dumps({"groups": [{"quantity": "mean of A", "members": [1, 3], "certainty": "same"}]})})
 
@@ -156,57 +181,48 @@ def test_linked_targets_are_produced_by_one_step_and_a_failed_search_only_warns(
     post(client, url, action="start", mode="full")
     state = settle(client, url)
     assert state["problem"]["code"] == "execution_consent_required", state
-    assert [w for w in state["warnings"] if "links boom" in w] == ["The numbers that report the same result were not linked: links boom"][:fails]
     prompt = (tmp_path / "pkg" / "AGENT_PROMPT.md").read_text(encoding="utf-8")
-    assert ("- T001 = T003 row 1 column 1\n" in prompt) is not fails and ("Compute each of these once" in prompt) is not fails
+    assert "- T001 = T003 row 1 column 1\n" in prompt and "Compute each of these once" in prompt
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_the_agent_is_told_what_is_open_and_a_failed_search_only_warns(client, tmp_path, monkeypatch, fails):
+def test_the_agent_is_told_what_is_open(client, tmp_path, monkeypatch):
     url = new_package(client, tmp_path)
     real_run, calls = llm.run, []
 
     def fake_run(pkg, task, prompt, **kwargs):
         if kwargs["recipe"].name.startswith("step-settings/"):
             calls.append(task)
-            if fails:
-                raise ApiError(502, "llm_call_failed", "settings boom")
         return real_run(pkg, task, prompt, **kwargs)
 
     monkeypatch.setattr(llm, "run", fake_run)
     post(client, url, action="start", mode="full", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed" and len(calls) == 1, state
-    assert [w for w in state["warnings"] if "settings boom" in w] == ["The search for what the paper leaves open in each step failed: settings boom"][:fails]
     root = tmp_path / "pkg"
     sent = (root / "jobs" / state["jobs"]["codegen"] / "stdin.txt").read_text(encoding="utf-8")
-    assert ("): One- or two-sided? Options: two-sided; one-sided" in sent) is not fails
+    assert "): One- or two-sided? Options: two-sided; one-sided" in sent
     first = json.loads((root / "attempts.json").read_text(encoding="utf-8"))["attempts"][0]
     assert not first["agent_jobs"][0]["blinding"]["leaks"]
     assert "One- or two-sided" not in (root / "AGENT_PROMPT.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_main_claims_are_found_and_a_failed_search_only_warns(client, tmp_path, monkeypatch, fails):
+def test_main_claims_are_found(client, tmp_path, monkeypatch):
     url = new_package(client, tmp_path)
     real_run, calls = llm.run, []
 
     def fake_run(pkg, task, prompt, **kwargs):
         if kwargs["recipe"].name.startswith("main-claims/"):
             calls.append(task)
-            if fails:
-                raise ApiError(502, "llm_call_failed", "claims boom")
         return real_run(pkg, task, prompt, **kwargs)
 
     monkeypatch.setattr(llm, "run", fake_run)
     post(client, url, action="start", mode="full", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed" and len(calls) == 1, state
-    assert [w for w in state["warnings"] if "claims boom" in w] == ["The search for the paper's main claims failed: claims boom"][:fails]
     claims = client.get(url + "/main-claims").json()["claims"]
-    assert ([[e["key"] for e in c["direct"]] for c in claims] == [["T001"]]) is not fails and bool(claims) is not fails
+    assert [[e["key"] for e in c["direct"]] for c in claims] == [["T001"]]
     root = tmp_path / "pkg"
-    assert ('<section id="main-claims"' in (root / "report.html").read_text(encoding="utf-8")) is not fails
+    assert '<section id="main-claims"' in (root / "report.html").read_text(encoding="utf-8")
     sent = (root / "jobs" / state["jobs"]["codegen"] / "stdin.txt").read_text(encoding="utf-8")
     assert "main claim" not in sent.lower() and all(q["text"] not in sent for c in claims for q in c["quotes"])
 
