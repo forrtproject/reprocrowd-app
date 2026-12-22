@@ -646,6 +646,17 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-card-head { display: flex; gap: 6px; align-items: center; }
 .al-card-head button { padding: 0 7px; font-size: 12px; }
 .al-desc { margin: 3px 0 2px; line-height: 1.35; color: var(--ink); }
+.same-results { margin: 8px 0; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+.same-results > summary { cursor: pointer; }
+.same-results h4 { margin: 10px 0 4px; }
+.sr-group { border-top: 1px solid var(--border); padding: 5px 0; }
+.sr-group ul { margin: 3px 0 0; padding-left: 18px; }
+.sr-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.same-results[open] { max-height: 70vh; overflow-y: auto; }
+.sr-group button { font-size: 12px; padding: 1px 8px; }
+.sr-group li { margin: 2px 0; }
+.badge.sr-conflict { background: var(--caution-soft); color: var(--caution); text-transform: none; }
+.badge.sr-rounded { text-transform: none; }
 .al-nav { position: sticky; top: var(--al-nav-top, 0px); z-index: 3; display: flex; align-items: center; gap: 6px; margin: 0 0 10px; padding: 4px 0; background: var(--panel); }
 .al-nav button { padding: 1px 9px; font-size: 12px; }
 .al-pos { flex: 1; text-align: center; }

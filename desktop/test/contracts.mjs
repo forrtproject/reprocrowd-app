@@ -188,6 +188,28 @@ assert.equal(adviceHtml(undefined), '');
 const advice = adviceHtml({ target: 'T001', judgement: 'differs', differences: ['<b>Panel B</b> has fewer points'], confidence: 'low', summary: 'One panel differs.', model: 'm', stale: true });
 for (const part of ['AI advice: differs', 'Out of date', '&lt;b&gt;Panel B', "doesn't count as a match"]) assert.ok(advice.includes(part), part);
 assert.ok(!adviceHtml({ target: 'T001', judgement: 'looks_same', differences: [], confidence: 'high', summary: 'Same.', model: 'm', stale: false }).includes('Out of date'));
+// Same results: contradictions are shown first and named, uncertain groups can be decided, and the paper's words are escaped.
+{
+  const { sameResultsHtml, summaryText, alsoHtml, parseKeys, decisionOf } = await load('src/renderer/repro/same-results.ts');
+  const number = (key, printed, more = {}) => ({ key, target: key.slice(0, 4), part: 0, printed, description: `About ${key}`, place: 'Results', ...more });
+  const group = (agreement, quantity, ...members) => ({ members, quantity, by_person: false, agreement, conflicts: [] });
+  const cell = number('T006[3,1]', '8.95', { row: 3, col: 1, place: 'Table 2' });
+  const same = { linked: [group('rounded', '<b>Change</b>', number('T001', '8.9'), cell), group('conflict', 'Share', number('T002', '48.2'), number('T003', '8.2'), number('T004', '48.2'))],
+    unsure: [group('same', null, number('T005', '0.01', { comparator: '<' }), number('T007', '0.01'))], separated: [['T001', 'T008']], stale: true, changed_targets: ['T009'], numbers: 9, search: { call: 'c', model: 'm', recipe: 'r', found_at: '' } };
+  assert.equal(summaryText(same), '2 results printed more than once · 1 with values that differ · 1 uncertain');
+  const html = sameResultsHtml(same, true, false);
+  assert.ok(html.indexOf('Share') < html.indexOf('&lt;b&gt;Change') && html.indexOf('Uncertain') < html.indexOf('Share'));
+  for (const part of ['values differ', '1 target new or changed since the search', '&lt; 0.01', 'data-list="linked" data-index="1"', 'Table 2, About T006[3,1]', 'T001 and T008']) assert.ok(html.includes(part), part);
+  assert.equal(html.match(/data-sr="split"/g).length, 3);  // only where separating one number leaves a link
+  assert.equal(sameResultsHtml({ ...same, separated: [], numbers: 1 }, true, false), '');
+  assert.ok(alsoHtml(same, 'T001').includes('8.95') && alsoHtml(same, 'T002').includes('values differ') && alsoHtml(same, 'T005') === '' && alsoHtml(undefined, 'T001') === '');
+  assert.deepEqual(parseKeys('t001, T006[3, 1] and T006 [3,1]#1; T001'), { keys: ['T001', 'T006[3,1]', 'T006[3,1]#1'], bad: [] });
+  for (const typo of ['T001x', 'T01', 'T006[3,1]#', 'T006[3]', 'T006[3,1']) assert.ok(parseKeys(`${typo}, T002`).bad.length, typo);
+  const button = (sr, list, index, data = {}) => ({ dataset: { sr, ...data }, closest: () => list && { dataset: { list, index } } });
+  assert.deepEqual(decisionOf(same, button('split', 'linked', '1', { key: 'T003' })), { action: 'different', members: ['T003'], others: ['T002', 'T004'] });
+  assert.deepEqual(decisionOf(same, button('same', 'unsure', '0')), { action: 'same', members: ['T005', 'T007'] });
+  assert.deepEqual(decisionOf(same, button('unseparate', null, '', { key: 'T001', other: 'T008' })), { action: 'undo', members: ['T001', 'T008'] });
+}
 const { parseTableRows, parseOptions, shownHtml } = await load('src/renderer/repro/curation.ts');
 // A run says what its call was shown and what was left out why; runs from before this was recorded say nothing.
 assert.equal(shownHtml(undefined), '');
