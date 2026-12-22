@@ -120,7 +120,8 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% set here = open_settings.settings|rejectattr("label", "equalto", "unambiguous")|selectattr("actions.0", "equalto", s.id)|list if open_settings else [] %}
 {% if here %}<ul class="settings">
 {% for x in here %}<li><b class="set-{{ x.label }}">{{ x.label|capitalize }}</b> {{ x.question }}{% if x.actions|length > 1 %} <span class="where">(also {{ x.actions[1:]|join(", ") }})</span>{% endif %}
-{% if x.label == "assumed" %}<div class="sub">{{ {"person": "Chosen by a person", "data": "Taken from the data", "agent": "Chosen by the coding agent"}[x.chosen_by] }}: {% if x.chosen_by == "agent" %}{% for a in x.assumptions %}{{ assumption(a) }}{{ "; " if not loop.last }}{% endfor %}{% else %}{{ x.value }}{% endif %}</div>{% endif %}
+{% if x.label == "assumed" and x.chosen_by != "agent" %}<div class="sub">{{ {"person": "Chosen by a person", "data": "Taken from the data"}[x.chosen_by] }}: {{ x.value }}</div>{% endif %}
+{% for a in x.assumptions %}<div class="sub">{{ "Chosen by the coding agent" if x.chosen_by == "agent" else "The code says" }}: {{ assumption(a) }}</div>{% endfor %}
 {% if x.detail %}<div class="sub">{{ x.detail }}</div>{% endif %}
 {% if x.options and x.label == "unspecified" %}<div class="sub">Options: {{ x.options|join("; ") }}</div>{% endif %}</li>
 {% endfor %}</ul>{% endif %}</div>
