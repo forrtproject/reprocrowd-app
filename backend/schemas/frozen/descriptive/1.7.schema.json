@@ -1226,7 +1226,7 @@
           "type": "string"
         },
         "status": {
-          "description": "backend-derived from found_in_code and the statuses in dimensions; differences in shared_dimensions don't count here",
+          "description": "backend-derived from found_in_code, the statuses in dimensions and the linked shared differences: an analysis that a shared difference affects differs",
           "enum": [
             "consistent",
             "differs",
@@ -1237,7 +1237,7 @@
           "type": "string"
         },
         "differing_dimensions": {
-          "description": "backend-derived list of dimensions judged 'differs'",
+          "description": "backend-derived list of the dimensions judged 'differs' and those of the linked shared differences",
           "items": {
             "enum": [
               "variable",
@@ -1269,7 +1269,7 @@
           "uniqueItems": true
         },
         "dimensions": {
-          "description": "assessment of the analysis's own steps",
+          "description": "assessment of the analysis itself; a 'differs' here is a discrepancy specific to this analysis",
           "items": {
             "$ref": "#/$defs/DimensionCheck"
           },
@@ -1277,7 +1277,7 @@
           "type": "array"
         },
         "shared_dimensions": {
-          "description": "differences found on this analysis that a shared difference accounts for; reported and counted once, under that shared difference",
+          "description": "findings on this analysis that restate a shared difference; the discrepancy is reported and counted once, under that shared difference",
           "items": {
             "$ref": "#/$defs/SharedDimensionCheck"
           },
@@ -1612,6 +1612,37 @@
         "required": [
           "policy"
         ]
+      },
+      "then": {
+        "properties": {
+          "reported_analyses": {
+            "items": {
+              "if": {
+                "properties": {
+                  "shared_difference_ids": {
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "shared_difference_ids"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "status": {
+                    "const": "differs"
+                  },
+                  "differing_dimensions": {
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "differing_dimensions"
+                ]
+              }
+            }
+          }
+        }
       }
     }
   ],

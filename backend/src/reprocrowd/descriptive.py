@@ -1555,15 +1555,12 @@ def _same_upstream_claim(dim: DimensionCheck, rule: SharedDifference) -> bool:
 
 
 def _cover(reported: list[ReportedAnalysis], row: ReportedAnalysis, dim: DimensionCheck, rule: SharedDifference) -> None:
-    """Count one finding under the shared difference that accounts for it, link the analysis and derive its status again."""
+    """Report one finding under the shared difference that accounts for it and link the analysis."""
     row.dimensions = [d for d in row.dimensions if d is not dim]
     row.shared_dimensions = [*row.shared_dimensions, SharedDimensionCheck(**dict(dim), shared_difference_id=rule.id)]
     if rule.id not in row.shared_difference_ids:
         row.shared_difference_ids = sorted([*row.shared_difference_ids, rule.id])
         rule.affected_analyses = [a.id for a in reported if rule.id in a.shared_difference_ids]
-    row.status, row.differing_dimensions = derive_row_status(
-        bool(row.code_evidence) or row.evidence_unverified, row.dimensions,
-        evidence_unverified=row.evidence_unverified, covered=True)
 
 
 def _cover_exact_restatements(reported: list[ReportedAnalysis], shared: list[SharedDifference]) -> None:
@@ -1615,6 +1612,10 @@ def _render_same_cause(findings: list[_OpenFinding]) -> str:
 
 
 def _count(reported: list[ReportedAnalysis], shared: list[SharedDifference]) -> dict[str, int]:
+    """Derive each analysis's status from its own findings and its final links, then count the analyses."""
+    dimension = {rule.id: rule.dimension for rule in shared}
+    for row in reported:
+        row.status, row.differing_dimensions = row.derived_status([dimension[k] for k in row.shared_difference_ids])
     counts = {status: sum(r.status == status for r in reported) for status in ("consistent", "differs", "not_found_in_code", "unclear")}
     return counts | ({"shared_differences": len(shared)} if shared else {})
 
@@ -1726,10 +1727,11 @@ def _synthesize_summary(
     """Synthesize a plain-language summary deterministically from merged results and any cleaned extras overview."""
     if coverage.dropped or coverage.dropped_questions:
         return "Only verified findings are shown."
+    own = {r.id: [d.dimension for d in r.dimensions if d.status == "differs"] for r in reported}
     if reported:
-        affected = len({a for rule in shared for a in rule.affected_analyses})
-        tally = [p for p in count_phrases(counts, len(shared), affected) if not p.startswith("0 ")]
-        lead = f"Checked {len(reported)} reported {'analysis' if len(reported) == 1 else 'analyses'}: {'; '.join(tally) if shared else ', '.join(tally)}."
+        tally = [p for p in count_phrases(counts, len(shared), sum(map(len, own.values()))) if not p.startswith("0 ")]
+        lead = f"{'; '.join(tally)}."
+        lead = lead[0].upper() + lead[1:]
         extra_bits: list[str] = []
         if code_only:
             extra_bits.append(f"{len(code_only)} additional code observation{'s' if len(code_only) != 1 else ''}")
@@ -1753,8 +1755,8 @@ def _synthesize_summary(
             f"- Shared difference {rule.id} ({DIMENSIONS[rule.dimension][0].lower()}, affecting {', '.join(rule.affected_analyses)}): "
             f"{rule.code_does}"
         )
-    for row in [r for r in reported if r.status == "differs"][:5]:
-        dims = ", ".join(DIMENSIONS[d][0].lower() for d in row.differing_dimensions)
+    for row in [r for r in reported if own[r.id]][:5]:
+        dims = ", ".join(DIMENSIONS[d][0].lower() for d in own[row.id])
         bullets.append(f"- {row.id} ({row.title}) differs on {dims}.")
     for row in [r for r in reported if r.status == "not_found_in_code"][:5]:
         bullets.append(f"- {row.id} ({row.title}) was not found in the supplied scripts.")

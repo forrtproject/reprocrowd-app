@@ -845,16 +845,23 @@ for (const paper_complete of [true, false]) {
     assert(step.descriptiveCard().includes('Unclear items need review'));
     step.descriptive.descriptive.counts.differs = 1;
     assert(step.descriptiveCard().includes('Reported analyses differ or were not found'));
-    // One cause on several analyses counts once, apart from differences of their own.
-    const check = step.descriptive.descriptive, before = { counts: check.counts, shared: check.shared_differences, rows: check.reported_analyses };
-    check.reported_analyses = ['D01', 'D02', 'D03'].map((id) => ({ id, title: `Analysis ${id}` }));
+    // One cause on several analyses is one discrepancy, and every affected analysis differs.
+    const check = step.descriptive.descriptive, before = { counts: check.counts, shared: check.shared_differences, rows: check.reported_analyses, direct: step.assessmentOnly };
+    step.assessmentOnly = true;
+    check.policy = 'reprocrowd-descriptive/6';
+    check.reported_analyses = ['D01', 'D02', 'D03'].map((id) => ({ id, title: `Analysis ${id}`, status: id === 'D03' ? 'consistent' : 'differs', summary: '', code_evidence: [], dimensions: [], shared_difference_ids: id === 'D03' ? [] : [1] }));
+    check.code_only = [];
     check.shared_differences = [{ id: 1, dimension: 'test', paper_says: 'Mixed model', code_does: 'Linear model', affected_analyses: ['D01', 'D02'], code_evidence: [] }];
-    check.counts = { ...before.counts, differs: 0 };
-    assert(step.descriptiveCard().includes('1 shared difference affecting 2 analyses'));
-    assert(step.descriptiveCard().includes('no further differences'));
+    check.counts = { ...before.counts, consistent: 1, differs: 2, unclear: 0 };
+    assert(step.descriptiveCard().includes('1 discrepancy affecting 2 of 3 analyses (1 shared by several analyses, 0 specific to one analysis)'));
     assert(step.descriptiveCard().includes('<b>Affects</b> Analysis D01, Analysis D02</p>'));
-    check.counts.differs = 1;
-    assert(step.descriptiveCard().includes('1 with further differences'));
+    assert(step.descriptiveCard().includes('Analysis D01 · differs · shared difference 1'));
+    check.reported_analyses[1].dimensions = [{ dimension: 'sample', status: 'differs', paper_says: 'Adults', code_does: 'Everyone', code_evidence: [] }];
+    assert(step.descriptiveCard().includes('2 discrepancies affecting 2 of 3 analyses'));
+    assert(step.descriptiveCard().includes('Analysis D02 · differs · also affected by shared difference 1'));
+    check.policy = 'reprocrowd-descriptive/5';
+    assert(step.descriptiveCard().includes('1 consistent on their own steps'));
+    step.assessmentOnly = before.direct;
     check.counts = before.counts;
     check.shared_differences = before.shared;
     check.reported_analyses = before.rows;

@@ -6,7 +6,7 @@ recreation (from comparison.json, figures left out): every result matches earns 
 not earned; nothing to compare is not assessed. A partial match (off in the last digit) is not a match.
 A current Descriptive check earns the badge when coverage is complete, every reported analysis is consistent, there is
 no shared difference and the code contains no unreported analysis or variant. Otherwise, at least one consistent analysis
-with a step of its own assessed earns partial credit. With none the badge is not earned. An empty inventory or one where every analysis
+earns partial credit. With no consistent analysis the badge is not earned. An empty inventory or one where every analysis
 could be in an omitted script is not assessed.
 """
 from __future__ import annotations
@@ -70,12 +70,13 @@ def descriptive(d: Descriptive | None) -> Badge:
     consistent = sum(r.status == "consistent" for r in rows)
     shared = len(d.shared_differences)
     level: BadgeLevel = ("earned" if consistent == len(rows) and not shared and not unreported and d.coverage.complete
-                         else "partial" if any(r.status == "consistent" and r.dimensions for r in rows) else "not_earned")
+                         else "partial" if consistent else "not_earned")
     parts = [f"{consistent} of {_n(len(rows), 'reported analysis', 'reported analyses')} described consistently with the code"]
     if shared:
         affected = len({a for rule in d.shared_differences for a in rule.affected_analyses})
-        parts = [f"{consistent} of {len(rows)} analyses consistent on their own steps",
-                 f"{_n(shared, 'shared difference')} affecting {_n(affected, 'analysis', 'analyses')}"]
+        if d.policy != "reprocrowd-descriptive/6":  # these judged an analysis apart from the shared differences that affect it
+            parts = [f"{consistent} of {len(rows)} analyses consistent on their own steps"]
+        parts.append(f"{_n(shared, 'shared difference')} affecting {_n(affected, 'analysis', 'analyses')}")
     if unreported:
         parts.append(extra)
     if unseen:

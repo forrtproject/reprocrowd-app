@@ -381,16 +381,23 @@ export class ReportStep implements Step {
     const busy = this.w.running.has("descriptive"); // checking (removing is local, and only disables)
     const removing = this.w.running.has("descriptive-rm");
     const shared = d?.shared_differences ?? [];
+    // Each discrepancy counts once. Before policy 6, analyses were counted apart from the shared differences affecting them.
+    const current = d?.policy === "reprocrowd-descriptive/6";
+    const own = d && current ? d.reported_analyses.flatMap((row) => row.dimensions.filter((dim) => dim.status === "differs")).length : 0;
+    const found = shared.length + own;
     const counts = d
-      ? [
-          shared.length ? `${shared.length} shared difference${shared.length === 1 ? "" : "s"} affecting ${new Set(shared.flatMap((rule) => rule.affected_analyses)).size} analyses` : "",
-          `${d.counts.consistent ?? 0} consistent${shared.length ? " on their own steps" : ""}`,
-          shared.length
-            ? d.counts.differs ? `${d.counts.differs} with further differences` : "no further differences"
-            : `${d.counts.differs ?? 0} differ${d.counts.differs === 1 ? "s" : ""}`,
+      ? (current ? [
+          found ? `${found} discrepanc${found === 1 ? "y" : "ies"} affecting ${d.counts.differs ?? 0} of ${d.reported_analyses.length} analyses${shared.length ? ` (${shared.length} shared by several analyses, ${own} specific to one analysis)` : ""}` : "No discrepancies",
+          `${d.counts.consistent ?? 0} consistent`,
           d.counts.not_found_in_code ? `${d.counts.not_found_in_code} not found` : "",
           d.counts.unclear ? `${d.counts.unclear} unclear` : "",
-        ].filter(Boolean).join(" · ")
+        ] : [
+          shared.length ? `${shared.length} shared difference${shared.length === 1 ? "" : "s"}` : "",
+          `${d.counts.consistent ?? 0} consistent${shared.length ? " on their own steps" : ""}`,
+          `${d.counts.differs ?? 0} differ${d.counts.differs === 1 ? "s" : ""}${shared.length ? " locally" : ""}`,
+          d.counts.not_found_in_code ? `${d.counts.not_found_in_code} not found` : "",
+          d.counts.unclear ? `${d.counts.unclear} unclear` : "",
+        ]).filter(Boolean).join(" · ")
       : "";
     const inspected = d?.coverage.scripts.length ?? 0;
     const omitted = d?.coverage.omitted.length ?? 0;
@@ -439,14 +446,14 @@ export class ReportStep implements Step {
           ${d.data_corrections.map((item) => `<h4>${esc(item.question)}</h4><p>${esc(item.description)}</p>
             <p class="small muted">${esc(item.paper_disclosure)}</p>${citations(item)}`).join("")}</details>` : ""}
         ${this.assessmentOnly ? d.reported_analyses.map((row) => `<details><summary>${esc(row.title)} · ${esc(row.status.replaceAll("_", " "))}${row.shared_difference_ids?.length
-            ? (row.status === "consistent" ? " apart from " : " · also affected by ") + row.shared_difference_ids.map((id) => `shared difference ${id}`).join(", ") : ""}</summary>
+            ? (row.status === "consistent" ? " apart from " : row.status === "differs" && !row.dimensions.some((dim) => dim.status === "differs") ? " · " : " · also affected by ") + row.shared_difference_ids.map((id) => `shared difference ${id}`).join(", ") : ""}</summary>
           <p>${esc(row.summary)}</p>
           ${row.evidence_unverified ? "<p>Analysis-level evidence unverified.</p>" : ""}
           ${citations(row)}
           ${row.dimensions.map((dim) => `<h4>${dimensionLabel(dim.dimension)} · ${esc(dim.status.replaceAll("_", " "))}</h4>
             <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>
             ${dim.note ? `<p>${esc(dim.note)}</p>` : ""}${citations(dim)}`).join("")}
-          ${(row.shared_dimensions ?? []).map((dim) => `<h4>${dimensionLabel(dim.dimension)} · counted under shared difference ${dim.shared_difference_id}</h4>
+          ${(row.shared_dimensions ?? []).map((dim) => `<h4>${dimensionLabel(dim.dimension)} · reported under shared difference ${dim.shared_difference_id}</h4>
             <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>${citations(dim)}`).join("")}
         </details>`).join("") : ""}
         ${this.assessmentOnly && d.code_only.length ? `<details><summary>Only in the scripts (${d.code_only.length})</summary>

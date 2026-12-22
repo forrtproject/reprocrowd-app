@@ -1797,13 +1797,16 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
     from .schemas.descriptive import count_phrases
 
     shared = d.get("shared_differences", [])
-    # Up to policy 5, an analysis that only repeats a shared difference still counts as differing.
-    apart = shared if d.get("policy") == "reprocrowd-descriptive/6" else []
-    tally = count_phrases(d["counts"], len(apart), len({a for rule in apart for a in rule["affected_analyses"]}),
-                          material=" in the material inspected")
+    if d.get("policy") == "reprocrowd-descriptive/6":
+        specific = sum(dim["status"] == "differs" for a in d["reported_analyses"] for dim in a["dimensions"])
+        tally = "; ".join(count_phrases(d["counts"], len(shared), specific, material=" in the material inspected"))
+    else:  # earlier checks counted analyses apart from the shared differences that affect them
+        n = d["counts"]
+        tally = (f"{n.get('consistent', 0)} consistent in the material inspected, {n.get('differs', 0)} {'differs' if n.get('differs') == 1 else 'differ'}, "
+                 f"{n.get('not_found_in_code', 0)} not found in code, {n.get('unclear', 0)} unclear")
     typer.echo(
         f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · {vetting_label(d['provenance'].get('vetting'))} · code quotes {d['basis']['code_quotes']}): "
-        f"{'; '.join(tally) if apart else ', '.join(tally)}"
+        f"{tally}"
     )
     typer.echo(d["summary"])
     if shared:
@@ -1820,10 +1823,12 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         for a in d["reported_analyses"]:
             dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
             links = ", ".join(f"shared difference {k}" for k in a.get("shared_difference_ids", []))
-            suffix = (" apart from " if a["status"] == "consistent" else " · also affected by ") + links if links else ""
+            own = any(dim["status"] == "differs" for dim in a["dimensions"])
+            suffix = (" apart from " if a["status"] == "consistent" else " · " if a["status"] == "differs" and not own
+                      else " · also affected by ") + links if links else ""
             typer.echo(f"  - {a['id']} ({a['status']}{dims}{suffix}) · {a['title']}")
             for dim in a.get("shared_dimensions", []):
-                typer.echo(f"    {dim['dimension']}: counted under shared difference {dim['shared_difference_id']}")
+                typer.echo(f"    {dim['dimension']}: reported under shared difference {dim['shared_difference_id']}")
             if a.get("evidence_unverified"):
                 typer.echo("    Analysis-level evidence unverified.")
             for dim in a["dimensions"]:

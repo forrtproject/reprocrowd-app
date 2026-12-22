@@ -1610,18 +1610,18 @@ def test_shared_difference_links_once_and_preserves_a_local_disagreement(client,
     pkg_id, root, p, output = _shared_example(client, tmp_path)
     d = _shared_result(client, monkeypatch, p, output)
     assert d.coverage.complete and d.counts == {
-        "consistent": 2, "differs": 1, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
+        "consistent": 0, "differs": 3, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
     [rule] = d.shared_differences
     assert rule.affected_analyses == ["D01", "D02", "D03"]
     assert [a.shared_difference_ids for a in d.reported_analyses] == [[1], [1], [1]]
-    assert [a.differing_dimensions for a in d.reported_analyses] == [[], [], ["test"]]
+    assert [a.differing_dimensions for a in d.reported_analyses] == [["transformation"], ["transformation"], ["test", "transformation"]]
     assert rule.paper_evidence[0].quote and rule.code_evidence[0].quote is None
     assert descriptive.for_export(d).shared_differences[0].paper_evidence[0].quote is None
     assert "1 shared difference affecting 3 analyses" in badges.descriptive(d).line
     citations = descriptive_eval._citations(d)
     assert [key for key in citations if key[0] == "S01"] == [("S01", "paper", None, 0), ("S01", "code", None, 0)]
-    with pytest.raises(ValidationError, match="differs count"):
-        Descriptive.model_validate(d.model_dump() | {"counts": {**d.counts, "differs": 3}})
+    with pytest.raises(ValidationError, match="count must match"):
+        Descriptive.model_validate(d.model_dump() | {"counts": {**d.counts, "differs": 1}})
     for change in ({"counts": {**d.counts, "shared_differences": 3}},
                    {"shared_differences": [rule.model_dump() | {"affected_analyses": ["D01", "D02"]}]}):
         with pytest.raises(ValidationError, match="shared difference"):
@@ -1629,8 +1629,8 @@ def test_shared_difference_links_once_and_preserves_a_local_disagreement(client,
 
     monkeypatch.setattr(cli, "call", lambda *_args, **_kw: client.get(p + "/descriptive").json())
     shown = CliRunner().invoke(cli.app, ["descriptive", "show", pkg_id])
-    assert shown.exit_code == 0 and "consistent apart from shared difference 1" in shown.output
-    assert "D01, D02, D03" in shown.output and "differs [test]" in shown.output
+    assert shown.exit_code == 0 and "· shared difference 1)" in shown.output
+    assert "D01, D02, D03" in shown.output and "also affected by shared difference 1" in shown.output and "2 discrepancies affecting 3 of 3 analyses" in shown.output
 
     target = {"type": "number", "description": "Mean score", "expected": "4.2", "unreferenced": True, "note": "Synthetic"}
     assert client.post(p + "/targets", json=target).status_code == 201
@@ -1664,7 +1664,8 @@ def test_shared_difference_never_earns_a_clean_badge(client, tmp_path, monkeypat
     elif problem == "dangling":
         output["shared_differences"] = []
     d = _shared_result(client, monkeypatch, p, output)
-    assert badges.descriptive(d).level == "partial" and d.counts["consistent"] == 2
+    # without the verified rule, nothing links the analyses to a difference
+    assert badges.descriptive(d).level == ("partial" if problem else "not_earned") and d.counts["consistent"] == (2 if problem else 0)
     if problem:
         assert not d.coverage.complete and any("Shared difference 1" in warning for warning in d.coverage.dropped)
         assert not d.shared_differences and not any(a.shared_difference_ids for a in d.reported_analyses)

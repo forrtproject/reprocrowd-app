@@ -371,14 +371,14 @@ def test_map_reduce_shared_differences_dedup_grounding_repair_and_redaction(clie
     assert [a.shared_difference_ids for a in desc.reported_analyses] == [[1], [1], [1], [], [], []]
 
     # Overlapping local transformation dim was deduplicated on D01 and D03, while D03 kept its local variable diff!
-    assert desc.reported_analyses[0].status == "consistent"
+    assert (desc.reported_analyses[0].status, desc.reported_analyses[0].differing_dimensions) == ("differs", ["transformation"])
     assert [d.dimension for d in desc.reported_analyses[0].dimensions] == ["test"]
     [covered] = desc.reported_analyses[0].shared_dimensions
     assert (covered.dimension, covered.shared_difference_id) == ("transformation", 1) and "[code not shown]" in covered.code_does
     assert desc.reported_analyses[2].status == "differs"
-    assert desc.reported_analyses[2].differing_dimensions == ["variable"]
+    assert desc.reported_analyses[2].differing_dimensions == ["variable", "transformation"]
     assert desc.reported_analyses[5].status == "not_found_in_code"
-    assert desc.counts == {"consistent": 4, "differs": 1, "not_found_in_code": 1, "unclear": 0, "shared_differences": 1}
+    assert desc.counts == {"consistent": 2, "differs": 3, "not_found_in_code": 1, "unclear": 0, "shared_differences": 1}
 
     # Code-only and data corrections preserved
     assert len(desc.code_only) == 1 and desc.code_only[0].id == "C01"
@@ -860,14 +860,14 @@ def test_dedup_preserves_distinct_local_discrepancy_on_same_code_line(client, tm
     assert desc.reported_analyses[0].differing_dimensions == ["sample"]
     assert any(d.dimension == "sample" and "follow-up visits" in d.paper_says for d in desc.reported_analyses[0].dimensions)
 
-    # D02 (exact same age discrepancy citing same passage and L2) deduplicated -> 'consistent'!
-    assert desc.reported_analyses[1].status == "consistent"
+    # D02 (exact same age discrepancy citing same passage and L2) reported under the shared difference
+    assert (desc.reported_analyses[1].status, desc.reported_analyses[1].differing_dimensions) == ("differs", [desc.shared_differences[0].dimension])
     assert [d.dimension for d in desc.reported_analyses[1].dimensions] == ["test"]
 
     # D03 (distinct baseline screening clause on same L2) preserved and stays 'differs'!
     assert desc.reported_analyses[2].status == "differs"
     assert desc.reported_analyses[2].differing_dimensions == ["sample"]
-    assert desc.counts == {"consistent": 1, "differs": 2, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
+    assert desc.counts == {"consistent": 0, "differs": 3, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
 
 
 def test_batch_duplicate_and_out_of_assignment_inventory_indices(client, tmp_path, monkeypatch):
@@ -1536,6 +1536,10 @@ def _model_structure_run(monkeypatch, client, tmp_path, *, answers, only_covered
     return desc, [text for schema, text in prompts if schema == descriptive.SAME_CAUSE_LLM_OUTPUT_SCHEMA], pkg, p
 
 
+def _specific(desc):
+    return sum(d.status == "differs" for r in desc.reported_analyses for d in r.dimensions)
+
+
 def _matches(*ids):
     return {"matches": [{"finding": n, "shared_difference_id": key} for n, key in enumerate(ids, 1)]}
 
@@ -1554,10 +1558,10 @@ def test_restatements_of_a_shared_difference_count_once(client, tmp_path, monkey
         [("test", 1)], [("parameter_model", 1)], [], [("test", 1)], [], []]
     assert desc.shared_differences[0].affected_analyses == ["D01", "D02", "D03", "D04"]
     assert [r.shared_difference_ids for r in rows] == [[1], [1], [1], [1], [], []]
-    assert [r.status for r in rows] == ["consistent"] * 4 + ["differs", "consistent"]
-    assert desc.counts == {"consistent": 5, "differs": 1, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
-    assert desc.summary.startswith("Checked 6 reported analyses: 1 shared difference affecting 4 analyses; "
-                                   "1 analysis with further differences; 5 consistent on their own steps.")
+    # every affected analysis differs, also the third one, which has no finding of its own; the cause is one discrepancy
+    assert [(r.status, r.differing_dimensions) for r in rows] == [("differs", ["test"])] * 4 + [("differs", ["parameter_model"]), ("consistent", [])]
+    assert desc.counts == {"consistent": 1, "differs": 5, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
+    assert desc.summary.startswith("2 discrepancies affecting 5 of 6 analyses (1 shared by several analyses, 1 specific to one analysis); 1 consistent.")
     assert "same-cause-05" in desc.provenance.sub_call_ids
     assert all(r.shared_dimensions[0].paper_evidence and r.shared_dimensions[0].code_evidence for r in (rows[0], rows[1], rows[3]))
     # the copy in the shareable ZIP leaves out the paper's words here too
@@ -1567,12 +1571,12 @@ def test_restatements_of_a_shared_difference_count_once(client, tmp_path, monkey
     monkeypatch.setattr(cli, "call", lambda *_a, **_k: client.get(p + "/descriptive").json())
     shown = CliRunner().invoke(cli.app, ["descriptive", "show", pkg.id])
     assert shown.exit_code == 0, shown.output
-    assert "1 shared difference affecting 4 analyses; 1 analysis with further differences" in shown.output
-    assert "parameter_model: counted under shared difference 1" in shown.output
+    assert "2 discrepancies affecting 5 of 6 analyses" in shown.output and "D03 (differs [test] · shared difference 1)" in shown.output
+    assert "parameter_model: reported under shared difference 1" in shown.output
     older_view = client.get(p + "/descriptive").json()
     older_view["descriptive"]["policy"] = "reprocrowd-descriptive/5"
     monkeypatch.setattr(cli, "call", lambda *_a, **_k: older_view)
-    assert "further differences" not in CliRunner().invoke(cli.app, ["descriptive", "show", pkg.id]).output.split("\nChecked")[0]
+    assert "1 consistent in the material inspected, 5 differ, " in CliRunner().invoke(cli.app, ["descriptive", "show", pkg.id]).output
 
     def rejected(change):
         record = desc.model_dump(mode="json")
@@ -1588,21 +1592,19 @@ def test_restatements_of_a_shared_difference_count_once(client, tmp_path, monkey
     rejected(lambda d: d["reported_analyses"][0]["shared_dimensions"][0].update(shared_difference_id=2))
     rejected(lambda d: d["reported_analyses"][0]["shared_dimensions"][0].update(dimension="sample"))
 
+    def called_consistent(record):
+        record["reported_analyses"][2].update(status="consistent", differing_dimensions=[])
+        record["counts"].update(consistent=2, differs=4)
 
-def test_an_analysis_with_only_a_shared_finding_has_no_difference_of_its_own(client, tmp_path, monkeypatch):
+    assert not Draft202012Validator(json_schema("descriptive")).is_valid(rejected(called_consistent))
+    rejected(lambda d: d["reported_analyses"][2].update(differing_dimensions=["sample"]))
+
+
+def test_an_analysis_with_only_a_shared_finding_differs(client, tmp_path, monkeypatch):
     desc, *_ = _model_structure_run(monkeypatch, client, tmp_path, answers=[_matches(1, 1, 1, 1)], only_covered=True)
     first = desc.reported_analyses[0]
-    assert (first.status, first.dimensions, len(first.shared_dimensions)) == ("consistent", [], 1)
-    assert desc.counts["differs"] == 0 and "; no further differences; " in desc.summary
-
-
-def test_a_badge_needs_an_assessed_step_of_its_own(client, tmp_path, monkeypatch):
-    from reprocrowd import badges
-
-    desc, *_ = _model_structure_run(monkeypatch, client, tmp_path, answers=[_matches(1, 1, 1, 1)], only_covered=True)
-    assert badges.descriptive(desc).level == "partial"
-    only = desc.model_copy(update={"reported_analyses": desc.reported_analyses[:1]})
-    assert badges.descriptive(only).level == "not_earned"
+    assert (first.status, first.dimensions, len(first.shared_dimensions)) == ("differs", [], 1)
+    assert desc.counts["differs"] == 5 and desc.summary.startswith("1 discrepancy affecting 5 of 6 analyses (1 shared by several analyses, 0 specific")
 
 
 @pytest.mark.parametrize("bad", [
@@ -1611,7 +1613,7 @@ def test_a_badge_needs_an_assessed_step_of_its_own(client, tmp_path, monkeypatch
 ])
 def test_unusable_same_cause_answers_are_retried_then_merge_nothing(client, tmp_path, monkeypatch, bad):
     recovered, asked, *_ = _model_structure_run(monkeypatch, client, tmp_path / "a", answers=[bad, _matches(1, None, None, None)])
-    assert recovered.coverage.complete and len(asked) == 2 and recovered.counts["differs"] == 3
+    assert recovered.coverage.complete and len(asked) == 2 and _specific(recovered) == 3
     failed, asked, *_ = _model_structure_run(monkeypatch, client, tmp_path / "b", answers=[bad, bad])
-    assert len(asked) == 2 and failed.counts["differs"] == 4 and not any(r.shared_dimensions for r in failed.reported_analyses)
+    assert len(asked) == 2 and _specific(failed) == 4 and not any(r.shared_dimensions for r in failed.reported_analyses)
     assert not failed.coverage.complete and any("Matching of findings with shared differences omitted" in d for d in failed.coverage.dropped)
