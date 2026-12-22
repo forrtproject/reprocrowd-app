@@ -151,6 +151,21 @@ def test_bounds_and_information_criteria():
         assert compare_target(t, OutputResult(id=t.id, value=value), CompareSettings()).status == status
 
 
+@pytest.mark.parametrize("description,printed,value,noted", [
+    ("p value of the t test", ".04", .0501, "below .05 and the reproduced one is not"), ("Interaction, p", ".051", .049, "not below .05 and the reproduced one is below it"),
+    ("p value", ".03", .04, None), ("p value", ".049", .06, None),  # both below; a deviation
+    ("Mean pain", ".04", .0501, None), ("Effects with p < .05", ".04", .0501, None),
+])
+def test_a_p_value_a_little_off_that_crosses_05_is_noted(description, printed, value, noted):
+    t = Target(id="T001", type="number", description=description, expected=printed, unreferenced=True, note="test")
+    note = compare_target(t, OutputResult(id="T001", value=value), CompareSettings()).note
+    assert (noted in note) if noted else note is None
+    if noted:
+        t = Target(id="T001", type="table", description="d", expected=[["", "M", "p"], ["a", "1.0", printed]], unreferenced=True, note="test")
+        r = compare_target(t, OutputResult(id="T001", table=[["", "M", "p"], ["a", 1.0, value]]), CompareSettings())
+        assert noted in r.cells[1][2].reason and noted in r.note
+
+
 def test_table_operators_and_scientific():
     t = Target(id="T001", type="table", description="table", expected=[["≤ .05", "1.2e-5"]], unreferenced=True, note="test")
     r = compare_target(t, OutputResult(id=t.id, table=[[.03, 9e-5]]), CompareSettings())

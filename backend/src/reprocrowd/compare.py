@@ -96,6 +96,17 @@ def _worst_errors(numbers: Iterable[NumericErrors]) -> dict[str, float | int | N
     return {k: max((v for x in off if (v := getattr(x, k)) is not None), default=None) for k in NumericErrors.model_fields}
 
 
+_P_VALUE = re.compile(r"(?<![\w.-])(?:p(?:[\s-]?values?)?|sig\.?)(?![\w-]|\s*[<>=≤≥])", re.I)
+P_NOTE = "The reported p value is {} .05 and the reproduced one is {}."
+
+
+def p_note(label: str, status: str, expected: Decimal, value: Decimal) -> str | None:
+    """For a rounding match or partial p value on the other side of .05."""
+    if status not in ("rounding_match", "partial") or not _P_VALUE.search(label) or not (0 <= expected <= 1) or (expected < Decimal("0.05")) == (value < Decimal("0.05")):
+        return None
+    return P_NOTE.format(*(("below", "not") if expected < Decimal("0.05") else ("not below", "below it")))
+
+
 BOUND_NOTE = "The output gives a bound or approximation that cannot establish the reported result."
 # Percentage-point differences scale like percentages: a proportion of 0.115 is 11.5 points.
 _PERCENT = {"%", "percent", "per cent", "percentage", "percentage point", "percentage points", "percentage-point", "percentage-points",
@@ -288,6 +299,8 @@ def _compare_cells(exp: list[list[str]], rep: list[list[Any]], row_off: int, col
                     comparator = printed.comparator or "="
                     status, diff = compare_num(printed.value, value, comparator, precision, _allows_rounding(printed.token, st), st.partial_units)
                     errors = _errors(diff, status, comparator)
+                    if crossed := p_note(f"{row[0]} | {exp[0][j] if j < len(exp[0]) else ''}", status, printed.value, value):
+                        reason = " ".join(filter(None, [reason, crossed]))
                     if not reversal and status not in MATCHING and _only_sign(printed.value, value, comparator, precision):
                         reason = SIGN_NOTE
                 if status in MATCHING:
@@ -633,6 +646,8 @@ def compare_target(t: Target, out: OutputResult | None, st: CompareSettings, roo
         errors["units_off"] = None  # agrees only at the coarser precision the output prints
     elif interval is not None and errors and status in ("rounding_match", "partial"):  # the furthest value decided this
         errors["units_off"] = max(difference(printed.value, x, used_exponent).units for x in (value, *interval))
+    if crossed := p_note(t.description, status, printed.value, value):
+        base["note"] = " ".join(filter(None, [base["note"], crossed]))
     if not direction and status not in MATCHING and _only_sign(printed.value, value, comparator, used_exponent):
         opposite = reverse_number(out)
         opposite_range = output_interval(t, opposite)
