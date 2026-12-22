@@ -342,6 +342,7 @@ export class CurationStep implements Step {
   /** A button in the list of settings. */
   private async settingAction(b: HTMLButtonElement, body: HTMLElement) {
     const act = b.dataset.ss!;
+    if (act !== "only" && this.w.running.has("step-setting")) return; // the last change is still being saved
     const id = b.closest<HTMLElement>("[data-setting]")?.dataset.setting;
     const s = this.settings?.settings.find((x) => x.id === id);
     const path = `/step-settings/items/${id}`;

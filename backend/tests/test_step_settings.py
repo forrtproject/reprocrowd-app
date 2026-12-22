@@ -282,11 +282,11 @@ def test_the_report_lists_what_the_paper_leaves_open(client, tmp_path, monkeypat
     answers(monkeypatch, [{**TRIM, "steps": [step], "targets": []}, {**TEST, "steps": [step], "question": "Which <b>test</b>?"},
                           {**SEX, "steps": [step], "value": "1 is fast"}])
     client.post(P + "/step-settings", json={})
-    (root / "analysis.py").write_text(f"# ==== {step} [analysis]: x ====\n# ASSUMPTION [S001]: left out from 3 s\n# ASSUMPTION: blanks are zero\n" + SCRIPT)
+    (root / "analysis.py").write_text(f"# ==== {step} [analysis]: x ====\n# ASSUMPTION [S001]: left out from 3 s\n# ASSUMPTION: blanks are zero\n# ASSUMPTION [S003]: 1 is slow\n" + SCRIPT)
     assert wait(client, made, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     html = client.get(P + "/report").text
     plan = html[html.index('id="plan"'):html.index("</section>", html.index('id="plan"'))]
     assert '<b class="set-assumed">Assumed</b> From which reading time' in plan and "Chosen by the coding agent: left out from 3 s" in plan
     assert '<b class="set-unspecified">Unspecified</b> Which &lt;b&gt;test' in plan  # its quote isn't in this paper
-    assert "Taken from the data: 1 is fast" in plan and "Other assumptions in the code" in plan and "blanks are zero" in plan
+    assert "Taken from the data: 1 is fast" in plan and "The code says: 1 is slow" in plan and "Other assumptions in the code" in plan and "blanks are zero" in plan

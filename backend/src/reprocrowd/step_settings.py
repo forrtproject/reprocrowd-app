@@ -156,7 +156,7 @@ def _current(f: StepSettingsFile, actions: Mapping[str, Action]) -> tuple[list[t
     kept, removed = [], []
     for s in [*(s for s in (f.run.settings if f.run else []) if s.id not in reviewed), *f.reviewed]:
         plain = StepSetting(**s.model_dump(include=set(StepSetting.model_fields)))
-        here = [a for a in plain.actions if a in actions]
+        here = [a for a in actions if a in plain.actions]  # in the order of the plan
         if not here:
             continue
         plain = plain.model_copy(update={"actions": here})
