@@ -190,7 +190,7 @@ def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch, av
         assert [j["type"] for j in jobs] == ["original_code_assist", "install_deps", "run", "original_code_assist"]
         assert any("rcdemo" in warning for warning in state["warnings"])
         assert "could not install rcdemo" in pkg.path(f"jobs/{jobs[-1]['id']}/stdin.txt").read_text()
-    assert state["schema_version"] == "6"
+    assert state["schema_version"] == "7"
 
 
 def test_stopped_setup_needs_explicit_resume_and_renewed_consent(client, tmp_path):

@@ -23,10 +23,14 @@ const STATUS: Record<AutomationState["status"], [string, string]> = {
   failed: ["failed", "warn-badge"], cancelled: ["cancelled", ""], interrupted: ["interrupted", "warn-badge"],
 };
 
+/** The recipes a pass can extract the targets with; "" makes no choice: the other track's targets, else the backend's default. */
+const TARGETS_RECIPES: [string, string][] = [["", "Automatic"], ["targets/windy-russet-thicket", "One by one"], ["targets/inland-slate-thistle", "Grouped by finding (new)"]];
+
 export class AutomationPanel {
   state: AutomationState | null = null;
   private mode: AutomationMode = "full";
   private maxRevisions = 2;
+  private targetsRecipe = "";
   private busy = false;
   /** Start or resume while its request is under way (their buttons say so). */
   private pending?: "start" | "resume";
@@ -71,7 +75,7 @@ export class AutomationPanel {
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
-      action, ...(action === "start" ? { mode: this.mode, template: st.template || undefined } : {}), allow_execution: allow,
+      action, ...(action === "start" ? { mode: this.mode, template: st.template || undefined, targets_recipe: this.targetsRecipe || null } : {}), allow_execution: allow,
       ...(action === "start" && !this.w.originalCode ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
@@ -185,6 +189,9 @@ export class AutomationPanel {
           ? "Extracts and freezes targets, sets up the authors' code, checks mappings against actual outputs and retries failed steps before writing the report. AI repairs and translations can run without human review."
           : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report. The agent can fix failed or incomplete runs once before seeing any comparison.")}
         ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
+        <label>Targets <select id="auto-targets-recipe" ${off} aria-describedby="auto-targets-recipe-help">${TARGETS_RECIPES.map(([name, label]) =>
+          `<option value="${esc(name)}" ${this.targetsRecipe === name ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
+        <p id="auto-targets-recipe-help" class="hint">Automatic reuses the targets of this paper's other workflow, or extracts them one by one if it has none. Grouped by finding also records which values belong together, such as an estimate with its interval and p-value. Each value is still checked on its own. Targets already in this package are kept.</p>
         ${original ? "" : `<label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
         <p id="auto-revisions-help" class="hint">After the first report, the agent can use the comparison to try justified changes. Each revision runs twice. Set 0 to stop at the first report.</p>`}
       </fieldset>
@@ -195,6 +202,8 @@ export class AutomationPanel {
 
   bind(body: HTMLElement) {
     body.querySelectorAll<HTMLInputElement>('input[name="auto-mode"]').forEach((r) => r.addEventListener("change", () => (this.mode = r.value as AutomationMode)));
+    const recipe = body.querySelector<HTMLSelectElement>("#auto-targets-recipe");
+    recipe?.addEventListener("change", () => (this.targetsRecipe = recipe.value));
     const revisions = body.querySelector<HTMLInputElement>("#auto-revisions");
     revisions?.addEventListener("input", () => {
       if (revisions.validity.valid) this.maxRevisions = revisions.valueAsNumber;
