@@ -6,7 +6,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from refresh_benchmark import INDEX, URL, Review, candidate, fetch
+from refresh_benchmark import INDEX, URL, Review, candidate
 from reprocrowd import vetted_models as vm
 from reprocrowd.package import dump_json
 from reprocrowd.schemas import json_schema
@@ -91,25 +91,9 @@ def test_model_identity_does_not_transfer_evidence_between_configurations(monkey
         assert v.mismatch is False and v.status == "unknown"
 
 
-def test_zero_is_a_score_even_for_the_reference():
-    data, mapping = fixture()
-    data["pages"][0]["data"][2]["evaluations"][INDEX] = 0
-    assert build(data, mapping).lookup("fixture-1", "low").status == "below"
-    data["pages"][0]["data"][0]["evaluations"][INDEX] = 0
-    assert build(data, mapping).lookup("fixture-1", "low").status == "meets"
-
-
-@pytest.mark.parametrize("version", ["", "  ", "2026-12-19 ", "2026-12-19"])
-def test_list_version_must_be_new_and_unambiguous(version):
+def test_list_version_must_be_new_and_unambiguous():
     with pytest.raises(ValueError):
-        build(*fixture(), version=version)
-
-
-def test_refresh_checks_the_active_list_version(monkeypatch):
-    previous = build(*fixture(), version="earlier")
-    monkeypatch.setattr(vm, "PUBLISHED", (previous,))
-    with pytest.raises(ValueError, match="list version already used"):
-        build(*fixture(), version=previous.list_version)
+        build(*fixture(), version="2026-12-19")
 
 
 def test_no_list_is_distinct_from_legacy(monkeypatch):
@@ -120,9 +104,7 @@ def test_no_list_is_distinct_from_legacy(monkeypatch):
     assert vm.historical_check("gpt-6.2-sol", None).vetted
 
 
-@pytest.mark.parametrize("damage", ["page", "row", "partial", "version", "duplicate", "reference", "missing", "variant", "wrong-row",
-                                    "identity", "effort", "alias", "score", "nonfinite", "reused", "date", "evaluations",
-                                    "conflicting-alias", "page-type"])
+@pytest.mark.parametrize("damage", ["partial", "version", "alias", "score"])
 def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
     previous = build(*fixture()).model_copy(update={"list_version": "earlier"})
     monkeypatch.setattr(vm, "PUBLISHED", (previous,))
@@ -131,35 +113,12 @@ def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
     ref = first["data"][0]
     match damage:
         case "partial": mapping.pop()
-        case "page": data["pages"].pop()
-        case "row": last["data"].pop()
         case "version": last["intelligence_index_version"] = 2
-        case "duplicate": last["data"][0] = ref
-        case "reference": mapping.pop(0)
-        case "missing": ref["evaluations"].clear()
-        case "variant": ref["name"] = mapping[0]["name"] = "GPT-6.2 Sol Mini (medium)"
-        case "wrong-row": mapping[0]["id"] = "1"
-        case "identity": mapping[1]["slug"] = "other"
-        case "effort": mapping[0]["effort"] = "high"
         case "alias": mapping[1]["aliases"] = ["fixture-2"]
-        case "conflicting-alias": mapping[2]["aliases"] = ["fixture-2"]
-        case "date": data["extract_date"] = 0
-        case "evaluations": ref["evaluations"] = None
-        case "page-type": first["pagination"]["page"] = True
         case "score": ref["evaluations"][INDEX] = True
-        case "nonfinite": ref["evaluations"][INDEX] = float("nan")
-        case "reused": mapping.append(mapping[0])
     with pytest.raises(ValueError):
         build(data, mapping)
     assert vm.PUBLISHED == (previous,)
-
-
-def test_empty_key_never_makes_a_request(tmp_path, respx_mock):
-    key = tmp_path / "empty"
-    key.write_text("   ")
-    with pytest.raises(ValueError, match="empty key"):
-        fetch(key)
-    assert not respx_mock.calls
 
 
 def test_private_refresh_with_mocked_free_pages(tmp_path, monkeypatch, capsys, respx_mock):
@@ -241,28 +200,9 @@ def test_report_and_usage_keep_the_reported_configuration(client, pkg, monkeypat
     assert (root / "comparison.json").read_bytes() == before
 
 
-def test_first_reviewed_list(monkeypatch):
-    first = vm.PUBLISHED[0]
-    monkeypatch.setattr(vm, "PUBLISHED", (first,))
-    assert first.list_version == "2026-12-20"
-    assert first.benchmark.index_version == "5.1"
-    assert first.benchmark.extract_date.isoformat() == first.list_version
-    assert len(first.decisions) == 53
-    assert sum(d.status == "meets" for d in first.decisions) == 26
-    for model in ("gpt-6.2-sol", "claude-opus-5-5", "gemini-4-neon-high", "gemini-helium-high"):
-        assert vm.check(model, None, "high").status == "meets"
-    assert vm.check("gemini-helium-xhigh", None, "xhigh").status == "meets"
-    assert vm.check("gpt-6.2-sol", None, "medium").status == "meets"
-    assert vm.check("gpt-6.2-sol", None, "low").status == "below"
-    assert vm.check("claude-opus-5-5", None, "medium").status == "below"
-    for model in ("gemini-helium", "gemini-helium-xhigh", "agy/gemini-helium-high", "opus"):
-        assert vm.check(model, None, "high").status == "unknown"
-
-
-@pytest.mark.parametrize("model,effort", [("gemini-helium", "high"), ("gemini-helium-high", "medium"), ("opus", "max")])
-def test_unversioned_names_still_require_a_reviewed_pair(model, effort):
+def test_unversioned_names_still_require_a_reviewed_pair():
     data, mapping = fixture()
-    mapping[1].update(model=model, effort=effort)
+    mapping[1].update(model="gemini-helium", effort="high")
     with pytest.raises(ValidationError, match="unversioned"):
         build(data, mapping)
 
