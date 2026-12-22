@@ -435,3 +435,50 @@ def test_output_bound_must_imply_paper_bound_for_numbers_and_cells(paper, code, 
         assert facts == (None, "match", "bound_satisfied", True)
     else:
         assert facts[0] and facts[2] is None
+
+
+def test_a_fixed_number_of_decimals_sets_the_unit():
+    def at(rounding, printed, value):
+        t = Target(id="T001", type="number", description="value", expected=printed, unreferenced=True, note="test")
+        r = compare_target(t, OutputResult(id="T001", value=value), CompareSettings(rounding=rounding))
+        return r.status, r.units_off
+    assert at(3, "2.31", 2.3149) == ("partial", 5) and at(1, "2.31", 2.44) == ("rounding_match", 1)
+    assert at(4, "0.05", .0504) == ("partial", 4)  # 0.0500 has three significant digits
+    assert at(0, "0.42", 1.9) == ("deviation", 2) and at(0, "0.42", 1.2) == ("partial", 1)  # no decimal is compared
+    assert at(2, "5", 5.01) == ("partial", 1)  # none is printed
+
+
+
+def test_cli_rejects_invalid_comparison_settings(monkeypatch):
+    from rich.text import Text
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+
+    monkeypatch.setattr(cli, "call", lambda *a, **kw: pytest.fail("invalid settings sent to the service"))
+    for command in ("compare", "report"):
+        for option, value in (("--rounding", "-1"), ("--rounding", "two"), ("--partial-units", "10")):
+            result = CliRunner().invoke(cli.app, [command, "pkg", option, value])
+            assert result.exit_code == 2
+            assert option in Text.from_ansi(result.output).plain
+
+
+
+def test_absent_tables_and_missing_combined_cells_count_each_result_once():
+    expected = [["Term", "Mean (SE)", "Estimate [CI]"], ["Reading", "572 (22)", ".53 [.33, .68]"]]
+    target, complete = _table(expected, expected)
+    absent = compare_target(target, None, CompareSettings())
+    assert complete.total == absent.total == 2 and absent.matched == 0
+    assert "0/2 numeric cells match" in absent.reproduced_text
+    _, partial = _table(expected, [expected[0], ["Writing", None, ".53 [.33, .68]"]])
+    assert (partial.matched, partial.total) == (1, 2)
+    assert "1 combined cell is missing (row 2, column 2)" in partial.reproduced_text
+    assert "1 text cell differs (row 2, column 1)" in partial.reproduced_text
+
+
+
+def test_percentage_bounds_require_a_known_scale():
+    t = Target(id="T001", type="number", description="Rate", expected="<.5", unit="%", unreferenced=True, note="fixture")
+    for unit, bound, status in [(None, "<.01", "unparsable"), ("proportion", "<.01", "unparsable"),
+                                ("proportion", "<.005", "match"), ("%", "<.01", "match")]:
+        result = compare([t], {"results": [{"id": t.id, "value": bound, "unit": unit}]}, CompareSettings())
+        assert result.rows[0].status == status and bool(result.output_errors) == (status != "match")

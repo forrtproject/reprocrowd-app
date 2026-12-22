@@ -222,3 +222,22 @@ def test_the_api_and_the_cli(client, pkg_a, monkeypatch):
     for name, action in (("link", "same"), ("separate", "different"), ("undo", "undo")):
         assert run(name, "p", "T001", "T006[3,1]") == ["POST", "/packages/p/same-results/decisions", {"action": action, "members": ["T001", "T006[3,1]"], "others": []}]
     assert run("separate", "p", "T001", "--from", "T002")[2]["others"] == ["T002"]
+
+
+def test_a_conflict_is_shown_and_stays_linked(pkg, monkeypatch):
+    Curation(pkg, "targets").patch("T003", {"expected": "9.8"})
+    answers(monkeypatch, [ABOVE])
+    group = same_results.find(pkg).linked[0]
+    assert group.agreement == "conflict" and group.conflicts == [("T001", "T003"), ("T003", "T005[3,4]")]
+    assert [[r.key for r in g] for g in same_results.computed_once(pkg)] == [["T001", "T003", "T005[3,4]"]]
+
+
+
+def test_the_library(ws, tmp_path, monkeypatch):  # noqa: F811
+    handle = ws.create_package(tmp_path / "lib")
+    for value in ("1.5", "1.6"):
+        handle.add_target(type="number", expected=value, description=f"Mean {value}", unreferenced=True, note="text")
+    answers(monkeypatch, [])
+    assert handle.find_same_results().linked == []
+    assert handle.decide_same_results("same", ["T001", "T002"]).linked == handle.same_results().linked != []
+    assert handle.same_results().linked[0].agreement == "conflict"

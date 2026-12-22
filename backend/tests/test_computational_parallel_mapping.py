@@ -490,3 +490,22 @@ def test_parallel_mapping_admits_valid_drops_invalid_and_keeps_blockers_unaccept
     assert len(saved.mappings) == 8
     assert len(saved.suggested_blockers) == 1 and saved.suggested_blockers[0].accepted_by is None
     assert saved.blockers == []
+
+
+def test_agent_prompt_summarizes_large_original_code_json(client, tmp_path):
+    url = new_package(client, tmp_path, name="many", track="original_code", paper=False, data=False)
+    pkg = Registry().get("many")
+    add_inputs(client, pkg, tmp_path, {"a.py": writes(res__csv="v\n1\n")}, name="proj")
+    # 25 targets, 20 mapped -> original_code.json easily exceeds 4 KB.
+    for i in range(1, 26):
+        assert client.post(url + "/targets", json=target(f"{100 + i}.25", description=f"Quantity {i}")).status_code == 201
+    mappings = [cell(f"T{i:03}", file="res.csv") for i in range(1, 21)]
+    assert client.put(url + "/original-code", json=spec(author_root="inputs/proj", entrypoints=[py()], mappings=mappings)).status_code == 201
+    assert len(pkg.path("original_code.json").read_text()) > original_code_agent._INLINE_SPEC_LIMIT
+
+    prompt = original_code_agent.agent_prompt(pkg, allow_install=False)
+    assert "summarized — full file with existing mappings is on disk at original_code.json" in prompt
+    assert '"total_existing_mappings": 20' in prompt
+    assert '"T021"' in prompt and '"T025"' in prompt
+    # Existing mapping selectors are NOT dumped inline 20 times!
+    assert prompt.count('"artifact_relpath": "res.csv"') == 0

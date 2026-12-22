@@ -750,3 +750,39 @@ def test_copy_sibling_fulltexts_endpoint(client, pkg, tmp_path):
     body_all = r_all.json()
     assert {f["name"] for f in body_all["fulltexts"]} == {ft1["name"], ft2["name"]}
     assert [e["name"] for e in body_all["extractions"]] == [ex1["name"]]
+
+
+def test_a_report_written_before_the_other_track_has_one_links_nothing(client, tmp_path, sandboxed):
+    paper = make_paper(client, tmp_path)
+    url, pkg = configure_track_a(client, paper["packages"]["original_code"]["id"], tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    other = json.loads(pkg.path("other_track.json").read_text())
+    assert (other["track"], other["has_report"], other["current"]) == ("recreation", False, False)
+    assert [(b["kind"], b["level"], b["line"]) for b in other["badges"]] == [("recreation", "not_assessed", "There is no report yet.")]
+    html = pkg.path("report.html").read_text()
+    assert "../recreation/report.html" not in html and 'class="check-stub"' not in html
+    # other_track.json is generated: damaged, it changes nothing about the verdict
+    pkg.path("other_track.json").write_text("{ not json")
+    assert client.get(url + "/verdict").json()["package_status"] == "reproduced_original"
+
+
+
+def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(client, tmp_path, rc):
+    paper = make_paper(client, tmp_path)
+    root = paper["path"]
+    r = rc("paper", "run", root, "--only", "recreation", "--descriptive")
+    assert r.exit_code == 1
+    [out] = json.loads(r.stdout)
+    assert "computational" not in out
+    assert out["descriptive"]["problem"]["code"] == "descriptive_inputs_missing"
+    assert out["recreation"]["status"] == "paused"
+    assert client.delete(f"/v1/packages/{paper['packages']['original_code']['id']}").status_code == 204
+    code = tmp_path / "a.py"
+    code.write_text("print(1)\n")
+    r = rc("paper", "input", root, str(code), "--role", "code")
+    assert r.exit_code == 1 and "not_found" in r.stderr
+    r = rc("paper", "input", root, str(FIXTURES / "data.csv"))
+    assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"recreation"} and "no registered original_code" in r.stderr
+    r = rc("paper", "run", root, "--only", "original_code")
+    assert r.exit_code == 1 and json.loads(r.stdout)[0]["computational"]["status"] == "missing"

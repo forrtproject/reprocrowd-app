@@ -462,3 +462,32 @@ def test_cli(client, pkg_a, monkeypatch):
         "unavailable": [{"language": "r", "package": "carEx", "reason": "no such package"}]}})
     r = runner.invoke(cli.app, ["install-deps", "p", "--r", "car"])
     assert r.exit_code == 0 and "car 1" in r.output and "carEx: no such package" in r.output
+
+
+def test_requests_are_checked(client, pkg, pkg_a):
+    url = f"/v1/packages/{pkg_a.id}/jobs"
+    problem(client.post(url, json={"type": "install_deps"}), 422, "request_invalid")
+    problem(client.post(url, json={"type": "install_deps", "r": ["car"], "scope": "system"}), 422, "request_invalid")
+    problem(client.post(url, json={"type": "install_deps", "r": ["car"], "repos": "https://x"}), 422, "request_invalid")
+
+
+
+def test_r_sources_are_checked_before_creating_a_job(client, pkg_a):
+    for body in [
+        {"r": ["car@latest"]}, {"r": ["car@../3.1-2"]}, {"r": ["car@3.1-2", "car@3.1-3"]},
+        {"r": ["car", "car@3.1-2"]}, {"r": ["car@3.1-2"], "r_forge": ["car"]}, {"r_forge": ["https://example.com/carEx"]},
+    ]:
+        problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps"} | body), 422, "request_invalid")
+        assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
+
+
+
+def test_a_python_without_pip_borrows_reprocrowds(install, pkg_a):
+    """A Linux distribution's Python has no pip of its own: ReproCrowd's own Python's pip installs for it (pip --python)."""
+    i = Installer(pypi=["six"])
+    i.no_pip = {"/fake/python3"}
+    job = install(i, python=["six"])
+    assert job["status"] == "succeeded" and job["result"]["installed"]["python"] == {"six": "3.0"}, job
+    argv = next(argv for argv, _ in i.calls if "install" in argv)
+    assert argv[:6] == [sys.executable, "-m", "pip", "--python", "/fake/python3.real", "install"]
+    assert argv[argv.index("--target") + 1] == str(pkg_a.root.resolve() / ".reprocrowd/libs/python")

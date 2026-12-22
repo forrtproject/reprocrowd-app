@@ -553,3 +553,107 @@ def test_preview_counts_a_download_two_links_share_once(tmp_path, monkeypatch):
     got = acquire.acquire(pkg)
     assert sorted(r.path for r in got["resources"]) == ["inputs/data.csv", "inputs/run.R"]
     assert [r.path for r in got["existing"]] == ["inputs/run.R"]
+
+
+def test_detect_restricted():
+    text = "Data at 10.5281/zenodo.1 and code at https://github.com/o/r"
+    links = acquire.detect(text, repos=["zenodo"])
+    assert [(l.repo, l.id) for l in links] == [("zenodo", "1")]
+
+
+
+@respx.mock
+def test_osf_self_referencing_next_terminates(tmp_path):
+    """A listing whose "next" points back at itself is read once, not followed forever."""
+    url = "https://api.osf.io/v2/nodes/ab3cd/files/"
+    route = respx.get(url).mock(return_value=httpx.Response(200, json={"data": [], "links": {"next": url}}))
+    link = acquire.Link(repo="osf", url="https://osf.io/ab3cd", id="ab3cd", kind="data", label="OSF project ab3cd")
+    assert acquire.fetch(_make_pkg(tmp_path), link) == []
+    assert route.call_count == 1
+
+
+
+def test_manuscript_text_from_local_files(tmp_path):
+    """A Markdown or PDF full text added from disk is scanned for links, like the JATS XML."""
+    from reprocrowd import fulltexts
+    pkg = _make_pkg(tmp_path)
+    md = tmp_path / "paper.md"
+    md.write_text("# Methods\n\nSee the data at https://zenodo.org/records/123 and the code at https://github.com/forrt/a.\n", encoding="utf-8")
+    fulltexts.add_local(pkg, str(md))
+    text = acquire.manuscript_text(pkg)
+    assert "zenodo.org/records/123" in text and "github.com/forrt/a" in text
+    assert any(l.repo == "zenodo" for l in acquire.detect(text))
+
+
+
+@respx.mock
+def test_unsupported_git_link_is_reported_without_fetching(tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo/releases/download/v1/d.zip")
+    default = _gh_default()
+    out = acquire.preview(_make_pkg(tmp_path))
+    assert out["files"] == [] and out["failures"][0]["code"] == "acquire_unsupported"
+    assert "release assets" in out["failures"][0]["error"] and "default branch was not fetched" in out["failures"][0]["error"]
+    assert not respx.calls and not any(r.called for r in default)
+
+
+
+@respx.mock
+def test_github_commit_url_fetches_that_commit(tmp_path):
+    default = _gh_default()
+    respx.get(f"{GH}/commits/{SHA_B[:7]}").mock(return_value=httpx.Response(200, json={"sha": SHA_B}))
+    _gh_tree(SHA_B, ["run.py"])
+    link = acquire.detect(f"see https://github.com/owner/repo/commit/{SHA_B[:7]}.")[0]
+    res = acquire.fetch(_make_pkg(tmp_path), link)
+    o = res[0].reprocrowd.origin
+    assert (res[0].path, o.ref, o.subtree, o.commit) == ("inputs/run.py", SHA_B[:7], None, SHA_B)
+    assert not any(r.called for r in default)
+    # GitHub answers 422 for a commit id the repository doesn't have
+    respx.get(f"{GH}/commits/{SHA_C}").mock(return_value=httpx.Response(422, json={"message": f"No commit found for SHA: {SHA_C}"}))
+    with pytest.raises(ApiError, match="no commit") as e:
+        acquire.fetch(_make_pkg(tmp_path / "2"), acquire.detect(f"https://github.com/owner/repo/commit/{SHA_C}")[0])
+    assert e.value.code == "acquire_not_found"
+
+
+
+@respx.mock
+def test_release_link_fetches_the_tag_never_a_same_named_branch(tmp_path):
+    """/releases/tag/v1.0 is the tag v1.0 even when a branch has the same name (a /tree/ link would be ambiguous); a release
+    whose tag is gone fetches nothing."""
+    default = _gh_default()
+    _gh_refs(heads=[("v1.0", {"type": "commit", "sha": SHA_C})], tags=[("v1.0", {"type": "commit", "sha": SHA_B})], first="v1.0")
+    _gh_tree(SHA_B, ["analysis.R"])
+    res = acquire.fetch(_make_pkg(tmp_path), acquire.detect("https://github.com/owner/repo/releases/tag/v1.0")[0])
+    o = res[0].reprocrowd.origin
+    assert (o.ref, o.subtree, o.commit) == ("v1.0", None, SHA_B)
+    _gh_refs(heads=[("v2", {"type": "commit", "sha": SHA_C})], first="v2")
+    with pytest.raises(ApiError, match="no tag 'v2'") as e:
+        acquire.fetch(_make_pkg(tmp_path / "2"), acquire.detect("https://github.com/owner/repo/releases/tag/v2")[0])
+    assert e.value.code == "acquire_not_found"
+    assert not any(r.called for r in default)
+
+
+
+@respx.mock
+def test_github_truncated_listing_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: "https://github.com/owner/repo")
+    _gh_default()
+    _gh_tree(SHA, ["a.R"], truncated=True)
+    out = acquire.acquire(_make_pkg(tmp_path))
+    assert [r.path for r in out["resources"]] == ["inputs/a.R"]
+    assert "only part of owner/repo" in out["failures"][0]["error"]
+
+
+
+@respx.mock
+def test_preview_tells_unknown_sizes_from_empty_files_and_reports_the_warning_threshold(tmp_path, monkeypatch):
+    """An empty file is 0 bytes, a file the repository gives no size for is unknown (None); the preview counts the unknown
+    ones and reports the warning threshold (warn_download_mb) next to the download limit."""
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: ZENODO_TEXT)
+    monkeypatch.setattr(acquire, "settings", lambda: Settings(warn_download_mb=10))
+    respx.get("https://zenodo.org/api/records/1").mock(return_value=httpx.Response(200, json={"files": [
+        {"key": "big.zip", "size": 60 * 2**20, "links": {"self": "https://zenodo.org/api/files/1/big.zip"}},
+        {"key": "empty.txt", "size": 0, "links": {"self": "https://zenodo.org/api/files/1/empty.txt"}},
+        {"key": "unknown.csv", "links": {"self": "https://zenodo.org/api/files/1/unknown.csv"}}]}))
+    out = acquire.preview(_make_pkg(tmp_path))
+    assert [f["size"] for f in out["files"]] == [60 * 2**20, 0, None]
+    assert (out["total_bytes"], out["unknown_size"], out["warn_bytes"]) == (60 * 2**20, 1, 10 * 2**20)

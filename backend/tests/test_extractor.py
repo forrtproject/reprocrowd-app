@@ -415,3 +415,36 @@ def test_html_table_spans_and_unicode(tmp_path):
     assert table.table == [["Group", "Estimate", None], [None, "One", "Two"], ["Grüppe", 1250.5, 3]]
     cell = lookup(tmp_path, "result.html", "html_table", row="Grüppe", col=1)
     assert cell.ok and cell.value == 1250.5 and cell.raw_token == "1,250.50"
+
+
+def test_extraction_cache_parses_tables_once(tmp_path, monkeypatch):
+    from reprocrowd import extractor
+
+    (tmp_path / "data.csv").write_text(",a,b\nr1,1,2\nr2,3,4\n")
+    (tmp_path / "page.html").write_text("<table><tr><th>k</th><th>v</th></tr><tr><td>x</td><td>9</td></tr></table>")
+    csv_parses = html_parses = 0
+    real_delimited = extractor._delimited
+    real_html = extractor._html_parse
+
+    def count_csv(*args, **kwargs):
+        nonlocal csv_parses
+        csv_parses += 1
+        return real_delimited(*args, **kwargs)
+
+    def count_html(*args, **kwargs):
+        nonlocal html_parses
+        html_parses += 1
+        return real_html(*args, **kwargs)
+
+    monkeypatch.setattr(extractor, "_delimited", count_csv)
+    monkeypatch.setattr(extractor, "_html_parse", count_html)
+    cache = extractor.ExtractionCache()
+    for row, col, expected in (("r1", "a", 1), ("r1", "b", 2), ("r2", "a", 3), ("r2", "b", 4)):
+        res = extract({"artifact_relpath": "data.csv", "kind": "csv_cell", "selector": {"row": row, "col": col}},
+                      tmp_path, cache=cache)
+        assert res.ok and res.value == expected
+    for _ in range(3):
+        res = extract({"artifact_relpath": "page.html", "kind": "html_table", "selector": {"table_index": 0, "row": "x", "col": "v"}},
+                      tmp_path, cache=cache)
+        assert res.ok and res.value == 9
+    assert csv_parses == 1 and html_parses == 1
