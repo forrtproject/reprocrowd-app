@@ -10,6 +10,7 @@ Read the guide for each area you touch, before the first edit there. Not every a
 | --- | --- |
 | edit anything in `desktop/` | [`desktop/AGENTS.md`](desktop/AGENTS.md): desktop UI conventions |
 | edit anything in `backend/`, or change a schema, prompt, recipe or Python dependency | [`backend/AGENTS.md`](backend/AGENTS.md): generated files, supported Python versions |
+| add or change a benchmark, or report evaluation results | [`benchmarks/AGENTS.md`](benchmarks/AGENTS.md): supervision label, script and evidence rules |
 | run more than the standard checks, make live calls, change CI, or see a check fail or skip on your system | [`docs/testing.md`](docs/testing.md): CI triggers, targeted and live checks, environment caveats |
 | change a behaviour named in step 1 of the [change workflow](#change-workflow) | the matching sections of `docs/contracts.md` |
 
@@ -37,6 +38,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 | `desktop/test/` | JS contract tests (`contracts.mjs`, `ensure-text.mjs`, `docling-version.mjs`), packaged `smoke.mjs`, live `e2e.mjs` |
 | `desktop/scripts/` | Build (`build.mjs`), backend bundler (`bundle-backend.mjs`), Linux/macOS installer (`install.sh`), macOS signing (`sign-mac.sh`) |
 | `docs/contracts.md` | Authoritative policy & architecture contracts (tracks, comparison, evidence, interpretive pass, providers, licences) |
+| `benchmarks/` | Evaluation write-ups, each with the script that runs it. Package runs are linked, not stored here |
 | `desktop/resources/` | App icons and bundled example reproductions |
 
 **Never hand-edit or remove generated files.** Those in `backend/schemas/` and `backend/src/reprocrowd/recipes/published/` are committed and written by `export` ([how to update each](backend/AGENTS.md#generated-files)). Never commit `desktop/build/`, `desktop/dist/`, `test-output/`, `backend/docs/schemas.md` or `backend/docs/openapi.json`.
