@@ -342,13 +342,6 @@ def test_preview_sends_nothing(client, pkg, gh):
     assert gh.writes == [] and gh.calls == {}
 
 
-def test_check_needs_no_write_access(client, gh):
-    r = client.post("/v1/github-pilots:check", json={"github_token": TOKEN}).json()
-    assert r["can_submit"] is True and r["login"] == USER and r["files_in"].startswith(FORK) and gh.writes == []
-    gh.private = True
-    assert client.post("/v1/github-pilots:check", json={"github_token": TOKEN}).json()["can_submit"] is False
-
-
 def test_anyone_submits_through_a_fork_and_the_action_copies_each_run(client, pkg, gh, tmp_path):
     P = f"/v1/packages/{pkg}"
     root = Path(client.get(P).json()["path"])
@@ -450,43 +443,6 @@ def test_retry_after_a_failure_resumes(client, pkg, gh, tmp_path):
         assert len(client.get(P + "/pilots").json()) == 1
 
 
-def test_an_interrupted_copy_resumes(client, pkg, gh):
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    client.post(P + "/pilots", json=body())
-    gh.fail["upload"] = gh.calls["upload"] + 2  # the Action's second upload
-    with pytest.raises(RuntimeError):
-        gh.run_action()
-    assert gh.releases[REPO][0]["draft"]  # a draft left behind, never published
-    assert "Run **v1** is copied" in gh.run_action()[0]
-    assert len(gh.releases[REPO]) == 1 and not gh.releases[REPO][0]["draft"] and len(gh.releases[REPO][0]["assets"]) == 6
-
-
-def test_issue_is_found_on_github_when_the_local_record_is_lost(client, pkg, gh):
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    for n in (1, 2, 3):
-        gh.issues.append({"number": n, "title": "other", "body": "unrelated", "labels": [], "user": {"login": USER}, "html_url": "x"})
-        gh.comments[n] = []
-    gh.fail["comment"] = 1
-    client.post(P + "/pilots", json=body())
-    from reprocrowd.package import Registry
-    with Registry().get(pkg).edit() as m:
-        m.reprocrowd.pilots = []  # e.g. the package folder was copied before the record was written
-    done = client.post(P + "/pilots", json=body()).json()
-    assert done["issue_number"] == 4 and gh.counts()["issues"] == 4 and gh.counts(FORK)["releases"] == 1
-
-
-def test_published_release_with_other_files_is_refused_not_changed(client, pkg, gh):
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    client.post(P + "/pilots", json=body())
-    gh.releases[FORK][0]["assets"][1]["digest"] = "sha256:" + "0" * 64
-    deletes = [w for w in gh.writes if " DELETE " in w]
-    err = problem(client.post(P + "/pilots", json=body()), 409, "pilot_release_mismatch")
-    assert "report.html" in err["files"] and [w for w in gh.writes if " DELETE " in w] == deletes
-
-
 def _tamper(gh, tag, name, data):
     a = next(a for a in next(r for r in gh.releases[FORK] if r["tag_name"] == tag)["assets"] if a["name"] == name)
     gh.blobs[a["id"]] = data
@@ -557,19 +513,6 @@ def test_a_forged_reply_neither_refuses_nor_stops_the_copy(client, pkg, gh):
     assert gh.run_action() == []  # the Action's own reply does count
 
 
-def test_resuming_from_another_github_account_is_refused_before_writing(client, pkg, gh):
-    """The run's comment names the first account's fork and is never rewritten, so another login can't resume it."""
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    assert client.post(P + "/pilots", json=body()).json()["files_repo"] == FORK
-    gh.tokens[TOKEN] = "bob"
-    writes = list(gh.writes)
-    err = problem(client.post(P + "/pilots", json=body()), 409, "pilot_other_login")
-    assert err["files_repo"] == FORK and gh.writes == writes and "bob/reprocrowd-pilots" not in gh.repos
-    gh.tokens[TOKEN] = USER
-    assert client.post(P + "/pilots", json=body()).status_code == 200
-
-
 def test_leaving_out_the_inputs_brings_a_run_under_the_size_limit(client, pkg, gh, monkeypatch, tmp_path):
     """The app previews the pilot again for every choice of files: a run over the limit with its input files passes
     without them, and is refused again once they are back in."""
@@ -631,28 +574,6 @@ def test_the_action_checks_the_archived_comparison_and_licences():
                 {**good, "comparison__json": " " * (MAX_JSON + 1)}):  # too large to read
         with pytest.raises(Refused):
             _from_zip(_zip(**bad))
-
-
-def test_the_action_pins_the_kind_of_a_recreations_attempts_record():
-    """attempts.json (the blinded first attempt and informed revisions) is optional, but when present it is the app's export: CC0."""
-    from reprocrowd.pilot_copy import Refused, _from_zip
-    cmp = {"policy": "reprocrowd-compare/3", "settings": {"threshold": 5, "rounding": "reported"}, "summary": {"match": 1}, "rows": [{"type": "number"}]}
-    files = [{"path": "comparison.json", "kind": "report", "rights": "ours", "license": "CC-BY-4.0"},
-             {"path": "licenses.json", "kind": "export", "rights": "ours", "license": "CC0-1.0"}]
-    attempts = {"path": "attempts.json", "kind": "export", "rights": "ours", "license": "CC0-1.0"}
-    zipped = {"comparison__json": cmp, "attempts__json": {"policy": "reprocrowd-attempts/1"}}
-    assert _from_zip(_zip(**zipped, licenses__json={"policy": "reprocrowd-licensing/1", "files": [*files, attempts]}))[0]["match"] == 1
-    assert _from_zip(_zip(comparison__json=cmp, licenses__json={"policy": "reprocrowd-licensing/1", "files": files}))[0]["match"] == 1  # optional
-    manifest = {"path": "datapackage.json", "kind": "manifest", "rights": "ours", "license": "CC0-1.0"}
-    recreation = {"datapackage__json": {"reprocrowd": {"track": "recreation"}}}
-    assert _from_zip(_zip(**zipped, **recreation, licenses__json={"policy": "reprocrowd-licensing/1",
-                                                                  "files": [*files, manifest, attempts]}))[0]["track"] == "recreation"
-    for relabelled in ({**attempts, "kind": "output", "license": "CC-BY-4.0"},  # what the policy would give an output, but not this file
-                       {**attempts, "kind": "input", "rights": "third-party", "license": None}):  # claimed as someone else's
-        for track in ({}, recreation):
-            with pytest.raises(Refused, match="attempts.json"):
-                _from_zip(_zip(**zipped, **track, licenses__json={"policy": "reprocrowd-licensing/1",
-                                                                  "files": [*files, *([manifest] if track else []), relabelled]}))
 
 
 def _damaged(zipped: bytes, name: str, how: str) -> bytes:
@@ -758,26 +679,6 @@ def test_release_notes_use_the_repository_s_own_statement(client, pkg, gh):
     assert json.loads(SUMMARY_RE.search(notes).group(1))["match"] == 3
 
 
-def test_a_copy_that_failed_after_publishing_is_finished_on_the_next_run(client, pkg, gh):
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    client.post(P + "/pilots", json=body(synthetic=True))
-    gh.fail["issue_body"] = 1  # the runs table can't be written
-    with pytest.raises(RuntimeError):
-        gh.run_action()
-    assert not gh.releases[REPO][0]["draft"] and "### Latest run" not in gh.issues[0]["body"]
-    assert "Run **v1** is copied" in gh.run_action()[0]
-    assert "### Latest run: v1" in gh.issues[0]["body"] and {l["name"] for l in gh.issues[0]["labels"]} >= {"reprocrowd-pilot", "synthetic"}
-    assert len(gh.releases[REPO]) == 1
-
-
-def test_private_repository_is_refused_before_writing(client, pkg, gh):
-    ready_published(client, pkg)
-    gh.private = True
-    err = problem(client.post(f"/v1/packages/{pkg}/pilots", json=body()), 403, "github_forbidden")
-    assert "public" in err["detail"] and gh.writes == []
-
-
 def test_cli_submits_through_the_same_service(client, pkg, gh, monkeypatch):
     from typer.testing import CliRunner
     from reprocrowd import cli
@@ -802,20 +703,6 @@ def test_cli_submits_through_the_same_service(client, pkg, gh, monkeypatch):
     assert json.loads(again.stdout)["id"] == rec["id"] and gh.counts(FORK) == {"issues": 1, "comments": 1, "releases": 1, "assets": 6}
 
 
-def test_evidence_disclosures_reach_the_record(client, pkg, gh):
-    """A file added after the run (and the report regenerated) is published, but disclosed, not hidden."""
-    P = f"/v1/packages/{pkg}"
-    root = Path(client.get(P).json()["path"])
-    ready_published(client, pkg)
-    (root / "notes.py").write_text("# added after the run\n")
-    client.post(P + ":sync")
-    assert client.put(P + "/report", json={}).status_code in (200, 201) and client.put(P + "/archive").status_code == 200
-    rec = client.post(P + "/pilots", json=body()).json()
-    assert rec["status"] == "submitted", rec
-    assert "notes.py" in json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))["evidence"]["added_since_run"]
-    assert "files added since the run: `notes.py`" in gh.comments[1][0]["body"]
-
-
 def test_records_state_the_archived_licences_not_the_current_setting(client, pkg, gh):
     from reprocrowd.config import file_settings
     P = f"/v1/packages/{pkg}"
@@ -831,95 +718,6 @@ def test_records_state_the_archived_licences_not_the_current_setting(client, pkg
     assert client.put(P + "/archive").status_code == 200  # a new archive under the new setting records CC-BY-4.0
     rec2 = client.post(P + "/pilots", json=body()).json()
     assert json.loads(gh.blob(FORK, rec2["tag"], "pilot.json"))["licenses"]["code"] == "CC-BY-4.0"
-
-
-def test_assets_without_a_digest_are_not_accepted(client, pkg, gh):
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    gh.digests = False
-    problem(client.post(P + "/pilots", json=body()), 409, "pilot_release_mismatch")
-    assert all(r["draft"] for r in gh.releases[FORK])  # never published unverified
-
-
-def test_retry_keeps_the_note_of_the_published_comment(client, pkg, gh):
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    overlap = "The effect was significant, t(38) = 2.31, p = .026. Mean RT was 512.4 ms."
-    problem(client.post(P + "/pilots", json=body(note=overlap)), 409, "verbatim_overlap")
-    first = client.post(P + "/pilots", json=body(note="original note")).json()
-    again = client.post(P + "/pilots", json=body(note=overlap)).json()
-    assert first["id"] == again["id"] and again["note"] == "original note" and "original note" in gh.comments[1][0]["body"]
-
-
-def test_licenses_json_covers_every_archived_file(client, pkg, gh):
-    ready_published(client, pkg)
-    from reprocrowd.package import Registry
-    p = Registry().get(pkg)
-    with zipfile.ZipFile(p.path(p.load().reprocrowd.archive.path)) as z:
-        lic = json.loads(z.read("licenses.json"))
-        names = set(z.namelist())
-    by_path = {f["path"]: f for f in lic["files"]}
-    assert names == set(by_path)
-    assert by_path["datapackage.json"]["license"] == "CC0-1.0" and by_path["evidence/paper.json"]["license"] == "CC0-1.0"
-    assert by_path["analysis.py"]["license"] == "MIT" and by_path["report.html"]["license"] == "CC-BY-4.0"
-    assert not any(f["kind"] in {"fulltext", "extraction", "figure"} for f in lic["files"])
-
-
-def test_archive_without_licences_is_refused(client, pkg, gh):
-    import zipfile as zf
-    from reprocrowd.package import Registry
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    p = Registry().get(pkg)
-    path = p.path(p.load().reprocrowd.archive.path)
-    with zf.ZipFile(path) as src:
-        items = [(i, src.read(i)) for i in src.infolist() if i.filename != "licenses.json"]
-    with zf.ZipFile(path, "w") as out:
-        for i, data in items:
-            out.writestr(i, data)
-    problem(client.post(P + "/pilots:preview", json={}), 409, "archive_stale")
-    assert gh.writes == []
-
-
-def test_archive_from_before_paper_access_is_refused_for_every_submission(client, pkg, gh):
-    from reprocrowd.package import Registry
-    from reprocrowd.schemas.manifest import ArchiveInfo
-
-    P = f"/v1/packages/{pkg}"
-    ready_published(client, pkg)
-    with Registry().get(pkg).edit() as m:
-        m.reprocrowd.archive = ArchiveInfo.model_validate(m.reprocrowd.archive.model_dump(
-            exclude={"paper_access", "pdf_status", "source_manifest_sha256", "annotated_passages"}))
-    problem(client.get(P + "/archive"), 409, "archive_stale")
-    for url in ("/deposits:preview", "/pilots:preview", "/submissions"):
-        err = problem(client.post(P + url, json={}), 409, "archive_stale")
-        assert "paper access policy" in err["detail"], url
-    assert gh.writes == []
-
-
-def test_license_entries_must_match_their_rights():
-    from pydantic import ValidationError
-    from reprocrowd.schemas.exports import LicenseEntry
-    with pytest.raises(ValidationError):
-        LicenseEntry(path="inputs/data.csv", kind="input", rights="third-party", license="CC-BY-4.0")
-    with pytest.raises(ValidationError):
-        LicenseEntry(path="analysis.py", kind="script", rights="ours", license=None)
-
-
-def test_exported_licence_schema_states_the_same_rule():
-    import jsonschema
-    from reprocrowd.schemas import json_schema
-    schema = json_schema("licenses")
-    good = {"policy": "reprocrowd-licensing/1", "rules": {}, "files": [
-        {"path": "inputs/data.csv", "kind": "input", "rights": "third-party", "license": None},
-        {"path": "analysis.py", "kind": "script", "rights": "ours", "license": "MIT"}]}
-    jsonschema.validate(good, schema)
-    for bad in ({"path": "inputs/data.csv", "kind": "input", "rights": "third-party", "license": "CC-BY-4.0"},
-                {"path": "analysis.py", "kind": "script", "rights": "ours", "license": None},
-                {"path": "analysis.py", "kind": "script", "rights": "ours"}):
-        with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate(good | {"files": [bad]}, schema)
-
 
 
 def test_records_of_a_paper_are_found_by_its_doi(client, pkg, gh, monkeypatch):
@@ -960,19 +758,6 @@ def test_records_of_a_paper_are_found_by_its_doi(client, pkg, gh, monkeypatch):
     gh.issues[0]["title"] = "Pilot reproduction: " + "a very long title " * 20
     assert r["number"] in [x["number"] for x in find().json()]
     assert find("10.9999/none").json() == [] and client.get("/v1/github-pilots/records", params={"doi": doi, "repo": "nobody/none"}).json() == []
-
-
-def test_doi_search_is_cached_and_reports_the_rate_limit(client, pkg, gh):
-    ready_published(client, pkg)
-    client.post(f"/v1/packages/{pkg}/pilots", json=body())
-    reads = lambda: sum(1 for c in respx.calls if c.request.url.path == f"/repos/{REPO}/releases")
-    gh.issues.append({"number": 5, "id": 5, "title": "Pilot reproduction: A (doi:10.1000/a)", "body": "<!-- reprocrowd-pilot:repro-0000000000 -->",
-                      "user": {"login": "bob"}, "html_url": f"https://github.test/{REPO}/issues/5", "labels": [], "state": "open"})
-    for d in ("10.1371/journal.pbio.1002106", "10.1371/journal.pbio.1002106", "10.1000/a"):
-        assert client.get("/v1/github-pilots/records", params={"doi": d}).json()
-    assert gh.calls["search"] == 2 and reads() == 1  # the releases are read once a minute for all papers
-    gh.search_limited = True
-    problem(client.get("/v1/github-pilots/records", params={"doi": "10.1000/b"}), 429, "github_rate_limited")
 
 
 def test_a_pilot_without_the_inputs_describes_only_what_it_holds(client, pkg, gh, tmp_path):

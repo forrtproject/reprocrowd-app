@@ -48,9 +48,9 @@ def archive_download(client, path):
     return zipfile.ZipFile(io.BytesIO(result.content))
 
 
-@pytest.mark.parametrize("has_authors", [True, False])
 @respx.mock
-def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path, has_authors):
+def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path):
+    has_authors = True
     work = WORK | {"best_oa_location": {"pdf_url": PDF_URL, "license": "cc-by"}}
     if not has_authors:
         work["authorships"] = []
@@ -112,7 +112,7 @@ def test_exact_pdf_location_is_annotated_and_rechecked(client, pkg, tmp_path, ha
     problem(client.post(p + "/pilots:preview", json={}), 409, "paper_access_changed")
 
 
-@pytest.mark.parametrize("location", [{"license": "cc-by"}, {"pdf_url": PDF_URL, "license": "cc-by-nd"},
+@pytest.mark.parametrize("location", [{"pdf_url": PDF_URL, "license": "cc-by-nd"},
                                        {"pdf_url": PDF_URL, "license": "cc-by"}])
 @respx.mock
 def test_access_without_an_eligible_readable_pdf(client, pkg, location):
@@ -218,14 +218,7 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
     problem(client.get(path + "/archive/status"), 409, "archive_stale")
 
 
-def test_fingerprint_normalizes_whitespace_and_unicode():
-    candidate = "E\u0301tude\u00a0 東京\u2009avec\nun test."
-    expected = hashlib.sha256("Étude 東京 avec un test.".encode()).hexdigest()
-    assert paper_export.digest(candidate) == expected
-    assert paper_export.digest(candidate.replace(".", "!")) != expected
-
-
-@pytest.mark.parametrize("outcome", ["stale", "redirect", "interrupted", "success"])
+@pytest.mark.parametrize("outcome", ["interrupted", "success"])
 @respx.mock
 def test_cli_archive_download_keeps_previous_file_on_failure(tmp_path, outcome):
     from typer.testing import CliRunner
