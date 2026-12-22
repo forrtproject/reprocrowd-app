@@ -8,6 +8,7 @@ import { COMPARATORS, type Action, type CurationFile, type Document, type Item, 
 import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
+import { printedOf } from "./passages";
 import type { Step, Wizard } from "./wizard";
 
 type Kind = "targets" | "actions";
@@ -296,6 +297,7 @@ export class CurationStep implements Step {
       id: r.value.id,
       anchors: r.value.refs.filter((x) => x.extraction === jats).map((x) => x.id),
       kind: this.kindOf(r.value),
+      printed: this.kind === "targets" && (r.value as Target).type === "number" ? printedOf(r.value as Target) : undefined,
       html: this.cardHtml(r),
       cls: [r.entry?.disabled || r.run?.disabled ? "off" : "", r.manual ? "manual" : ""].join(" "),
       label: [r.value.id, this.kindOf(r.value), r.entry?.disabled || r.run?.disabled ? "not used" : ""].filter(Boolean).join(", "),

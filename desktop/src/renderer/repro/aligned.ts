@@ -12,7 +12,7 @@
 import { paperHtml } from "../paper";
 import type { Document } from "../types";
 import { esc } from "../util";
-import { byPassage, chipNext, chipText } from "./passages";
+import { byPassage, chipNext, chipText, findPrinted } from "./passages";
 
 /** Whether `a` comes before `b` in the document. */
 const before = (a: HTMLElement, b: HTMLElement) => a !== b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -23,6 +23,8 @@ export interface AlignedItem {
   anchors: string[];
   /** What sort of item it is (a target's type, a step's kind): its colour, `--kind-<kind>` in style.css. */
   kind: string;
+  /** The number as the paper prints it, underlined where it stands in the item's passages. */
+  printed?: string;
   /** Remarks about the item, such as "main claim", shown as badges on its card. */
   flags?: AlignedFlag[];
   /** The card's inner HTML. */
@@ -92,6 +94,8 @@ export class AlignedView {
   private ends = new Map<string, number>();
   /** The chips in reading order, with their items. Passages of a collapsed section share the chip at its heading. */
   private chips: { el: HTMLElement; at: HTMLElement; ids: string[] }[] = [];
+  /** The items each underlined value belongs to. */
+  private values = new Map<HTMLElement, string[]>();
   /** Ends the page-wide key listener. */
   private keys = new AbortController();
 
@@ -120,6 +124,7 @@ export class AlignedView {
     this.svg = root.querySelector(".al-lines")!;
     this.readingOrder();
     this.markRefs();
+    this.markValues();
     this.showMarks();
     this.bind();
     this.showActive();
@@ -215,6 +220,37 @@ export class AlignedView {
         el.dataset.kind = kind;
         this.kinds.set(el, kind);
       }
+    }
+  }
+
+  /** Underline each printed value in its item's passages (for a figure or table, its caption and cells), if it is
+   *  certain which number is meant. */
+  private markValues() {
+    const cuts = new Map<HTMLElement, { start: number; end: number; ids: string[] }[]>();
+    for (const i of this.o.items) {
+      if (!i.printed) continue;
+      const texts = [...new Set(i.anchors.flatMap((a) => this.els(a)).flatMap((e) => (e.matches(".sent") ? [e] : [...e.querySelectorAll<HTMLElement>(".sent, td, th")])))];
+      const hit = findPrinted(texts.map((e) => e.textContent ?? ""), i.printed);
+      if (!hit) continue;
+      const list = cuts.get(texts[hit.index]) ?? [];
+      cuts.set(texts[hit.index], list);
+      const same = list.find((c) => c.start === hit.start && c.end === hit.end);
+      if (same) same.ids.push(i.id);
+      else if (!list.some((c) => c.start < hit.end && hit.start < c.end)) list.push({ start: hit.start, end: hit.end, ids: [i.id] });
+    }
+    for (const [el, list] of cuts) {
+      const text = el.textContent ?? "";
+      let at = 0;
+      const parts: (string | HTMLElement)[] = [];
+      for (const c of list.sort((a, b) => a.start - b.start)) {
+        const val = document.createElement("span");
+        val.className = "al-val";
+        val.textContent = text.slice(c.start, c.end);
+        this.values.set(val, c.ids);
+        parts.push(text.slice(at, c.start), val);
+        at = c.end;
+      }
+      el.replaceChildren(...parts, text.slice(at));
     }
   }
 
@@ -361,6 +397,10 @@ export class AlignedView {
       light(id, "hot");
     }
     if (this.active) light(this.active, "cur");
+    for (const [val, ids] of this.values) {
+      val.classList.toggle("hot", ids.some((id) => this.hotIds.includes(id)));
+      val.classList.toggle("cur", !!this.active && ids.includes(this.active));
+    }
     this.labelChips();
     this.drawLines();
   }
