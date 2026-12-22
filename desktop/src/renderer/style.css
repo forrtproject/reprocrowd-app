@@ -653,7 +653,7 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-text .al-val.hot { background: var(--panel); border-radius: 2px; box-shadow: 0 0 0 1px var(--kind); }
 .al-text .al-val.cur { background: var(--kind); color: var(--panel); border-radius: 2px; box-shadow: 0 0 0 2px var(--kind); }
 .al-text span.sent.ref-off { text-decoration: underline dotted; text-decoration-color: var(--muted); text-underline-offset: 3px; }
-.al-text p.ref, .al-text figure.ref, .al-text h2.ref, .al-text h3.ref, .al-text h4.ref, .al-text h5.ref { box-shadow: -8px 0 0 -5px var(--kind); }
+.al-text p.ref, .al-text h2.ref, .al-text h3.ref, .al-text h4.ref, .al-text h5.ref { box-shadow: -8px 0 0 -5px var(--kind); }
 .al-text figure.ref { border-left-color: var(--kind); }
 .al-text .marked { background: #fde68a; color: #2b2430; }
 .al-text .flash { animation: al-flash 1.2s ease-out; }
