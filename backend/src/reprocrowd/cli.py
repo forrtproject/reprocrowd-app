@@ -597,6 +597,59 @@ def main_claims_restore(pkg: str, claim: str):
     out(call("POST", f"/packages/{pkg}/main-claims/items/{claim}/restore"))
 
 
+sts = typer.Typer(help="How well the paper specifies each analysis step. A setting is a decision that can change a number: unambiguous (the paper "
+                       "states it), unspecified, or assumed (somebody chose a value).", no_args_is_help=True)
+app.add_typer(sts, name="step-settings")
+
+
+@sts.command("show")
+def step_settings_show(pkg: str):
+    """The settings of each step, and what the current code assumes."""
+    out(call("GET", f"/packages/{pkg}/step-settings"))
+
+
+@sts.command("find")
+def step_settings_find(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                       model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Ask a model, with the paper's results hidden from it. Keeps what you decided."""
+    out(call("POST", f"/packages/{pkg}/step-settings", {"llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+
+
+@sts.command("add")
+def step_settings_add(pkg: str, question: str, step: list[str] = typer.Option(..., help="A01, repeatable"), aspect: str = typer.Option("other", help="what it is about"),
+                      value: Optional[str] = typer.Option(None, help="the value to use"), option: list[str] = typer.Option([], help="a plausible choice, repeatable"),
+                      target: list[str] = typer.Option([], help="a target it can change, repeatable"),
+                      detail: Optional[str] = typer.Option(None, help="what the paper leaves open")):
+    """Add a decision that the paper leaves open."""
+    out(call("POST", f"/packages/{pkg}/step-settings/items", {"actions": step, "aspect": aspect, "question": question, "options": option, "targets": target,
+                                                              "value": value, "detail": detail}))
+
+
+@sts.command("choose")
+def step_settings_choose(pkg: str, id: str, value: Optional[str] = typer.Argument(None, help="leave out to take the choice back")):
+    """Say which value to use for a setting that the paper leaves open."""
+    out(call("PATCH", f"/packages/{pkg}/step-settings/items/{id}", {"value": value}))
+
+
+@sts.command("quote")
+def step_settings_quote(pkg: str, id: str, passage: str = typer.Argument(..., help="the id of the passage, such as sec3.p2.s1"), quote: str = typer.Argument(..., help="its words that settle it"),
+                        extraction: str = typer.Option("ex-jats", help="the extraction the passage is in"), value: Optional[str] = typer.Option(None, help="what the paper states")):
+    """The paper does state it: give the words."""
+    out(call("PATCH", f"/packages/{pkg}/step-settings/items/{id}", {"stated": {"ref": {"extraction": extraction, "id": passage}, "quote": quote}, "value": value}))
+
+
+@sts.command("remove")
+def step_settings_remove(pkg: str, id: str):
+    """This isn't a setting of the analysis. A new search leaves it out too."""
+    out(call("PATCH", f"/packages/{pkg}/step-settings/items/{id}", {"removed": True}))
+
+
+@sts.command("reset")
+def step_settings_reset(pkg: str, id: str):
+    """Forget what you changed in a setting."""
+    out(call("DELETE", f"/packages/{pkg}/step-settings/items/{id}/review"))
+
+
 # ---------- script ----------
 
 sc = typer.Typer(help="Master-script templates.", no_args_is_help=True)
