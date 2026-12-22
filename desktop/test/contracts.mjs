@@ -234,6 +234,28 @@ assert.ok(!adviceHtml({ target: 'T001', judgement: 'looks_same', differences: []
   assert.deepEqual(decisionOf(same, button('same', 'unsure', '0')), { action: 'same', members: ['T005', 'T007'] });
   assert.deepEqual(decisionOf(same, button('unseparate', null, '', { key: 'T001', other: 'T008' })), { action: 'undo', members: ['T001', 'T008'] });
 }
+// Main claims: no support is said, support through a same-result link is marked, the paper's words are escaped, and what people type is checked.
+{
+  const { claimsSummary, mainClaimsHtml, claimItems, claimFlags, readClaim, passagesText } = await load('src/renderer/repro/main-claims.ts');
+  const at = (id, extraction = 'e') => ({ extraction, id, text: `<i>${id}</i>`, place: 'Abstract' });
+  const est = (key, more = {}) => ({ key, target: key.slice(0, 4), printed: '-0.6', description: `About ${key}`, place: 'Results', ...more });
+  const claim = (id, quotes, more = {}) => ({ id, quotes, direct: [], context: [], not_extracted: [], by_person: false, corrected: false, ...more });
+  const r = { claims: [claim('F1', [at('s1'), at('s9', 'other')], { direct: [est('T001'), est('T006[3,1]', { through: 'T001' })] }), claim('F2', [at('s2')]),
+      claim('P1', [at('s3')], { by_person: true, corrected: true, not_extracted: [at('tab2')] })],
+    removed: [{ id: 'R1', quotes: [at('s4')] }], stale: true, changed_targets: ['T009'], search: { call: 'c', model: 'm', recipe: 'r', found_at: '' } };
+  assert.equal(claimsSummary(r), '3 claims · 2 without a supporting target');
+  assert.equal(claimsSummary({ ...r, claims: [], removed: [] }), 'The model found none');
+  const html = mainClaimsHtml(r, true, false);
+  for (const part of ['&lt;i&gt;s1', 'via T001', 'No number in the paper was found', "isn't a target yet", '1 target new or changed since the search', 'data-claim="R1"']) assert.ok(html.includes(part), part);
+  assert.ok(!html.includes('<i>') && html.match(/No number in the paper was found/g).length === 1);
+  assert.deepEqual(claimItems(r, 'e').map((i) => [i.id, i.kind, i.anchors]), [['Claim 1', 'claim', ['s1']], ['Claim 2', 'claim', ['s2']], ['Claim 3', 'claim', ['s3']]]);
+  assert.deepEqual(['T001', 'T006', 'T002'].map((t) => claimFlags(r, t).map((f) => f.label)), [['main claim'], ['main claim, via T001'], []]);
+  assert.deepEqual(claimFlags(undefined, 'T001'), []);
+  const form = { quotes: 's1, other#s9', direct: 't001 T006[3, 1]', context: '', not_extracted: 'tab2' };
+  assert.deepEqual(readClaim(form, 'e'), { problem: '', body: { quotes: [{ extraction: 'e', id: 's1' }, { extraction: 'other', id: 's9' }], direct: ['T001', 'T006[3,1]'], context: [], not_extracted: [{ extraction: 'e', id: 'tab2' }] } });
+  assert.equal(passagesText(readClaim(form, 'e').body.quotes, 'e'), form.quotes);
+  for (const bad of [{ quotes: ' ' }, { direct: 'T1' }, { direct: 'T006[3,1]#1' }, { context: 'T001' }]) assert.ok(readClaim({ ...form, ...bad }, 'e').problem);
+}
 const { parseTableRows, parseOptions, shownHtml } = await load('src/renderer/repro/curation.ts');
 // A run says what its call was shown and what was left out why; runs from before this was recorded say nothing.
 assert.equal(shownHtml(undefined), '');

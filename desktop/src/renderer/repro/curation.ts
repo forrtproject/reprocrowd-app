@@ -4,20 +4,21 @@
 // sentences there leads to new items), and Table, manual items first, then one group per LLM run.
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
-import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile } from "../types";
+import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile } from "../types";
 import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
 import { findingPaths, findingTitle, roleBadge, sharedLevels } from "./findings";
 import { printedOf } from "./passages";
 import { alsoHtml, decisionOf, parseKeys, sameResultsHtml } from "./same-results";
+import { claimFlags, claimItems, claimName, mainClaimsHtml, passagesText, readClaim, type ClaimForm } from "./main-claims";
 import { noFilter } from "./filter";
 import { flagsOf, formBody, formProblem, settingsHtml, type SettingForm, type Settled } from "./step-settings";
 import type { Step, Wizard } from "./wizard";
 
 type Kind = "targets" | "actions";
 const NOUN = { targets: "target", actions: "step" } as const;
-const KINDS: Record<Kind, string[]> = { targets: ["number", "categorical", "table", "figure"], actions: ["analysis", "transform"] };
+const KINDS: Record<Kind, string[]> = { targets: ["claim", "number", "categorical", "table", "figure"], actions: ["analysis", "transform"] };
 
 interface Row {
   value: Item;
@@ -36,6 +37,9 @@ export class CurationStep implements Step {
   /** Which of the targets' numbers report the same result (targets only). */
   private same?: SameResults;
   private sameOpen = false;
+  /** The paper's main claims (targets only), and whether their list is unfolded. */
+  private claims?: MainClaims;
+  private claimsOpen = false;
   /** How well the paper specifies the steps (plan only), and how its list is shown. */
   private settings?: StepSettings;
   private settingsOpen = false;
@@ -75,12 +79,14 @@ export class CurationStep implements Step {
   /** The raw file (runs, entries, edit overlays) and the canonical effective items, disabled ones included. */
   private async refresh() {
     const P = `/${this.kind}`;
-    const [file, items, same, settings] = await Promise.all([
+    const [file, items, same, claims, settings] = await Promise.all([
       pkg.get<CurationFile<Item>>(P, { view: "raw" }), pkg.get<{ item: Item }[]>(P, { include_disabled: true }),
       this.kind === "targets" ? pkg.get<SameResults>("/same-results").catch((e) => void showError("Reading which numbers report the same result", e)) : undefined,
+      this.kind === "targets" ? pkg.get<MainClaims>("/main-claims").catch((e) => void showError("Reading the main claims", e)) : undefined,
       this.kind === "actions" && !this.w.originalCode ? pkg.get<StepSettings>("/step-settings").catch((e) => void showError("Reading how well the paper specifies the steps", e)) : undefined,
     ]);
     this.same = same ?? undefined;
+    this.claims = claims ?? undefined;
     this.settings = settings ?? undefined;
     this.file = file;
     this.effective = new Map(items.map((x) => [x.item.id, x.item]));
@@ -279,6 +285,7 @@ export class CurationStep implements Step {
         ${view === "reader" ? `<div class="al-legend" role="group" aria-label="Show or hide ${NOUN[this.kind]}s by kind"></div>` : ""}</div>
       <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those. Click a card, or step through them with Prev/Next or the j and k keys, to line it up with its passage.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
+      ${this.claims && (enabled || this.claims.claims.length) ? mainClaimsHtml(this.claims, this.claimsOpen, this.w.running.has("main-claims")) : ""}
       ${this.same ? sameResultsHtml(this.same, this.sameOpen, this.w.running.has("same-results")) : ""}
       ${this.settings ? this.settingsList() : ""}
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
@@ -287,11 +294,19 @@ export class CurationStep implements Step {
     </div>`;
     body.querySelector("#rp-add")!.addEventListener("click", () => this.addDialog());
     body.querySelector("#rp-llm")!.addEventListener("click", () => this.generateDialog());
-    const same = body.querySelector<HTMLDetailsElement>(".same-results");
+    const same = body.querySelector<HTMLDetailsElement>(".same-results:not(.main-claims)");
     same?.addEventListener("toggle", () => (this.sameOpen = same.open));
     same?.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-sr]");
       if (b) void this.sameAction(b);
+    });
+    const claims = body.querySelector<HTMLDetailsElement>(".main-claims");
+    claims?.addEventListener("toggle", (e) => {
+      if (e.target === claims) this.claimsOpen = claims.open;
+    });
+    claims?.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-mc]");
+      if (b) void this.claimAction(b.dataset.mc!, b.closest<HTMLElement>("[data-claim]")?.dataset.claim);
     });
     body.querySelector("#rp-view")!.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-view]");
@@ -463,6 +478,97 @@ export class CurationStep implements Step {
     if (body) await decide({ same: "Linking the numbers", different: "Separating the numbers", undo: "Undoing" }[body.action], body);
   }
 
+  // ---------- main claims ----------
+
+  /** A button in the list of main claims or on a claim's card. */
+  private async claimAction(act: string, id?: string) {
+    const path = `/main-claims/items/${encodeURIComponent(id ?? "")}`;
+    if (act === "find") {
+      const st = this.state;
+      const profile = this.profiles.find((p) => p.name === st.llmProfile) ?? this.profiles.find((p) => p.default) ?? this.profiles[0];
+      if (!profile) return showError("Finding main claims", new Error("No LLM profile is configured. Add one with the LLM button."));
+      const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
+      if (!await confirmDialog("Find main claims", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the paper's text and tables and the targets.</p>
+        <p class="hint">Replaces what the last search found. What you added, corrected or removed stays.</p>`, "Search")) return;
+      this.claimsOpen = true;
+      return void this.w.busy("main-claims", "Finding main claims", () => pkg.post("/main-claims", { llm_profile: profile.name, llm_model: model }));
+    }
+    if (act === "add") return this.claimDialog();
+    const claim = this.claims?.claims.find((c) => c.id === id);
+    if (act === "edit" && claim) return this.claimDialog(claim);
+    if (act === "restore") return void this.w.busy("main-claim", "Restoring the claim", () => pkg.post(`${path}/restore`));
+    if (act === "remove" && claim) {
+      const own = claim.by_person && !claim.corrected;
+      if (own && !await confirmDialog("Delete claim", "<p>Delete this claim, which you added by hand?</p>", "Delete", true)) return;
+      return void this.w.busy("main-claim", "Removing the claim", () => pkg.post(`${path}/remove`));
+    }
+  }
+
+  /** Correct a claim or add one. Sentences marked in the text are offered as its quotes. */
+  private claimDialog(c?: MainClaim) {
+    const main = this.w.app.jats() ?? "";
+    const marked = [...this.marked];
+    const keys = (of: "direct" | "context") => (c?.[of] ?? []).filter((e) => !e.through).map((e) => e.key).join(", ");
+    const field = (name: keyof ClaimForm, label: string, value: string, placeholder: string) => `<label>${label} <textarea name="${name}" rows="2" spellcheck="false" placeholder="${placeholder}">${esc(value)}</textarea></label>`;
+    const dlg = modal("dlg-setting", `<form method="dialog"><h3>${c ? "Edit claim" : "Add a main claim"}</h3>
+      ${field("quotes", "Sentences that state it", c ? passagesText(c.quotes, main) : marked.join(", "), "sec1.p1.s3")}
+      ${c && marked.length ? `<button type="button" data-use="marked">Use the ${marked.length === 1 ? "marked sentence" : `${marked.length} marked sentences`}</button>` : ""}
+      <p class="small muted" data-shows></p>
+      ${field("direct", "Numbers that directly support it", keys("direct"), "T001, T006[3,1]")}
+      ${field("context", "Related results", keys("context"), "T002")}
+      ${field("not_extracted", "Where the paper gives a number for it that isn't a target", passagesText(c?.not_extracted ?? [], main), "sec3.p2.s1, tab2")}
+      <p class="hint">To quote a sentence, mark it in the text before opening this. Leave the numbers empty if none supports the claim. For a table cell, give the table's ID with row and column, counted from 0: <code>T006[3,1]</code>.</p>
+      <p class="warn-inline" role="alert"></p>
+      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save</button></menu></form>`);
+    const form = dlg.querySelector("form")!;
+    const ok = form.querySelector<HTMLButtonElement>("button.primary")!;
+    const note = form.querySelector<HTMLElement>("[role=alert]")!;
+    const read = () => readClaim(Object.fromEntries(new FormData(form)) as unknown as ClaimForm, main);
+    const update = () => {
+      const { problem, body } = read();
+      const text = refText(this.doc, body.quotes.filter((q) => q.extraction === main).map((q) => q.id));
+      form.querySelector("[data-shows]")!.textContent = text && `“${trunc(text, 400)}”`;
+      ok.setAttribute("aria-disabled", String(!!problem));
+      if (note.textContent !== problem) note.textContent = "";
+    };
+    form.addEventListener("input", update);
+    form.querySelector("[data-use]")?.addEventListener("click", () => {
+      form.querySelector<HTMLTextAreaElement>("[name=quotes]")!.value = marked.join(", ");
+      update();
+    });
+    update();
+    ok.addEventListener("click", async (e) => {
+      e.preventDefault(); // it closes once saved, so a refused sentence doesn't lose what was typed
+      const { problem, body } = read();
+      note.textContent = problem;
+      if (problem || ok.getAttribute("aria-busy") === "true") return;
+      ok.setAttribute("aria-busy", "true");
+      try {
+        await (c ? pkg.put(`/main-claims/items/${encodeURIComponent(c.id)}`, body) : pkg.post("/main-claims/items", body));
+      } catch (err) {
+        if (!(err instanceof ApiError) || !["not_found", "request_invalid"].includes(err.code ?? "")) return showError("Saving the claim", err);
+        note.textContent = err.message;
+        return;
+      } finally {
+        ok.removeAttribute("aria-busy");
+      }
+      dlg.close();
+      this.claimsOpen = true;
+      await this.refresh();
+      this.w.draw();
+    });
+  }
+
+  /** Open the list at the claims that a target supports. */
+  private showClaims(target: string) {
+    this.claimsOpen = true;
+    this.w.draw();
+    const c = this.claims?.claims.find((x) => x.direct.some((e) => e.target === target));
+    const el = c && document.querySelector<HTMLElement>(`.main-claims [data-claim="${CSS.escape(c.id)}"]`);
+    el?.scrollIntoView({ block: "center" });
+    el?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+  }
+
   // ---------- reader view ----------
 
   private allRows(): Row[] {
@@ -512,10 +618,11 @@ export class CurationStep implements Step {
       kind: this.kindOf(r.value),
       printed: this.kind === "targets" && (r.value as Target).type === "number" ? printedOf(r.value as Target) : undefined,
       html: this.cardHtml(r),
-      flags: this.kind === "actions" ? flagsOf(this.settings, r.value.id) : undefined,
+      flags: this.kind === "actions" ? flagsOf(this.settings, r.value.id) : claimFlags(this.claims, r.value.id),
       unused: !!(r.entry?.disabled || r.run?.disabled),
       label: [r.value.id, this.kindOf(r.value), (r.value as Target).role?.replaceAll("_", " "), r.entry?.disabled || r.run?.disabled ? "not used" : ""].filter(Boolean).join(", "),
     }));
+    items.push(...claimItems(this.claims, jats));
     const noun = NOUN[this.kind];
     // The card list's Prev/Next bar sticks just below the step's sticky header, whose height changes when it wraps.
     const head = host.closest(".cur-reader")?.querySelector<HTMLElement>(":scope > .card-head");
@@ -542,6 +649,7 @@ export class CurationStep implements Step {
       onMark: () => {},
       barHtml: (n) => `<span><b>${n}</b> marked</span><span class="spacer"></span>
         <button data-act="add" class="primary">+ Add ${noun} from the marked text…</button>
+        ${this.claims ? `<button data-act="claim">+ Main claim…</button>` : ""}
         <button data-act="generate" class="llm-action" ${this.w.running.has(`llm-${this.kind}`) ? `disabled aria-busy="true"` : ""}>${this.w.running.has(`llm-${this.kind}`) ? "Generating…" : `Generate ${noun}s from the marked text…`}</button>
         <button data-act="clear">Clear marks</button>`,
       onBar: (act) => {
@@ -551,6 +659,7 @@ export class CurationStep implements Step {
         }
         const ids = [...this.marked];
         if (act === "add") this.addDialog(ids);
+        if (act === "claim") this.claimDialog();
         if (act === "generate") this.generateDialog({ sections: [], items: ids });
       },
       onCard: (id, act, el) => this.cardAction(id, act, el),
@@ -558,6 +667,8 @@ export class CurationStep implements Step {
   }
 
   private async cardAction(id: string, act: string, el: HTMLElement) {
+    const claim = this.claims?.claims.find((_, i) => claimName(i) === id);
+    if (claim) return this.claimAction(act, claim.id);
     const r = this.find(id);
     if (!r) return;
     const P = `/${this.kind}`;
@@ -568,6 +679,7 @@ export class CurationStep implements Step {
       return void this.w.busy("edit", `${use ? "Using" : "Leaving out"} ${id}`, () => pkg.patch(`${P}/${encodeURIComponent(id)}`, body));
     }
     if (act === "edit") return this.editDialog(r);
+    if (act === "claims") return this.showClaims(id);
     if (act === "settings") return this.showSettings(id);
     if (act === "restore") return void this.w.busy("edit", `Restoring ${id}`, () => pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
     if (act === "remove") return this.remove(id);

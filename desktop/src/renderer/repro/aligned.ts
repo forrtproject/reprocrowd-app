@@ -368,7 +368,8 @@ export class AlignedView {
       for (const a of i.anchors) to.set(a, [...(to.get(a) ?? []), i.kind]);
     }
     for (const id of new Set([...used.keys(), ...unused.keys()])) {
-      const kind = commonest(used.get(id) ?? unused.get(id)!);
+      const at = used.get(id) ?? unused.get(id)!;
+      const kind = at.includes("claim") ? "claim" : commonest(at); // a main claim stands out among the numbers in its sentence
       for (const el of this.els(id)) {
         el.classList.add(used.has(id) ? "ref" : "ref-off");
         el.dataset.kind = kind;

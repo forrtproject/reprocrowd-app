@@ -908,6 +908,16 @@ export interface SameResults {
   linked: LinkedGroup[]; unsure: LinkedGroup[]; separated: [string, string][]; stale: boolean; changed_targets: string[]; numbers: number;
   search?: { call: string; model: string; recipe: string; found_at: string } | null;
 }
+/** A passage that a main claim quotes, and where it is. */
+export interface ClaimPassage extends Ref { text: string; place: string }
+/** A target or table cell behind a main claim. `through`: the claim names that number, and this one is linked as the same result. */
+export interface ClaimEstimate { key: string; target: string; row?: number | null; col?: number | null; printed: string; description: string; place: string; through?: string | null }
+export interface MainClaim { id: string; quotes: ClaimPassage[]; direct: ClaimEstimate[]; context: ClaimEstimate[]; not_extracted: ClaimPassage[]; by_person: boolean; corrected: boolean }
+/** The paper's main claims. No comparison depends on them. */
+export interface MainClaims {
+  claims: MainClaim[]; removed: { id: string; quotes: ClaimPassage[] }[]; stale: boolean; changed_targets: string[];
+  search?: { call: string; model: string; recipe: string; found_at: string } | null;
+}
 export type SettingLabel = "unspecified" | "assumed" | "unambiguous";
 export type SettingAspect = "sample" | "missing_data" | "coding" | "groups" | "measure" | "test" | "interval" | "model" | "multiple_testing" | "other";
 /** An `# ASSUMPTION:` comment in the current code. */
