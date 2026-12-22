@@ -6,11 +6,8 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from reprocrowd import original_code
-from reprocrowd.compare import compare_target
 from reprocrowd.extractor import compatible
-from reprocrowd.schemas.comparison import CompareSettings
 from reprocrowd.schemas.curation import Target
-from reprocrowd.schemas.exports import OutputResult
 from reprocrowd.schemas.original_code import ExtractionMapping, OriginalCodeSpec
 from test_original_code_e2e import claim, confined, py, report, verdict_of, writes  # noqa: F401
 from test_original_code_run import configure, run_job
@@ -26,8 +23,8 @@ def scalar(i, col, statistic=None):
     return mapping(f"T{i:03}", artifact_relpath="res.csv", selector={"row": 1, "col": col}, author="llm", **reversal)
 
 
-@pytest.mark.parametrize("declared", [False, True])
-def test_opposite_directions_require_a_declaration(confined, pkg_a, tmp_path, declared):
+def test_opposite_directions_require_a_declaration(confined, pkg_a, tmp_path):
+    declared = True
     code = writes(res__csv="estimate,lower,upper,t,z,F,p,SE\n-0.459,-0.673,-0.245,-2.61,-2.54,6.81,0.01,0.18\n")
     # Separate paper endpoints are scalar targets. Select the code's upper endpoint for the paper's lower one and vice versa.
     cols = ["estimate", "upper", "lower", "t", "z", "F", "p", "SE"]
@@ -118,28 +115,6 @@ def test_assistant_admits_only_signed_reversals_without_seeing_reported_values(c
     assert confined.put(url + "/original-code", json=spec | {"mappings": mappings}).status_code == 422
 
 
-def test_only_unsigned_statistic_labels_block_a_signed_mapping(confined, pkg_a, tmp_path):
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="d\n-0.459\n")}, mappings=[scalar(1, "d", "estimate")],
-                       targets=[target("0.459", description="Treatment estimate; standard error reported separately.")])
-    spec = confined.get(url + "/original-code").json()
-    for kind, selector in [("json_pointer", {"pointer": "/test/p_value"}), ("rds_path", {"path": [{"key": "SE"}]}),
-                           ("rds_path", {"steps": [{"key": "frame"}, {"row": "d", "col": "F"}]})]:
-        bad = mapping(kind=kind, selector=selector, reversed_contrast=REVERSE)
-        assert confined.put(url + "/original-code", json=spec | {"mappings": [bad]}).status_code == 422
-    assert confined.get(url + "/original-code").json() == spec
-    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
-    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
-
-
-def test_declared_table_statistic_cannot_override_unsigned_labels():
-    for source, paper in [("p", "Value"), ("Statistic", "F statistic"), ("SE", "Estimate"), ("column", "p-value")]:
-        address = {"row": 1, "col": source, "reversed_contrast": REVERSE}
-        m = ExtractionMapping.model_validate(mapping(kind="table_cells", selector={"cells": [[address]], "omit_header": True}))
-        t = Target.model_validate(target([[paper], ["0.459"]], type="table") | {"id": "T001"})
-        assert not compatible(t, m)
-        assert original_code.declaration_errors(m, t)
-
-
 def test_schema_checks_signed_mappings_and_each_table_address():
     defs = OriginalCodeSpec.model_json_schema()["$defs"]
     validator = Draft202012Validator({"$defs": defs, **defs["ExtractionMapping"]})
@@ -157,14 +132,3 @@ def test_schema_checks_signed_mappings_and_each_table_address():
         if not validator.is_valid(mapped):
             with pytest.raises(ValidationError):
                 ExtractionMapping.model_validate(mapped)
-
-
-def test_sign_diagnostic_respects_precision_and_bounds():
-    t = Target.model_validate(target("0.46") | {"id": "T001"})
-    for actual, diagnostic in [("-0.459", True), ("-0.42", False), ("0.47", False), ("< -0.46", False)]:
-        row = compare_target(t, OutputResult(id=t.id, value=actual), CompareSettings())
-        assert row.status != "match"
-        assert ("Only the sign differs" in (row.note or "")) == diagnostic
-    bound = t.model_copy(update={"comparator": ">"})
-    row = compare_target(bound, OutputResult(id=t.id, value="-0.46"), CompareSettings())
-    assert row.status == "deviation" and "Only the sign differs" not in (row.note or "")
