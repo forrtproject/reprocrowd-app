@@ -4,6 +4,7 @@ import zipfile
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from test_api import problem
 from test_jobs import wait
 from test_run import REF, package_with_targets
@@ -193,6 +194,8 @@ def test_a_leak_in_the_prompt_is_refused_and_unblinded_runs_are_recorded(client,
     package_with_targets(client, pkg)
     err = problem(client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe", "instructions": "Aim for 512.4 ms."}), 409, "blinding_leak")
     assert err["leaks"][0]["where"] == "prompt" and err["leaks"][0]["target"] == "T003"
+    compact = {"type": "codegen", "profile": "probe", "instructions": "95% CI [512.4,530.1]"}
+    assert problem(client.post(P(pkg) + "/jobs", json=compact), 409, "blinding_leak")["leaks"][0]["target"] == "T003"
     job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe", "blind": False,
                                                                 "instructions": "Aim for 512.4 ms."}).json()["id"])
     assert job["request"]["blind"] == "not_blinded"
@@ -291,6 +294,26 @@ def test_values_are_matched_as_printed_numbers():
     compound = blinding.withheld_values([Target(id="T005", type="table", description="t",
                                                 expected=[["G", "M (SD)"], ["A (n = 123)", "512.4 (12.3)"]], refs=ref)])
     assert {v.printed for v in compound if v.distinctive} == {"123", "512.4", "12.3"}
+
+
+@pytest.mark.parametrize("text,numbers", [
+    ("[2.31,0.5]", "2.31 0.5"), ("T001,2.31,.04", "2.31 .04"), ("c(1,2.31)", "2.31"), ("[−0.09,0.16]", "0.09 0.16"),
+    ("1.2e-3,4.5", "1.2e-3 4.5"),
+    ("1,234.5,0.3 1,234,567.8", "1234.5 0.3 1234567.8"),  # thousands
+    ("Smith 2012,196.2,8,467.4,90.1", "196.2 467.4 90.1"),  # columns, not 8,467.4
+    ("1,234 F(2,145) 512,530", "1234 2145 512530"),  # ambiguous: read as thousands
+    ("12,34 T001,512", ""), ("R 4.2.1,0.5.2 v4.2.1", ""),
+])
+def test_commas_beside_decimals_separate_values(text, numbers):
+    assert [d for *_, d in blinding.numbers_in(text)] == [Decimal(n) for n in numbers.split()]
+
+
+def test_each_number_of_an_interval_without_a_space_is_withheld():
+    t = Target(id="T001", type="table", description="t", expected=[["G", "b [CI]"], ["A", "0.52 [0.123,0.456]"]],
+               refs=[{"extraction": "ex", "id": "sec1.p1.s1"}])
+    values = blinding.withheld_values([t])
+    assert {v.printed for v in values} == {"0.52", "0.123", "0.456"}
+    assert blinding.Redactor(values)("b = 0.52, CI [0.123,0.456]") == "b = [withheld], CI [[withheld],[withheld]]"
 
 
 def test_trailing_zeros_are_formatting_not_digits():
