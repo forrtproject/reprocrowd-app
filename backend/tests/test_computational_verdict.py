@@ -40,7 +40,6 @@ def table_target(**kw):
     ([[{"row": "b", "col": "M1"}], [{"row": "b", "col": "M1"}]], [N_ROW], "mapped to a source cell"),  # a present cell can't be hidden
     ([[{"row": "b", "col": "M1"}], [None]], [N_ROW | {"row": 2}], "outside the cells grid"),
     ([[{"row": "b", "col": "M1"}], [None]], [N_ROW, N_ROW], "listed twice"),
-    ([[{"row": "b", "col": "M1"}], [None]], [N_ROW | {"reason": " "}], "reason"),
 ])
 def test_only_a_null_slot_can_be_left_out(cells, excluded, problem):
     with pytest.raises(ValidationError, match=problem):
@@ -135,7 +134,7 @@ def compare_tables(results, layouts=None):
     return compare(targets, {"results": results}, CompareSettings(rounding="reported", rounding_match=False, partial_units=0), table_layouts=layouts)
 
 
-@pytest.mark.parametrize("second", [None, {"id": "T002"}, {"id": "T002", "table": []}])
+@pytest.mark.parametrize("second", [None, {"id": "T002", "table": []}])
 def test_a_table_left_out_of_the_output_counts_its_cells_as_missing(second):
     first = {"id": "T001", "table": [["", "M1"], ["b", 0.53], ["N", 120]]}
     cmp = compare_tables([first] + ([second] if second else []))

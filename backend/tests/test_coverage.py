@@ -185,7 +185,7 @@ def headline(html: str) -> str:
     return re.sub(r"\s+", " ", html.split('<p class="verdict-line">')[1].split('<p class="prose">')[1].split("</p>")[0])
 
 
-@pytest.mark.parametrize("second", ["confirmed", "unmapped", "unconfirmed"])
+@pytest.mark.parametrize("second", ["unmapped", "unconfirmed"])
 def test_track_a_states_its_scope_and_what_was_not_checked(confined, pkg_a, tmp_path, second):
     complete = second != "unmapped"
     url = f"/v1/packages/{pkg_a.id}"

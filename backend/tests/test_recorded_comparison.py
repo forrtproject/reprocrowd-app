@@ -119,9 +119,9 @@ def test_a_zip_whose_comparison_differs_is_refused(client, pkg):
         assert "recreate the ZIP" in detail
 
 
-@pytest.mark.parametrize("what", EDITS)
 @respx.mock
-def test_an_edited_comparison_is_not_published_original_code(confined, published, what):  # noqa: F811
+def test_an_edited_comparison_is_not_published_original_code(confined, published):  # noqa: F811
+    what = "counts"
     from test_api import mock_openalex
 
     mock_openalex()

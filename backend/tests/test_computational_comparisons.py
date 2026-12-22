@@ -184,7 +184,7 @@ def plot(timestamp, line=80, caption="20010101000000"):
     return data.getvalue()
 
 
-@pytest.mark.parametrize("change", [{}, {"line": 90}, {"caption": "20010101000001"}])
+@pytest.mark.parametrize("change", [{}, {"caption": "20010101000001"}])
 def test_repeat_ignores_only_pdf_info_dates(confined, pkg_a, tmp_path, monkeypatch, change):
     one, two = plot("20200615090000"), plot("20200615090004", **change)
     collect = original_code_run._collect

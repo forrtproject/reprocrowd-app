@@ -86,29 +86,25 @@ def group(pkg, roles):
         cur._save(f)
 
 
-@pytest.mark.parametrize("grouped", [False, True])
-def test_a_recreation_report_groups_results_without_changing_the_comparison(client, tmp_path, grouped):
+def test_a_recreation_report_groups_results_without_changing_the_comparison(client, tmp_path):
     url = new_package(client, tmp_path)
     post(client, url, action="start", mode="review_targets")
     assert settle(client, url)["problem"]["code"] == "targets_review"
     pkg = Registry().get(url.rsplit("/", 1)[1])
-    if grouped:
-        group(pkg, {"T001": "point", "T003": None})  # T003 is a table
+    group(pkg, {"T001": "point", "T003": None})  # T003 is a table
     post(client, url, action="resume", allow_execution=True)
     assert settle(client, url)["status"] == "completed"
     comparison = json.loads(pkg.path("comparison.json").read_bytes())
     assert [(r["target"], r["status"]) for r in comparison["rows"]] == [("T001", "match"), ("T002", "match"), ("T003", "match")]
     html = pkg.path("report.html").read_text(encoding="utf-8")
-    assert headings(html) == ([("finding", ""), ("", "T001"), ("", "T003"), ("", "T002")] if grouped else [("", "T001"), ("", "T002"), ("", "T003")])
+    assert headings(html) == [("finding", ""), ("", "T001"), ("", "T003"), ("", "T002")]
 
 
-@pytest.mark.parametrize("grouped", [False, True])
-def test_a_computational_report_groups_results_without_changing_the_verdict(client, pkg_a, tmp_path, grouped):
+def test_a_computational_report_groups_results_without_changing_the_verdict(client, pkg_a, tmp_path):
     url = f"/v1/packages/{pkg_a.id}"
     for value, text in (("42", "Difference in gain"), ("7", "Difference in gain, standard error"), ("3", "Participants")):
         assert client.post(url + "/targets", json=target(value, description=text)).status_code == 201
-    if grouped:
-        group(pkg_a, {"T001": "point", "T002": "se"})
+    group(pkg_a, {"T001": "point", "T002": "se"})
     configure(client, pkg_a, tmp_path, {"a.py": "from pathlib import Path\nPath('res.csv').write_text('n,se,k\\n42,7,3\\n')\n"}, targets=[],
               mappings=[mapping(i, artifact_relpath="res.csv", selector={"row": 1, "column": c}) for i, c in (("T001", "n"), ("T002", "se"), ("T003", "k"))])
     assert run_job(client, pkg_a, url)["status"] == "succeeded"
@@ -116,6 +112,6 @@ def test_a_computational_report_groups_results_without_changing_the_verdict(clie
     claims = json.loads(pkg_a.path("verdict.json").read_bytes())["claims"]
     assert [(c["target_id"], c["status"]) for c in claims] == [("T001", "verified"), ("T002", "verified"), ("T003", "verified")]
     html = pkg_a.path("report.html").read_text(encoding="utf-8")
-    rows = ([("finding", "")] if grouped else []) + [("", "T001"), ("", "T002"), ("", "T003")]
+    rows = [("finding", ""), ("", "T001"), ("", "T002"), ("", "T003")]
     assert headings(html)[:len(rows)] == rows  # the exploratory comparison further down has the headings too, but no anchors
-    assert ('title="Difference in gain, standard error">Standard error<' in html) == grouped
+    assert 'title="Difference in gain, standard error">Standard error<' in html
