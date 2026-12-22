@@ -53,6 +53,9 @@ class AutomationOptions(BaseModel):
                                                                  "values by finding; null: the default, or the other track's targets whatever their recipe")
     select_passages: bool = Field(default=True, description="ask a model first which passages the extraction of targets and of actions each need; "
                                                             "false: they read the whole document, as they do for a short one")
+    link_same_results: bool = Field(default=True, description="Recreation: link numbers that report the same result")
+    find_step_settings: bool = Field(default=True, description="Recreation: find what the paper leaves open in each step")
+    find_main_claims: bool = Field(default=True, description="Find the paper's main claims and the estimates behind them")
     compare_figures: bool = Field(default=False, description="after the report, ask the LLM profile what differs between each original and reproduced figure. "
                                                              "Advice only, for profiles that take images")
     llm_profile: str | None = None
@@ -62,7 +65,7 @@ class AutomationOptions(BaseModel):
 
 
 class AutomationState(BaseModel):
-    schema_version: Literal["9"] = "9"
+    schema_version: Literal["10"] = "10"
     revision_jobs: list[str] = Field(default_factory=list, description="Recreation: informed editing jobs launched by this pass, in order")
     installed_packages: dict[str, dict[str, str]] = Field(default_factory=dict, description="R and Python package versions installed by this workflow, including after setup")
     mode: Mode
