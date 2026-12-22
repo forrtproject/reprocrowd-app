@@ -889,6 +889,30 @@ def test_a_refused_rebuild_withdraws_the_last_zips(client, pkg, tmp_path, monkey
 
 
 @respx.mock
+def test_zenodo_service(client):
+    search = respx.get(f"{Z}/api/records").mock(return_value=httpx.Response(200, json={"hits": {"hits": [
+        {"id": 5, "doi": "10.5281/zenodo.5", "metadata": {"title": "Computational reproduction of: X", "creators": [{"name": "Doe, Jane"}],
+                                                          "publication_date": "2026-11-01"}, "links": {"self_html": f"{Z}/records/5"}}]}}))
+    recs = client.get("/v1/zenodo/records", params={"doi": "http://dx.doi.org/10.1000/X"}).json()
+    assert recs == [{"id": 5, "doi": "10.5281/zenodo.5", "title": "Computational reproduction of: X", "creators": ["Doe, Jane"],
+                     "published": "2026-11-01", "url": f"{Z}/records/5"}]
+    q = search.calls.last.request.url.params["q"]
+    assert '"10.1000/x"' in q and 'keywords:"ReproCrowd"' in q
+    assert int(search.calls.last.request.url.params["size"]) <= 25  # Zenodo unauthenticated cap
+
+    st = client.get("/v1/zenodo").json()
+    assert st == {"url": Z, "sandbox": False, "token_configured": False, "community": None, "reachable": True, "error": None}
+    respx.get(f"{SB}/api/records").mock(return_value=httpx.Response(503))
+    st = client.get("/v1/zenodo", params={"sandbox": True}).json()
+    assert st["url"] == SB and st["sandbox"] and not st["reachable"] and st["error"] == "HTTP 503"
+
+    respx.get(f"{SB}/api/deposit/depositions").mock(return_value=httpx.Response(200, json=[]))
+    assert client.post("/v1/zenodo:verify-token", json={"zenodo_token": "t", "sandbox": True}).json() == {"ok": True, "url": SB, "sandbox": True}
+    respx.get(f"{Z}/api/deposit/depositions").mock(return_value=httpx.Response(403, json={"message": "no"}))
+    problem(client.post("/v1/zenodo:verify-token", json={"zenodo_token": "t"}), 403, "zenodo_token_invalid")
+
+
+@respx.mock
 def test_work_search_sends_only_the_title_and_year(client):
     seen = []
 
