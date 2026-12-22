@@ -518,6 +518,7 @@ def test_parallel_mapping_prompt_schema_and_per_item_fault_isolation(client, tmp
     assert captured_prompts
     assert "## Mapping object format" in captured_prompts[0]
     assert '"entrypoint": "E01"' in captured_prompts[0] and '"kind": "csv_cell"' in captured_prompts[0]
+    assert 'never "==" or "!="' in captured_prompts[0]
     assert sorted(res.admitted) == ["T001", "T003"]
     assert any("T002" in r for r in res.rejected)
     assert sorted(m.target_id for m in original_code.get_spec(pkg).mappings) == ["T001", "T003"]
