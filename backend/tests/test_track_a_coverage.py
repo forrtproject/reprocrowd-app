@@ -276,6 +276,7 @@ def test_a_console_print_with_fewer_decimals_is_checked_at_its_own_precision(con
     assert claim(v, "T003")["status"] == "failed_verification"  # 0.268 rounds to 0.27
     c = claim(v, "T004")  # 0.27 at the console's own precision
     assert c["status"] == "failed_verification" and "Differs at the precision the output prints" in c["reason"]
+    assert "Off by 1 in the last digit." in c["reason"]  # said, though a verdict never counts it as partial
     assert (claim(v, "T005")["status"], claim(v, "T005")["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")  # 0.05 vs < 0.05
     assert v["package_status"] == "partial_reproduction"
 

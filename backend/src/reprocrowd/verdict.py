@@ -21,11 +21,11 @@ from .curation import canonical_sha256, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Passages
 from .inputs import guess_role
-from .numbers import parse_printed, reproduced_decimal, rounded_both
+from .numbers import has_decimals, parse_printed, reproduced_decimal, rounded_both, unit_limits
 from .package import Package
 from .run import RESULTS
 from .schemas.common import now
-from .schemas.comparison import CURRENT_POLICY, CompareRow, CompareSettings
+from .schemas.comparison import CURRENT_POLICY, CompareRow, CompareSettings, units_text
 from .schemas.curation import Target
 from .schemas.evidence import ExecutionEvidence
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
@@ -270,6 +270,12 @@ def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     if (t.unit or "").strip().lower() in _PERCENT and out.unit == "proportion":
         value = _as_percent(value)
     return numeric_basis(printed.value, value, t.comparator or "=", exponent)
+
+
+def _close(t: Target) -> int:
+    """How many units off the exploratory comparison would still count as a rounding match or partial by default."""
+    printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
+    return max(unit_limits(printed.value, target_exponent(t), has_decimals(printed.token), CompareSettings().partial_units))
 
 
 NOTHING_COMPARED = "The mapping leaves out every printed number, so none was compared."
@@ -697,6 +703,8 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     if t.type == "number" and d.tier > 6 and out is not None and (outcome := coarse_outcome(t, out, target_exponent(t))):
         note = f"{outcome[1][0].upper()}{outcome[1][1:]}."  # compared at the precision the output prints
         reason = note if outcome[0] == "within_rounding" else f"{reason} {note}"
+    if t.type == "number" and d.status == "failed_verification" and row is not None and row.units_off and row.units_off <= _close(t):
+        reason = f"{reason} {units_text(row, 'reported').capitalize()}."  # close, but not verified
     if t.type == "table" and row is not None and row.cells is not None and row.not_produced and d.tier > 2:  # not for a table the output lacks
         reason = f"{reason} {not_produced_text(row.not_produced, (row.total or 0) + row.not_produced).capitalize()}."
     if row and row.cells and (unchecked := unchecked_text(row.cells)):
