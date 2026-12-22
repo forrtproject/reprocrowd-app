@@ -179,6 +179,14 @@ def test_assumptions_in_the_code_are_linked_to_settings(pkg, monkeypatch):
     assert step_settings.load(pkg).settings[0].label == "unspecified"  # nothing about the code was stored
 
 
+def test_assumptions_in_an_old_stata_file(pkg):
+    pkg.path("code").mkdir()
+    pkg.path("code/clean.do").write_bytes("* ASSUMPTION: caf\xe9 is a place\n* and no name\ngen x = 1\n".encode("latin-1"))
+    files.sync(pkg)
+    a = step_settings.load(pkg).unpredicted[0]
+    assert a.path == "code/clean.do" and a.text.endswith("is a place and no name")
+
+
 def test_an_answer_without_a_usable_setting_changes_nothing(pkg, monkeypatch):
     answers(monkeypatch, [TRIM])
     step_settings.find(pkg)
