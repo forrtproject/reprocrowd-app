@@ -165,10 +165,10 @@ async function renderUpdate() {
 }
 
 async function setupNote() {
-  const cfg = await host.getConfig().catch(() => undefined);
-  if (!cfg) return;
-  $("#ribbon").hidden = !cfg.zenodo.sandbox;
-  const missing = [!cfg.zenodo.creator.name && "your name", !cfg.tokens[cfg.zenodo.sandbox ? "sandbox" : "zenodo"] && `a Zenodo token for ${cfg.zenodo.sandbox ? "the sandbox" : "zenodo.org"}`].filter(Boolean);
+  const setup = await host.getSetup().catch(() => undefined);
+  if (!setup) return;
+  $("#ribbon").hidden = !setup.sandbox;
+  const missing = [!setup.hasName && "your name", !setup.hasToken && `a Zenodo token for ${setup.sandbox ? "the sandbox" : "zenodo.org"}`].filter(Boolean);
   const el = $("#setup-note");
   el.hidden = !missing.length;
   if (missing.length) {

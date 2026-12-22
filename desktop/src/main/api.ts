@@ -16,7 +16,7 @@ import { DEFAULT_USER_CONFIG, profilePresets } from "./defaults";
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
-import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
+import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
 import type { Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
 
@@ -593,6 +593,11 @@ export function makeApi(wc: WebContents) {
     // ---------- settings, backend, Zenodo account ----------
     /** Just the saved appearance, without the token and keychain lookups of getConfig. */
     getTheme: async () => loadSettings().theme,
+    /** What the start page's setup note needs. It loads at every start, so it must not use the keychain (see hasSecret). */
+    getSetup: async () => {
+      const { sandbox, creator } = loadSettings().zenodo;
+      return { sandbox, hasName: !!creator.name, hasToken: hasSecret(zenodoKey(serverOf(sandbox))) };
+    },
     getConfig: async () => {
       const s = loadSettings();
       return {
@@ -778,9 +783,10 @@ export function makeApi(wc: WebContents) {
     },
 
     // ---------- Zenodo, for the window's package ----------
+    /** Loads whenever the report step opens, so it must not use the keychain either; depositing reads the token. */
     zenodoAccount: async () => {
       const s = loadSettings();
-      return { sandbox: s.zenodo.sandbox, hasToken: !!(await zenodoToken(s.zenodo.sandbox)), creator: s.zenodo.creator, community: s.zenodo.community };
+      return { sandbox: s.zenodo.sandbox, hasToken: hasSecret(zenodoKey(serverOf(s.zenodo.sandbox))), creator: s.zenodo.creator, community: s.zenodo.community };
     },
     zenodoStatus: async () => get<any>("/v1/zenodo", { sandbox: loadSettings().zenodo.sandbox }, 10_000),
     depositPreview: async (opts: { note: string; exclude?: string[] }) =>
