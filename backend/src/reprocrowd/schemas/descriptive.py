@@ -275,7 +275,7 @@ class _SharedRule(Model):
 
 
 class SharedDifferenceLlm(_SharedRule):
-    """One upstream contradiction. Reference its id from every affected analysis."""
+    """One contradiction that several analyses share. Reference its id from every affected analysis."""
     paper_evidence: list[PaperQuoteLlm] = Field(min_length=1)
     code_evidence: list[CodeCitationLlm] = Field(min_length=1)
 
@@ -386,13 +386,13 @@ InventoryIndex = Annotated[int, Field(strict=True, ge=0, le=39)]
 
 
 class SharedDifferenceExtrasLlm(SharedDifferenceLlm):
-    """One upstream contradiction affecting multiple Phase-1 analyses, identified by the Phase-2 extras pass."""
+    """One contradiction that several Phase-1 analyses share, through an upstream step or a choice repeated in each one's code."""
 
     affected_inventory_indices: list[InventoryIndex] = Field(
         min_length=2,
         max_length=40,
         json_schema_extra={"uniqueItems": True},
-        description="distinct 0-based inventory_index values of the Phase-1 analyses that actually use the result of this step",
+        description="distinct 0-based inventory_index values of the Phase-1 analyses that actually use the result of this step or repeat this choice",
     )
 
     @model_validator(mode="after")

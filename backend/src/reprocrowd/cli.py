@@ -1797,11 +1797,13 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
     from .schemas.descriptive import count_phrases
 
     shared = d.get("shared_differences", [])
-    tally = count_phrases(d["counts"], len(shared), len({a for rule in shared for a in rule["affected_analyses"]}),
+    # Up to policy 5, an analysis that only repeats a shared difference still counts as differing.
+    apart = shared if d["policy"] == "reprocrowd-descriptive/6" else []
+    tally = count_phrases(d["counts"], len(apart), len({a for rule in apart for a in rule["affected_analyses"]}),
                           material=" in the material inspected")
     typer.echo(
         f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · {vetting_label(d['provenance'].get('vetting'))} · code quotes {d['basis']['code_quotes']}): "
-        f"{'; '.join(tally) if shared else ', '.join(tally)}"
+        f"{'; '.join(tally) if apart else ', '.join(tally)}"
     )
     typer.echo(d["summary"])
     if shared:

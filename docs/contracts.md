@@ -276,7 +276,7 @@ The Computational badge and headline include the verdict, its attribution, the n
 
 ## Interpretive assessment (opt-in, advisory)
 
-The current policies are version 2 for interpretation and version 5 for Descriptive reproducibility. Missing policy fields retain their version 1 meaning. The assessment and its basis must agree on the version. Earlier versions remain readable and are marked stale. Regenerate or remove them before archiving. This does not rerun the analysis or change a deterministic verdict.
+The current policies are version 2 for interpretation and version 6 for Descriptive reproducibility. Missing policy fields retain their version 1 meaning. The assessment and its basis must agree on the version. Earlier versions remain readable and are marked stale. Regenerate or remove them before archiving. This does not rerun the analysis or change a deterministic verdict.
 
 `PUT …/interpretation` (`rc interpret run`) asks an LLM profile for a reading of the evidence: which claims did not reproduce and why, which deviations matter for the paper's conclusions, which matches may be false assurances, and possible errors in the paper. It writes `interpretation.json` (schema `interpretation`, policy `reprocrowd-interpretation/2`) and never changes `comparison.json`, `verdict.json` or other deterministic files. `report.html` places it right after the summary of badges on both tracks and ahead of the checks' sections, labelled as LLM-assisted and advisory and linking back to the summary. The deterministic sections read the same with the assessment absent, present or removed.
 

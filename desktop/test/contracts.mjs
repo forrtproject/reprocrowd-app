@@ -846,15 +846,18 @@ for (const paper_complete of [true, false]) {
     step.descriptive.descriptive.counts.differs = 1;
     assert(step.descriptiveCard().includes('Reported analyses differ or were not found'));
     // One cause on several analyses counts once, apart from differences of their own.
-    const check = step.descriptive.descriptive, before = { counts: check.counts, shared: check.shared_differences };
+    const check = step.descriptive.descriptive, before = { counts: check.counts, shared: check.shared_differences, rows: check.reported_analyses };
+    check.reported_analyses = ['D01', 'D02', 'D03'].map((id) => ({ id, title: `Analysis ${id}` }));
     check.shared_differences = [{ id: 1, dimension: 'test', paper_says: 'Mixed model', code_does: 'Linear model', affected_analyses: ['D01', 'D02'], code_evidence: [] }];
     check.counts = { ...before.counts, differs: 0 };
     assert(step.descriptiveCard().includes('1 shared difference affecting 2 analyses'));
     assert(step.descriptiveCard().includes('no further differences'));
+    assert(step.descriptiveCard().includes('<b>Affects</b> Analysis D01, Analysis D02</p>'));
     check.counts.differs = 1;
     assert(step.descriptiveCard().includes('1 with further differences'));
     check.counts = before.counts;
     check.shared_differences = before.shared;
+    check.reported_analyses = before.rows;
   }
 }
 

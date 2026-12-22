@@ -1561,6 +1561,10 @@ def test_restatements_of_a_shared_difference_count_once(client, tmp_path, monkey
     assert shown.exit_code == 0, shown.output
     assert "1 shared difference affecting 4 analyses; 1 analysis with further differences" in shown.output
     assert "parameter_model: counted under shared difference 1" in shown.output
+    older_view = client.get(p + "/descriptive").json()
+    older_view["descriptive"]["policy"] = "reprocrowd-descriptive/5"
+    monkeypatch.setattr(cli, "call", lambda *_a, **_k: older_view)
+    assert "further differences" not in CliRunner().invoke(cli.app, ["descriptive", "show", pkg.id]).output.split("\nChecked")[0]
 
     def rejected(change):
         record = desc.model_dump(mode="json")
