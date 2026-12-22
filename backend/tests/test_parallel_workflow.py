@@ -12,7 +12,7 @@ import typer
 
 from reprocrowd import ApiError, Workspace, automation, cli, curation, jobs, llm, papers, recipes
 from reprocrowd.extractions import Scope
-from reprocrowd.package import Registry
+from reprocrowd.package import Package, Registry
 from reprocrowd.recipes import extract
 from test_automation import FIXTURES, client, new_package, post, settle  # noqa: F401
 from test_library import _no_user_file, ready, settings, ws  # noqa: F401
@@ -216,11 +216,20 @@ def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_firs
     written while it works. The pass must not wait for them either."""
     url, root = new_package(client, tmp_path), tmp_path / "pkg"
     real_search, real_start, real_keep = automation.main_claims.search, automation.codegen.start, automation.main_claims.keep
-    agent_started, seen = threading.Event(), {}
+    real_commit = automation.codegen.gitrepo.commit
+    agent_started, searched, seen = threading.Event(), threading.Event(), {}
 
     def search(*args, **kwargs):
         assert agent_started.wait(30), "the coding agent waited for the main claims"
-        return real_search(*args, **kwargs)
+        try:
+            return real_search(*args, **kwargs)
+        finally:
+            searched.set()
+
+    def commit(pkg, message, **kwargs):
+        if message.startswith("Code generated"):
+            assert searched.wait(30)
+        return real_commit(pkg, message, **kwargs)
 
     def start(pkg, *args, **kwargs):
         seen["claims before the agent"] = (root / "main_claims.json").exists()
@@ -233,12 +242,15 @@ def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_firs
         return real_keep(pkg, *args, **kwargs)
 
     monkeypatch.setattr(automation.main_claims, "search", search)
+    monkeypatch.setattr(automation.codegen.gitrepo, "commit", commit)
     monkeypatch.setattr(automation.main_claims, "keep", keep)
     monkeypatch.setattr(automation.codegen, "start", start)
     post(client, url, action="start", mode="full", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed", state
     assert seen == {"claims before the agent": False, "runs before the claims are kept": ["succeeded"]}
+    changed = next(j.result.changed_files for j in jobs.list_jobs(Package("pkg", root)) if j.type == "codegen")
+    assert "analysis.py" in changed and not any(f.startswith("llm-calls/") for f in changed), "the search was taken for the agent's work"
     assert client.get(url + "/main-claims").json()["claims"] and '<section id="main-claims"' in (root / "report.html").read_text(encoding="utf-8")
 
 
@@ -274,6 +286,34 @@ def test_a_cancelled_pass_stops_the_search_for_main_claims(client, tmp_path, mon
     assert searching.wait(30) and client.post(url + "/automation:cancel").status_code == 200
     state = settle(client, url)
     assert state["status"] == "cancelled" and not any("main claims" in w for w in state["warnings"]), state
+
+
+def test_a_shutdown_waits_for_the_search_that_a_pass_is_waiting_for(tmp_path, monkeypatch):
+    p = automation._Pass(Package("test", tmp_path), automation.AutomationState.model_construct(warnings=[], stage="report"), False, "k", None)
+    p.claims = claims = automation.Future()
+    ended = threading.Event()
+    monkeypatch.setattr(automation, "_passes", {"k": p})
+    monkeypatch.setattr(automation, "_stopping", False)
+
+    def search():
+        p.cancelled.wait(30)
+        time.sleep(0.3)
+        ended.set()
+        claims.set_exception(ApiError(409, "llm_call_cancelled", "The LLM call was cancelled."))
+
+    def keep():
+        with pytest.raises(ApiError):
+            p.keep_main_claims()
+
+    threads = [threading.Thread(target=f, daemon=True) for f in (search, keep)]
+    for t in threads:
+        t.start()
+    time.sleep(0.1)
+    automation.stop_all()
+    assert ended.is_set()
+    for t in threads:
+        t.join(5)
+    assert p.claims is None
 
 
 def test_cross_track_target_reuse_copies_matching_extraction_and_skips_llm(client, tmp_path, monkeypatch):

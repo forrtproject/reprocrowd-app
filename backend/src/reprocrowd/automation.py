@@ -414,7 +414,6 @@ class _Pass:
             return
         if found.search is not None and not found.stale:
             return
-        self.check_cancel()
         self.pkg.path("llm-calls").mkdir(exist_ok=True)  # a blinded agent's file mask covers only what is there when it starts
         opts, context, claims = self.state.options, copy_context(), Future()
 
@@ -424,8 +423,10 @@ class _Pass:
             except BaseException as e:  # noqa: BLE001 - raised again where the pass waits for it
                 claims.set_exception(e)
 
-        self.claims = claims
-        threading.Thread(target=search, daemon=True, name=f"main-claims-{self.pkg.id}").start()
+        with self.phase_lock:  # a shutdown either prevents the search or finds it here
+            self.check_cancel()
+            self.claims = claims
+            threading.Thread(target=search, daemon=True, name=f"main-claims-{self.pkg.id}").start()
 
     def keep_main_claims(self) -> None:
         """Wait for the search and save what it found; the workflow goes on without the claims if it failed. Not before the first attempt
