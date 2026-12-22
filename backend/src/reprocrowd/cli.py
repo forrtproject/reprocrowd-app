@@ -1048,14 +1048,16 @@ def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
     _auto_report(_auto_drive(pkg, body))
 
 
-def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages) -> dict:
+def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages, compare_figures) -> dict:
     return {"action": action, "mode": mode, "allow_execution": allow_execution, "extraction": extraction, "template": template,
             "targets_recipe": targets_recipe, "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model, "max_revisions": max_revisions,
-            "select_passages": select_passages}
+            "select_passages": select_passages, "compare_figures": compare_figures}
 
 
 _PASSAGES_HELP = ("Ask the model first which passages each extraction needs (default for new passes; a short paper is always read whole), "
                   "or let both read the whole paper.")
+_FIGURES_HELP = ("After the report, send each original figure and its reproduction to the LLM profile and ask what differs (default no). "
+                 "Advice only. Needs a profile that runs codex exec.")
 _REVISION_HELP = "Recreation only. Maximum informed revisions after the first report (default 2 for new passes, 0 to disable)."
 _RECIPE_HELP = ("Recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding. "
                 "Used only while the package has no targets. The other track's targets are then reused only if this recipe made them. "
@@ -1075,12 +1077,13 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
                      targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
                      max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                      select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
+                     compare_figures: Optional[bool] = typer.Option(None, "--compare-figures/--no-compare-figures", help=_FIGURES_HELP),
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Start the automated workflow on a package that has its paper (parsed) and inputs."""
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages), follow_)
+    _auto_submit(pkg, _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages, compare_figures), follow_)
 
 
 @auto.command("resume")
@@ -1089,10 +1092,11 @@ def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--a
                       targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
                       max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                       select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
+                      compare_figures: Optional[bool] = typer.Option(None, "--compare-figures/--no-compare-figures", help=_FIGURES_HELP),
                       agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                       follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
-    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages), follow_)
+    _auto_submit(pkg, _auto_body("resume", None, allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages, compare_figures), follow_)
 
 
 @auto.command("status")
@@ -1338,9 +1342,10 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
               targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
               max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
               select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
+              compare_figures: Optional[bool] = typer.Option(None, "--compare-figures/--no-compare-figures", help=_FIGURES_HELP),
               agent_profile: Optional[str] = None, agent_model: Optional[str] = None):
     """Run chosen checks or the saved execution workflows. Descriptive needs explicit opt-in on each invocation.
-    Reuses current results. Exit 3 on pauses, 1 on failures, 2 if unreachable."""
+    Reuses current results: options for a pass, --compare-figures included, don't apply to them (rc figures compare does it alone). Exit 3 on pauses, 1 on failures, 2 if unreachable."""
     if check and (only or descriptive):
         raise typer.BadParameter("use --check on its own to name all checks")
     if only not in (None, *PAPER_TRACKS):
@@ -1349,7 +1354,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
         raise typer.BadParameter(CHECK_HELP)
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages)
+    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, llm_profile, llm_model, agent_profile, agent_model, max_revisions, select_passages, compare_figures)
     tracks = (only,) if only else None
     if check:
         descriptive = "descriptive" in check

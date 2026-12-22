@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 Mode = Literal["full", "review_targets"]
 Status = Literal["running", "paused", "completed", "failed", "cancelled", "interrupted"]
-Stage = Literal["prerequisites", "targets", "review", "actions", "script", "codegen", "correction", "revision", "setup", "mappings", "consent", "dependencies", "run", "report", "done"]
+Stage = Literal["prerequisites", "targets", "review", "actions", "script", "codegen", "correction", "revision", "setup", "mappings", "consent", "dependencies", "run", "report", "figures", "done"]
 #: Where a client takes the person to act on a pause.
 Place = Literal["inputs", "targets", "actions", "script", "codegen", "original_code", "run", "report", "settings"]
 
@@ -53,6 +53,8 @@ class AutomationOptions(BaseModel):
                                                                  "values by finding; null: the default, or the other track's targets whatever their recipe")
     select_passages: bool = Field(default=True, description="ask a model first which passages the extraction of targets and of actions each need; "
                                                             "false: they read the whole document, as they do for a short one")
+    compare_figures: bool = Field(default=False, description="after the report, ask the LLM profile what differs between each original and reproduced figure. "
+                                                             "Advice only, for profiles that take images")
     llm_profile: str | None = None
     llm_model: str | None = None
     agent_profile: str | None = None
@@ -60,7 +62,7 @@ class AutomationOptions(BaseModel):
 
 
 class AutomationState(BaseModel):
-    schema_version: Literal["8"] = "8"
+    schema_version: Literal["9"] = "9"
     revision_jobs: list[str] = Field(default_factory=list, description="Recreation: informed editing jobs launched by this pass, in order")
     installed_packages: dict[str, dict[str, str]] = Field(default_factory=dict, description="R and Python package versions installed by this workflow, including after setup")
     mode: Mode

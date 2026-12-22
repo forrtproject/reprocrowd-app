@@ -58,6 +58,12 @@
           "title": "Select Passages",
           "type": "boolean"
         },
+        "compare_figures": {
+          "default": false,
+          "description": "after the report, ask the LLM profile what differs between each original and reproduced figure. Advice only, for profiles that take images",
+          "title": "Compare Figures",
+          "type": "boolean"
+        },
         "llm_profile": {
           "anyOf": [
             {
@@ -368,8 +374,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "8",
-      "default": "8",
+      "const": "9",
+      "default": "9",
       "title": "Schema Version",
       "type": "string"
     },
@@ -428,6 +434,7 @@
         "dependencies",
         "run",
         "report",
+        "figures",
         "done"
       ],
       "title": "Stage",

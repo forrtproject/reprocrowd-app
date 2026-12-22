@@ -22,7 +22,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .package import Package, atomic_write, dump_json
@@ -248,7 +248,7 @@ class _Pass:
         self.install_warnings: list[str] = []
         self.refusals: dict[str, str] = {}
         self.figures_tried = False
-        self.retry_report = state.stage == "report"
+        self.retry_report = state.stage in ("report", "figures")  # the run is finished
         self.key, self.slot = key, slot  # kept, not looked up again: the folder may be renamed meanwhile
         self.cancelled = threading.Event()
         self.interrupted = False
@@ -276,6 +276,7 @@ class _Pass:
                 self.original_code()
             else:
                 self.recreation()
+            self.compare_figures()
             self.state.status, self.state.stage, self.state.job = "completed", "done", None
         except _Pause as p:
             self.state.status, self.state.problem = p.status, p.problem
@@ -597,6 +598,26 @@ class _Pass:
             outcome.headline = summary.headline
         self.state.outcome = outcome
         return out.get("summary", {})
+
+    def compare_figures(self) -> None:
+        """If asked for: a model's advice on the figures, once the report is written. It changes neither, and without it the pass is as complete."""
+        opts = self.state.options
+        if not opts.compare_figures or not any(t.type == "figure" for t, _ in Curation(self.pkg, "targets").effective()):
+            return
+        self.check_cancel()
+        self.stage("figures")
+        try:
+            skipped = figure_check.compare(self.pkg, profile=opts.llm_profile, model=opts.llm_model, cancel=self.cancelled, in_workflow=True).skipped
+            self.check_cancel()
+        except _Pause:
+            raise
+        except Exception as e:  # noqa: BLE001 - never a reason to fail a pass that has its report
+            self.check_cancel()
+            log.warning("no figure comparison for %s", self.pkg.id, exc_info=True)
+            self.state.warnings.append(f"The figures could not be compared ({getattr(e, 'message', str(e))}).")
+            return
+        if skipped:
+            self.state.warnings.append("Figures not compared: " + "; ".join(f"{s.target} ({s.reason})" for s in skipped))
 
     # ----- track B: recreation -----
 
