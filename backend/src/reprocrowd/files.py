@@ -43,8 +43,8 @@ def _is_text(rel: str) -> bool:
 def _local_only(pkg: Package) -> set[str]:
     """Files kept on this machine: never registered, so never archived. repairs.json quotes the authors' code; what is
     disclosed instead is REPRODUCTION-NOTES.txt. Elsewhere than in original-code packages the name has no meaning.
-    same_results.json only helps while working on the package."""
-    return {"same_results.json"} | ({"repairs.json"} if pkg.load().reprocrowd.track == "original_code" else set())
+    same_results.json and main_claims.json only help while working on the package."""
+    return {"same_results.json", "main_claims.json"} | ({"repairs.json"} if pkg.load().reprocrowd.track == "original_code" else set())
 
 
 def disk_files(pkg: Package) -> list[Path]:

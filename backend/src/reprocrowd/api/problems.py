@@ -89,6 +89,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "llm_entry": (409, "LLM entries are disabled, not deleted"),
     "manual_item": (409, "Not applicable to items added by hand"),
     "reason_without_disable": (422, "A reason is given only when leaving an item out"),
+    "no_cited_targets": (409, "No target has a place in the paper yet"),
     "nothing_to_link": (409, "There are fewer than two printed numbers among the targets"),
     "links_contradict": (409, "Two numbers would be linked through another one and also separated"),
     "duplicate_external_id": (409, "The external id is repeated, or already stands for another target"),

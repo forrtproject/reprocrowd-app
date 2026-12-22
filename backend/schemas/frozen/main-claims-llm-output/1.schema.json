@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/main-claims-llm-output.schema.json",
+  "title": "MainClaimsLlmOutput (output of the prompt that finds a paper's main claims; prompt format 1)",
+  "$defs": {
+    "MainClaimLlmItem": {
+      "properties": {
+        "quotes": {
+          "description": "labels of sentences: S12",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Quotes",
+          "type": "array"
+        },
+        "direct": {
+          "description": "targets (T001) and table cells (T006[3,1])",
+          "items": {
+            "type": "string"
+          },
+          "title": "Direct",
+          "type": "array"
+        },
+        "context": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Context",
+          "type": "array"
+        },
+        "not_extracted": {
+          "description": "labels of sentences, tables or figures",
+          "items": {
+            "type": "string"
+          },
+          "title": "Not Extracted",
+          "type": "array"
+        }
+      },
+      "required": [
+        "quotes"
+      ],
+      "title": "MainClaimLlmItem",
+      "type": "object"
+    }
+  },
+  "description": "Output format of the prompt that finds a paper's main claims.",
+  "properties": {
+    "claims": {
+      "items": {
+        "$ref": "#/$defs/MainClaimLlmItem"
+      },
+      "title": "Claims",
+      "type": "array"
+    }
+  },
+  "required": [
+    "claims"
+  ],
+  "type": "object"
+}

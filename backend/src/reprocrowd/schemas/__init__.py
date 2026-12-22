@@ -42,6 +42,7 @@ from .jobs import Job
 from .manifest import Manifest, PackageMeta
 from .paper import PaperEvidence
 from .paper_folder import PaperChecks, PaperFile
+from .main_claims import MainClaimsFile, MainClaimsLlmOutput
 from .original_code import AttestationsFile, OriginalCodeMappingLlmOutput, OriginalCodeSpec, PackageVerdict, RepairPatchRecord, RepairsFile
 from .same_results import SameResultsFile, SameResultsLlmOutput
 
@@ -101,6 +102,8 @@ SCHEMAS: dict[str, Schema] = {
     "original-code-mapping-llm-output": Schema(OriginalCodeMappingLlmOutput, "output of a batched Computational target-mapping prompt", "prompt", "1"),
     "same-results": Schema(SameResultsFile, "same_results.json (local only, never archived: which printed numbers report the same result)"),
     "same-results-llm-output": Schema(SameResultsLlmOutput, "output of the prompt that finds numbers reporting the same result", "prompt", "1"),
+    "main-claims": Schema(MainClaimsFile, "main_claims.json (local only, never archived: the paper's main claims and the estimates behind them)"),
+    "main-claims-llm-output": Schema(MainClaimsLlmOutput, "output of the prompt that finds a paper's main claims", "prompt", "1"),
     "repairs": Schema(RepairsFile, "repairs.json (local only, never archived)"),
     "repair-patch": Schema(RepairPatchRecord, "repairs/patch.json (archived with original-code packages: the approved repairs as a replayable patch)"),
     "attestations": Schema(AttestationsFile, "attestations.json"),
