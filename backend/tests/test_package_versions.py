@@ -450,17 +450,15 @@ def _lost(stored, shown, at="") -> list[str]:
     return [] if stored == shown else [at]
 
 
-def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss():
-    for name, version in _older_versions():
-        if (name, version) in NO_READER:
-            continue
-        assert version in versions.READERS.get(name, {}), f"no reader for {name} {version} (versions.READERS)"
-        path = VERSIONS / f"{name}-{version}"
-        assert path.exists(), f"no sample of {name} {version} in {VERSIONS}"
-        stored = json.loads(((path / "datapackage.json") if name == "datapackage" else next(path.glob("*.json"))).read_bytes())
-        Draft202012Validator(json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())).validate(stored)
-        shown = versions.read(name, stored).model_dump(mode="json", exclude_none=True)
-        assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version"}, (name, version)
+@pytest.mark.parametrize("name,version", [x for x in _older_versions() if x not in NO_READER])
+def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss(name, version):
+    assert version in versions.READERS.get(name, {}), f"no reader for {name} {version} (versions.READERS)"
+    path = VERSIONS / f"{name}-{version}"
+    assert path.exists(), f"no sample of {name} {version} in {VERSIONS}"
+    stored = json.loads(((path / "datapackage.json") if name == "datapackage" else next(path.glob("*.json"))).read_bytes())
+    Draft202012Validator(json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())).validate(stored)
+    shown = versions.read(name, stored).model_dump(mode="json", exclude_none=True)
+    assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version"}
 
 
 def test_the_1_0_manifest_reader_adds_nothing():
@@ -483,11 +481,11 @@ def test_the_bump_without_readers_leaves_its_old_files_unsupported(client, tmp_p
     assert _snapshot(root) == before
 
 
-def test_a_file_without_a_version_is_not_taken_for_the_current_one():
+@pytest.mark.parametrize("name", sorted({n for n, _ in NO_READER}))
+def test_a_file_without_a_version_is_not_taken_for_the_current_one(name):
     """No version means the first one, also where that one has no reader."""
-    for name, _ in NO_READER:
-        old = versions.file_version(name, "x.json", {})
-        assert old is not None and (old.version, old.state) == ("1.0", "unsupported"), name
+    old = versions.file_version(name, "x.json", {})
+    assert old is not None and (old.version, old.state) == ("1.0", "unsupported")
 
 
 def _with_current_curation(root: Path) -> Path:
