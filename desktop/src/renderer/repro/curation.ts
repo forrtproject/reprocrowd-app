@@ -4,10 +4,11 @@
 // sentences there leads to new items), and Table, manual items first, then one group per LLM run.
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
-import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Target } from "../types";
+import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Target, type TargetBundle, type TargetsFile } from "../types";
 import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
+import { findingPaths, findingTitle, roleBadge, sharedLevels } from "./findings";
 import { printedOf } from "./passages";
 import { noFilter } from "./filter";
 import type { Step, Wizard } from "./wizard";
@@ -170,9 +171,27 @@ export class CurationStep implements Step {
     };
   }
 
+  /** The findings each target is shown in (targets of a nested recipe); empty for steps. */
+  private findings(): Map<string, TargetBundle[]> {
+    if (this.kind !== "targets") return new Map();
+    return findingPaths(this.allRows().map((r) => r.value as Target), (this.file as TargetsFile).bundles ?? []);
+  }
+
+  /** Table rows, with a heading row above the first target of each finding. */
+  private rowsHtml(rows: Row[], ncol: number, findings: Map<string, TargetBundle[]>): string {
+    let before: string[] = [];
+    return rows.map((r) => {
+      const path = findings.get(r.value.id) ?? [];
+      const ids = path.map((b) => b.id);
+      const shared = sharedLevels(before, ids);
+      before = ids;
+      return path.slice(shared).map((b, k) => `<tr class="rp-finding"><td></td><td colspan="${ncol - 1}" style="--level:${shared + k}">${findingTitle(b)}</td></tr>`).join("") + this.rowHtml(r);
+    }).join("");
+  }
+
   private idCell(r: Row) {
     const why = leftOutReason(r);
-    return `<b>${esc(r.value.id)}</b>${r.entry?.edit ? `<br><span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}${why ? `<br><span class="muted small" title="Why it is left out (shown in the report under “What was not checked”)">${esc(trunc(why, 60))}</span>` : ""}`;
+    return `<b>${esc(r.value.id)}</b>${this.kind === "targets" && (r.value as Target).role ? `<br>${roleBadge(r.value as Target)}` : ""}${r.entry?.edit ? `<br><span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}${why ? `<br><span class="muted small" title="Why it is left out (shown in the report under “What was not checked”)">${esc(trunc(why, 60))}</span>` : ""}`;
   }
 
   /** The body that leaves an item out or uses it again; for a target, asks why it is left out. Null: cancelled. */
@@ -210,11 +229,12 @@ export class CurationStep implements Step {
     this.view = undefined;
     if (!this.file) return;
     const { manual, runs } = this.rows();
+    const findings = this.findings();
     const ncol = this.head().length + 3;
     const generating = this.w.running.has(`llm-${this.kind}`);
     const enabled = manual.length + runs.reduce((n, g) => n + (g.run.disabled ? 0 : g.rows.filter((r) => !r.entry?.disabled).length), 0);
     let tbody = "";
-    if (manual.length) tbody += `<tr class="rp-group"><td colspan="${ncol}"><b>Added by hand</b> <span class="muted">${manual.length}</span></td></tr>` + manual.map((r) => this.rowHtml(r)).join("");
+    if (manual.length) tbody += `<tr class="rp-group"><td colspan="${ncol}"><b>Added by hand</b> <span class="muted">${manual.length}</span></td></tr>` + this.rowsHtml(manual, ncol, findings);
     for (const g of runs) {
       const key = `${this.kind}:${g.run.id}`;
       const collapsed = this.state.collapsed.includes(key);
@@ -224,7 +244,7 @@ export class CurationStep implements Step {
         <button data-act="details">Call details</button>
         <button data-act="run-toggle">${g.run.disabled ? "Use this run again" : "Don't use this run"}</button>
         <button data-act="run-delete" class="danger" title="Delete this LLM run and its items">Delete</button></div></td></tr>`;
-      if (!collapsed) tbody += g.rows.map((r) => this.rowHtml(r)).join("");
+      if (!collapsed) tbody += this.rowsHtml(g.rows, ncol, findings);
     }
     const sources = [this.w.app.jats()].filter(Boolean);
     const isT = this.kind === "targets";
@@ -253,7 +273,7 @@ export class CurationStep implements Step {
       this.w.draw();
     });
     if (view === "table") this.bind(body.querySelector<HTMLElement>(".rp-items")!);
-    else this.drawReader(body.querySelector<HTMLElement>(".al-host")!);
+    else this.drawReader(body.querySelector<HTMLElement>(".al-host")!, findings);
   }
 
   // ---------- reader view ----------
@@ -292,20 +312,21 @@ export class CurationStep implements Step {
       const links = [a.inputs.length && `inputs ${a.inputs.join(", ")}`, a.depends_on.length && `after ${a.depends_on.join(", ")}`, a.produces.length && `produces ${a.produces.join(", ")}`].filter(Boolean).join(" · ");
       detail = `<div class="al-desc">${esc(a.summary)}</div>${links ? `<div class="small">${esc(links)}</div>` : ""}`;
     }
-    return `<div class="al-card-head">${use}<b>${esc(v.id)}</b><span class="badge al-kind">${esc(this.kindOf(v))}</span>${r.entry?.edit ? `<span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}<span class="spacer"></span>${actions}</div>
+    return `<div class="al-card-head">${use}<b>${esc(v.id)}</b><span class="badge al-kind">${esc(this.kindOf(v))}</span>${this.kind === "targets" ? roleBadge(v as Target) : ""}${r.entry?.edit ? `<span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}<span class="spacer"></span>${actions}</div>
       ${detail}<div class="small muted">${origin}${v.unreferenced ? ` · no passage${v.note ? `: ${esc(v.note)}` : ""}` : ""}${other ? ` · ${other} reference${other > 1 ? "s" : ""} to another text` : ""}</div>`;
   }
 
-  private drawReader(host: HTMLElement) {
+  private drawReader(host: HTMLElement, findings: Map<string, TargetBundle[]>) {
     const jats = this.w.app.jats();
     const items: AlignedItem[] = this.allRows().map((r) => ({
       id: r.value.id,
+      groups: findings.get(r.value.id)?.map((b) => ({ id: b.id, title: findingTitle(b) })),
       anchors: r.value.refs.filter((x) => x.extraction === jats).map((x) => x.id),
       kind: this.kindOf(r.value),
       printed: this.kind === "targets" && (r.value as Target).type === "number" ? printedOf(r.value as Target) : undefined,
       html: this.cardHtml(r),
       unused: !!(r.entry?.disabled || r.run?.disabled),
-      label: [r.value.id, this.kindOf(r.value), r.entry?.disabled || r.run?.disabled ? "not used" : ""].filter(Boolean).join(", "),
+      label: [r.value.id, this.kindOf(r.value), (r.value as Target).role?.replaceAll("_", " "), r.entry?.disabled || r.run?.disabled ? "not used" : ""].filter(Boolean).join(", "),
     }));
     const noun = NOUN[this.kind];
     // The card list's Prev/Next bar sticks just below the step's sticky header, whose height changes when it wraps.

@@ -625,7 +625,12 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-chip.off { border-style: dotted; border-left-width: 1px; color: var(--muted); }
 .al-side { position: relative; min-width: 0; }
 .al-cards { position: relative; }
-.al-cards > .al-card { position: absolute; left: 0; right: 0; }
+.al-cards > .al-card { position: absolute; left: calc(max(0, var(--depth, 0) - 1) * 10px); right: 0; } /* --depth stops at 4, to keep the cards readable */
+.al-unlinked > .al-card { margin-left: calc(max(0, var(--depth, 0) - 1) * 10px); }
+.al-groups { margin: 0 0 6px; padding-bottom: 5px; border-bottom: 1px solid var(--border); font-size: 12px; line-height: 1.35; }
+.al-groups > div { padding-left: calc(var(--level) * 12px); }
+.rp-items .rp-finding td { padding-left: calc(6px + var(--level, 0) * 14px); background: var(--surface-2); }
+.al-role { font-weight: 400; }
 .al-card { scroll-margin: calc(var(--al-nav-top, 0px) + 44px) 0 calc(var(--al-bar-h, 0px) + 16px); background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--kind); border-radius: 10px; padding: 6px 10px 7px; box-shadow: var(--shadow); font-size: 13px; cursor: pointer; transition: box-shadow .15s, border-color .15s; }
 .al-card.off { opacity: .55; border-left-style: dotted; }
 .al-card.hot { border-color: var(--kind); box-shadow: 0 0 0 3px color-mix(in srgb, var(--kind) 14%, transparent), var(--shadow); opacity: 1; }

@@ -14,6 +14,7 @@ import { paperHtml } from "../paper";
 import type { Document } from "../types";
 import { esc } from "../util";
 import { type Filter, legend, noFilter, shows, toggle } from "./filter";
+import { sharedLevels } from "./findings";
 import { byPassage, chipNext, chipText, findPrinted } from "./passages";
 
 /** Whether `a` comes before `b` in the document. */
@@ -29,6 +30,8 @@ export interface AlignedItem {
   printed?: string;
   /** Remarks about the item, such as "main claim", shown as badges on its card. */
   flags?: AlignedFlag[];
+  /** The groups the item is in, outermost first: the first card of a group in reading order gets its title (HTML) on top. */
+  groups?: { id: string; title: string }[];
   /** The card's inner HTML. */
   html: string;
   /** Not used: left out of the reproduction, but still listed. */
@@ -150,7 +153,7 @@ export class AlignedView {
 
   private card(i: AlignedItem) {
     const flags = (i.flags ?? []).map((f) => `<span class="badge al-flag" data-flag="${esc(f.key)}" title="${esc(f.hint ?? "")}">${esc(f.label)}</span>`).join(" ");
-    return `<div class="al-card ${i.unused ? "off" : ""}" data-id="${esc(i.id)}" data-kind="${esc(i.kind)}" tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}${flags ? `<div class="al-flags">${flags}</div>` : ""}</div>`;
+    return `<div class="al-card ${i.unused ? "off" : ""}" data-id="${esc(i.id)}" data-kind="${esc(i.kind)}" ${i.groups?.length ? `style="--depth:${Math.min(i.groups.length, 4)}"` : ""} tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}${flags ? `<div class="al-flags">${flags}</div>` : ""}</div>`;
   }
 
   private shown(i: AlignedItem) {
@@ -170,6 +173,7 @@ export class AlignedView {
       unlinked.hidden = !n;
       unlinked.querySelector(".al-unlinked-n")!.textContent = String(n);
     }
+    this.groupTitles();
     this.markRefs();
     if (this.active && !this.shown(this.item(this.active))) {
       this.active = null;
@@ -198,6 +202,22 @@ export class AlignedView {
     const cards = [...box.querySelectorAll<HTMLElement>(":scope > .al-card")].map((c) => ({ c, el: this.firstPassage(c.dataset.id!) }));
     cards.sort((a, b) => (!a.el || !b.el ? (a.el ? 1 : b.el ? -1 : 0) : a.el === b.el ? 0 : before(a.el, b.el) ? -1 : 1));
     box.append(...cards.map((x) => x.c));
+  }
+
+  /** Title the groups above their first shown card, in each list; again where cards of other groups come in between. */
+  private groupTitles() {
+    for (const box of this.side.querySelectorAll<HTMLElement>(".al-cards, .al-unlinked")) {
+      box.querySelectorAll(".al-groups").forEach((e) => e.remove()); // of a filter that let other cards through
+      let before: string[] = [];
+      for (const c of box.querySelectorAll<HTMLElement>(":scope > .al-card:not([hidden])")) {
+        const groups = this.o.items.find((i) => i.id === c.dataset.id)?.groups ?? [];
+        const path = groups.map((g) => g.id);
+        const shared = sharedLevels(before, path);
+        const titles = groups.slice(shared).map((g, k) => `<div style="--level:${k}">${g.title}</div>`).join("");
+        if (titles) c.insertAdjacentHTML("afterbegin", `<div class="al-groups">${titles}</div>`);
+        before = path;
+      }
+    }
   }
 
   private cardEl(id: string) {
