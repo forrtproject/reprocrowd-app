@@ -58,6 +58,9 @@ export interface AlignedOptions {
 
 const GAP = 8;
 
+/** Scrolling that glides, unless the system asks for less motion. */
+const glide = (): ScrollBehavior => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+
 /** Whether focus last moved by Tab or by a pointer, to tell a card reached by Tab from one clicked. Keys pressed in a
  *  dialog don't count: closing it hands focus back to the button that opened it, which is no choice of card. */
 let lastInput: "keyboard" | "pointer" = "pointer";
@@ -357,8 +360,8 @@ export class AlignedView {
   private reveal(id: string) {
     const first = this.firstPassage(id);
     const el = first && this.visible(first);
-    if (!el) return void this.cardEl(id)?.scrollIntoView({ block: "nearest", behavior: "smooth" }); // no passage to show: the card itself
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (!el) return void this.cardEl(id)?.scrollIntoView({ block: "nearest", behavior: glide() }); // no passage to show: the card itself
+    el.scrollIntoView({ block: "center", behavior: glide() });
     el.classList.add("flash");
     setTimeout(() => el.classList.remove("flash"), 1200);
   }
