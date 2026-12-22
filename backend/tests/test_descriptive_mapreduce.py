@@ -1367,7 +1367,8 @@ def test_phase2_retryable_api_errors_recover_or_degrade_cleanly(client, tmp_path
         if schema == descriptive.BATCH_LLM_OUTPUT_SCHEMA:
             cancel_calls += 1
             raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.")
-        raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.")
+        # Only the batch is cancelled: if this worker were too, it could stop the batch before it starts.
+        return _make_call("wcancel-ex", {"summary": "Done.", "shared_differences": [], "data_corrections": [], "code_only": []}, schema=schema)
 
     monkeypatch.setattr(descriptive.llm, "run", fake_worker_cancel)
     with pytest.raises(ApiError) as exc_cancel:

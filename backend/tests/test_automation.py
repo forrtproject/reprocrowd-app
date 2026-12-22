@@ -523,7 +523,7 @@ def test_reviewed_targets_changed_during_codegen_prevent_launch(client, tmp_path
     monkeypatch.setattr(automation.codegen, "start", edit_target)
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
-    assert state["problem"]["code"] == "script_stale"
+    assert state["problem"]["code"] == "script_stale", state["problem"]
     assert job_types(client, url) == [("codegen", "succeeded")]
 
 
