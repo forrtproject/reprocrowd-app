@@ -299,20 +299,25 @@ def test_keyring_signin_cli_needs_an_api_key_inside_the_sandbox(monkeypatch):
     from reprocrowd.recreation import Access
 
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    for backend in ("linux_bwrap", "macos_sandbox_exec"):
-        with pytest.raises(ApiError) as e:
-            Access(backend, [], []).require_login(["/opt/bin/agy", "--model", "m"])
-        assert e.value.code == "isolation_unavailable" and "GEMINI_API_KEY" in e.value.message
-        Access(backend, [], []).require_login(["agy"], {"GEMINI_API_KEY": "k"})
-        Access(backend, [], []).require_login(["codex", "exec"])
+    # Linux bubblewrap cannot expose the session D-Bus keyring, so agy still needs GEMINI_API_KEY there.
+    with pytest.raises(ApiError) as e:
+        Access("linux_bwrap", [], []).require_login(["/opt/bin/agy", "--model", "m"])
+    assert e.value.code == "isolation_unavailable" and "GEMINI_API_KEY" in e.value.message
+    Access("linux_bwrap", [], []).require_login(["agy"], {"GEMINI_API_KEY": "k"})
+    Access("linux_bwrap", [], []).require_login(["codex", "exec"])
+    # On macOS, agy reads ~/Library/Keychains/login.keychain-db like Claude Code; custom scripts named agy.py stay refused.
+    Access("macos_sandbox_exec", [], []).require_login(["/opt/bin/agy", "--model", "m"])
+    with pytest.raises(ApiError) as e2:
+        Access("macos_sandbox_exec", [], []).require_login(["/tmp/agy.py", "--model", "m"])
+    assert e2.value.code == "isolation_unavailable"
     # Without an OS sandbox the CLI reaches the keyring as usual.
-    for backend in ("original_code", "data_only"):
+    for backend in ("original_code", "data_only", "staged"):
         Access(backend, [], []).require_login(["agy"])
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     Access("linux_bwrap", [], []).require_login(["agy"])
 
 
-def test_claude_reads_its_macos_keychain_sign_in_and_nothing_else_does(tmp_path):
+def test_claude_and_agy_read_their_macos_keychain_sign_in_and_nothing_else_does(tmp_path):
     from pathlib import Path
 
     from reprocrowd.recreation import Access
@@ -320,14 +325,18 @@ def test_claude_reads_its_macos_keychain_sign_in_and_nothing_else_does(tmp_path)
     access = Access("macos_sandbox_exec", [], [tmp_path / "inputs"])
     keychain = json.dumps(str(Path.home().resolve() / "Library/Keychains/login.keychain-db"), ensure_ascii=False)
     rule = f"(allow file-read-data (literal {keychain}))"
-    profile = access.wrap(["claude", "-p"])[2]
-    # Allowed after the home folder is denied, so the allow wins.
-    assert rule in profile and profile.index(rule) > profile.index("(deny file-read-data (subpath")
-    assert "Keychains" not in profile.replace(rule, "")  # the file only, not the folder
+    for cli_argv in (["claude", "-p"], ["agy", "--input-format", "stream-json"]):
+        profile = access.wrap(cli_argv)[2]
+        # Allowed after the home folder is denied, so the allow wins.
+        assert rule in profile and profile.index(rule) > profile.index("(deny file-read-data (subpath")
+        assert "Keychains" not in profile.replace(rule, "")  # the file only, not the folder
     assert "Keychains" not in access.wrap(["codex", "exec"])[2]
     assert "Keychains" not in access.wrap(["/tmp/claude.py"])[2]  # a custom executable named after the CLI
+    assert "Keychains" not in access.wrap(["/tmp/agy.py"])[2]
     assert "Keychains" not in access.wrap(["claude", "-p"], scratch=tmp_path / "scratch")[2]  # analysis runs
+    assert "Keychains" not in access.wrap(["agy", "-p"], scratch=tmp_path / "scratch")[2]
     assert "Keychains" not in " ".join(Access("linux_bwrap", [], [tmp_path / "inputs"]).wrap(["claude", "-p"]))
+    assert "Keychains" not in " ".join(Access("linux_bwrap", [], [tmp_path / "inputs"]).wrap(["agy", "-p"]))
 
 
 def test_scoped_writer_survives_extra_codex_flags(client, pkg, monkeypatch):
@@ -414,6 +423,35 @@ for path in [Path(__file__).with_name("private.txt"), Path("jobs/private.txt")]:
     raise AssertionError(path)
 """)
         subprocess.run(access.wrap([sys.executable, str(adapter)]), cwd=root, check=True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS directory listing permissions")
+def test_macos_editable_mcp_files_starts_inside_sandbox(client, pkg, tmp_path):
+    """Editable checkouts under $HOME still let `python -I -m reprocrowd.mcp_files` discover reprocrowd inside Seatbelt."""
+    from reprocrowd import recreation
+    from reprocrowd.package import Registry
+
+    if not sandbox.probe_sandbox().available:
+        pytest.skip("requires macOS sandbox")
+    root, _ = deposit(client, pkg, tmp_path)
+    (root / "analysis.py").write_text("# TODO(LLM): implement\n", encoding="utf-8")
+    access = recreation.access(Registry().get(pkg))
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": "inputs/private.txt"}}},
+    ]
+    proc = subprocess.run(
+        access.wrap([sys.executable, "-I", "-m", "reprocrowd.mcp_files", "--edit-master", "analysis.py"]),
+        input="\n".join(json.dumps(r) for r in requests) + "\n",
+        cwd=root, capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    assert len(replies) == 3
+    tool_names = {t["name"] for t in replies[1]["result"]["tools"]}
+    assert {"list_files", "read_file", "search", "write_script", "patch_script"} <= tool_names
+    assert replies[2]["result"].get("isError") is True and "original analysis" not in json.dumps(replies[2])
 
 
 MAC_PYTHONS = ["/usr/bin/python3", "/Library/Developer/CommandLineTools/usr/bin/python3", "/opt/homebrew/bin/python3",
