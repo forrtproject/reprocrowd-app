@@ -118,6 +118,38 @@ def test_coordinated_cues_and_already_absolute_output(confined, pkg_a, tmp_path,
     assert [claim(v, tid)["status"] for tid in ("T001", "T002", "T007")] == ["verified"] * 3
 
 
+def test_difference_split_across_pages(confined, pkg_a, tmp_path, assist):
+    footer = "Journal of Sample Studies (JSS), 2026, vol 2, 10.1234/example-42 | 4"
+    first = "The response probabilities differ by 11.5"
+    second = "and 11.6 percentage points, respectively (both p &lt; 0.001)."
+    continuation = f"Who Responds? {second}"
+    cited = citations(confined, pkg_a, tmp_path, [
+        f"{first} {footer}", continuation,
+        first, continuation,
+        f"The response probabilities were higher by 11.5 {footer}", continuation,
+        f"{first} {footer}", second,
+    ])
+    targets = [cited("11.6", *refs) | {"unit": "percentage points"} for refs in [(2,), (1, 2), (4,), (6,), (8,)]]
+    code = writes(res__csv="estimate\n-0.116\n")
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=targets, mappings=[])
+    proposals = [mapping(f"T{i:03}", artifact_relpath="res.csv", selector={"row": 1, "col": "estimate"},
+                         unit="proportion", undirected_difference=True) for i in range(1, len(targets) + 1)]
+    edited = ("s = json.loads(Path('original_code.json').read_text())\ns['mappings'] = json.loads(" + repr(json.dumps(proposals)) + ")\n"
+              "Path('original_code.json').write_text(json.dumps(s))")
+    rejected = ok(assist(edited))["rejected"]
+    stored = original_code.get_spec(pkg_a).mappings
+    assert [m.undirected_difference.paper_wording if m.undirected_difference else None for m in stored] == [
+        "differ by", "differ by", None, None, None]
+    assert len(rejected) == 3 and all(tid in warning for tid, warning in zip(("T003", "T004", "T005"), rejected))
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+    v = verdict_of(confined, url)
+    for tid in ("T001", "T002"):
+        assert claim(v, tid)["status"] == "verified" and claim(v, tid)["observed_raw"] == "-0.116"
+    for tid in ("T003", "T005"):
+        assert claim(v, tid)["blocker_code"] == "contrast_direction_unclear"
+    assert claim(v, "T004")["status"] == "failed_verification"
+
+
 def test_only_unsigned_sign_mismatch_with_nondirectional_evidence_needs_review(confined, pkg_a, tmp_path):
     cited = citations(confined, pkg_a, tmp_path, [
         "The reading contrast was 3.1 points.",
