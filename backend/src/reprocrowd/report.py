@@ -13,7 +13,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, main_claims, original_code, publication_archive, repairs, same_results, step_settings, verdict, versions
+from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, main_claims, original_code, paper_export, publication_archive, repairs, same_results, step_settings, verdict, versions
 from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .findings import by_finding
@@ -687,7 +687,7 @@ def _main_claims(pkg: Package, targets: list, cmp: Comparison | None, v: Package
                 out |= {"status": cell.status, "label": STATUS_LABEL.get(cell.status, cell.status.replace("_", " ")), "reproduced": cell.reproduced}
         return out
 
-    return {"claims": [{"claim": c, "direct": [shown(e) for e in c.direct], "context": [shown(e) for e in c.context]} for c in view.claims],
+    return {"claims": [{"claim": c, "hashes": [paper_export.digest(q.text) for q in c.quotes], "direct": [shown(e) for e in c.direct], "context": [shown(e) for e in c.context]} for c in view.claims],
             "search": view.search, "stale": view.stale, "by_person": all(c.by_person for c in view.claims), "mark": _claims_mark(view)}
 
 
@@ -762,6 +762,9 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             for q in item.paper_evidence:
                 if q.extraction and q.passage and ref_kind(q.passage) is not None:
                     cited.append(Ref(extraction=q.extraction, id=q.passage))
+    claims = _main_claims(pkg, targets, cmp, context.get("verdict"))
+    if claims is not None:
+        cited += [Ref(extraction=p.extraction, id=p.id) for x in claims["claims"] for p in (*x["claim"].quotes, *x["claim"].not_extracted)]
     have = {(d["extraction"], d["id"]) for d in passage_list}
     extra = {(r.extraction, r.id): r for r in cited if (r.extraction, r.id) not in have}
     if paper:
@@ -820,7 +823,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         revision_refusals=refusals, attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
         blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT,
         repeated=repeated, inconsistent=inconsistent, reporting_mark=_reporting_mark(repeated, inconsistent),
-        main_claims=_main_claims(pkg, targets, cmp, v), **context)
+        main_claims=claims, **context)
 
 
 @lru_cache(maxsize=1)
