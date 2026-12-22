@@ -139,7 +139,9 @@ assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M
 
 // Reader view: the active card stays level with its passage; the cards before it stack upward, not pushing it down.
 {
-  const { cardTops } = await load('src/renderer/repro/aligned.ts');
+  const { cardTops, commonest } = await load('src/renderer/repro/aligned.ts');
+  assert.equal(commonest(['table', 'number', 'number']), 'number');
+  assert.equal(commonest(['table', 'number']), 'table');
   const many = [0, 1, 2, 3].map(() => ({ anchor: 300, height: 50 })); // four comments on one sentence
   assert.deepEqual(cardTops(many, 0), [300, 358, 416, 474]); // no active card: pushed down, as before
   assert.deepEqual(cardTops(many, 0, 3), [126, 184, 242, 300]); // the last one active: level with its sentence
