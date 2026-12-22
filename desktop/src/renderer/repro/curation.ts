@@ -41,6 +41,8 @@ export class CurationStep implements Step {
   private activeCard: string | null = null;
   /** What the reader view hides, by kind and use. */
   private filter = noFilter();
+  /** The gaps opened in the focused view. */
+  private gaps = new Set<string>();
   private headSize?: ResizeObserver;
   private view?: AlignedView;
 
@@ -253,6 +255,7 @@ export class CurationStep implements Step {
     <div class="card ${view === "reader" ? "cur-reader" : ""}">
       <div class="card-head"><h3>${isT ? "Reproduction targets" : "Analysis plan"}</h3><span class="muted" ${isT ? `title="Every extracted target is checked unless you untick it. Untick a target, or leave out a whole LLM run, to check a subset; give a reason if you can. The report states the scope by its headline and lists every target left out under “What was not checked”."` : ""}>${enabled} in use</span>
         <div class="seg" id="rp-view"><button data-view="reader" class="${view === "reader" ? "on" : ""}" title="The paper, with each ${NOUN[this.kind]} next to its passage">Reader</button><button data-view="table" class="${view === "table" ? "on" : ""}" title="All fields, grouped by LLM run">Table</button></div>
+        ${view === "reader" ? `<div class="seg" id="rp-text" role="group" aria-label="How much of the paper to show">${([["full", "Full text", "The whole paper"], ["focused", "Focused", `Only the passages ${NOUN[this.kind]}s refer to, with a sentence of context on each side, under their headings`]] as const).map(([k, label, hint]) => `<button data-text="${k}" class="${this.state.readerText === k ? "on" : ""}" aria-pressed="${this.state.readerText === k}" title="${hint}">${label}</button>`).join("")}</div>` : ""}
         <span class="spacer"></span>
         <button id="rp-add">+ Add ${NOUN[this.kind]}…</button>
         <button id="rp-llm" class="primary llm-action" ${generating ? `aria-busy="true"` : ""} ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button>
@@ -271,6 +274,17 @@ export class CurationStep implements Step {
       this.state.curationView = b.dataset.view as "reader" | "table";
       this.w.app.save();
       this.w.draw();
+    });
+    body.querySelector("#rp-text")?.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-text]");
+      if (!b || b.dataset.text === this.state.readerText) return;
+      this.state.readerText = b.dataset.text as "full" | "focused";
+      this.w.app.save();
+      for (const x of b.parentElement!.querySelectorAll("button")) {
+        x.classList.toggle("on", x === b);
+        x.setAttribute("aria-pressed", String(x === b));
+      }
+      this.view?.setFocused(this.state.readerText === "focused"); // in place, so focus and the page stay put
     });
     if (view === "table") this.bind(body.querySelector<HTMLElement>(".rp-items")!);
     else this.drawReader(body.querySelector<HTMLElement>(".al-host")!, findings);
@@ -348,6 +362,8 @@ export class CurationStep implements Step {
       legend: host.closest(".cur-reader")!.querySelector<HTMLElement>(".al-legend")!,
       kinds: KINDS[this.kind],
       filter: this.filter,
+      focused: this.state.readerText === "focused",
+      gaps: this.gaps,
       unlinkedLabel: `Not linked to a passage of the text`,
       onMark: () => {},
       barHtml: (n) => `<span><b>${n}</b> marked</span><span class="spacer"></span>

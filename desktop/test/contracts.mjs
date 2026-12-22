@@ -73,7 +73,7 @@ const { checkedCounts } = await load('src/renderer/repro/original-code.ts');
 assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_verification: 1, unverifiable_blocked: 1, different_specification: 1}),
   '3 of 4 checked results reproduced · 1 did not reproduce · 2 not checked');
 
-// The OpenAlex abstract is part of the reader's text only where the paper's own text has none.
+// The OpenAlex abstract is part of the reader's text only where the paper's own text has none; saved view settings.
 {
   const { readerDoc } = await load('src/renderer/paper.ts');
   const meta = { abstract_inverted_index: { We: [0], 'asked.': [1] } };
@@ -81,6 +81,8 @@ assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_ver
   assert.deepEqual(titles('Methods'), ['Abstract', 'Methods']);
   assert.deepEqual(titles('Abstract'), ['Abstract']);
   assert.deepEqual(readerDoc(undefined, meta).sections[0].paragraphs[0].sentences, [{ id: 'm-abs0', text: 'We asked.' }]); // also without a document
+  const { loadUiState } = await load('src/renderer/state.ts');
+  assert.deepEqual([undefined, { readerText: 'focused' }, { readerText: 'x' }].map((s) => loadUiState(s).readerText), ['full', 'focused', 'full']);
 }
 
 // Focused view: every heading, the quoted passages with a sentence of context each side, and gaps for the rest.
@@ -162,16 +164,28 @@ assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M
   const items = [['table', false], ['number', false], ['number', true], ['number', false], ['other', true]].map(([kind, unused]) => ({ kind, unused }));
   const kinds = ['number', 'categorical', 'table'];
   const f = noFilter();
-  const line = () => legend(items, kinds, f).map((e) => `${e.on ? '' : '-'}${e.label} ${e.count}`).join(', ');
+  let focused = false;
+  const line = () => legend(items, kinds, f, focused).map((e) => `${e.on ? '' : '-'}${e.label} ${e.count}`).join(', ');
   assert.equal(line(), 'number 2, table 1, other 0, not used 2'); // kinds there are, in the given order; unused ones apart
-  toggle(f, 'number');
+  toggle(f, 'number', focused);
   assert.equal(line(), '-number 2, table 1, other 0, not used 2');
-  assert.deepEqual(items.map((i) => shows(f, i)), [true, false, false, false, true]);
-  toggle(f, null);
-  assert.deepEqual(items.map((i) => shows(f, i)), [true, false, false, false, false]);
-  toggle(f, 'number');
-  assert.deepEqual(items.map((i) => shows(f, i)), [true, true, false, true, false]);
-  assert.deepEqual(legend([], kinds, f), []);
+  assert.deepEqual(items.map((i) => shows(f, i, focused)), [true, false, false, false, true]);
+  toggle(f, null, focused);
+  assert.deepEqual(items.map((i) => shows(f, i, focused)), [true, false, false, false, false]);
+  toggle(f, 'number', focused);
+  assert.deepEqual(items.map((i) => shows(f, i, focused)), [true, true, false, true, false]);
+  assert.deepEqual(legend([], kinds, f, focused), []);
+  // the focused view leaves out unused items until they are asked for; a choice then holds in both
+  Object.assign(f, noFilter());
+  focused = true;
+  assert.equal(line(), 'number 2, table 1, other 0, -not used 2');
+  assert.deepEqual(items.map((i) => shows(f, i, focused)), [true, true, false, true, false]);
+  toggle(f, null, focused);
+  assert.equal(line(), 'number 2, table 1, other 0, not used 2');
+  assert.ok(items.every((i) => shows(f, i, focused)));
+  toggle(f, null, focused);
+  focused = false;
+  assert.equal(line(), 'number 2, table 1, other 0, -not used 2');
 }
 
 // Reader view: chips for the passages, and the printed value in them only where it is certain.

@@ -5,16 +5,19 @@
 // the active card to their passages: with a line for every card, none could be followed. Next to each passage the gutter
 // has a chip with its items' ids ("T028 +14"); pressing it steps through them. The legend names the kinds and hides or
 // shows their items everywhere at once (filter.ts).
+// The focused view leaves only the passages in sight, with their headings and a sentence of context on each side
+// (focus.ts); buttons in the gaps bring the skipped text back.
 // Clicking sentences (or figures and tables) marks them; the step offers to add an item or run the LLM on the marks.
 // Items that refer to no passage of this text are listed above the cards.
 // With many items on one paragraph the pushed-down cards end up far from it, so one card at a time can be active
 // (clicked, focused, or stepped to with Previous/Next or the j/k keys): it sits level with its passage, and the cards
 // before it stack upward instead of pushing it down. The active card survives redraws (the step keeps its id).
-import { paperHtml } from "../paper";
+import { paperHtml, readerDoc } from "../paper";
 import type { Document } from "../types";
 import { esc } from "../util";
 import { type Filter, legend, noFilter, shows, toggle } from "./filter";
 import { sharedLevels } from "./findings";
+import { focusPlan } from "./focus";
 import { byPassage, chipNext, chipText, findPrinted } from "./passages";
 
 /** Whether `a` comes before `b` in the document. */
@@ -64,6 +67,9 @@ export interface AlignedOptions {
   legend: HTMLElement;
   kinds: string[];
   filter: Filter;
+  /** Show only the passages and their context, and the gaps opened there (kept by the step, changed in place). */
+  focused: boolean;
+  gaps: Set<string>;
   /** The active card's id, kept by the step across redraws (e.g. after an edit). */
   active?: string | null;
   onActive?(id: string | null): void;
@@ -117,7 +123,7 @@ export class AlignedView {
     const restoreFocus = !!this.active && (!document.activeElement || document.activeElement === document.body);
     root.innerHTML = `
       <div class="al-grid">
-        <div class="al-text">${paperHtml(o.doc, o.meta)}</div>
+        <div class="sr-only al-said" role="status"></div><div class="al-text">${paperHtml(o.doc, o.meta)}</div>
         <div class="al-gutter"><svg class="al-lines"></svg><div class="al-chips" role="toolbar" aria-orientation="vertical" aria-label="Passages and the cards that refer to them"></div></div>
         <div class="al-side">
           ${linked.length > 1 ? `<div class="al-nav" role="toolbar" aria-label="Step through the linked cards">
@@ -157,7 +163,7 @@ export class AlignedView {
   }
 
   private shown(i: AlignedItem) {
-    return shows(this.o.filter, { kind: i.kind, unused: !!i.unused });
+    return shows(this.o.filter, { kind: i.kind, unused: !!i.unused }, this.o.focused);
   }
 
   private item(id: string) {
@@ -181,10 +187,87 @@ export class AlignedView {
     }
     this.hotIds = [];
     this.drawLegend();
+    this.applyFocus();
+  }
+
+  /** Switch between the full text and the focused view, keeping the text at hand where it is on the screen. */
+  setFocused(on: boolean) {
+    if (on === this.o.focused) return;
+    this.o.focused = on;
+    this.keepPlace(() => {
+      this.applyFilter();
+      this.layout();
+      this.showActive();
+    });
+    const quoted = this.chips.length;
+    const skipped = ([["sentence", ".sent[hidden]"], ["figure", ".fig[hidden]"], ["table", ".tbl[hidden]"]] as const)
+      .map(([noun, sel]) => [noun, this.grid.querySelectorAll(`.al-text ${sel}`).length] as const)
+      .filter(([, n]) => n)
+      .map(([noun, n]) => `${n} ${noun}${n === 1 ? "" : "s"}`);
+    this.root.querySelector(".al-said")!.textContent = on
+      ? `Focused view: ${quoted} quoted passage${quoted === 1 ? "" : "s"}, ${skipped.length ? `${skipped.join(", ")} skipped` : "nothing skipped"}.`
+      : "Full text shown.";
+  }
+
+  /** Fade the context and replace what the focused view skips with gaps (or, in the full text, undo that). */
+  private applyFocus() {
+    const text = this.grid.querySelector<HTMLElement>(".al-text")!;
+    const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".al-gap")?.dataset.gap;
+    text.querySelectorAll(".al-gap").forEach((e) => e.remove());
+    text.querySelectorAll<HTMLElement>(".sent, figure, p").forEach((e) => {
+      e.hidden = false;
+      e.classList.remove("ctx");
+    });
+    if (!this.o.focused) return;
+    const quoted = this.o.items.filter((i) => this.shown(i)).flatMap((i) => i.anchors);
+    for (const n of focusPlan(readerDoc(this.o.doc, this.o.meta), quoted, this.o.gaps)) {
+      if (n.type === "sentence" && n.role === "context") this.els(n.id).forEach((e) => e.classList.add("ctx"));
+      if (n.type !== "gap") continue;
+      const skipped = n.ids.flatMap((id) => this.els(id));
+      if (!skipped.length) continue;
+      const p = skipped[0].closest("p");
+      (p?.querySelector(".sent") === skipped[0] ? p : skipped[0]).before(this.gapButton(n));
+      for (const e of skipped) {
+        if (n.expanded) e.classList.add("ctx");
+        else e.hidden = true;
+      }
+    }
+    for (const p of text.querySelectorAll("p")) if (p.querySelector(".sent") && !p.querySelector(".sent:not([hidden])")) p.hidden = true;
+    if (focused) text.querySelector<HTMLElement>(`.al-gap[data-gap="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  }
+
+  private gapButton(gap: { id: string; text: string; expanded: boolean }) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "al-gap";
+    b.dataset.gap = gap.id;
+    b.setAttribute("aria-expanded", String(gap.expanded));
+    b.title = gap.expanded ? "Hide this text again" : "Show the skipped text";
+    b.textContent = gap.text;
+    return b;
+  }
+
+  /** Run a change of the text and scroll so that the passage at the top of the view, or the nearest one still shown,
+   *  stays where it was. The active card's passage goes first if it is in view. */
+  private keepPlace(change: () => void) {
+    let scroller: HTMLElement | null = this.root.parentElement;
+    while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    if (!scroller) return change();
+    const top = Math.max(scroller.getBoundingClientRect().top, this.o.legend.getBoundingClientRect().bottom);
+    const bottom = scroller.getBoundingClientRect().bottom;
+    const shown = (e: Element) => e.getClientRects().length > 0;
+    const y = (e: Element) => e.getBoundingClientRect().top;
+    const inView = (at: number) => at >= top && at < bottom;
+    const places = [...this.grid.querySelectorAll<HTMLElement>(".al-text :is(.sent, figure, summary)")].filter(shown).map((el) => ({ el, at: y(el) }));
+    const active = this.active ? this.firstPassage(this.active) : undefined;
+    change();
+    const left = places.filter((p) => shown(p.el)).sort((a, b) => Math.abs(a.at - top) - Math.abs(b.at - top));
+    const keep = left.find((p) => p.el === active && inView(p.at)) ?? left.find((p) => inView(p.at)) ?? left[0];
+    if (keep) scroller.scrollTop += y(keep.el) - (inView(keep.at) ? keep.at : top + 12);
   }
 
   private drawLegend() {
-    const entries = legend(this.o.items.map((i) => ({ kind: i.kind, unused: !!i.unused })), this.o.kinds, this.o.filter);
+    const entries = legend(this.o.items.map((i) => ({ kind: i.kind, unused: !!i.unused })), this.o.kinds, this.o.filter, this.o.focused);
     const focused = this.o.legend.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.show : undefined;
     const hiding = entries.some((e) => !e.on);
     this.o.legend.hidden = !entries.length;
@@ -338,6 +421,12 @@ export class AlignedView {
     const text = this.grid.querySelector<HTMLElement>(".al-text")!;
     // Marking: a click on a sentence, figure or table (not while selecting text, and not on a section's twisty).
     text.addEventListener("click", (e) => {
+      const gap = (e.target as HTMLElement).closest<HTMLElement>(".al-gap")?.dataset.gap;
+      if (gap) {
+        if (!this.o.gaps.delete(gap)) this.o.gaps.add(gap);
+        this.applyFocus();
+        return this.layout();
+      }
       if ((e.target as HTMLElement).closest("summary") || String(window.getSelection() ?? "").trim()) return;
       const el = (e.target as HTMLElement).closest<HTMLElement>(".sent[data-hid], figure[data-hid]");
       if (!el) return;
@@ -401,8 +490,8 @@ export class AlignedView {
     this.o.legend.addEventListener("click", (e) => {
       const show = (e.target as HTMLElement).closest<HTMLElement>("[data-show]")?.dataset.show;
       if (!show) return;
-      if (show === "all") Object.assign(this.o.filter, noFilter());
-      else toggle(this.o.filter, show === "unused" ? null : show.slice("kind:".length));
+      if (show === "all") Object.assign(this.o.filter, noFilter(), { unused: true });
+      else toggle(this.o.filter, show === "unused" ? null : show.slice("kind:".length), this.o.focused);
       this.applyFilter();
       this.layout();
       this.showActive();
