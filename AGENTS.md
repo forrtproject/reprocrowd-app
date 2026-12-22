@@ -67,6 +67,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 - **Process lifecycle & locking:** Quitting the app or cancelling/timing out a job must stop child processes cleanly without leaving orphaned backends or analysis runs. Package mutations must respect package locking.
 - **Saved user data & settings:** Never break or silently wipe existing reproductions or `settings.json`.
 - **Cross-repo pilot copier:** `backend/src/reprocrowd/pilot_copy.py` is mirrored in `forrtproject/reprocrowd-pilots/.github/scripts/pilot_copy.py`; keep changes to verdict statuses or archived pilot artifacts in sync there.
+- **Docs are for people, never an input:** No code, test, build script or CI job may read data from documentation (`docs/`, READMEs, the agent guides). Shipping a README as a package's description (`readme` in `backend/pyproject.toml`) is fine. Keep detailed specs, such as lists, version tables, thresholds and mappings, in a standalone machine-readable file (JSON or TOML, e.g. `backend/src/reprocrowd/vetted-models.json`) and maintain them only there. Code and tests load that file; docs explain it and link to it instead of repeating it. Some older docs still repeat specs: fix those when you touch them.
 - **Offline, zero-cost defaults:** Default test suites must run without network access, live LLM calls, or external deposits.
 
 ## Standard checks

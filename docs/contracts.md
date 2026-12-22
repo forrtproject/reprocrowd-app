@@ -484,19 +484,9 @@ The provisional reference is GPT-6.2 Sol at medium effort in the **same dated [A
 
 `list_version` identifies an immutable ReproCrowd list. Its `benchmark` records the source, index version, extract date, reference and reference effort. The first reviewed list, `2026-12-20`, uses Intelligence Index v5.1 and provider-specific model and effort mappings. Records created without a list retain their unknown status and omit both fields. See the [monthly review procedure](model-benchmark.md). The app never contacts the benchmark service. No scores or rankings are exported.
 
-**Vetted models.** Historical family flags keep their original meaning. The initial list matched whole ASCII tokens in the reported name, regardless of release or effort. It used the requested name only when the CLI reported none. Records keep their stored `vetted` and `entry`, and earlier records have no flag. The historical family list is frozen.
+**Vetted models.** Historical family flags keep their original meaning. The initial list matched whole ASCII tokens in the reported name, regardless of release or effort. It used the requested name only when the CLI reported none. Records keep their stored `vetted` and `entry`, and earlier records have no flag. The historical family list is frozen. Every list version is in [`vetted-models.json`](../backend/src/reprocrowd/vetted-models.json).
 
-| Version | Entries |
-| --- | --- |
-| `2026-12-19` | `opus`, `neon`, `sol` |
-
-**Stored versions.** The current JSON schemas enforce the same model, mismatch, effort and provenance requirements as the backend. The backend also checks these relationships when opening older records read-only.
-
-| Record | Current version | Read-only versions |
-| --- | --- | --- |
-| Calls, targets and actions | 1.3 | 1.1, 1.2 |
-| Jobs and interpretations | 1.2 | 1.0, 1.1 |
-| Descriptive checks | 1.6 | 1.0, 1.1, 1.2, 1.3, 1.4, 1.5 |
+**Stored versions.** The current JSON schemas enforce the same model, mismatch, effort and provenance requirements as the backend. The backend also checks these relationships when opening older records read-only. The [schemas](../backend/schemas/) give each record’s current version, and `READERS` in [`versions.py`](../backend/src/reprocrowd/versions.py) the older versions that open read-only.
 
 Claude Code agent jobs read the session model from the `system/init` event. Claude JSON calls can list a housekeeping model alongside the answering model in `modelUsage`. When there are several, the app selects the exact requested version or a unique match for its tier alias (such as `sonnet`). Otherwise it infers the primary model from the largest output-token count. A tie or incomplete counters leave that choice unknown. This selection does not add tokens to the usage totals.
 
