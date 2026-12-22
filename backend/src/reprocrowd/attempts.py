@@ -23,6 +23,7 @@ from .package import Package
 from .schemas.attempts import (BLINDING_LABELS, BLINDING_ORDER, AgentJob, Attempt, AttemptBrief, AttemptOutcome, AttemptRun,
                                AttemptsFile, AttemptsSummary, Blinding, RevisionChange, TargetChange)
 from .schemas.common import now
+from .schemas.comparison import MATCHING
 from .schemas.manifest import OtherMeta
 
 FILE = "attempts.json"
@@ -242,8 +243,7 @@ def _outcome(pkg: Package, f: AttemptsFile, a: Attempt, reason: str, run: Attemp
         recorded_at=now(), reason=reason, run_status=run.status if run else "no_run", run_job=run.job if run else None,
         snapshot=snap, targets=[t.id for t in targets], results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
         results_sha256=results if statuses else None, statuses=statuses,
-        matched=sum(statuses.get(t) == "match" for t in numeric), within=sum(statuses.get(t) == "within" for t in numeric),
-        total=len(numeric), script_diff=diff, script_diff_truncated=truncated)
+        matched=sum(statuses.get(t) in MATCHING for t in numeric), total=len(numeric), script_diff=diff, script_diff_truncated=truncated)
 
 
 def _code_text(pkg: Package, rel: str) -> list[str]:
@@ -405,7 +405,9 @@ def set_rationale(pkg: Package, number: int, rationale: str | None, changes: lis
 def _brief(a: Attempt) -> AttemptBrief:
     o = a.outcome
     return AttemptBrief(number=a.number, kind=a.kind, blinding_status=a.blinding_status, run_status=o.run_status if o else None,
-                        matched=o.matched if o and o.statuses else None, within=o.within if o and o.statuses else None,
+                        matched=o.matched if o and o.statuses else None,
+                        partial=sum(s == "partial" for s in o.statuses.values()) if o and o.statuses else None,
+                        within=(o.within or None) if o and o.statuses else None,
                         total=o.total if o else None, frozen=a.frozen, rationale=a.rationale, changes=a.changes,
                         repeat_runs=sum(r.repeat for r in a.runs), edited_outside_agent=a.edited_outside_agent)
 
@@ -423,7 +425,8 @@ def _result_words(b: AttemptBrief) -> str:
         return "not recorded (comparisons were shown before this record began)"
     if b.matched is None:
         return f"no results ({_RUN_WORDS.get(b.run_status or 'no_run', 'not run')})"
-    return f"{b.matched} of {b.total} matched"
+    rule = " under the earlier comparison rule" if b.within else ""  # the counts of a recorded attempt are never judged again
+    return f"{b.matched} of {b.total} matched{rule}"
 
 
 def summarize(pkg: Package, f: AttemptsFile | None = None, descriptions: dict[str, str] | None = None) -> AttemptsSummary | None:
@@ -461,18 +464,21 @@ def summarize(pkg: Package, f: AttemptsFile | None = None, descriptions: dict[st
                     kind = "added"
                 elif t in removed:
                     kind = "removed"
-                elif (a_st == "match") != (b_st == "match"):
-                    kind = "gained" if b_st == "match" else "lost"
+                elif (a_st in MATCHING) != (b_st in MATCHING):
+                    kind = "gained" if b_st in MATCHING else "lost"
                 else:
                     kind = "unchanged"
                 changed_in = None
-                if kind != "unchanged":  # the earliest attempt from which the latest status held without a break
+                if kind != "unchanged":  # the earliest attempt since which the change held without a break
+                    def holds(status: str | None) -> bool:  # for a gain or loss, which kind of match or miss it was makes no difference
+                        return (status in MATCHING) == (b_st in MATCHING) if kind in ("gained", "lost") else status == b_st
+
                     for a in reversed(scored[1:]):
-                        if a.outcome.statuses.get(t) != b_st or (t in a.outcome.targets) != (t in latest_ids):
+                        if not holds(a.outcome.statuses.get(t)) or (t in a.outcome.targets) != (t in latest_ids):
                             break
                         changed_in = a.number
                 lost_in = [b.number for a, b in zip(scored, scored[1:])
-                           if a.outcome.statuses.get(t) == "match" and b.outcome.statuses.get(t) != "match" and t in b.outcome.targets]
+                           if a.outcome.statuses.get(t) in MATCHING and b.outcome.statuses.get(t) not in MATCHING and t in b.outcome.targets]
                 changes.append(TargetChange(target=t, description=descriptions.get(t, ""), first=a_st if t in first_ids else None,
                                             latest=b_st if t in latest_ids else None, change=kind, changed_in=changed_in, lost_in=lost_in))
     elif first.frozen:

@@ -230,7 +230,7 @@ export class ReportStep implements Step {
       <div class="col-flex">
         <section class="card">
           <h3>Working report</h3>
-          <p class="hint">${original ? "Builds report.html with the Computational verdict, provenance, blockers and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, tolerance ±${c.threshold}%), target provenance, plan, and file hashes.`}</p>
+          <p class="hint">${original ? "Builds report.html with the Computational verdict, provenance, blockers and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, partial up to ±${c.partial_units} in the last digit${c.partial_units > 1 ? ", ±1 if only one significant digit is printed" : ""}), target provenance, plan, and file hashes.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
           ${interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : descStale ? `<p class="warn-inline">The descriptive reproducibility check is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
           ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
@@ -241,7 +241,7 @@ export class ReportStep implements Step {
             ${provenance.length ? `<p class="small">Target provenance · ${provenance.map(([kind, count]) => `${esc(provenanceLabel(kind))} (${count})`).join(" · ")}</p>` : ""}
             ${comparison ? "" : `<p class="hint">This report has no reproduced results to compare.${packageStatus === "blocked" && this.lastRun?.status !== "succeeded" ? " You can still create a local ZIP." : ""}</p>`}
           </div>` : ""}
-          ${!original && comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match; ${this.reportResult.within} more within tolerance (exploratory) · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}${this.reportResult.table_cells?.total ? ` · ${esc(tableCellsText(this.reportResult.table_cells))}` : ""}</p>${this.reportResult.attempts ? `<p>${esc(this.reportResult.attempts.headline)}</p>` : ""}` : ""}
+          ${!original && comparison && this.reportResult?.comparison != null ? `<p class="ok">✓ ${this.reportResult.matched} of ${esc(this.reportResult.reproduced.split("/")[1] ?? "?")} match${this.reportResult.rounding_match ? `, ${this.reportResult.rounding_match} of them off by 1 in the last decimal` : ""}; ${this.reportResult.partial} more partial · ${Object.entries(this.reportResult.summary).map(([k, v]) => `${STATUS_LABEL[k as keyof typeof STATUS_LABEL] ?? k}: ${v}`).join(", ")}${this.reportResult.table_cells?.total ? ` · ${esc(tableCellsText(this.reportResult.table_cells))}` : ""}</p>${this.reportResult.attempts ? `<p>${esc(this.reportResult.attempts.headline)}</p>` : ""}` : ""}
         </section>
         ${this.interpretationCard()}
         ${original ? this.descriptiveCard() : ""}
@@ -283,7 +283,7 @@ export class ReportStep implements Step {
     body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
       this.recordedVerdict = undefined;
-      const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, threshold: c.threshold }));
+      const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, partial_units: c.partial_units }));
       if (r) {
         this.reportResult = r.data;
         if (this.w.originalCode) {  // the recorded verdict and comparison

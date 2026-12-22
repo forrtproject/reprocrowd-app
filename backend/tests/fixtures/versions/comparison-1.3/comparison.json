@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.3",
+  "policy": "reprocrowd-compare/11",
+  "rounding_mode": "either_direction_at_ties",
+  "settings": {"rounding": "reported", "threshold": 5},
+  "summary": {"within": 1},
+  "rows": [{
+    "target": "T001", "type": "number", "description": "Mean", "quantum": 0,
+    "status": "within", "expected_text": "1234", "reproduced_text": "1240  (1240)", "deviation": 0.486
+  }],
+  "output_errors": [],
+  "output_warnings": []
+}

@@ -53,6 +53,19 @@ globalThis.window = { reprocrowd: {} };
   panel.state = { status: 'running', stage: 'correction' };
   assert.match(panel.html(), /id="auto-show" data-step="4">Show progress/);
 }
+{
+  const { loadUiState } = await load('src/renderer/state.ts');
+  const units = (compare) => loadUiState({ compare }).compare;
+  assert.deepEqual(units({ rounding: 2, threshold: 1 }), { rounding: 2, partial_units: 5 });  // saved by an earlier version, which had a percentage
+  assert.deepEqual([0, 3, '4', 12, -1, '', 'x', null].map((v) => units({ partial_units: v }).partial_units), [0, 3, 4, 9, 0, 5, 5, 5]);
+  const { unitsText } = await load('src/renderer/repro/run.ts');
+  const row = { type: 'number', status: 'partial', units_off: 1, quantum: -2, expected_text: '0.50' };
+  assert.equal(unitsText(row, 'reported'), 'off by 1 in the last digit');
+  assert.equal(unitsText({ ...row, status: 'rounding_match' }, 'reported'), 'off by 1 in the last digit');
+  assert.equal(unitsText({ ...row, type: 'table', units_off: 4 }, 'reported'), 'off by up to 4 in the last digit');
+  assert.equal(unitsText(row, 3), 'off by 1 in decimal 3');
+  assert.equal(unitsText({ ...row, status: 'match', units_off: 0 }, 'reported'), '');
+}
 const { statusBadge } = await load('src/renderer/repro/jobs.ts');
 const agent = { type: 'original_code_assist', status: 'succeeded', request: { model: 'sonnet' } };
 assert.match(statusBadge({ ...agent, model_used: 'claude-sonnet-5-5' }), /claude-sonnet-5-5 \(requested sonnet\)/);

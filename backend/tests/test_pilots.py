@@ -606,11 +606,17 @@ def test_the_action_checks_the_archived_comparison_and_licences():
     good = {"comparison__json": cmp, "licenses__json": lic, "analysis__py": "print(1)", "excluded-files__json": []}
     assert _from_zip(_zip(**good)) == ({"match": 1, "within": 0, "numeric": 1, "threshold": 5, "rounding": "reported", "policy": "reprocrowd-compare/3",
                                     "track": None, "code_origin": "not_recorded"}, "MIT")
+    units = {**cmp, "policy": "reprocrowd-compare/12", "settings": {"rounding_match": True, "partial_units": 5, "rounding": "reported"},
+             "summary": {"match": 1, "rounding_match": 1, "partial": 1}, "rows": [{"type": "number"}] * 3}
+    summary, _ = _from_zip(_zip(**{**good, "comparison__json": units}))
+    assert (summary["match"], summary["rounding_match"], summary["partial"]) == (2, 1, 1) and summary["partial_units"] == 5 and not {"within", "threshold"} & set(summary)
     output_cc0 = {**lic, "files": [{**files[0], "license": "CC0-1.0"}, *files[1:]]}
     ours_as_third_party = {**lic, "files": [{**files[0], "rights": "third-party", "license": None}, *files[1:]]}
     relabelled = {**lic, "files": [{**files[0], "kind": "figure", "rights": "third-party", "license": None}, *files[1:]]}
     odd_kind = {**lic, "files": [*files, {"path": "x.txt", "kind": ["figure"], "rights": "ours", "license": "CC0-1.0"}]}
     for bad in ({"comparison__json": [], "licenses__json": lic},  # not an object
+                *({**good, "comparison__json": {**units, "settings": {"rounding": "reported", **k}}}  # no number of units, or out of range
+                  for k in ({"partial_units": "5"}, {"partial_units": -1}, {"partial_units": 10}, {})),
                 {**good, "licenses__json": output_cc0},  # contradicts the policy
                 {**good, "licenses__json": ours_as_third_party},  # our output claimed as third-party
                 {**good, "licenses__json": relabelled},  # a file the app writes, given another kind

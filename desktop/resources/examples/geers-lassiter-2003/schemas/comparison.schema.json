@@ -6,6 +6,48 @@
     "Cell": {
       "additionalProperties": false,
       "properties": {
+        "absolute_error": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "absolute difference, before rounding",
+          "title": "Absolute Error"
+        },
+        "units_off": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "difference after rounding, in units of the last digit compared: this decides match (0), rounding match (1, in a decimal), partial and deviation. For an output with an interval that is a rounding match or partial, that of its furthest value. Null if the output agrees only at the coarser precision it prints",
+          "title": "Units Off"
+        },
+        "relative_error": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "absolute difference in % of the printed value; decides nothing. Null if the paper prints 0 and the output isn't 0",
+          "title": "Relative Error"
+        },
         "parts": {
           "anyOf": [
             {
@@ -68,7 +110,8 @@
         "status": {
           "enum": [
             "match",
-            "within",
+            "rounding_match",
+            "partial",
             "deviation",
             "missing",
             "figure",
@@ -78,19 +121,6 @@
           ],
           "title": "Status",
           "type": "string"
-        },
-        "deviation": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "% deviation of a numeric cell",
-          "title": "Deviation"
         },
         "reason": {
           "anyOf": [
@@ -102,7 +132,7 @@
             }
           ],
           "default": null,
-          "description": "Why a cell was left out, or a note about the direction of a contrast",
+          "description": "Why a cell was left out, or a note about the comparison, such as the direction of a contrast",
           "title": "Reason"
         }
       },
@@ -117,6 +147,48 @@
     "CompareRow": {
       "additionalProperties": false,
       "properties": {
+        "absolute_error": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "absolute difference, before rounding",
+          "title": "Absolute Error"
+        },
+        "units_off": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "difference after rounding, in units of the last digit compared: this decides match (0), rounding match (1, in a decimal), partial and deviation. For an output with an interval that is a rounding match or partial, that of its furthest value. Null if the output agrees only at the coarser precision it prints",
+          "title": "Units Off"
+        },
+        "relative_error": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "absolute difference in % of the printed value; decides nothing. Null if the paper prints 0 and the output isn't 0",
+          "title": "Relative Error"
+        },
         "refs": {
           "items": {
             "$ref": "#/$defs/Ref"
@@ -176,7 +248,8 @@
         "status": {
           "enum": [
             "match",
-            "within",
+            "rounding_match",
+            "partial",
             "deviation",
             "missing",
             "figure",
@@ -192,19 +265,6 @@
         "reproduced_text": {
           "title": "Reproduced Text",
           "type": "string"
-        },
-        "deviation": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "% deviation (numbers)",
-          "title": "Deviation"
         },
         "cells": {
           "anyOf": [
@@ -228,6 +288,7 @@
         "matched": {
           "anyOf": [
             {
+              "minimum": 0,
               "type": "integer"
             },
             {
@@ -241,6 +302,7 @@
         "total": {
           "anyOf": [
             {
+              "minimum": 0,
               "type": "integer"
             },
             {
@@ -254,6 +316,7 @@
         "not_produced": {
           "anyOf": [
             {
+              "minimum": 0,
               "type": "integer"
             },
             {
@@ -308,12 +371,19 @@
           "description": "\"reported\": round to the decimals printed in the paper; or a number of decimals (0–10)",
           "title": "Rounding"
         },
-        "threshold": {
+        "rounding_match": {
+          "default": true,
+          "description": "whether a number off by one unit of its last printed decimal is a rounding match, which counts as a match; false: only exact matches, as an original-code verdict needs",
+          "title": "Rounding Match",
+          "type": "boolean"
+        },
+        "partial_units": {
           "default": 5,
-          "description": "deviation in % up to which a numeric result counts as within tolerance",
+          "description": "units of the last digit up to which a number that is no match of either kind counts as partial; one unit at most if the paper prints a single significant digit",
+          "maximum": 9,
           "minimum": 0,
-          "title": "Threshold",
-          "type": "number"
+          "title": "Partial Units",
+          "type": "integer"
         }
       },
       "title": "CompareSettings",
@@ -336,19 +406,7 @@
           "type": "string"
         },
         "policy": {
-          "default": "reprocrowd-compare/4",
-          "enum": [
-            "reprocrowd-compare/11",
-            "reprocrowd-compare/10",
-            "reprocrowd-compare/9",
-            "reprocrowd-compare/8",
-            "reprocrowd-compare/7",
-            "reprocrowd-compare/6",
-            "reprocrowd-compare/5",
-            "reprocrowd-compare/4",
-            "reprocrowd-compare/3",
-            "reprocrowd-compare/2"
-          ],
+          "const": "reprocrowd-compare/12",
           "title": "Policy",
           "type": "string"
         }
@@ -356,7 +414,8 @@
       "required": [
         "results_sha256",
         "results_schema_sha256",
-        "created_at"
+        "created_at",
+        "policy"
       ],
       "title": "ComparisonBasis",
       "type": "object"
@@ -365,6 +424,48 @@
       "additionalProperties": false,
       "description": "One number in a combined cell, in print order.",
       "properties": {
+        "absolute_error": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "absolute difference, before rounding",
+          "title": "Absolute Error"
+        },
+        "units_off": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "difference after rounding, in units of the last digit compared: this decides match (0), rounding match (1, in a decimal), partial and deviation. For an output with an interval that is a rounding match or partial, that of its furthest value. Null if the output agrees only at the coarser precision it prints",
+          "title": "Units Off"
+        },
+        "relative_error": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "absolute difference in % of the printed value; decides nothing. Null if the paper prints 0 and the output isn't 0",
+          "title": "Relative Error"
+        },
         "printed": {
           "title": "Printed",
           "type": "string"
@@ -392,7 +493,8 @@
         "status": {
           "enum": [
             "match",
-            "within",
+            "rounding_match",
+            "partial",
             "deviation",
             "missing",
             "figure",
@@ -476,51 +578,20 @@
   "description": "GET …/comparison, and comparison.json written with the report.",
   "properties": {
     "schema_version": {
-      "const": "1.3",
-      "default": "1.3",
+      "const": "1.4",
+      "default": "1.4",
       "title": "Schema Version",
       "type": "string"
     },
     "policy": {
-      "anyOf": [
-        {
-          "enum": [
-            "reprocrowd-compare/11",
-            "reprocrowd-compare/10",
-            "reprocrowd-compare/9",
-            "reprocrowd-compare/8",
-            "reprocrowd-compare/7",
-            "reprocrowd-compare/6",
-            "reprocrowd-compare/5",
-            "reprocrowd-compare/4",
-            "reprocrowd-compare/3",
-            "reprocrowd-compare/2"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "null: an older comparison.json that recorded no policy",
-      "title": "Policy"
+      "const": "reprocrowd-compare/12",
+      "title": "Policy",
+      "type": "string"
     },
     "rounding_mode": {
-      "anyOf": [
-        {
-          "enum": [
-            "either_direction_at_ties",
-            "half_even_exact_binary"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Rounding Mode"
+      "const": "either_direction_at_ties",
+      "title": "Rounding Mode",
+      "type": "string"
     },
     "basis": {
       "anyOf": [
@@ -538,6 +609,7 @@
     },
     "summary": {
       "additionalProperties": {
+        "minimum": 0,
         "type": "integer"
       },
       "description": "number of targets per status",
@@ -581,6 +653,8 @@
     }
   },
   "required": [
+    "policy",
+    "rounding_mode",
     "settings",
     "summary",
     "rows",

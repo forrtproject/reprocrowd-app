@@ -43,7 +43,7 @@ from .package import Package
 from .run import RESULTS, frozen_targets, load_plan
 from .schemas import json_schema_text
 from .schemas.common import LlmCall, now
-from .schemas.comparison import Comparison
+from .schemas.comparison import MATCHING, Cell, Comparison, CompareRow, partial_rule, rounding_rule
 from .schemas.curation import Ref
 from .schemas.interpretation import (
     ADVISORY_NOTICE,
@@ -60,6 +60,7 @@ from .schemas.interpretation import (
 )
 from .schemas.manifest import OtherMeta
 from .schemas.original_code import PackageVerdict
+from .schemas.tolerance_comparison import ToleranceCell, ToleranceComparison, ToleranceRow
 from .scripts import current_template
 
 FILE = "interpretation.json"
@@ -78,6 +79,13 @@ _MAX_INPUT_LINES = 200
 #: The whole context; each part has its own budget, so this only cuts in when they add up past it.
 _CONTEXT_BUDGET = 200_000
 _MAX_NON_MATCHING_CELLS = 25
+
+
+def _error_text(x: CompareRow | Cell | ToleranceRow | ToleranceCell) -> str:
+    """How far a value is off. A comparison recorded under a relative tolerance reads as it did then, so that its assessment stays current."""
+    if isinstance(x, (ToleranceRow, ToleranceCell)):
+        return f"dev={x.deviation:.2f}%" if x.deviation is not None else ""
+    return ", ".join(filter(None, [f"units_off={x.units_off}" if x.units_off else "", f"rel_error={x.relative_error:.2f}%" if x.relative_error is not None else ""]))
 
 
 # ---------- basis and staleness ----------
@@ -137,7 +145,7 @@ def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None 
         attestations_sha256=evidence.digest(pkg, attestations.FILE) if m.reprocrowd.track == "original_code" else None,
         run_job_id=run.id if run else None,
         compare_rounding=cmp.settings.rounding if cmp else None,
-        compare_threshold=cmp.settings.threshold if cmp else None,
+        compare_threshold=cmp.settings.threshold if isinstance(cmp, ToleranceComparison) else None,
         context_sha256=context_digest(context) if with_context and context is not None else None,
         created_at=now(),
     )
@@ -431,8 +439,8 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
             parts.append(("verdict", v_str))
         if r:
             parts += [("comparison", f"cmp={r.status}"), ("comparison", f"expected={r.expected_text!r}"), ("comparison", f"reproduced={r.reproduced_text!r}")]
-            if r.deviation is not None:
-                parts.append(("comparison", f"dev={r.deviation:.2f}%"))
+            if error := _error_text(r):
+                parts.append(("comparison", error))
         else:
             exp_desc = f"{t.comparator or ''} {t.printed or t.expected}{(' ' + t.unit) if t.unit else ''}".strip() if t.type != "table" else "table"
             parts.append(("target", f"expected={exp_desc!r}"))
@@ -464,9 +472,9 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
             for ri, row in enumerate(r.cells):
                 row_lbl = row[0].expected if row else str(ri)
                 for ci, cell in enumerate(row):
-                    if cell.status != "match":
+                    if cell.status not in MATCHING:
                         col_lbl = headers[ci] if ci < len(headers) else str(ci)
-                        dev_s = f", dev={cell.deviation:.2f}%" if cell.deviation is not None else ""
+                        dev_s = f", {error}" if (error := _error_text(cell)) else ""
                         diffs.append(f"    cell({row_lbl!r}, {col_lbl!r}): exp={cell.expected!r} vs rep={cell.reproduced!r} [{cell.status}{dev_s}]")
             if diffs:
                 for diff in diffs[:_MAX_NON_MATCHING_CELLS]:
@@ -541,8 +549,10 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
             for b in v.blockers:
                 det_lines.append(f"  - `{b.code}` ({b.origin}, entrypoint={b.entrypoint or '—'}, targets={b.target_ids}): {b.detail}")
     if cmp is not None:
+        limit = (f"threshold={cmp.settings.threshold}%" if isinstance(cmp, ToleranceComparison)
+                 else f"rounding_match={rounding_rule(cmp.settings)}, partial={partial_rule(cmp.settings)}")
         cmp_lines.append(
-            f"- Comparison ({cmp.policy}, rounding={cmp.settings.rounding}, threshold={cmp.settings.threshold}%): "
+            f"- Comparison ({cmp.policy}, rounding={cmp.settings.rounding}, {limit}): "
             f"summary={json.dumps(cmp.summary)}"
         )
         if cmp.output_errors:
@@ -636,7 +646,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     priority_ids: set[str] = set()
     if cmp:
         for r in cmp.rows:
-            if r.status != "match" or r.note:
+            if r.status not in MATCHING or r.note:
                 priority_ids.add(r.target)
     if v:
         for c in v.claims:

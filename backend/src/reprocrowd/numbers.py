@@ -3,7 +3,8 @@
 Expected tokens and reproduced values are both read as decimals: a JSON float is taken
 as its shortest round-trip text (2.675, not its binary approximation 2.67499...).
 At the printed precision a value matches if rounding it half-up or half-down gives the
-printed number, so exact ties match either neighbour (2.675 -> 2.67 or 2.68).
+printed number, so exact ties match either neighbour (2.675 -> 2.67 or 2.68). A value a few
+units of the last printed digit away is partial; relative error decides nothing.
 """
 from __future__ import annotations
 
@@ -140,18 +141,57 @@ def rounded_both(value: Decimal, exponent: int) -> tuple[Decimal, Decimal]:
     return round_to(value, exponent, ROUND_HALF_DOWN), round_to(value, exponent, ROUND_HALF_UP)
 
 
-def compare_num(expected: Decimal, reproduced: Decimal, comparator: str, exponent: int,
-                threshold: float) -> tuple[str, float]:
+@dataclass(frozen=True)
+class Difference:
+    """How far an output is from the printed value. None: not defined."""
+
+    absolute: Decimal
+    #: Units of the last digit compared, between the two rounded values.
+    units: int
+    #: In % of the printed value. Infinite for a nonzero output where the paper prints 0. Shown and sorted by, never decisive.
+    relative: float
+
+
+def difference(expected: Decimal, reproduced: Decimal, exponent: int) -> Difference:
+    """At a rounding tie, the smaller number of units counts."""
+    pairs = [(r, e) for r in rounded_both(reproduced, exponent) for e in rounded_both(expected, exponent)]
+    with localcontext() as ctx:
+        ctx.prec = max(_exact_digits(x, exponent) for x in (expected, reproduced)) * 2
+        absolute = abs(reproduced - expected)
+        units = min(int(abs(r - e).scaleb(-exponent)) for r, e in pairs)
+        relative = float(absolute / abs(expected) * 100) if expected else (0.0 if not reproduced else math.inf)
+    return Difference(absolute, units, relative)
+
+
+def has_decimals(token: str) -> bool:
+    """Whether a number is printed with decimals; in scientific notation, whether its mantissa is (1.2e3, not 12e2)."""
+    return bool(re.search(r"\.\d", token))
+
+
+def unit_limits(expected: Decimal, exponent: int, rounding_match: bool, partial_units: int) -> tuple[int, int]:
+    """How many units off still count as a rounding match, and as partial. With one significant digit (0.05, 5) the last digit is
+    also the leading one, and a printed zero (0.00) has none, so there only the neighbouring value counts as either."""
+    digits = min(len(str(abs(int(e.scaleb(-exponent))))) for e in rounded_both(expected, exponent))
+    return int(rounding_match), partial_units if digits > 1 else min(partial_units, 1)
+
+
+def compare_num(expected: Decimal, reproduced: Decimal, comparator: str, exponent: int, rounding_match: bool, partial_units: int) -> tuple[str, Difference]:
+    """``match``: the same value after rounding both at ``exponent``. ``rounding_match`` (one unit off; the caller says
+    whether it counts, see ``has_decimals``) and ``partial``: ``=`` and ``~`` only, as far off as ``unit_limits`` allows, same sign. ``deviation``: anything else. A bound holds or it doesn't."""
     rounded, wanted = set(rounded_both(reproduced, exponent)), set(rounded_both(expected, exponent))
-    deviation = float(abs(reproduced - expected) / abs(expected) * 100) if expected else (0.0 if not reproduced else math.inf)
+    diff = difference(expected, reproduced, exponent)
     # Either tie direction is accepted; strict bounds compare unrounded values.
     matches = {"<": reproduced < expected, ">": reproduced > expected,
                "<=": min(rounded) <= max(wanted), ">=": max(rounded) >= min(wanted)}.get(comparator, bool(rounded & wanted))
     if matches:
-        return "match", deviation
-    if comparator in ("=", "~") and deviation <= threshold:
-        return "within", deviation
-    return "deviation", deviation
+        return "match", diff
+    if comparator in ("=", "~") and expected * reproduced >= 0:
+        rounding, partial = unit_limits(expected, exponent, rounding_match, partial_units)
+        if diff.units <= rounding:
+            return "rounding_match", diff
+        if diff.units <= partial:
+            return "partial", diff
+    return "deviation", diff
 
 
 _PRECISE = 200  # interval arithmetic: exact for any printed or derived decimal of ordinary size
@@ -204,3 +244,26 @@ def decide_interval(expected: Decimal, comparator: str, exponent: int, lo: Decim
     if hi < low or (hi == low and low_open) or lo > high or (lo == high and high_open):
         return False
     return None
+
+
+def share_within(expected: Decimal, comparator: str, exponent: int, limit: int, lo: Decimal, hi: Decimal) -> str:
+    """How many of the values in [lo, hi] are at most ``limit`` units off, as ``compare_num`` counts them: "all", "some" or "none".
+    Only ``=`` and ``~`` have such values. An interval that only touches them at a rounding tie has none; one that touches them at zero, which has no
+    sign to differ in, has some."""
+    if not limit or comparator not in ("=", "~"):
+        return "none"
+    low, high, _, _ = accepted_range(expected, comparator, exponent)
+    with localcontext() as ctx:
+        ctx.prec = max(_exact_digits(x, exponent) for x in (low, high))
+        reach = Decimal(limit).scaleb(exponent)
+        low, high = low - reach, high + reach
+    zero = low < 0 < high  # within reach, so the opposite sign is cut off there
+    if expected > 0:
+        low = max(low, Decimal(0))
+    elif expected < 0:
+        high = min(high, Decimal(0))
+    if low <= lo and hi <= high:
+        return "all"
+    if zero and lo <= 0 <= hi:
+        return "some"
+    return "none" if hi <= low or lo >= high else "some"

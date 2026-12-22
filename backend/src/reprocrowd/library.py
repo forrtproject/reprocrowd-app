@@ -589,10 +589,10 @@ class PackageHandle:
     # ---------- results ----------
 
     @_reads
-    def compare(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Comparison:
+    def compare(self, *, rounding: Literal["reported"] | int = "reported", partial_units: int = 5) -> Comparison:
         """Compare the results with the targets. Ends the blinded first attempt. ``rounding``: to the decimals the paper reports,
-        or to a number of decimals; ``threshold``: the deviation in % that still counts as within tolerance."""
-        return run.comparison(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": threshold}))
+        or to a number of decimals; ``partial_units``: how many units of the last digit off still count as partial (0 to 9)."""
+        return run.comparison(self._pkg, _valid(CompareSettings, {"rounding": rounding, "partial_units": partial_units}))
 
     @_changes
     def compare_figures(self, targets: Sequence[str] | None = None, *, profile: str | None = None,
@@ -639,9 +639,9 @@ class PackageHandle:
                                     paper_budget=paper_budget, code_budget=code_budget)[0]
 
     @_changes
-    def write_report(self, *, rounding: Literal["reported"] | int = "reported", threshold: float = 5) -> Path:
+    def write_report(self, *, rounding: Literal["reported"] | int = "reported", partial_units: int = 5) -> Path:
         """Write report.html, with the comparison or verdict it shows."""
-        return self._pkg.path(report.write_report(self._pkg, _valid(CompareSettings, {"rounding": rounding, "threshold": threshold}))["path"])
+        return self._pkg.path(report.write_report(self._pkg, _valid(CompareSettings, {"rounding": rounding, "partial_units": partial_units}))["path"])
 
     @_changes
     def write_archive(self) -> Path:

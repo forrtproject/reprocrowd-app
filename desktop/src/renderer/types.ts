@@ -375,21 +375,23 @@ export interface Job {
 }
 export interface JobEvent { seq: number; kind: "start" | "text" | "tool_use" | "tool_result" | "result" | "log"; text: string; tool?: string | null; is_error?: boolean | null }
 
-export type Status = "match" | "within" | "deviation" | "missing" | "figure" | "unparsable";
+export type Status = "match" | "rounding_match" | "partial" | "deviation" | "missing" | "figure" | "unparsable";
 /** A table cell may also be one the Computational mapping declares the authors' code doesn't produce, or one that can't be checked because
  *  parts are missing or its source is ambiguous. Neither counts towards the total, and both are disclosed. */
 export type CellStatus = Status | "not_produced" | "not_checked";
-export interface NumericPart { printed: string; comparator?: string | null; quantum: number; reproduced: string; status: Status }
-export interface Cell { parts?: NumericPart[] | null; expected: string; reproduced: string; status: CellStatus; deviation?: number | null; reason?: string | null }
+/** How far an output is from the printed value (a table: its largest over the numbers that differ). `units_off`, in units of the last
+ *  digit compared, decides the status; the others are for reading and sorting. */
+export interface NumericErrors { absolute_error?: number | null; units_off?: number | null; relative_error?: number | null }
+export interface NumericPart extends NumericErrors { printed: string; comparator?: string | null; quantum: number; reproduced: string; status: Status }
+export interface Cell extends NumericErrors { parts?: NumericPart[] | null; printed?: string | null; comparator?: string | null; expected: string; reproduced: string; status: CellStatus; quantum?: number | null; reason?: string | null }
 export interface TableCellCounts { tables: number; matched: number; total: number; not_produced: number }
-export interface CompareRow {
+export interface CompareRow extends NumericErrors {
   target: string;
   type: ResultType;
   description: string;
   status: Status;
   expected_text: string;
   reproduced_text: string;
-  deviation?: number | null;
   cells?: Cell[][] | null;
   matched?: number | null;
   total?: number | null;
@@ -399,17 +401,18 @@ export interface CompareRow {
   quantum?: number | null;
   refs: Ref[];
 }
-export interface CompareSettings { rounding: "reported" | number; threshold: number }
+export interface CompareSettings { rounding: "reported" | number; rounding_match?: boolean; partial_units: number }
 export interface ComparisonBasis { results_sha256: string; results_schema_sha256: string; created_at: string; policy: ComparePolicy }
-export type ComparePolicy = "reprocrowd-compare/11" | "reprocrowd-compare/10" | "reprocrowd-compare/9" | "reprocrowd-compare/8" | "reprocrowd-compare/7" | "reprocrowd-compare/6" | "reprocrowd-compare/5" | "reprocrowd-compare/4" | "reprocrowd-compare/3" | "reprocrowd-compare/2";
-export interface Comparison { policy: ComparePolicy | null; rounding_mode: "either_direction_at_ties" | "half_even_exact_binary" | null; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
+export type ComparePolicy = "reprocrowd-compare/12";
+export interface Comparison { policy: ComparePolicy; rounding_mode: "either_direction_at_ties"; basis?: ComparisonBasis | null; settings: CompareSettings; summary: Record<string, number>; table_cells?: TableCellCounts | null; rows: CompareRow[]; output_errors: string[]; output_warnings: string[] }
 
 export interface FileEntry { path: string; size: number; modified: number; resource: string | null; kind: string | null }
 export interface Issue { stage: string; resource?: string | null; message: string }
 export interface ValidationReport { valid: boolean; errors: Issue[]; warnings: Issue[] }
 export interface ReportResult {
   matched: number;
-  within: number;
+  rounding_match: number;
+  partial: number;
   path: string;
   comparison: string | null;
   summary: Record<string, number>;
@@ -457,6 +460,8 @@ export interface AttemptBrief {
   blinding_status: BlindingStatus;
   run_status: "succeeded" | "run_failed" | "outputs_invalid" | "no_run" | null;
   matched: number | null;
+  partial: number | null;
+  /** Recorded up to reprocrowd-compare/11: within its relative tolerance. */
   within: number | null;
   total: number | null;
   frozen: boolean;
@@ -563,6 +568,7 @@ export interface Interpretation {
     attestations_sha256: string | null;
     run_job_id: string | null;
     compare_rounding: "reported" | number | null;
+    /** The relative tolerance of a comparison recorded up to reprocrowd-compare/11. */
     compare_threshold: number | null;
     context_sha256: string | null;
     created_at: string;

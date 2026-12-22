@@ -9,7 +9,6 @@ from __future__ import annotations
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 import json
-import math
 import os
 import sys
 import threading
@@ -729,29 +728,34 @@ def evidence_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="mac
         typer.echo(f"Added since run: {', '.join(data['added_since_run']) or 'none'}; targets: {len(data['targets'])} (process-level evidence)")
 
 
-def _comparison_options(rounding: str, threshold: float) -> dict:
+_PARTIAL_HELP = "units of the last printed digit up to which a number that doesn't match counts as partial"
+
+
+def _comparison_options(rounding: str, partial_units: int) -> dict:
     if rounding != "reported" and rounding not in {str(n) for n in range(11)}:
         raise typer.BadParameter('use "reported" or a number of decimals from 0 to 10', param_hint="--rounding")
-    if not math.isfinite(threshold) or threshold < 0:
-        raise typer.BadParameter("use a finite, non-negative percentage", param_hint="--threshold")
-    return {"rounding": rounding if rounding == "reported" else int(rounding), "threshold": threshold}
+    return {"rounding": rounding if rounding == "reported" else int(rounding), "partial_units": partial_units}
 
 
 @app.command("compare")
 def compare_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
-                threshold: float = typer.Option(5, help="% deviation counted as within tolerance"), as_json: bool = typer.Option(False, "--json")):
+                partial_units: int = typer.Option(5, min=0, max=9, help=_PARTIAL_HELP), as_json: bool = typer.Option(False, "--json")):
     """Compare the reproduced results with the targets. For a recreation this reveals the comparison, which freezes the first
     attempt (rc attempts show)."""
-    c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, threshold))
+    c = call("GET", f"/packages/{pkg}/comparison", params=_comparison_options(rounding, partial_units))
     if as_json:
         out(c)
         return
-    labels = {"match": "✓", "within": "≈", "deviation": "✗", "missing": "∅", "figure": "🖼", "unparsable": "?"}
+    from .schemas.comparison import CompareRow, CompareSettings, partial_rule, rounding_rule, units_text
+
+    settings = CompareSettings.model_validate(c["settings"])
+    labels = {"match": "✓", "rounding_match": "✓", "partial": "≈", "deviation": "✗", "missing": "∅", "figure": "🖼", "unparsable": "?"}
     for r in c["rows"]:
-        dev = f"  ({r['deviation']:.1f} %)" if r.get("deviation") not in (None, 0) else ""
+        dev = f"  ({r['relative_error']:.1f} %)" if r.get("relative_error") else ""
+        dev += f"  {off}" if (off := units_text(CompareRow.model_validate(r), settings.rounding)) else ""
         typer.echo(f"{labels[r['status']]} {r['target']:6} expected {r['expected_text']:<18} got {r['reproduced_text']}{dev}  {r['description'][:50]}")
     typer.echo("  ".join(f"{k}: {v}" for k, v in c["summary"].items()))
-    typer.echo(f"Policy {c['policy']}, rounding {c['rounding_mode']}; within {c['settings']['threshold']}% is exploratory.")
+    typer.echo(f"Policy {c['policy']}, rounding {c['rounding_mode']}; rounding match: {rounding_rule(settings)}, partial: {partial_rule(settings)}.")
     for e in c["output_errors"] + c["output_warnings"]:
         typer.echo(f"results.json: {e}", err=True)
 
@@ -1469,10 +1473,11 @@ def coordinates_cmd(pkg: str):
 
 
 @app.command("report")
-def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'), threshold: float = 5,
+def report_cmd(pkg: str, rounding: str = typer.Option("reported", help='"reported" or 0–10 decimals'),
+               partial_units: int = typer.Option(5, min=0, max=9, help=_PARTIAL_HELP),
                open_: bool = typer.Option(False, "--open", help="open report.html in the browser")):
     """Create the report (report.html, comparison.json; original code: also verdict.json)."""
-    r = call("PUT", f"/packages/{pkg}/report", _comparison_options(rounding, threshold))
+    r = call("PUT", f"/packages/{pkg}/report", _comparison_options(rounding, partial_units))
     out(r)
     if open_:
         import webbrowser

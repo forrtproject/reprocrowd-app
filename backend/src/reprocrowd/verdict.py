@@ -1,6 +1,6 @@
 """The fail-closed verdict on an original-code package (verdict.json, policy ``reprocrowd-verdict/4``).
 
-Independent of the exploratory comparison: it compares again, strictly (reported rounding, no tolerance), and takes everything
+Independent of the exploratory comparison: it compares again, strictly (reported rounding, nothing partial), and takes everything
 else from the backend's own records of the latest run. ``decide_claim`` and ``decide_package`` hold the two decision tables as
 pure functions; ``evaluate`` gathers the facts they decide on. Whatever can't be established counts against a claim: a claim is
 verified only if nothing stands in the way.
@@ -16,16 +16,16 @@ from typing import Any, get_args
 
 from . import attestations, evidence, extractor, original_code, repairs, versions
 from .compare import (LABEL_NOTE, SIGN_NOTE, _PERCENT, _as_percent, align_table, coarse_outcome, compare, not_produced_text, nothing_compared,
-                      comparison_number, table_direction_notes, target_exponent, cell_differences, unbracket, unchecked_text, undecided, unit_ambiguous)
+                      comparison_number, table_notes, target_exponent, cell_differences, unbracket, unchecked_text, undecided, unit_ambiguous)
 from .curation import canonical_sha256, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Passages
 from .inputs import guess_role
-from .numbers import parse_printed, reproduced_decimal, rounded_both
+from .numbers import has_decimals, parse_printed, reproduced_decimal, rounded_both, unit_limits
 from .package import Package
 from .run import RESULTS
 from .schemas.common import now
-from .schemas.comparison import CURRENT_POLICY, CompareRow, CompareSettings
+from .schemas.comparison import CURRENT_POLICY, CompareRow, CompareSettings, units_text
 from .schemas.curation import Target
 from .schemas.evidence import ExecutionEvidence
 from .schemas.exports import OutputResult, ReproducedOutput, ResultsSchema
@@ -53,7 +53,8 @@ PACKAGE_LABEL: dict[str, str] = {
     "stale_or_invalid": "Stale or invalid"}
 #: Blockers a person declares because the code can't show it; the others follow from the inputs and the run.
 DECLARABLE = {"private_data", "license_restricted", "missing_input", "inaccessible_output", "not_computed_by_code"}
-_STRICT = CompareSettings(rounding="reported", threshold=0)
+#: A rounding match counts as a match everywhere else, but never verifies the original code (docs/contracts.md).
+_STRICT = CompareSettings(rounding="reported", rounding_match=False, partial_units=0)
 #: Reader-facing names of a claim's provenance (ProvenanceClass). An approved change records a change to the code, not an error by its authors.
 PROVENANCE_LABEL: dict[str, str] = {
     "unmodified_author_code": "unmodified author code", "technical_adaptation": "technical adaptation",
@@ -121,7 +122,7 @@ def decide_claim(f: ClaimFacts) -> Decision:
         if f.figure == "match":
             return Decision("verified", 8, "A reviewer attested that the reproduced figure matches.", basis="figure_attested")
         return blocked(6, "figure_pending_visual", "Awaiting a visual comparison with the original figure.")
-    if f.row in ("deviation", "within"):  # tolerance never verifies
+    if f.row in ("deviation", "partial", "rounding_match"):  # neither a rounding match nor a partial result verifies
         if f.unclear_direction:
             return Decision("unverifiable_blocked", 6, "Same size, opposite sign. The paper doesn't state the direction, "
                             "so check how the contrast is coded.", "contrast_direction_unclear")
@@ -271,13 +272,19 @@ def number_basis(t: Target, out: OutputResult) -> MatchBasis:
     return numeric_basis(printed.value, value, t.comparator or "=", exponent)
 
 
+def _close(t: Target) -> int:
+    """How many units off the exploratory comparison would still count as a rounding match or partial by default."""
+    printed = parse_printed(t.printed if t.printed is not None else repr(t.expected))
+    return max(unit_limits(printed.value, target_exponent(t), has_decimals(printed.token), CompareSettings().partial_units))
+
+
 NOTHING_COMPARED = "The mapping leaves out every printed number, so none was compared."
 
 
 def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None = None) -> tuple[str | None, str, MatchBasis | None, bool]:
     """(why cells are missing, row status, basis, whether a bound is satisfied), from the raw cells in the comparison's alignment."""
     exp, rep = t.expected, out.table or []
-    (cells, _, _), row_off, col_off = align_table(exp, rep, _STRICT, layout, t.description)
+    (cells, _, _), row_off, col_off = align_table(exp, rep, _STRICT, layout)
     numeric: list[MatchBasis] = []
     texts = 0
     missing = wrong = False
@@ -286,7 +293,7 @@ def table_facts(t: Target, out: OutputResult, layout: TableCellsSelector | None 
             if cell.status in {"not_produced", "not_checked"}:  # declared in the mapping and disclosed separately
                 continue
             missing |= cell.status in ("missing", "unparsable")
-            wrong |= cell.status in ("deviation", "within") and cell.reason != LABEL_NOTE
+            wrong |= cell.status in ("deviation", "partial", "rounding_match") and cell.reason != LABEL_NOTE
             if cell.parts:
                 if cell.status == "match":
                     numeric.extend(numeric_basis(parse_printed(p.printed).value, parse_printed(p.reproduced).value,
@@ -696,6 +703,8 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     if t.type == "number" and d.tier > 6 and out is not None and (outcome := coarse_outcome(t, out, target_exponent(t))):
         note = f"{outcome[1][0].upper()}{outcome[1][1:]}."  # compared at the precision the output prints
         reason = note if outcome[0] == "within_rounding" else f"{reason} {note}"
+    if t.type == "number" and d.status == "failed_verification" and row is not None and row.units_off and row.units_off <= _close(t):
+        reason = f"{reason} {units_text(row, 'reported').capitalize()}."  # close, but not verified
     if t.type == "table" and row is not None and row.cells is not None and row.not_produced and d.tier > 2:  # not for a table the output lacks
         reason = f"{reason} {not_produced_text(row.not_produced, (row.total or 0) + row.not_produced).capitalize()}."
     if row and row.cells and (unchecked := unchecked_text(row.cells)):
@@ -707,7 +716,7 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     if derivation and d.status != "unverifiable_blocked":
         reason = f"{reason} Derived from the authors' output: {derivation}."
     if row and d.tier >= 7:
-        notes = table_direction_notes(row.cells)
+        notes = table_notes(row.cells)
         if m and m.direction:
             notes.append(m.direction.note)
         elif t.type == "number" and SIGN_NOTE in (row.note or ""):
@@ -727,7 +736,7 @@ def _claim(c: _Context, t: Target, invalid: str | None) -> tuple[ClaimVerdict, D
     return ClaimVerdict(**base, status=d.status, reason=reason, match_basis=d.basis, bound_satisfied=bound and d.basis is not None, provenance=provenance,
                         entrypoint=m.entrypoint if m else None, artifact_relpath=m.artifact_relpath if m else None,
                         artifact_sha256=x["artifact_sha256"] if x else None, copied_from_workspace=bool(x and x["copied_from_workspace"]),
-                        blocker_code=d.code, observed_raw=observed, deviation=row.deviation if row else None, derivation=derivation,
+                        blocker_code=d.code, observed_raw=observed, deviation=row.relative_error if row else None, derivation=derivation,
                         suggested_blocker=suggestion.code if suggestion else None, figure_attestation=attestation, judged_by=judge), d, suggested
 
 
@@ -926,7 +935,7 @@ def _evaluate(pkg: Package, ev: ExecutionEvidence | None = None, *, validation: 
 
 
 def strict_table_rows(pkg: Package, targets: list[Target], spec: OriginalCodeSpec | None) -> dict[str, CompareRow]:
-    """Each table target's comparison as the verdict makes it (reported rounding, no tolerance), for the report's Results section:
+    """Each table target's comparison as the verdict makes it (reported rounding, nothing partial), for the report's Results section:
     its Code column, its cell-by-cell view and its cell count. The exploratory comparison's tables depend on the report's settings.
     Empty without results."""
     if not any(t.type == "table" for t in targets) or not pkg.path(RESULTS).is_file():

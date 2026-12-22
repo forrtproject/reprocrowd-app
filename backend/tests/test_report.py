@@ -55,7 +55,7 @@ def test_report_and_archive(client, pkg, tmp_path):
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     problem(client.put(P + "/archive"), 409, "report_missing")
 
-    r = client.put(P + "/report", json={"threshold": 2})
+    r = client.put(P + "/report", json={"partial_units": 2})
     assert r.status_code == 201 and r.headers["location"] == f"{P}/report", r.text
     assert r.json()["reproduced"] == "3/4" and r.json()["summary"] == {"match": 3, "missing": 2}
     assert client.put(P + "/report", json={}).status_code == 200
@@ -123,7 +123,7 @@ def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     html = (root / "report.html").read_text()
     assert "<li>Inputs and scripts: none</li><li>Files added: none</li>" in html
     legend = html.split('<p class="legend">')[1].split("</p>")[0]
-    assert all(f">{s}</span>" in legend for s in ("match", "within", "deviation", "missing", "figure", "unparsable"))
+    assert all(f">{s}</span>" in legend for s in ("match", "partial", "deviation", "missing", "figure", "unparsable"))
     assert "Re-run with <code>" in html and "<dt>Pipeline</dt><dd>Monolithic Python script · <code>" in html
 
     (root / "helper.py").write_text("x = 1\n")

@@ -60,7 +60,7 @@ def test_a_left_out_cell_must_be_printed_and_is_part_of_the_confirmation():
 def test_left_out_cells_are_not_counted_but_disclosed():
     t = Target.model_validate({"id": "T001", **table_target()})
     out = OutputResult(id="T001", table=[[0.53], [None]])
-    strict = CompareSettings(rounding="reported", threshold=0)
+    strict = CompareSettings(rounding="reported", rounding_match=False, partial_units=0)
     row = compare_target(t, out, strict, table_layout=TableCellsSelector.model_validate(layout()))
     assert (row.status, row.matched, row.total) == ("deviation", 1, 2)  # the absent N is missing
     row = compare_target(t, out, strict, table_layout=TableCellsSelector.model_validate(layout(not_produced=[N_ROW])))
@@ -93,13 +93,13 @@ def test_a_tables_observed_cell_shows_the_verdicts_strict_tally(confined, pkg_a,
                        targets=[table_target()])
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
     assert claim(verdict_of(confined, url))["status"] == "verified_within_rounding"
-    report(confined, url, rounding=3, threshold=5)
+    report(confined, url, rounding=3, partial_units=5)
     html = pkg_a.path("report.html").read_text()
     row = html[html.index('<tr id="target-T001">'):]
     row = row[:row.index("</tr>")]
     assert "1/1 numeric cells match; 1 of 2 cells not produced by the code" in row and "0/1" not in row
     results = html[html.index('<section id="targets">'):html.index('<section id="code"')]  # strict throughout: count and cell by cell
-    assert "Table cells: 1 of 1 numeric cells match" in results and 'class="st-within"' not in results
+    assert "Table cells: 1 of 1 numeric cells match" in results and 'class="st-partial"' not in results
     assert "0/1 numeric cells match" in html  # the exploratory comparison keeps its own tally, in its own section
 
 
@@ -108,7 +108,7 @@ def test_a_table_whose_numbers_are_all_left_out_compares_nothing(confined, pkg_a
     labels_only = layout(omit_row_labels=False, row_labels=False, cells=[[{"row": 1, "col": "term"}, None], [None, None]],
                          not_produced=[N_ROW | {"row": 0, "col": 1}, N_ROW | {"col": 0}, N_ROW | {"col": 1}])
     t = Target.model_validate({"id": "T001", **table_target()})
-    row = compare_target(t, OutputResult(id="T001", table=[["b", None], [None, None]]), CompareSettings(rounding="reported", threshold=0),
+    row = compare_target(t, OutputResult(id="T001", table=[["b", None], [None, None]]), CompareSettings(rounding="reported", rounding_match=False, partial_units=0),
                          table_layout=TableCellsSelector.model_validate(labels_only))
     # the label N is left out too, but only the two numbers count, as only numbers count towards the total
     assert (row.status, row.matched, row.total, row.not_produced) == ("missing", 0, 0, 2)
@@ -132,7 +132,7 @@ PARTIAL = [["", "M1", "M2"], ["b", "0.10", "0.20"], ["c", "0.30", "0.40"]]
 def compare_tables(results, layouts=None):
     from reprocrowd.compare import compare
     targets = [Target.model_validate({"id": "T001", **table_target()}), Target.model_validate({"id": "T002", **table_target(expected=PARTIAL)})]
-    return compare(targets, {"results": results}, CompareSettings(rounding="reported", threshold=0), table_layouts=layouts)
+    return compare(targets, {"results": results}, CompareSettings(rounding="reported", rounding_match=False, partial_units=0), table_layouts=layouts)
 
 
 @pytest.mark.parametrize("second", [None, {"id": "T002"}, {"id": "T002", "table": []}])

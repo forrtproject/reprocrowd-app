@@ -99,9 +99,9 @@ class AttemptOutcome(Model):
     results_schema_sha256: str | None = None
     results_sha256: str | None = None
     statuses: dict[str, str] = Field(default_factory=dict, description=(
-        "comparison status per target (reprocrowd-compare policy, rounding as reported, default tolerance); empty without results"))
+        "comparison status per target (the reprocrowd-compare policy of the time, rounding as reported, default settings); empty without results"))
     matched: int = 0
-    within: int = 0
+    within: int = Field(default=0, description="outcomes recorded up to reprocrowd-compare/11: targets within its relative tolerance. Later ones have `partial` in statuses")
     total: int = Field(description="targets other than figures")
     script_diff: str | None = Field(default=None, description=(
         "unified diff of the analysis code from the previous attempt, generated source-text comments left out"))
@@ -160,7 +160,7 @@ class TargetChange(Model):
     first: str | None = Field(description="status in the first attempt; null if it wasn't in scope or had no results")
     latest: str | None
     change: TargetChangeKind = Field(description="gained/lost: became / stopped being a match; added/removed: scope changed")
-    changed_in: int | None = Field(default=None, description="the attempt in which the latest status first appeared")
+    changed_in: int | None = Field(default=None, description="the attempt since which the change has held")
     lost_in: list[int] = Field(default_factory=list, description="attempts in which the target stopped matching relative to the scored attempt before; shows regressions that a later revision undid")
 
 
@@ -170,7 +170,8 @@ class AttemptBrief(Model):
     blinding_status: BlindingStatus
     run_status: RunStatus | None
     matched: int | None
-    within: int | None
+    partial: int | None = Field(description="targets off by a few units in the last digit")
+    within: int | None = Field(description="recorded up to reprocrowd-compare/11: targets within its relative tolerance")
     total: int | None
     frozen: bool
     rationale: str | None
