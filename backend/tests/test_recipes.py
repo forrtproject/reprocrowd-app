@@ -34,7 +34,7 @@ def test_the_registered_recipes_are_as_published():
 
 
 def test_each_task_has_a_default_for_it():
-    assert {task: recipes.default(task).task for task in recipes.DEFAULTS} == {"targets": "targets", "actions": "actions"}
+    assert {task: recipes.default(task).task for task in recipes.DEFAULTS} == {"targets": "targets", "actions": "actions", "passages": "passages"}
 
 
 def test_recipes_ask_for_a_prompt_format():

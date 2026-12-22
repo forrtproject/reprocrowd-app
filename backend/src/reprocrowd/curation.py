@@ -410,12 +410,14 @@ class Curation:
 
     def extract_only(self, extraction: str, scope: Scope, *, instructions: str = "", prompt: str | None = None,
                      profile: str | None = None, model: str | None = None, cancel: Event | None = None,
-                     recipe: str | None = None, context: Mapping[str, str] | None = None) -> tuple[extract.Extracted, str]:
+                     recipe: str | None = None, context: Mapping[str, str] | None = None,
+                     selected: extract.Selected | None = None) -> tuple[extract.Extracted, str]:
         """Run the extraction model call without saving yet; returns ``(extracted, source_hash)``."""
         chosen = self.recipe(recipe)
         resource, doc = self._extraction(extraction)
         result = extract.extract(chosen, doc, extraction, calls=self.pkg, scope=scope, instructions=instructions, template=prompt,
-                                 context=self._context() if context is None else context, profile=profile, model=model, cancel=cancel)
+                                 context=self._context() if context is None else context, profile=profile, model=model, cancel=cancel,
+                                 selected=selected)
         return result, resource.hash
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,

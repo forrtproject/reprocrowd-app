@@ -1,4 +1,5 @@
-"""Extraction recipes: named, immutable ways of asking a model for targets or actions (issue #269).
+"""Extraction recipes: named, immutable ways of asking a model for targets or actions (issue #269), or for the passages that each of
+these two extractions reads (``passages``: see ``reprocrowd.passages``).
 
 A recipe bundles a prompt, the answer format it asks for (a ``prompt`` schema in SCHEMAS) and the adapter that turns such an
 answer into items. Recipes are alternatives, not versions of one another, so they have codenames rather than numbers; what a
@@ -29,9 +30,9 @@ from typing import Literal
 from ..errors import ApiError
 from ..schemas import json_schema
 from ..schemas.common import RecipeUse
-from .adapters import Adapter, compact_actions, compact_nested_targets, compact_targets, flat_actions, flat_targets, nested_targets
+from .adapters import Adapter, compact_actions, compact_nested_targets, compact_targets, flat_actions, flat_targets, nested_targets, passage_selection
 
-Task = Literal["targets", "actions"]
+Task = Literal["targets", "actions", "passages"]
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,8 @@ _ALL = (
            "rows from the parsed document, parallel section chunking on large papers",
            _prompt("targets-inland-slate-thistle"), "target-nested-compact-llm-output", compact_nested_targets.convert,
            derived_from="targets/windy-russet-thicket"),
+    Recipe("passages", "inland-amber-ember", "what the target and action extractions can each do without, with a reason; tables by caption; one call",
+           _prompt("passages-inland-amber-ember"), "passage-selection-llm-output", passage_selection.convert),
     Recipe("actions", "mossy-lantern", "ordered list of steps, one call", _prompt("actions-mossy-lantern"), "action-llm-output", flat_actions.convert),
     Recipe("actions", "foggy-linen-hare", "rebuild preparation from the least processed data, one call",
            _prompt("actions"), "action-llm-output", flat_actions.convert, derived_from="actions/mossy-lantern"),
@@ -97,7 +100,8 @@ _ALL = (
            _prompt("actions-compact"), "action-llm-output", compact_actions.convert, derived_from="actions/foggy-linen-hare"),
 )
 RECIPES: dict[str, Recipe] = {r.name: r for r in _ALL}
-DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/starry-copper-plover"}
+DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/starry-copper-plover",
+                              "passages": "passages/inland-amber-ember"}
 
 #: Where the records of published recipes are, from the backend's root.
 PUBLISHED = Path("src") / "reprocrowd" / "recipes" / "published"
