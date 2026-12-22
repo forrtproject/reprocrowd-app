@@ -620,7 +620,7 @@ export interface DescriptiveSummary {
     id: string; shared_difference_ids: number[]; title: string; evidence_unverified: boolean; status: DescriptiveRowStatus; summary: string;
     dimensions: (AssessmentCitations & { dimension: string; status: string; note?: string; paper_says: string; code_does: string })[];
     /** Findings that restate a shared difference (absent before schema 1.7). */
-    shared_dimensions?: (AssessmentCitations & { dimension: string; shared_difference_id: number; paper_says: string; code_does: string })[];
+    shared_dimensions?: (AssessmentCitations & { dimension: string; shared_difference_id: number; note?: string | null; paper_says: string; code_does: string })[];
   })[];
   data_corrections: (AssessmentCitations & { description: string; question: string; paper_disclosure: string })[];
   code_only: (AssessmentCitations & { id: string; title: string; description: string })[];

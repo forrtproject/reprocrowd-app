@@ -36,7 +36,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 
 <div class="desc-counts">
 {% set own = D.reported_analyses|map(attribute="dimensions")|sum(start=[])|selectattr("status", "equalto", "differs")|list|length %}{% set found = own + D.shared_differences|length %}
-<span class="dc dc-differs"><b>{{ found }}</b> discrepanc{{ "y" if found == 1 else "ies" }}{% if found %} affecting {{ D.counts.get("differs", 0) }} of {{ D.reported_analyses|length }} analyses{% endif %}{% if D.shared_differences %} ({{ D.shared_differences|length }} shared by several analyses, {{ own }} specific to one analysis){% endif %}</span>
+<span class="dc dc-differs"><b>{{ found }}</b> discrepanc{{ "y" if found == 1 else "ies" }}{% if found %} affecting {{ D.counts.get("differs", 0) }} of {{ D.reported_analyses|length }} {{ "analysis" if D.reported_analyses|length == 1 else "analyses" }}{% endif %}{% if D.shared_differences %} ({{ D.shared_differences|length }} shared by several analyses, {{ own }} specific to one analysis){% endif %}</span>
 <span class="dc dc-consistent"><b>{{ D.counts.get("consistent", 0) }}</b> consistent</span>
 <span class="dc dc-not_found_in_code"><b>{{ D.counts.get("not_found_in_code", 0) }}</b> not found in code</span>
 <span class="dc dc-unclear"><b>{{ D.counts.get("unclear", 0) }}</b> unclear</span>
@@ -94,7 +94,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 <tr>
 <td class="dim-name">{{ desc_labels.dimension[dc.dimension] }}</td>
 <td>{{ dc.paper_says }}</td>
-<td>{{ dc.code_does }}</td>
+<td>{{ dc.code_does }}{% if dc.note %}<span class="why">{{ dc.note }}</span>{% endif %}</td>
 <td>Reported under <a class="desc-ref" href="#desc-shared-{{ dc.shared_difference_id }}">shared difference {{ dc.shared_difference_id }}</a></td>
 </tr>
 <tr class="desc-ev-row"><td></td><td colspan="3">{{ paper_ev(dc.paper_evidence) }}{{ code_ev(dc.code_evidence) }}</td></tr>

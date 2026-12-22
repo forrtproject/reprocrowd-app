@@ -1319,7 +1319,7 @@
     },
     "SharedDifference": {
       "additionalProperties": false,
-      "description": "A verified difference in a common step, with links to the analyses that use it.",
+      "description": "A verified difference that several analyses share, through a common step or a choice repeated in their code.",
       "properties": {
         "id": {
           "maximum": 40,
@@ -1607,6 +1607,16 @@
         "properties": {
           "policy": {
             "const": "reprocrowd-descriptive/6"
+          },
+          "basis": {
+            "properties": {
+              "policy": {
+                "const": "reprocrowd-descriptive/6"
+              }
+            },
+            "required": [
+              "policy"
+            ]
           }
         },
         "required": [
@@ -1617,29 +1627,55 @@
         "properties": {
           "reported_analyses": {
             "items": {
-              "if": {
-                "properties": {
-                  "shared_difference_ids": {
-                    "minItems": 1
-                  }
-                },
-                "required": [
-                  "shared_difference_ids"
-                ]
-              },
-              "then": {
-                "properties": {
-                  "status": {
-                    "const": "differs"
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "shared_dimensions": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "shared_dimensions"
+                    ]
                   },
-                  "differing_dimensions": {
-                    "minItems": 1
+                  "then": {
+                    "properties": {
+                      "shared_difference_ids": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "shared_difference_ids"
+                    ]
                   }
                 },
-                "required": [
-                  "differing_dimensions"
-                ]
-              }
+                {
+                  "if": {
+                    "properties": {
+                      "shared_difference_ids": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "shared_difference_ids"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "status": {
+                        "const": "differs"
+                      },
+                      "differing_dimensions": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "differing_dimensions"
+                    ]
+                  }
+                }
+              ]
             }
           }
         }

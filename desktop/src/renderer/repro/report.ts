@@ -387,7 +387,7 @@ export class ReportStep implements Step {
     const found = shared.length + own;
     const counts = d
       ? (current ? [
-          found ? `${found} discrepanc${found === 1 ? "y" : "ies"} affecting ${d.counts.differs ?? 0} of ${d.reported_analyses.length} analyses${shared.length ? ` (${shared.length} shared by several analyses, ${own} specific to one analysis)` : ""}` : "No discrepancies",
+          found ? `${found} discrepanc${found === 1 ? "y" : "ies"} affecting ${d.counts.differs ?? 0} of ${d.reported_analyses.length} ${d.reported_analyses.length === 1 ? "analysis" : "analyses"}${shared.length ? ` (${shared.length} shared by several analyses, ${own} specific to one analysis)` : ""}` : "No discrepancies",
           `${d.counts.consistent ?? 0} consistent`,
           d.counts.not_found_in_code ? `${d.counts.not_found_in_code} not found` : "",
           d.counts.unclear ? `${d.counts.unclear} unclear` : "",
@@ -454,7 +454,7 @@ export class ReportStep implements Step {
             <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>
             ${dim.note ? `<p>${esc(dim.note)}</p>` : ""}${citations(dim)}`).join("")}
           ${(row.shared_dimensions ?? []).map((dim) => `<h4>${dimensionLabel(dim.dimension)} · reported under shared difference ${dim.shared_difference_id}</h4>
-            <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>${citations(dim)}`).join("")}
+            <p><b>Paper</b> ${esc(dim.paper_says)}</p><p><b>Code</b> ${esc(dim.code_does)}</p>${dim.note ? `<p>${esc(dim.note)}</p>` : ""}${citations(dim)}`).join("")}
         </details>`).join("") : ""}
         ${this.assessmentOnly && d.code_only.length ? `<details><summary>Only in the scripts (${d.code_only.length})</summary>
           ${d.code_only.map((item) => `<h4>${esc(item.title)}</h4><p>${esc(item.description)}</p>${citations(item)}`).join("")}</details>` : ""}

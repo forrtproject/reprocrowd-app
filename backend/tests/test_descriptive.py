@@ -1673,6 +1673,56 @@ def test_shared_difference_never_earns_a_clean_badge(client, tmp_path, monkeypat
         assert d.coverage.complete and d.counts["shared_differences"] == 1
 
 
+def test_single_call_covers_only_a_word_for_word_restatement(client, tmp_path, monkeypatch):
+    """The first analysis repeats the shared difference in its own words. The second has another discrepancy that cites the
+    same sentence and line, which must stay visible."""
+    _, root, p, output = _shared_example(client, tmp_path)
+    [rule] = output["shared_differences"]
+    finding = {k: v for k, v in rule.items() if k != "id"} | {"status": "differs"}
+    first, second, _ = output["reported_analyses"]
+    first["dimensions"] = [finding]
+    second["dimensions"].append(finding | {"paper_says": "Two readings per session.", "code_does": "Drops sessions with one reading."})
+    d = _shared_result(client, monkeypatch, p, output)
+    assert [[(c.dimension, c.shared_difference_id) for c in a.shared_dimensions] for a in d.reported_analyses] == [[("transformation", 1)], [], []]
+    assert [[c.dimension for c in a.dimensions if c.status == "differs"] for a in d.reported_analyses] == [[], ["transformation"], ["test"]]
+    assert d.counts == {"consistent": 0, "differs": 3, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
+    assert d.summary.startswith("3 discrepancies affecting 3 of 3 analyses (1 shared by several analyses, 2 specific to one analysis).\n\nAll three")
+
+    spec = {"source_bundle": {"license_info": {"redistribution_allowed": "unknown"}},
+            "entrypoints": [{"id": "E01", "path": "inputs/analysis.R", "runner": "r_script"}], "mappings": [],
+            "blockers": [{"code": "private_data", "detail": "Readings unavailable", "target_ids": ["T001"]}]}
+    target = {"type": "number", "description": "Mean score", "expected": "4.2", "unreferenced": True, "note": "Synthetic"}
+    assert client.post(p + "/targets", json=target).status_code == 201
+    assert client.put(p + "/original-code", json=spec).status_code in (200, 201)
+    assert client.put(p + "/report", json={}).status_code == 201
+    html = (root / "report.html").read_text()
+    assert "<b>3</b> discrepancies affecting 3 of 3 analyses" in html and html.count("Reported under <a") == 1
+    assert html.count(">S</span>") == 2  # the second analysis's own finding on that dimension takes precedence
+
+
+def test_policy_5_keeps_an_analysis_consistent_apart_from_a_shared_difference(client, tmp_path, monkeypatch):
+    from jsonschema import Draft202012Validator
+
+    from reprocrowd import badges
+    from reprocrowd.schemas import json_schema
+
+    pkg_id, _, p, output = _shared_example(client, tmp_path)
+    saved = _shared_result(client, monkeypatch, p, output).model_dump(mode="json")
+    saved["policy"] = saved["basis"]["policy"] = "reprocrowd-descriptive/5"
+    for row in saved["reported_analyses"][:2]:
+        row.update(status="consistent", differing_dimensions=[])
+    saved["reported_analyses"][2]["differing_dimensions"] = ["test"]
+    saved["counts"].update(consistent=2, differs=1)
+    Draft202012Validator(json_schema("descriptive")).validate(saved)
+    old = Descriptive.model_validate(saved)
+    assert badges.descriptive(old).level == "partial"
+    assert badges.descriptive(old).line.startswith("2 of 3 analyses consistent on their own steps; 1 shared difference affecting 3 analyses")
+    monkeypatch.setattr(cli, "call", lambda *_args, **_kw: {"descriptive": saved, "stale": False, "stale_reason": None})
+    shown = CliRunner().invoke(cli.app, ["descriptive", "show", pkg_id])
+    assert shown.exit_code == 0 and "D01 (consistent apart from shared difference 1)" in shown.output
+    assert "2 consistent in the material inspected, 1 differs" in shown.output
+
+
 def test_identical_citations_do_not_create_a_shared_difference(client, tmp_path, monkeypatch):
     _, _, p, output = _shared_example(client, tmp_path)
     rule, = output.pop("shared_differences")

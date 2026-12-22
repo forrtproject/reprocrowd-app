@@ -349,7 +349,8 @@ def test_map_reduce_shared_differences_dedup_grounding_repair_and_redaction(clie
                 },
                 schema=schema,
             )
-        raise AssertionError(schema)  # nothing left to match: the open 'variable' finding is on no comparable dimension
+        assert schema == descriptive.SAME_CAUSE_LLM_OUTPUT_SCHEMA  # both reworded; the 'variable' finding is on no comparable dimension
+        return _make_call(cid, _matches(1, 1), schema=schema)
 
     monkeypatch.setattr(descriptive.llm, "run", fake_run)
     desc, _, _ = descriptive.generate(pkg)
@@ -828,8 +829,7 @@ def test_dedup_preserves_distinct_local_discrepancy_on_same_code_line(client, tm
             return _make_call(cid, {"reported_analyses": rows}, schema=schema)
         if schema == descriptive.SAME_CAUSE_LLM_OUTPUT_SCHEMA:
             assert "follow-up visits" in prompt_text and "baseline screening" in prompt_text
-            assert len(re.findall(r'"finding": \d', prompt_text)) == 2  # Model 2's exact restatement needs no judgement
-            return _make_call(cid, {"matches": [{"finding": n, "shared_difference_id": None} for n in (1, 2)]}, schema=schema)
+            return _make_call(cid, _matches(None, 1, None), schema=schema)  # all three cite the same line; only Model 2 restates the rule
         return _make_call(
             cid,
             {
@@ -1589,6 +1589,15 @@ def test_restatements_of_a_shared_difference_count_once(client, tmp_path, monkey
         record["policy"] = record["basis"]["policy"] = "reprocrowd-descriptive/5"
 
     assert not Draft202012Validator(json_schema("descriptive")).is_valid(rejected(older))
+
+    def unlinked(record):  # a covered finding without a link to its shared difference
+        record.update(shared_differences=[], counts={"consistent": 6, "differs": 0, "not_found_in_code": 0, "unclear": 0})
+        for row in record["reported_analyses"]:
+            row.update(status="consistent", differing_dimensions=[], shared_difference_ids=[],
+                       dimensions=[d for d in row["dimensions"] if d["status"] == "consistent"])
+
+    assert not Draft202012Validator(json_schema("descriptive")).is_valid(rejected(unlinked))
+    assert not Draft202012Validator(json_schema("descriptive")).is_valid(rejected(lambda d: d["basis"].update(policy="reprocrowd-descriptive/5")))
     rejected(lambda d: d["reported_analyses"][0]["shared_dimensions"][0].update(shared_difference_id=2))
     rejected(lambda d: d["reported_analyses"][0]["shared_dimensions"][0].update(dimension="sample"))
 

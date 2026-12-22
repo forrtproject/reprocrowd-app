@@ -519,7 +519,7 @@ def derive_row_status(found_in_code: bool, dims: list[DimensionCheck], *, eviden
 
 
 class SharedDifference(_SharedRule):
-    """A verified difference in a common step, with links to the analyses that use it."""
+    """A verified difference that several analyses share, through a common step or a choice repeated in their code."""
     affected_analyses: list[AnalysisId] = Field(min_length=2, max_length=40, json_schema_extra={"uniqueItems": True})
     paper_evidence: list[PaperQuote] = Field(min_length=1)
     code_evidence: list[CodeCitation] = Field(min_length=1)
@@ -704,11 +704,17 @@ class Descriptive(Model):
                 "counts": {"properties": {"shared_differences": {"const": 0}}},
             }},
         }, {
-            "if": {"required": ["policy"], "properties": {"policy": {"const": "reprocrowd-descriptive/6"}}},
-            "then": {"properties": {"reported_analyses": {"items": {
+            "if": {"required": ["policy"], "properties": {
+                "policy": {"const": "reprocrowd-descriptive/6"},
+                "basis": {"required": ["policy"], "properties": {"policy": {"const": "reprocrowd-descriptive/6"}}},
+            }},
+            "then": {"properties": {"reported_analyses": {"items": {"allOf": [{
+                "if": {"required": ["shared_dimensions"], "properties": {"shared_dimensions": {"minItems": 1}}},
+                "then": {"required": ["shared_difference_ids"], "properties": {"shared_difference_ids": {"minItems": 1}}},
+            }, {
                 "if": {"required": ["shared_difference_ids"], "properties": {"shared_difference_ids": {"minItems": 1}}},
                 "then": {"required": ["differing_dimensions"], "properties": {"status": {"const": "differs"}, "differing_dimensions": {"minItems": 1}}},
-            }}}},
+            }]}}}},
             "else": {"properties": {"reported_analyses": {"items": {"properties": {"shared_dimensions": {"maxItems": 0}}}}}},
         }],
         "if": {"required": ["policy"], "properties": {"policy": {"enum": ["reprocrowd-descriptive/3", "reprocrowd-descriptive/4", "reprocrowd-descriptive/5", "reprocrowd-descriptive/6"]}}},

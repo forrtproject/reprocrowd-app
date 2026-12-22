@@ -1532,26 +1532,12 @@ def _citations_overlap(a: CodeCitation, b: CodeCitation) -> bool:
     return a.path == b.path and a.cell == b.cell and a.line_start <= b.line_end and b.line_start <= a.line_end
 
 
-def _paper_citations_match(a: PaperQuote, b: PaperQuote) -> bool:
-    if a.extraction != b.extraction or a.passage != b.passage:
-        return False
-    qa, qb = norm(a.quote or ""), norm(b.quote or "")
-    if not qa or not qb:
-        return False
-    return qa in qb or qb in qa
-
-
-def _same_upstream_claim(dim: DimensionCheck, rule: SharedDifference) -> bool:
-    """True only when a local differing dimension affirmatively identifies the same upstream claim as a shared rule."""
-    if rule.dimension != dim.dimension or not dim.code_evidence or not rule.code_evidence:
-        return False
-    if not all(any(_citations_overlap(c, sc) for sc in rule.code_evidence) for c in dim.code_evidence):
-        return False
-    if not dim.paper_evidence or not rule.paper_evidence:
-        return False
-    if all(any(_paper_citations_match(p, sp) for sp in rule.paper_evidence) for p in dim.paper_evidence):
-        return True
-    return norm(dim.paper_says) == norm(rule.paper_says) and norm(dim.code_does) == norm(rule.code_does)
+def _restates(dim: DimensionCheck, rule: SharedDifference) -> bool:
+    """Whether a finding says the same as a shared difference, word for word, about the same code. Shared citations are not
+    enough: one sentence and one line can hold two discrepancies, and covering a distinct one would hide it."""
+    return (rule.dimension == dim.dimension and bool(dim.code_evidence)
+            and all(any(_citations_overlap(c, sc) for sc in rule.code_evidence) for c in dim.code_evidence)
+            and norm(dim.paper_says) == norm(rule.paper_says) and norm(dim.code_does) == norm(rule.code_does))
 
 
 def _cover(reported: list[ReportedAnalysis], row: ReportedAnalysis, dim: DimensionCheck, rule: SharedDifference) -> None:
@@ -1564,11 +1550,11 @@ def _cover(reported: list[ReportedAnalysis], row: ReportedAnalysis, dim: Dimensi
 
 
 def _cover_exact_restatements(reported: list[ReportedAnalysis], shared: list[SharedDifference]) -> None:
-    """Cover the findings of linked analyses that repeat a shared difference on the same dimension and citations."""
+    """Cover the findings of linked analyses that repeat a shared difference in the same words."""
     by_id = {rule.id: rule for rule in shared}
     for row in reported:
         for dim in [d for d in row.dimensions if d.status == "differs"]:
-            rule = next((by_id[k] for k in row.shared_difference_ids if _same_upstream_claim(dim, by_id[k])), None)
+            rule = next((by_id[k] for k in row.shared_difference_ids if _restates(dim, by_id[k])), None)
             if rule is not None:
                 _cover(reported, row, dim, rule)
 
@@ -2168,7 +2154,7 @@ def _generate_single(
             context_sha256=context_digest(ctx.text),
         ),
         coverage=ctx.coverage,
-        summary="Only verified findings are shown." if coverage.dropped or coverage.dropped_questions else _clean_prose(pkg, parsed.summary, redactor),
+        summary=_synthesize_summary(pkg, reported, shared, code_only, counts, parsed.summary, coverage, redactor),
         data_corrections=corrections,
         counts=counts,
         reported_analyses=reported,
