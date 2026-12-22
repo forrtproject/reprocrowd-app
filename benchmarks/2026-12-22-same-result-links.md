@@ -28,13 +28,13 @@ A wrong link can hide a result from the reproduction, and a missed one only cost
   - noma: [10.1371/journal.pgph.0001995](https://doi.org/10.1371/journal.pgph.0001995)
   - strongyloides: [10.1371/journal.pntd.0004150](https://doi.org/10.1371/journal.pntd.0004150)
   - scabies: [10.1371/journal.pmed.1003849](https://doi.org/10.1371/journal.pmed.1003849)
-- **Models and effort:** `gpt-6.2-sol`, effort high, through codex-cli 0.177.4 with a ChatGPT sign-in. The CLI doesn't report which model answered.
+- **Models and effort:** requested `gpt-6.2-sol` at effort high, through codex-cli 0.177.4 with a ChatGPT sign-in. The CLI doesn't report which model answered.
 - **Recipes:** none. The prompt is in the script.
 - **Repeats:** three runs per paper with the values hidden, two with the values shown. The methods in code give the same result every time.
 - **App commit:** [`1b00e8532566f3967b4d458384fec396a7afabbf`](https://github.com/forrtproject/reprocrowd-app/commit/1b00e8532566f3967b4d458384fec396a7afabbf)
 - **Reference data:** the numbers in the text with a short description each, and the groups of numbers (text and table cells) that report the same result: 258 pairs, 9 of them with values that contradict each other. Claude Opus 5.6 wrote it from the papers before any model output existed. **Nobody checked it.** SHA-256 `61364d1d641b5cb311fa2889c7830123a409c170b0aab6cf867cc3da58c8a10b`. Ask for it on issue #289.
 - **Paper texts:** ReproCrowd's extraction format, SHA-256 noma `fecf0b679458d346895122d4dacec5c58e4c14c37d57d30f9d573d88ecd17c3e`, strongyloides `1f1df57578c24d0ee8ff00b0e3731e6d14359730bb6000933c3d2036c46eb6d2`, scabies `ede4a3b1db7175a58555985cb6628b753e14e4981d30af6eb9096afa67b66600`.
-- **Metrics:** precision and recall over pairs of numbers, all three papers pooled, fixed in [commit `1b00e853`](https://github.com/forrtproject/reprocrowd-app/blob/1b00e8532566f3967b4d458384fec396a7afabbf/benchmarks/2026-12-22-same-result-links.py) before the first live call. Fifteen pairs that the paper leaves open were marked in the reference data beforehand and aren't scored. Pairs that a model calls uncertain count as not linked. Values are compared only after linking.
+- **Metrics:** precision and recall over pairs of numbers, all three papers pooled, fixed in [commit `1b00e853`](https://github.com/forrtproject/reprocrowd-app/blob/1b00e8532566f3967b4d458384fec396a7afabbf/benchmarks/2026-12-22-same-result-links.py) before the first live call. Fifteen pairs that the paper leaves open were marked in the reference data beforehand and aren't scored. Pairs that a model calls uncertain count as not linked. The model's links are compared by value only afterwards.
 - **Limit:** 15 calls, all used.
 
 | Method | How it links |
@@ -42,7 +42,7 @@ A wrong link can hide a result from the reproduction, and a missed one only cost
 | Exact value | the same printed value |
 | Rounded value | the same value at the precision of the coarser one |
 | Descriptors, in code | similar words in the descriptions, row labels and headings; values not used |
-| Model, values hidden | one call per paper. Every value is replaced by a numbered marker, and the model groups the markers by meaning |
+| Model, values hidden | one call per paper. Each of the paper's results in the reference data and the table cells is replaced by a numbered marker, and the model groups the markers by meaning. Elsewhere in the text, a number equal to a hidden value is shown as `#`, unless it is a whole number below 100 or a year |
 | Model, values hidden, two runs agree | only the pairs that both of two such runs link |
 | Model, values shown | the same call with the values in place |
 
@@ -129,6 +129,8 @@ No call failed. Fifteen pairs were left out of the scores: 13 in noma and 2 in s
 - A result printed five times counts as ten pairs, so large groups weigh more. strongyloides holds half of all pairs.
 - The matching by descriptors in code is a simple baseline that wasn't tuned.
 - One model at one effort level.
+- Hiding isn't perfect. Whole numbers below 100 stay visible where they aren't a result themselves, such as the 12 of "12 months". A `#` says that the number equals some hidden value, but not which one.
+- The script is kept as it ran. Three weaknesses found in review can't have changed these results, because correcting them leaves all three prompts with hidden values unchanged: it ignores a number's sign when looking it up in a sentence, skips table cells that spell out "95% CI" beside values, and reads the hyphen in "1.2 - 3.4" as a minus. A fourth slightly affects the rounded-value method only: a value below a printed bound (0.0004 and <0.001) counts as a contradiction. Correcting that gives 249 right of 1301 links instead of 1296.
 
 ### Evidence
 
