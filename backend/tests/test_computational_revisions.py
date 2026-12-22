@@ -521,3 +521,16 @@ s["mappings"] = [mapping]
 """)
     assert state["problem"]["code"] == "original_code_blocked" and "may not change it" in state["problem"]["detail"], state
     assert pkg.path("inputs/proj/data.csv").read_text() == DATA
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need extra rights on Windows")
+def test_a_new_link_still_fails_setup(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": DATA})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script")]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[])).status_code == 201
+    state = automate(client, url, monkeypatch, """
+Path("ports").mkdir(exist_ok=True)
+Path("ports/notes.txt").symlink_to("../original_code.json")
+s["mappings"] = [mapping]
+""")
+    assert state["problem"]["code"] == "original_code_blocked" and "a link" in state["problem"]["detail"], state

@@ -1005,6 +1005,15 @@ def _applied_diff(pkg: Package, b: Before, ports: list[EntrypointSpec]) -> None:
         atomic_write(pkg.path(f"jobs/{b.jid}/applied.diff"), ("\n".join(diffs) + "\n").encode())
 
 
+def _plain_file(path: Path) -> bool:
+    """A regular file with one name: not a link, junction or hard link."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not staging._is_link(path, st)
+
+
 def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage | None = None,
           ai_ports: dict[str, str] | None = None, mapping_only: bool = False) -> None:
     """Undo, then admit. The order matters: nothing is admitted on top of a file the agent may not change."""
@@ -1046,9 +1055,9 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
                 if mapping_only and (rel == repairs.FILE or rel.startswith(PORTS)):
                     b.rejected.append(f"Mapping rounds cannot change {rel}. The file was left unchanged.")
                     return True
-                if stage.key(rel) not in stage.staged and not may_change(rel):
-                    # A new file the step may not keep, such as notes or a scratch script: harmless, so it is left
-                    # out rather than failing the job. Changes to staged files still refuse the whole copy.
+                if stage.key(rel) not in stage.staged and not may_change(rel) and _plain_file(stage.root / rel):
+                    # A new plain file the step may not keep, such as notes or a scratch script: harmless, so it is
+                    # left out rather than failing the job. Links, and changes to staged files, still refuse the copy.
                     b.rejected.append(f"{rel} was left out. Setup keeps only original_code.json, repairs.json and "
                                       "translations in ports/ ending in .R or .py; put notes in your reply.")
                     return True
