@@ -1,5 +1,6 @@
 // Fast checks of model scoping and the local profile settings transaction. No Electron, processes or settings writes.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { build } from 'esbuild';
 import { parse } from 'smol-toml';
 
@@ -16,6 +17,14 @@ globalThis.window = { reprocrowd: {} };
   assert.equal(panel.request('start', true).max_revisions, 0);
   assert.equal(panel.request('resume', true).max_revisions, undefined);
   assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions/);
+  assert.equal(panel.request('start', true).targets_recipe, null);
+  assert.equal('targets_recipe' in panel.request('resume', true), false);  // the pass keeps its choice
+  const offered = [...panel.html().matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(offered.length, 2);
+  for (const name of offered) assert.ok(existsSync(`../backend/src/reprocrowd/recipes/published/${name}.json`), `${name} is a published recipe`);
+  panel.targetsRecipe = offered[0];
+  assert.equal(panel.request('start', true).targets_recipe, offered[0]);
+  assert.match(panel.html(), /<option value="targets\/[^"]+" selected>/);
   panel.state = { status: 'running', stage: 'revision' };
   assert.match(panel.html(), /id="auto-show" data-step="4">Show progress/);
   panel.state = { status: 'running', stage: 'correction' };
