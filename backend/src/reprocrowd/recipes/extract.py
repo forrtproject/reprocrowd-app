@@ -57,6 +57,10 @@ class Candidate:
     errors: list[str] = field(default_factory=list)
 
 
+#: Who chose the passages an extraction shows: nobody, or the caller's scope.
+SelectedBy = Literal["whole_document", "request"]
+
+
 @dataclass(frozen=True)
 class Shown:
     """What one call's prompt shows of the document, as recorded with its run (``LlmRun.request["shown"]``)."""
@@ -64,7 +68,7 @@ class Shown:
     passages: list[str]  # the ids it may cite, in the document's order
     text: str
     table_cells: bool  # False: tables appear with their caption only
-    selected_by: Literal["whole_document", "request"]  # who chose them: nobody, or the caller's scope
+    selected_by: SelectedBy
     chunk: tuple[int, int] | None = None  # (number, of how many) when a paper was read in chunks
 
     def record(self) -> dict[str, Any]:
@@ -178,23 +182,25 @@ def _partition_weights(weights: list[int], k: int) -> list[tuple[int, int]]:
     return bounds
 
 
-def chunk_scopes(doc: Document, *, min_chars: int = CHUNK_MIN_CHARS, min_groups: int = CHUNK_MIN_GROUPS,
+def chunk_scopes(doc: Document, scope: Scope = Scope(), *, min_chars: int = CHUNK_MIN_CHARS, min_groups: int = CHUNK_MIN_GROUPS,
                  max_chunks: int = CHUNK_MAX_WORKERS) -> list[Scope] | None:
-    """Partition a large document into balanced section/float Scopes for parallel target extraction.
-    Returns None when the document is small enough for a single call."""
-    full_text, _ = listing_with_ids(doc, Scope())
+    """Partition a large document, or the part of it in ``scope``, into balanced section/float Scopes for parallel target
+    extraction. Together they show what ``scope`` shows. Returns None when it is small enough for a single call."""
+    full_text, _ = listing_with_ids(doc, scope)
     if len(full_text) <= min_chars:
         return None
-    kept = _non_backmatter_sections(doc)
-    kept_ids = {sec.id for sec in kept}
-    sec_texts = {sec.id: " ".join(s.text for p in sec.paragraphs for s in p.sentences) for sec in kept}
-    sec_weights = {
-        sec.id: len(sec.title) + sum(len(s.text) + 12 for p in sec.paragraphs for s in p.sentences)
-        for sec in kept
-    }
+    chosen, items_chosen = set(scope.sections), set(scope.items)
+    sentences = {sec.id: [s for p in sec.paragraphs for s in p.sentences if scope.empty() or sec.id in chosen or s.id in items_chosen]
+                 for sec in doc.sections}
+    kept = _non_backmatter_sections(doc) if scope.empty() else [sec for sec in doc.sections if sec.id in chosen or sentences[sec.id]]
+    kept_ids = {sec.id for sec in kept if scope.empty() or sec.id in chosen}  # sections shown whole, with their figures and tables
+    sec_texts = {sec.id: " ".join(s.text for s in sentences[sec.id]) for sec in kept}
+    sec_weights = {sec.id: len(sec.title) + sum(len(s.text) + 12 for s in sentences[sec.id]) for sec in kept}
     has_floats: set[str] = set()
     orphan_floats: list[tuple[str, int]] = []
     for f in [*doc.figures, *doc.tables]:
+        if not scope.empty() and f.section not in chosen and items_chosen.isdisjoint([f.id, *(c.id for c in f.caption)]):
+            continue  # shown only where a chunk's text mentions it
         w = _float_chars(f)
         owner = f.section if f.section in kept_ids else None
         if owner is None and (num := float_number(f.label)):
@@ -209,7 +215,9 @@ def chunk_scopes(doc: Document, *, min_chars: int = CHUNK_MIN_CHARS, min_groups:
     # Each unit is (kind, ids, weight): either one section or a small group of unattached floats.
     units: list[tuple[str, list[str], int]] = []
     for sec in kept:
-        if any(p.sentences for p in sec.paragraphs) or sec.id in has_floats:
+        if sec.id not in kept_ids:
+            units.append(("items", [s.id for s in sentences[sec.id]], max(1, sec_weights[sec.id])))
+        elif sentences[sec.id] or sec.id in has_floats:
             units.append(("section", [sec.id], max(1, sec_weights[sec.id])))
     if orphan_floats:
         group_ids: list[str] = []
@@ -274,24 +282,26 @@ def extract(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, 
     the folder whose llm-calls/ gets its record (``llm.run_outside``). The other arguments are as for ``prompt``.
 
     Raises the errors of ``llm.run``, and ``llm_output_invalid`` when the answer isn't JSON or its adapter can't read it."""
-    if getattr(recipe.adapter, "CHUNKED", False) and scope.empty() and template is None:
-        if scopes := chunk_scopes(doc):
+    selected_by = "whole_document" if scope.empty() else "request"
+    if getattr(recipe.adapter, "CHUNKED", False) and template is None:
+        check_scope(doc, scope)
+        if scopes := chunk_scopes(doc, scope):
             return _extract_chunked(recipe, doc, name, scopes, calls=calls, instructions=instructions, context=context,
-                                    profile=profile, model=model, cancel=cancel)
+                                    profile=profile, model=model, cancel=cancel, selected_by=selected_by)
     return _extract_single(recipe, doc, name, calls=calls, scope=scope, instructions=instructions, template=template,
-                           context=context, profile=profile, model=model, cancel=cancel)
+                           context=context, profile=profile, model=model, cancel=cancel, selected_by=selected_by)
 
 
 def _extract_single(recipe: Recipe, doc: Document, name: str, *, calls: Package | Path, scope: Scope = Scope(),
                     instructions: str = "", template: str | None = None, context: Mapping[str, str] | None = None,
-                    profile: str | None = None, model: str | None = None, cancel: Any = None, chunk: tuple[int, int] | None = None) -> Extracted:
+                    profile: str | None = None, model: str | None = None, cancel: Any = None, selected_by: SelectedBy, chunk: tuple[int, int] | None = None) -> Extracted:
     """One call. ``chunk``: (number, of how many) when it reads one chunk of a paper; its number goes before the bundle keys of its
     answer, which are unique in that answer only."""
     key_prefix = _chunk_prefix(chunk[0]) if chunk else ""
     text, supplied = prompt(recipe, doc, scope, instructions=instructions, template=template, context=context)
     index = doc.index()
     shown = Shown([i for i in index if i in supplied], _document(recipe, doc, scope)[0], _with_tables(recipe),
-                  "whole_document" if chunk or scope.empty() else "request", chunk)
+                  selected_by, chunk)
     shown_scope = effective_scope(doc, scope, exclude_backmatter=True, supplied=supplied)
     common = {"profile_name": profile, "instructions": instructions, "recipe": recipe.use(template), "schema": recipe.schema,
               "model": model, "cancel": cancel}
@@ -417,7 +427,7 @@ def _is_cancel_error(exc: BaseException) -> bool:
 
 def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scope], *, calls: Package | Path,
                      instructions: str = "", context: Mapping[str, str] | None = None, profile: str | None = None,
-                     model: str | None = None, cancel: Event | None = None) -> Extracted:
+                     model: str | None = None, cancel: Event | None = None, selected_by: SelectedBy) -> Extracted:
     local_cancel = Event()
     combined = _CombinedCancel(cancel, local_cancel)
     results: list[Extracted | None] = [None] * len(scopes)
@@ -425,7 +435,7 @@ def _extract_chunked(recipe: Recipe, doc: Document, name: str, scopes: list[Scop
 
     def run_chunk(idx: int, chunk_scope: Scope) -> tuple[int, Extracted]:
         return idx, _extract_single(recipe, doc, name, calls=calls, scope=chunk_scope, instructions=instructions,
-                                    template=None, context=context, profile=profile, model=model, cancel=combined,
+                                    template=None, context=context, profile=profile, model=model, cancel=combined, selected_by=selected_by,
                                     chunk=(idx + 1, len(scopes)))
 
     with ThreadPoolExecutor(max_workers=min(CHUNK_MAX_WORKERS, len(scopes))) as pool:

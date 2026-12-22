@@ -241,7 +241,7 @@ def test_parallel_chunked_extraction_runs_concurrently_merges_and_deduplicates(t
     # References & Acknowledgments were never sent to the model
     assert all("Some cited work" not in p and "grant 12345" not in p for p in prompts_seen)
 
-    # Explicit scope or custom template stays single-call even on a large document
+    # A small scope or a custom template stays single-call even on a large document
     prompts_seen.clear()
     res_scoped = extract.extract(recipes.default("targets"), doc, "ex-large", calls=out_dir, scope=Scope(sections=["sec1"]))
     assert res_scoped.chunk_calls == () and len(prompts_seen) == 1
@@ -249,6 +249,28 @@ def test_parallel_chunked_extraction_runs_concurrently_merges_and_deduplicates(t
     res_custom = extract.extract(recipes.default("targets"), doc, "ex-large", calls=out_dir,
                                  template="Custom RESULTS:\n$document\n$schema")
     assert res_custom.chunk_calls == () and len(prompts_seen) == 1
+
+
+@pytest.mark.parametrize("scope", [
+    Scope(sections=["sec1", "sec2", "sec3", "sec5"]),
+    Scope(sections=["sec1", "sec2", "sec4"], items=["sec5.p1.s1", "sec5.p1.s2", "tab2", "fig1.s1"]),
+    Scope(sections=["sec2", "sec3", "sec4", "sec6"], items=["tab1"]),
+])
+def test_a_large_scope_is_read_in_chunks_that_show_exactly_it(tmp_path, monkeypatch, scope):
+    doc = _large_doc(sections=5, chars_per_section=6000, with_backmatter=True, with_tables=True)
+    assert extract.chunk_scopes(doc, Scope(sections=["sec1"])) is None
+    shown = []
+
+    def fake_run_outside(root, task, prompt_text, *, profile_name, instructions, template=None, recipe=None,
+                         schema=None, model=None, cancel=None):
+        shown.append(prompt_text)
+        return _make_call(Path(root), task, prompt_text, json.dumps({"targets": []}), profile_name=profile_name, recipe=recipe, model=model)
+
+    monkeypatch.setattr(llm, "run_outside", fake_run_outside)
+    res = extract.extract(recipes.default("targets"), doc, "ex-large", calls=tmp_path, scope=scope)
+    assert len(res.chunks) == len(shown) >= 2
+    assert {i for ch in res.chunks for i in ch.shown.passages} == listing_with_ids(doc, scope)[1]
+    assert {ch.shown.record()["selected_by"] for ch in res.chunks} == {"request"}
 
 
 def test_chunk_dedup_preserves_distinct_same_value_items_in_one_sentence(tmp_path, monkeypatch):
