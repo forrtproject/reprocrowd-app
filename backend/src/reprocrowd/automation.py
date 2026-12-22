@@ -22,10 +22,9 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, recipes, recreation, report, revision, run, scripts
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
-from .extractions import Scope
 from .package import Package, atomic_write, dump_json
 from .schemas.attempts import AgentJob
 from .schemas.automation import (AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput, Mode, Place, Stage, Status)
@@ -89,6 +88,8 @@ def _load(pkg: Package) -> AutomationState | None:
             # Passes before informed editing never requested it.
             if isinstance(record.setdefault("options", {}), dict):
                 record["options"].setdefault("max_revisions", 0)
+                # Nor did passes before the selection of passages ask for that.
+                record["options"].setdefault("select_passages", False)
         return AutomationState.model_validate(record)
     except (ValueError, ApiError):
         return None
@@ -344,6 +345,16 @@ class _Pass:
         raise _pause("source_ambiguous", f"The package has several extractions; choose the one to extract the {kind} from.", place="inputs",
                      hint=f"Pass --extraction (one of {', '.join(names)}).", extractions=names)
 
+    def passages(self, source: str) -> passages.Chosen | None:
+        """What the extractions read of the paper; None: all of it."""
+        if not self.state.options.select_passages:
+            return None
+        chosen = passages.select(self.pkg, source, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
+        if chosen and chosen.warning and chosen.warning not in self.state.warnings:
+            self.state.warnings.append(chosen.warning)
+        self.check_cancel()
+        return chosen
+
     def _is_fresh(self, cur: Curation) -> bool:
         f = cur.load()
         return not f.manual and not f.llm_runs and not f.last_item and not f.last_run
@@ -373,8 +384,10 @@ class _Pass:
             if not reused:
                 with self.phase_lock:
                     self.check_cancel()
-                    cur.generate(source, Scope(), instructions="", prompt=None, profile=self.state.options.llm_profile,
-                                 model=self.state.options.llm_model, cancel=self.cancelled, recipe=recipe)
+                    result, sha256, warnings = passages.read(cur, source, self.passages(source), profile=self.state.options.llm_profile,
+                                                             model=self.state.options.llm_model, cancel=self.cancelled, recipe=recipe)
+                    cur._save_run(result, source, result.scope, sha256, self.cancelled)
+                    self.state.warnings.extend(warnings)
             self.check_cancel()
         elif kind == "targets" and (recipe := self.state.options.targets_recipe) and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
             self.state.warnings.append(f"kept the existing targets; recipe {recipe} applies only to a package without targets")
@@ -409,15 +422,14 @@ class _Pass:
         }
 
         def run_targets():
-            return cur_t.extract_only(source, Scope(), instructions="", prompt=None, profile=opts.llm_profile,
-                                      model=opts.llm_model, cancel=cancel, recipe=opts.targets_recipe)
+            return passages.read(cur_t, source, chosen, profile=opts.llm_profile, model=opts.llm_model, cancel=cancel, recipe=opts.targets_recipe)
 
         def run_actions():
-            return cur_a.extract_only(source, Scope(), instructions="", prompt=None, profile=opts.llm_profile,
-                                      model=opts.llm_model, cancel=cancel, context=action_ctx)
+            return passages.read(cur_a, source, chosen, profile=opts.llm_profile, model=opts.llm_model, cancel=cancel, context=action_ctx)
 
         with self.phase_lock:
             self.check_cancel()
+            chosen = self.passages(source)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 ft = pool.submit(copy_context().run, run_targets)
                 fa = pool.submit(copy_context().run, run_actions)
@@ -447,6 +459,7 @@ class _Pass:
                 raise t_err
             assert t_res is not None
             cur_t._save_run(t_res[0], source, t_res[0].scope, t_res[1], self.cancelled)
+            self.state.warnings.extend(t_res[2])
             self.check_cancel()
             targets = self._require_items(cur_t, "targets", fresh=True)
             self.stage("actions")

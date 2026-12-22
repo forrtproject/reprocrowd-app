@@ -17,6 +17,12 @@ globalThis.window = { reprocrowd: {} };
   assert.equal(panel.request('start', true).max_revisions, 0);
   assert.equal(panel.request('resume', true).max_revisions, undefined);
   assert.equal(panel.request('start', true).targets_recipe, null);
+  assert.equal(panel.request('start', true).select_passages, true);
+  assert.match(panel.html(), /id="auto-passages" type="checkbox" checked/);
+  panel.selectPassages = false;
+  assert.equal(panel.request('start', true).select_passages, false);
+  assert.equal('select_passages' in panel.request('resume', true), false);
+  assert.doesNotMatch(panel.html(), /id="auto-passages" type="checkbox" checked/);
   assert.equal('targets_recipe' in panel.request('resume', true), false);  // the pass keeps its choice
   const offered = [...panel.html().matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(offered.length, 2);
@@ -149,7 +155,14 @@ assert.equal(adviceHtml(undefined), '');
 const advice = adviceHtml({ target: 'T001', judgement: 'differs', differences: ['<b>Panel B</b> has fewer points'], confidence: 'low', summary: 'One panel differs.', model: 'm', stale: true });
 for (const part of ['AI advice: differs', 'Out of date', '&lt;b&gt;Panel B', "doesn't count as a match"]) assert.ok(advice.includes(part), part);
 assert.ok(!adviceHtml({ target: 'T001', judgement: 'looks_same', differences: [], confidence: 'high', summary: 'Same.', model: 'm', stale: false }).includes('Out of date'));
-const { parseTableRows, parseOptions } = await load('src/renderer/repro/curation.ts');
+const { parseTableRows, parseOptions, shownHtml } = await load('src/renderer/repro/curation.ts');
+// A run says what its call was shown and what was left out why; runs from before this was recorded say nothing.
+assert.equal(shownHtml(undefined), '');
+const shown = { selected_by: 'selection', passages: ['sec1.p1.s1', 'tab1'], characters: 1200, table_cells: false, sha256: 'sha256:0', chunk: { number: 1, of: 2 },
+  selection: { call: 'targets-1', left_out: [{ id: 'sec2', title: '<b>Introduction</b>', reason: 'background' }], note: null } };
+const shownText = shownHtml(shown);
+for (const part of ['2 passages, 1,200 characters, tables by caption only', 'part 1 of 2', 'targets-1', '1 left out', '&lt;b&gt;Introduction&lt;/b&gt;: background']) assert.ok(shownText.includes(part), part);
+assert.ok(!shownHtml({ ...shown, selected_by: 'request', selection: undefined }).includes('left out'));
 assert.throws(() => parseTableRows('\t\n\t'), /non-blank cell/);
 assert.deepEqual(parseTableRows('A\t1\n\t'), [['A', '1'], ['', '']]);
 // a categorical target's answers: 2 to 8, as the backend accepts; an empty field means none
