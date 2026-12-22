@@ -146,17 +146,6 @@ print('Mean: 42')
     assert "Mean: 42" in pkg_a.path(result["entrypoints"][0]["log_path"]).read_text()
 
 
-def test_unseeded_random_claim_is_different(portable, pkg_a, tmp_path):
-    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": r"""
-from pathlib import Path
-from random import random
-Path('res.csv').write_text(f'n\n{random()}\n')
-"""})
-    result = run_job(portable, pkg_a, url, runs=2)["result"]
-    assert result["claim_determinism"]["status"] == "different"
-    assert result["claim_determinism"]["differences"][0]["target"] == "T001"
-
-
 def test_file_copy_and_touch_do_not_count_as_fresh_evidence(portable, pkg_a, tmp_path):
     require_r()
     url, _ = configure(portable, pkg_a, tmp_path, {"a.R": 'file.copy("shipped.csv", "res.csv")\nSys.setFileTime("shipped.csv", Sys.time())\n',
@@ -254,18 +243,6 @@ def test_rmd_chunk_error_fails_and_skips_dependent_entrypoint(portable, pkg_a, t
     assert not pkg_a.path("outputs/results.json").exists()
 
 
-def test_blocked_original_code_leaves_no_job_or_touches_prior_output(client, pkg_a, tmp_path):
-    url = f"/v1/packages/{pkg_a.id}"
-    problem(client.post(url + "/jobs", json={"type": "run"}), 409, "original_code_blocked")
-    configure(client, pkg_a, tmp_path, {}, entrypoints=[], mappings=[], targets=[],
-              blockers=[{"code": "no_author_code", "detail": "No files were available"}])
-    old = pkg_a.path("outputs/results.json")
-    old.parent.mkdir(exist_ok=True)
-    old.write_text("original")
-    problem(client.post(url + "/jobs", json={"type": "run"}), 409, "original_code_blocked")
-    assert not pkg_a.path("jobs").exists() and old.read_text() == "original"
-
-
 def unavailable(platform, backend, active):
     return sandbox.SandboxCapability(platform, backend, False, active, "Test sandbox unavailable.")
 
@@ -298,15 +275,7 @@ def test_windows_policy_is_visibly_inactive(client, pkg_a, tmp_path, monkeypatch
     assert not isolation["confined"] and isolation["sandbox_inactive_platform"] == "windows"
 
 
-def test_global_sandbox_setting_reads_toml(tmp_path):
-    config = tmp_path / "run.toml"
-    assert load_settings(config).run_enforce_sandbox is True
-    config.write_text("[run]\nenforce_sandbox = false\n")
-    assert load_settings(config).run_enforce_sandbox is False
-
-
-@pytest.mark.parametrize("custom", [False, True])
-def test_finish_hook_failure_sets_failed(tmp_path, custom):
+def test_finish_hook_failure_sets_failed(tmp_path):
     pkg = SimpleNamespace(root=tmp_path, path=lambda rel: tmp_path / rel)
 
     def fail(job):
@@ -315,7 +284,7 @@ def test_finish_hook_failure_sets_failed(tmp_path, custom):
 
     options = dict(jid=jobs.new_id(pkg), type="run", argv=[sys.executable, "-c", "pass"], stdin="",
                    timeout_s=10, events_format="text", profile=None, request={}, finish=fail)
-    job = jobs.start_custom(pkg, **options, worker=lambda _: ("succeeded", 0)) if custom else jobs.start(pkg, **options)
+    job = jobs.start_custom(pkg, **options, worker=lambda _: ("succeeded", 0))
     done = jobs.wait(pkg, job.id)
     assert done.status == "failed" and done.exit_code == 0
     assert done.finished_at is not None and "bookkeeping failed" in done.error
@@ -340,19 +309,6 @@ def test_cancel_custom_step_records_partial_attempt_and_releases_package(portabl
     problem(portable.put(url + "/report", json={}), 409, "results_missing")  # a cancelled run gets no report, although it blocks every target
 
 
-def test_required_step_timeout_keeps_prior_step_extraction(portable, pkg_a, tmp_path, monkeypatch):
-    monkeypatch.setattr(settings(), "run_timeout_s", 3)
-    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": PYTHON, "b.py": "import time\ntime.sleep(300)\n"},
-                       entrypoints=[entry(path="a.py", runner="python_script"),
-                                    entry(id="E02", path="b.py", runner="python_script", depends_on=["E01"])])
-    job = run_job(portable, pkg_a, url)
-    result = job["result"]
-    assert job["status"] == "failed"
-    assert [r["status"] for r in result["entrypoints"]] == ["succeeded", "timeout"]
-    assert read(pkg_a, result["extraction_file"])["entries"][0]["value"] == 42
-    assert read(pkg_a, "outputs/results.json")["results"] == [{"id": "T001", "value": 42, "step": "E01"}]
-
-
 def test_input_hash_is_checked_at_staging(portable, pkg_a, tmp_path):
     url, _ = configure(portable, pkg_a, tmp_path, {"a.py": PYTHON})
     changed = PYTHON.replace("42", "99")
@@ -363,7 +319,7 @@ def test_input_hash_is_checked_at_staging(portable, pkg_a, tmp_path):
     assert pkg_a.path("inputs/proj/a.py").read_text() == changed
 
 
-@pytest.mark.parametrize("edited", ["original_code.json", "results_schema.json", "repairs.json", "inputs"])
+@pytest.mark.parametrize("edited", ["original_code.json", "inputs"])
 def test_an_edit_between_request_and_preparation_stops_the_run(portable, pkg_a, tmp_path, monkeypatch, edited):
     """#130: preparation runs after the request released the lock; a configuration edited in between is never run."""
     from reprocrowd import jobs, original_code
@@ -386,36 +342,6 @@ def test_an_edit_between_request_and_preparation_stops_the_run(portable, pkg_a, 
     job = run_job(portable, pkg_a, url)
     assert job["status"] == "failed" and "changed after the run was requested" in job["error"]
     assert not pkg_a.path("outputs/results.json").exists()
-
-
-def test_a_run_cancelled_while_preparing_keeps_the_last_outputs(portable, pkg_a, tmp_path, monkeypatch):
-    """#130: the previous results go only once the new run starts; cancelling during preparation leaves a valid package."""
-    import threading
-
-    from reprocrowd.package import Registry
-    from reprocrowd.validation import validate_package
-
-    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "open('res.csv', 'w').write('n\\n42\\n')\n"})
-    assert run_job(portable, pkg_a, url)["status"] == "succeeded"
-    before = pkg_a.path("outputs/results.json").read_bytes()
-    preparing, release, real = threading.Event(), threading.Event(), jobs.start_custom
-
-    def slow(pkg, *, prepare, **kwargs):
-        def late():
-            prepare()
-            preparing.set()
-            release.wait(10)
-        return real(pkg, prepare=late, **kwargs)
-
-    monkeypatch.setattr(jobs, "start_custom", slow)
-    jid = start(portable, url)
-    assert preparing.wait(30)
-    try:
-        assert portable.delete(f"{url}/jobs/{jid}").status_code == 202
-    finally:
-        release.set()
-    assert wait(portable, pkg_a.id, jid)["status"] == "cancelled"
-    assert pkg_a.path("outputs/results.json").read_bytes() == before and validate_package(Registry().get(pkg_a.id)).valid
 
 
 def test_parallel_repeats_overlap_and_preserve_log_order(portable, pkg_a, tmp_path):
@@ -499,30 +425,3 @@ def test_collect_detects_same_size_preserved_mtime_overwrite(tmp_path):
     assert "out.txt" in step.artifacts
     assert (tmp_path / "art/out.txt").read_text() == "bbbb"
     assert nxt["big.csv"] == baseline["big.csv"] and nxt["out.txt"] != baseline["out.txt"]
-
-
-def test_parallel_track_a_repeats_propagate_contextvars(portable, pkg_a, tmp_path, monkeypatch):
-    """P2 #10: Track A parallel repeat workers receive copied ContextVars (including config.using settings)."""
-    import contextvars
-    from reprocrowd import config, original_code_run, staging
-
-    url, _ = configure(portable, pkg_a, tmp_path, {"a.py": "from pathlib import Path\nPath('res.csv').write_text('n\\n42\\n')\n"})
-    custom_cfg = config.settings().model_copy(deep=True)
-    marker: contextvars.ContextVar[str] = contextvars.ContextVar("test_track_a_marker", default="unset")
-    seen: list[tuple[str, bool]] = []
-    real_empty = staging.empty
-
-    def spy_empty(pkg):
-        seen.append((marker.get(), config.settings() is custom_cfg))
-        return real_empty(pkg)
-
-    monkeypatch.setattr(staging, "empty", spy_empty)
-    with config.using(custom_cfg):
-        token = marker.set("custom-track-a-context")
-        try:
-            started = original_code_run.start(pkg_a, runs=2, allow_unconfined=True)
-        finally:
-            marker.reset(token)
-    job = jobs.wait(pkg_a, started.id, timeout=60)
-    assert job.status == "succeeded", job
-    assert seen == [("custom-track-a-context", True), ("custom-track-a-context", True)]

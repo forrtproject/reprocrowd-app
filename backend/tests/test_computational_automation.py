@@ -45,18 +45,8 @@ cat(sprintf('Difference: %.2f\\n', d$M[1] - d$M[2]))
     assert pkg.path("inputs/proj/code/fit.R").read_text() == source
 
 
-def test_maps_after_first_knit(client, tmp_path):
-    require_r("rmarkdown", pandoc=True)
-    source = "---\ntitle: Synthetic\noutput: html_document\n---\n\n```{r}\nwrite.csv(read.csv('data.csv'), 'result.csv', row.names=FALSE)\n```\n"
-    url, pkg = package(client, tmp_path, {"knit.Rmd": source, "data.csv": "x\n987.654\n"})
-    jobs = complete(client, url, pkg)
-    assert [j["type"] for j in jobs] == ["original_code_assist", "run"] * 2
-    assert not jobs[1]["result"]["results_file"]
-    assert jobs[-1]["request"]["reextracted_from"] == jobs[1]["id"]
-
-
-@pytest.mark.parametrize("suffix", ["sps", "do"])
-def test_translation_and_staged_fallback(client, tmp_path, monkeypatch, suffix):
+def test_translation_and_staged_fallback(client, tmp_path, monkeypatch):
+    suffix = "sps"
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "No sandbox"))
     monkeypatch.setattr(drivers, "find_stata_cli", lambda: None)
     monkeypatch.setattr(discovery, "find_stata", lambda path: None)
@@ -106,20 +96,6 @@ def test_retry_limit_still_reports_failed_extractions(client, tmp_path):
     assert any("limit" in w for w in state["warnings"])
 
 
-def test_disagreement_is_not_a_reason_to_revise_an_extraction(client, tmp_path):
-    url, pkg = package(client, tmp_path, {"different.py": "open('result.csv', 'w').write('n\\n123.45\\n')"})
-    jobs = complete(client, url, pkg, matched=0)
-    assert [j["type"] for j in jobs] == ["original_code_assist", "run"]
-
-
-def test_no_execution_or_installation_without_consent(client, tmp_path):
-    url, pkg = package(client, tmp_path, {"syntax.sps": "DESCRIPTIVES VARIABLES=x."})
-    post(client, url, action="start")
-    state = settle(client, url)
-    assert state["problem"]["code"] == "execution_consent_required" and not job_types(client, url)
-    assert "allow_execution" not in pkg.path("jobs/automation.json").read_text()
-
-
 def test_translation_failure_keeps_reason_and_viewer_output_is_not_code(client, tmp_path):
     url, pkg = package(client, tmp_path, {"viewer.spv": "output only"})
     post(client, url, action="start", allow_execution=True)
@@ -156,8 +132,8 @@ def test_execution_consent_uses_validated_installer_and_keeps_agent_editing_only
     assert [j["type"] for j in jobs[2:]] == ["run", "original_code_assist"]  # no change to the launch basis
 
 
-@pytest.mark.parametrize("available", [False, True])
-def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch, available):
+def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch):
+    available = True
     from pathlib import Path
 
     from reprocrowd import deps

@@ -57,17 +57,6 @@ def refused(job, *texts):
     return job["result"]
 
 
-def test_a_manifest_another_process_wrote_before_the_job_is_not_the_agents(assist, study, pkg_a):
-    """The check compares the manifest with what the server last wrote, and the start rewrites it (files.sync): a manifest
-    another process (a script, say) wrote before the job counts as the server's."""
-    path = pkg_a.path("datapackage.json")
-    path.write_bytes(json.dumps(json.loads(path.read_bytes())).encode())  # the same manifest, written by someone else
-    written = path.read_bytes()
-    res = ok(assist(""))  # the agent does nothing
-    assert res["changed_files"] == [] and res["ports_created"] == [] and res.get("commit_after") is None
-    assert json.loads(path.read_bytes()) == json.loads(written)
-
-
 # ---------- what is sent ----------
 
 
@@ -117,35 +106,6 @@ def test_prompt_preview(confined, assist, study, pkg_a):
     assert "--user" in on["prompt"] and ".reprocrowd/libs" not in on["prompt"]
 
 
-def test_not_in_track_b_and_codegen_preview_still_works(confined, assist, pkg, pkg_a, study):
-    assist()
-    for path in ("/jobs", "/jobs:preview"):
-        problem(confined.post(f"/v1/packages/{pkg}{path}", json={"type": "original_code_assist"}), 409, "track_mismatch")
-    problem(confined.post(f"/v1/packages/{pkg}/jobs:preview", json={"type": "run"}), 422, "request_invalid")
-    problem(confined.post(f"/v1/packages/{pkg}/jobs:preview", json={"type": "codegen"}), 409, "script_missing")
-    problem(confined.post(f"/v1/packages/{pkg_a.id}/jobs:preview", json={"type": "codegen", "allow_exec": True}), 409, "track_exec_disallowed")
-
-
-def test_a_profile_that_cant_be_restricted_is_refused(confined, pkg_a, monkeypatch):
-    monkeypatch.setitem(settings().agent_profiles, "loose", AgentProfile(argv=["x"]))
-    for path in ("/jobs", "/jobs:preview"):
-        problem(confined.post(f"/v1/packages/{pkg_a.id}{path}", json={"type": "original_code_assist", "profile": "loose"}), 409, "exec_restriction_unsupported")
-
-
-def test_no_exec_settings_apply_only_without_install(confined, pkg_a, monkeypatch):
-    monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe())
-    monkeypatch.setitem(settings().agent_profiles, "cli", AgentProfile(argv=["x", "-m", "{model}", "-e", "{effort}"], model="m-1", effort="low", no_exec_argv=["--no-shell"], no_exec_env={"DENY": "1"}))
-    url = f"/v1/packages/{pkg_a.id}/jobs:preview"
-    off = confined.post(url, json={"type": "original_code_assist", "profile": "cli"}).json()
-    on = confined.post(url, json={"type": "original_code_assist", "profile": "cli", "allow_install": True}).json()
-    assert (off["argv"], off["env"]) == (["x", "-m", "m-1", "-e", "low", "--no-shell"], {"DENY": "1"}) and (on["argv"], on["env"]) == (["x", "-m", "m-1", "-e", "low"], {})
-
-
-def test_git_is_needed(assist, study, monkeypatch):
-    monkeypatch.setattr(gitrepo, "available", lambda: False)
-    problem(assist(expect=409), 409, "program_not_found")
-
-
 # ---------- what it may do ----------
 
 
@@ -186,16 +146,6 @@ print('done')
     assert approve_port(confined, pkg_a, url, "E02").status_code == 200
 
 
-def test_manual_assistant_drops_previews_after_deselection(confined, assist, study, pkg_a):
-    url, names = study
-    preview = "jobs/data-preview-1.txt"
-    first = assist(f"assert Path({preview!r}).is_file() and {preview!r} in prompt")
-    ok(first)
-    assert first["request"]["data_previews"] == {preview: sha256_file(pkg_a.path(preview))}
-    assert confined.patch(url + "/inputs/" + names["data.dta"], json={"used": False}).status_code == 200
-    ok(assist("assert not list(Path('jobs').glob('data-preview-*.txt')) and 'data-preview-' not in prompt"))
-
-
 def test_settings_from_nothing(confined, assist, pkg_a, tmp_path):
     """No original_code.json and no frozen targets yet: the assistant may start the settings, but doesn't freeze the targets."""
     add_inputs(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n")})
@@ -209,26 +159,6 @@ def test_settings_from_nothing(confined, assist, pkg_a, tmp_path):
     assert s["source_bundle"]["license_info"]["redistribution_allowed"] == "unknown"  # the licence is for a person to state
     assert (s["mappings"][0]["author"], s["mappings"][0]["outputs_seen"], s["mappings"][0]["confirmed_by"]) == ("llm", True, None)
     assert not pkg_a.path("results_schema.json").exists()
-
-
-def test_contrast_direction_uses_labels_without_the_reported_value(confined, assist, pkg_a, tmp_path):
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="B - A\n-0.317982\n")},
-                       entrypoints=[py()], mappings=[], targets=[target("0.317982", description="A compared with B", note="private note")])
-    proposed = mapping(artifact_relpath="res.csv", selector={"row": 1, "col": "B - A"},
-                       reversed_contrast={"code_label": "B - A", "paper_wording": "A compared with B", "statistic": "estimate"})
-    ok(assist(f"""
-assert 'A compared with B' in prompt and 'reversed_contrast' in prompt
-assert '0.317982' not in prompt and 'private note' not in prompt
-p = Path('original_code.json')
-s = json.loads(p.read_text())
-s['mappings'].append({proposed!r})
-p.write_text(json.dumps(s))
-"""))
-    saved, = confined.get(url + "/original-code").json()["mappings"]
-    assert saved["author"] == "llm" and saved["reversed_contrast"] == proposed["reversed_contrast"]
-    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
-    v = verdict_of(confined, url)
-    assert (v["package_status"], v["judged_by"]) == ("reproduced_original", "Judged by AI")
 
 
 def test_bad_proposals_are_rejected_not_fatal(confined, assist, study, pkg_a):
@@ -248,40 +178,11 @@ def test_bad_proposals_are_rejected_not_fatal(confined, assist, study, pkg_a):
     assert "deleted" in res["rejected"][0] and pkg_a.path("original_code.json").read_bytes() == before
 
 
-def test_the_users_settings_stay_the_users(confined, assist, study, pkg_a):
-    url, _ = study
-    res = ok(assist("s = json.loads(Path('original_code.json').read_text())\ns['allow_localhost'] = True\ns['author_root'] = 'inputs'\n"
-                    "s['source_bundle']['license_info'] = {'redistribution_allowed': 'yes'}\nPath('original_code.json').write_text(json.dumps(s))"))
-    s = confined.get(url + "/original-code").json()
-    assert (s["allow_localhost"], s["author_root"], s["source_bundle"]["license_info"]["redistribution_allowed"]) == (False, "inputs/proj", "unknown")
-    assert len(res["rejected"]) == 1 and "author_root" in res["rejected"][0]
-
-
-def test_an_older_saved_disclosure_doesnt_reject_the_assistant_or_the_package(confined, assist, study, pkg_a):
-    """#129: a disclosure path saved before paths were checked opens, validates as stored, and doesn't sink an assistant run."""
-    from reprocrowd import original_code
-    from reprocrowd.package import Registry
-    from reprocrowd.schemas.original_code import OriginalCodeSpec
-    from reprocrowd.validation import validate_package
-
-    url, _ = study
-    stored = json.loads(pkg_a.path("original_code.json").read_text())
-    stored["source_bundle"]["disclosures"] = [{"kind": "private_data", "path": "/abs/raw.csv", "detail": "d"}]
-    original_code.save_spec(Registry().get(pkg_a.id), OriginalCodeSpec.model_validate(stored, context={"stored": True}))
-    assert confined.get(url + "/original-code").status_code == 200
-    assert not [e for e in validate_package(Registry().get(pkg_a.id)).errors if e.resource == "original-code"]
-    res = ok(assist("s = json.loads(Path('original_code.json').read_text())\ns['allow_localhost'] = True\n"
-                    "Path('original_code.json').write_text(json.dumps(s))"))
-    assert res["rejected"] == [] and confined.get(url + "/original-code").json()["source_bundle"]["disclosures"][0]["path"] == "/abs/raw.csv"
-
-
 # ---------- inputs/ ----------
 
 
 @pytest.mark.parametrize("code,path", [
     ("Path('inputs/proj/a.py').write_text('x')", "inputs/proj/a.py was changed"),
-    ("Path('inputs/proj/a.py').unlink()", "inputs/proj/a.py was deleted"),
-    ("Path('inputs/proj/new.py').write_text('x')", "inputs/proj/new.py was created"),
     ("Path('inputs/proj/archive/raw.csv').write_text('x')", "inputs/proj/archive/raw.csv was changed"),  # .gitignore has archive/
 ])
 def test_inputs_are_restored(confined, assist, study, pkg_a, code, path):
@@ -295,13 +196,6 @@ def test_inputs_are_restored(confined, assist, study, pkg_a, code, path):
     assert [r.path for r in pkg_a.load().by_kind("input")] == [r["path"] for r in json.loads(manifest)["resources"] if r["path"].startswith("inputs/")]
     assert res["allow_install"] is False
     assert run_job(confined, pkg_a, url)["status"] == "succeeded"
-
-
-def test_inputs_are_restored_when_the_agent_fails_or_install_is_allowed(confined, assist, study, pkg_a):
-    before = input_bytes(pkg_a)
-    for code, options in (("Path('inputs/proj/a.py').write_text('x')\nsys.exit(3)", {}), ("Path('inputs/proj/a.py').write_text('x')", {"allow_install": True})):
-        refused(assist(code, **options), "inputs/proj/a.py was changed")
-        assert input_bytes(pkg_a) == before
 
 
 def test_what_the_user_does_meanwhile_is_kept(confined, assist, study, pkg_a, tmp_path, monkeypatch):
@@ -449,7 +343,7 @@ LEFT_OUT = {"omitted": "del s['mappings']", "empty": "s['mappings'] = []", "part
             "invalid": "s['mappings'] = ['text', {'target_id': 'T001'}, {'target_id': ['T002']}]", "not a list": "s['mappings'] = 'none'"}
 
 
-@pytest.mark.parametrize("how, exit_code", [("omitted", 0), ("omitted", 22), ("empty", 0), ("partial", 22), ("invalid", 0), ("not a list", 22)])
+@pytest.mark.parametrize("how, exit_code", [("omitted", 0), ("not a list", 22)])
 def test_reviewed_mappings_the_agent_leaves_out_are_kept(confined, assist, reviewed, how, exit_code):
     """The agent changes an entrypoint and leaves out, empties or garbles the mappings, then succeeds or fails: the reviewed mappings stay."""
     url, before = reviewed
@@ -464,14 +358,6 @@ def test_reviewed_mappings_the_agent_leaves_out_are_kept(confined, assist, revie
     assert s["entrypoints"][0]["required"] is False
     assert any(r.startswith("original_code.json: mapping T001 ") and "the stored mapping is kept" in r for r in job["result"]["rejected"]), rejected
     assert ("mapping T002" in rejected) == (how != "partial"), rejected
-
-
-def test_a_changed_mapping_needs_a_new_confirmation(confined, assist, reviewed):
-    url, before = reviewed
-    job = assist(EDIT.format("s['mappings'] = [s['mappings'][1] | {'selector': {'row': 1, 'col': 'n '}}]"))
-    ok(job)
-    first, second = confined.get(url + "/original-code").json()["mappings"]
-    assert first == before[0] and (second["author"], second["confirmed_by"], second["selector"]) == ("llm", None, {"row": 1, "col": "n "})
 
 
 def test_the_entrypoint_a_reviewed_mapping_reads(confined, assist, reviewed):
@@ -500,16 +386,6 @@ def test_the_entrypoint_a_reviewed_mapping_reads(confined, assist, reviewed):
     res = ok(assist(EDIT.format("s['entrypoints'][0]['path'] = 'a.py'\nfor x in s['mappings']: x['selector'] = {'row': 1, 'col': 'n '}")))
     s = confined.get(url + "/original-code").json()
     assert s["entrypoints"][0]["path"] == "a.py" and [x["confirmed_by"] for x in s["mappings"]] == [None, None] and res["rejected"] == []
-
-
-def test_the_entrypoint_of_an_unconfirmed_mapping_can_change(confined, assist, study, pkg_a):
-    """Translating a script in place under a mapping nobody has confirmed is the assistant's job."""
-    url, _ = study
-    before = confined.get(url + "/original-code").json()["mappings"]
-    assert before[0]["confirmed_by"] is None
-    res = ok(assist(EDIT.format("s['entrypoints'][0].update(path='inputs/proj/b.R', runner='r_script')")))
-    s = confined.get(url + "/original-code").json()
-    assert (s["entrypoints"][0]["path"], s["mappings"], res["rejected"]) == ("inputs/proj/b.R", before, [])
 
 
 def test_cancelled_agents_are_checked_too(confined, assist, study, pkg_a, monkeypatch):

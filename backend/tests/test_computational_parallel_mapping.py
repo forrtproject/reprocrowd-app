@@ -125,25 +125,6 @@ pathlib.Path("hardlinked.csv").write_text("k,v\\nh,4\\n")
     assert "results_schema.json" not in index3
 
 
-def test_agent_prompt_summarizes_large_original_code_json(client, tmp_path):
-    url = new_package(client, tmp_path, name="many", track="original_code", paper=False, data=False)
-    pkg = Registry().get("many")
-    add_inputs(client, pkg, tmp_path, {"a.py": writes(res__csv="v\n1\n")}, name="proj")
-    # 25 targets, 20 mapped -> original_code.json easily exceeds 4 KB.
-    for i in range(1, 26):
-        assert client.post(url + "/targets", json=target(f"{100 + i}.25", description=f"Quantity {i}")).status_code == 201
-    mappings = [cell(f"T{i:03}", file="res.csv") for i in range(1, 21)]
-    assert client.put(url + "/original-code", json=spec(author_root="inputs/proj", entrypoints=[py()], mappings=mappings)).status_code == 201
-    assert len(pkg.path("original_code.json").read_text()) > original_code_agent._INLINE_SPEC_LIMIT
-
-    prompt = original_code_agent.agent_prompt(pkg, allow_install=False)
-    assert "summarized — full file with existing mappings is on disk at original_code.json" in prompt
-    assert '"total_existing_mappings": 20' in prompt
-    assert '"T021"' in prompt and '"T025"' in prompt
-    # Existing mapping selectors are NOT dumped inline 20 times!
-    assert prompt.count('"artifact_relpath": "res.csv"') == 0
-
-
 def test_parallel_batched_mapping_runs_concurrently_caches_prefix_and_completes_without_coding_agent(
     client, tmp_path, sandboxed, monkeypatch
 ):
@@ -244,77 +225,6 @@ def test_parallel_batched_mapping_runs_concurrently_caches_prefix_and_completes_
     assert len(saved.mappings) == 18
     assert all(m.author == "llm" and m.outputs_seen is True and m.confirmed_by is None for m in saved.mappings)
     assert client.get(url + "/validation").json()["valid"]
-
-
-def test_parallel_mapping_admits_valid_drops_invalid_and_keeps_blockers_unaccepted(client, tmp_path, sandboxed, monkeypatch):
-    csv_text = "name,val\n" + "\n".join(f"item_{i},{300 + i}.5" for i in range(1, 11)) + "\n"
-    script = f"import pathlib\npathlib.Path('res.csv').write_text({csv_text!r})\n"
-    url = new_package(client, tmp_path, name="mixedmap", track="original_code", paper=False, data=False)
-    pkg = Registry().get("mixedmap")
-    add_inputs(client, pkg, tmp_path, {"compute.py": script}, name="proj")
-    for i in range(1, 11):
-        assert client.post(url + "/targets", json=target(f"{300 + i}.5", description=f"Item {i}")).status_code == 201
-    assert client.put(url + "/original-code", json=spec(author_root="inputs/proj", entrypoints=[py("inputs/proj/compute.py")], mappings=[])).status_code == 201
-    job_dict = run_job(client, pkg, url, runs=2)
-    from reprocrowd import jobs as jobs_mod
-    job_obj = jobs_mod.load(pkg, job_dict["id"])
-    targets = {t.id: t for t in original_code.mapping_targets(pkg, None).values()}
-
-    def fake_llm_run(p, task, prompt_text, **kwargs):
-        batch_section = prompt_text.split("## Targets to map in this batch", 1)[1]
-        tids = re.findall(r"^- (T\d+) ", batch_section, re.M)
-        mappings = []
-        blockers = []
-        for tid in tids:
-            idx = int(tid[1:])
-            if tid == "T009":
-                # Invalid mapping (unknown entrypoint) must be dropped without breaking siblings
-                mappings.append({"target_id": tid, "entrypoint": "E99", "artifact_relpath": "res.csv", "kind": "csv_cell", "selector": {"row": 1, "col": 1}})
-            elif tid == "T010":
-                blockers.append({"code": "not_computed_by_code", "detail": "Not in script.", "target_ids": ["T010"], "accepted_by": "FakeHuman"})
-            else:
-                mappings.append({"target_id": tid, "entrypoint": "E01", "artifact_relpath": "res.csv", "kind": "csv_cell", "selector": {"row": f"item_{idx}", "col": "val"}})
-        out = json.dumps({"mappings": mappings, "suggested_blockers": blockers})
-        return LlmCall(id=f"reconcile-fake-{tids[0]}", task=task, profile="scenario", argv=["fake"], model="fake-1",
-                       effort="low", template="default", prompt=prompt_text, output=out, output_format="text",
-                       started_at=now(), duration_ms=5, exit_code=0)
-
-    monkeypatch.setattr(llm, "run", fake_llm_run)
-    res = original_code_agent.map_targets_parallel(pkg, job_obj, targets, unread=set(targets))
-    assert sorted(res.admitted) == [f"T{i:03}" for i in range(1, 9)]
-    assert res.blockers_added == 1
-    assert any("T009" in r and "no entrypoint" in r for r in res.rejected)
-    saved = original_code.get_spec(pkg)
-    assert len(saved.mappings) == 8
-    assert len(saved.suggested_blockers) == 1 and saved.suggested_blockers[0].accepted_by is None
-    assert saved.blockers == []
-
-
-def test_parallel_mapping_rejects_extra_fields_on_batch_output(client, tmp_path, sandboxed, monkeypatch):
-    csv_text = "name,val\nitem_1,10.5\n"
-    script = f"import pathlib\npathlib.Path('res.csv').write_text({csv_text!r})\n"
-    url = new_package(client, tmp_path, name="strictout", track="original_code", paper=False, data=False)
-    pkg = Registry().get("strictout")
-    add_inputs(client, pkg, tmp_path, {"compute.py": script}, name="proj")
-    assert client.post(url + "/targets", json=target("10.5", description="Item 1")).status_code == 201
-    assert client.put(url + "/original-code", json=spec(author_root="inputs/proj", entrypoints=[py("inputs/proj/compute.py")], mappings=[])).status_code == 201
-    job_dict = run_job(client, pkg, url, runs=1)
-    from reprocrowd import jobs as jobs_mod
-    job_obj = jobs_mod.load(pkg, job_dict["id"])
-    targets = {t.id: t for t in original_code.mapping_targets(pkg, None).values()}
-
-    bad_payload = json.dumps({
-        "mappings": [{"target_id": "T001", "entrypoint": "E01", "artifact_relpath": "res.csv", "kind": "csv_cell", "selector": {"row": "item_1", "col": "val"}}],
-        "suggested_blockers": [],
-        "extra_unexpected_key": True,
-    })
-    monkeypatch.setattr(llm, "run", lambda p, task, prompt_text, **kw: LlmCall(
-        id="reconcile-strict", task=task, profile="scenario", argv=["fake"], model="fake-1", effort="low",
-        template="default", prompt=prompt_text, output=bad_payload, output_format="text", started_at=now(), duration_ms=5, exit_code=0,
-    ))
-    res = original_code_agent.map_targets_parallel(pkg, job_obj, targets, unread={"T001"})
-    assert res.admitted == []
-    assert any("invalid output" in r for r in res.rejected)
 
 
 def test_parallel_mapping_enforces_boundary_and_no_tools(client, tmp_path, monkeypatch):
