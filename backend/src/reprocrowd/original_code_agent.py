@@ -1283,7 +1283,10 @@ def _admit_parallel_proposals(
                 rejected.append(f"parallel mapping #{i + 1} dropped: not an object")
                 continue
             tid = entry.get("target_id")
-            if not isinstance(tid, str) or tid not in unread_ids:
+            if not isinstance(tid, str) or not tid.strip():
+                rejected.append(f"parallel mapping #{i + 1} dropped: missing or non-string target_id")
+                continue
+            if tid not in unread_ids:
                 continue
             candidate = dict(entry)
             request = candidate.pop("undirected_difference", None)
@@ -1415,7 +1418,10 @@ def map_targets_parallel(
         except ValueError as e:
             return batch_ids, [], [], [f"parallel mapping batch ({batch_ids[0]}..{batch_ids[-1]}): invalid output ({e})"], call.id
         batch_set = set(batch_ids)
-        raw_m = [m for m in raw_mappings if not isinstance(m, dict) or m.get("target_id") in batch_set]
+        raw_m = [
+            m for m in raw_mappings
+            if not isinstance(m, dict) or not isinstance(m.get("target_id"), str) or m["target_id"] in batch_set
+        ]
         raw_b = list(raw_blockers)
         return batch_ids, raw_m, raw_b, [], call.id
 

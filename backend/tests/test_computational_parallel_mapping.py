@@ -493,10 +493,22 @@ def test_parallel_mapping_prompt_schema_and_per_item_fault_isolation(client, tmp
                 "kind": "csv_cell", "selector": {"row": "item_1", "col": "val"},
                 "specification_status": None, "uses_shipped_intermediate": None,
             },
-            # Malformed item using invented keys must be dropped individually without breaking T001 or T003.
+            # Malformed items (wrong keys, unhashable list/dict target_id, missing target_id) must drop individually without breaking T001 or T003.
             {
                 "target_id": "T002", "entrypoint_id": "E01", "artifact_relpath": "res.csv",
                 "selector_type": "csv_cell", "selector": {"row": "item_2", "col": "val"},
+            },
+            {
+                "target_id": ["T002"], "entrypoint": "E01", "artifact_relpath": "res.csv",
+                "kind": "csv_cell", "selector": {"row": "item_2", "col": "val"},
+            },
+            {
+                "target_id": {"id": "T002"}, "entrypoint": "E01", "artifact_relpath": "res.csv",
+                "kind": "csv_cell", "selector": {"row": "item_2", "col": "val"},
+            },
+            {
+                "entrypoint": "E01", "artifact_relpath": "res.csv",
+                "kind": "csv_cell", "selector": {"row": "item_2", "col": "val"},
             },
             {
                 "target_id": "T003", "entrypoint": "E01", "artifact_relpath": "res.csv",
@@ -519,6 +531,8 @@ def test_parallel_mapping_prompt_schema_and_per_item_fault_isolation(client, tmp
     assert "## Mapping object format" in captured_prompts[0]
     assert '"entrypoint": "E01"' in captured_prompts[0] and '"kind": "csv_cell"' in captured_prompts[0]
     assert 'never "==" or "!="' in captured_prompts[0]
+    assert res.calls == ["reconcile-faultiso"]
     assert sorted(res.admitted) == ["T001", "T003"]
     assert any("T002" in r for r in res.rejected)
+    assert sum("missing or non-string target_id" in r for r in res.rejected) == 3
     assert sorted(m.target_id for m in original_code.get_spec(pkg).mappings) == ["T001", "T003"]
