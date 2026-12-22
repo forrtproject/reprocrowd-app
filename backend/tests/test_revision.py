@@ -236,6 +236,8 @@ def test_literal_search_in_compact_lists_and_short_values():
               blinding.Value("T002", "42", Decimal(42), False)]
     with pytest.raises(ValueError, match="T001"):
         informed._check_literals(values, "answers = [0,512.400]", set())
+    with pytest.raises(ValueError, match="T001"):  # not only as the thousands of 1,512.4
+        informed._check_literals(values, "answers = [1,512.4]", set())
     assert "42" in informed._check_literals(values, "sample = records[:42]", set())
     assert not informed._check_literals(values, "sample = records[1:]", set())
 

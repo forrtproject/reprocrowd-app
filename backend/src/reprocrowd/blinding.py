@@ -51,13 +51,18 @@ SENSITIVE = ("results_schema.json", "targets.json", "actions.json", "analysis_pl
              "REPRODUCTION-NOTES.txt", "extractions", "fulltext", "fulltexts", "metadata", "figures", "evidence")
 _SENSITIVE_KINDS = {"fulltext", "extraction", "figure", "curation", "export", "report", "metadata"}
 #: A number as printed in running text: 512.40, .05, 1,234, 1.2e-3, 512.4ms. Not part of a version (4.2.1) or a word (T001).
-_NUMBER = re.compile(r"(?<![\w.,])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?(?![\d_]|[.,]\d)")
+#: A comma beside a number with a decimal point separates values even without a space ([2.31,0.5]), unless it groups
+#: thousands (1,234.5). Between whole numbers it is ambiguous (512,530), so those are left out.
+_NUMBER = re.compile(r"(?:(?<![\w.,])\d{1,3}(?:,\d{3})+\.\d+|(?<![\w.])\d*\.\d+)(?:[eE][-+]?\d+)?(?![\d_]|\.\d)"
+                     r"|(?<![\w.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:[eE][-+]?\d+)?(?![\d_]|[.,]\d)")
 _SCAN_LIMIT = 2_000_000
 
 LIMITS = [
     "The coding agent's CLI keeps its network access and the model its prior knowledge: it could find published values elsewhere.",
     "The CLI's global instructions (CLAUDE.md, AGENTS.md) still apply and are not searched.",
     "Values are found as printed numbers: the same value written differently (a percentage as a proportion, another rounding) is not found.",
+    ("Numbers separated by a comma without a space are found only if they have a decimal point ([2.31,0.5]): whole numbers "
+     "(512,530) are not, and 1,512.4 is read as one number."),
     ("Values with fewer than three significant digits (trailing zeros not counted), and bounds, are withheld only with the "
      "passages that report them."),
     "Categorical answers are left out of the targets but not searched for in the remaining text.",
