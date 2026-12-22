@@ -43,6 +43,18 @@ What counts as a main claim is still being discussed (issues #8 and #9). This me
 - **Rule set beforehand:** claims are shown by default only if the means over the runs reach a sentence precision of 0.80, claim recall of 0.80, direct-link precision of 0.90, direct-link recall of 0.70 and an overlap of direct links between runs of 0.70.
 - **Limit:** 10 calls, all used. One more call, on a sixth paper and before this run, checked that the script works; its result isn't used.
 
+### Inputs
+
+SHA-256 of what the script read for each paper. The target file of leprosy already leaves out the five withheld targets.
+
+| Paper | Text | Targets |
+| --- | --- | --- |
+| yaws | `f7c8d7ab87ccc563ceeed7d32551412d82ac06ec270d6bdc9b72b1652b77f76c` | `3ba5be5ba76666154bfd485f8b99a3b0752c1ce3080d6a3214e22cc26b761eea` |
+| leprosy | `51b69ec07b046c2ff1a0bffc5d235f0fde1410ca0f303a9ee7f8ea5260b16d0b` | `ac2ba4ea24d9013540d8a640daa21248f7a238511b3e889f968295ae5a14101b` |
+| malaria | `23a5a67c753ccf4a7b12fda6aa032e3fb44574b320b97b070f765dffc97e0114` | `eac10d71648e464f90ba512e0d652e274b3158867790fc8ffa326a7ef055d051` |
+| screens | `087262bcebe4c712d6527cd0c283c318072829141c9ada3b6a030735ee7a7c22` | `a057644d4f7c974e61b7d23dcad6487ef5feda12d0b2014793a9613509b36a10` |
+| surgery | `e0264da6bf35492bc031de30222711cfa9b09565e71bbcc578d5677022d8dd16` | `34a2d3929187d931ad15aaa1c8ebd182ddaa175a6ed940a23b7d90838ad70fa4` |
+
 ### Command
 
 [The script](https://github.com/forrtproject/reprocrowd-app/blob/3c1bf7e78cf9a3c14b998b0782bc08f6a0832c4d/benchmarks/2026-12-22-main-claims.py) at the commit that ran:
