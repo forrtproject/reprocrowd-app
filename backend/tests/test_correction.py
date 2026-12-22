@@ -124,11 +124,26 @@ def test_absent_data_and_disagreement_do_not_trigger_correction(client, tmp_path
     assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == 1
 
 
-def test_readable_withheld_value_is_recorded_and_the_correction_still_runs(client, tmp_path):
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("when", ["before_start", "before_correction"])
+def test_readable_withheld_value_is_recorded_and_the_correction_still_runs(client, tmp_path, monkeypatch, when, staged):
     """The first attempt goes ahead with a withheld value in a readable file (recorded as a leak), so its correction does too:
-    skipping it would not make the attempt more blind, only leave the crashed run uncorrected."""
+    skipping it would not make the attempt more blind, only leave the crashed run uncorrected. A value that only the correction
+    could read still lowers the attempt's blinding status."""
+    if staged:
+        unconfined(monkeypatch)
     url = setup(client, tmp_path, "null")
-    (tmp_path / "pkg/notes.txt").write_text("Prior estimate 512.4")
+    planted = tmp_path / "pkg/planted_leak.txt"
+    if when == "before_start":
+        planted.write_text("Prior estimate 512.4")
+    else:
+        real = correction.feedback
+
+        def plant(pkg, job, target_ids):
+            planted.write_text("Prior estimate 512.4")
+            return real(pkg, job, target_ids)
+
+        monkeypatch.setattr(correction, "feedback", plant)
     post(client, url, action="start", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
@@ -136,10 +151,11 @@ def test_readable_withheld_value_is_recorded_and_the_correction_still_runs(clien
     assert "512.4" not in str(state["warnings"])
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "succeeded"), ("run", "succeeded")]
     first, = client.get(url + "/attempts").json()["record"]["attempts"]
-    for agent in first["agent_jobs"]:
-        assert any(hit["where"] == "notes.txt" for hit in agent["blinding"]["leaks"]), agent
-        assert agent["blinding"]["status"] != "blinded"
-    assert "before the comparison was revealed" in first["agent_jobs"][1]["blinding"]["summary"]
+    initial, second = first["agent_jobs"]
+    assert any(hit["where"] == "planted_leak.txt" for hit in second["blinding"]["leaks"]), second
+    assert any(hit["where"] == "planted_leak.txt" for hit in initial["blinding"]["leaks"]) == (when == "before_start")
+    assert "before the comparison was revealed" in second["blinding"]["summary"]
+    assert second["blinding"]["status"] != "blinded" and first["blinding_status"] == second["blinding"]["status"]
 
 
 @pytest.mark.parametrize("mode", ["wrong", "null"])
