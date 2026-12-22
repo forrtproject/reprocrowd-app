@@ -678,7 +678,7 @@ def _main_claims(pkg: Package, targets: list, cmp: Comparison | None, v: Package
             return out
         if v is not None:
             if c := judged.get(e.target):
-                out |= {"status": c.status, "label": c.status.replace("_", " ") + (" (whole table)" if e.row is not None else ""), "reproduced": c.observed_raw or ""}
+                out |= {"status": c.status, "label": verdict.STATUS_LABEL[c.status] + (" (whole table)" if e.row is not None else ""), "reproduced": c.observed_raw or ""}
         elif r := rows.get(e.target):
             if e.row is None or e.col is None:
                 out |= {"status": r.status, "label": STATUS_LABEL[r.status], "reproduced": r.reproduced_text if r.type != "table" else ""}

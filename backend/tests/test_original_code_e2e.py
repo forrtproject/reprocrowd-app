@@ -110,7 +110,7 @@ def test_main_claims_show_the_verdicts_status_of_their_numbers(confined, pkg_a, 
     main_claims.add(pkg_a, [ref("sec1.p1.s3")], ["T001"])
     counts = report(confined, url)["claim_counts"]
     section = pkg_a.path("report.html").read_text().split('<section id="main-claims"')[1].split("</section>")[0]
-    assert '<span class="st st-verified">verified</span>' in section and counts["verified"] == 1
+    assert f'<span class="st st-verified">{verdict.STATUS_LABEL["verified"]}</span>' in section and counts["verified"] == 1
 
 
 def test_evidence_hashes_once_per_request(confined, pkg_a, tmp_path, monkeypatch):
