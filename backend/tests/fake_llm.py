@@ -21,6 +21,8 @@ if mode == "garbage":
     print("Sorry, I can't help with that.")
     sys.exit(0)
 
+elif "Find the numbers that report **the same result**" in prompt:
+    out = {"groups": []} if mode != "badschema" else {"groups": "none"}
 elif "interpretive assessment" in prompt.lower():
     tids = re.findall(r"^- \*\*(T\d+)\*\*", prompt, re.M) or ["T001"]
     ref_match = re.search(r"\[(ex-[^:\]]+):([^\]]+)\]", prompt)
