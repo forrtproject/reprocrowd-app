@@ -1,6 +1,7 @@
 """Running the master script (a job) and comparing its results with the targets.
 
-The command is the template's own (template.toml), run in the package folder; callers can't supply one. It is a
+The command is the template's own (template.toml), run in a staged copy of the package (inside the OS sandbox where
+there is one), from which only outputs/ comes back; callers can't supply one. It is a
 program and its arguments, started directly rather than through a shell, so Windows needs no bash; the program is
 looked up where Python and R are usually installed (run_argv). outputs/results.json is removed first, so a failed run never leaves stale results behind (the
 previous file stays in git history). After the run, new outputs are registered, results.json is checked,
@@ -521,7 +522,7 @@ def no_value(problems: list[dict[str, list[str]]]) -> list[str]:
     return sorted({t for issues in problems for code, ids in issues.items() if code in NO_VALUE or code in correction.EXCEPTIONS for t in ids})
 
 
-def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
+def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revision_jobs: list[str] | None = None) -> Job:
     if pkg.load().reprocrowd.track == "original_code":
         return start_original_code(pkg, runs=runs, allow_unconfined=allow_unconfined)
     tpl = current_template(pkg)
@@ -538,10 +539,11 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     argv = run_argv(tpl.command)  # before anything is cleaned up or committed: a missing program changes nothing
     jid = jobs.new_id(pkg)
     pkg.path(RESULTS).unlink(missing_ok=True)
-    if runs >= 2:
-        # Start run 1 from a clean outputs/ directory too so neither run can silently reuse stale outputs.
-        for rel in _snapshot_outputs(pkg.root):
-            pkg.path(rel).unlink(missing_ok=True)
+    # Every run starts from a clean outputs/ directory. Its staged copy holds none of the old outputs and nothing it doesn't
+    # write comes back, so a figure an earlier run made would otherwise stay as if this run had made it (git keeps it).
+    for rel in _snapshot_outputs(pkg.root):
+        pkg.path(rel).unlink(missing_ok=True)
+    # Runtime caches are reported only when they reach the package (under outputs/); the rest go with the staged copy.
     pre_caches = set(_runtime_caches(pkg.root))
     files.sync(pkg)
     before_snapshot = evidence.snapshot(pkg)
@@ -550,19 +552,22 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     if use_git:
         before = gitrepo.commit(pkg, f"Before run ({jid})") or gitrepo.head(pkg)
 
+    request = {"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend}
+    if revision_jobs:
+        # Keep the pass history with this run even after the local automation state is discarded.
+        request["revision_jobs"] = revision_jobs.copy()
     if runs >= 2:
         return _start_parallel_runs(
             pkg, tpl=tpl, argv=argv, jid=jid, runs=runs, boundary=boundary, targets=targets,
-            layouts=layouts, before_snapshot=before_snapshot,
+            layouts=layouts, before_snapshot=before_snapshot, request=request,
             before=before, use_git=use_git,
         )
 
-    # No OS mask: the analysis runs in a staged copy outside the project; only outputs/ comes back, after each run.
-    stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, skip=["outputs"]) if boundary.backend == "staged" else None
+    # The analysis runs in a staged copy outside the project, inside the OS sandbox where there is one; only outputs/ comes back.
+    # What else it writes (Rplots.pdf, caches, scratch files, changes to its own scripts) is discarded with the copy.
+    stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, skip=["outputs"])
     scratch: Path | None = None
     try:
-        if stage is not None:
-            pre_caches = set(_runtime_caches(stage.root))
         scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
         clean_env, isolation = _prepare_clean_env(argv, scratch)
         libs = deps.isolated_libs(pkg)  # what an install job put in the package's own libraries: readable, never writable
@@ -576,8 +581,9 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                 libraries += tuple(python_runtime(argv[:1])[1])  # the interpreter's own standard library
             # All of .reprocrowd, which holds only the libraries: with just libs/r read-only, the run could rename its writable
             # parent away and leave a libs/r of its own for later runs. A mount point itself can't be renamed.
-            exec_argv = boundary.wrap(argv, scratch=scratch, libraries=libraries, readonly=(pkg.root / deps.FOLDER,) if libs else (),
-                                      logs=tuple(pkg.path(f"jobs/{jid}/{name}.log") for name in ("stdout", "stderr")))
+            exec_argv = _staged_boundary(boundary, pkg).wrap(
+                argv, scratch=scratch, libraries=libraries, readonly=(pkg.root / deps.FOLDER,) if libs else (),
+                logs=tuple(pkg.path(f"jobs/{jid}/{name}.log") for name in ("stdout", "stderr")), root=stage.root)
             isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
         else:
             exec_argv = _wrap_network(argv, isolation.network_denied_by)
@@ -634,7 +640,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                 bring_outputs()
             if refused:
                 job.status, job.error = "failed", f"the run's outputs were not copied into the project: {staging.StagingRefused(refused)}"
-            files.sync(pkg, made_by_run=True)  # scratch files the analysis wrote (Rplots.pdf …) are products, not code
+            files.sync(pkg)
             errors: list[str] = []
             warnings: list[str] = []
             exists = pkg.path(RESULTS).exists()
@@ -647,7 +653,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                 job.status = "failed"
                 job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
                              f"(not marked DATA_UNAVAILABLE): {', '.join(missing)}")
-            new_caches = sorted(set(_runtime_caches(stage.root if stage else pkg.root)) - pre_caches)
+            new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
             final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
             if new_caches:
                 warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
@@ -692,7 +698,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
             return result
 
         return jobs.start(pkg, jid=jid, type="run", argv=argv, exec_argv=exec_argv, stdin="", timeout_s=settings().run_timeout_s,
-                          events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
+                          events_format="text", profile=None, request=request,
                           finish=finish, merge_stderr=True, env=clean_env,
                           runs=runs, between_runs=between_runs if runs >= 2 else None, cwd=stage.root if stage else None,
                           cleanup=lambda: (shutil.rmtree(scratch, ignore_errors=True), stage and staging.cleanup(stage)))
@@ -756,10 +762,20 @@ def _verify_published_outputs(pkg: Package, expected_results: bytes | None,
     return mismatches
 
 
+def _staged_boundary(boundary: recreation.Access, pkg: Package) -> recreation.Access:
+    """The OS sandbox around a staged copy, which already leaves out what the mask hides. sandbox-exec lets a run read
+    whatever it doesn't deny, so on macOS the project itself is hidden too; bubblewrap shows only what it binds."""
+    if boundary.backend == "macos_sandbox_exec":
+        return recreation.Access("macos_sandbox_exec", allowed=[], hidden=[pkg.root.resolve(), *boundary.hidden])
+    if boundary.backend == "linux_bwrap":
+        return recreation.Access("linux_bwrap", allowed=[], hidden=[])
+    return boundary
+
+
 def _start_parallel_runs(
     pkg: Package, *, tpl: Any, argv: list[str], jid: str, runs: int,
     boundary: recreation.Access, targets: list[Target], layouts: dict[str, list[list[str | None]]],
-    before_snapshot: dict[str, str], before: str | None, use_git: bool,
+    before_snapshot: dict[str, str], before: str | None, use_git: bool, request: dict[str, Any],
 ) -> Job:
     """Run Repeat 1 and Repeat 2 concurrently in independent staged workspaces with fast-fail cancellation."""
     base_script = childenv.for_script()
@@ -789,16 +805,11 @@ def _start_parallel_runs(
     try:
         stage1 = staging.prepare(pkg, boundary.hidden, boundary.allowed, skip=["outputs"])
         stage2 = staging.clone(pkg, stage1)
-        pre_caches = set(_runtime_caches(stage1.root))
+        pre_caches = set(_runtime_caches(pkg.root))  # caches count only when they reach the package (under outputs/)
         scratch1 = Path(tempfile.mkdtemp(prefix="reprocrowd-run-1-"))
         scratch2 = Path(tempfile.mkdtemp(prefix="reprocrowd-run-2-"))
 
-        if boundary.backend == "macos_sandbox_exec":
-            stage_boundary = recreation.Access("macos_sandbox_exec", allowed=[], hidden=[pkg.root.resolve(), *boundary.hidden])
-        elif boundary.backend == "linux_bwrap":
-            stage_boundary = recreation.Access("linux_bwrap", allowed=[], hidden=[])
-        else:
-            stage_boundary = boundary
+        stage_boundary = _staged_boundary(boundary, pkg)
 
         def setup_repeat(stage: staging.Stage, scratch: Path, log_file: Path | None) -> tuple[list[str], dict[str, str], RunIsolation]:
             clean_env, iso = _prepare_clean_env(argv, scratch, preserved=preserved)
@@ -997,7 +1008,7 @@ def _start_parallel_runs(
                 with pkg.locked():
                     publish_mismatches = _verify_published_outputs(pkg, selected_bytes, selected_outputs)
 
-            files.sync(pkg, made_by_run=True)  # scratch files the analysis wrote (Rplots.pdf …) are products, not code
+            files.sync(pkg)
             exited = job.status  # the processes' own outcome, for the determinism check
             if publish_mismatches:
                 job.status = "failed"
@@ -1015,7 +1026,7 @@ def _start_parallel_runs(
                 job.status = "failed"
                 job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
                              f"(not marked DATA_UNAVAILABLE): {', '.join(missing)}")
-            new_caches = sorted((set(_runtime_caches(stage1.root)) | set(_runtime_caches(stage2.root))) - pre_caches)
+            new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
             final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
             if new_caches:
                 warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
@@ -1076,7 +1087,7 @@ def _start_parallel_runs(
         return jobs.start_custom(
             pkg, jid=jid, type="run", argv=argv, stdin="", timeout_s=settings().run_timeout_s,
             events_format="text", profile=None,
-            request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
+            request=request,
             worker=worker, finish=finish, cleanup=cleanup_all,
         )
     except BaseException:

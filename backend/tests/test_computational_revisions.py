@@ -3,10 +3,11 @@ import sys
 
 import pytest
 
-from reprocrowd import discovery, evidence, original_code, original_code_agent, original_code_run, repairs, sandbox
+from reprocrowd import discovery, evidence, extractor, original_code, original_code_agent, original_code_run, repairs, sandbox
 from reprocrowd.config import AgentProfile, settings
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package, Registry
+from reprocrowd.schemas.curation import Target
 from test_automation import client, job_types, post, settle
 from test_computational_automation import package
 from test_original_code_stage1 import FakeProbe, entry, mapping, spec, target
@@ -463,3 +464,85 @@ s["mappings"] = [mapping]
     assert [j["request"]["mapping_only"] for j in jobs if j["type"] == "original_code_assist"] == [False, True]
     m, = original_code.get_spec(pkg).mappings
     assert m.reversed_contrast and not m.undirected_difference
+
+
+def test_mapping_field_inside_a_selector_is_refused_and_corrected(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": "n\n-987.654\n"})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script")]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[])).status_code == 201
+    state = automate(client, url, monkeypatch, """
+if "Mapping round" in prompt:
+    rejected = prompt.split("Rejected last time")[1].split("\\n")[0]
+    assert "T001" in rejected and "undirected_difference belongs on the mapping" in rejected
+    mapping["reversed_contrast"] = {"code_label": "B - A", "paper_wording": "A compared with B", "statistic": "estimate"}
+else:
+    mapping["selector"] = dict(mapping["selector"], undirected_difference=True)
+s["mappings"] = [mapping]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
+    jobs = client.get(url + "/jobs").json()
+    assert [j["request"]["mapping_only"] for j in jobs if j["type"] == "original_code_assist"] == [False, True]
+    m, = original_code.get_spec(pkg).mappings
+    assert m.reversed_contrast and "undirected_difference" not in m.selector
+
+
+@pytest.mark.parametrize("field", extractor._MAPPING_FIELDS)
+def test_every_mapping_field_inside_a_selector_is_named(field):
+    t = Target.model_validate(target() | {"id": "T001"})
+    m = original_code.ExtractionMapping.model_validate(mapping(selector={"row": 1, "column": "m", field: True}))
+    assert extractor.mapping_problem(t, m) == f"{field} belongs on the mapping, next to its selector, not inside it."
+
+
+def test_a_stray_new_file_is_left_out_without_failing_setup(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": DATA})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script")]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[])).status_code == 201
+    state = automate(client, url, monkeypatch, """
+Path("ports").mkdir(exist_ok=True)
+Path("ports/_notes.txt").write_text("which port translates what")
+Path("scratch.md").write_text("notes")
+s["mappings"] = [mapping]
+""")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
+    assert not pkg.path("ports/_notes.txt").exists() and not pkg.path("scratch.md").exists()
+    assist = next(j for j in client.get(url + "/jobs").json() if j["type"] == "original_code_assist")
+    assert assist["status"] == "succeeded"
+    rejected = " ".join(assist["result"]["rejected"])
+    assert "ports/_notes.txt was left out" in rejected and "scratch.md was left out" in rejected
+
+
+def test_a_changed_staged_file_still_fails_setup(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": DATA})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script")]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[])).status_code == 201
+    state = automate(client, url, monkeypatch, """
+Path("inputs/proj/data.csv").write_text("n\\n1\\n")
+s["mappings"] = [mapping]
+""")
+    assert state["problem"]["code"] == "original_code_blocked" and "may not change it" in state["problem"]["detail"], state
+    assert pkg.path("inputs/proj/data.csv").read_text() == DATA
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need extra rights on Windows")
+def test_a_new_link_still_fails_setup(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": DATA})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script")]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[])).status_code == 201
+    state = automate(client, url, monkeypatch, """
+Path("ports").mkdir(exist_ok=True)
+Path("ports/notes.txt").symlink_to("../original_code.json")
+s["mappings"] = [mapping]
+""")
+    assert state["problem"]["code"] == "original_code_blocked" and "a link" in state["problem"]["detail"], state
+
+
+def test_many_stray_files_still_fail_setup(client, tmp_path, monkeypatch):
+    url, pkg = package(client, tmp_path, {"main.py": SCRIPT, "data.csv": DATA})
+    steps = [entry(path="inputs/proj/main.py", runner="python_script")]
+    assert client.put(url + "/original-code", json=spec(entrypoints=steps, mappings=[])).status_code == 201
+    state = automate(client, url, monkeypatch, f"""
+for i in range({original_code_agent.MAX_LEFT_OUT + 1}):
+    Path(f"scratch{{i}}.txt").write_text("notes")
+s["mappings"] = [mapping]
+""")
+    assert state["problem"]["code"] == "original_code_blocked" and "may not change it" in state["problem"]["detail"], state

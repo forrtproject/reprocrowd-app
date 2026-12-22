@@ -186,6 +186,42 @@ def test_no_valid_revision_means_no_report(client, tmp_path, mode, edits):
     assert not (root / "report.html").exists() and not (root / "comparison.json").exists()
 
 
+@pytest.mark.parametrize("mode,limit", [("retry_literal", 2), ("retry_literal", 1), ("refuse_again", 5), ("retry_broken", 2)])
+def test_literal_refusal_after_a_failed_first_attempt(client, tmp_path, mode, limit):
+    url = setup(client, tmp_path, mode)
+    root = tmp_path / "pkg"
+    (root / "notes.txt").write_text("Prior estimate 512.4")
+    post(client, url, action="start", allow_execution=True, max_revisions=limit)
+    state = settle(client, url)
+    _, failed, refused, *rest = client.get(url + "/jobs").json()
+    assert failed["status"] == "failed" and refused["status"] == "failed", state
+    reason = refused["result"]["revision_refusal"]
+    assert "literal expected value for T002" in reason and reason in state["warnings"]
+    assert len(state["revision_jobs"]) == min(limit, 2)
+    first, *edits = client.get(url + "/attempts").json()["record"]["attempts"]
+    assert first["frozen"] and first["outcome"]["run_status"] == "run_failed" and not first["outcome"]["statuses"]
+    if limit > 1:
+        retry = rest[0]
+        assert retry["request"]["revision_of"] == failed["id"]
+        assert reason in (root / "jobs" / retry["id"] / "stdin.txt").read_text(encoding="utf-8")
+    if mode == "retry_literal" and limit == 2:
+        assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+        assert len(edits) == 1 and edits[0]["outcome"]["run_status"] == "succeeded"
+        assert not retry["result"]["revision_warning"]
+        html = (root / "report.html").read_text(encoding="utf-8")
+        assert reason in html and "run failed. After 1 informed revision: 3 of 3 matched." in html
+    else:
+        assert (state["status"], state["problem"]["code"]) == ("failed", "run_failed"), state
+        assert "Informed revisions were tried" in state["problem"]["detail"]
+        assert not (root / "report.html").exists() and not (root / "comparison.json").exists()
+        if mode == "retry_broken":
+            assert len(edits) == 1 and edits[0]["outcome"]["run_status"] == "run_failed"
+        else:
+            assert not edits
+            if mode == "refuse_again":
+                assert retry["result"]["revision_refusal"] in state["warnings"]
+
+
 @pytest.mark.parametrize("changed_log", [False, True])
 def test_resume_before_revising_a_failed_run(client, tmp_path, monkeypatch, changed_log):
     url = setup(client, tmp_path, "recover")

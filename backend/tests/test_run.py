@@ -395,10 +395,15 @@ def test_clean_room_isolation_and_runtime_caches(client, pkg):
     P = f"/v1/packages/{pkg}"
     real_home = str(Path.home())
 
-    # Script checks clean-room env vars and intentionally writes a runtime cache file (.RData)
+    # Script checks clean-room env vars and intentionally writes runtime cache files (.RData): beside outputs/, where it stays in
+    # the staged copy, and in outputs/, whence it reaches the package. A figure an earlier run made is gone before the run.
+    (root / "outputs/figures").mkdir(parents=True, exist_ok=True)
+    (root / "outputs/figures/old.png").write_bytes(b"from an earlier run")
     (root / "analysis.py").write_text("""import json, os, pathlib
 os.makedirs("outputs", exist_ok=True)
+assert not pathlib.Path("outputs/figures/old.png").exists()
 pathlib.Path(".RData").write_text("stale workspace")
+pathlib.Path("outputs/.RData").write_text("stale workspace")
 env_check = {
     "tz": os.environ.get("TZ"),
     "home": os.environ.get("HOME"),
@@ -429,8 +434,10 @@ json.dump({"results": [{"id": "T001", "value": 2.31, "step": "A01"}]}, open("out
     iso = job["result"]["isolation"]
     assert iso["network_denied_by"] in ("namespace", "sandbox", "proxy")
     assert iso["clean_home"] is True and iso["tz"] == "UTC"
-    assert ".RData" in iso["runtime_caches"]
-    assert any(".RData" in w for w in job["result"]["output_warnings"])
+    assert iso["runtime_caches"] == ["outputs/.RData"] and not (root / ".RData").exists()
+    assert any("outputs/.RData" in w for w in job["result"]["output_warnings"])
+    assert not (root / "outputs/figures/old.png").exists()
+    assert "outputs/figures/old.png" not in {r["path"] for r in client.get(P + "/manifest").json()["resources"]}
 
     ev = client.get(P + "/evidence").json()
     assert ev["isolation"]["network_denied_by"] == iso["network_denied_by"]

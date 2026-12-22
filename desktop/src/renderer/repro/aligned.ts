@@ -1,6 +1,8 @@
 // The paper with extracted items aligned next to it, like comments in the margin. Each item (a target, or an
-// analysis step) is a card at the height of the first passage it refers to; cards that would overlap move down, and a
-// line in the gutter joins each to its passage. Hovering a card lights up its passages, hovering a passage its cards.
+// analysis step) is a card at the height of the first passage it refers to; cards that would overlap move down. A
+// passage is tinted in the colour of its items' kind: lightly at rest, more when pointed at, most for the active card.
+// Hovering a card lights up its passages, hovering a passage its cards. Lines in the gutter join only the hovered and
+// the active card to their passages: with a line for every card, none could be followed.
 // Clicking sentences (or figures and tables) marks them; the step offers to add an item or run the LLM on the marks.
 // Items that refer to no passage of this text are listed above the cards.
 // With many items on one paragraph the pushed-down cards end up far from it, so one card at a time can be active
@@ -17,12 +19,23 @@ export interface AlignedItem {
   id: string;
   /** Ids of the elements of the text the item refers to (sentences, paragraphs, sections, figures, tables). */
   anchors: string[];
+  /** What sort of item it is (a target's type, a step's kind): its colour, `--kind-<kind>` in style.css. */
+  kind: string;
+  /** Remarks about the item, such as "main claim", shown as badges on its card. */
+  flags?: AlignedFlag[];
   /** The card's inner HTML. */
   html: string;
   /** Extra classes of the card, e.g. "off" for items not used. */
   cls?: string;
   /** The card's accessible name, e.g. its heading in words (default: the id). */
   label?: string;
+}
+
+export interface AlignedFlag {
+  key: string;
+  label: string;
+  /** What the flag means, as a tooltip. */
+  hint?: string;
 }
 
 export interface AlignedOptions {
@@ -45,6 +58,9 @@ export interface AlignedOptions {
 
 const GAP = 8;
 
+/** Scrolling that glides, unless the system asks for less motion. */
+const glide = (): ScrollBehavior => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+
 /** Whether focus last moved by Tab or by a pointer, to tell a card reached by Tab from one clicked. Keys pressed in a
  *  dialog don't count: closing it hands focus back to the button that opened it, which is no choice of card. */
 let lastInput: "keyboard" | "pointer" = "pointer";
@@ -64,6 +80,12 @@ export class AlignedView {
   private active: string | null;
   /** Linked items in reading order (by their first passage), for Previous/Next. */
   private order: string[] = [];
+  /** The cards lit up by the pointer. */
+  private hotIds: string[] = [];
+  /** The kind whose colour each passage has at rest. */
+  private kinds = new Map<HTMLElement, string>();
+  /** Where each linked card's line starts (at its passage) and ends (at the card). */
+  private ends = new Map<string, [number, number]>();
   /** Ends the page-wide key listener. */
   private keys = new AbortController();
 
@@ -109,7 +131,8 @@ export class AlignedView {
   }
 
   private card(i: AlignedItem) {
-    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}" tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}</div>`;
+    const flags = (i.flags ?? []).map((f) => `<span class="badge al-flag" data-flag="${esc(f.key)}" title="${esc(f.hint ?? "")}">${esc(f.label)}</span>`).join(" ");
+    return `<div class="al-card ${i.cls ?? ""}" data-id="${esc(i.id)}" data-kind="${esc(i.kind)}" tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}${flags ? `<div class="al-flags">${flags}</div>` : ""}</div>`;
   }
 
   /** Put the cards in the order of their passages in the text, so Tab follows the same order as the layout and Prev/Next. */
@@ -147,6 +170,7 @@ export class AlignedView {
     const cur = this.active ? this.cardEl(this.active) : null;
     cur?.classList.add("current");
     cur?.setAttribute("aria-current", "true");
+    this.paint();
     const pos = this.root.querySelector<HTMLElement>(".al-pos");
     if (pos && this.order.length) { // before the first layout there is no order yet: nothing to announce
       const k = this.active ? this.order.indexOf(this.active) : -1;
@@ -167,12 +191,22 @@ export class AlignedView {
     return [...this.grid.querySelectorAll<HTMLElement>(`.al-text [data-hid="${CSS.escape(id)}"]`)];
   }
 
-  /** Underline every passage some item refers to (dimmed if only unused items do). */
+  /** Tint every passage some item refers to in the colour of its commonest kind (only underlined if just unused items do). */
   private markRefs() {
-    const used = new Set<string>();
-    const any = new Set<string>();
-    for (const i of this.o.items) for (const a of i.anchors) (i.cls?.includes("off") ? any : used).add(a);
-    for (const id of new Set([...used, ...any])) for (const el of this.els(id)) el.classList.add(used.has(id) ? "ref" : "ref-off");
+    const used = new Map<string, string[]>();
+    const unused = new Map<string, string[]>();
+    for (const i of this.o.items) {
+      const to = i.cls?.includes("off") ? unused : used;
+      for (const a of i.anchors) to.set(a, [...(to.get(a) ?? []), i.kind]);
+    }
+    for (const id of new Set([...used.keys(), ...unused.keys()])) {
+      const kind = commonest(used.get(id) ?? unused.get(id)!);
+      for (const el of this.els(id)) {
+        el.classList.add(used.has(id) ? "ref" : "ref-off");
+        el.dataset.kind = kind;
+        this.kinds.set(el, kind);
+      }
+    }
   }
 
   private showMarks() {
@@ -280,13 +314,40 @@ export class AlignedView {
   }
 
   private hot(ids: string[]) {
-    this.grid.querySelectorAll(".hot").forEach((e) => e.classList.remove("hot"));
-    for (const id of ids) {
-      this.side.querySelector(`.al-card[data-id="${CSS.escape(id)}"]`)?.classList.add("hot");
+    if (ids.join("\n") === this.hotIds.join("\n")) return;
+    this.hotIds = ids;
+    this.paint();
+  }
+
+  /** Light up the active and the pointed-at cards with their passages, which take the colour of that item's kind. */
+  private paint() {
+    this.grid.querySelectorAll(".hot, .cur").forEach((e) => e.classList.remove("hot", "cur"));
+    for (const [el, kind] of this.kinds) el.dataset.kind = kind;
+    const light = (id: string, cls: "hot" | "cur") => {
       const item = this.o.items.find((i) => i.id === id);
-      for (const a of item?.anchors ?? []) this.els(a).forEach((e) => e.classList.add("hot"));
+      for (const el of item?.anchors.flatMap((a) => this.els(a)) ?? []) {
+        el.classList.add(cls);
+        el.dataset.kind = item!.kind;
+      }
+    };
+    for (const id of this.hotIds) {
+      this.cardEl(id)?.classList.add("hot");
+      light(id, "hot");
     }
-    this.svg.querySelectorAll("path").forEach((p) => p.classList.toggle("hot", ids.includes(p.dataset.id!)));
+    if (this.active) light(this.active, "cur");
+    this.drawLines();
+  }
+
+  /** Lines for the active card and the hovered one. A passage with several items lights up its cards without lines. */
+  private drawLines() {
+    const w = (this.svg.parentElement as HTMLElement).offsetWidth;
+    const ids = new Set([...(this.hotIds.length === 1 ? this.hotIds : []), ...(this.active ? [this.active] : [])]);
+    this.svg.innerHTML = [...ids].map((id) => {
+      const ends = this.ends.get(id);
+      if (!ends) return "";
+      const [y0, y1] = ends;
+      return `<path data-id="${esc(id)}" data-kind="${esc(this.cardEl(id)!.dataset.kind!)}" d="M0,${y0} C${w / 2},${y0} ${w / 2},${y1} ${w},${y1}" />`;
+    }).join("");
   }
 
   /** The item's passage that comes first in the text, if any is in it. */
@@ -299,8 +360,8 @@ export class AlignedView {
   private reveal(id: string) {
     const first = this.firstPassage(id);
     const el = first && this.visible(first);
-    if (!el) return void this.cardEl(id)?.scrollIntoView({ block: "nearest", behavior: "smooth" }); // no passage to show: the card itself
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (!el) return void this.cardEl(id)?.scrollIntoView({ block: "nearest", behavior: glide() }); // no passage to show: the card itself
+    el.scrollIntoView({ block: "center", behavior: glide() });
     el.classList.add("flash");
     setTimeout(() => el.classList.remove("flash"), 1200);
   }
@@ -319,7 +380,7 @@ export class AlignedView {
     this.frame = requestAnimationFrame(() => this.layout());
   }
 
-  /** Place the cards at their passages, pushing overlapping ones down, and draw the gutter lines. */
+  /** Place the cards at their passages, pushing overlapping ones down, and draw the lines. */
   layout() {
     if (!this.root.isConnected) return this.resize?.disconnect();
     const g = this.grid.getBoundingClientRect();
@@ -338,22 +399,25 @@ export class AlignedView {
       this.showActive();
     }
     const tops = cardTops(placed.map((p) => ({ anchor: p.anchor, height: p.c.offsetHeight })), base, this.active ? order.indexOf(this.active) : -1);
-    const w = (this.svg.parentElement as HTMLElement).offsetWidth;
-    const lines: string[] = [];
+    this.ends.clear();
     let bottom = base;
     for (const [k, p] of placed.entries()) {
       const top = tops[k];
       p.c.style.top = `${top - base}px`;
       bottom = top + p.c.offsetHeight + GAP;
-      const y0 = p.anchor + 10;
-      const y1 = top + 14;
-      lines.push(`<path data-id="${esc(p.id)}" class="${p.c.classList.contains("off") ? "off" : ""}${p.id === this.active ? " current" : ""}" d="M0,${y0} C${w / 2},${y0} ${w / 2},${y1} ${w},${y1}" />`);
+      this.ends.set(p.id, [p.anchor + 10, top + 14]);
     }
     box.style.height = `${Math.max(0, bottom - base)}px`;
-    this.svg.setAttribute("width", String(w));
+    this.svg.setAttribute("width", String((this.svg.parentElement as HTMLElement).offsetWidth));
     this.svg.setAttribute("height", String(Math.max(bottom, this.grid.offsetHeight)));
-    this.svg.innerHTML = lines.join("");
+    this.drawLines();
   }
+}
+
+/** The kind that occurs most often, the first of them on a tie. */
+export function commonest(kinds: string[]): string {
+  const n = (k: string) => kinds.filter((x) => x === k).length;
+  return kinds.reduce((best, k) => (n(k) > n(best) ? k : best));
 }
 
 /**

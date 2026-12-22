@@ -1,4 +1,5 @@
 """Offline informed editing after the first Recreation report."""
+import json
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,17 +46,95 @@ def test_informed_recovery(client, tmp_path, mode, first_count):
     assert state["outcome"]["headline"] in html and "No rationale recorded" not in html
 
 
-@pytest.mark.parametrize("mode,reason", [("missing", "rationale"), ("todo", "unfinished"), ("uncited", "passage"), ("literal", "literal expected value")])
-def test_refused_edit_preserves_first_report_and_code(client, tmp_path, mode, reason):
-    url, state = start(client, tmp_path, mode)
-    assert state["status"] == "failed" and state["stage"] == "revision", state
-    assert reason in state["problem"]["detail"]
-    assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == 1
-    assert 'row["other"]' in (tmp_path / "pkg/analysis.py").read_text()
-    assert (tmp_path / "pkg/report.html").is_file()
-    post(client, url, action="resume", max_revisions=0)
-    assert settle(client, url)["status"] == "completed"
-    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded"), ("codegen", "failed")]
+@pytest.mark.parametrize("mode,reason,limit", [
+    ("missing", "rationale", 5), ("todo", "unfinished", 1), ("uncited", "passage", 2),
+    ("unknown", "unknown targets", 2), ("literal", "literal expected value for T001", 2), ("declared", "literal expected value for T003", 2),
+])
+def test_refused_edit_preserves_first_report_and_code(client, tmp_path, monkeypatch, mode, reason, limit):
+    comparison = tmp_path / "pkg/comparison.json"
+    snapshots = []
+    report = automation._Pass.recreation_report
+
+    def capture(self, job):
+        counts = report(self, job)
+        snapshots.append(comparison.read_bytes())
+        return counts
+
+    monkeypatch.setattr(automation._Pass, "recreation_report", capture)
+    url, state = start(client, tmp_path, mode, max_revisions=limit)
+    assert state["status"] == "completed" and not state["problem"], state
+    _, run, *refused = client.get(url + "/jobs").json()
+    assert state["outcome"]["run_job"] == run["id"]
+    assert len(refused) == min(limit, 2)
+    assert all(j["status"] == "failed" and reason in j["error"] for j in refused)
+    root = tmp_path / "pkg"
+    if limit > 1:
+        assert refused[0]["error"] in (root / "jobs" / refused[1]["id"] / "stdin.txt").read_text()
+        assert not refused[1]["request"]["instructions"]
+    html = (root / "report.html").read_text(encoding="utf-8")
+    for job in refused:
+        assert job["id"] in job["error"]
+        assert job["error"] in state["warnings"]
+        assert job["error"] in html
+    assert snapshots == [comparison.read_bytes()]
+    first, = client.get(url + "/attempts").json()["record"]["attempts"]
+    assert first["outcome"]["matched"] == state["outcome"]["matched"]
+    assert first["outcome"]["statuses"] == {r["target"]: r["status"] for r in json.loads(comparison.read_bytes())["rows"]}
+    assert ('means["B"] - means["A"]' if mode == "declared" else 'row["other"]') in (root / "analysis.py").read_text()
+
+
+def test_refusal_after_applied_revision_keeps_latest_report(client, tmp_path):
+    url, state = start(client, tmp_path, "late", max_revisions=2)
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
+    _, _, _, run, refused = client.get(url + "/jobs").json()
+    assert state["outcome"]["run_job"] == run["id"] and refused["status"] == "failed"
+    assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == 2
+    html = (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
+    assert state["outcome"]["headline"] in html and refused["error"] in html
+
+
+def test_matched_undeclared_literal_is_flagged_on_job_and_attempt(client, tmp_path):
+    url, state = start(client, tmp_path, "coincidence")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+    _, _, editor, _ = client.get(url + "/jobs").json()
+    first, revision = client.get(url + "/attempts").json()["record"]["attempts"]
+    assert first["outcome"]["matched"] == 2
+    warning = editor["result"]["revision_warning"]
+    assert "512.40 (T001)" in warning and "512.40 (T003)" in warning and warning in revision["rationale"]
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_retry_can_apply_but_uses_remaining_budget(client, tmp_path, monkeypatch, interrupt):
+    gate = automation._Pass.needs_revision
+
+    def stop_after_refusal(self, counts):
+        if self.refusals:
+            raise automation._pause("automation_interrupted", "Test interruption", status="interrupted")
+        return gate(self, counts)
+
+    with monkeypatch.context() as patch:
+        if interrupt:
+            patch.setattr(automation._Pass, "needs_revision", stop_after_refusal)
+        url, state = start(client, tmp_path, "retry", max_revisions=2)
+    if interrupt:
+        assert state["status"] == "interrupted", state
+        post(client, url, action="resume", allow_execution=True)
+        state = settle(client, url)
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 2, state
+    assert job_types(client, url) == [("codegen", "succeeded"), ("run", "succeeded"), ("codegen", "failed"),
+                                     ("codegen", "succeeded"), ("run", "succeeded")]
+    refused = client.get(url + "/jobs").json()[2]
+    assert refused["error"] in state["warnings"]
+    report = tmp_path / "pkg/report.html"
+    assert refused["error"] in report.read_text(encoding="utf-8")
+    if not interrupt:
+        # Regenerating the same report needs no automation state. A new pass starts its own history.
+        assert client.delete(url + "/automation").is_success
+        assert client.put(url + "/report", json={}).is_success
+        assert refused["error"] in report.read_text(encoding="utf-8")
+        post(client, url, action="start", allow_execution=True, max_revisions=0)
+        assert settle(client, url)["status"] == "completed"
+        assert refused["error"] not in report.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("mode,limit,edits,runs", [("shared", 0, 0, 1), ("noop", 5, 1, 1), ("same", 2, 1, 2),
@@ -140,13 +219,45 @@ def test_edit_during_revision_dependency_check_is_not_run(client, tmp_path, monk
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
 
 
+def test_python_documentation_is_not_a_literal_even_without_a_comparison():
+    values = [blinding.Value("T071", "0.15", Decimal("0.15"), True)]
+
+    def check(script):
+        added = "\n".join(informed._code(script, python=True))
+        return informed._check_literals(values, added, set())
+
+    assert not check('''"""Model notes.
+statsmodels >= 0.15 no longer attaches a patsy DesignInfo to model.data.
+"""
+class Model:
+    "0.15"
+    def compute(self):
+        "0.15"
+        result = estimate()  # statsmodels >= 0.15
+        ("statsmodels " "0.15")
+        return result
+''')
+    for literal in ("0.15", 'float("0.15")', '"0.15"'):
+        with pytest.raises(informed.Refused, match="T071"):
+            check(f'results["T071"] = {literal}')
+    with pytest.raises(informed.Refused, match="T071"):
+        check("result = (0.15")  # tokenization failed, fall back to checking the lines
+
+
+def test_conventional_power_effect_is_flagged_only_for_matched_undeclared_target():
+    values = [blinding.Value("T031", "0.25", Decimal("0.25"), True)]
+    assert "0.25 (T031)" in informed._check_literals(values, "f_in = 0.25", {"T031"})
+    with pytest.raises(informed.Refused, match="T031"):
+        informed._check_literals(values, 'results["T031"] = 0.25', set())
+
+
 def test_literal_search_in_compact_lists_and_short_values():
     values = [blinding.Value("T001", "512.40", Decimal("512.4"), True),
               blinding.Value("T002", "42", Decimal(42), False)]
     with pytest.raises(ValueError, match="T001"):
-        informed._check_literals(values, "answers = [0,512.400]")
-    assert "42" in informed._check_literals(values, "sample = records[:42]")
-    assert not informed._check_literals(values, "sample = records[1:]")
+        informed._check_literals(values, "answers = [0,512.400]", set())
+    assert "42" in informed._check_literals(values, "sample = records[:42]", set())
+    assert not informed._check_literals(values, "sample = records[1:]", set())
 
 
 @pytest.mark.parametrize("status", ["within", "unparsable", "missing", "deviation", "figure", "match"])

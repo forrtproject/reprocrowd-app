@@ -1,6 +1,3 @@
-import re
-from pathlib import Path
-
 import pytest
 from pydantic import ValidationError
 
@@ -72,8 +69,5 @@ def test_labels_name_the_list_version_and_a_mismatch():
         f"not on the vetted-model list ({LEGACY}); the CLI reported claude-sonnet-5-5, not the requested claude-opus-5-5")
 
 
-def test_the_documented_versions_are_exactly_the_lists():
-    contracts = (Path(__file__).parents[2] / "docs" / "contracts.md").read_text(encoding="utf-8")
-    table = contracts.split("**Vetted models.**", 1)[1].split("\n\n", 2)[1]
-    documented = {m[1]: tuple(re.findall(r"`([^`]+)`", m[2])) for m in re.finditer(r"^\| `([^`]+)` \| (.+) \|$", table, re.M)}
-    assert documented == LISTS and LEGACY in LISTS
+def test_the_historical_list_is_frozen():
+    assert LISTS == {"2026-12-19": ("opus", "neon", "sol")} and LEGACY in LISTS

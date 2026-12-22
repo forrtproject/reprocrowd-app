@@ -240,7 +240,9 @@ def test_failed_extraction_appends_nothing_and_retry_extracts_once(client, tmp_p
     url = new_package(client, tmp_path)
     post(client, url, action="start", llm_profile="fail")
     s = settle(client, url)
-    assert (s["status"], s["problem"]["code"], s["stage"]) == ("failed", "llm_call_failed", "targets")
+    # Targets and actions are extracted concurrently and both calls fail. Whichever fails first cancels the
+    # other, so the failure is reported at that stage.
+    assert (s["status"], s["problem"]["code"]) == ("failed", "llm_call_failed") and s["stage"] in ("targets", "actions")
     assert runs(client, url, "targets") == []
     post(client, url, action="resume", mode="review_targets", llm_profile="scenario")
     s = settle(client, url)

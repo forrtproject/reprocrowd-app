@@ -89,16 +89,17 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     mock_openalex()
     root = package_with_targets(client, pkg)
     p = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT.replace("2.3149", "2.4") + "open('Rplots.pdf','w').write('fixture')\n")
+    # Writes beside outputs/: a scratch file, and a change to the script itself. Both stay in the staged copy, with or without
+    # the OS sandbox around it, so the package and the run's evidence look the same on every system.
+    (root / "analysis.py").write_text(SCRIPT.replace("2.3149", "2.4") + "open('Rplots.pdf','w').write('fixture')\n"
+                                      "open('analysis.py','a').write('# changed by the run\\n')\n")
+    script = (root / "analysis.py").read_bytes()
     job = run(client, pkg)
     assert job["status"] == "succeeded"
     ev = client.get(p + "/evidence").json()
-    # What the analysis wrote is its product, not new code: discarded with a staged copy, registered as an output otherwise.
     assert ev["stale"] == [] and ev["added_since_run"] == [] and ev["results_match_run"]
-    if job["request"]["code_context"] == "staged":
-        assert not (root / "Rplots.pdf").exists()
-    else:
-        assert {r["path"]: r["reprocrowd"]["kind"] for r in client.get(p + "/manifest").json()["resources"]}["Rplots.pdf"] == "output"
+    assert not (root / "Rplots.pdf").exists() and (root / "analysis.py").read_bytes() == script
+    assert "Rplots.pdf" not in {r["path"] for r in client.get(p + "/manifest").json()["resources"]}
     assert ev["targets"][0]["step_evidence"] == "declared_matches_plan"
     result = client.put(p + "/report", json={"threshold": 10})
     assert result.status_code == 201, result.text

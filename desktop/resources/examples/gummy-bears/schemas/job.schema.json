@@ -88,6 +88,32 @@
         "todo": {
           "$ref": "#/$defs/TodoStatus"
         },
+        "revision_refusal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the proposed edit was refused before application",
+          "title": "Revision Refusal"
+        },
+        "revision_warning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "possible coincidences with reported values in accepted code",
+          "title": "Revision Warning"
+        },
         "git_note": {
           "anyOf": [
             {
@@ -930,7 +956,7 @@
       "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
       "properties": {
         "list_version": {
-          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "description": "version of the vetted-model list checked against (vetted-models.json in the reprocrowd package has every version)",
           "title": "List Version",
           "type": "string"
         },
@@ -1045,7 +1071,7 @@
           "type": "array"
         },
         "ports_created": {
-          "description": "new files under ports/; each needs a person's approval before it can run",
+          "description": "new files under ports/. Manual setup requires approval. Automated setup marks applied translations as unreviewed.",
           "items": {
             "type": "string"
           },
@@ -1053,7 +1079,7 @@
           "type": "array"
         },
         "repairs_proposed": {
-          "description": "ids of the repairs the agent proposed; none is approved",
+          "description": "IDs of proposed repairs. See repairs.json for decisions and attribution.",
           "items": {
             "type": "string"
           },
@@ -1599,8 +1625,8 @@
   "description": "jobs/<id>.json",
   "properties": {
     "schema_version": {
-      "const": "1.2",
-      "default": "1.2",
+      "const": "1.3",
+      "default": "1.3",
       "title": "Schema Version",
       "type": "string"
     },

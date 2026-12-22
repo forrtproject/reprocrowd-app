@@ -359,7 +359,7 @@ export interface Job {
   /** Advisory model decision when the record was made; absent in older records. */
   vetting?: ModelVetting | null;
   result?:
-    | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; git_note?: string | null }
+    | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; revision_refusal?: string | null; revision_warning?: string | null; git_note?: string | null }
     | { type: "run"; entrypoints?: { id: string; artifacts: Record<string, string> }[]; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
     | InstallDepsResult
     | OriginalCodeAssistResult
@@ -699,7 +699,7 @@ export interface Blocker {
   accepted_at?: string | null;
 }
 export interface OriginalCodeSpec {
-  schema_version: "1.6";
+  schema_version: "1.7";
   author_root: string;
   staged_paths: Record<string, string>;
   source_bundle: SourceBundle;

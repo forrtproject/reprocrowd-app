@@ -4,7 +4,7 @@ ReproCrowd uses [Artificial Analysis (artificialanalysis.ai)](https://artificial
 
 ## First reviewed list · 2026-12-20
 
-The [bundled list](../backend/src/reprocrowd/vetted_models.py) covers 53 configurations. Of these, 26 meet the provisional benchmark and 27 fall below it. All other configurations remain unknown. The comparison uses Intelligence Index v5.1 from 20 December 2026. All three named default profiles meet the benchmark at high effort.
+The [bundled list](../backend/src/reprocrowd/vetted-models.json) covers 53 configurations. Of these, 26 meet the provisional benchmark and 27 fall below it. All other configurations remain unknown. The comparison uses Intelligence Index v5.1 from 20 December 2026. All three named default profiles meet the benchmark at high effort.
 
 We checked the IDs against `codex debug models`, `agy models` and the [Claude Code picker](../desktop/src/main/models.ts). Two details matter when interpreting the results.
 
@@ -61,6 +61,6 @@ Inspect the sibling `.candidate.json` privately. Compare the decisions, addition
 
 ## Release separately
 
-Check the [applicable terms](https://artificialanalysiscdn.com/legal/ProDataPlatformTerms.pdf) and the account’s permissions before releasing any decisions. Internal analysis alone does not establish permission to publish a machine-readable list. Never commit or distribute the private files, raw data, scores or ranks. Once authorised, append only the approved ReproCrowd decisions and source metadata as a new `RecommendationList` in `PUBLISHED` in `backend/src/reprocrowd/vetted_models.py`. Use the candidate’s validated structure, review the diff, document coverage and rationale, and run the offline suite. Historical lists must remain intact.
+Check the [applicable terms](https://artificialanalysiscdn.com/legal/ProDataPlatformTerms.pdf) and the account’s permissions before releasing any decisions. Internal analysis alone does not establish permission to publish a machine-readable list. Never commit or distribute the private files, raw data, scores or ranks. Once authorised, append only the approved ReproCrowd decisions and source metadata to the end of `recommendations` in `backend/src/reprocrowd/vetted-models.json`. Use the candidate’s JSON as it is, review the diff, document coverage and rationale, and run the offline suite. Historical lists must remain intact.
 
 Artificial Analysis has not endorsed these recommendations. Future task-specific accuracy and stability studies are tracked in [issue 198](https://github.com/forrtproject/reprocrowd-app/issues/198) and [issue 162](https://github.com/forrtproject/reprocrowd-app/issues/162).

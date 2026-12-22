@@ -287,21 +287,30 @@ def test_derived_value_resolves_and_checks_a_second_table(client, pkg_a, tmp_pat
     cell = {"row": "reading", "col": "value"}
     html = dict(cell, col="estimate", artifact_relpath="result.html", table_index=1)
     m = mapping(kind="derived_value", artifact_relpath="means.csv", selector={"terms": [{"cell": cell}, {"cell": html}]})
-    url, _ = configure(client, pkg_a, tmp_path, {"a.py": code}, mappings=[], targets=[target("6.5")])
+    low = mapping("T002", kind="derived_value", artifact_relpath="means.csv", selector={"aggregate": "min", "operands": [cell, html]})
+    condition = {"left": cell, "op": ">", "right": {"terms": [{"cell": html, "weight": "2"}]}}
+    count = mapping("T003", kind="derived_value", artifact_relpath="means.csv", selector={"aggregate": "count", "conditions": [condition]})
+    url, _ = configure(client, pkg_a, tmp_path, {"a.py": code}, mappings=[], targets=[target("6.5"), target("0.30"), target("1")])
     state = automate(client, url, monkeypatch, f"""
 assert 'table_index' in prompt.split('An OPERAND is')[1]
-s['mappings'] = [json.loads({json.dumps(m)!r})]
+assert '"aggregate": "min"' in prompt and '"aggregate": "count"' in prompt
+s['mappings'] = json.loads({json.dumps([m, low, count])!r})
 """)
-    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
-    saved = original_code.get_spec(pkg_a).mappings[0]
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+    saved, minimum, counted = original_code.get_spec(pkg_a).mappings
     assert saved.selector["terms"][1]["cell"]["artifact_relpath"] == "out/result.html"
+    assert minimum.selector["operands"][1]["artifact_relpath"] == "out/result.html"
+    assert counted.selector["conditions"][0]["right"]["terms"][0]["cell"]["artifact_relpath"] == "out/result.html"
     run = [j for j in client.get(url + "/jobs").json() if j["type"] == "run"][-1]
     job = pkg_a.path(run["result"]["attempt_file"]).parent
     for repeat in json.loads((job / "attempt.json").read_bytes())["runs"]:
-        [record] = repeat["extractions"]
-        assert record["operand_artifacts"] == {"out/result.html": repeat["entrypoints"][0]["artifacts"]["out/result.html"]}
-        assert record["interval"] == ["6.445", "6.555"]
-    derivation = claim(verdict_of(client, url))["derivation"]
-    assert "out/means.csv" in derivation and "out/result.html" in derivation
+        for record in repeat["extractions"]:
+            assert record["operand_artifacts"] == {"out/result.html": repeat["entrypoints"][0]["artifacts"]["out/result.html"]}
+        assert [x.get("interval") for x in repeat["extractions"]] == [["6.445", "6.555"], ["0.295", "0.305"], None]
+    verdict = verdict_of(client, url)
+    for tid, status in {"T001": "verified_within_rounding", "T002": "verified", "T003": "verified"}.items():
+        verified = claim(verdict, tid)
+        assert verified["status"] == status, (tid, verified)
+        assert "out/means.csv" in verified["derivation"] and "out/result.html" in verified["derivation"]
     (job / "artifacts/run1/E01/out/result.html").write_text(REPORT.replace("0.30", "0.33"))
     assert verdict_of(client, url)["package_status"] == "stale_or_invalid"

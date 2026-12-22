@@ -1005,6 +1005,19 @@ def _applied_diff(pkg: Package, b: Before, ports: list[EntrypointSpec]) -> None:
         atomic_write(pkg.path(f"jobs/{b.jid}/applied.diff"), ("\n".join(diffs) + "\n").encode())
 
 
+#: New stray files setup may leave out. Past this, they refuse the copy like any file it may not keep.
+MAX_LEFT_OUT = 20
+
+
+def _plain_file(path: Path) -> bool:
+    """A regular file with one name: not a link, junction or hard link."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not staging._is_link(path, st)
+
+
 def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage | None = None,
           ai_ports: dict[str, str] | None = None, mapping_only: bool = False) -> None:
     """Undo, then admit. The order matters: nothing is admitted on top of a file the agent may not change."""
@@ -1039,17 +1052,29 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
             for key in protected:
                 ai_ports.pop(key, None)
 
+            def may_change(rel: str) -> bool:
+                return rel in (original_code.FILE, repairs.FILE) or (rel.startswith(PORTS) and rel.lower().endswith((".r", ".py")))
+
+            left_out: list[str] = []
+
             def discard(rel: str) -> bool:
                 if mapping_only and (rel == repairs.FILE or rel.startswith(PORTS)):
                     b.rejected.append(f"Mapping rounds cannot change {rel}. The file was left unchanged.")
+                    return True
+                if (stage.key(rel) not in stage.staged and not may_change(rel) and len(left_out) < MAX_LEFT_OUT
+                        and _plain_file(stage.root / rel)):
+                    left_out.append(rel)
+                    # A new plain file the step may not keep, such as notes or a scratch script: harmless, so it is
+                    # left out rather than failing the job. Links, and changes to staged files, still refuse the copy.
+                    b.rejected.append(f"{rel} was left out. Setup keeps only original_code.json, repairs.json and "
+                                      "translations in ports/ ending in .R or .py; put notes in your reply.")
                     return True
                 if stage.key(rel) not in protected:
                     return False
                 b.rejected.append(f"Translation {rel} was left unchanged. Create a new file instead of overwriting an existing translation.")
                 return True
 
-            changed = staging.copy_back(stage, pkg, lambda rel: rel in (original_code.FILE, repairs.FILE)
-                                        or (rel.startswith(PORTS) and rel.lower().endswith((".r", ".py"))), discard=discard)
+            changed = staging.copy_back(stage, pkg, may_change, discard=discard)
             for path in changed:
                 if path.startswith(PORTS):
                     key = stage.key(path)
@@ -1178,8 +1203,10 @@ def _mapping_batch_prefix(pkg: Package, spec: OriginalCodeSpec, job: Job, withhe
         '- table_cells: {"omit_header": bool, "omit_row_labels": bool, "cells": [[{row, col} | {console: ...} | {parts: [...]} | null, ...]]}, optional "not_produced" / "not_checked" for null slots with reason.\n'
         '- categorical_predicate: two-answer targets use {"conditions": [...], "when_true": "...", "when_false": "..."}; 3+ answers use {"outcomes": [{"label": "...", "conditions": [...]}]} using exact option strings.\n'
         '- derived_value: {"terms": [{"cell": {...}} or {"console": {...}}, optional "weight", "abs"]}.\n'
+        '- For a reported range use derived_value with {"aggregate": "min", "operands": [...]} and {"aggregate": "max", "operands": [...]} over the same 1 to 32 cells ({"row": ..., "col": ...}, optional "artifact_relpath" and HTML "table_index") or {"console": {...}} values. Operands must print plain numbers, not bounds such as "< .01". Use either alone for an extreme.\n'
+        '- For a count use derived_value with {"aggregate": "count", "conditions": [{"left": {"row": ..., "col": "p"}, "op": "<", "right": ".01"}, ...]}. Include all 1 to 32 predicate conditions, one per test. Any undecidable condition blocks the count.\n'
         '- Set "unit" to "%" or "proportion" on percentage scalar targets; set "uses_shipped_intermediate": true when relying on a supplied processed dataset not regenerated; set "reversed_contrast" only when code vs paper labels establish opposite signs; set "undirected_difference": true only for direction-free difference wording; set "specification_status": "different" with "specification_note" when the code model differs from the paper.\n'
-        '- If the authors\' code clearly does not compute a target, add {"code": "not_computed_by_code", "detail": "...", "target_ids": ["T..."]} to "suggested_blockers".\n'
+        '- Only if the code never outputs the target or the inputs needed to derive it, add {"code": "not_computed_by_code", "detail": "...", "target_ids": ["T..."]} to "suggested_blockers".\n'
         "- If a target is too complex or requires reading lines omitted from the index, omit it from mappings so the interactive assistant can handle it.\n\n"
         "Output ONLY one JSON object matching this schema:\n"
         f"{schema_text}\n"
