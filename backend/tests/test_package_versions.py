@@ -658,7 +658,7 @@ def test_starting_over_is_refused_inside_the_earlier_package_or_without_one(clie
     assert _snapshot(_root(client, pkg)) == before
 
 
-@pytest.mark.parametrize("descriptive_version", ["1.0", "1.1"])
+@pytest.mark.parametrize("descriptive_version", ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"])
 def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_version):
     legacy = descriptive_version == "1.0"
     root = tmp_path / "historical"
