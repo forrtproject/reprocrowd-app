@@ -219,7 +219,7 @@
     },
     "SharedDifferenceExtrasLlm": {
       "additionalProperties": false,
-      "description": "One upstream contradiction affecting multiple Phase-1 analyses, identified by the Phase-2 extras pass.",
+      "description": "One contradiction that several Phase-1 analyses share, through an upstream step or a choice repeated in each one's code.",
       "properties": {
         "id": {
           "maximum": 40,
@@ -269,7 +269,7 @@
           "type": "array"
         },
         "affected_inventory_indices": {
-          "description": "distinct 0-based inventory_index values of the Phase-1 analyses that actually use the result of this step",
+          "description": "distinct 0-based inventory_index values of the Phase-1 analyses that actually use the result of this step or repeat this choice",
           "items": {
             "maximum": 39,
             "minimum": 0,

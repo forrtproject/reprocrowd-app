@@ -69,8 +69,9 @@ READERS: dict[str, dict[str, Reader]] = {
        for name in ("llm-call", "targets", "actions")},
     "interpretation": {v: _read_vetting("interpretation", legacy=v == "1.0") for v in ("1.0", "1.1")},
     "job": {v: _read_vetting("job", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2")},
-    # Before 1.5, differences were recorded only on individual analyses; before 1.6, sub_call_ids was absent.
-    "descriptive": {v: _read_vetting("descriptive", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5")},
+    # Before 1.5, differences were recorded only on individual analyses; before 1.6, sub_call_ids was absent;
+    # before 1.7, findings that a shared difference accounts for were removed or stayed among the analysis's own.
+    "descriptive": {v: _read_vetting("descriptive", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6")},
 }
 
 Access = Literal["writable", "read_only", "unsupported", "newer"]

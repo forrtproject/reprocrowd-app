@@ -349,7 +349,8 @@ def test_map_reduce_shared_differences_dedup_grounding_repair_and_redaction(clie
                 },
                 schema=schema,
             )
-        raise AssertionError(schema)
+        assert schema == descriptive.SAME_CAUSE_LLM_OUTPUT_SCHEMA  # both reworded; the 'variable' finding is on no comparable dimension
+        return _make_call(cid, _matches(1, 1), schema=schema)
 
     monkeypatch.setattr(descriptive.llm, "run", fake_run)
     desc, _, _ = descriptive.generate(pkg)
@@ -359,7 +360,7 @@ def test_map_reduce_shared_differences_dedup_grounding_repair_and_redaction(clie
     Descriptive.model_validate(dumped)
     Draft202012Validator(json_schema("descriptive")).validate(dumped)
 
-    assert desc.schema_version == "1.6"
+    assert desc.schema_version == "1.7"
     assert desc.coverage.complete is True
     assert desc.coverage.repaired_citations == 1  # Model 1's offset line was repaired
     assert desc.basis.code_quotes == "withheld"
@@ -371,12 +372,14 @@ def test_map_reduce_shared_differences_dedup_grounding_repair_and_redaction(clie
     assert [a.shared_difference_ids for a in desc.reported_analyses] == [[1], [1], [1], [], [], []]
 
     # Overlapping local transformation dim was deduplicated on D01 and D03, while D03 kept its local variable diff!
-    assert desc.reported_analyses[0].status == "consistent"
+    assert (desc.reported_analyses[0].status, desc.reported_analyses[0].differing_dimensions) == ("differs", ["transformation"])
     assert [d.dimension for d in desc.reported_analyses[0].dimensions] == ["test"]
+    [covered] = desc.reported_analyses[0].shared_dimensions
+    assert (covered.dimension, covered.shared_difference_id) == ("transformation", 1) and "[code not shown]" in covered.code_does
     assert desc.reported_analyses[2].status == "differs"
-    assert desc.reported_analyses[2].differing_dimensions == ["variable"]
+    assert desc.reported_analyses[2].differing_dimensions == ["variable", "transformation"]
     assert desc.reported_analyses[5].status == "not_found_in_code"
-    assert desc.counts == {"consistent": 4, "differs": 1, "not_found_in_code": 1, "unclear": 0, "shared_differences": 1}
+    assert desc.counts == {"consistent": 2, "differs": 3, "not_found_in_code": 1, "unclear": 0, "shared_differences": 1}
 
     # Code-only and data corrections preserved
     assert len(desc.code_only) == 1 and desc.code_only[0].id == "C01"
@@ -824,6 +827,9 @@ def test_dedup_preserves_distinct_local_discrepancy_on_same_code_line(client, tm
                 },
             ]
             return _make_call(cid, {"reported_analyses": rows}, schema=schema)
+        if schema == descriptive.SAME_CAUSE_LLM_OUTPUT_SCHEMA:
+            assert "follow-up visits" in prompt_text and "baseline screening" in prompt_text
+            return _make_call(cid, _matches(None, 1, None), schema=schema)  # all three cite the same line; only Model 2 restates the rule
         return _make_call(
             cid,
             {
@@ -854,14 +860,14 @@ def test_dedup_preserves_distinct_local_discrepancy_on_same_code_line(client, tm
     assert desc.reported_analyses[0].differing_dimensions == ["sample"]
     assert any(d.dimension == "sample" and "follow-up visits" in d.paper_says for d in desc.reported_analyses[0].dimensions)
 
-    # D02 (exact same age discrepancy citing same passage and L2) deduplicated -> 'consistent'!
-    assert desc.reported_analyses[1].status == "consistent"
+    # D02 (exact same age discrepancy citing same passage and L2) reported under the shared difference
+    assert (desc.reported_analyses[1].status, desc.reported_analyses[1].differing_dimensions) == ("differs", [desc.shared_differences[0].dimension])
     assert [d.dimension for d in desc.reported_analyses[1].dimensions] == ["test"]
 
     # D03 (distinct baseline screening clause on same L2) preserved and stays 'differs'!
     assert desc.reported_analyses[2].status == "differs"
     assert desc.reported_analyses[2].differing_dimensions == ["sample"]
-    assert desc.counts == {"consistent": 1, "differs": 2, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
+    assert desc.counts == {"consistent": 0, "differs": 3, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
 
 
 def test_batch_duplicate_and_out_of_assignment_inventory_indices(client, tmp_path, monkeypatch):
@@ -1479,3 +1485,144 @@ def test_duplicate_shared_difference_ids_retry_and_drop_with_warning(client, tmp
     assert desc.coverage.complete is False
     assert any("Shared difference 1 unverified" in note for note in desc.coverage.dropped)
     Draft202012Validator(json_schema("descriptive")).validate(desc.model_dump(mode="json"))
+
+
+def _model_structure_run(monkeypatch, client, tmp_path, *, answers, only_covered=False):
+    """Six analyses and one shared difference on ``test``, linked to analyses 1-3. Findings: 1 same dimension but another
+    sentence, 2 neighbouring dimension, 4 not linked and on other lines, 5 a distinct difference, 3 and 6 none."""
+    pkg, p, ex, path, lines = _create_multi_analysis_pkg(client, tmp_path, n_analyses=6)
+    prompts, lock = [], threading.Lock()
+
+    def finding(idx, dimension, says, does):
+        return {"dimension": dimension, "status": "differs", "paper_says": says, "code_does": does,
+                "paper_evidence": [_paper_quote(ex, idx)],
+                "code_evidence": [{"path": path, "line_start": 4 + idx, "line_end": 4 + idx, "quote": lines[3 + idx]}]}
+
+    def row(idx):
+        if idx in (2, 5):
+            return _batch_analysis(ex, path, lines, idx)
+        dimension = {0: "test", 1: "parameter_model", 3: "test", 4: "parameter_model"}[idx]
+        does = "Adds a covariate." if idx == 4 else "Fits a model without the random intercept."
+        item = _batch_analysis(ex, path, lines, idx, extra_dims=[finding(idx, dimension, "A random intercept.", does)])
+        own = {"dimension": "variable", "status": "consistent", "paper_says": "One predictor.", "code_does": "One predictor."}
+        item["dimensions"] = [item["dimensions"][1], *([] if only_covered and idx == 0 else [own])]
+        return item
+
+    def fake_run(_pkg, task, prompt_text, *, schema=None, **_kw):
+        with lock:
+            prompts.append((schema, prompt_text))
+            cid = f"same-cause-{len(prompts):02d}"
+        if schema == descriptive.INVENTORY_LLM_OUTPUT_SCHEMA:
+            return _make_call(cid, _inventory_payload(ex, 6), schema=schema)
+        if schema == descriptive.BATCH_LLM_OUTPUT_SCHEMA:
+            return _make_call(cid, {"reported_analyses": [
+                row(int(i)) for i in re.findall(r"`inventory_index:\s*(\d+)`", prompt_text)]}, schema=schema)
+        if schema == descriptive.SAME_CAUSE_LLM_OUTPUT_SCHEMA:
+            answer = answers[min(sum(s == schema for s, _ in prompts), len(answers)) - 1]
+            if isinstance(answer, ApiError):
+                raise answer
+            return _make_call(cid, answer, schema=schema)
+        return _make_call(cid, {"summary": "Overview.", "data_corrections": [], "code_only": [], "shared_differences": [{
+            "id": 1, "dimension": "test", "affected_inventory_indices": [0, 1, 2],
+            "paper_says": "Mixed models.", "code_does": "Fits ordinary linear models.",
+            "paper_evidence": [{"extraction": ex, "passage": "sec1.p1.s1", "quote": "before fitting every regression model"}],
+            "code_evidence": [{"path": path, "line_start": 4, "line_end": 4, "quote": lines[3]}]}]}, schema=schema)
+
+    monkeypatch.setattr(descriptive.llm, "run", fake_run)
+    desc, _, _ = descriptive.generate(pkg)
+    dumped = desc.model_dump(mode="json")
+    Descriptive.model_validate(dumped)
+    Draft202012Validator(json_schema("descriptive")).validate(dumped)
+    return desc, [text for schema, text in prompts if schema == descriptive.SAME_CAUSE_LLM_OUTPUT_SCHEMA], pkg, p
+
+
+def _specific(desc):
+    return sum(d.status == "differs" for r in desc.reported_analyses for d in r.dimensions)
+
+
+def _matches(*ids):
+    return {"matches": [{"finding": n, "shared_difference_id": key} for n, key in enumerate(ids, 1)]}
+
+
+def test_restatements_of_a_shared_difference_count_once(client, tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from reprocrowd import cli, descriptive_eval
+
+    desc, asked, pkg, p = _model_structure_run(monkeypatch, client, tmp_path, answers=[_matches(1, 1, 1, None)])
+    rows = desc.reported_analyses
+    assert desc.coverage.complete and len(asked) == 1
+    assert "PACKAGE MATERIALS" not in asked[0]
+    # linked under another sentence, under a neighbouring dimension, and not linked before
+    assert [[(d.dimension, d.shared_difference_id) for d in r.shared_dimensions] for r in rows] == [
+        [("test", 1)], [("parameter_model", 1)], [], [("test", 1)], [], []]
+    assert desc.shared_differences[0].affected_analyses == ["D01", "D02", "D03", "D04"]
+    assert [r.shared_difference_ids for r in rows] == [[1], [1], [1], [1], [], []]
+    # every affected analysis differs, also the third one, which has no finding of its own; the cause is one discrepancy
+    assert [(r.status, r.differing_dimensions) for r in rows] == [("differs", ["test"])] * 4 + [("differs", ["parameter_model"]), ("consistent", [])]
+    assert desc.counts == {"consistent": 1, "differs": 5, "not_found_in_code": 0, "unclear": 0, "shared_differences": 1}
+    assert desc.summary.startswith("2 discrepancies affecting 5 of 6 analyses (1 shared by several analyses, 1 specific to one analysis); 1 consistent.")
+    assert "same-cause-05" in desc.provenance.sub_call_ids
+    assert all(r.shared_dimensions[0].paper_evidence and r.shared_dimensions[0].code_evidence for r in (rows[0], rows[1], rows[3]))
+    # the copy in the shareable ZIP leaves out the paper's words here too
+    assert all(q.quote is None for r in descriptive.for_export(desc).reported_analyses for d in r.shared_dimensions for q in d.paper_evidence)
+    assert descriptive_eval._rows(desc)["D02"]["dims"] == {"variable": "consistent", "test": "differs", "parameter_model": "differs"}
+
+    monkeypatch.setattr(cli, "call", lambda *_a, **_k: client.get(p + "/descriptive").json())
+    shown = CliRunner().invoke(cli.app, ["descriptive", "show", pkg.id])
+    assert shown.exit_code == 0, shown.output
+    assert "2 discrepancies affecting 5 of 6 analyses" in shown.output and "D03 (differs [test] · shared difference 1)" in shown.output
+    assert "parameter_model: reported under shared difference 1" in shown.output
+    older_view = client.get(p + "/descriptive").json()
+    older_view["descriptive"]["policy"] = "reprocrowd-descriptive/5"
+    monkeypatch.setattr(cli, "call", lambda *_a, **_k: older_view)
+    assert "1 consistent in the material inspected, 5 differ, " in CliRunner().invoke(cli.app, ["descriptive", "show", pkg.id]).output
+
+    def rejected(change):
+        record = desc.model_dump(mode="json")
+        change(record)
+        with pytest.raises(ValueError):
+            Descriptive.model_validate(record)
+        return record
+
+    def older(record):
+        record["policy"] = record["basis"]["policy"] = "reprocrowd-descriptive/5"
+
+    assert not Draft202012Validator(json_schema("descriptive")).is_valid(rejected(older))
+
+    def unlinked(record):  # a covered finding without a link to its shared difference
+        record.update(shared_differences=[], counts={"consistent": 6, "differs": 0, "not_found_in_code": 0, "unclear": 0})
+        for row in record["reported_analyses"]:
+            row.update(status="consistent", differing_dimensions=[], shared_difference_ids=[],
+                       dimensions=[d for d in row["dimensions"] if d["status"] == "consistent"])
+
+    assert not Draft202012Validator(json_schema("descriptive")).is_valid(rejected(unlinked))
+    assert not Draft202012Validator(json_schema("descriptive")).is_valid(rejected(lambda d: d["basis"].update(policy="reprocrowd-descriptive/5")))
+    rejected(lambda d: d["reported_analyses"][0]["shared_dimensions"][0].update(shared_difference_id=2))
+    rejected(lambda d: d["reported_analyses"][0]["shared_dimensions"][0].update(dimension="sample"))
+
+    def called_consistent(record):
+        record["reported_analyses"][2].update(status="consistent", differing_dimensions=[])
+        record["counts"].update(consistent=2, differs=4)
+
+    assert not Draft202012Validator(json_schema("descriptive")).is_valid(rejected(called_consistent))
+    rejected(lambda d: d["reported_analyses"][2].update(differing_dimensions=["sample"]))
+
+
+def test_an_analysis_with_only_a_shared_finding_differs(client, tmp_path, monkeypatch):
+    desc, *_ = _model_structure_run(monkeypatch, client, tmp_path, answers=[_matches(1, 1, 1, 1)], only_covered=True)
+    first = desc.reported_analyses[0]
+    assert (first.status, first.dimensions, len(first.shared_dimensions)) == ("differs", [], 1)
+    assert desc.counts["differs"] == 5 and desc.summary.startswith("1 discrepancy affecting 5 of 6 analyses (1 shared by several analyses, 0 specific")
+
+
+@pytest.mark.parametrize("bad", [
+    "not json", _matches(1, 1, 1), _matches(1, 1, 1, 7), {"matches": [{"finding": 1, "shared_difference_id": 1}] * 4},
+    ApiError(502, "llm_call_failed", "failed", {"call": "failed-call"}),
+])
+def test_unusable_same_cause_answers_are_retried_then_merge_nothing(client, tmp_path, monkeypatch, bad):
+    recovered, asked, *_ = _model_structure_run(monkeypatch, client, tmp_path / "a", answers=[bad, _matches(1, None, None, None)])
+    assert recovered.coverage.complete and len(asked) == 2 and _specific(recovered) == 3
+    failed, asked, *_ = _model_structure_run(monkeypatch, client, tmp_path / "b", answers=[bad, bad])
+    assert len(asked) == 2 and _specific(failed) == 4 and not any(r.shared_dimensions for r in failed.reported_analyses)
+    assert not failed.coverage.complete and any("Matching of findings with shared differences omitted" in d for d in failed.coverage.dropped)

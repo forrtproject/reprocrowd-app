@@ -606,6 +606,7 @@ export interface AssessmentCitations {
   code_evidence: { path: string; cell?: number | null; line_start: number; line_end: number; verbatim: boolean }[];
 }
 export interface DescriptiveSummary {
+  policy: string;
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; sub_call_ids?: string[]; vetting?: ModelVetting | null; generated_at: string };
   coverage: { dropped: string[]; dropped_questions: number; omitted_citations: number; repaired_citations: number;
@@ -618,6 +619,8 @@ export interface DescriptiveSummary {
   reported_analyses: (AssessmentCitations & {
     id: string; shared_difference_ids: number[]; title: string; evidence_unverified: boolean; status: DescriptiveRowStatus; summary: string;
     dimensions: (AssessmentCitations & { dimension: string; status: string; note?: string; paper_says: string; code_does: string })[];
+    /** Findings that restate a shared difference (absent before schema 1.7). */
+    shared_dimensions?: (AssessmentCitations & { dimension: string; shared_difference_id: number; note?: string | null; paper_says: string; code_does: string })[];
   })[];
   data_corrections: (AssessmentCitations & { description: string; question: string; paper_disclosure: string })[];
   code_only: (AssessmentCitations & { id: string; title: string; description: string })[];
