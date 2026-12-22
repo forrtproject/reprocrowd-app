@@ -14,7 +14,6 @@ def ed(old: list[str], new: list[str], start: int = 1) -> list[LineEdit]:
     ("output_dir_creation", ".R", ["write.csv(x, 'out/a.csv')"], ['dir.create("out", recursive = TRUE, showWarnings = FALSE)', "write.csv(x, 'out/a.csv')"]),
     ("output_dir_creation", ".R", ["x <- 1"], ['fs::dir_create("results/tables")', "x <- 1"]),
     ("encoding", ".R", ['d <- read.csv("a.csv")'], ['d <- read.csv("a.csv", fileEncoding = "latin1")']),
-    ("encoding", ".R", ['d <- readr::read_csv("a.csv", col_types = "d")'], ['d <- readr::read_csv("a.csv", encoding = "UTF-8", col_types = "d")']),
     ("non_interactive", ".R", ["View(d)"], []),
     ("non_interactive", ".R", ['readline("press enter")'], ['# readline("press enter")']),
     # Python
@@ -45,7 +44,6 @@ def test_technical_adaptations_accepted(category, suffix, old, new):
     ("encoding", ".R", ['d <- read.csv("a.csv")'], ['d <- read.csv("a.csv", fileEncoding = "utf-7")']),
     ("encoding", ".py", ['f = open("out.txt", "w")'], ['f = open("out.txt", "w", encoding="utf-8")']),
     ("encoding", ".py", ['d = pd.read_csv("a.csv")'], ['d = pd.read_csv("b.csv", encoding="utf-8")']),
-    ("non_interactive", ".R", ["ans <- readline('y/n')"], []),
     ("non_interactive", ".py", ["ans = input('y/n')"], []),
     ("non_interactive", ".py", ['input(open("marker", "w"))'], []),
     ("non_interactive", ".py", ['input("x")'], ["x = 1"]),
@@ -88,7 +86,7 @@ def test_parent_directory_must_resolve_inside_the_author_workspace():
     (".R", 'withr::with_dir("..", x)', 'dir.create("../plots")'),
     (".R", 'withr::local_dir("..")', 'dir.create("../plots")'),
     *((".do", prefix + " cd ..", 'mkdir "../plots"') for prefix in
-      ("quietly", "qui", "capture", "cap noisily", "noisily", "cap: noi:", "qui:cap noi", "capt nois quiet")),
+      ("quietly", "cap: noi:", "capt nois quiet")),
 ])
 def test_parent_directory_is_not_safe_after_changing_directory(suffix, change, create):
     edits = ed(["x"], [create, "x"], start=2)

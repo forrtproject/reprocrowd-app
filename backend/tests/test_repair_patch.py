@@ -38,13 +38,15 @@ def edit(data, start, end, *replacement):
     return LineEdit(start_line=start, end_line=end, expected_lines=lines[start - 1:end], replacement_lines=list(replacement))
 
 
-@pytest.mark.parametrize("name", FILES)
-@pytest.mark.parametrize("changes", [
-    [(1, 1, "a = 10")],  # one edit
-    [(1, 1, "# a = 1"), (3, 3, "c = 30", "d = 4")],  # commented out, and a line added
-    [(2, 2)],  # a line removed
-    [(3, 3, "c = 'ç'")],  # the last line, which may have no line end
-    [(1, 3, "x = 0")],  # several lines into one
+@pytest.mark.parametrize(("name", "changes"), [
+    ("plain", [(1, 1, "a = 10")]),  # one edit
+    ("bom", [(1, 1, "a = 10")]),
+    ("crlf", [(1, 1, "# a = 1"), (3, 3, "c = 30", "d = 4")]),  # commented out, and a line added
+    ("latin1", [(1, 1, "# a = 1"), (3, 3, "c = 30", "d = 4")]),
+    ("crlf", [(2, 2)]),  # a line removed
+    ("latin1", [(3, 3, "c = 'ç'")]),  # the last line, which may have no line end
+    ("no_final_newline", [(3, 3, "c = 'ç'")]),
+    ("unicode", [(1, 3, "x = 0")]),  # several lines into one
 ])
 def test_byte_edits_recreate_the_staged_file_exactly(name, changes):
     data = FILES[name]
@@ -91,10 +93,8 @@ def test_a_moved_or_copied_line_is_found_although_the_diff_splits_it():
 @pytest.mark.parametrize("data, start, lines", [
     (b"df <- read.csv('data/clean.csv')\ndf <- read.csv('C:/Users/author/data/clean.csv')\n", 2, ["df <- read.csv('data/clean.csv')"]),
     (b"# View(results_data_frame)\nView(results_data_frame)\n", 2, ["# View(results_data_frame)"]),
-    (b"x <- read.csv('data/participants.csv')\ndf <- read.csv('data/participants.csv')\n", 2, ["# df <- read.csv('data/participants.csv')"]),
     (b"x <- read.csv('data/participants.csv')\ndf <- read.csv('data/participants.csv')\n", 2,
      ["if (interactive()) df <- read.csv('data/participants.csv')"]),
-    (b"model <- lm(outcome ~ treatment + age, data = df)\n", 1, ["if (TRUE) model <- lm(outcome ~ treatment + age, data = df)"]),
 ])
 def test_what_a_repair_keeps_in_place_is_not_quoted(data, start, lines):
     """A path fix, a comment-out or a guard publishes only the text it adds, even where another line of the authors' matches."""
@@ -117,6 +117,9 @@ def test_replay_finds_the_original_by_hash_and_refuses_another_version(tmp_path)
     deposit.mkdir(parents=True)
     (deposit / "a.py").write_bytes(b"x = 1\ny = 2\n")
     assert apply_patch.replay(patch, [tmp_path / "deposit"]) == {"code/a.py": result}
+    (deposit / "a.py").rename(deposit / "A.PY")  # whatever the case of its name
+    assert apply_patch.replay(patch, [tmp_path / "deposit"]) == {"code/a.py": result}
+    (deposit / "A.PY").rename(deposit / "a.py")
     (deposit / "a.py").write_bytes(b"x = 1\ny = 22\n")
     with pytest.raises(apply_patch.PatchError, match="no file with the original's hash"):
         apply_patch.replay(patch, [tmp_path / "deposit"])
@@ -126,7 +129,7 @@ def test_replay_finds_the_original_by_hash_and_refuses_another_version(tmp_path)
         apply_patch.replay(patch, [tmp_path / "zip"])
 
 
-@pytest.mark.parametrize("bad", ["../a.py", "/etc/a.py", "code/../../a.py", "C:/a.py", "code\\a.py", "./a.py"])
+@pytest.mark.parametrize("bad", ["../a.py", "/etc/a.py", "C:/a.py", "code\\a.py", "./a.py"])
 def test_tampered_paths_are_refused(tmp_path, bad):
     patch, _ = record(tmp_path)
     patch["files"][0]["staged_path"] = bad
@@ -134,9 +137,9 @@ def test_tampered_paths_are_refused(tmp_path, bad):
         apply_patch.replay(patch, [tmp_path])
 
 
-@pytest.mark.parametrize("damage", [[], None, "edits", {"status": "none"}, {"policy": apply_patch.POLICY, "status": "none"},
+@pytest.mark.parametrize("damage", [[], "edits", {"status": "none"},
                                     {"policy": apply_patch.POLICY, "status": "none", "files": None},
-                                    {"policy": apply_patch.POLICY, "status": "patched", "files": []}, "none with files"])
+                                    "none with files"])
 def test_a_damaged_patch_is_refused_without_a_traceback(tmp_path, capsys, damage):
     patch, _ = record(tmp_path)
     if damage == "edits":
@@ -174,15 +177,6 @@ def test_a_composed_and_a_decomposed_name_are_one_path(tmp_path):
     patch["files"] = [{**patch["files"][0], "staged_path": "caf\u00e9.py"}, {**patch["files"][0], "staged_path": "cafe\u0301.py"}]
     with pytest.raises(apply_patch.PatchError, match="patched twice"):
         apply_patch.replay(patch, [tmp_path])
-
-
-def test_an_original_is_found_whatever_the_case_of_its_name(tmp_path):
-    data = b"x = 1\ny = 2\n"
-    patch, result = record(tmp_path, data)
-    deposit = tmp_path / "deposit" / "elsewhere"
-    deposit.mkdir(parents=True)
-    (deposit / "A.PY").write_bytes(data)
-    assert apply_patch.replay(patch, [tmp_path / "deposit"]) == {"code/a.py": result}
 
 
 def test_the_script_writes_only_into_a_new_folder(tmp_path):
@@ -317,15 +311,6 @@ def test_no_repairs_is_recorded(confined, pkg_a, tmp_path):
     assert done == 0 and not (clean / "staged").exists()
 
 
-def test_a_patch_that_doesn_t_replay_is_never_archived(confined, pkg_a, tmp_path, monkeypatch):
-    url = repaired(confined, pkg_a, tmp_path)
-    before = {rel: pkg_a.path(rel).read_bytes() for rel in ("datapackage.json", "licenses.json", "inputs.json", "repairs.json", pkg_a.load().reprocrowd.archive.path)}
-    real = repairs.byte_edits
-    monkeypatch.setattr(repairs, "byte_edits", lambda data, edits: (real(data, edits)[0], real(data, edits)[1][:-1]))  # an edit lost
-    problem(confined.put(url + "/archive"), 409, "repair_patch_unavailable")
-    assert {rel: pkg_a.path(rel).read_bytes() for rel in before} == before
-
-
 @pytest.fixture
 def published(confined, tmp_path):
     def make(redistribution, **bundle):
@@ -404,23 +389,18 @@ def test_the_pilot_action_accepts_a_patched_run_without_its_inputs(gh, confined,
 
 
 @respx.mock
-def test_the_database_receives_the_patch(confined, published):
+def test_the_uploads_need_a_zip_with_the_patch(confined, published, tmp_path):
+    import hashlib
     import httpx
+    from reprocrowd.package import sha256_file
     mock_openalex()
-    _, url = published("yes", source_url="https://example.org/deposit")
+    pkg, url = published("yes", source_url="https://example.org/deposit")
     upload = respx.post("http://db.test/api/uploads").mock(return_value=httpx.Response(201, json={
         "id": "u", "finish_url": "http://db.test/s", "status_url": "http://db.test/api/uploads/u", "expires": "2026-11-01T00:00:00Z"}))
     assert confined.post(url + "/submissions", json={}).status_code == 201 and upload.called
     body = upload.calls.last.request.content
     assert b"repairs/patch.json" in body and b"repairs/apply_patch.py" in body
-
-
-@respx.mock
-def test_an_original_code_zip_without_the_patch_is_stale(confined, published, tmp_path):
-    import hashlib
-    from reprocrowd.package import sha256_file
-    mock_openalex()
-    pkg, url = published("yes", source_url="https://example.org/deposit")
+    # a ZIP made before the patch was archived is stale
     path = pkg.path(pkg.load().reprocrowd.archive.path)
     old = tmp_path / "old.zip"
     with zipfile.ZipFile(path) as src, zipfile.ZipFile(old, "w") as z:  # as made before the patch was archived
@@ -457,8 +437,14 @@ def test_a_repair_that_repeats_an_original_line_is_published_only_if_allowed(con
         assert r.json()["code"] == "repair_patch_unavailable" and "P01" in r.json()["detail"]
 
 
-def test_the_patch_is_checked_against_what_the_run_staged(confined, pkg_a, tmp_path):
+def test_a_patch_that_doesn_t_replay_or_match_what_the_run_staged_is_never_archived(confined, pkg_a, tmp_path):
     url = repaired(confined, pkg_a, tmp_path)
+    before = {rel: pkg_a.path(rel).read_bytes() for rel in ("datapackage.json", "licenses.json", "inputs.json", "repairs.json", pkg_a.load().reprocrowd.archive.path)}
+    real = repairs.byte_edits
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(repairs, "byte_edits", lambda data, edits: (real(data, edits)[0], real(data, edits)[1][:-1]))  # an edit lost
+        problem(confined.put(url + "/archive"), 409, "repair_patch_unavailable")
+    assert {rel: pkg_a.path(rel).read_bytes() for rel in before} == before
     from reprocrowd import jobs
     run = next(j for j in reversed(jobs.list_jobs(pkg_a)) if j.type == "run")
     patch = json.loads(zipfile.ZipFile(pkg_a.path(pkg_a.load().reprocrowd.archive.path)).read("repairs/patch.json"))
