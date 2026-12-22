@@ -223,7 +223,7 @@ class LlmRun(Model, Generic[T]):
     id: str = Field(pattern=r"^run\d+$")
     disabled: bool = Field(default=False, description="true: none of the run's entries are effective")
     disabled_reason: str | None = Field(default=None, max_length=500, description="why the whole run was left out (optional; cleared when it is used again)")
-    request: dict[str, Any] = Field(description="what was asked: extraction, scope and shown (what the prompt showed of the document: passages, the ids that could be cited; sha256 and characters of that text; table_cells, false when tables had their caption only; selected_by, whole_document or request; chunk, its number and of how many, when the text was read in chunks)")
+    request: dict[str, Any] = Field(description="what was asked: extraction, scope and shown (what the prompt showed of the document: passages, the ids that could be cited; sha256 and characters of that text; table_cells, false when tables had their caption only; selected_by, whole_document, request, or in the automated workflow selection (a model chose, see the selection key: its call and what it left out why), fallback (that failed, so everything was shown) or follow_up (what had been left out but prints numbers); chunk, its number and of how many, when the text was read in chunks)")
     call: LlmCall
     entries: list[LlmEntry[T]]
     rejected: list[Rejected] = Field(default_factory=list, description="items of the output that failed validation")
@@ -383,3 +383,15 @@ class ActionLlmOutput(_LlmItem):
     """Output format of the action-extraction prompt."""
 
     actions: list[ActionLlmItem]
+
+
+class LeftOutPassage(_LlmItem):
+    id: str = Field(description="a section (sec2: with everything in it, its subsections too), a paragraph (sec2.p3), a figure (fig1) or a table (tab1)")
+    reason: str = Field(description="why this extraction doesn't need it, in a few words")
+
+
+class PassageSelectionLlmOutput(_LlmItem):
+    """Output format of the prompt that selects what each extraction reads."""
+
+    targets: list[LeftOutPassage] = Field(description="what the extraction of targets (reported results) doesn't need")
+    actions: list[LeftOutPassage] = Field(description="what the extraction of actions (analysis steps) doesn't need")

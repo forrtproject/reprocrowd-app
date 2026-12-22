@@ -222,11 +222,17 @@ export interface LlmCall {
 export interface InterpretationPrompt { call_id: string; path: string; template: "default" | "custom"; instructions: string; profile: string; model: string; effort: string; argv: string[]; started_at: string; prompt: string }
 export interface PromptPreview { available: boolean; output_protocol: string; exec_restriction: "tool_allowlist" | "cli_settings" | "unsupported" | "not_applicable"; timeout_s: number; structured_output: boolean; prompt: string; argv: string[]; profile: string; model: string; effort: string; output_schema?: string | null; env?: Record<string, string> }
 export interface LlmEntry<T> { base: T; edit?: Partial<T> | null; disabled?: boolean; disabled_reason?: string | null }
+/** What a call's prompt showed of the paper, and who chose it. */
+export interface Shown {
+  selected_by: "whole_document" | "request" | "selection" | "fallback" | "follow_up"; passages: string[]; characters: number; table_cells: boolean; sha256: string;
+  chunk?: { number: number; of: number };
+  selection?: { call: string | null; left_out: { id: string; title: string; reason: string }[]; note: string | null };
+}
 export interface LlmRun<T> {
   id: string;
   disabled?: boolean;
   disabled_reason?: string | null;
-  request: { extraction?: string; scope?: { sections?: string[]; items?: string[] }; instructions?: string; [k: string]: unknown };
+  request: { extraction?: string; scope?: { sections?: string[]; items?: string[] }; instructions?: string; shown?: Shown; [k: string]: unknown };
   call: LlmCall;
   entries: LlmEntry<T>[];
   rejected?: { item: unknown; errors: string[] }[];
@@ -965,13 +971,14 @@ export interface AutomationOptions {
   extraction?: string | null;
   template?: string | null;
   targets_recipe?: string | null;
+  select_passages?: boolean;
   llm_profile?: string | null;
   llm_model?: string | null;
   agent_profile?: string | null;
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "7";
+  schema_version: "8";
   revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;

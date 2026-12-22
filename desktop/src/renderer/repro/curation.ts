@@ -4,7 +4,7 @@
 // sentences there leads to new items), and Table, manual items first, then one group per LLM run.
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
-import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Target, type TargetBundle, type TargetsFile } from "../types";
+import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type PromptPreview, type Resource, type Shown, type Target, type TargetBundle, type TargetsFile } from "../types";
 import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
@@ -221,7 +221,8 @@ export class CurationStep implements Step {
     const edited = run.entries.filter((e) => e.edit).length;
     const scope = run.request.scope;
     const scopeText = !scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [scope.sections?.length && `${scope.sections.length} ${scope.sections.length === 1 ? "section" : "sections"}`, scope.items?.length && `${scope.items.length} ${scope.items.length === 1 ? "item" : "items"}`].filter(Boolean).join(" + ");
-    return `${esc(run.request.extraction ?? "")} (${scopeText}) · ${esc(run.call.profile)} / ${esc(modelLabel(run.call.model, run.call.model_used))} · ${esc(when(run.call.started_at))} · ${seconds(run.call.duration_ms)} · ${run.entries.length} ${NOUN[this.kind]}${run.entries.length === 1 ? "" : "s"}${off ? `, ${off} not used` : ""}${edited ? `, ${edited} edited` : ""}${run.rejected?.length ? `, <span class="warn-inline">${run.rejected.length} rejected</span>` : ""}`;
+    const by = run.request.shown && CHOSEN_BY[run.request.shown.selected_by];
+    return `${esc(run.request.extraction ?? "")} (${by ? by.short : scopeText}) · ${esc(run.call.profile)} / ${esc(modelLabel(run.call.model, run.call.model_used))} · ${esc(when(run.call.started_at))} · ${seconds(run.call.duration_ms)} · ${run.entries.length} ${NOUN[this.kind]}${run.entries.length === 1 ? "" : "s"}${off ? `, ${off} not used` : ""}${edited ? `, ${edited} edited` : ""}${run.rejected?.length ? `, <span class="warn-inline">${run.rejected.length} rejected</span>` : ""}`;
   }
 
   draw(body: HTMLElement) {
@@ -794,12 +795,29 @@ function rejectedHtml(run: LlmRun<Item>) {
   return `<ul class="rejected">${(run.rejected ?? []).map((r) => `<li><pre>${esc(JSON.stringify(r.item, null, 1).slice(0, 600))}</pre><ul>${r.errors.map((e) => `<li class="warn-inline">${esc(e)}</li>`).join("")}</ul></li>`).join("")}</ul>`;
 }
 
+/** How the automated workflow chose what a call read, for the calls whose passages nobody picked by hand. */
+const CHOSEN_BY: Partial<Record<Shown["selected_by"], { short: string; long: string }>> = {
+  selection: { short: "selected passages", long: "Selected by a model before this step. The rest of the paper was left out." },
+  fallback: { short: "whole document", long: "The whole document, because the passages could not be selected." },
+  follow_up: { short: "passages left out before", long: "Passages that were left out at first but print numbers. They were checked for missed results." },
+};
+
+/** What a call was shown of the paper, and what was left out why. */
+export function shownHtml(shown: Shown | undefined): string {
+  if (!shown) return "";
+  const { selection } = shown, by = CHOSEN_BY[shown.selected_by], left = selection?.left_out ?? [];
+  return `<span>Shown to the model</span><div>${shown.passages.length} passages, ${shown.characters.toLocaleString("en")} characters${shown.table_cells ? "" : ", tables by caption only"}${shown.chunk ? ` · part ${shown.chunk.number} of ${shown.chunk.of}` : ""}
+    ${by ? `<p class="hint">${by.long}${selection?.note ? ` ${esc(selection.note)}` : ""}${selection?.call ? ` Call <code>${esc(selection.call)}</code>.` : ""}</p>` : ""}
+    ${left.length ? `<details><summary>${left.length} left out</summary><ul>${left.map((x) => `<li><code>${esc(x.id)}</code> ${esc(x.title)}: ${esc(x.reason)}</li>`).join("")}</ul></details>` : ""}</div>`;
+}
+
 function callDetails(run: LlmRun<Item>, kind: Kind) {
   const c = run.call;
   const scope = run.request.scope;
   modal("dlg-wide", `<h3>LLM ${esc(run.id)} · ${esc(kind)}</h3>
     <div class="kv">
       <span>Text source</span><span><code>${esc(run.request.extraction ?? "")}</code> · scope: ${esc(!scope || (!scope.sections?.length && !scope.items?.length) ? "whole document" : [...(scope.sections ?? []), ...(scope.items ?? [])].join(", "))}</span>
+      ${shownHtml(run.request.shown)}
       <span>Profile</span><span>${esc(c.profile)} · ${esc(modelLabel(c.model, c.model_used))} · ${c.vetting && "status" in c.vetting ? "" : `effort ${esc(c.effort || "default")} · `}${vettingHtml(c.vetting)}</span>
       <span>Command</span><code>${esc(commandLine(c.argv))}</code>
       <span>When</span><span>${esc(when(c.started_at))} · ${seconds(c.duration_ms)} · exit ${c.exit_code ?? "?"}</span>

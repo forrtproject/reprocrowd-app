@@ -52,6 +52,12 @@
           "description": "the recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding; null: the default, or the other track's targets whatever their recipe",
           "title": "Targets Recipe"
         },
+        "select_passages": {
+          "default": true,
+          "description": "ask a model first which passages the extraction of targets and of actions each need; false: they read the whole document, as they do for a short one",
+          "title": "Select Passages",
+          "type": "boolean"
+        },
         "llm_profile": {
           "anyOf": [
             {
@@ -362,8 +368,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "7",
-      "default": "7",
+      "const": "8",
+      "default": "8",
       "title": "Schema Version",
       "type": "string"
     },

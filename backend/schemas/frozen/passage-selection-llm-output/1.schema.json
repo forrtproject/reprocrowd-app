@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/passage-selection-llm-output.schema.json",
+  "title": "PassageSelectionLlmOutput (output of the prompt that selects what each extraction reads; prompt format 1)",
+  "$defs": {
+    "LeftOutPassage": {
+      "properties": {
+        "id": {
+          "description": "a section (sec2: with everything in it, its subsections too), a paragraph (sec2.p3), a figure (fig1) or a table (tab1)",
+          "title": "Id",
+          "type": "string"
+        },
+        "reason": {
+          "description": "why this extraction doesn't need it, in a few words",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "title": "LeftOutPassage",
+      "type": "object"
+    }
+  },
+  "description": "Output format of the prompt that selects what each extraction reads.",
+  "properties": {
+    "targets": {
+      "description": "what the extraction of targets (reported results) doesn't need",
+      "items": {
+        "$ref": "#/$defs/LeftOutPassage"
+      },
+      "title": "Targets",
+      "type": "array"
+    },
+    "actions": {
+      "description": "what the extraction of actions (analysis steps) doesn't need",
+      "items": {
+        "$ref": "#/$defs/LeftOutPassage"
+      },
+      "title": "Actions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "targets",
+    "actions"
+  ],
+  "type": "object"
+}

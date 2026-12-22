@@ -31,6 +31,7 @@ export class AutomationPanel {
   private mode: AutomationMode = "full";
   private maxRevisions = 2;
   private targetsRecipe = "";
+  private selectPassages = true;
   private templates: TemplateView[] = [];
   /** The template picked here; "" = the workflow's own default. */
   private template = "";
@@ -86,7 +87,7 @@ export class AutomationPanel {
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
-      action, ...(action === "start" ? { mode: this.mode, template: (!this.scriptTemplate && this.template) || undefined, targets_recipe: this.targetsRecipe || null } : {}), allow_execution: allow,
+      action, ...(action === "start" ? { mode: this.mode, template: (!this.scriptTemplate && this.template) || undefined, targets_recipe: this.targetsRecipe || null, select_passages: this.selectPassages } : {}), allow_execution: allow,
       ...(action === "start" && !this.w.originalCode ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
@@ -216,6 +217,8 @@ export class AutomationPanel {
         <label>Targets <select id="auto-targets-recipe" ${off} aria-describedby="auto-targets-recipe-help">${TARGETS_RECIPES.map(([name, label]) =>
           `<option value="${esc(name)}" ${this.targetsRecipe === name ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
         <p id="auto-targets-recipe-help" class="hint">Automatic reuses the targets of this paper's other workflow, or extracts them one by one if it has none. Grouped by finding also records which values belong together, such as an estimate with its interval and p-value. Each value is still checked on its own. Targets already in this package are kept.</p>
+        <label class="inline"><input id="auto-passages" type="checkbox" ${this.selectPassages ? "checked" : ""} ${off} aria-describedby="auto-passages-help" /> Select passages first</label>
+        <p id="auto-passages-help" class="hint">For a long paper, one extra model call picks what the extraction of targets${original ? "" : " and of actions"} needs to read. Passages left out that print numbers are checked for missed results afterwards. The details of each LLM run show what was left out and why.</p>
         ${original ? "" : `${this.templateHtml(off)}
         <label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
         <p id="auto-revisions-help" class="hint">After the first report, the agent can use the comparison to try justified changes. Each revision runs twice. Set 0 to stop at the first report.</p>`}
@@ -229,6 +232,8 @@ export class AutomationPanel {
     body.querySelectorAll<HTMLInputElement>('input[name="auto-mode"]').forEach((r) => r.addEventListener("change", () => (this.mode = r.value as AutomationMode)));
     const recipe = body.querySelector<HTMLSelectElement>("#auto-targets-recipe");
     recipe?.addEventListener("change", () => (this.targetsRecipe = recipe.value));
+    const select = body.querySelector<HTMLInputElement>("#auto-passages");
+    select?.addEventListener("change", () => (this.selectPassages = select.checked));
     body.querySelector<HTMLSelectElement>("#auto-template")?.addEventListener("change", (e) => (this.template = (e.currentTarget as HTMLSelectElement).value));
     const revisions = body.querySelector<HTMLInputElement>("#auto-revisions");
     revisions?.addEventListener("input", () => {
