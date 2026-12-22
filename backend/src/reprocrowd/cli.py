@@ -1798,7 +1798,7 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
 
     shared = d.get("shared_differences", [])
     # Up to policy 5, an analysis that only repeats a shared difference still counts as differing.
-    apart = shared if d["policy"] == "reprocrowd-descriptive/6" else []
+    apart = shared if d.get("policy") == "reprocrowd-descriptive/6" else []
     tally = count_phrases(d["counts"], len(apart), len({a for rule in apart for a in rule["affected_analyses"]}),
                           material=" in the material inspected")
     typer.echo(
