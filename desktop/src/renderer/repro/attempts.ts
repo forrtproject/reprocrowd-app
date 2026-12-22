@@ -54,7 +54,7 @@ export function openRevisionDialog(view: AttemptsView | undefined): Promise<bool
   const missing = last && last.kind === "revision" && last.run_status !== null && !last.rationale ? last.number : undefined;
   return new Promise((resolve) => {
     const dlg = modal("dlg-wide", `<form method="dialog"><h3>${missing ? `Record the rationale of revision ${missing - 1}` : "Record an informed revision"}</h3>
-      <p class="hint">A revision follows the frozen first attempt. Explain why the change is justified. The report shows both attempts.</p>
+      <p class="hint">A revision follows the frozen first attempt. Explain why the change is justified. The report shows the first attempt and all informed revisions.</p>
       <label>Why this revision <textarea id="rv-why" rows="3" required placeholder="e.g. the paper does not say how the confidence interval is computed"></textarea></label>
       <div class="form-row">
         <label>Basis <select id="rv-basis">${Object.entries(BASIS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>

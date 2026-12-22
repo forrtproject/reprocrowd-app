@@ -37,7 +37,8 @@ def failed_run_context(pkg: Package, job: Job, log: str | None, diagnostics: str
     errors = [job.error] if job.error else []
     if res.determinism:
         errors.extend(res.determinism.run1_output_errors or [])
-    details = "\n".join(errors + res.output_errors)[:4000]
+    hints = [f"{h.kind}: {h.detail} {h.suggestion}" for h in res.failure_hints]
+    details = "\n".join([*hints, *errors, *res.output_errors])[:4000]
     # The correction's first line describes the process exit, which can be successful despite invalid outputs.
     issues = summary.partition("\n")[2] if summary else ""
     return f"""The previous analysis failed. First read the previous run log {log or "(unavailable or changed)"}.
@@ -174,6 +175,10 @@ def apply(pkg: Package, stage: staging.Stage, tpl: scripts.Template, job: Job, r
     if len(proposal.rationale + warning) > 8000:
         raise ValueError("Shorten the rationale to leave room for the literal value warning.")
     staging.copy_back(stage, pkg, lambda rel: rel in (tpl.master, deps))
+    # The code has changed. Retain the prior comparison for the next editor, but never serve the old report.
+    with pkg.edit() as manifest:
+        if (previous := manifest.get("report")) and previous.path == "report.html":
+            pkg.remove(manifest, "report")
     files.sync(pkg)
     attempts.record_revision(pkg, AgentJob(job=job.id, started_at=job.created_at, status=job.status, allow_exec=False,
                                           blinding=record, scripts_after=attempts.scripts(evidence.snapshot(pkg))),

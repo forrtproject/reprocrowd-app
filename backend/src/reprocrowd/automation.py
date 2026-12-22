@@ -582,7 +582,6 @@ class _Pass:
             self.check_cancel()
             failure = self.run_problem(job)
             if failure:
-                self.state.outcome = None  # a report from an earlier run no longer describes the current code
                 if not self.state.options.max_revisions or not isinstance(job.result, RunResult) or job.status in ("cancelled", "interrupted"):
                     raise failure
                 if not self.needs_revision(None):
@@ -591,8 +590,11 @@ class _Pass:
             elif not self.needs_revision(self.report(job)):
                 return
             self.code(tpl, revise=job)
+            applied = any(j.job == self.state.jobs["revision"] for j in attempts.load(self.pkg).attempts[-1].agent_jobs)
+            if applied:
+                self.state.outcome = None  # the previous report no longer describes the script
             self.check_cancel()
-            if not any(j.job == self.state.jobs["revision"] for j in attempts.load(self.pkg).attempts[-1].agent_jobs):
+            if not applied:
                 if failure:
                     raise self.revisions_failed(failure)
                 return  # the editor found no defensible change

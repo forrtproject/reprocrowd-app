@@ -28,6 +28,7 @@ if "# RC_REVISION:" in prompt and mode in ("recover", "twice", "never", "no_fix"
     assert "Bash" not in str(sys.argv) and prompt.startswith("The previous analysis failed.")
     assert "no comparison for this run" in prompt and "Read ALL rows" not in prompt
     assert not Path("report.html").exists() and not Path("comparison.json").exists()
+    assert "512.4" in Path("results_schema.json").read_text()  # unblinded even without a comparison
     log = Path("jobs") / history[-1]["outcome"]["run_job"] / "stdout.log"
     if "unavailable or changed" in prompt:
         assert not log.exists()
@@ -110,6 +111,8 @@ if "reprocrowd-run-2-" not in os.environ.get("HOME", ""):
 elif mode in ("recover", "twice", "never", "no_fix"):
     script = script.replace('"value": means["A"],', '"value": None, "note": "STEP_ERROR: failed calculation",')
     script += '\nprint("STEP_ERROR: failed calculation")\n'
+    if mode == "recover":
+        script += """print("NameError: name 'group_summary' is not defined")\n"""
 elif mode == "unknown":
     script = script.replace('"results": [', '"results": [{"id": "unknown_canary", "value": 0},')
 elif mode == "bound":

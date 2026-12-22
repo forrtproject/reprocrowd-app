@@ -65,6 +65,8 @@ def test_revision_stopping_rules(client, tmp_path, mode, limit, edits, runs):
     assert state["status"] == "completed", state
     assert len(state["revision_jobs"]) == edits and len(job_types(client, url)) == 1 + edits + runs
     assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == runs
+    if mode == "noop":
+        assert state["outcome"] and client.get(url + "/report").is_success
     if mode == "same":
         assert "Departs from a method" in (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
 
@@ -81,7 +83,8 @@ def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, edit):
     with monkeypatch.context() as patch:
         patch.setattr(automation._Pass, "recreation_run", stop)
         url, state = start(client, tmp_path, "two", max_revisions=1)
-    assert state["status"] == "interrupted", state
+    assert state["status"] == "interrupted" and state["outcome"] is None, state
+    assert not (tmp_path / "pkg/report.html").exists()
     editor = state["jobs"]["revision"]
     if edit:
         master = tmp_path / "pkg/analysis.py"
@@ -110,7 +113,17 @@ def test_failed_revision_after_a_valid_comparison_can_be_repaired(client, tmp_pa
     assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
     first, failed, final = client.get(url + "/attempts").json()["record"]["attempts"]
     assert first["outcome"]["statuses"] and final["outcome"]["matched"] == 3
-    assert failed["outcome"]["run_status"] == "run_failed" and not failed["outcome"]["statuses"]
+    assert failed["frozen"] and failed["outcome"]["run_status"] == "run_failed" and not failed["outcome"]["statuses"]
+    assert state["outcome"]["headline"] in client.get(url + "/report").text
+
+
+def test_failed_revision_retires_the_previous_report(client, tmp_path):
+    url, state = start(client, tmp_path, "regression", max_revisions=1)
+    assert state["status"] == "failed" and state["problem"]["code"] == "run_failed", state
+    assert state["outcome"] is None and not (tmp_path / "pkg/report.html").exists()
+    assert (tmp_path / "pkg/comparison.json").is_file()
+    response = client.get(url + "/report")
+    assert response.status_code == 409 and response.json()["code"] == "report_missing"
 
 
 def test_edit_during_revision_dependency_check_is_not_run(client, tmp_path, monkeypatch):

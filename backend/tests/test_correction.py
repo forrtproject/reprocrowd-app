@@ -166,6 +166,7 @@ def test_failed_attempt_can_be_repaired_after_freezing(client, tmp_path, mode):
     html = (root / "report.html").read_text(encoding="utf-8")
     assert state["outcome"]["headline"] in html and "The first attempt produced no valid comparison" in html
     assert "what the description alone supports" not in html
+    assert "Only valid runs provide a comparison" in html
     if mode != "invalid":
         assert f"): run failed. After {len(edits)} informed revision" in html
 
@@ -207,9 +208,13 @@ def test_resume_before_revising_a_failed_run(client, tmp_path, monkeypatch, chan
         (tmp_path / "pkg/jobs" / first["outcome"]["run_job"] / "stdout.log").write_text("STEP_ERROR: edited log")
     post(client, url, action="resume")
     assert settle(client, url)["problem"]["code"] == "execution_consent_required"
-    editor = client.get(url + "/jobs").json()[-1]
+    _, failed, editor = client.get(url + "/jobs").json()
     prompt = (tmp_path / "pkg/jobs" / editor["id"] / "stdin.txt").read_text(encoding="utf-8")
     assert ("unavailable or changed" in prompt) == changed_log and "edited log" not in prompt
+    hint, = failed["result"]["failure_hints"]
+    assert all(hint[key] in prompt for key in ("kind", "detail", "suggestion"))
+    if changed_log:
+        assert (tmp_path / "pkg" / failed["stdout"]).read_text() == "STEP_ERROR: edited log"
     post(client, url, action="resume", allow_execution=True)
     assert settle(client, url)["status"] == "completed"
     assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "succeeded"), ("run", "succeeded")]
