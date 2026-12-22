@@ -28,8 +28,7 @@ from .errors import ApiError, conflict
 from .extractions import Scope
 from .package import Package, atomic_write, dump_json
 from .schemas.attempts import AgentJob
-from .schemas.automation import (DEFAULT_TEMPLATE, AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput,
-                                 Mode, Place, Stage, Status)
+from .schemas.automation import (AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput, Mode, Place, Stage, Status)
 from .schemas.common import now
 from .schemas.comparison import CompareSettings
 from .schemas.curation import Target
@@ -177,7 +176,10 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
         if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
             state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
     if track != "original_code":  # now, not at the script stage: by then the extractions have been paid for
-        scripts.require_template(state.options.template or DEFAULT_TEMPLATE)
+        if state.options.template is None and req.action == "start" and scripts.current_template(pkg) is None:
+            state.options.template = scripts.default_template()  # stored, so it holds and shows from here on
+        if state.options.template is not None:
+            scripts.require_template(state.options.template)
     _save(pkg, state)
     p = _Pass(pkg, state, req.allow_execution, key, slot)
     _passes[key] = p
@@ -717,7 +719,8 @@ class _Pass:
         self.stage("script")
         tpl = scripts.current_template(self.pkg)
         if tpl is None:
-            scripts.write(self.pkg, self.state.options.template or DEFAULT_TEMPLATE, "refuse")
+            # A pass stores its template when it starts; one from before that meant a Python script.
+            scripts.write(self.pkg, self.state.options.template or "python", "refuse")
             return scripts.current_template(self.pkg)
         if (requested := self.state.options.template) and requested != tpl.id:
             self.state.warnings.append(f"kept the existing {tpl.id} script; template {requested} applies only to a new script")

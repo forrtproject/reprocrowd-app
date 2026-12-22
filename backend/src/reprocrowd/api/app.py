@@ -346,7 +346,9 @@ def list_converters():
 
 @api.get("/templates", tags=["service"], response_model=list[M.TemplateView], summary="Master-script templates")
 def list_templates():
-    return [M.TemplateView(id=t.id, label=t.label, language=t.language, command=t.command, master=t.master) for t in scripts.templates().values()]
+    default = scripts.default_template()
+    return [M.TemplateView(id=t.id, label=t.label, language=t.language, command=t.command, master=t.master, usable=scripts.usable(t), automatic=t.id == default)
+            for t in scripts.templates().values()]
 
 
 # ---------- packages ----------
