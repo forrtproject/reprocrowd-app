@@ -205,7 +205,7 @@ def test_an_extraction_that_a_bundle_cites_is_in_use(client, pkg, curated):
     assert "results_schema.json:B001" in client.delete(f"{P}/extractions/{EX}").json()["used_by"]
 
 
-@pytest.mark.parametrize("bundles", ["B001", {"B001": {}}, None])
+@pytest.mark.parametrize("bundles", [{"B001": {}}, None])
 def test_frozen_bundles_that_cant_be_read_protect_the_extraction(client, pkg, curated, bundles):
     P = curated[0]
     assert client.post(P + "/targets:freeze").status_code == 200

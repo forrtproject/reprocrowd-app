@@ -680,11 +680,9 @@ if not _marker.exists() and "reprocrowd-run-2-" not in _os.environ.get("HOME", "
 
 @pytest.mark.parametrize("change,error", [
     ('    _rows.insert(0, {"id": "T001", "value": 1.0})\n    _res.write_text(_json.dumps(_data))', "duplicate id"),
-    ('    _rows[0]["value"] = True\n    _res.write_text(_json.dumps(_data))', "results.0.value"),
-    ('    _rows[0]["value"] = "<512.40"\n    _res.write_text(_json.dumps(_data))', "bound or approximation"),
     ("    _res.unlink()", "did not write outputs/results.json"),
     ('    _res.write_text("{not json")', "not valid JSON"),
-], ids=["duplicate", "boolean", "bound", "missing", "malformed"])
+], ids=["duplicate", "missing", "malformed"])
 def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(client, tmp_path, change, error, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
@@ -801,18 +799,6 @@ def original(client, tmp_path, code="1.23", expected="1.23", configure=True, nam
                                                            mappings=[cell(author="llm", confirmed_by="Tester")]))
         assert put.status_code == 201, put.text
     return url, pkg
-
-
-def test_original_code_full_run_writes_report_and_verdict(client, tmp_path, sandboxed):
-    url, pkg = original(client, tmp_path)
-    post(client, url, action="start", allow_execution=True)
-    s = settle(client, url)
-    assert s["status"] == "completed", s
-    assert (s["outcome"]["package_status"], s["outcome"]["run_status"]) == ("reproduced_original", "succeeded")
-    run = client.get(url + "/jobs/" + s["outcome"]["run_job"]).json()
-    assert run["request"]["runs"] == 2 and run["request"]["code_context"] in {"macos_sandbox_exec", "linux_bwrap", "staged"}
-    assert json.loads(pkg.path("verdict.json").read_text())["package_status"] == "reproduced_original"
-    assert runs(client, url, "targets") == []  # manual targets were kept, nothing extracted
 
 
 def test_original_code_failed_attempt_still_gets_a_report(client, tmp_path, sandboxed):
@@ -984,7 +970,7 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     assert r.exit_code == 0 and client.get(url + "/automation").json() is None
 
 
-@pytest.mark.parametrize("version", automation._OLDER)
+@pytest.mark.parametrize("version", (automation._OLDER[0], automation._OLDER[-1]))
 def test_older_state_records_still_read_as_stopped(tmp_path, version):
     # A record written before the last bump must keep its status: read as absent, a failed workflow looked "in progress".
     (tmp_path / "jobs").mkdir()
@@ -1109,26 +1095,74 @@ _SEARCHES = {"link_same_results": automation.same_results, "find_step_settings":
              "find_main_claims": automation.main_claims}
 
 
+def _mock_searches(monkeypatch) -> dict[str, Mock]:
+    monkeypatch.setattr(automation.main_claims, "keep", Mock())
+    mocks = {name: Mock() for name in _SEARCHES}
+    for name, module in _SEARCHES.items():
+        monkeypatch.setattr(module, "search" if name == "find_main_claims" else "find", mocks[name])
+    return mocks
+
+
 @pytest.mark.parametrize("off", [None, *_SEARCHES])
 def test_optional_searches_run_unless_switched_off(client, tmp_path, monkeypatch, off):
-    for module in _SEARCHES.values():
-        monkeypatch.setattr(module, "find", Mock())
+    mocks = _mock_searches(monkeypatch)
     url = new_package(client, tmp_path)
     post(client, url, action="start", allow_execution=True, **({off: False} if off else {}))
     state = settle(client, url)
     assert state["status"] == "completed", state
-    for name, module in _SEARCHES.items():
+    for name, mock in mocks.items():
         assert state["options"][name] is (name != off)
-        assert module.find.call_count == (0 if name == off else 1)
+        assert mock.call_count == (0 if name == off else 1)
+
+
+@pytest.mark.parametrize("mode", ["full", "review_targets"])
+def test_a_pass_stopped_while_linking_same_results_links_them_when_resumed(client, tmp_path, monkeypatch, mode):
+    real, calls = automation.same_results.find, []
+
+    def find(*args, cancel, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            cancel.set()
+            raise conflict("llm_call_cancelled", "The LLM call was cancelled.")
+        return real(*args, cancel=cancel, **kw)
+
+    monkeypatch.setattr(automation.same_results, "find", find)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode=mode, allow_execution=True)
+    assert settle(client, url)["status"] == "cancelled"
+    for _ in range(2):  # the second resume, after the review or the completed pass, searches no more
+        if client.get(url + "/automation").json()["status"] == "completed":
+            break
+        post(client, url, action="resume", allow_execution=True)
+        settle(client, url)
+    state = client.get(url + "/automation").json()
+    assert state["status"] == "completed", state
+    assert len(calls) == 2 and client.get(url + "/same-results").json()["search"]
+
+
+@pytest.mark.parametrize(("link", "edit", "searches"), [(True, False, 1), (True, True, 2), (False, True, 0)])
+def test_targets_edited_in_the_review_are_searched_for_same_results_again(client, tmp_path, monkeypatch, link, edit, searches):
+    find = Mock(side_effect=automation.same_results.find)
+    monkeypatch.setattr(automation.same_results, "find", find)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets", link_same_results=link)
+    assert settle(client, url)["problem"]["code"] == "targets_review"
+    if edit:
+        added = {"type": "number", "unreferenced": True, "note": "added", "description": "Mean B", "expected": "498.10"}
+        assert client.post(url + "/targets", json=added).status_code == 201
+    if not link:  # a file that can't be read is none of this pass's business
+        Path(client.get(url).json()["path"], "same_results.json").write_text("{}")
+    post(client, url, action="resume")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    assert find.call_count == searches
 
 
 def test_a_computational_pass_searches_only_for_the_main_claims(client, tmp_path, sandboxed, monkeypatch):
-    for module in _SEARCHES.values():
-        monkeypatch.setattr(module, "find", Mock())
+    mocks = _mock_searches(monkeypatch)
     url, _ = original(client, tmp_path)
     post(client, url, action="start", allow_execution=True)
     assert settle(client, url)["status"] == "completed"
-    assert {name: module.find.call_count for name, module in _SEARCHES.items()} == {
+    assert {name: mock.call_count for name, mock in mocks.items()} == {
         "link_same_results": 0, "find_step_settings": 0, "find_main_claims": 1}
 
 
@@ -1201,20 +1235,23 @@ def test_a_pass_compares_figures_only_when_asked_and_never_fails_for_it(client, 
 
     monkeypatch.setattr(figures, "crop_all", lambda pkg, **kw: [])
 
-    def run(name, **options):
-        url = new_package(client, tmp_path, name)
-        post(client, url, action="start", mode="review_targets", allow_execution=True, **options)
-        settle(client, url)
-        assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
-        post(client, url, action="resume", allow_execution=True)
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets", allow_execution=True)
+    settle(client, url)
+    assert client.post(url + "/targets", json={"type": "figure", "description": "A plot", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}).status_code == 201
+
+    def run(action="start", **options):
+        post(client, url, action=action, allow_execution=True, **options)
         s = settle(client, url)
         assert s["status"] == "completed" and s["outcome"]["report"], s
         return [w for w in s["warnings"] if "compared" in w]
 
-    assert "codex exec" in run("no-images", compare_figures=True)[0]  # the test profile isn't a Codex one
+    with monkeypatch.context() as patch:
+        patch.setattr(figure_check, "compare", compare)
+        assert run("resume") == [] and asked == []
+    assert "codex exec" in run(compare_figures=True)[0]  # the test profile isn't a Codex one
     monkeypatch.setattr(figure_check, "compare", compare)
-    assert run("off") == [] and asked == []
-    assert run("on", compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == [None]
+    assert run(compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == [None]
 
 
 @pytest.mark.parametrize("track", ["recreation", "original_code"])

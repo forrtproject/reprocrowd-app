@@ -37,16 +37,16 @@ def test_scope_setting(client, tmp_path, monkeypatch):
 # ---------- names ----------
 
 
-@pytest.mark.parametrize("language,bad", [
-    *[("r", n) for n in ("", "car; rm -rf /", "car|x", "$(x)", "../car", "/tmp/car", "https://x.org/car.tar.gz", "--no-lock", "-e", "car\n", "car ", "car\tx", "1car", "car.", "c_ar", "car==1", "github::a/b")],
-    *[("python", n) for n in ("", "a b", "a;b", "a&&b", "`a`", "git+https://x.org/a", "https://x.org/a.whl", "./a", "../a", "/tmp/a", "a.whl", "a-1.0.tar.gz", "-r", "--index-url", "a\n",
-                              "a[extra]", "a @ https://x", "a==1;python_version>'3'", "a>=1,<2", "~a")],
-])
-def test_bad_names_are_refused(client, pkg_a, language, bad):
-    with pytest.raises(ValueError):
-        deps.check_names(language, [bad])
-    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", language: [bad]}), 422, "request_invalid")
-    assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
+def test_bad_names_are_refused(client, pkg_a):
+    for language, bad in [
+        *[("r", n) for n in ("", "car; rm -rf /", "car|x", "$(x)", "../car", "/tmp/car", "https://x.org/car.tar.gz", "--no-lock", "-e", "car\n", "car ", "car\tx", "1car", "car.", "c_ar", "car==1", "github::a/b")],
+        *[("python", n) for n in ("", "a b", "a;b", "a&&b", "`a`", "git+https://x.org/a", "https://x.org/a.whl", "./a", "../a", "/tmp/a", "a.whl", "a-1.0.tar.gz", "-r", "--index-url", "a\n",
+                                  "a[extra]", "a @ https://x", "a==1;python_version>'3'", "a>=1,<2", "~a")],
+    ]:
+        with pytest.raises(ValueError):
+            deps.check_names(language, [bad])
+        problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", language: [bad]}), 422, "request_invalid")
+        assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
 
 
 def test_good_names():
@@ -61,13 +61,13 @@ def test_requests_are_checked(client, pkg, pkg_a):
     problem(client.post(url, json={"type": "install_deps", "r": ["car"], "repos": "https://x"}), 422, "request_invalid")
 
 
-@pytest.mark.parametrize("body", [
-    {"r": ["car@latest"]}, {"r": ["car@../3.1-2"]}, {"r": ["car@3.1-2", "car@3.1-3"]},
-    {"r": ["car", "car@3.1-2"]}, {"r": ["car@3.1-2"], "r_forge": ["car"]}, {"r_forge": ["https://example.com/carEx"]},
-])
-def test_r_sources_are_checked_before_creating_a_job(client, pkg_a, body):
-    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps"} | body), 422, "request_invalid")
-    assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
+def test_r_sources_are_checked_before_creating_a_job(client, pkg_a):
+    for body in [
+        {"r": ["car@latest"]}, {"r": ["car@../3.1-2"]}, {"r": ["car@3.1-2", "car@3.1-3"]},
+        {"r": ["car", "car@3.1-2"]}, {"r": ["car@3.1-2"], "r_forge": ["car"]}, {"r_forge": ["https://example.com/carEx"]},
+    ]:
+        problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps"} | body), 422, "request_invalid")
+        assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
 
 
 def test_missing_interpreter(client, pkg_a, monkeypatch):
@@ -201,21 +201,21 @@ def test_only_the_installed_version_is_described(pkg_a):
     assert deps.library_versions("python", lib) == {"rcdemo": "1.10"}
 
 
-@pytest.mark.parametrize("output,body,text", [
-    ((1, "error: externally-managed-environment\n"), {"python": ["six"], "scope": "global"}, "PEP 668"),
-    ((1, "/fake/python3: No module named pip\n"), {"python": ["six"]}, "no pip"),
-    ((1, "WARNING: Retrying: NewConnectionError('nodename nor servname provided')\nERROR: No matching distribution"), {"python": ["six"]}, "can't be reached"),
-    ((2, "error: Request failed after 3 retries\n  Caused by: error sending request for url (https://pypi.org/simple/six/)\n"), {"python": ["six"]}, "can't be reached"),  # uv
-    ((2, "error: Failed to fetch: `https://pypi.org/simple/six/`\n  Caused by: dns error: failed to lookup address information\n"), {"python": ["six"]}, "can't be reached"),  # uv
-    ((3, "\nRC-LIB\t/x\nRC-NOINDEX\n"), {"r": ["car"]}, "package index"),
-    ((1, "Segmentation fault"), {"r": ["car"]}, "status 1"),
-])
-def test_an_installer_that_cant_work_fails_the_job(install, output, body, text):
-    i = Installer(cran=["car"], pypi=["six"])
-    i.fail = output
-    job = install(i, **body)
-    assert job["status"] == "failed" and text in job["error"]
-    assert job["result"]["unavailable"] == []  # nothing follows about the packages
+def test_an_installer_that_cant_work_fails_the_job(install):
+    for output, body, text in [
+        ((1, "error: externally-managed-environment\n"), {"python": ["six"], "scope": "global"}, "PEP 668"),
+        ((1, "/fake/python3: No module named pip\n"), {"python": ["six"]}, "no pip"),
+        ((1, "WARNING: Retrying: NewConnectionError('nodename nor servname provided')\nERROR: No matching distribution"), {"python": ["six"]}, "can't be reached"),
+        ((2, "error: Request failed after 3 retries\n  Caused by: error sending request for url (https://pypi.org/simple/six/)\n"), {"python": ["six"]}, "can't be reached"),  # uv
+        ((2, "error: Failed to fetch: `https://pypi.org/simple/six/`\n  Caused by: dns error: failed to lookup address information\n"), {"python": ["six"]}, "can't be reached"),  # uv
+        ((3, "\nRC-LIB\t/x\nRC-NOINDEX\n"), {"r": ["car"]}, "package index"),
+        ((1, "Segmentation fault"), {"r": ["car"]}, "status 1"),
+    ]:
+        i = Installer(cran=["car"], pypi=["six"])
+        i.fail = output
+        job = install(i, **body)
+        assert job["status"] == "failed" and text in job["error"]
+        assert job["result"]["unavailable"] == []  # nothing follows about the packages
 
 
 def test_a_python_without_pip_borrows_reprocrowds(install, pkg_a):
@@ -410,7 +410,7 @@ def test_new_packages_ignore_the_folder(client, pkg_a):
     (pkg_a.root / ".git/info/exclude").write_text("mine\n")
     for _ in range(2):
         gitrepo.ensure(pkg_a)
-    assert (pkg_a.root / ".git/info/exclude").read_text().splitlines() == ["mine", "/.reprocrowd/"]
+    assert (pkg_a.root / ".git/info/exclude").read_text().splitlines() == ["mine", "/.reprocrowd/", "/llm-calls/"]
 
 
 def test_discovery_recognises_isolated_python_packages(client, pkg_a, tmp_path):
@@ -553,12 +553,12 @@ def test_cli(client, pkg_a, monkeypatch):
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
-@pytest.mark.parametrize("bad", ["", "bwrappers", "owner/pkg", "owner/pkg@main", f"owner/pkg@{SHA[:12]}", f"https://github.com/a/b@{SHA}",
-                                 f"a/b;rm@{SHA}", f"a/..@{SHA}", f"a/b@../{SHA}", f"a/b/c@{SHA}", f"owner/pkg@{SHA.upper()}"])
-def test_bad_github_specs_and_gating(client, pkg_a, bad):
-    with pytest.raises(ValueError):
-        deps.check_github_specs([bad])
-    problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r_github": [bad], "allow_github": True}), 422, "request_invalid")
+def test_bad_github_specs_and_gating(client, pkg_a):
+    for bad in ["", "bwrappers", "owner/pkg", "owner/pkg@main", f"owner/pkg@{SHA[:12]}", f"https://github.com/a/b@{SHA}",
+                                     f"a/b;rm@{SHA}", f"a/..@{SHA}", f"a/b@../{SHA}", f"a/b/c@{SHA}", f"owner/pkg@{SHA.upper()}"]:
+        with pytest.raises(ValueError):
+            deps.check_github_specs([bad])
+        problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", "r_github": [bad], "allow_github": True}), 422, "request_invalid")
 
 
 def test_github_specs_are_pinned_and_gated(client, pkg_a):

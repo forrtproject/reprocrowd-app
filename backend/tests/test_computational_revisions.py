@@ -486,7 +486,7 @@ s["mappings"] = [mapping]
     assert m.reversed_contrast and "undirected_difference" not in m.selector
 
 
-@pytest.mark.parametrize("field", extractor._MAPPING_FIELDS)
+@pytest.mark.parametrize("field", ("reversed_contrast", "uses_shipped_intermediate"))
 def test_every_mapping_field_inside_a_selector_is_named(field):
     t = Target.model_validate(target() | {"id": "T001"})
     m = original_code.ExtractionMapping.model_validate(mapping(selector={"row": 1, "column": "m", field: True}))

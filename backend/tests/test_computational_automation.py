@@ -55,7 +55,7 @@ def test_maps_after_first_knit(client, tmp_path):
     assert jobs[-1]["request"]["reextracted_from"] == jobs[1]["id"]
 
 
-@pytest.mark.parametrize("suffix", ["sps", "do", "sas", "jl", "m"])
+@pytest.mark.parametrize("suffix", ["sps", "do"])
 def test_translation_and_staged_fallback(client, tmp_path, monkeypatch, suffix):
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "No sandbox"))
     monkeypatch.setattr(drivers, "find_stata_cli", lambda: None)

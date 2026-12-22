@@ -100,7 +100,7 @@ SCHEMAS: dict[str, Schema] = {
     "comparison": Schema(Comparison, "comparison.json (written with the report; also GET …/comparison)"),
     "figure-comparison-llm-output": Schema(FigureComparisonLlmOutput, "output of the visual figure comparison prompt", "prompt", "1"),
     "original-code": Schema(OriginalCodeSpec, "original_code.json"),
-    "original-code-mapping-llm-output": Schema(OriginalCodeMappingLlmOutput, "output of a batched Computational target-mapping prompt", "prompt", "1"),
+    "original-code-mapping-llm-output": Schema(OriginalCodeMappingLlmOutput, "output of a batched Computational target-mapping prompt", "prompt", "2"),
     "same-results": Schema(SameResultsFile, "same_results.json (local only, never archived: which printed numbers report the same result)"),
     "same-results-llm-output": Schema(SameResultsLlmOutput, "output of the prompt that finds numbers reporting the same result", "prompt", "1"),
     "main-claims": Schema(MainClaimsFile, "main_claims.json (local only, never archived: the paper's main claims and the estimates behind them)"),

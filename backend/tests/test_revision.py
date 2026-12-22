@@ -133,7 +133,8 @@ def test_retry_can_apply_but_uses_remaining_budget(client, tmp_path, monkeypatch
         assert client.put(url + "/report", json={}).is_success
         assert refused["error"] in report.read_text(encoding="utf-8")
         post(client, url, action="start", allow_execution=True, max_revisions=0)
-        assert settle(client, url)["status"] == "completed"
+        last = settle(client, url)
+        assert last["status"] == "completed" and last["revision_jobs"] == []
         assert refused["error"] not in report.read_text(encoding="utf-8")
 
 

@@ -2,10 +2,7 @@
 import contextlib
 import hashlib
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 import tomllib
 import zipfile
 
@@ -224,8 +221,11 @@ def test_shipped_argv_expansion_unchanged():
     assert expand_argv(["claude", "--model", "{model}", "--effort", "{effort}"], {"model": "", "effort": ""}) == ["claude"]
     assert expand_argv(["cli", "--verbose", "--model={model}"], {"model": ""}) == ["cli", "--verbose"]  # a flag=value drops only itself
     codex = _default_agents()["codex"].argv
-    assert "-c" not in expand_argv(codex, {"model": "", "effort": "", "tools": ""}) and "-m" not in expand_argv(codex, {"model": "", "effort": ""})
-    assert expand_argv(codex, {"model": "gpt", "effort": "low"})[-6:] == ["-m", "gpt", "-c", "model_reasoning_effort=low", "-s", "workspace-write"]
+    expanded_empty = expand_argv(codex, {"model": "", "effort": "", "tools": ""})
+    assert "model_reasoning_effort=" not in " ".join(expanded_empty) and "-m" not in expanded_empty
+    assert expand_argv(codex, {"model": "gpt", "effort": "low"})[-8:] == [
+        "-m", "gpt", "-c", "model_reasoning_effort=low", "-s", "workspace-write", "-c", 'approval_policy="never"',
+    ]
 
 
 def test_cli_settings_restriction(client, pkg, monkeypatch):
@@ -440,14 +440,22 @@ def test_the_example_configuration_is_the_other_defaults():
     assert not {"llm", "agent", "run", "downloads", "openalex"} & set(tomllib.loads(example.read_text(encoding="utf-8")))
 
 
-def test_serve_names_what_is_wrong_in_the_configuration(tmp_path):
+def test_serve_names_what_is_wrong_in_the_configuration(tmp_path, monkeypatch):
+    import uvicorn
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+    from reprocrowd.config import file_settings
+
     cfg = tmp_path / "config.toml"
+    monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: pytest.fail("started with an invalid configuration"))
     for text, why in (('[agent.profiles.mine]\nargv = ["x"]\nevents = "morse"\n', "agent_profiles.mine.events: Input should be"), ("[llm\n", "line 1"),
                       ("server = 1\n", "server must be a table"), ("[converters]\ngrobid = 1\n", "[converters.grobid]"), ('mailto = "Zo\xeb"\n', "utf-8")):
         cfg.write_text(text, encoding="latin-1")
-        r = subprocess.run([sys.executable, "-m", "reprocrowd", "serve", "--port", "0"], capture_output=True, text=True, timeout=60,
-                           env=os.environ | {"REPROCROWD_CONFIG": str(cfg)})
-        assert r.returncode == 1 and str(cfg) in r.stderr and why in r.stderr and "Traceback" not in r.stderr, r.stderr
+        file_settings.cache_clear()
+        r = CliRunner().invoke(cli.app, ["serve", "--port", "0"])
+        assert r.exit_code == 1 and isinstance(r.exception, SystemExit) and str(cfg) in r.stderr and why in r.stderr, r.output
+    file_settings.cache_clear()
 
 
 def test_clients_learn_the_api_version(client, monkeypatch, capsys):

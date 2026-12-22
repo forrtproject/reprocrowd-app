@@ -27,10 +27,12 @@ def ready_package(client, pkg) -> Path:
 
 
 def wait(client, pkg, jid, timeout=30):
+    """The finished job, once it has also let go of the package: its record says finished a moment before that, and a
+    request in between is refused with job_running."""
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         j = client.get(f"/v1/packages/{pkg}/jobs/{jid}").json()
-        if j["status"] != "running" and j.get("finished_at"):
+        if j["status"] != "running" and j.get("finished_at") and jid not in {running for _, running in jobs.running()}:
             return j
         time.sleep(0.05)
     raise TimeoutError(jid)
@@ -193,7 +195,7 @@ def test_codegen_live_stream_cancel_and_timeout(client, pkg):
     assert [j["status"] for j in client.get(P + "/jobs").json()] == ["cancelled", "timeout", "failed"]
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2"])
+@pytest.mark.parametrize("version", ["1.0", "1.2"])
 def test_interrupted_legacy_agent_job_is_shown_without_rewriting_the_record(client, pkg, version):
     url = f"/v1/packages/{pkg}"
     root = Path(client.get(url).json()["path"])

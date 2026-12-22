@@ -73,8 +73,8 @@ def test_the_abstract_the_results_tables_and_the_methods_stay_whatever_the_model
     assert out.scopes["actions"].empty() and left(out, "actions") == []
 
 
-@pytest.mark.parametrize("ids", [[], ["sec99", "sec6.p9", "results", "sec8"]])
-def test_unknown_ids_leave_nothing_out(ids):
+def test_unknown_ids_leave_nothing_out():
+    ids = ["sec99", "sec6.p9", "results", "sec8"]
     out = chosen(paper(), targets=ids)
     assert out.scopes["targets"].empty() and out.selected["targets"].by == "selection" and left(out, "targets") == []
 

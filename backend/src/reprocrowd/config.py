@@ -4,6 +4,7 @@ give another configuration instead of the file (``using``)."""
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -58,15 +59,75 @@ class AgentProfile(BaseModel):
 # Claude Code's .claude/settings.json (hooks run commands), .mcp.json (MCP servers start without asking in -p mode)
 # and CLAUDE.md; Codex's AGENTS.md; OpenCode's AGENTS.md and CLAUDE.md (#91). For Claude Code, `--safe-mode`,
 # `--disable-slash-commands`, and `--no-session-persistence` (in print mode) also stop personal user customizations
-# (plugins, skills, hooks, CLAUDE.md, advisor models) from bloating context or adding extra model calls while keeping
-# OAuth sign-in, model selection, built-in tools, and permissions intact. They are added when a command is built, so
+# (plugins, skills, hooks, CLAUDE.md) from bloating context or adding extra model calls while keeping
+# OAuth sign-in, model selection, built-in tools, and permissions intact. The user's `advisorModel` survives all of these: it lets the
+# agent consult a second model, which takes a minute or more per job and is in no record, so ISOLATION_ENV switches it off. They are added when a command is built, so
 # configurations written before them get them too. Checked with Claude Code 2.1 and codex-cli 0.152. OpenCode
 # documents no switch for a project opencode.json; adopting a folder that has one warns about it.
 _ISOLATION_ARGS = {
     "claude": ["--setting-sources", "user", "--strict-mcp-config", "--safe-mode", "--disable-slash-commands"],
     "codex": ["-c", "project_doc_max_bytes=0"],
 }
-ISOLATION_ENV = {"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1"}
+ISOLATION_ENV = {"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"}
+
+# Codex top-level options that consume the next argv token before any subcommand.
+_CODEX_VALUE_FLAGS = frozenset({
+    "-c", "--config", "--enable", "--disable", "--remote", "--remote-auth-token-env", "--env",
+    "-i", "--image", "-m", "--model", "--local-provider", "-p", "--profile", "-s", "--sandbox",
+    "-C", "--cd", "--add-dir", "-a", "--ask-for-approval",
+})
+
+
+def _codex_subcommand(argv: list[str]) -> str | None:
+    """First positional subcommand token in a Codex CLI invocation, skipping leading global flags."""
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            return None
+        if tok in _CODEX_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok
+    return None
+
+
+def _codex_has_config_key(argv: list[str], key: str) -> bool:
+    """True when ``argv`` sets ``key=...`` via ``-c`` / ``--config`` (separate or attached)."""
+    pat = re.compile(rf"^{re.escape(key)}\s*=")
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            break
+        if tok in ("-c", "--config") and i + 1 < len(argv):
+            if pat.match(argv[i + 1]):
+                return True
+            i += 2
+            continue
+        if tok.startswith("--config=") and pat.match(tok.removeprefix("--config=")):
+            return True
+        if tok.startswith("-c") and len(tok) > 2 and pat.match(tok[2:]):
+            return True
+        i += 1
+    return False
+
+
+def _codex_has_approval(argv: list[str]) -> bool:
+    """True when ``argv`` already configures Codex's approval policy by flag or config override."""
+    if _codex_has_config_key(argv, "approval_policy"):
+        return True
+    for tok in argv[1:]:
+        if tok == "--":
+            break
+        if tok in ("-a", "--ask-for-approval", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox"):
+            return True
+        if tok.startswith(("-a=", "--ask-for-approval=")) or (tok.startswith("-a") and len(tok) > 2):
+            return True
+    return False
 
 
 def isolate_argv(argv: list[str]) -> list[str]:
@@ -83,8 +144,13 @@ def isolate_argv(argv: list[str]) -> list[str]:
         if ("-p" in argv or "--print" in argv) and "--no-session-persistence" not in argv:
             extra.append("--no-session-persistence")
         return [argv[0], *extra, *argv[1:]]
-    if name == "codex" and not any(a.startswith("project_doc_max_bytes") for a in argv):
-        return [*argv, *_ISOLATION_ARGS["codex"]]
+    if name == "codex":
+        extra: list[str] = []
+        if _codex_subcommand(argv) in ("exec", "e") and not _codex_has_approval(argv):
+            extra.extend(["-c", 'approval_policy="never"'])
+        if not _codex_has_config_key(argv, "project_doc_max_bytes"):
+            extra.extend(_ISOLATION_ARGS["codex"])
+        return [*argv, *extra]
     return argv
 
 

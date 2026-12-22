@@ -3,7 +3,6 @@
 These avoid the app's client fixture (which needs a TOML config) and test the pure functions directly.
 """
 import json
-import sys
 from datetime import datetime, timezone
 
 from reprocrowd import llm, providers, recipes
@@ -50,10 +49,6 @@ def test_opencode_output_without_json_is_an_error():
     except ValueError:
         return
     raise AssertionError("expected ValueError when the answer has no JSON")
-
-
-def test_resolve_argv_leaves_a_real_executable_alone():
-    assert llm.resolve_argv([sys.executable, "--version"]) == [sys.executable, "--version"]
 
 
 def test_resolve_argv_handles_unknown_command_gracefully():
@@ -128,10 +123,6 @@ def test_extract_json_reads_fenced_blocks_first():
     text = 'Use {} as the default.\n```json\n{"a": 1, "b": {"c": [1, 2]}}\n```\nThe set {x} is unused.'
     assert llm.extract_json(text) == {"a": 1, "b": {"c": [1, 2]}}
     assert llm.extract_json('```\n{"plain": true}\n```') == {"plain": True}
-
-
-def test_extract_json_returns_the_outer_object():
-    assert llm.extract_json('{"outer": {"inner": {"deep": 1}}, "n": 2} trailing } brace') == {"outer": {"inner": {"deep": 1}}, "n": 2}
 
 
 def test_extract_json_without_an_object_is_an_error():

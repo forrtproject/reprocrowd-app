@@ -375,6 +375,11 @@ def _documents(pkg: Package, targets: Sequence[Target]) -> dict[str, Document]:
 
 def find(pkg: Package, *, profile: str | None = None, model: str | None = None, cancel: Event | None = None) -> MainClaims:
     """Ask a model for the paper's main claims and the current targets behind them, and keep its answer in place of the last one."""
+    return keep(pkg, search(pkg, profile=profile, model=model, cancel=cancel), cancel=cancel)
+
+
+def search(pkg: Package, *, profile: str | None = None, model: str | None = None, cancel: Event | None = None) -> MainClaimsRun:
+    """The model's answer, not saved yet: what it says about results must not appear in the package while a blinded agent works there."""
     recipe = recipes.default("main-claims")
     with pkg.locked():
         _load(pkg)  # an unreadable file is refused before the call, not after it
@@ -392,11 +397,15 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
     except ValueError as e:
         raise llm.output_invalid(call, "json", [str(e)]) from e
     assert call.recipe is not None
-    run = MainClaimsRun(call=call.id, recipe=call.recipe, model=call.model, model_used=call.model_used, found_at=now(),
-                        seen={t.id: _digest(t) for t in targets}, claims=material.claims(answer))
+    return MainClaimsRun(call=call.id, recipe=call.recipe, model=call.model, model_used=call.model_used, found_at=now(),
+                         seen={t.id: _digest(t) for t in targets}, claims=material.claims(answer))
+
+
+def keep(pkg: Package, run: MainClaimsRun, *, cancel: Event | None = None) -> MainClaims:
+    """Save a search's answer in place of the last one."""
     with pkg.locked():
         if cancel is not None and cancel.is_set():
-            raise conflict("llm_call_cancelled", "The LLM call was cancelled.", {"call": call.id})
+            raise conflict("llm_call_cancelled", "The LLM call was cancelled.", {"call": run.call})
         _save(pkg, _load(pkg).model_copy(update={"run": run}))
     return load(pkg)
 

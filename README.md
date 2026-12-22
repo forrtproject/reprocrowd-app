@@ -34,9 +34,10 @@ For AI-assisted steps, install and sign in to at least one supported CLI:
 ReproCrowd reuses that login and never asks for API keys. Claude Code and Codex use your
 subscription unless `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `CODEX_API_KEY` is exported in the
 launch environment (which bills the API key); API-key providers in OpenCode are billed per use.
-Antigravity keeps its sign-in in the system keyring, which the recreation (Track B) sandbox on Linux
-and macOS doesn't expose: there it runs only with `GEMINI_API_KEY` set (billed per use), so pick
-another CLI for those steps or use Antigravity for original-code (Track A) reproductions. To run analyses, install the runtimes the paper
+On Linux, Antigravity keeps its sign-in in the system keyring (Secret Service over D-Bus), which
+the OS sandbox doesn't expose: there sandboxed steps run only with `GEMINI_API_KEY` set (billed per
+use), so pick another CLI on Linux for sandboxed steps. On macOS, Antigravity (like Claude Code)
+reads its login keychain inside `sandbox-exec` without an API key. To run analyses, install the runtimes the paper
 requires (R, Python, Stata, etc.).
 
 ### Choosing an AI tool

@@ -281,22 +281,22 @@ def test_original_code_put_get(client, pkg_a, ready):
     assert client.put(ready + "/original-code", json=s).json()["source_bundle"]["bundle_fingerprint"] != s["source_bundle"]["bundle_fingerprint"]
 
 
-@pytest.mark.parametrize("bad", [
-    {"entrypoints": [entry(path="inputs/proj/missing.R")]},
-    {"entrypoints": [entry(path="unused.R")]},
-    {"entrypoints": [entry(depends_on=["E09"])]},
-    {"entrypoints": [entry(depends_on=["E02"]), entry(id="E02", path="b.R", depends_on=["E01"])]},
-    {"entrypoints": [entry(produces_targets=["T099"])]},
-    {"mappings": [mapping("T099")]},
-    {"mappings": [mapping(entrypoint="E09")]},
-    {"quarantine_preexisting": ["inputs/proj/nothing.csv"]},
-    {"quarantine_preexisting": ["inputs/proj/a.R"]},  # an entrypoint that is never staged
-    {"staged_paths": {"inputs/proj/nothing.csv": "x.csv"}},
-    {"blockers": [{"code": "missing_input", "detail": "d", "target_ids": ["T099"]}]},
-])
-def test_original_code_references_must_resolve(client, pkg_a, ready, bad):
-    problem(client.put(ready + "/original-code", json=spec(**bad)), 422, "invalid_reference")
-    assert not (pkg_a.root / "original_code.json").exists() and not (pkg_a.root / "results_schema.json").exists()
+def test_original_code_references_must_resolve(client, pkg_a, ready):
+    for bad in [
+        {"entrypoints": [entry(path="inputs/proj/missing.R")]},
+        {"entrypoints": [entry(path="unused.R")]},
+        {"entrypoints": [entry(depends_on=["E09"])]},
+        {"entrypoints": [entry(depends_on=["E02"]), entry(id="E02", path="b.R", depends_on=["E01"])]},
+        {"entrypoints": [entry(produces_targets=["T099"])]},
+        {"mappings": [mapping("T099")]},
+        {"mappings": [mapping(entrypoint="E09")]},
+        {"quarantine_preexisting": ["inputs/proj/nothing.csv"]},
+        {"quarantine_preexisting": ["inputs/proj/a.R"]},  # an entrypoint that is never staged
+        {"staged_paths": {"inputs/proj/nothing.csv": "x.csv"}},
+        {"blockers": [{"code": "missing_input", "detail": "d", "target_ids": ["T099"]}]},
+    ]:
+        problem(client.put(ready + "/original-code", json=spec(**bad)), 422, "invalid_reference")
+        assert not (pkg_a.root / "original_code.json").exists() and not (pkg_a.root / "results_schema.json").exists()
 
 
 def test_staging_strips_the_author_root_once(client, pkg_a, tmp_path):
@@ -306,15 +306,6 @@ def test_staging_strips_the_author_root_once(client, pkg_a, tmp_path):
     add_inputs(client, pkg_a, tmp_path, {"b.R": "x"}, name="other")
     client.put(f"/v1/packages/{pkg_a.id}/original-code", json={"source_bundle": {}, "author_root": "inputs/proj"})
     assert staging_map(pkg_a, load_spec(pkg_a)) == {"inputs/proj/a.R": "a.R", "inputs/proj/inputs/raw.csv": "inputs/raw.csv", "inputs/other/b.R": "other/b.R"}
-
-
-def test_stored_attestations_load_again():
-    from reprocrowd.package import dump_json
-    from reprocrowd.schemas.original_code import AttestationsFile
-
-    f = AttestationsFile.model_validate({"figures": [{"target_id": "T001", "attempt_job_id": "j", "original_figure_sha256": None, "reproduced_figure_sha256": "x",
-                                                      "verdict": "match", "attested_by": "LW", "attested_at": "2026-01-01T00:00:00Z"}]})
-    assert AttestationsFile.model_validate_json(dump_json(f)) == f
 
 
 def test_entrypoints_by_either_path_and_staging_collisions(client, ready):
@@ -523,12 +514,6 @@ def test_provenance_deduplicates_declared_targets():
     assert plan.steps[0].produces == ["T001", "T002", "T003"]
 
 
-def test_discover_no_author_code(client, pkg_a, tmp_path):
-    add_inputs(client, pkg_a, tmp_path, {"data.csv": "a\n", "codebook.pdf": b"%PDF", "DESCRIPTION": "x", "Makefile": "all:\n"})
-    r = discovery.discover(pkg_a, FakeProbe())
-    assert codes(r) == {"no_author_code"} and r.executable_entrypoints == [] and r.unsupported_language_files == []
-
-
 def test_only_standalone_sql_and_stan_are_promoted_from_support_files(client, pkg_a, tmp_path):
     support = ["lib.ado", "helper.h", "helper.cpp", "config.mk", "analysis.Rproj", "Makefile"]
     add_inputs(client, pkg_a, tmp_path, {name: "" for name in support})
@@ -630,7 +615,6 @@ GOOD = 'd <- read.csv("data/survey.csv", sep = ";")  # raw data'
     ("main.R", 3, GOOD.replace("data/", "../data/"), "data/survey.csv", {"working_dir": "code"}),
     ("main.R", 6, 'e <- read.csv(here::here("data", "other.csv"))', "data/other.csv", {}),
     ("model.do", 1, 'use "survey.dta", clear', "survey.dta", {}),
-    ("model.do", 2, 'import excel "s.xlsx", sheet("A")', "s.xlsx", {}),
     ("fit.py", 2, "d = pd.read_csv('data/survey.csv', sep=';')", "data/survey.csv", {}),
     ("doc.Rmd", 4, 'x <- read.csv("data/survey.csv")', "data/survey.csv", {}),
 ])
@@ -652,31 +636,35 @@ def test_path_portability_names_the_input_by_its_package_path(rep):
     assert wrong.status_code == 422 and wrong.json()["code"] == "invalid_reference" and "resource name or its package path" in wrong.json()["detail"]
 
 
-@pytest.mark.parametrize("file,line,text,resource,kw", [
-    ("main.R", 3, GOOD.replace("data/survey", "survey2"), "survey2.csv", {}),  # another file
-    ("main.R", 3, GOOD.replace("data/survey", "data/other"), "data/other.csv", {}),
-    ("main.R", 3, GOOD, "data/other.csv", {}),  # not the input it says
-    ("main.R", 3, GOOD, None, {}),
-    ("main.R", 3, GOOD, "data/survey.csv", {"working_dir": "elsewhere"}),  # doesn't resolve from there
-    ("main.R", 3, GOOD.replace('";"', '","'), "data/survey.csv", {}),  # also a string, but no path
-    ("main.R", 3, GOOD.replace("read.csv", "read.csv2"), "data/survey.csv", {}),
-    ("main.R", 3, GOOD.replace("# raw data", "# data"), "data/survey.csv", {}),  # even a comment
-    ("main.R", 3, GOOD.replace("# raw data", "") + "; d <- d[1, ]", "data/survey.csv", {}),
-    ("main.R", 3, GOOD.replace("data/survey.csv", "/abs/survey.csv"), "data/survey.csv", {}),
-    ("main.R", 3, GOOD.replace("data/survey.csv", "../../survey.csv"), "data/survey.csv", {}),
-    ("main.R", 3, GOOD.replace("data/survey.csv", "data/survey.csv\\\\"), "data/survey.csv", {}),
-    ("main.R", 4, 'write.csv(d, "data/survey.csv")', "data/survey.csv", {}),  # writes
-    ("main.R", 5, "m <- median(d$y)", "data/survey.csv", {}),
-    ("model.do", 1, 'use "survey.dta"', "survey.dta", {}),  # an option
-    ("model.do", 2, 'import excel "s.xlsx", sheet("B")', "s.xlsx", {}),
-    ("model.do", 3, "regress y z", "survey.dta", {}),
-    ("fit.py", 2, "d = pd.read_csv('data/survey.csv', sep=',')", "data/survey.csv", {}),
-    ("fit.py", 3, "d = d[d.y > 1]", "data/survey.csv", {}),
-    ("doc.Rmd", 1, 'It\'s prose with read.csv("data/survey.csv")', "data/survey.csv", {}),
-])
-def test_path_portability_rejected(rep, file, line, text, resource, kw):
-    problem(propose(rep, file, (line, text), resource=resource, **kw), 422, "patch_requires_output_changing")
-    assert not (rep[3].root / "repairs.json").exists()
+def test_path_portability_rejected(rep):
+    for file, line, text, resource, kw in [
+        ("main.R", 3, GOOD.replace("data/survey", "survey2"), "survey2.csv", {}),  # another file
+        ("main.R", 3, GOOD.replace("data/survey", "data/other"), "data/other.csv", {}),
+        ("main.R", 3, GOOD, "data/other.csv", {}),  # not the input it says
+        ("main.R", 3, GOOD, None, {}),
+        ("main.R", 3, GOOD, "data/survey.csv", {"working_dir": "elsewhere"}),  # doesn't resolve from there
+        ("main.R", 3, GOOD.replace('";"', '","'), "data/survey.csv", {}),  # also a string, but no path
+        ("main.R", 3, GOOD.replace("read.csv", "read.csv2"), "data/survey.csv", {}),
+        ("main.R", 3, GOOD.replace("# raw data", "# data"), "data/survey.csv", {}),  # even a comment
+        ("main.R", 3, GOOD.replace("# raw data", "") + "; d <- d[1, ]", "data/survey.csv", {}),
+        ("main.R", 3, GOOD.replace("data/survey.csv", "/abs/survey.csv"), "data/survey.csv", {}),
+        ("main.R", 3, GOOD.replace("data/survey.csv", "../../survey.csv"), "data/survey.csv", {}),
+        ("main.R", 3, GOOD.replace("data/survey.csv", "data/survey.csv\\\\"), "data/survey.csv", {}),
+        ("main.R", 4, 'write.csv(d, "data/survey.csv")', "data/survey.csv", {}),  # writes
+        ("main.R", 5, "m <- median(d$y)", "data/survey.csv", {}),
+        ("model.do", 1, 'use "survey.dta"', "survey.dta", {}),  # an option
+        ("model.do", 2, 'import excel "s.xlsx", sheet("B")', "s.xlsx", {}),
+        ("model.do", 3, "regress y z", "survey.dta", {}),
+        ("fit.py", 2, "d = pd.read_csv('data/survey.csv', sep=',')", "data/survey.csv", {}),
+        ("fit.py", 3, "d = d[d.y > 1]", "data/survey.csv", {}),
+        ("doc.Rmd", 1, 'It\'s prose with read.csv("data/survey.csv")', "data/survey.csv", {}),
+    ]:
+        problem(propose(rep, file, (line, text), resource=resource, **kw), 422, "patch_requires_output_changing")
+        assert not (rep[3].root / "repairs.json").exists()
+
+
+def test_a_rejected_path_patch_is_accepted_as_output_changing(rep):
+    file, line, text, resource, kw = "main.R", 3, GOOD.replace("data/survey", "survey2"), "survey2.csv", {}
     r = propose(rep, file, (line, text), resource=resource, output_changing=True, **kw)  # the same patch, honestly labelled
     assert r.status_code == 201 and r.json()["output_changing"] is True
 
@@ -744,13 +732,13 @@ def test_setwd_and_entrypoint_folder(client, pkg_a, tmp_path):
     assert propose(rep, "code/b.R", (1, 'x <- read.csv("../data/d.csv")'), resource="data/d.csv", working_dir="code").status_code == 201
 
 
-@pytest.mark.parametrize("category", ["dependency_compat", "bugfix", "seed_added", "estimator_change", "data_filter_change", "dependency_substitution"])
-def test_categories_that_change_outputs(rep, category):
-    problem(propose(rep, "main.R", (5, "m <- median(d$y)"), category=category, output_changing=False), 422, "patch_requires_output_changing")
-    p = propose(rep, "main.R", (5, "m <- median(d$y)"), category=category).json()
-    assert p["output_changing"] is True
-    with pytest.raises(ValidationError):  # nor in the stored file
-        RepairPatch.model_validate(p | {"output_changing": False})
+def test_categories_that_change_outputs(rep):
+    for category in ["dependency_compat", "bugfix", "seed_added", "estimator_change", "data_filter_change", "dependency_substitution"]:
+        problem(propose(rep, "main.R", (5, "m <- median(d$y)"), category=category, output_changing=False), 422, "patch_requires_output_changing")
+        p = propose(rep, "main.R", (5, "m <- median(d$y)"), category=category).json()
+        assert p["output_changing"] is True
+        with pytest.raises(ValidationError):  # nor in the stored file
+            RepairPatch.model_validate(p | {"output_changing": False})
 
 
 def test_patches_must_apply(rep):

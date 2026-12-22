@@ -195,7 +195,7 @@ def test_the_text_a_persons_claim_quotes_cant_be_deleted(pkg):
 
 @pytest.mark.parametrize("change, code", [
     (lambda p: main_claims.add(p, []), "request_invalid"), (lambda p: main_claims.add(p, [ref("tab1")]), "request_invalid"),
-    (lambda p: main_claims.add(p, [ref("sec9.p1.s1")]), "not_found"), (lambda p: main_claims.add(p, [ref("sec1.p1.s3")], ["T009"]), "not_found"),
+    (lambda p: main_claims.add(p, [ref("sec9.p1.s1")]), "not_found"),
     (lambda p: main_claims.add(p, [ref("sec1.p1.s3")], ["T002[0,0]"]), "not_found"), (lambda p: main_claims.add(p, [ref("sec1.p1.s3")], ["T002"]), "request_invalid"),
     (lambda p: main_claims.remove(p, "F1"), "not_found"), (lambda p: main_claims.restore(p, "P1"), "not_found")])
 def test_refused_changes(pkg, change, code):

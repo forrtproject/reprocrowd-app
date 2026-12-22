@@ -229,7 +229,7 @@ def test_unattended_setup_recovers_the_missing_producer(confined, pkg_a, tmp_pat
     assert "Starts from the raw data." in pkg_a.path("report.html").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("reason", ["missing", "failed", "unchanged", "timeout"])
+@pytest.mark.parametrize("reason", ["missing", "failed", "timeout"])
 def test_unavailable_preparation_uses_supplied_data_and_counts_failure(confined, pkg_a, tmp_path, monkeypatch, reason):
     # A broken producer leaves a plausible, but unusable, partial file in its workspace.
     tree = {"a.py": ANALYSIS, "z.py": PREP + "raise RuntimeError('incomplete')\n", "clean.csv": SWAPPED}

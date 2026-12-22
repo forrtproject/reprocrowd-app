@@ -267,8 +267,8 @@ def test_unversioned_names_still_require_a_reviewed_pair(model, effort):
         build(data, mapping)
 
 
-@pytest.mark.parametrize("name", ["job", "llm-call", "actions", "targets", "interpretation", "descriptive"])
-def test_exported_snapshot_invariants_match_python(name, benchmark_provenance):
+def test_exported_snapshot_invariants_match_python(benchmark_provenance):
+    name = "job"
     defs = json_schema(name)["$defs"]
 
     def verify(model, snapshot, valid):

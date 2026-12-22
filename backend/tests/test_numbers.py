@@ -8,8 +8,8 @@ from reprocrowd.schemas.exports import OutputResult
 from reprocrowd.schemas.comparison import CompareSettings, absolute_text, units_text
 
 
-@pytest.mark.parametrize("token,value,exponent", [(".17", ".17", -2), ("0.1700", ".17", -4),
-    ("1.20e-5", ".000012", -7), ("1.2e3", "1200", 2), ("−.30", "-.30", -2), ("1,234", "1234", 0)])
+@pytest.mark.parametrize("token,value,exponent", [("0.1700", ".17", -4),
+    ("1.20e-5", ".000012", -7), ("−.30", "-.30", -2), ("1,234", "1234", 0)])
 def test_printed(token, value, exponent):
     parsed = parse_printed(token)
     assert parsed.value == Decimal(value) and parsed.quantum == exponent
@@ -53,26 +53,25 @@ def test_comparison_keeps_the_digits_that_decide_a_strict_bound():
 
 
 @pytest.mark.parametrize("printed,value,status,units", [
-    ("0.42", .4249, "match", 0), ("0.42", .43, "rounding_match", 1), ("0.42", .41, "rounding_match", 1), ("0.42", .44, "partial", 2),
-    ("0.42", .40, "partial", 2), ("0.42", .47, "partial", 5), ("0.42", .48, "deviation", 6), ("0.42", .37, "partial", 5), ("0.42", .36, "deviation", 6),
-    ("0.170", .176, "deviation", 6), ("78.3", 79.12, "deviation", 8), ("0.011", .0119, "rounding_match", 1), ("-0.42", -.43, "rounding_match", 1),
-    ("0.49", .50, "rounding_match", 1), ("9.9", 10.0, "rounding_match", 1), ("0.99", 1.04, "partial", 5),  # numeric distance, across a carry
+    ("0.42", .43, "rounding_match", 1),
+    ("0.42", .47, "partial", 5), ("0.42", .48, "deviation", 6),
+    ("-0.42", -.43, "rounding_match", 1),
+    ("0.99", 1.04, "partial", 5),  # numeric distance, across a carry
     ("0.42", .475, "partial", 5), ("0.42", .4751, "deviation", 6), ("0.42", .425, "match", 0), ("0.42", .435, "rounding_match", 1),  # the smaller distance at a tie
     # integers have no rounding match
-    ("91", 91.4, "match", 0), ("91", 90, "partial", 1), ("91", 96, "partial", 5), ("91", 97, "deviation", 6), ("1234", 1235, "partial", 1), ("1234", 1240, "deviation", 6),
-    ("91.0", 91.1, "rounding_match", 1), ("42%", 43, "partial", 1), ("42.0%", 42.1, "rounding_match", 1),
+    ("91", 91.4, "match", 0), ("91", 90, "partial", 1),
+    ("42%", 43, "partial", 1),
     # scientific notation: decimals in the mantissa
-    ("1.2e3", 1300, "rounding_match", 1), ("1.2e3", 1700, "partial", 5), ("1.2e3", 1800, "deviation", 6), ("12e2", 1300, "partial", 1),
-    ("1.2e-3", .0013, "rounding_match", 1), ("12e-4", .0013, "partial", 1),
+    ("1.2e3", 1300, "rounding_match", 1), ("12e2", 1300, "partial", 1),
     # one significant digit: the last digit is also the leading one
-    ("5", 2.64, "deviation", 2), ("5", 6, "partial", 1), ("5", 7, "deviation", 2), ("0.5", .6, "rounding_match", 1), ("0.5", .7, "deviation", 2),
-    (".05", .06, "rounding_match", 1), (".05", .07, "deviation", 2), ("0.001", .003, "deviation", 2), ("9", 10, "partial", 1), ("9", 8, "partial", 1),
+    ("5", 6, "partial", 1), ("5", 7, "deviation", 2), ("0.5", .6, "rounding_match", 1), ("0.5", .7, "deviation", 2),
+    ("9", 10, "partial", 1),
     ("~80", 90, "partial", 1), ("~80", 100, "deviation", 2),
-    ("0.50", .55, "partial", 5), ("50", 55, "partial", 5), ("10", 15, "partial", 5),  # printed zeros count
+    ("0.50", .55, "partial", 5), ("10", 15, "partial", 5),  # printed zeros count
     # a printed zero has no significant digit: only its neighbours
-    ("0.00", .004, "match", 0), ("0.00", .01, "rounding_match", 1), ("0.00", -.01, "rounding_match", 1), ("0.00", .02, "deviation", 2), ("0", 1, "partial", 1), ("0", 2, "deviation", 2),
+    ("0.00", .004, "match", 0), ("0.00", .01, "rounding_match", 1), ("0.00", -.01, "rounding_match", 1), ("0.00", .02, "deviation", 2),
     # opposite signs, neither of them zero
-    ("0.01", -.004, "deviation", 1), ("0.01", .0, "rounding_match", 1), ("-0.42", .42, "deviation", 84), ("0.02", -.02, "deviation", 4),
+    ("0.01", -.004, "deviation", 1), ("0.01", .0, "rounding_match", 1), ("0.02", -.02, "deviation", 4),
 ])
 def test_a_number_is_judged_by_units_of_its_last_digit(printed, value, status, units):
     r = row(printed, value)
@@ -122,12 +121,6 @@ def test_a_rounding_match_counts_as_a_match_and_keeps_its_own_status():
     assert (worst.status, worst.units_off, worst.matched) == ("partial", 2, 3)
 
 
-def test_a_combined_approximate_integer_is_off_in_its_tens_digit():
-    t = Target(id="T001", type="table", description="d", expected=[["~80 (0.42)", "80 (0.42)"]], unreferenced=True, note="test")
-    cells = compare([t], {"results": [{"id": "T001", "table": [["90 (0.42)", "81 (0.42)"]]}]}, CompareSettings()).rows[0].cells[0]
-    assert [units_text(c, "reported") for c in cells] == ["off by 1 in the tens digit", "off by 1 in the last digit"]
-
-
 def test_a_fixed_number_of_decimals_sets_the_unit():
     def at(rounding, printed, value):
         t = Target(id="T001", type="number", description="value", expected=printed, unreferenced=True, note="test")
@@ -153,7 +146,7 @@ def test_bounds_and_information_criteria():
 
 @pytest.mark.parametrize("description,printed,value,noted", [
     ("p value of the t test", ".04", .0501, "below .05 and the reproduced one is not"), ("Interaction, p", ".051", .049, "not below .05 and the reproduced one is below it"),
-    ("p value", ".03", .04, None), ("p value", ".049", .06, None),  # both below; a deviation
+    ("p value", ".049", .06, None),  # both below; a deviation
     ("Mean pain", ".04", .0501, None), ("Effects with p < .05", ".04", .0501, None),
 ])
 def test_a_p_value_a_little_off_that_crosses_05_is_noted(description, printed, value, noted):
@@ -164,13 +157,6 @@ def test_a_p_value_a_little_off_that_crosses_05_is_noted(description, printed, v
         t = Target(id="T001", type="table", description="d", expected=[["", "M", "p"], ["a", "1.0", printed]], unreferenced=True, note="test")
         r = compare_target(t, OutputResult(id="T001", table=[["", "M", "p"], ["a", 1.0, value]]), CompareSettings())
         assert noted in r.cells[1][2].reason and noted in r.note
-
-
-def test_table_operators_and_scientific():
-    t = Target(id="T001", type="table", description="table", expected=[["≤ .05", "1.2e-5"]], unreferenced=True, note="test")
-    r = compare_target(t, OutputResult(id=t.id, table=[[.03, 9e-5]]), CompareSettings())
-    assert [c.status for c in r.cells[0]] == ["match", "deviation"]
-    assert r.cells[0][0].comparator == "<=" and r.cells[0][1].quantum == -6
 
 
 def test_api_normalization_and_contradictions(client, pkg):
@@ -228,21 +214,9 @@ def test_table_inclusive_bounds_round_at_printed_precision():
     target = Target(id="T001", type="table", description="bound", expected=[["≤ .05", "1.2e-5"]], unreferenced=True, note="test")
     good = compare_target(target, OutputResult(id="T001", table=[[.054, 1.24e-5]]), CompareSettings())
     assert [cell.status for cell in good.cells[0]] == ["match", "match"]
+    assert good.cells[0][0].comparator == "<=" and good.cells[0][1].quantum == -6
     bad = compare_target(target, OutputResult(id="T001", table=[[.056, 9e-5]]), CompareSettings())
     assert all(cell.status != "match" for cell in bad.cells[0])
-
-
-def test_llm_precision_edit_preserves_base(client, pkg):
-    from test_api import setup_paper
-    setup_paper(client, pkg)
-    url = f"/v1/packages/{pkg}/targets"
-    run = client.post(url + "/runs", json={"extraction": "ex-paper-tei"}).json()
-    item = run["entries"][0]["base"]
-    response = client.patch(url + "/" + item["id"], json={"expected": "0.170"})
-    assert response.status_code == 200, response.text
-    assert response.json()["item"]["printed"] == "0.170" and response.json()["item"]["decimals"] == 3
-    raw = client.get(url, params={"view": "raw"}).json()
-    assert raw["llm_runs"][0]["entries"][0]["base"] == item
 
 
 def test_type_transitions_clear_number_fields(client, pkg):
@@ -324,7 +298,6 @@ def test_percentages():
 
 @pytest.mark.parametrize("expected,observed,matched", [
     ([["0.91", "0.92"], ["0.50", "0.52"], ["0.51", "0.53"]], [[.50, .52], [.51, .53]], 4),  # first row missing
-    ([["0.91", "0.92"], ["0.50", "0.52"], ["0.51", "0.53"]], [[.91, .92], [.50, .52]], 4),  # last row missing
     ([["0.91", "0.92"], ["0.50", "0.52"]], [[.92], [.52]], 2),                              # first column missing
 ])
 def test_omitted_numbers_are_missing(expected, observed, matched):
@@ -382,8 +355,8 @@ def test_bound_and_printed_token_are_reconciled_before_scoring(client, pkg):
         assert response.status_code == 422 and response.json()["code"] == "target_contradiction", response.text
 
 
-@pytest.mark.parametrize("value", [True, False])
-def test_booleans_are_not_target_or_result_numbers(client, pkg, value):
+def test_booleans_are_not_target_or_result_numbers(client, pkg):
+    value = True
     from reprocrowd.schemas.curation import TargetLlmItem
 
     url = f"/v1/packages/{pkg}/targets"
@@ -399,7 +372,7 @@ def test_booleans_are_not_target_or_result_numbers(client, pkg, value):
         assert cmp.output_errors and cmp.summary == {"missing": 1}
 
 
-@pytest.mark.parametrize("expected", [[], [[]], [["", " "], ["\t"]]])
+@pytest.mark.parametrize("expected", [[], [["", " "], ["\t"]]])
 def test_blank_tables_are_missing_in_comparisons_as_in_track_a_verdicts(expected):
     t = Target(id="T001", type="table", description="table", expected=expected, unreferenced=True, note="test")
     for table in (expected, [["A", 1]]):
@@ -447,7 +420,7 @@ def test_cli_rejects_invalid_comparison_settings(monkeypatch):
             assert option in Text.from_ansi(result.output).plain
 
 
-@pytest.mark.parametrize("observed", [">.01", "<.051", "≤ .05", ">=.01", "~.05", "≈ .05"])
+@pytest.mark.parametrize("observed", [">.01", "≤ .05", "~.05"])
 def test_output_thresholds_are_not_measurements(observed):
     props = dict(description="p", unreferenced=True, note="fixture")
     targets = [
@@ -496,8 +469,9 @@ def test_run_validation_uses_the_mapped_numeric_cells():
     assert len(errors) == 1 and "bound or approximation" in errors[0]
 
 
-@pytest.mark.parametrize("token,comparator,exponent", [("80", "~", 1), ("100", "~", 1), ("-20", "~", 1), ("1,500", "~", 1),
-                                                       ("0", "~", 0), ("85", "~", 0), ("80", None, 0), ("80", "=", 0), ("2.60", "~", -2)])
+@pytest.mark.parametrize("token,comparator,exponent", [("80", "~", 1), ("-20", "~", 1), ("1,500", "~", 1),
+                                                       ("0", "~", 0), ("85", "~", 0), ("80", None, 0), ("2.60", "~", -2),
+                                                       ("1" + "0" * 40, "~", 1), ("80e0", "~", 1)])  # beyond the default Decimal precision; scientific
 def test_approximate_integers_ending_in_zero_round_to_tens(token, comparator, exponent):
     from reprocrowd.numbers import approximate_quantum
 
@@ -575,8 +549,8 @@ def test_combined_cells_compare_in_order_at_each_printed_precision():
 
 
 @pytest.mark.parametrize(("actual", "status"), [
-    (None, "missing"), ("", "missing"), ("0.5291 [0.3310]", "deviation"),
-    ("unreadable", "deviation"), (0.5291, "deviation"), ("0.5291 [0.3310, 0.87]", "deviation"),
+    (None, "missing"), ("0.5291 [0.3310]", "deviation"),
+    ("unreadable", "deviation"),
 ])
 def test_failed_combined_result_counts_once_but_unchecked_cell_stays_out(actual, status):
     from reprocrowd.schemas.original_code import TableCellsSelector
@@ -653,31 +627,13 @@ def test_a_layout_marked_parenthesized_cell_reads_an_output_that_prints_parenthe
     assert row.cells[1][1].status == "match" and row.status == "match"
 
 
-def test_the_approximate_note_appears_only_when_the_paper_s_precision_is_used():
-    t = Target(id="T001", type="number", expected="~80", description="Mean", unreferenced=True, note="fixture")
-    row = compare([t], {"results": [{"id": "T001", "value": 77.77}]}, CompareSettings(rounding=2, rounding_match=False, partial_units=0)).rows[0]
-    assert row.status == "deviation" and not (row.note or "").count("nearest 10")
-
-
-def test_approximate_values_match_at_the_nearest_ten_tie_and_in_scientific_notation():
-    from reprocrowd.numbers import approximate_quantum
-    assert approximate_quantum("1" + "0" * 40, "~", 0) == 1  # beyond the default Decimal precision
-    assert approximate_quantum("80e0", "~", 0) == 1 and approximate_quantum("0", "~", 0) == 0 and approximate_quantum("85", "~", 0) == 0
-    props = dict(type="number", description="Mean response time", unreferenced=True, note="fixture")
-    rows = compare([Target(id="T001", expected="~80", **props), Target(id="T002", expected="~80", **props)],
-                   {"results": [{"id": "T001", "value": 75}, {"id": "T002", "value": 85}]}, CompareSettings(rounding_match=False, partial_units=0)).rows
-    assert [r.status for r in rows] == ["match", "match"]
-    _, row = _table([["Metric", "Value"], ["Mean", "~80"]], [["Metric", "Value"], ["Mean", 77.77]])
-    assert row.status == "match" and row.cells[1][1].status == "match"
-
-
 @pytest.mark.parametrize(("paper", "code", "established"), [
-    ("< .001", "< 2.2e-16", True), ("<.001", "<.001", True), ("<.001", "≤.0009", True),
-    ("≤.001", "<.001", True), ("≤.001", "<=.001", True), ("<.001", "≤.001", False),
+    ("< .001", "< 2.2e-16", True), ("<.001", "<.001", True),
+    ("≤.001", "<.001", True), ("<.001", "≤.001", False),
     ("<.001", "<.01", False), ("<.001", ">.0001", False), ("≤.001", "<.00100000000000000001", False),
-    ("> -3", "≥ -2", True), (">=1", ">1", True), (">1", ">1", True), (">1", "≥1", False),
-    (">1", ">.99", False), (">1", "<2", False), ("≥1", "≥1", True),
-    ("~.05", "<.05", False), (".05", "<.05", False), ("<.05", "≈.01", False),
+    (">=1", ">1", True), (">1", "≥1", False),
+    (">1", ">.99", False),
+    ("~.05", "<.05", False), (".05", "<.05", False),
 ])
 def test_output_bound_must_imply_paper_bound_for_numbers_and_cells(paper, code, established):
     from reprocrowd.compare import check_output

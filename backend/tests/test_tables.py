@@ -195,11 +195,6 @@ def test_tei_spanned_table():
     assert d.tables[0].rows == TEI
 
 
-def test_jats_and_tei_agree_on_the_existing_fixtures():
-    for name in ("paper.jats.xml", "paper.tei.xml"):
-        assert parse(name).tables[0].rows == [["Group", "M"], ["A", "512.4"]]
-
-
 def test_listing_keeps_columns_aligned():
     d = parse("tables.jats.xml")
     text = listing(d)

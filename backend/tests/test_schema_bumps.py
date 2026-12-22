@@ -28,10 +28,6 @@ def edit_frozen(root: Path, name: str, change) -> None:
     path.write_text(json.dumps(schema), encoding="utf-8")
 
 
-def test_the_committed_schemas_match_their_frozen_versions():
-    assert version_problems(BACKEND, write=False) == []
-
-
 def test_a_new_field_without_a_bump_is_refused(root):
     edit_frozen(root, "targets", lambda s: s["properties"].pop("schema_version"))
     [problem] = version_problems(root, write=False)

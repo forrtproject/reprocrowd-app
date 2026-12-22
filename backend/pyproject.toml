@@ -40,6 +40,7 @@ reprocrowd-schemas = "reprocrowd.schemas.export:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+tmp_path_retention_policy = "failed"  # a full run leaves over 200,000 files, which a later run would delete before it ends
 
 [build-system]
 requires = ["uv_build>=0.12.7,<0.13.0"]
