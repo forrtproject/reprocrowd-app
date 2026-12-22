@@ -103,7 +103,9 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 <dt>Evidence</dt><dd><a href="evidence/execution.json">Machine-readable evidence</a> · {% if evidence.log_path %}<a href="evidence/run.log">Run log{% if evidence.log_truncated %} (tail only){% endif %}</a>{% else %}Run log unavailable{% endif %}<div class="sub">Process evidence does not independently verify the scientific method or each result.</div></dd>
 </dl></section>
 
+{% macro assumption(a) %}{{ a.text or "(no text)" }} <span class="where"><code>{{ a.path }}</code> line {{ a.line }}</span>{% endmacro %}
 <section id="plan" class="appendix"><h2>{{ rm.num(ns) }}Analysis plan</h2>
+{% if open_settings and open_settings.search %}<p class="prose src-note">{% if open_settings.settings %}A model ({{ open_settings.search.model }}) read the paper without its results and listed the decisions in each step. “Unspecified” marks one that the paper leaves open, “assumed” one that a person, the data or the coding agent settled.{% else %}A model ({{ open_settings.search.model }}) looked for decisions that the paper leaves open and found none.{% endif %} This is advice: it can miss decisions, and no result above depends on it.{% if open_settings.stale %} The plan has changed since the search.{% endif %}</p>{% endif %}
 {% set loads = plan.steps|selectattr("kind", "equalto", "load")|rejectattr("refs")|rejectattr("note")|list %}
 {% set bulk = loads|length > 5 %}{% set load_ids = loads|map(attribute="id")|list %}
 {% if bulk %}<div class="group"><h4>{{ loads|length }} load steps</h4><p class="ids">{{ (loads|map(attribute="id")|id_ranges)|join(", ") }}</p>
@@ -114,8 +116,18 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% for s in plan.steps if not (bulk and s.id in load_ids) %}<div class="ep" id="step-{{ s.id }}"><h4>{{ s.id }} · {{ s.summary }}</h4>
 <p>{{ s.kind }}{% if s.depends_on %} · depends on {{ s.depends_on|join(", ") }}{% endif %}{% if s.produces %} · produces {{ rm.trunc((s.produces|id_ranges)|join(", "), 160) }}{% endif %}{% if s.refs %} · source {% for ref in s.refs %}{{ rm.passage_link(ref) }}{{ ", " if not loop.last }}{% endfor %}{% endif %}</p>
 {% if s.inputs %}<p>Inputs: <code>{{ s.inputs|join(", ") }}</code></p>{% endif %}
-{% if s.note %}<p>Note: {{ s.note }}</p>{% endif %}</div>
-{% endfor %}{% if not plan.steps %}<p>No steps.</p>{% endif %}
+{% if s.note %}<p>Note: {{ s.note }}</p>{% endif %}
+{% set here = open_settings.settings|rejectattr("label", "equalto", "unambiguous")|selectattr("actions.0", "equalto", s.id)|list if open_settings else [] %}
+{% if here %}<ul class="settings">
+{% for x in here %}<li><b class="set-{{ x.label }}">{{ x.label|capitalize }}</b> {{ x.question }}{% if x.actions|length > 1 %} <span class="where">(also {{ x.actions[1:]|join(", ") }})</span>{% endif %}
+{% if x.label == "assumed" %}<div class="sub">{{ {"person": "Chosen by a person", "data": "Taken from the data", "agent": "Chosen by the coding agent"}[x.chosen_by] }}: {% if x.chosen_by == "agent" %}{% for a in x.assumptions %}{{ assumption(a) }}{{ "; " if not loop.last }}{% endfor %}{% else %}{{ x.value }}{% endif %}</div>{% endif %}
+{% if x.detail %}<div class="sub">{{ x.detail }}</div>{% endif %}
+{% if x.options and x.label == "unspecified" %}<div class="sub">Options: {{ x.options|join("; ") }}</div>{% endif %}</li>
+{% endfor %}</ul>{% endif %}</div>
+{% endfor %}{% if open_settings and open_settings.unpredicted %}<div class="ep"><h4>{{ "Other assumptions" if open_settings.settings else "Assumptions" }} in the code</h4><ul class="settings">
+{% for a in open_settings.unpredicted %}<li>{% if a.action %}<b>{{ a.action }}</b> {% endif %}{{ assumption(a) }}</li>
+{% endfor %}</ul></div>{% endif %}
+{% if not plan.steps %}<p>No steps.</p>{% endif %}
 </section>
 {% endif %}
 
