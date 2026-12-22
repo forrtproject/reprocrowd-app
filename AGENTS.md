@@ -76,7 +76,7 @@ This project is in **alpha**. Fix awkward names, schemas, stored IDs, API shapes
 
 Install checkout dependencies once with `npm ci` (in `desktop/`) and `uv sync --project backend --locked` (at the repository root). Run `npm` commands in `desktop/` and `uv` commands at the root.
 
-Run `npm run typecheck` locally before opening a PR, and these offline checks before committing:
+Run these offline checks before committing (`npm run build` includes the typecheck):
 
 ```sh
 npm run test:contracts
@@ -85,7 +85,7 @@ uv run --project backend reprocrowd-schemas check backend
 uv run --project backend pytest backend/tests -q -n auto --dist worksteal
 ```
 
-The full backend suite needs `python3` on PATH. **Live checks** require explicit authorisation: see [`docs/testing.md`](docs/testing.md#additional-targeted-checks).
+The full backend suite takes several minutes and needs `python3` on PATH. Run it in the background, and don't switch branches in a worktree while it or another agent is running there. A change only to documentation that CI [runs no checks for](docs/testing.md#what-ci-runs) doesn't need these checks. **Live checks** require explicit authorisation: see [`docs/testing.md`](docs/testing.md#additional-targeted-checks).
 
 ## Pull request expectations
 
@@ -94,4 +94,15 @@ The full backend suite needs `python3` on PATH. **Live checks** require explicit
 - Commit only source, docs, tests, and regenerated schema contracts (`backend/schemas/`). Keep local schema documentation and build outputs out of Git.
 - Describe **what was tested** and **what could not be tested locally** (such as other OSes, installers, or live LLM providers).
 - Add the **`build-all`** label on PRs that touch packaging, `desktop/package.json`/lock files, `desktop/src/main/`, `desktop/scripts/`, or backend dependencies so CI builds and smoke-tests Windows, macOS, and Linux installers before merge.
-- Merge when `ci-pass` succeeds.
+
+## Merging
+
+GitHub blocks neither failing checks nor open review threads, so check both yourself.
+
+- **Merge only your own PRs**, unless told otherwise, once `ci-pass` has succeeded on the latest commit. Use a merge commit, so that atomic commits survive.
+- **Resolve every review thread first.** Cubic's check can pass with findings open, so list what is open (`NNN` is the PR; add paging above 100 threads):
+  ```sh
+  gh api graphql -f query='{repository(owner:"forrtproject",name:"reprocrowd-app"){pullRequest(number:NNN){reviewThreads(first:100){nodes{id isResolved path}}}}}' --jq '.data.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)'
+  ```
+  Fix real problems, reply with the reason where you disagree, then resolve.
+- **A neutral Cubic check means that the review was cancelled**, for example by a force-push. If no new review starts, comment `@cubic-dev-ai review`.

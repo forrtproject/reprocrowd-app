@@ -13,6 +13,16 @@ For changes in `backend/`. The [root guide](../AGENTS.md) applies too. Paths and
 | `backend/docs/schemas.md`, `backend/docs/openapi.json` | **No** (gitignored) | Generate the Markdown reference and OpenAPI snapshot locally with `uv run --project backend reprocrowd-schemas docs backend` |
 | `desktop/build/`, `desktop/dist/`, `test-output/` (also under `desktop/`) | **No** (gitignored) — never commit | Rebuilt locally via `npm run build`, `npm run bundle-backend`, `npm run dist`, or test runs |
 
+## Changes that reach further than they look
+
+- **A new kind of model call:** record it under an existing `LlmCall.task` with a recipe of its own, as `passages.py` does. A new task raises the call record's schema version, which makes existing packages read-only at best.
+- **Files in a package's `jobs/`:** a `.json` directly in it is read as a job record (only `automation.json` is exempt). Put other state in a subfolder.
+- **The automation state's version** (`schemas/automation.py`) is also in `test_computational_automation.py`, `test_package_versions.py` (which needs a newer one) and `AutomationState` in `desktop/src/renderer/types.ts`.
+- **The comparison policy or its result statuses** reach the schema and its old-version reader, verdict, report, revision and interpretation code, the desktop app, `docs/contracts.md` and these:
+  - If older clients would go wrong, raise `API_VERSION` (`reprocrowd/__init__.py`) and `BACKEND_API` (`desktop/src/main/compat.ts`) together.
+  - The bundled example has no regeneration command. Follow ["Schema kinds and versions"](../docs/contracts.md#schema-kinds-and-versions): run it again through the backend and raise `revision` in its `example.json`.
+  - `pilot_copy.py` has a copy in forrtproject/reprocrowd-pilots. If you can't merge there, open the PR and tell your human operator that it is waiting.
+
 ## Supported Python versions
 
 The backend follows [SPEC 0](https://scientific-python.org/specs/spec-0000/): it supports the Python versions released in the last three years, as the scientific Python libraries its users run alongside it do. Today that means Python 3.13 and later (`requires-python` in `backend/pyproject.toml`). The floor moves to 3.14 in October 2027.
