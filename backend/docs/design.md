@@ -185,10 +185,10 @@ clients) works without special cases.
 | `GET …/jobs/{j}/events` | `?after=N`; `Accept: text/event-stream`, `Last-Event-ID` | events (JSON) or live SSE ending with `end` | |
 | `DELETE …/jobs/{j}` | | 202, cancels | `job_finished`, `job_elsewhere` |
 | `POST …/jobs` | `{type:"run"}` | 202 job; result: results file present, output errors/warnings, commit | `script_missing`, `job_running` |
-| `GET …/comparison` | `?rounding=reported\|N&threshold=P` | per-target status, deviation, table cells; summary | `script_missing`, `results_missing` |
+| `GET …/comparison` | `?rounding=reported\|N&partial_units=K` | per-target status, errors, table cells; summary | `script_missing`, `results_missing` |
 | `PUT …/figures/{target}` · `PUT …/figures` · `GET …/figures` · `GET …/figures/{target}` | `{pdf?, scale?}` | published image, crop or full page · per-target outcomes · the originals · the PNG | `not_a_figure_target`, `no_figure_reference`, `no_coordinates`, `pdf_unknown` |
 | `GET …/coordinates` | | what each full text locates, on which PDF | |
-| `PUT …/report` · `GET …/report` | `{rounding?, threshold?}` | 201/200 summary · the HTML | `script_missing`, `results_missing`, `job_running`, `report_missing` |
+| `PUT …/report` · `GET …/report` | `{rounding?, partial_units?}` | 201/200 summary · the HTML | `script_missing`, `results_missing`, `job_running`, `report_missing` |
 | `PUT …/archive` · `GET …/archive` | | 201/200 archive info · the ZIP | `package_invalid`, `report_missing`, `archive_missing` |
 | `GET /v1/database` · `GET /v1/database/packages?doi=` | | status · packages for a DOI | `database_not_configured`, `database_unreachable` |
 | `POST …/submissions` | `{note?, database_token?}` | 201 submission (`finish_url` to confirm in the browser; published at once with a token) | `no_doi`, `run_not_succeeded`, `archive_missing`, `archive_stale`, `duplicate_submission`, `submission_rejected`, `database_token_invalid`, `database_forbidden`, … |
@@ -454,9 +454,10 @@ ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 
 - The run removes the old `outputs/results.json` before execution. Git history can recover an older file only if a commit actually captured it.
 - The app registers outputs and checks each run’s `outputs/results.json` against `results_schema.json` before judging repeatability. Format errors and coverage warnings are separate. A recreation script cannot set its own precision interval.
-- `GET …/comparison?rounding=reported|N&threshold=P` compares outputs with targets (ported from the plugin):
-  numbers rounded to the reported decimals (or N), comparators honoured, deviations up to P % "within
-  tolerance"; tables cell by cell (a reproduced table may omit the header row or label column); categorical
+- `GET …/comparison?rounding=reported|N&partial_units=K` compares outputs with targets (ported from the plugin):
+  numbers rounded to the reported decimals (or N), comparators honoured, numbers off by one in the last printed decimal
+  "rounding match" (counted as matches), others up to K units of the last digit off "partial" (one unit if a single
+  significant digit is printed; never a bound or the opposite sign); tables cell by cell (a reproduced table may omit the header row or label column); categorical
   by normalized text; figures "compare visually".
 
 > **Implemented in:** `run.py` (run job, `comparison`), `compare.py` (rules, `check_output`),
@@ -465,7 +466,7 @@ ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 
 ## Report, provenance and archive
 
-`PUT …/report {rounding, threshold}` writes `report.html` and `comparison.json` (schema `comparison`). The
+`PUT …/report {rounding, partial_units}` writes `report.html` and `comparison.json` (schema `comparison`). The
 report (template `templates/_report.html.j2` with `_report_original_code.html.j2`,
 `_report_interpretation.html.j2`, `_report_descriptive.html.j2`, `_report_macros.j2` and the inline stylesheet `_report.css`; autoescaped)
 opens with a badge summary and a link to **What was not checked**. The optional interpretation follows

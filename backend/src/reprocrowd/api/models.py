@@ -678,8 +678,9 @@ class SyncReport(BaseModel):
 
 
 class ReportResult(BaseModel):
-    matched: int = Field(description="targets with status match (same as summary.match)")
-    within: int = Field(description="targets within the exploratory tolerance (same as summary.within)")
+    matched: int = Field(description="targets that match, exactly or as a rounding match (summary.match + summary.rounding_match)")
+    rounding_match: int = Field(description="those of the matched targets that are off by 1 in the last decimal (same as summary.rounding_match)")
+    partial: int = Field(description="targets that are partial: at most `partial_units` units off in the last digit (same as summary.partial)")
     path: str
     comparison: str | None = Field(description="null: a blocked original-code package, which has no results to compare")
     summary: dict[str, int]

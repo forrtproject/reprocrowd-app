@@ -27,6 +27,12 @@ export interface UiState {
   collapsed: string[]; // LLM run groups collapsed in the tables ("targets:run1")
 }
 
+/** Units of the last digit up to which a number counts as partial: 0 to 9, 5 unless chosen. */
+export function partialUnits(v: unknown): number {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) ? Math.max(0, Math.min(9, Math.round(n))) : 5;
+}
+
 export function loadUiState(raw: any): UiState {
   const s = raw && typeof raw === "object" ? raw : {};
   return {
@@ -43,7 +49,7 @@ export function loadUiState(raw: any): UiState {
     allowExec: s.allowExec !== false,
     agentInstructions: String(s.agentInstructions ?? ""),
     template: String(s.template ?? ""),
-    compare: { rounding: s.compare?.rounding === "reported" || Number.isInteger(s.compare?.rounding) ? s.compare.rounding : "reported", threshold: Number(s.compare?.threshold ?? 5) || 5 },
+    compare: { rounding: s.compare?.rounding === "reported" || Number.isInteger(s.compare?.rounding) ? s.compare.rounding : "reported", partial_units: partialUnits(s.compare?.partial_units) },
     figureHeight: Math.max(FIGURE_HEIGHT.min, Math.min(FIGURE_HEIGHT.max, Number(s.figureHeight) || FIGURE_HEIGHT.default)),
     collapsed: Array.isArray(s.collapsed) ? s.collapsed.map(String) : [],
   };

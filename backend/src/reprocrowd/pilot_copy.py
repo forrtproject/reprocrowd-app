@@ -206,8 +206,14 @@ def _comparison_line(s: dict[str, Any]) -> str:
         return "no results to compare automatically (figures need visual comparison)"
     rounding = s.get("rounding", "reported")
     how = "numbers at printed precision" if rounding == "reported" else f"numbers rounded to {rounding} decimals"
-    return (f"{s['match']} of {s['numeric']} match ({how}; text ignoring case and extra whitespace); {s['within']} more within "
-            f"{s['threshold']:g}% (exploratory)")
+    return (f"{s['match']} of {s['numeric']} match ({how}; text ignoring case and extra whitespace); "
+            + (f"{s['rounding_match']} of them off by 1 in the last decimal; " if s.get("rounding_match") else "")
+            + f"{_close(s)}" + ("" if "within" in s else f" (at most {s['partial_units']} units off in the last digit, or 1 if only one significant digit is printed)"))
+
+
+def _close(s: dict[str, Any]) -> str:
+    """Numbers that came close: since reprocrowd-compare/12 a few units off in the last digit, before that within a relative tolerance."""
+    return f"{s['within']} more within {s['threshold']:g}% (exploratory)" if "within" in s else f"{s['partial']} more partial"
 
 
 class Refused(Exception):
@@ -435,7 +441,8 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
     s, st, rows, files = cmp.get("summary"), cmp.get("settings") or {}, cmp.get("rows"), lic.get("files")
     rounding = st.get("rounding", "reported") if isinstance(st, dict) else None
     ok = (isinstance(s, dict) and all(type(v) is int for v in s.values()) and isinstance(rows, list) and all(isinstance(r, dict) for r in rows)
-          and isinstance(st, dict) and type(st.get("threshold", 0)) in (int, float) and (rounding == "reported" or type(rounding) is int)
+          and isinstance(st, dict) and type(st.get("threshold", 0)) in (int, float)
+          and ("threshold" in st or not st or type(st.get("partial_units")) is int and 0 <= st["partial_units"] <= 9) and (rounding == "reported" or type(rounding) is int)
           and (cmp.get("policy") is None or bool(POLICY_RE.match(str(cmp["policy"]))))
           and lic.get("policy") == "reprocrowd-licensing/1" and isinstance(files, list) and all(isinstance(f, dict) for f in files))
     if not ok:
@@ -447,8 +454,10 @@ def _from_zip(zipped: bytes) -> tuple[dict[str, Any], str]:
     if not set(code) <= CODE_LICENCES or wrong or unlisted:
         raise Refused("`licenses.json` doesn't follow policy `reprocrowd-licensing/1` or doesn't list every file "
                       f"({', '.join(f'`{p}`' for p in sorted(wrong + list(unlisted))[:5]) or 'code licence'})")
-    summary = {"match": s.get("match", 0), "within": s.get("within", 0), "numeric": sum(r.get("type") != "figure" for r in rows),
-               "threshold": st.get("threshold", 0), "rounding": rounding, "policy": cmp.get("policy")}
+    close = ({"within": s.get("within", 0), "threshold": st["threshold"]} if "threshold" in st  # up to reprocrowd-compare/11
+             else {"rounding_match": s.get("rounding_match", 0), "partial": s.get("partial", 0), "partial_units": st.get("partial_units", 0)})
+    summary = {"match": s.get("match", 0) + s.get("rounding_match", 0), "numeric": sum(r.get("type") != "figure" for r in rows), **close,
+               "rounding": rounding, "policy": cmp.get("policy")}
     if verdict is not None:
         summary |= {"track": "original_code", "verdict": verdict}
     else:  # any other track counts as not recorded
@@ -664,8 +673,8 @@ def _update_runs(api: Api, repo: str, number: int, rid: str) -> None:
     if runs:
         latest = runs[0]
         lines += [f"### Latest run: v{latest['version']} ({latest['date']})", "", _summary_text(latest), "",
-                  "### All runs", "", "| Run | Date | Exact | Within | Release |", "|---|---|---:|---:|---|"]
-        lines += [f"| v{r['version']} | {r['date']} | {r['match']}/{r['numeric']} | {r['within']} | [{r['tag']}]({r['url']}) |" for r in runs[:100]]
+                  "### All runs", "", "| Run | Date | Match | Close | Release |", "|---|---|---:|---:|---|"]
+        lines += [f"| v{r['version']} | {r['date']} | {r['match']}/{r['numeric']} | {_close(r)} | [{r['tag']}]({r['url']}) |" for r in runs[:100]]
     lines.append(RUNS_END)
     old = issue.get("body") or ""
     section = "\n".join(lines)

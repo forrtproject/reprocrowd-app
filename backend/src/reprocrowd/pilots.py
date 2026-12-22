@@ -55,6 +55,7 @@ from .package import Package, sha256_file
 from .pilot_copy import ACTION_LOGIN, MAX_RUN, disclaimer, doi_tag, doi_url, RUNS_END, RUNS_START, files_mark, issue_mark, refused_mark, release_mark, run_mark, summary_line
 from .report import archive_path
 from .schemas.common import now
+from .schemas.comparison import matched_count
 from .schemas.manifest import GithubPilot, PilotAsset
 from .schemas.original_code import VerdictReview
 from .zenodo import GROUPS, _publication_zip, contents, exclusions
@@ -343,10 +344,10 @@ def _archived_licences(path: Path | None) -> dict[str, Any]:
 
 def _summary(plan: Plan) -> dict[str, Any]:
     cmp, v = plan.p.cmp, plan.p.verdict
-    s = {"run_key": plan.run_key, "match": 0, "within": 0, "numeric": 0, "threshold": 0, "rounding": "reported", "policy": None}
+    s = {"run_key": plan.run_key, "match": 0, "rounding_match": 0, "partial": 0, "numeric": 0, "partial_units": 0, "rounding": "reported", "policy": None}
     if cmp is not None:  # a blocked original-code package has none
-        s |= {"match": cmp.summary.get("match", 0), "within": cmp.summary.get("within", 0),
-              "numeric": sum(r.type != "figure" for r in cmp.rows), "threshold": cmp.settings.threshold,
+        s |= {"match": matched_count(cmp.summary), "rounding_match": cmp.summary.get("rounding_match", 0), "partial": cmp.summary.get("partial", 0),
+              "numeric": sum(r.type != "figure" for r in cmp.rows), "partial_units": cmp.settings.partial_units,
               "rounding": cmp.settings.rounding, "policy": cmp.policy}
     if v is not None:
         s |= {"track": v.track, "verdict": pilot_copy._verdict(v.model_dump(mode="json", exclude_none=True),

@@ -147,7 +147,7 @@ class ClaimAssessmentLlm(Model):
 
 
 class FalseAssuranceFlagLlm(Model):
-    """A numeric match or within-tolerance result that still carries a substantive unit, estimator, labeling, or scope caveat."""
+    """A numeric match or partial result that still carries a substantive unit, estimator, labeling, or scope caveat."""
 
     title: str = Field(min_length=1, max_length=240)
     target_ids: list[str] = Field(min_length=1, description="frozen target IDs affected (must match results_schema.json)")
@@ -186,8 +186,8 @@ class InterpretationLlmOutput(Model):
 
     overall_assessment: OverallAssessment
     executive_summary: str = Field(min_length=1, max_length=3000, description="2-6 sentence synthesis: what reproduced, what did not and why, and whether deviations alter the scientific conclusions")
-    claim_assessments: list[ClaimAssessmentLlm] = Field(default_factory=list, description="assessments of non-reproducible, deviating, within-tolerance, blocked, failed, or caveated claims")
-    false_assurance_flags: list[FalseAssuranceFlagLlm] = Field(default_factory=list, description="numeric matches or within-tolerance rows that hide unit, estimator, variable-swap, contrast-label, or scope caveats")
+    claim_assessments: list[ClaimAssessmentLlm] = Field(default_factory=list, description="assessments of non-reproducible, deviating, partial, blocked, failed, or caveated claims")
+    false_assurance_flags: list[FalseAssuranceFlagLlm] = Field(default_factory=list, description="numeric matches or partial rows that hide unit, estimator, variable-swap, contrast-label, or scope caveats")
     paper_error_candidates: list[PaperErrorCandidateLlm] = Field(default_factory=list, description="suspected reporting errors or internal inconsistencies in the paper itself (include only with strong concrete evidence)")
     scope_and_limitations: list[ScopeNoteLlm] = Field(default_factory=list, description="scope boundaries (e.g. recreation vs original code, supplied workbook vs external cohorts, repairs/ports, missing raw data, confinement/determinism caveats)")
 
@@ -244,7 +244,7 @@ class InterpretationBasis(Model):
     attestations_sha256: str | None = None
     run_job_id: str | None = None
     compare_rounding: Literal["reported"] | int | None = None
-    compare_threshold: float | None = None
+    compare_threshold: float | None = Field(default=None, description="the relative tolerance of a comparison recorded up to reprocrowd-compare/11; null since. comparison_content_sha256 covers all settings")
     context_sha256: str | None = Field(default=None, description="hash of the evidence sent to the model (paper excerpts, targets, comparison, "
                                        "verdict, execution evidence, scripts, plan, log): any change to it makes the interpretation stale")
     created_at: datetime

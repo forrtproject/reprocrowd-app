@@ -39,6 +39,7 @@ from .errors import ApiError, conflict, invalid, not_found
 from .package import MANIFEST, Package, sha256_file
 from .report import archive_path
 from .schemas.common import now
+from .schemas.comparison import matched_count, partial_rule, rounding_rule
 from .schemas.exports import ExcludedFiles
 from .schemas.manifest import PaperSharing, Resource, Submitter, ZenodoCreator, ZenodoDeposit
 from .schemas.original_code import RepairPatchRecord
@@ -429,9 +430,10 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         f"<p>A computational reproduction of {cite}{f' <a href=\"{escape(link)}\">{escape(link)}</a>' if link else ''}, {based}</p>",
         sharing_html(sharing),
         outcome,
-        f"<p><b>{'Exploratory comparison (separate from the verdict)' if v else 'Result'}:</b> {summary.get('match', 0)} of {total} match "
+        f"<p><b>{'Exploratory comparison (separate from the verdict)' if v else 'Result'}:</b> {matched_count(summary)} of {total} match "
         f"({'numbers at printed precision' if p.cmp.settings.rounding == 'reported' else f'numbers rounded to {p.cmp.settings.rounding} decimals'}; text ignoring case and extra whitespace); "
-        f"{summary.get('within', 0)} more within {p.cmp.settings.threshold}% (exploratory). "
+        + (f"{summary['rounding_match']} of them {rounding_rule(p.cmp.settings)}; " if summary.get("rounding_match") else "") +
+        f"{summary.get('partial', 0)} more partial ({partial_rule(p.cmp.settings)}). "
         f"Policy {p.cmp.policy}, rounding {p.cmp.rounding_mode}. "
         f"({', '.join(f'{escape(k)}: {v}' for k, v in summary.items())}).</p>" if total else "",
         f"<p><b>Master script:</b> {escape(p.template.label)} (<code>{escape(p.template.command)}</code>).</p>" if p.template else "",

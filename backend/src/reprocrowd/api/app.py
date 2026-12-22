@@ -1205,11 +1205,11 @@ def delete_automation(pkg: Pkg):
 @api.get("/packages/{pkg}/comparison", tags=["comparison"], response_model=Comparison, summary="Compare reproduced results with the targets",
          description="Reads `outputs/results.json` and compares it with the targets of `results_schema.json` (the ones the code "
                      "was written against). Numbers are rounded to the reported decimals (`rounding=reported`) or to a fixed "
-                     "number; a deviation up to `threshold` % counts as within tolerance; tables are compared cell by cell.",
+                     "number; one that then differs by 1 unit of its last decimal is a rounding match, which counts as a match, and any other that differs by at most `partial_units` units of the last digit is partial (by 1 if the paper prints a single significant digit); tables are compared cell by cell.",
          responses=errors("script_missing", "results_missing", "run_required", "job_running"))
 def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|[0-9]|10)$")] = "reported",
-                   threshold: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 5):
-    st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), threshold=threshold)
+                   partial_units: Annotated[int, Query(ge=0, le=9)] = 5):
+    st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), partial_units=partial_units)
     return run.comparison(pkg, st)
 
 

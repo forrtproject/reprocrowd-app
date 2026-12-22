@@ -9,9 +9,9 @@ from test_jobs import wait
 from test_run import REF, package_with_targets
 
 from reprocrowd import blinding, recreation, report
-from reprocrowd.attempts import record_revision
+from reprocrowd.attempts import _result_words, record_revision, summarize
 from reprocrowd.package import Registry
-from reprocrowd.schemas.attempts import AgentJob, Blinding, RevisionChange
+from reprocrowd.schemas.attempts import AgentJob, Attempt, AttemptBrief, AttemptOutcome, AttemptsFile, Blinding, RevisionChange
 from reprocrowd.schemas.common import now
 from reprocrowd.schemas.curation import Target
 
@@ -449,3 +449,22 @@ def test_a_cli_refused_inside_the_sandbox_is_refused_before_blinding(client, pkg
     monkeypatch.setattr("reprocrowd.codegen.blinding.prepare", prepare)
     problem(client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}), 409, "isolation_unavailable")
     assert not (attempts(client, pkg).get("record") or {}).get("attempts")
+
+
+def test_counts_recorded_under_the_earlier_rule_say_so():
+    brief = dict(number=2, kind="revision", blinding_status=None, run_status="succeeded", matched=26, partial=None, within=13, total=44, frozen=True, rationale=None)
+    assert _result_words(AttemptBrief.model_construct(**brief)) == "26 of 44 matched under the earlier comparison rule"
+    assert _result_words(AttemptBrief.model_construct(**brief | {"within": None})) == "26 of 44 matched"
+
+
+def test_a_target_that_matched_and_then_became_a_rounding_match_was_gained_when_it_first_matched():
+    def attempt(number, status):
+        outcome = AttemptOutcome(recorded_at=now(), reason="run", run_status="succeeded", targets=["T001"], statuses={"T001": status},
+                                 matched=status != "deviation", total=1)
+        return Attempt(number=number, kind="first" if number == 1 else "revision", opened_at=now(), frozen=True, blinding_status="not_blinded", outcome=outcome)
+
+    for statuses, change in ((["deviation", "match", "rounding_match"], ("gained", 2)), (["rounding_match", "partial", "deviation"], ("lost", 2)),
+                             (["match", "deviation", "rounding_match"], ("unchanged", None))):
+        f = AttemptsFile(recorded_from_start=True, attempts=[attempt(n, s) for n, s in enumerate(statuses, 1)])
+        [c] = summarize(None, f).changes
+        assert (c.change, c.changed_in) == change

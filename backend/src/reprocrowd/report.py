@@ -26,7 +26,7 @@ from . import data_sources, provenance
 from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
-from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison
+from .schemas.comparison import STATUS_LABEL, CompareSettings, Comparison, matched_count, partial_rule, rounding_rule, units_text
 from .compare import declared_intervals, table_cell_counts, cell_differences, unchecked_text
 from .schemas.curation import Ref
 from .schemas.descriptive import (
@@ -429,7 +429,7 @@ def _write_recreation(pkg: Package, st: CompareSettings, other: OtherTrack | Non
     numeric = [r for r in cmp.rows if r.type != "figure"]
     interp, interp_stale = _interpretation_context(pkg, cmp, None)
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
-                   reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
+                   numeric=len(numeric), verdict=None, original=None,
                    interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, other=other)
     with pkg.edit() as m:
         _put_report(pkg, m, html)
@@ -444,8 +444,8 @@ def _result(cmp: Comparison | None, numeric: list, *, interp: Interpretation | N
             desc: Descriptive | None = None, desc_stale: str | None = None) -> dict[str, Any]:
     summary = cmp.summary if cmp else {}
     return {"path": REPORT, "comparison": COMPARISON if cmp else None, "summary": summary, "table_cells": cmp.table_cells if cmp else None,
-            "matched": summary.get("match", 0),
-            "within": summary.get("within", 0), "reproduced": f"{summary.get('match', 0)}/{len(numeric)}",
+            "matched": matched_count(summary), "rounding_match": summary.get("rounding_match", 0),
+            "partial": summary.get("partial", 0), "reproduced": f"{matched_count(summary)}/{len(numeric)}",
             "interpretation": interpretation.FILE if interp is not None else None, "interpretation_stale": bool(interp_stale),
             "descriptive": descriptive.FILE if desc is not None else None, "descriptive_stale": bool(desc_stale)}
 
@@ -514,7 +514,7 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
     desc, desc_stale = _descriptive_context(pkg)
-    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                    verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                    descriptive_stale=desc_stale, other=other, validation=val, code_checks=code_checks)
     with pkg.edit() as m:
@@ -570,7 +570,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
             rows, original = _original_context(pkg, targets, spec, v)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, reproduced=0, numeric=len(numeric),
+            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                            verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                            descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
                            validation=_validation, code_checks=_code_checks)
@@ -583,7 +583,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             codegen = _codegen(pkg, execution)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
-                           reproduced=sum(r.status in ("match", "within") for r in numeric), numeric=len(numeric), verdict=None, original=None,
+                           numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None,
                            other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
                            validation=_validation, code_checks=_code_checks)
@@ -746,7 +746,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     return template_env().get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
-        generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
+        generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, units_text=units_text, rounding_rule=rounding_rule(st), partial_rule=partial_rule(st), n_match=matched_count(cmp.summary) if cmp else 0, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
         plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
         data_start=data_sources.statement(pkg, execution, spec, tpl.master if tpl else None, {t.id for t in targets}),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),

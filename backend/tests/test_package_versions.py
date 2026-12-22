@@ -16,6 +16,7 @@ from jsonschema import Draft202012Validator
 from reprocrowd import __version__, cli, versions
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Package, sha256_file
+from reprocrowd.schemas.comparison import CURRENT_POLICY
 from reprocrowd.schemas.curation import TargetsFile
 from reprocrowd.schemas import SCHEMAS, json_schema_text
 from reprocrowd.schemas.export import FROZEN
@@ -756,7 +757,7 @@ def test_historical_report_artifacts_open_unchanged(client, tmp_path, name, vers
     assert before == _snapshot(root)
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2"])
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3"])
 def test_old_comparisons_open_read_only_and_keep_the_recorded_result(tmp_path, version):
     root = _with_current_curation(shutil.copytree(VERSIONS / "datapackage-1.0", tmp_path / "old"))
     _set(root / "datapackage.json", lambda d: d["reprocrowd"].update(version="1.1"))
@@ -772,7 +773,7 @@ def test_old_comparisons_open_read_only_and_keep_the_recorded_result(tmp_path, v
     before = _snapshot(root)
     assert versions.check(root).access == "read_only"
     shown = versions.read("comparison", json.loads((root / sample.name).read_bytes()))
-    assert shown.schema_version == "1.3"
+    assert shown.schema_version == version and shown.policy == json.loads(sample.read_bytes()).get("policy") != CURRENT_POLICY
     recorded, = json.loads(sample.read_bytes())["rows"]
     row, = shown.rows
     assert row.model_dump(mode="json", include=set(recorded)) == recorded

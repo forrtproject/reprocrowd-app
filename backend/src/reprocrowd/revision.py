@@ -14,11 +14,11 @@ from .errors import ApiError, conflict
 from .package import Package, atomic_write
 from .schemas.attempts import AgentJob, Blinding, RevisionChange
 from .schemas.common import Model
-from .schemas.comparison import Comparison
+from .schemas.comparison import MATCHING, Comparison
 from .schemas.jobs import Job
 
 MARKER = "# RC_REVISION: "
-REVIEW_STATUSES = frozenset({"within", "deviation", "missing", "unparsable"})
+REVIEW_STATUSES = frozenset({"partial", "deviation", "missing", "unparsable"})
 
 
 class Refused(ValueError):
@@ -171,7 +171,7 @@ def apply(pkg: Package, stage: staging.Stage, tpl: scripts.Template, job: Job, r
             atomic_write(master, script.encode())
         added.extend((Counter(new) - Counter(old)).elements())
 
-    matched = {row.target for row in comparison.rows if row.status == "match"} if comparison else set()
+    matched = {row.target for row in comparison.rows if row.status in MATCHING} if comparison else set()
     declared = {target for change in proposal.changes for target in change.targets}
     warning = _check_literals(blinding.withheld_values(run.frozen_targets(pkg)), "\n".join(added), matched - declared)
     rationale = f"{proposal.rationale} {warning}" if warning else proposal.rationale

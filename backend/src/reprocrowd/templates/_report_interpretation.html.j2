@@ -38,7 +38,7 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 
 {% if I.false_assurance_flags %}
 <h3 id="interp-flags">Matches that need caution <span class="count">({{ I.false_assurance_flags|length }})</span></h3>
-<p class="intro">Results the deterministic check counts as matching or within tolerance, where the agreement may be misleading.</p>
+<p class="intro">Results the deterministic check counts as matching or partial, where the agreement may be misleading.</p>
 {% for item in I.false_assurance_flags %}<article class="finding">
 <h4>{{ item.title }}</h4>
 <div class="meta">{{ impact(item.impact) }}<span>{{ interp_labels.false_assurance[item.issue_type] }}</span></div>

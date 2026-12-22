@@ -28,7 +28,7 @@ def test_computational_shows_coverage_and_judge():
 
 @pytest.mark.parametrize("summary, level, line", [
     ({"match": 4, "figure": 2}, "earned", "4 of 4 selected results match the paper; 2 figures compared visually."),
-    ({"match": 2, "within": 1, "deviation": 1}, "partial", "2 of 4 selected results match the paper."),  # within a tolerance is no match
+    ({"match": 2, "partial": 1, "deviation": 1}, "partial", "2 of 4 selected results match the paper."),  # a partial result is no match
     ({"match": 1, "missing": 2}, "not_earned", "1 of 3 selected results match the paper."),
     ({"figure": 1}, "not_assessed", "No results to compare automatically. 1 figure compared visually."),
     ({}, "not_assessed", "No results to compare automatically.")])

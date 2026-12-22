@@ -421,6 +421,7 @@
             }
           ],
           "default": null,
+          "description": "the relative tolerance of a comparison recorded up to reprocrowd-compare/11; null since. comparison_content_sha256 covers all settings",
           "title": "Compare Threshold"
         },
         "context_sha256": {

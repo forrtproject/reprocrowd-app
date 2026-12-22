@@ -3,7 +3,7 @@
 computational (from the verdict the report leads with): any reproduced_* status earns it; partial_reproduction is partial;
 failed_reproduction is not earned; blocked, inconclusive and stale_or_invalid are not assessed.
 recreation (from comparison.json, figures left out): every result matches earns it; at least half match is partial; fewer is
-not earned; nothing to compare is not assessed. Within a tolerance is not a match.
+not earned; nothing to compare is not assessed. A partial match (off in the last digit) is not a match.
 A current Descriptive check earns the badge when coverage is complete, every reported analysis is consistent, there is
 no shared difference and the code contains no unreported analysis or variant. Otherwise, at least one consistent analysis
 earns partial credit. With no consistent analysis the badge is not earned. An empty inventory or one where every analysis
@@ -17,7 +17,7 @@ from pathlib import Path
 from markupsafe import Markup
 
 from .schemas.badges import Badge, BadgeKind, BadgeLevel
-from .schemas.comparison import Comparison
+from .schemas.comparison import Comparison, matched_count
 from .schemas.descriptive import Descriptive
 from .schemas.original_code import PackageVerdict
 from .verdict import headline
@@ -48,7 +48,7 @@ def recreation(cmp: Comparison | None) -> Badge:
     if not scored:
         return Badge(kind="recreation", level="not_assessed", machine=True,
                      line="No results to compare automatically." + (f" {_n(figures, 'figure')} compared visually." if figures else ""))
-    m = summary.get("match", 0)
+    m = matched_count(summary)
     level: BadgeLevel = "earned" if m == scored else "partial" if m * 2 >= scored else "not_earned"
     line = f"{m} of {scored} selected results match the paper" + (f"; {_n(figures, 'figure')} compared visually" if figures else "") + "."
     return Badge(kind="recreation", level=level, line=line, machine=True)

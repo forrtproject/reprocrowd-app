@@ -220,7 +220,7 @@ effort = "low"
             run = job("run", {"type": "run"}, 120)
             comparison = request("compare", "GET", p + "/comparison")
             evidence = request("evidence", "GET", p + "/evidence")
-            report = request("report", "PUT", p + "/report", {"threshold": 5})
+            report = request("report", "PUT", p + "/report", {"partial_units": 5})
             attempts = request("attempts", "GET", p + "/attempts")
             archive = request("archive", "PUT", p + "/archive")
             preview = request("deposit-preview", "POST", p + "/deposits:preview", {"creators": [{"name": "Fixture Author"}]})
@@ -231,7 +231,7 @@ effort = "low"
             assert evidence["stale"] == [] and evidence["results_match_run"]
             if not is_live:
                 assert comparison["summary"] == {"match": 3}
-                assert report["matched"] == 3 and report["within"] == 0
+                assert report["matched"] == 3 and report["partial"] == 0
                 # Shared artifacts, independent of where/when a run happens. Mutable diagnostic
                 # records are tested by their selected meaning rather than by byte equality.
                 stable_files = ["inputs/data.csv", "analysis.py", "analysis_plan.json", "results_schema.json", "outputs/results.json"]
@@ -254,7 +254,7 @@ effort = "low"
                               "rows": [{k: r.get(k) for k in ("target", "type", "status", "expected_text", "precision", "quantum", "reproduced_text")} for r in comparison["rows"]],
                               "codegen_allow_exec": codegen["allow_exec"], "codegen_exec_restriction": agent_preview["exec_restriction"],
                               "results_match_run": evidence["results_match_run"], "valid": validation["valid"], "mutation_check": mutation["passed"],
-                              "report_counts": {k: report.get(k) for k in ("matched", "within", "reproduced")}}
+                              "report_counts": {k: report.get(k) for k in ("matched", "partial", "reproduced")}}
                 assertions = {"completed": True, "evidence_current": True, "package_valid": True, "no_publication": True,
                               "computed_from_data": mutation["passed"], "printed_precision_kept": any(str(r.get("expected_text", "")).startswith("512.40") and r.get("precision") == "printed" and r.get("quantum") == -2
                                                             for r in comparison["rows"]),

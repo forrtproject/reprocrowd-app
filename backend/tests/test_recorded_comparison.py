@@ -18,7 +18,7 @@ from test_zenodo import ME, mock_zenodo, ready_published
 EDITS = {
     "counts": lambda c: c["summary"].update(match=1),
     "rows": lambda c: c["rows"][0].update(status="deviation"),
-    "settings": lambda c: c["settings"].update(threshold=50.0),
+    "settings": lambda c: c["settings"].update(partial_units=9),
 }
 
 
