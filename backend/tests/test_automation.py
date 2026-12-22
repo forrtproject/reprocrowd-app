@@ -1105,6 +1105,66 @@ def test_a_pass_selects_what_each_extraction_reads(client, tmp_path, monkeypatch
     assert client.get(url + "/validation").json()["valid"]
 
 
+_SEARCHES = {"link_same_results": automation.same_results, "find_step_settings": automation.step_settings,
+             "find_main_claims": automation.main_claims}
+
+
+@pytest.mark.parametrize("off", [None, *_SEARCHES])
+def test_optional_searches_run_unless_switched_off(client, tmp_path, monkeypatch, off):
+    for module in _SEARCHES.values():
+        monkeypatch.setattr(module, "find", Mock())
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", allow_execution=True, **({off: False} if off else {}))
+    state = settle(client, url)
+    assert state["status"] == "completed", state
+    for name, module in _SEARCHES.items():
+        assert state["options"][name] is (name != off)
+        assert module.find.call_count == (0 if name == off else 1)
+
+
+def test_a_computational_pass_searches_only_for_the_main_claims(client, tmp_path, sandboxed, monkeypatch):
+    for module in _SEARCHES.values():
+        monkeypatch.setattr(module, "find", Mock())
+    url, _ = original(client, tmp_path)
+    post(client, url, action="start", allow_execution=True)
+    assert settle(client, url)["status"] == "completed"
+    assert {name: module.find.call_count for name, module in _SEARCHES.items()} == {
+        "link_same_results": 0, "find_step_settings": 0, "find_main_claims": 1}
+
+
+def test_version_9_resumes_with_all_searches_on(client, tmp_path):
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets")
+    assert settle(client, url)["problem"]["code"] == "targets_review"
+    path = Path(client.get(url).json()["path"]) / "jobs" / "automation.json"
+    record = json.loads(path.read_text())
+    record["schema_version"] = "9"
+    for name in _SEARCHES:
+        del record["options"][name]
+    path.write_text(json.dumps(record))
+    assert all(client.get(url + "/automation").json()["options"][name] for name in _SEARCHES)
+    post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed" and state["schema_version"] == "10"
+    assert all(state["options"][name] for name in _SEARCHES)
+
+
+def test_cli_can_switch_off_searches(monkeypatch):
+    from typer.testing import CliRunner
+
+    from reprocrowd import cli
+
+    submit = Mock()
+    paper = Mock(return_value={"paper": "pkg"})
+    monkeypatch.setattr(cli, "_auto_submit", submit)
+    monkeypatch.setattr(cli, "_paper_run", paper)
+    for command, run in [(["automation", "start"], submit), (["automation", "resume"], submit), (["paper", "run"], paper)]:
+        result = CliRunner().invoke(cli.app, [*command, "pkg", "--no-link-same-results", "--no-find-step-settings", "--no-find-main-claims"])
+        assert result.exit_code == 0, result.output
+        body = run.call_args.args[1]
+        assert all(body[name] is False for name in _SEARCHES)
+
+
 def test_a_pass_can_read_the_whole_paper(client, tmp_path, monkeypatch):
     monkeypatch.setattr(passages, "MIN_CHARS", 0)
     url = new_package(client, tmp_path)

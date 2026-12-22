@@ -1011,6 +1011,9 @@ export interface AutomationOptions {
   template?: string | null;
   targets_recipe?: string | null;
   select_passages?: boolean;
+  link_same_results?: boolean;
+  find_step_settings?: boolean;
+  find_main_claims?: boolean;
   compare_figures?: boolean;
   llm_profile?: string | null;
   llm_model?: string | null;
@@ -1018,7 +1021,7 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "9";
+  schema_version: "10";
   revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;

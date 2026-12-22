@@ -143,7 +143,7 @@ else:
 
 
 def test_mapping_retries_copies_and_nonnumeric_fields_then_verifies_the_stored_output(client, tmp_path, monkeypatch):
-    source = SCRIPT + "Path('copy.csv').write_text(Path('data.csv').read_text())"
+    source = SCRIPT + "Path('copy.csv').write_bytes(Path('data.csv').read_bytes())"
     url, pkg = package(client, tmp_path, {"main.py": source, "data.csv": "n,label\n987.654,example\n"})
     assert client.post(url + "/targets", json=target("987.654")).status_code == 201
     state = automate(client, url, monkeypatch, """

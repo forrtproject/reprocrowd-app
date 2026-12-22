@@ -29,7 +29,7 @@ def confined(client, monkeypatch):
 
 
 def writes(**files):
-    return "from pathlib import Path\n" + "".join(f"Path({n.replace('__', '.')!r}).write_text({t!r})\n" for n, t in files.items())
+    return "from pathlib import Path\n" + "".join(f"Path({n.replace('__', '.')!r}).write_text({t!r}, encoding='utf-8')\n" for n, t in files.items())
 
 
 def py(path="a.py", **kw):

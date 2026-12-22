@@ -58,6 +58,24 @@
           "title": "Select Passages",
           "type": "boolean"
         },
+        "link_same_results": {
+          "default": true,
+          "description": "Recreation: link numbers that report the same result",
+          "title": "Link Same Results",
+          "type": "boolean"
+        },
+        "find_step_settings": {
+          "default": true,
+          "description": "Recreation: find what the paper leaves open in each step",
+          "title": "Find Step Settings",
+          "type": "boolean"
+        },
+        "find_main_claims": {
+          "default": true,
+          "description": "Find the paper's main claims and the estimates behind them",
+          "title": "Find Main Claims",
+          "type": "boolean"
+        },
         "compare_figures": {
           "default": false,
           "description": "after the report, ask the LLM profile what differs between each original and reproduced figure. Advice only, for profiles that take images",
@@ -374,8 +392,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "9",
-      "default": "9",
+      "const": "10",
+      "default": "10",
       "title": "Schema Version",
       "type": "string"
     },

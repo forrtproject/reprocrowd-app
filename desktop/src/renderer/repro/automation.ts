@@ -32,6 +32,10 @@ export class AutomationPanel {
   private maxRevisions = 2;
   private targetsRecipe = "";
   private selectPassages = true;
+  private searchesOpen = false;
+  private linkSameResults = true;
+  private findStepSettings = true;
+  private findMainClaims = true;
   private compareFigures = false;
   private templates: TemplateView[] = [];
   /** The template picked here; "" = the workflow's own default. */
@@ -88,7 +92,11 @@ export class AutomationPanel {
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
-      action, ...(action === "start" ? { mode: this.mode, template: (!this.scriptTemplate && this.template) || undefined, targets_recipe: this.targetsRecipe || null, select_passages: this.selectPassages, compare_figures: this.compareFigures } : {}), allow_execution: allow,
+      action, ...(action === "start" ? {
+        mode: this.mode, template: (!this.scriptTemplate && this.template) || undefined, targets_recipe: this.targetsRecipe || null,
+        select_passages: this.selectPassages, link_same_results: this.linkSameResults, find_step_settings: this.findStepSettings,
+        find_main_claims: this.findMainClaims, compare_figures: this.compareFigures,
+      } : {}), allow_execution: allow,
       ...(action === "start" && !this.w.originalCode ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
@@ -222,6 +230,15 @@ export class AutomationPanel {
         <p id="auto-targets-recipe-help" class="hint">Automatic reuses the targets of this paper's other workflow, or extracts them one by one if it has none. Grouped by finding also records which values belong together, such as an estimate with its interval and p-value. Each value is still checked on its own. Targets already in this package are kept.</p>
         <label class="inline"><input id="auto-passages" type="checkbox" ${this.selectPassages ? "checked" : ""} ${off} aria-describedby="auto-passages-help" /> Select passages first</label>
         <p id="auto-passages-help" class="hint">For a long paper, one extra model call picks what the extraction of targets${original ? "" : " and of actions"} needs to read. Passages left out that print numbers are checked for missed results afterwards. The details of each LLM run show what was left out and why.</p>
+        <details id="auto-searches" ${this.searchesOpen ? "open" : ""}>
+          <summary>Optional searches</summary>
+          ${original ? "" : `<label class="inline"><input id="auto-same-results" type="checkbox" ${this.linkSameResults ? "checked" : ""} ${off} aria-describedby="auto-same-results-help" /> Link numbers that report the same result</label>
+          <p id="auto-same-results-help" class="hint">Without links, the analysis may compute a result that the paper prints in several places more than once.</p>
+          <label class="inline"><input id="auto-step-settings" type="checkbox" ${this.findStepSettings ? "checked" : ""} ${off} aria-describedby="auto-step-settings-help" /> Find what the paper leaves open in each step</label>
+          <p id="auto-step-settings-help" class="hint">Takes about five minutes per paper. Without it, the coding agent gets no list of the choices it has to name.</p>`}
+          <label class="inline"><input id="auto-main-claims" type="checkbox" ${this.findMainClaims ? "checked" : ""} ${off} aria-describedby="auto-main-claims-help" /> Find the main claims</label>
+          <p id="auto-main-claims-help" class="hint">Without this search, the report won't automatically link the paper's main claims to the numbers that support them.</p>
+        </details>
         <label class="inline"><input id="auto-figures" type="checkbox" ${this.compareFigures ? "checked" : ""} ${off} aria-describedby="auto-figures-help" /> Compare figures with AI (experimental)</label>
         <p id="auto-figures-help" class="hint">After the report, sends each original figure and its reproduction to the LLM profile's provider and asks what differs. The answers appear next to the figures in step 6. They are advice and never count as a match or a review. Needs a profile that runs the Codex CLI, otherwise it is skipped.</p>
         ${original ? "" : `${this.templateHtml(off)}
@@ -239,6 +256,14 @@ export class AutomationPanel {
     recipe?.addEventListener("change", () => (this.targetsRecipe = recipe.value));
     const select = body.querySelector<HTMLInputElement>("#auto-passages");
     select?.addEventListener("change", () => (this.selectPassages = select.checked));
+    const searches = body.querySelector<HTMLDetailsElement>("#auto-searches");
+    searches?.addEventListener("toggle", () => (this.searchesOpen = searches.open));
+    const links = body.querySelector<HTMLInputElement>("#auto-same-results");
+    links?.addEventListener("change", () => (this.linkSameResults = links.checked));
+    const settings = body.querySelector<HTMLInputElement>("#auto-step-settings");
+    settings?.addEventListener("change", () => (this.findStepSettings = settings.checked));
+    const claims = body.querySelector<HTMLInputElement>("#auto-main-claims");
+    claims?.addEventListener("change", () => (this.findMainClaims = claims.checked));
     const figures = body.querySelector<HTMLInputElement>("#auto-figures");
     figures?.addEventListener("change", () => (this.compareFigures = figures.checked));
     body.querySelector<HTMLSelectElement>("#auto-template")?.addEventListener("change", (e) => (this.template = (e.currentTarget as HTMLSelectElement).value));

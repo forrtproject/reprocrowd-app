@@ -430,13 +430,14 @@ def _write_recreation(pkg: Package, st: CompareSettings, other: OtherTrack | Non
     codegen = _codegen(pkg, execution)
     numeric = [r for r in cmp.rows if r.type != "figure"]
     interp, interp_stale = _interpretation_context(pkg, cmp, None)
+    with pkg.edit() as m:  # before the report, which lists these files with their hashes
+        pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
+        _put_other_track(pkg, m, other)
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
                    numeric=len(numeric), verdict=None, original=None,
                    interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, other=other)
     with pkg.edit() as m:
         _put_report(pkg, m, html)
-        pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
-        _put_other_track(pkg, m, other)
     out = _result(cmp, numeric, interp=interp, interp_stale=interp_stale)
     out["attempts"] = attempts.summarize(pkg)
     return out
@@ -516,11 +517,7 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
     desc, desc_stale = _descriptive_context(pkg)
-    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
-                   verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
-                   descriptive_stale=desc_stale, other=other, validation=val, code_checks=code_checks)
-    with pkg.edit() as m:
-        _put_report(pkg, m, html)
+    with pkg.edit() as m:  # before the report, which lists these files with their hashes
         _put_other_track(pkg, m, other)
         pkg.write_json(m, verdict.RESOURCE, verdict.FILE, v, schema="verdict", meta=OtherMeta(kind="report", added_at=now()))
         if cmp:
@@ -529,6 +526,11 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
             if m.get("comparison"):
                 pkg.remove(m, "comparison")
             pkg.path(COMPARISON).unlink(missing_ok=True)
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
+                   verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
+                   descriptive_stale=desc_stale, other=other, validation=val, code_checks=code_checks)
+    with pkg.edit() as m:
+        _put_report(pkg, m, html)
     ok = v.counts["verified"] + v.counts["verified_within_rounding"]
     return _result(cmp, numeric, interp=interp, interp_stale=interp_stale, desc=desc, desc_stale=desc_stale) | {
         "reproduced": f"{ok}/{ok + v.counts['failed_verification']}",
@@ -716,6 +718,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     context.setdefault("other", None)
     work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     inventory = exported if exported is not None else m
+    # without the report, which can't state its own size and hash; the ZIP's list doesn't have it yet either
+    listed = [r for r in inventory.resources if r.path != REPORT]
     files = {r.path for r in inventory.resources}
     # the copy uploaded without the inputs (publication_archive): its report says so instead of listing them
     inputs_left_out = sum(r.path not in files for r in m.by_kind("input")) if exported is not None else 0
@@ -813,11 +817,11 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         assistants=assistants, has_benchmark=has_benchmark,
         inputs=m.by_kind("input"), extractions=m.by_kind("extraction"), fulltexts=m.by_kind("fulltext"), llm_runs=llm_runs,
-        figures=figures, validation=validation, code_checks=code_checks, resources=sorted(inventory.resources, key=lambda r: r.path),
+        figures=figures, validation=validation, code_checks=code_checks, resources=sorted(listed, key=lambda r: r.path),
         interpretation_prompt_problem=interpretation.saved_prompt(pkg, interp)[1] if interp is not None else None,
         interp_labels=_INTERP_LABELS, desc_labels=_DESC_LABELS, desc_dims=DIMENSION_ORDER,
         css=Markup((Path(__file__).parent / "templates" / "_report.css").read_text(encoding="utf-8")), passage_list=passage_list,
-        passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
+        passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(listed), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, inputs_left_out=inputs_left_out,
         corrected=any(attempts.is_correction(j) for j in first_jobs),
         revision_refusals=refusals, attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
@@ -863,10 +867,10 @@ def _checks(context: dict[str, Any], cmp: Comparison | None) -> list[dict[str, A
             check(badges.recreation(cmp), "recreation")]
 
 
-def _inventory(m) -> list[dict[str, Any]]:
-    """Every file of the package, summarised by kind (inputs by role, and whether they are used), with the most common folders."""
+def _inventory(resources) -> list[dict[str, Any]]:
+    """The package's files, summarised by kind (inputs by role, and whether they are used), with the most common folders."""
     groups: dict[tuple, dict[str, Any]] = {}
-    for r in m.resources:
+    for r in resources:
         meta = r.reprocrowd
         if meta.kind == "input":
             key = ("input", getattr(meta, "role", None) or "other", bool(getattr(meta, "used", True)))

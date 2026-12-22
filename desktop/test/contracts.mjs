@@ -21,6 +21,22 @@ globalThis.window = { reprocrowd: {} };
   assert.match(panel.html(), /id="auto-passages" type="checkbox" checked/);
   panel.selectPassages = false;
   assert.equal(panel.request('start', true).select_passages, false);
+  assert.match(panel.html(), /<summary>Optional searches<\/summary>/);
+  panel.searchesOpen = true;
+  assert.match(panel.html(), /<details id="auto-searches" open>/);
+  for (const [field, option, id] of [
+    ['linkSameResults', 'link_same_results', 'auto-same-results'],
+    ['findStepSettings', 'find_step_settings', 'auto-step-settings'],
+    ['findMainClaims', 'find_main_claims', 'auto-main-claims'],
+  ]) {
+    assert.equal(panel.request('start', true)[option], true);
+    assert.ok(panel.html().includes(`id="${id}" type="checkbox" checked`));
+    assert.ok(panel.html().includes(`aria-describedby="${id}-help"`));
+    panel[field] = false;
+    assert.equal(panel.request('start', true)[option], false);
+    assert.equal(option in panel.request('resume', true), false);
+    assert.ok(!panel.html().includes(`id="${id}" type="checkbox" checked`));
+  }
   assert.equal(panel.request('start', true).compare_figures, false);  // off until asked for
   assert.match(panel.html(), /id="auto-figures" type="checkbox"  /);
   panel.compareFigures = true;
@@ -35,7 +51,8 @@ globalThis.window = { reprocrowd: {} };
   panel.targetsRecipe = offered[0];
   assert.equal(panel.request('start', true).targets_recipe, offered[0]);
   assert.match(panel.html(), /<option value="targets\/[^"]+" selected>/);
-  assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions|auto-template/);
+  assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions|auto-template|auto-same-results|auto-step-settings/);
+  assert.match(new AutomationPanel({ originalCode: true }).html(), /id="auto-main-claims"/);
   // the form of the analysis code: the workflow's default is preselected, and a script the package has is kept
   const template = (id, label, usable, automatic) => ({ id, label, command: `${id}-program run`, usable, automatic });
   panel.templates = [template('python', 'Python script', true, false), template('snakemake', 'Snakemake', false, false), template('targets', 'R targets pipeline', true, true)];
