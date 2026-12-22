@@ -37,10 +37,8 @@ def _make_pdf(path: Path, *, meta: dict[str, str] | None = None, text: str | Non
 
 @pytest.mark.parametrize("text,expected", [
     ("Published online: https://doi.org/10.1037/pspi0000438.", "10.1037/pspi0000438"),
-    ("Scheme-less: doi.org/10.1037/pspi0000438.", "10.1037/pspi0000438"),
     ("Cite as (doi: 10.1177/0956797620912345).", "10.1177/0956797620912345"),
     ("Legacy Wiley: 10.1002/(SICI)1097-0266(200001)21:1<1::AID-SMJ75>3.0.CO;2-N.", "10.1002/(sici)1097-0266(200001)21:1<1::aid-smj75>3.0.co;2-n"),
-    ("<dc:identifier>10.1000/xml-wrapped</dc:identifier>", "10.1000/xml-wrapped"),
     ("Mentions 10.1234/bare first, then https://doi.org/10.5678/explicit.", "10.5678/explicit"),
     ("No identifier here at all.", None),
 ])

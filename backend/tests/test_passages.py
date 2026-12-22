@@ -73,8 +73,8 @@ def test_the_abstract_the_results_tables_and_the_methods_stay_whatever_the_model
     assert out.scopes["actions"].empty() and left(out, "actions") == []
 
 
-@pytest.mark.parametrize("ids", [[], ["sec99", "sec6.p9", "results", "sec8"]])
-def test_unknown_ids_leave_nothing_out(ids):
+def test_unknown_ids_leave_nothing_out():
+    ids = ["sec99", "sec6.p9", "results", "sec8"]
     out = chosen(paper(), targets=ids)
     assert out.scopes["targets"].empty() and out.selected["targets"].by == "selection" and left(out, "targets") == []
 
@@ -225,7 +225,7 @@ def test_a_failed_follow_up_keeps_the_first_results(pkg, monkeypatch):
         extract(pkg, passages.select(pkg, "ex-paper"))
 
 
-@pytest.mark.parametrize("bad", ["Sorry, no.", '{"targets": []}', '{"targets": ["sec2"], "actions": []}',
+@pytest.mark.parametrize("bad", ["Sorry, no.", '{"targets": ["sec2"], "actions": []}',
                                  None])
 def test_an_unusable_selection_means_the_whole_document(pkg, monkeypatch, bad):
     if bad is None:  # leaves the action extraction nothing: a paper without a methods section

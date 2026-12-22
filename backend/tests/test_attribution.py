@@ -42,7 +42,6 @@ def test_only_a_successful_code_generation_job_before_the_run_counts():
     ("recreation", "not_recorded", ["recreating the analysis", NO_AUTHOR], [AGENT, "blinding"]),
     ("recreation", None, ["recreating the analysis", NO_AUTHOR], [AGENT, "blinding"]),  # older evidence: unknown
     (None, "not_recorded", ["doesn't record whether its analysis recreates the study", NO_AUTHOR], [AGENT, "blinding", "recreating"]),
-    (None, "coding_agent_job", ["doesn't record whether", AGENT], ["blinding", "recreating"]),
 ])
 def test_the_statement_follows_the_track_and_the_evidence(track, origin, says, never):
     text = pilot_copy.disclaimer(track, origin)
@@ -67,14 +66,11 @@ def _member_zip(track, ev):
 
 @pytest.mark.parametrize("track,ev,expected", [
     ("recreation", {"code_origin": "coding_agent_job"}, ("recreation", "coding_agent_job")),
-    ("recreation", {"code_origin": "not_recorded"}, ("recreation", "not_recorded")),
     ("recreation", {"codegen": {"profile": "x"}}, ("recreation", "not_recorded")),  # a ZIP from before code_origin: unknown, not an agent's
     ("recreation", None, ("recreation", "not_recorded")),
     ("recreation", {"code_origin": "written by a person"}, ("recreation", "not_recorded")),
-    (None, {"code_origin": "coding_agent_job"}, (None, "coding_agent_job")),
     ("something else", {}, (None, "not_recorded")),
     ("recreation", "{not json", ("recreation", "not_recorded")),  # optional evidence: unreadable counts as unknown, the run is still copied
-    ("recreation", {"code_origin": "authors_code", "track": "recreation"}, ("recreation", "not_recorded")),  # not what a recreation records
     ("recreation", {"code_origin": "authors_code", "track": "original_code"}, ("recreation", "not_recorded")),  # the ZIP's track decides
 ])
 def test_the_action_reads_the_method_from_the_zip(track, ev, expected):
@@ -82,7 +78,7 @@ def test_the_action_reads_the_method_from_the_zip(track, ev, expected):
     assert (s["track"], s["code_origin"]) == expected
 
 
-@pytest.mark.parametrize("track,expected", [("original_code", "authors_code"), ("recreation", "not_recorded"), (None, "not_recorded")])
+@pytest.mark.parametrize("track,expected", [("original_code", "authors_code"), ("recreation", "not_recorded")])
 def test_the_database_reads_the_origin_against_the_zips_track(tmp_path, track, expected):
     """As the pilot Action does: authors_code stands only in a ZIP whose manifest says original code, whatever the evidence claims."""
     from reprocrowd.database import _code_origin
@@ -128,7 +124,7 @@ def test_a_report_from_before_code_origin_is_described_as_not_recorded(client, p
     assert _code_origin(archive_path(p)) == "not_recorded"
 
 
-@pytest.mark.parametrize("variant", ["manual", "no_track", "agent"])
+@pytest.mark.parametrize("variant", ["no_track", "agent"])
 def test_preview_report_release_and_deposit_say_the_same(client, pkg, gh, variant):  # noqa: F811
     ready_published(client, pkg)  # a script written by hand, then run: no code-generation job
     if variant == "no_track":

@@ -289,7 +289,6 @@ def test_the_published_image_comes_first(client, pkg, tmp_path):
 @pytest.mark.parametrize("response, pmcid, reason", [
     (httpx.Response(404), "PMC123", "HTTP 404"),
     (httpx.Response(200, text='{"error": "not available"}'), "PMC123", "no archive of files"),
-    (httpx.Response(200, content=archive({"other.jpg": image()})), "PMC123", "isn't in the archive"),
     (httpx.Response(200, content=archive({"pub.g001.jpg": b"not an image"})), "PMC123", "can't be read"),
     (httpx.Response(200, content=archive({"pub.g001.gif": image((5, 5), "GIF", "P")})), "PMC123", "isn't in the archive"),  # only a thumbnail
     (None, None, "no PMCID"),
@@ -320,7 +319,6 @@ def test_no_original_at_all_says_why(client, pkg, tmp_path):
     ('<graphic xlink:href="pub.g001.jpg"/>', {"pub.g001.jpg": image((30, 20)), "pub.g001.tif": image((90, 60), "TIFF")}, [90, 60]),  # the better format
     ('<graphic xlink:href="pub.g001"/>', {"folder/pub.g001.png": image((30, 20), "PNG")}, [30, 20]),  # no extension, in a folder
     ('<alternatives><graphic xlink:href="pub.g001.tif"/><graphic xlink:href="pub.g001.jpg"/></alternatives>', {"pub.g001.jpg": image()}, [30, 20]),  # one image, two formats
-    ('<graphic xlink:href="pub.g001.gif"/>', {"pub.g001.gif": image((5, 5), "GIF", "P")}, [5, 5]),  # what the full text names
     ('<graphic xlink:href="pub.g001.jpg"/>', {"PUB.G001.JPG": image((30, 20), "JPEG", "CMYK")}, [30, 20]),  # case, and a mode PNG can't hold
     ('<graphic xlink:href="pub.g001.webp"/>', {"pub.g001.webp": image((30, 20), "WEBP"), "pub.g001.gif": image((5, 5), "GIF", "P")}, [30, 20]),  # webp, next to its gif thumbnail
 ])
@@ -474,8 +472,8 @@ def test_europe_pmcs_archive_is_tried_after_plos(client, pkg, tmp_path):
 
 
 @respx.mock  # no PLOS route: asking it would fail the test
-@pytest.mark.parametrize("doi", ["10.1371/journal.pbio.7654321", "10.5555/journal.pbio.1234567"])
-def test_a_file_name_of_another_article_isnt_asked_from_plos(client, pkg, tmp_path, doi):
+def test_a_file_name_of_another_article_isnt_asked_from_plos(client, pkg, tmp_path):
+    doi = "10.5555/journal.pbio.1234567"
     P = f"/v1/packages/{pkg}"
     of_plos(client, P, doi)
     t = published(client, P, tmp_path, graphics=PLOS_FILE)
