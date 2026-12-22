@@ -122,7 +122,7 @@ def test_recreation_full_run_needs_consent_and_reaches_the_report(client, tmp_pa
     assert first["status"] == "running" and first["mode"] == "full"
     s = settle(client, url)
     assert (s["status"], s["stage"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "consent", "execution_consent_required", "run")
-    assert "After seeing the comparison, the agent may revise the analysis. This pass allows at most 2 revisions in total." in s["problem"]["detail"]
+    assert "The agent may use reported values and any comparison to revise the analysis, including repairs to a failed run. This pass allows at most 2 revisions in total." in s["problem"]["detail"]
     assert "applies these revisions without human review" in s["problem"]["detail"]
     # targets, actions, script and editing-only code generation happened; nothing was run
     assert len(runs(client, url, "targets")) == 1 and len(runs(client, url, "actions")) == 1
@@ -547,7 +547,7 @@ def test_restart_reads_as_interrupted_and_resumes_explicitly(client, tmp_path):
 def test_numeric_table_bound_stops_automation_before_the_report(client, tmp_path, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
-    post(client, url, action="start")
+    post(client, url, action="start", max_revisions=0)
     assert settle(client, url)["stage"] == "consent"
     script = root / "analysis.py"
     script.write_text(script.read_text().replace("[group, value]", '[group, "<512.40"]'))
@@ -595,7 +595,7 @@ def test_original_figures_come_after_the_first_attempt_is_frozen(client, tmp_pat
 def test_run_failure_stops_without_a_report(client, tmp_path, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
-    post(client, url, action="start")
+    post(client, url, action="start", max_revisions=0)
     settle(client, url)
     (root / "analysis.py").write_text("raise SystemExit('broken on purpose')\n")
     as_agent_output(client, url)
@@ -686,7 +686,7 @@ if not _marker.exists() and "reprocrowd-run-2-" not in _os.environ.get("HOME", "
 def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(client, tmp_path, change, error, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
-    post(client, url, action="start")
+    post(client, url, action="start", max_revisions=0)
     assert settle(client, url)["stage"] == "consent"
     script = root / "analysis.py"
     script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change=change))
@@ -715,7 +715,7 @@ def test_resume_retries_invalid_first_run_with_clean_evidence(client, tmp_path, 
     """Even with no stray files or stale evidence (e.g. staged mode), resuming after outputs_invalid starts a new run."""
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
-    post(client, url, action="start")
+    post(client, url, action="start", max_revisions=0)
     assert settle(client, url)["stage"] == "consent"
     script = root / "analysis.py"
     script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change="    _res.unlink()"))
@@ -744,7 +744,7 @@ if "reprocrowd-run-2-" in _os.environ.get("HOME", ""):
 def test_an_invalid_second_run_is_named(client, tmp_path, no_correction):
     url = new_package(client, tmp_path)
     root = Path(client.get(url).json()["path"])
-    post(client, url, action="start")
+    post(client, url, action="start", max_revisions=0)
     settle(client, url)
     script = root / "analysis.py"
     script.write_text(script.read_text() + SECOND_RUN_DELETES)
@@ -958,7 +958,7 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     assert r.exit_code == 1 and "automation_paused" in r.stderr
     r = runner.invoke(cli.app, ["automation", "resume", pid])  # not a terminal: no question, pauses for consent
     assert r.exit_code == 3 and json.loads(r.stdout)["problem"]["code"] == "execution_consent_required"
-    assert "After seeing the comparison" not in json.loads(r.stdout)["problem"]["detail"]
+    assert "including repairs to a failed run" not in json.loads(r.stdout)["problem"]["detail"]
     r = runner.invoke(cli.app, ["automation", "resume", pid, "--allow-execution"])
     assert r.exit_code == 0, r.output
     assert json.loads(r.stdout)["outcome"]["report"] == "report.html" and "completed: report.html; 3/3 reproduced" in r.stderr

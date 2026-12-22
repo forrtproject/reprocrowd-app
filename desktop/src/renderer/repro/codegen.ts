@@ -239,7 +239,7 @@ export class CodegenStep implements Step {
           <span>Command</span><code>${esc(commandLine(pv.argv))}</code>
           ${env ? `<span>Environment</span><code>${esc(env)}</code>` : ""}
           <span>Execution restriction</span><span>${esc(allowExec ? "none: the agent may run the analysis" : RESTRICTION_LABELS[pv.exec_restriction] ?? pv.exec_restriction)}</span>
-          <span>Attempt</span><span>${!this.attempts ? "unknown: the record of attempts could not be read" : this.attempts.stage === "first" ? (this.blind ? "first attempt, expected values withheld (the record says whether the blinding was verified)" : "first attempt, not blinded (recorded)") : "informed revision: the comparison has been revealed"}</span></div>
+          <span>Attempt</span><span>${!this.attempts ? "unknown: the record of attempts could not be read" : this.attempts.stage === "first" ? (this.blind ? "first attempt, expected values withheld (the record says whether the blinding was verified)" : "first attempt, not blinded (recorded)") : "informed revision: the first attempt is frozen"}</span></div>
         <form method="dialog"><menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary llm-action">Run</button></menu></form>`);
       dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"));
     });

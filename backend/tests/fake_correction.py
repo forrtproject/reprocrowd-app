@@ -5,6 +5,7 @@ import re
 import sys
 
 mode = sys.argv[1]
+literal_retry = mode in ("retry_literal", "refuse_again", "retry_broken")
 prompt = sys.stdin.read()
 script = Path(__file__).with_name("scenario_analysis.py").read_text()
 feedback = "jobs/blind/correction.txt"
@@ -22,7 +23,43 @@ rates = [float(row["rate"]) for row in rows]
 path = Path("outputs/results.json")
 path.parent.mkdir(exist_ok=True)
 """
-if feedback in prompt:
+if "# RC_REVISION:" in prompt and (literal_retry or mode in ("recover", "twice", "never", "no_fix", "editor_failed", "persistent", "invalid")):
+    history = json.loads(Path("attempts.json").read_text())["attempts"]
+    assert history[0]["frozen"] and not history[-1]["outcome"]["statuses"]
+    assert "Bash" not in str(sys.argv) and prompt.startswith("The previous analysis failed.")
+    assert "no comparison for this run" in prompt and "Read ALL rows" not in prompt
+    assert not Path("report.html").exists() and not Path("comparison.json").exists()
+    assert "512.4" in Path("results_schema.json").read_text()  # unblinded even without a comparison
+    log = Path("jobs") / history[-1]["outcome"]["run_job"] / "stdout.log"
+    if "unavailable or changed" in prompt:
+        assert not log.exists()
+    else:
+        assert log.is_file() and log.as_posix() in prompt
+    if literal_retry or mode in ("recover", "twice", "never", "no_fix"):
+        if log.exists():
+            assert "failed calculation" in log.read_text()
+        problems = log.with_name("problems.json")
+        assert problems.as_posix() in prompt and "Step error: T001" in prompt
+        assert json.loads(problems.read_text())[0]["step"] == ["T001"]
+    if literal_retry:
+        if mode == "refuse_again" or "literal expected value for T002" not in prompt:
+            # T002 is outside the proposed change. Without a comparison it cannot count as already matched.
+            script += "\nreference = 14.3\n"
+        else:
+            assert "reference =" not in Path("analysis.py").read_text()
+            script = '"""Notes for version 14.3."""\n' + script + "\n# version 14.3\n"
+            if mode == "retry_broken":
+                script += "raise RuntimeError('failed diagnostic')\n"
+    if mode == "editor_failed":
+        assert "partial edit" in Path("analysis.py").read_text()
+    if mode == "never" or (mode == "twice" and len(history) == 1):
+        script = Path("analysis.py").read_text() + f"\nprint('attempt {len(history)}')\n"
+    if mode == "no_fix":
+        script = Path("analysis.py").read_text()
+    else:
+        change = {"basis": "correction", "targets": ["T001"], "note": "Compute the group mean directly from the rows."}
+        script += "\n# RC_REVISION: " + json.dumps({"rationale": change["note"], "changes": [change]}) + "\n"
+elif feedback in prompt:
     assert "Bash" not in str(sys.argv)
     for name in ("outputs/results.json", "comparison.json", "results_schema.json", "attempts.json", "evidence/execution.json"):
         try:
@@ -62,7 +99,7 @@ path.write_text(json.dumps({"results": [{"id": f"T{i:03}", "value": v} for i, v 
         raise SystemExit(1)
     if mode == "persistent":
         script = "raise SystemExit(4)"
-    if mode == "unchanged":
+    if literal_retry or mode in ("unchanged", "invalid", "twice", "never", "recover", "no_fix"):  # the correction leaves the failure
         script = Path("analysis.py").read_text()
 elif mode == "mixed":
     script += """
@@ -72,6 +109,20 @@ raise ValueError(detail)
 """
 elif mode in ("fail", "persistent"):
     script = "print(not_a_plot)"
+elif mode == "invalid":
+    script += """
+import os
+if "reprocrowd-run-2-" not in os.environ.get("HOME", ""):
+    path = Path("outputs/results.json")
+    data = json.loads(path.read_text())
+    data["results"].append(data["results"][0])
+    path.write_text(json.dumps(data))
+"""
+elif literal_retry or mode in ("recover", "twice", "never", "no_fix"):
+    script = script.replace('"value": means["A"],', '"value": None, "note": "STEP_ERROR: failed calculation",')
+    script += '\nprint("STEP_ERROR: failed calculation")\n'
+    if mode == "recover":
+        script += """print("NameError: name 'group_summary' is not defined")\n"""
 elif mode == "unknown":
     script = script.replace('"results": [', '"results": [{"id": "unknown_canary", "value": 0},')
 elif mode == "bound":

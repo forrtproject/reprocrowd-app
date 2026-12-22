@@ -185,7 +185,7 @@ def test_a_failed_first_attempt_is_preserved(client, pkg):
         {"basis": "correction", "note": "the script exited early"}]}).status_code == 201
     s = attempts(client, pkg)["summary"]
     assert s["first"]["run_status"] == "run_failed" and s["first"]["matched"] is None
-    assert "no results (the run failed)" in s["headline"]
+    assert "): run failed." in s["headline"]
     assert attempts(client, pkg)["record"]["attempts"][0]["frozen"]
 
 
@@ -256,6 +256,11 @@ def test_any_comparison_freezes_the_first_attempt_even_without_recorded_work(cli
     rec = attempts(client, pkg)["record"]
     assert rec["attempts"][-1]["kind"] == "revision" and rec["attempts"][-1]["agent_jobs"][0]["job"] == job["id"]
     assert rec["attempts"][-1]["blinding_status"] == "not_blinded"
+    assert rec["attempts"][0]["outcome"]["run_status"] == "no_run"
+    assert run(client, pkg)["status"] == "succeeded"
+    assert client.put(P(pkg) + "/report", json={}).is_success
+    html = (root / "report.html").read_text(encoding="utf-8")
+    assert "No run was recorded for the first attempt" in html and "Its failure alone" not in html
 
 
 def test_results_subsections_are_withheld():

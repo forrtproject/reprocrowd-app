@@ -46,7 +46,7 @@ class AutomationOutcome(BaseModel):
 
 
 class AutomationOptions(BaseModel):
-    max_revisions: int = Field(default=2, ge=0, le=5, strict=True, description="Recreation: maximum informed revisions after the first report (0 disables them)")
+    max_revisions: int = Field(default=2, ge=0, le=5, strict=True, description="Recreation: maximum informed revisions after the first attempt (0 disables them)")
     extraction: str | None = Field(default=None, description="the extraction to use for targets and actions when there are several")
     template: str | None = Field(default=None, description="master-script template for a new script (default targets where R is installed, otherwise python; null when the pass started with an existing script)")
     targets_recipe: str | None = Field(default=None, description="the recipe to extract the targets with, e.g. targets/inland-slate-thistle to group "

@@ -33,7 +33,7 @@ export function stageHtml(view: AttemptsView | undefined): string {
   }
   const open = view.summary?.attempts.at(-1);
   const next = open && open.kind === "revision" && open.run_status === null ? open.number - 1 : (view.summary?.revisions ?? 0) + 1;
-  return `<p class="hint"><b>Informed revision ${next}</b> (agent work and changed code from now on). The comparison has been revealed, so the agent may see the expected values. Record why this revision is made, especially which ambiguity in the paper supports it.</p>`;
+  return `<p class="hint"><b>Informed revision ${next}</b> (agent work and changed code from now on). The first attempt is frozen, so the agent may see the expected values. Record why this revision is made, especially which ambiguity in the paper supports it.</p>`;
 }
 
 /** The headline and what changed per target. */
@@ -54,7 +54,7 @@ export function openRevisionDialog(view: AttemptsView | undefined): Promise<bool
   const missing = last && last.kind === "revision" && last.run_status !== null && !last.rationale ? last.number : undefined;
   return new Promise((resolve) => {
     const dlg = modal("dlg-wide", `<form method="dialog"><h3>${missing ? `Record the rationale of revision ${missing - 1}` : "Record an informed revision"}</h3>
-      <p class="hint">A revision comes after the comparison was revealed. Say why it is made; the report shows it next to the first attempt.</p>
+      <p class="hint">A revision follows the frozen first attempt. Explain why the change is justified. The report shows the first attempt and all informed revisions.</p>
       <label>Why this revision <textarea id="rv-why" rows="3" required placeholder="e.g. the paper does not say how the confidence interval is computed"></textarea></label>
       <div class="form-row">
         <label>Basis <select id="rv-basis">${Object.entries(BASIS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>

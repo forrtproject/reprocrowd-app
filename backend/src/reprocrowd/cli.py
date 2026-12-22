@@ -1218,7 +1218,7 @@ _STEP_SETTINGS_HELP = "Recreation: find what the paper leaves open in each step 
 _MAIN_CLAIMS_HELP = "Find the paper's main claims and the estimates behind them (default yes)."
 _FIGURES_HELP = ("After the report, send each original figure and its reproduction to the LLM profile and ask what differs (default no). "
                  "Advice only. Needs a profile that runs codex exec.")
-_REVISION_HELP = "Recreation only. Maximum informed revisions after the first report (default 2 for new passes, 0 to disable)."
+_REVISION_HELP = "Recreation only. Maximum informed revisions after the first attempt (default 2 for new passes, 0 to disable)."
 _RECIPE_HELP = ("Recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding. "
                 "Used only while the package has no targets. The other track's targets are then reused only if this recipe made them. "
                 "Without this option they are reused in any case, and the default recipe is used if there are none.")
@@ -1548,7 +1548,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
     raise typer.Exit(1 if 1 in codes else 3 if 3 in codes else 0)
 
 
-attempts_cli = typer.Typer(help="Track B: the blinded first attempt and the informed revisions after the comparison (attempts.json).",
+attempts_cli = typer.Typer(help="Track B: the blinded first attempt and the informed revisions that follow (attempts.json).",
                            no_args_is_help=True)
 app.add_typer(attempts_cli, name="attempts")
 
