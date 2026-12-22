@@ -1,6 +1,7 @@
 """Tests for CLI isolation hygiene, AJV strictTypes schema normalization, backmatter stripping, and Claude usage accounting."""
 from __future__ import annotations
 
+import hashlib
 import json
 
 import jsonschema
@@ -274,6 +275,13 @@ def test_backmatter_preserves_mentioned_floats_and_records_effective_scope(pkg, 
     monkeypatch.setattr(llm, "run", fake_run)
     run = curation.Curation(package, "targets").generate("ex-paper", extractions.Scope(), instructions="", prompt=None, profile="test")
     assert run.request["scope"] == {"sections": ["sec1"], "items": ["fig1", "tab1"]}
+    text, shown_ids = extractions.listing_with_ids(doc, extractions.Scope(), exclude_backmatter=True)
+    assert text in run.call.prompt
+    assert run.request["shown"] == {"selected_by": "whole_document", "passages": [i for i in doc.index() if i in shown_ids], "table_cells": True,
+                                    "sha256": f"sha256:{hashlib.sha256(text.encode()).hexdigest()}", "characters": len(text)}
+    chosen = curation.Curation(package, "targets").generate("ex-paper", extractions.Scope(items=["tab1"]), instructions="", prompt=None, profile="test")
+    assert chosen.request["shown"]["selected_by"] == "request" and "tab1" in chosen.request["shown"]["passages"]
+    curation.Curation(package, "targets").delete_run(chosen.id)
     sel = curation.target_selection(package)
     assert len(sel.extraction_runs) == 1
     es = sel.extraction_runs[0]

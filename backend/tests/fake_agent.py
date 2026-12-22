@@ -27,6 +27,22 @@ if mode == "python-ok":
     Path("analysis.py").write_text(Path(__file__).with_name("scenario_analysis.py").read_text())
     emit({"type": "result", "subtype": "success", "is_error": False, "result": "Installed the deterministic fixture analysis."})
     sys.exit(0)
+if mode in ("targets-ok", "targets-fix"):
+    # The scenario's analysis in R's targets pipeline. targets-fix: A01 fails until the correction turn.
+    text = Path("_targets.R").read_text()
+    broken = mode == "targets-fix" and "jobs/blind/correction.txt" not in prompt
+    text = text.replace("# TODO(LLM): load the other required packages with library()\n", "")
+    text = re.sub(r"# TODO\(LLM\): implement L01\n\n    NULL", "read.csv('inputs/data.csv')", text)
+    text = re.sub(r"# TODO\(LLM\): implement A01\n\n    NULL", ("stop('no such column')" if broken else "aggregate(rt ~ group, l01, mean)"), text)
+    if not broken:
+        text = text.replace("stop('no such column')", "aggregate(rt ~ group, l01, mean)")
+    text = re.sub(r"# TODO\(LLM\): implement A02\n\n    NULL", "list(a = a01$rt[1], d = a01$rt[1] - a01$rt[2], groups = a01$group, m = a01$rt)", text)
+    text = re.sub(r"# TODO\(LLM\): implement OUT.*\n    results <- list\(\)", """results <- list(
+      list(id = "T001", value = a02$a, step = "A02"), list(id = "T002", value = sum(a02$d), step = "a02"),
+      list(id = "T003", table = if (length(a02$m)) c(list(list("Group", "M")), Map(list, a02$groups, a02$m, USE.NAMES = FALSE)), step = "A02"))""", text)
+    Path("_targets.R").write_text(text)
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "Implemented the pipeline."})
+    sys.exit(0)
 if mode == "probe":
     # A blinded first attempt: record what the agent could open, write an analysis, and write results without a run.
     def readable(name):

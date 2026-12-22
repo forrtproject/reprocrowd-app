@@ -215,12 +215,15 @@ def _cited_text(target: Target, passages: Passages) -> str:
     parts = []
     for ref in target.refs:
         part = " ".join(passages.text(ref).split())
-        if parts and "|" in parts[-1]:
-            # Require a publication identifier and page marker before removing anything.
-            footer = re.search(r"(?<=\d)\s+([^\d]{1,100}\(.{1,15}?\).{0,100}?)\b10\.\d{4,9}/\S+\s*\|\s*\d+$", parts[-1])
-            title = re.match(r"^(?:[^\d]{1,100}?\s+)?(?=and\s+\.?\d)", part, re.I)
-            if footer and title and not _DIRECTION.search(footer[1] + " " + title[0]):
-                parts[-1], part = parts[-1][:footer.start()], part[title.end():]
+        title = re.match(r"^(?:[^\d]{1,100}?\s+)?(?=and\s+\.?\d)", part, re.I)
+        # A bare "and <number>" can join explicit refs, but can't justify reading an uncited sentence.
+        if title and (parts or title[0]):
+            previous = parts[-1] if parts else " ".join(passages.previous_sentence(ref).split())
+            footer = re.search(r"(?<=\d)\s+([^\d]{1,100}\(.{1,15}?\).{0,100}?)\b10\.\d{4,9}/\S+\s*\|\s*\d+$", previous)
+            if footer and not _DIRECTION.search(footer[1] + " " + title[0]):
+                if parts:
+                    parts.pop()
+                part = previous[:footer.start()] + " " + part[title.end():]
         parts.append(part)
     return " ".join(parts).strip()
 

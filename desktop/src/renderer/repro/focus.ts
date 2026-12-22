@@ -1,7 +1,6 @@
 // What the focused view of the paper shows: every heading, the quoted passages, the sentences next to them for
 // context, and in place of everything else a gap that says what was skipped. This only plans; it touches no page.
-import { type Float, sectionTree, type SectionNode } from "../doc";
-import type { Document } from "../types";
+import { type Float, type ReadableText, sectionTree, type SectionNode } from "../doc";
 
 export type FocusNode =
   | { type: "heading"; id: string; title: string; level: number }
@@ -30,7 +29,7 @@ const cutAfter = (text: string) => short(text) || !/[.!?:]["'”’)\]]*$/.test(
  * A quoted paragraph quotes its sentences, a quoted caption its figure or table. A quoted section adds nothing: its
  * heading is there anyway. Ids that aren't in the text are ignored.
  */
-export function focusPlan(doc: Document, quotedIds: Iterable<string>, expandedGaps: ReadonlySet<string> = new Set()): FocusNode[] {
+export function focusPlan(doc: ReadableText, quotedIds: Iterable<string>, expandedGaps: ReadonlySet<string> = new Set()): FocusNode[] {
   const quoted = new Set(quotedIds);
   const { roots, loose } = sectionTree(doc);
   const out: FocusNode[] = [];

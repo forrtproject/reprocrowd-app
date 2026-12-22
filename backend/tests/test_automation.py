@@ -4,6 +4,7 @@ import io
 import json
 import re
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -45,6 +46,7 @@ def client(tmp_path, monkeypatch):
         f'[llm.profiles.sleep]\nargv = ["{EXE}", "{_p(HERE / "fake_llm.py")}", "sleep", "--model", "{{model}}", "--effort", "{{effort}}"]\nmodel = "fake-1"\neffort = "low"\ntimeout_s = 30\n'
         '[agent]\ndefault_profile = "python"\n'
         + agent("python", "python-ok", ', "--tools", "{tools}"') + agent("fail", "fail", ', "--tools", "{tools}"')
+        + "".join(agent(m, m, ', "--tools", "{tools}"') for m in ("targets-ok", "targets-fix"))
         + agent("slow", "slow", ', "--tools", "{tools}"') + agent("noexec", "python-ok"))
     monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))
     from reprocrowd.config import file_settings
@@ -994,3 +996,57 @@ def test_older_state_records_still_read_as_stopped(tmp_path, version):
     state = automation.status(pkg)
     assert state is not None and (state.status, state.stage, state.problem.code) == ("failed", "dependencies", "dependency_install_failed")
     assert state.options.max_revisions == 0 and state.revision_jobs == []
+
+
+@pytest.fixture(scope="module")
+def r_targets():
+    rscript = shutil.which("Rscript")
+    if not rscript or subprocess.run([rscript, "-e", "library(targets); library(jsonlite)"], capture_output=True).returncode:
+        pytest.skip("Rscript with targets and jsonlite is required")
+
+
+@pytest.mark.parametrize("agent", ["targets-ok", "targets-fix"])
+def test_the_targets_pipeline_reaches_the_report(client, tmp_path, r_targets, agent):
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start", template="targets", agent_profile=agent, allow_execution=True)
+    s = settle(client, url)
+    assert s["status"] == "completed", s
+    done = [j for j in client.get(url + "/jobs").json() if j["type"] == "run"]
+    if agent == "targets-fix":  # the failed step reached the results, and with it the correction
+        first, second = sorted(done, key=lambda j: j["id"])
+        assert first["status"] == "failed"
+        problems = json.loads((root / "jobs" / first["id"] / "problems.json").read_text())[0]
+        assert set(problems["step"]) == {"T001", "T002", "T003"}
+        log = (root / "jobs" / first["id"] / "stdout.log").read_text()
+        assert "STEP_ERROR: A01 no such column" in log and "STEP_ERROR: A02 not run, because it needs A01" in log
+        assert "correction" in s["jobs"]
+        done = [second]
+    assert [j["status"] for j in done] == ["succeeded"] and done[0]["result"]["determinism"]["status"] == "identical"
+    results = {r["id"]: r for r in json.loads((root / "outputs/results.json").read_text())["results"]}
+    assert set(results) == {"T001", "T002", "T003"} and s["outcome"]["matched"]
+
+
+def test_a_run_never_starts_from_stored_targets_results(client, tmp_path, r_targets):
+    """Results of steps already run in the package (someone ran the pipeline there) are computed again, in both repeats."""
+    url = new_package(client, tmp_path)
+    root = Path(client.get(url).json()["path"])
+    post(client, url, action="start", template="targets", agent_profile="targets-ok")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    subprocess.run(["Rscript", "-e", "targets::tar_make()"], cwd=root, check=True, capture_output=True)
+    assert (root / "_targets").is_dir()
+    shutil.rmtree(root / "outputs")
+    job = client.post(url + "/jobs", json={"type": "run", "runs": 2}).json()["id"]
+    end = time.monotonic() + 60
+    while (rec := client.get(f"{url}/jobs/{job}").json())["status"] in ("queued", "running") and time.monotonic() < end:
+        time.sleep(0.1)
+    assert rec["status"] == "succeeded", rec
+    log = (root / "jobs" / job / "stdout.log").read_text()
+    assert "skipped" not in log.replace("0 skipped", "") and "a02 completed" in log
+
+
+def test_an_unknown_template_is_refused_before_any_model_call(client, tmp_path):
+    url = new_package(client, tmp_path)
+    r = client.post(url + "/automation", json={"action": "start", "template": "nope"})
+    assert r.status_code == 400 and r.json()["code"] == "unknown_template"
+    assert client.get(url + "/automation").json() is None and not runs(client, url, "targets")

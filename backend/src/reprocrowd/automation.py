@@ -22,7 +22,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, recreation, report, revision, run, scripts
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figures, files, jobs, locks, original_code, original_code_agent, original_code_run, papers, recipes, recreation, report, revision, run, scripts
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from .extractions import Scope
@@ -87,9 +87,9 @@ def _load(pkg: Package) -> AutomationState | None:
         record = pkg.read_json(FILE)
         if isinstance(record, dict) and record.get("schema_version") in _OLDER:
             record["schema_version"] = _CURRENT
-            # Earlier passes never requested informed editing.
+            # Passes before informed editing never requested it.
             if isinstance(record.setdefault("options", {}), dict):
-                record["options"]["max_revisions"] = 0
+                record["options"].setdefault("max_revisions", 0)
         return AutomationState.model_validate(record)
     except (ValueError, ApiError):
         return None
@@ -132,6 +132,7 @@ def status(pkg: Package) -> AutomationState | None:
 def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
     """Claim the package for one pass and start it in a thread. Atomic: a second submit while one runs, in this process or
     another, is refused."""
+    recipes.get(req.targets_recipe, "targets")  # an unknown recipe is refused now, not after the pass has started
     with _lock:
         if _stopping:
             raise ApiError(503, "automation_stopping", "The service is stopping. Start or resume the workflow after it restarts.")
@@ -175,6 +176,8 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
                                             "options": previous.options.model_copy(update=overrides)})
         if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
             state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
+    if track != "original_code":  # now, not at the script stage: by then the extractions have been paid for
+        scripts.require_template(state.options.template or DEFAULT_TEMPLATE)
     _save(pkg, state)
     p = _Pass(pkg, state, req.allow_execution, key, slot)
     _passes[key] = p
@@ -363,13 +366,16 @@ class _Pass:
         if fresh:
             source = self.extraction(kind)
             self.stage(kind)
-            reused = kind == "targets" and papers.copy_matching_targets(self.pkg, source)
+            recipe = self.state.options.targets_recipe if kind == "targets" else None
+            reused = kind == "targets" and papers.copy_matching_targets(self.pkg, source, recipe=recipe)
             if not reused:
                 with self.phase_lock:
                     self.check_cancel()
                     cur.generate(source, Scope(), instructions="", prompt=None, profile=self.state.options.llm_profile,
-                                 model=self.state.options.llm_model, cancel=self.cancelled)
+                                 model=self.state.options.llm_model, cancel=self.cancelled, recipe=recipe)
             self.check_cancel()
+        elif kind == "targets" and (recipe := self.state.options.targets_recipe) and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
+            self.state.warnings.append(f"kept the existing targets; recipe {recipe} applies only to a package without targets")
         return self._require_items(cur, kind, fresh=fresh)
 
     def targets_and_actions_concurrent(self) -> None:
@@ -377,7 +383,7 @@ class _Pass:
         cur_t, cur_a = Curation(self.pkg, "targets"), Curation(self.pkg, "actions")
         source = self.extraction("targets")
         self.stage("targets")
-        if papers.copy_matching_targets(self.pkg, source):
+        if papers.copy_matching_targets(self.pkg, source, recipe=self.state.options.targets_recipe):
             self.check_cancel()
             self._require_items(cur_t, "targets", fresh=True)
             self.stage("review")
@@ -402,7 +408,7 @@ class _Pass:
 
         def run_targets():
             return cur_t.extract_only(source, Scope(), instructions="", prompt=None, profile=opts.llm_profile,
-                                      model=opts.llm_model, cancel=cancel)
+                                      model=opts.llm_model, cancel=cancel, recipe=opts.targets_recipe)
 
         def run_actions():
             return cur_a.extract_only(source, Scope(), instructions="", prompt=None, profile=opts.llm_profile,

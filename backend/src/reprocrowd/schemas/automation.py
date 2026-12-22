@@ -51,6 +51,8 @@ class AutomationOptions(BaseModel):
     max_revisions: int = Field(default=2, ge=0, le=5, strict=True, description="Recreation: maximum informed revisions after the first attempt (0 disables them)")
     extraction: str | None = Field(default=None, description="the extraction to use for targets and actions when there are several")
     template: str | None = Field(default=None, description=f"master-script template for a new script (default {DEFAULT_TEMPLATE})")
+    targets_recipe: str | None = Field(default=None, description="the recipe to extract the targets with, e.g. targets/inland-slate-thistle to group "
+                                                                 "values by finding; null: the default, or the other track's targets whatever their recipe")
     llm_profile: str | None = None
     llm_model: str | None = None
     agent_profile: str | None = None
@@ -58,7 +60,7 @@ class AutomationOptions(BaseModel):
 
 
 class AutomationState(BaseModel):
-    schema_version: Literal["6"] = "6"
+    schema_version: Literal["7"] = "7"
     revision_jobs: list[str] = Field(default_factory=list, description="Recreation: informed editing jobs launched by this pass, in order")
     installed_packages: dict[str, dict[str, str]] = Field(default_factory=dict, description="R and Python package versions installed by this workflow, including after setup")
     mode: Mode

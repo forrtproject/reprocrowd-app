@@ -39,6 +39,19 @@
           "description": "master-script template for a new script (default python)",
           "title": "Template"
         },
+        "targets_recipe": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding; null: the default, or the other track's targets whatever their recipe",
+          "title": "Targets Recipe"
+        },
         "llm_profile": {
           "anyOf": [
             {
@@ -349,8 +362,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "6",
-      "default": "6",
+      "const": "7",
+      "default": "7",
       "title": "Schema Version",
       "type": "string"
     },

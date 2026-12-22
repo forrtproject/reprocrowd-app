@@ -1,5 +1,6 @@
 // Fast checks of model scoping and the local profile settings transaction. No Electron, processes or settings writes.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { build } from 'esbuild';
 import { parse } from 'smol-toml';
 
@@ -16,6 +17,14 @@ globalThis.window = { reprocrowd: {} };
   assert.equal(panel.request('start', true).max_revisions, 0);
   assert.equal(panel.request('resume', true).max_revisions, undefined);
   assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions/);
+  assert.equal(panel.request('start', true).targets_recipe, null);
+  assert.equal('targets_recipe' in panel.request('resume', true), false);  // the pass keeps its choice
+  const offered = [...panel.html().matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(offered.length, 2);
+  for (const name of offered) assert.ok(existsSync(`../backend/src/reprocrowd/recipes/published/${name}.json`), `${name} is a published recipe`);
+  panel.targetsRecipe = offered[0];
+  assert.equal(panel.request('start', true).targets_recipe, offered[0]);
+  assert.match(panel.html(), /<option value="targets\/[^"]+" selected>/);
   panel.state = { status: 'running', stage: 'revision' };
   assert.match(panel.html(), /id="auto-show" data-step="4">Show progress/);
   panel.state = { status: 'running', stage: 'correction' };
@@ -63,6 +72,18 @@ for (const [status, label] of [["meets", "meets provisional benchmark"], ["below
 const { checkedCounts } = await load('src/renderer/repro/original-code.ts');
 assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_verification: 1, unverifiable_blocked: 1, different_specification: 1}),
   '3 of 4 checked results reproduced · 1 did not reproduce · 2 not checked');
+
+// The OpenAlex abstract is part of the reader's text only where the paper's own text has none; saved view settings.
+{
+  const { readerDoc } = await load('src/renderer/paper.ts');
+  const meta = { abstract_inverted_index: { We: [0], 'asked.': [1] } };
+  const titles = (title) => readerDoc({ sections: [{ id: 's', title, level: 1, paragraphs: [] }], figures: [], tables: [] }, meta).sections.map((s) => s.title);
+  assert.deepEqual(titles('Methods'), ['Abstract', 'Methods']);
+  assert.deepEqual(titles('Abstract'), ['Abstract']);
+  assert.deepEqual(readerDoc(undefined, meta).sections[0].paragraphs[0].sentences, [{ id: 'm-abs0', text: 'We asked.' }]); // also without a document
+  const { loadUiState } = await load('src/renderer/state.ts');
+  assert.deepEqual([undefined, { readerText: 'focused' }, { readerText: 'x' }].map((s) => loadUiState(s).readerText), ['full', 'focused', 'full']);
+}
 
 // Focused view: every heading, the quoted passages with a sentence of context each side, and gaps for the rest.
 {
@@ -143,19 +164,45 @@ assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M
   const items = [['table', false], ['number', false], ['number', true], ['number', false], ['other', true]].map(([kind, unused]) => ({ kind, unused }));
   const kinds = ['number', 'categorical', 'table'];
   const f = noFilter();
-  const line = () => legend(items, kinds, f).map((e) => `${e.on ? '' : '-'}${e.label} ${e.count}`).join(', ');
+  let focused = false;
+  const line = () => legend(items, kinds, f, focused).map((e) => `${e.on ? '' : '-'}${e.label} ${e.count}`).join(', ');
   assert.equal(line(), 'number 2, table 1, other 0, not used 2'); // kinds there are, in the given order; unused ones apart
-  toggle(f, 'number');
+  toggle(f, 'number', focused);
   assert.equal(line(), '-number 2, table 1, other 0, not used 2');
-  assert.deepEqual(items.map((i) => shows(f, i)), [true, false, false, false, true]);
-  toggle(f, null);
-  assert.deepEqual(items.map((i) => shows(f, i)), [true, false, false, false, false]);
-  toggle(f, 'number');
-  assert.deepEqual(items.map((i) => shows(f, i)), [true, true, false, true, false]);
-  assert.deepEqual(legend([], kinds, f), []);
+  assert.deepEqual(items.map((i) => shows(f, i, focused)), [true, false, false, false, true]);
+  toggle(f, null, focused);
+  assert.deepEqual(items.map((i) => shows(f, i, focused)), [true, false, false, false, false]);
+  toggle(f, 'number', focused);
+  assert.deepEqual(items.map((i) => shows(f, i, focused)), [true, true, false, true, false]);
+  assert.deepEqual(legend([], kinds, f, focused), []);
+  // the focused view leaves out unused items until they are asked for; a choice then holds in both
+  Object.assign(f, noFilter());
+  focused = true;
+  assert.equal(line(), 'number 2, table 1, other 0, -not used 2');
+  assert.deepEqual(items.map((i) => shows(f, i, focused)), [true, true, false, true, false]);
+  toggle(f, null, focused);
+  assert.equal(line(), 'number 2, table 1, other 0, not used 2');
+  assert.ok(items.every((i) => shows(f, i, focused)));
+  toggle(f, null, focused);
+  focused = false;
+  assert.equal(line(), 'number 2, table 1, other 0, -not used 2');
 }
 
 // Reader view: chips for the passages, and the printed value in them only where it is certain.
+{
+  const { findingPaths, roleBadge, sharedLevels } = await load('src/renderer/repro/findings.ts');
+  const inside = { B1: null, B2: 'B1', B3: 'B1', B4: null, B5: 'gone', B6: 'B6' };
+  const bundles = Object.entries(inside).map(([id, parent]) => ({ id, parent, description: id, refs: [] }));
+  const paths = (bundleOf) => Object.fromEntries([...findingPaths(Object.entries(bundleOf).map(([id, bundle]) => ({ id, bundle })), bundles)]
+    .map(([id, path]) => [id, path.map((b) => b.id).join('>')]));
+  // B3 and B4 hold one target each, so they get no heading; T7 is in no bundle.
+  assert.deepEqual(paths({ T1: 'B1', T2: 'B2', T3: 'B2', T4: 'B3', T5: 'B4', T7: null }), { T1: 'B1', T2: 'B1>B2', T3: 'B1>B2', T4: 'B1' });
+  assert.deepEqual(paths({ T1: 'B5', T2: 'B5', T3: 'B6', T4: 'B6', T5: 'none' }), { T1: 'B5', T2: 'B5', T3: 'B6', T4: 'B6' }); // broken parents end
+  assert.deepEqual([[[], ['a', 'b']], [['a', 'b'], ['a', 'b']], [['a', 'b'], ['a']], [['a', 'b'], ['a', 'c']], [['b'], ['a', 'b']]].map(([x, y]) => sharedLevels(x, y)), [0, 2, 1, 1, 0]);
+  assert.match(roleBadge({ role: 'interval_lower' }), />interval lower</);
+  assert.match(roleBadge({ role: '<b>' }), /&lt;b&gt;/); // free text
+  assert.equal(roleBadge({}), '');
+}
 {
   const { byPassage, chipNext, chipText, findPrinted, printedOf } = await load('src/renderer/repro/passages.ts');
   const at = (printed, ...texts) => {

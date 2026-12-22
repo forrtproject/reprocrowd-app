@@ -1,6 +1,7 @@
 """Fast target extraction: deterministic table rows, cache-friendly prefix, and parallel section chunking."""
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -10,7 +11,7 @@ import pytest
 
 from reprocrowd import ApiError, Workspace, curation, llm, recipes
 from reprocrowd.config import LlmProfile
-from reprocrowd.extractions import Scope
+from reprocrowd.extractions import Scope, listing_with_ids
 from reprocrowd.recipes import extract
 from reprocrowd.schemas.common import LlmCall, LlmCallRecord, now
 from reprocrowd.schemas.document import Document
@@ -240,7 +241,7 @@ def test_parallel_chunked_extraction_runs_concurrently_merges_and_deduplicates(t
     # References & Acknowledgments were never sent to the model
     assert all("Some cited work" not in p and "grant 12345" not in p for p in prompts_seen)
 
-    # Explicit scope or custom template stays single-call even on a large document
+    # A small scope or a custom template stays single-call even on a large document
     prompts_seen.clear()
     res_scoped = extract.extract(recipes.default("targets"), doc, "ex-large", calls=out_dir, scope=Scope(sections=["sec1"]))
     assert res_scoped.chunk_calls == () and len(prompts_seen) == 1
@@ -248,6 +249,28 @@ def test_parallel_chunked_extraction_runs_concurrently_merges_and_deduplicates(t
     res_custom = extract.extract(recipes.default("targets"), doc, "ex-large", calls=out_dir,
                                  template="Custom RESULTS:\n$document\n$schema")
     assert res_custom.chunk_calls == () and len(prompts_seen) == 1
+
+
+@pytest.mark.parametrize("scope", [
+    Scope(sections=["sec1", "sec2", "sec3", "sec5"]),
+    Scope(sections=["sec1", "sec2", "sec4"], items=["sec5.p1.s1", "sec5.p1.s2", "tab2", "fig1.s1"]),
+    Scope(sections=["sec2", "sec3", "sec4", "sec6"], items=["tab1"]),
+])
+def test_a_large_scope_is_read_in_chunks_that_show_exactly_it(tmp_path, monkeypatch, scope):
+    doc = _large_doc(sections=5, chars_per_section=6000, with_backmatter=True, with_tables=True)
+    assert extract.chunk_scopes(doc, Scope(sections=["sec1"])) is None
+    shown = []
+
+    def fake_run_outside(root, task, prompt_text, *, profile_name, instructions, template=None, recipe=None,
+                         schema=None, model=None, cancel=None):
+        shown.append(prompt_text)
+        return _make_call(Path(root), task, prompt_text, json.dumps({"targets": []}), profile_name=profile_name, recipe=recipe, model=model)
+
+    monkeypatch.setattr(llm, "run_outside", fake_run_outside)
+    res = extract.extract(recipes.default("targets"), doc, "ex-large", calls=tmp_path, scope=scope)
+    assert len(res.chunks) == len(shown) >= 2
+    assert {i for ch in res.chunks for i in ch.shown.passages} == listing_with_ids(doc, scope)[1]
+    assert {ch.shown.record()["selected_by"] for ch in res.chunks} == {"request"}
 
 
 def test_chunk_dedup_preserves_distinct_same_value_items_in_one_sentence(tmp_path, monkeypatch):
@@ -335,6 +358,11 @@ def test_chunked_package_extraction_records_per_chunk_runs_scopes_and_origins(ws
         assert run.call.output == disk_out
         sc = run.request["scope"]
         assert sc["sections"] or sc["items"]  # never falsely empty/whole_document!
+        shown = run.request["shown"]
+        assert shown["chunk"] == {"number": saved.llm_runs.index(run) + 1, "of": len(saved.llm_runs)} and shown["selected_by"] == "whole_document"
+        text, ids = listing_with_ids(doc, Scope(**sc), exclude_backmatter=True)
+        assert text in run.call.prompt and set(shown["passages"]) == ids
+        assert shown["sha256"] == f"sha256:{hashlib.sha256(text.encode()).hexdigest()}" and shown["characters"] == len(text) and shown["table_cells"] is True
     # Every target was assigned a unique sequential ID across chunks without duplicates.
     all_targets = pkg.targets()
     assert len(all_targets) == 7  # 5 study means + tab1 (deduped) + tab2

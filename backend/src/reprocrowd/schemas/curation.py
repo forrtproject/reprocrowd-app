@@ -223,7 +223,7 @@ class LlmRun(Model, Generic[T]):
     id: str = Field(pattern=r"^run\d+$")
     disabled: bool = Field(default=False, description="true: none of the run's entries are effective")
     disabled_reason: str | None = Field(default=None, max_length=500, description="why the whole run was left out (optional; cleared when it is used again)")
-    request: dict[str, Any] = Field(description="what was asked: extraction, scope, …")
+    request: dict[str, Any] = Field(description="what was asked: extraction, scope and shown (what the prompt showed of the document: passages, the ids that could be cited; sha256 and characters of that text; table_cells, false when tables had their caption only; selected_by, whole_document or request; chunk, its number and of how many, when the text was read in chunks)")
     call: LlmCall
     entries: list[LlmEntry[T]]
     rejected: list[Rejected] = Field(default_factory=list, description="items of the output that failed validation")

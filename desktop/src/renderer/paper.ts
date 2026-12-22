@@ -2,8 +2,8 @@
 // level) with their figures and tables where they appear. Every sentence, paragraph, heading and figure/table carries
 // its id in data-hid, so items that refer to them can be placed next to them (aligned.ts).
 import { reconstructAbstract } from "./api";
-import { Float, SectionNode, sectionTree } from "./doc";
-import type { Document, Sentence } from "./types";
+import { Float, ReadableText, SectionNode, sectionTree } from "./doc";
+import type { Document, Section, Sentence } from "./types";
 import { esc } from "./util";
 
 /** Words that end in a period inside a sentence, not at its end: abbreviations, initials and acronyms with periods. */
@@ -41,14 +41,28 @@ function floatHtml(f: Float): string {
   return `<figure class="tbl" data-hid="${esc(f.id)}">${cap}${rows ? `<div class="tbl-wrap"><table>${rows}</table></div>` : ""}</figure>`;
 }
 
+/** The OpenAlex abstract as a section, where the reader shows it: if the paper's own text has none. */
+function openAlexAbstract(doc: Document | undefined, meta: any): Section | undefined {
+  const sentences = metaParts(meta, doc).abstract;
+  if (!sentences.length || doc?.sections.some((s) => /abstract/i.test(s.title))) return undefined;
+  return { id: "m-abs", title: "Abstract", level: 1, paragraphs: [{ id: "m-abs-p", sentences }] };
+}
+
+/** Everything paperHtml() shows as text, in its order: the document if there is one, after the OpenAlex abstract if it
+ *  shows that. */
+export function readerDoc(doc: Document | undefined, meta: any): ReadableText {
+  const abstract = openAlexAbstract(doc, meta);
+  return { figures: doc?.figures ?? [], tables: doc?.tables ?? [], sections: [...(abstract ? [abstract] : []), ...(doc?.sections ?? [])] };
+}
+
 export function paperHtml(doc: Document | undefined, meta: any): string {
   const m = metaParts(meta, doc);
   let html = `<article class="reader"><div class="meta-card">`;
   if (m.title) html += `<h1>${esc(m.title)}</h1>`;
   if (m.authors.length) html += `<p class="authors">${esc(m.authors.join(", "))}</p>`;
   if (m.venue) html += `<p class="venue">${esc(m.venue)}</p>`;
-  const hasAbstract = doc?.sections.some((s) => /abstract/i.test(s.title));
-  if (m.abstract.length && !hasAbstract) html += `<details open class="r-sec"><summary><h2>Abstract <span class="r-note">(OpenAlex)</span></h2></summary><p>${m.abstract.map(sent).join(" ")}</p></details>`;
+  const abstract = openAlexAbstract(doc, meta);
+  if (abstract) html += `<details open class="r-sec"><summary><h2>Abstract <span class="r-note">(OpenAlex)</span></h2></summary><p>${abstract.paragraphs[0].sentences.map(sent).join(" ")}</p></details>`;
   html += `</div>`;
   if (!doc) return html + `<p class="muted">The paper's text couldn't be loaded.</p></article>`;
   const { roots, loose } = sectionTree(doc);

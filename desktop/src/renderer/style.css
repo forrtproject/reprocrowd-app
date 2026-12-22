@@ -122,6 +122,7 @@
 html, body, #app { height: 100%; margin: 0; }
 #app { display: flex; flex-direction: column; }
 .hidden, [hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 button, .btn {
   font: inherit; font-weight: 600; font-size: 13.5px; padding: 4px 11px; border: 1px solid var(--border); border-radius: 8px; color: var(--ink-soft);
@@ -625,7 +626,12 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-chip.off { border-style: dotted; border-left-width: 1px; color: var(--muted); }
 .al-side { position: relative; min-width: 0; }
 .al-cards { position: relative; }
-.al-cards > .al-card { position: absolute; left: 0; right: 0; }
+.al-cards > .al-card { position: absolute; left: calc(max(0, var(--depth, 0) - 1) * 10px); right: 0; } /* --depth stops at 4, to keep the cards readable */
+.al-unlinked > .al-card { margin-left: calc(max(0, var(--depth, 0) - 1) * 10px); }
+.al-groups { margin: 0 0 6px; padding-bottom: 5px; border-bottom: 1px solid var(--border); font-size: 12px; line-height: 1.35; }
+.al-groups > div { padding-left: calc(var(--level) * 12px); }
+.rp-items .rp-finding td { padding-left: calc(6px + var(--level, 0) * 14px); background: var(--surface-2); }
+.al-role { font-weight: 400; }
 .al-card { scroll-margin: calc(var(--al-nav-top, 0px) + 44px) 0 calc(var(--al-bar-h, 0px) + 16px); background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--kind); border-radius: 10px; padding: 6px 10px 7px; box-shadow: var(--shadow); font-size: 13px; cursor: pointer; transition: box-shadow .15s, border-color .15s; }
 .al-card.off { opacity: .55; border-left-style: dotted; }
 .al-card.hot { border-color: var(--kind); box-shadow: 0 0 0 3px color-mix(in srgb, var(--kind) 14%, transparent), var(--shadow); opacity: 1; }
@@ -652,7 +658,15 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .al-text .ref-off .al-val.shown { border-bottom-style: dotted; }
 .al-text .al-val.hot { background: var(--panel); border-radius: 2px; box-shadow: 0 0 0 1px var(--kind); }
 .al-text .al-val.cur { background: var(--kind); color: var(--panel); border-radius: 2px; box-shadow: 0 0 0 2px var(--kind); }
+.al-text .meta-card .sent { cursor: auto; }
 .al-text span.sent.ref-off { text-decoration: underline dotted; text-decoration-color: var(--muted); text-underline-offset: 3px; }
+/* The focused view: context and reopened text recede in colour, not in opacity, so they stay readable. */
+.al-text .ctx { color: var(--muted); }
+.al-gap { display: block; width: 100%; margin: 6px 0; padding: 2px 8px; border: 0; border-left: 2px dotted var(--border); border-radius: 0; background: none; color: var(--muted); font: 12.5px/1.5 "Source Sans 3", system-ui, sans-serif; text-align: left; }
+.al-gap:hover { background: var(--hover); color: var(--ink); }
+.al-gap:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.al-gap::after { content: " · show" / ""; color: var(--accent); }
+.al-gap[aria-expanded=true]::after { content: " · hide" / ""; }
 .al-text p.ref, .al-text h2.ref, .al-text h3.ref, .al-text h4.ref, .al-text h5.ref { box-shadow: -8px 0 0 -5px var(--kind); }
 .al-text figure.ref { border-left-color: var(--kind); }
 .al-text .marked { background: #fde68a; color: #2b2430; }

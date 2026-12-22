@@ -229,6 +229,7 @@ class Passages:
         self.pkg = pkg
         self._docs: dict[str, Document | None] = dict(docs or {})
         self._index: dict[str, dict[str, tuple[str, object]]] = {}
+        self._previous: dict[str, dict[str, object]] = {}  # per extraction: a sentence's id -> the sentence before it
 
     def doc(self, name: str) -> Document | None:
         if name not in self._docs:
@@ -249,6 +250,18 @@ class Passages:
     def text(self, ref) -> str:
         """Text of a ref (anything with .extraction and .id); "" if it doesn't resolve."""
         return item_text(self.item(ref.extraction, ref.id))
+
+    def previous_sentence(self, ref) -> str:
+        """Document.index() inserts body sentences in reading order, then figures and tables with their captions."""
+        if ref.extraction not in self._previous:
+            before, previous = {}, None
+            for item_id, (kind, item) in self.index(ref.extraction).items():
+                if kind == "sentence" and previous is not None:
+                    before[item_id] = previous
+                previous = item if kind == "sentence" else None
+            self._previous[ref.extraction] = before
+        found = self._previous[ref.extraction].get(ref.id)
+        return item_text(found) if found is not None else ""
 
 
 def delete(pkg: Package, name: str) -> None:

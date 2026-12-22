@@ -107,7 +107,7 @@ def test_r_templates_write_unrounded_json(client, pkg, template, master):
     P = f"/v1/packages/{pkg}"
     assert client.put(P + "/script", json={"template": template}).status_code == 200
     script = (root / master).read_text()
-    assert "write_reprocrowd_results <- function(results, path = \"outputs/results.json\")" in script
+    assert "write_reprocrowd_results <- function(results, path = \"outputs/results.json\"" + (", steps = list())" if template == "targets" else ")") in script
     assert 'jsonlite::write_json(list(results = I(norm)), path, auto_unbox = TRUE, digits = NA, null = "null", pretty = TRUE)' in script
     assert "dir.create(dirname(path), recursive = TRUE" in script
     markers = len(re.findall(r"TODO\(LLM\):", script))

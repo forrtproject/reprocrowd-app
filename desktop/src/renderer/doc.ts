@@ -19,7 +19,7 @@ export interface DocIndex {
 
 const cache = new WeakMap<Document, DocIndex>();
 
-export function floatsOf(doc: Document): Float[] {
+export function floatsOf(doc: Pick<Document, "figures" | "tables">): Float[] {
   return [...doc.figures.map((f) => ({ ...f, kind: "figure" as const })), ...doc.tables.map((t) => ({ ...t, kind: "table" as const }))];
 }
 
@@ -42,8 +42,11 @@ export function indexDoc(doc: Document): DocIndex {
   return idx;
 }
 
+/** The part of a document that is read. */
+export type ReadableText = Pick<Document, "sections" | "figures" | "tables">;
+
 /** Sections nested by level; floats attached to their section. Floats without one are returned separately. */
-export function sectionTree(doc: Document): { roots: SectionNode[]; loose: Float[] } {
+export function sectionTree(doc: ReadableText): { roots: SectionNode[]; loose: Float[] } {
   const roots: SectionNode[] = [];
   const stack: SectionNode[] = [];
   const byId = new Map<string, SectionNode>();
