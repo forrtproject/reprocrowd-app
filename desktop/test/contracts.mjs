@@ -137,9 +137,37 @@ assert.deepEqual(parseOptions('favors M1 | favors M10'), ['favors M1', 'favors M
   }
 }
 
+// Reader view: chips for the passages, and the printed value in them only where it is certain.
+{
+  const { byPassage, chipNext, chipText, findPrinted, printedOf } = await load('src/renderer/repro/passages.ts');
+  const at = (printed, ...texts) => {
+    const hit = findPrinted(texts, printed);
+    return hit && `${hit.index}:${texts[hit.index].slice(0, hit.start)}[${texts[hit.index].slice(hit.start, hit.end)}]`;
+  };
+  assert.equal(at('2.1', 'Means were 12.1, 2.15 and 2.1.'), '0:Means were 12.1, 2.15 and [2.1]');
+  assert.deepEqual([at('0.05', 'with p < .05'), at('.05', 'with p < 0.05')], ['0:with p < [.05]', '0:with p < [0.05]']); // the same number
+  assert.equal(at('.05', 'with p < .05, or 0.05'), null);
+  assert.equal(at('-0.13', 'b = −.13'), '0:b = [−.13]');
+  assert.equal(at('5', 'none in 1.5 or 5,000', 'but 5% here'), '1:but [5]');
+  assert.equal(at('0.5', 'd = -0.5'), null); // another sign
+  assert.equal(at('0.5', 'from 0.2–0.5'), '0:from 0.2–[0.5]'); // a range
+  assert.equal(at('-0.5', 'd = −0.5'), '0:d = [−0.5]'); // hyphen or minus
+  assert.equal(at('3', 'T3, 3rd and 3 × 10'), null);
+  assert.equal(at('12', 'n = 12 of 12'), null); // twice: which one is meant is a guess
+  assert.equal(at('12', 'n = 12', 'and 12'), null);
+  assert.equal(at('yes', 'yes'), null);
+  assert.deepEqual([at('3', '10^3'), at('-3', '10^-3')], [null, null]); // exponents
+  assert.deepEqual([{ printed: '.50', expected: 0.5 }, { expected: 0.5, decimals: 2 }, { expected: 7 }, { expected: 'yes' }].map(printedOf), ['.50', '0.50', '7', undefined]);
+  assert.ok(printedOf({ expected: 0.5, decimals: 200 }).startsWith('0.500')); // more than toFixed() takes
+  assert.deepEqual([...byPassage([{ id: 'A', passages: ['p', 'q', 'p'] }, { id: 'B', passages: ['p'] }])], [['p', ['A', 'B']], ['q', ['A']]]);
+  assert.deepEqual([chipText(['A'], null), chipText(['A', 'B', 'C'], null), chipText(['A', 'B', 'C'], 'B')], ['A', 'A +2', 'B +2']);
+  assert.deepEqual([null, 'A', 'B', 'elsewhere'].map((active) => chipNext(['A', 'B'], active)), ['A', 'B', 'A', 'A']);
+}
+
 // Reader view: the active card stays level with its passage; the cards before it stack upward, not pushing it down.
 {
   const { cardTops, commonest } = await load('src/renderer/repro/aligned.ts');
+  assert.deepEqual(cardTops([{ anchor: 5, height: 18 }, { anchor: 5, height: 18 }], 0, -1, 2), [5, 25]); // chips, closer together
   assert.equal(commonest(['table', 'number', 'number']), 'number');
   assert.equal(commonest(['table', 'number']), 'table');
   const many = [0, 1, 2, 3].map(() => ({ anchor: 300, height: 50 })); // four comments on one sentence
