@@ -360,7 +360,7 @@ def for_report(pkg: Package, targets: Sequence[Target]) -> tuple[MainClaims | No
         log.warning("%s: the report leaves out the main claims (%s)", pkg.id, e)
         return None, set()
     by_id = {t.id: t for t in current}
-    return (view if view.claims else None), {t.id for t in targets if by_id.get(t.id) == t}
+    return (view if view.claims else None), {t.id for t in targets if t.id in by_id and _digest(by_id[t.id]) == _digest(t)}
 
 
 # ---------- searching ----------

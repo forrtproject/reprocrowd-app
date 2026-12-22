@@ -11,7 +11,7 @@ import { AlignedItem, AlignedView } from "./aligned";
 import { findingPaths, findingTitle, roleBadge, sharedLevels } from "./findings";
 import { printedOf } from "./passages";
 import { alsoHtml, decisionOf, parseKeys, sameResultsHtml } from "./same-results";
-import { claimFlags, claimItems, claimName, mainClaimsHtml, passagesText, readClaim, type ClaimForm } from "./main-claims";
+import { claimFlags, claimItems, mainClaimsHtml, passagesText, readClaim, type ClaimForm } from "./main-claims";
 import { noFilter } from "./filter";
 import { flagsOf, formBody, formProblem, settingsHtml, type SettingForm, type Settled } from "./step-settings";
 import type { Step, Wizard } from "./wizard";
@@ -285,7 +285,7 @@ export class CurationStep implements Step {
         ${view === "reader" ? `<div class="al-legend" role="group" aria-label="Show or hide ${NOUN[this.kind]}s by kind"></div>` : ""}</div>
       <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those. Click a card, or step through them with Prev/Next or the j and k keys, to line it up with its passage.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
-      ${this.claims && (enabled || this.claims.claims.length) ? mainClaimsHtml(this.claims, this.claimsOpen, this.w.running.has("main-claims")) : ""}
+      ${this.claims && (enabled || this.claims.claims.length || this.claims.removed.length) ? mainClaimsHtml(this.claims, this.claimsOpen, this.w.running.has("main-claims")) : ""}
       ${this.same ? sameResultsHtml(this.same, this.sameOpen, this.w.running.has("same-results")) : ""}
       ${this.settings ? this.settingsList() : ""}
       <datalist id="rp-input-names">${this.inputs.map((i) => `<option value="${esc(i.name)}">${esc(i.path)}</option>`).join("")}</datalist>
@@ -667,8 +667,7 @@ export class CurationStep implements Step {
   }
 
   private async cardAction(id: string, act: string, el: HTMLElement) {
-    const claim = this.claims?.claims.find((_, i) => claimName(i) === id);
-    if (claim) return this.claimAction(act, claim.id);
+    if (el.dataset.claim) return this.claimAction(act, el.dataset.claim);
     const r = this.find(id);
     if (!r) return;
     const P = `/${this.kind}`;

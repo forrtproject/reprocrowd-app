@@ -191,7 +191,14 @@ def test_main_claims_show_how_their_numbers_compared(client, pkg):
     if table:
         assert f'class="st st-{table["cells"][1][1]["status"]}"' in section and "row 1 column 1" in section
     assert json.loads((root / "comparison.json").read_bytes())["rows"] == rows
-    assert client.put(P + "/archive").status_code == 201
+    assert client.patch(P + f"/targets/{number['target']}", json={"note": "Checked"}).status_code == 200  # changes nothing that was compared
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert "not compared" not in client.get(P + "/report").text.split('<section id="main-claims"')[1].split("</section>")[0]
+    archived = client.put(P + "/archive")
+    assert archived.status_code == 201, archived.text
+    with zipfile.ZipFile(root / archived.json()["path"]) as z:
+        exported = z.read(next(n for n in z.namelist() if n.endswith("report.html"))).decode()
+    assert "SHA-256" in exported.split('<section id="main-claims"')[1].split("</section>")[0]
 
 
 def test_archive_missing(client, pkg):

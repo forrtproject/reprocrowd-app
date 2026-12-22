@@ -30,8 +30,8 @@ function supportHtml(c: MainClaim): string {
 
 /** The buttons of a claim, in the list (`mc`) or on its card (`act`, passed on by the reader). */
 function buttons(c: MainClaim, attr: "mc" | "act"): string {
-  const b = (act: string, label: string, hint: string) => `<button type="button" data-${attr}="${act}" title="${hint}">${label}</button>`;
-  return b("edit", "Edit", "Change its sentences or what supports it") + (c.corrected ? b("restore", "↺", "Go back to the model's version") : "") + b("remove", "✕", "This isn't a main claim");
+  const b = (act: string, label: string, name: string, hint: string) => `<button type="button" data-${attr}="${act}" ${attr === "act" ? `data-claim="${esc(c.id)}"` : ""} title="${hint}" aria-label="${name}">${label}</button>`;
+  return b("edit", "Edit", "Edit claim", "Change its sentences or what supports it") + (c.corrected ? b("restore", "↺", "Restore the model's claim", "Go back to the model's version") : "") + b("remove", "✕", "Remove claim", "This isn't a main claim");
 }
 
 const byHand = (c: MainClaim) => (c.by_person ? `<span class="badge edited" title="${c.corrected ? "You corrected the model's version" : "You added this claim"}">${c.corrected ? "edited" : "by hand"}</span>` : "");
