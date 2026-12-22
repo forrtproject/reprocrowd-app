@@ -539,10 +539,11 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     argv = run_argv(tpl.command)  # before anything is cleaned up or committed: a missing program changes nothing
     jid = jobs.new_id(pkg)
     pkg.path(RESULTS).unlink(missing_ok=True)
-    if runs >= 2:
-        # Start run 1 from a clean outputs/ directory too so neither run can silently reuse stale outputs.
-        for rel in _snapshot_outputs(pkg.root):
-            pkg.path(rel).unlink(missing_ok=True)
+    # Every run starts from a clean outputs/ directory. Its staged copy holds none of the old outputs and nothing it doesn't
+    # write comes back, so a figure an earlier run made would otherwise stay as if this run had made it (git keeps it).
+    for rel in _snapshot_outputs(pkg.root):
+        pkg.path(rel).unlink(missing_ok=True)
+    # Runtime caches are reported only when they reach the package (under outputs/); the rest go with the staged copy.
     pre_caches = set(_runtime_caches(pkg.root))
     files.sync(pkg)
     before_snapshot = evidence.snapshot(pkg)
@@ -563,7 +564,6 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     stage = staging.prepare(pkg, boundary.hidden, boundary.allowed, skip=["outputs"])
     scratch: Path | None = None
     try:
-        pre_caches = set(_runtime_caches(stage.root))
         scratch = Path(tempfile.mkdtemp(prefix="reprocrowd-run-"))
         clean_env, isolation = _prepare_clean_env(argv, scratch)
         libs = deps.isolated_libs(pkg)  # what an install job put in the package's own libraries: readable, never writable
@@ -649,7 +649,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
                 job.status = "failed"
                 job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
                              f"(not marked DATA_UNAVAILABLE): {', '.join(missing)}")
-            new_caches = sorted(set(_runtime_caches(stage.root if stage else pkg.root)) - pre_caches)
+            new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
             final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
             if new_caches:
                 warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
@@ -801,7 +801,7 @@ def _start_parallel_runs(
     try:
         stage1 = staging.prepare(pkg, boundary.hidden, boundary.allowed, skip=["outputs"])
         stage2 = staging.clone(pkg, stage1)
-        pre_caches = set(_runtime_caches(stage1.root))
+        pre_caches = set(_runtime_caches(pkg.root))  # caches count only when they reach the package (under outputs/)
         scratch1 = Path(tempfile.mkdtemp(prefix="reprocrowd-run-1-"))
         scratch2 = Path(tempfile.mkdtemp(prefix="reprocrowd-run-2-"))
 
@@ -1022,7 +1022,7 @@ def _start_parallel_runs(
                 job.status = "failed"
                 job.error = (f"{len(missing)} {'result has' if len(missing) == 1 else 'results have'} an error instead of a value "
                              f"(not marked DATA_UNAVAILABLE): {', '.join(missing)}")
-            new_caches = sorted((set(_runtime_caches(stage1.root)) | set(_runtime_caches(stage2.root))) - pre_caches)
+            new_caches = sorted(set(_runtime_caches(pkg.root)) - pre_caches)
             final_isolation = isolation.model_copy(update={"runtime_caches": new_caches})
             if new_caches:
                 warnings.append(f"run left runtime cache {'file' if len(new_caches) == 1 else 'files'} behind: {', '.join(new_caches)}")
