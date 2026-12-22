@@ -58,13 +58,28 @@ globalThis.window = { reprocrowd: {} };
   const units = (compare) => loadUiState({ compare }).compare;
   assert.deepEqual(units({ rounding: 2, threshold: 1 }), { rounding: 2, partial_units: 5 });  // saved by an earlier version, which had a percentage
   assert.deepEqual([0, 3, '4', 12, -1, '', 'x', null].map((v) => units({ partial_units: v }).partial_units), [0, 3, 4, 9, 0, 5, 5, 5]);
-  const { unitsText } = await load('src/renderer/repro/run.ts');
+  const { compareHtml, sortedRows, unitsText } = await load('src/renderer/repro/run.ts');
   const row = { type: 'number', status: 'partial', units_off: 1, quantum: -2, expected_text: '0.50' };
   assert.equal(unitsText(row, 'reported'), 'off by 1 in the last digit');
   assert.equal(unitsText({ ...row, status: 'rounding_match' }, 'reported'), 'off by 1 in the last digit');
   assert.equal(unitsText({ ...row, type: 'table', units_off: 4 }, 'reported'), 'off by up to 4 in the last digit');
   assert.equal(unitsText(row, 3), 'off by 1 in decimal 3');
   assert.equal(unitsText({ ...row, status: 'match', units_off: 0 }, 'reported'), '');
+  const result = (target, absolute_error, relative_error, units_off) => ({ ...row, target, absolute_error, relative_error, units_off, refs: [], description: '', reproduced_text: '' });
+  const rows = [result('T001', 0.01, 2, 1), result('T002', null, null, null), result('T003', 1234.5, 1, 9), result('T004', 0.02, null, 2)];
+  const order = (key, dir) => sortedRows(rows, { key, dir }).map((r) => r.target).join(' ');
+  assert.equal(order('absolute_error', 'descending'), 'T003 T004 T001 T002');
+  assert.equal(order('absolute_error', 'ascending'), 'T001 T004 T003 T002');  // no error: last either way
+  assert.equal(order('relative_error', 'descending'), 'T001 T003 T002 T004');
+  assert.equal(order('id', 'descending'), 'T004 T003 T002 T001');
+  assert.deepEqual(sortedRows([result('T1000'), result('T200')], { key: 'id', dir: 'ascending' }).map((r) => r.target), ['T200', 'T1000']);
+  const table = compareHtml({ rows, settings: { rounding: 'reported', partial_units: 5 }, summary: {}, output_errors: [] }, [], undefined, [], { key: 'units_off', dir: 'descending' });
+  assert.deepEqual([...table.matchAll(/<tbody data-row="(\w+)">/g)].map((m) => m[1]), ['T003', 'T004', 'T001', 'T002']);
+  assert.match(table, /<th data-sort="units_off" aria-sort="descending"><button type="button"/);
+  assert.ok(table.includes('<td>1,235</td>'));  // as absolute_text() in the backend
+  assert.ok(table.includes('<td>0.02</td><td>—</td>'));  // no % error when the paper prints 0
+  assert.equal(table.match(/aria-sort/g).length, 1);
+  assert.match(table, /<td>1,235<\/td><td>1.00%<\/td>/);
 }
 const { statusBadge } = await load('src/renderer/repro/jobs.ts');
 const agent = { type: 'original_code_assist', status: 'succeeded', request: { model: 'sonnet' } };
