@@ -5,7 +5,7 @@ from reprocrowd.numbers import parse_printed, round_to
 from reprocrowd.compare import compare, compare_target
 from reprocrowd.schemas.curation import Target
 from reprocrowd.schemas.exports import OutputResult
-from reprocrowd.schemas.comparison import CompareSettings, units_text
+from reprocrowd.schemas.comparison import CompareSettings, absolute_text, units_text
 
 
 @pytest.mark.parametrize("token,value,exponent", [(".17", ".17", -2), ("0.1700", ".17", -4),
@@ -707,3 +707,7 @@ def test_percentage_bounds_require_a_known_scale():
                                 ("proportion", "<.005", "match"), ("%", "<.01", "match")]:
         result = compare([t], {"results": [{"id": t.id, "value": bound, "unit": unit}]}, CompareSettings())
         assert result.rows[0].status == status and bool(result.output_errors) == (status != "match")
+
+
+def test_absolute_errors_read_as_in_the_app():
+    assert [absolute_text(x) for x in (None, 0.0, .0043946, .0000123, .000001, .00000012, 999.4, 999.6, 1234.5, 12345.6)] == ["—", "0", "0.00439", "0.0000123", "0.000001", "1.2e-7", "999", "1,000", "1,235", "12,346"]

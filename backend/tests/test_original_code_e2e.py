@@ -149,9 +149,13 @@ def test_reproduced_original_in_a_real_sandbox(client, pkg_a, tmp_path):
 
 
 def test_number_claims(confined, pkg_a, tmp_path):
-    v = verdict_of(confined, one(confined, pkg_a, tmp_path, 1.5, "1.23"))
+    url = one(confined, pkg_a, tmp_path, 1.5, "1.23")
+    v = verdict_of(confined, url)
     assert (claim(v)["status"], v["package_status"]) == ("failed_verification", "failed_reproduction")
     assert claim(v)["reason"] == "Did not reproduce in this environment." and claim(v)["deviation"] > 20 and claim(v)["observed_raw"] == "1.5"
+    report(confined, url)
+    html = pkg_a.path("report.html").read_text(encoding="utf-8")
+    assert '<tr id="target-T001" data-id="T001" data-units="27" data-abs="0.27"' in html and '<td class="n hide-sm">0.27</td><td class="n hide-sm">21.95%</td>' in html
 
 
 def test_report_settings_never_reach_the_verdict(confined, pkg_a, tmp_path):

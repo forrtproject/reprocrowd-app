@@ -1,4 +1,5 @@
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -255,3 +256,27 @@ def test_target_links_skip_removed_targets():
     tpl = template_env().from_string('{% import "_report_macros.j2" as rm with context %}{{ rm.tid_links(ids) }}')
     html = tpl.render(ids=["T001", "T002", "T003"], targets={"T002": 1, "T003": 1})
     assert html == '<a href="#target-T002">T002–T003</a>, T001 <span class="sub">(no longer a target)</span>'
+
+
+def test_results_that_did_not_match_come_with_the_furthest_off_first(client, pkg):
+    """The order needs no script: the preview in the app has none. The keys let the report's own script sort by either error."""
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    # T001 prints 2.31, T002 yes, T003 512.4; T004 is a figure the script doesn't write
+    for expected in ("0.00", "5.00", "100"):  # T005 to T007
+        assert client.post(P + "/targets", json={"type": "number", "description": "n", "expected": expected, "unreferenced": True, "note": "n"}).status_code == 201
+    assert client.put(P + "/script", json={"template": "python"}).status_code in (200, 201)  # freezes these too
+    results = [{"id": "T001", "value": 2.33}, {"id": "T002", "value": "no"}, {"id": "T003", "table": [["A", 512.9]]},
+               {"id": "T005", "value": 0.03}, {"id": "T006", "value": 5.5}, {"id": "T007", "value": 104}]
+    (root / "analysis.py").write_text(f"import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({{'results': {results!r}}}, open('outputs/results.json', 'w'))\n")
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    html = (root / "report.html").read_text(encoding="utf-8")
+    table = re.search(r'<table class="sortable">.*?</table>', html, re.S)[0]
+    assert re.findall(r'<tr data-id="(T\d+)"(?: data-units="(\d+)")?', table) == [
+        ("T006", "50"), ("T003", "5"), ("T007", "4"), ("T005", "3"), ("T001", "2"), ("T002", ""), ("T004", "")]
+    assert "<button" not in table and re.findall(r'data-sort="(\w+)"', table) == ["id", "abs", "rel", "units"]
+    assert re.findall(r'data-sort="(\w+)" aria-sort="descending"', table) == ["units"]
+    zero = re.search(r'<tr data-id="T005".*?</tr>', table, re.S)[0]
+    assert 'data-abs="0.03"' in zero and "data-rel" not in zero and ">0.03</td>" in zero and ">—</td>" in zero  # no % of a printed 0
+    assert table.count("<tr") == 8 and html.count('class="sortable"') == 1
