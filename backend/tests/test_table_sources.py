@@ -308,8 +308,9 @@ s['mappings'] = json.loads({json.dumps([m, low, count])!r})
             assert record["operand_artifacts"] == {"out/result.html": repeat["entrypoints"][0]["artifacts"]["out/result.html"]}
         assert [x.get("interval") for x in repeat["extractions"]] == [["6.445", "6.555"], ["0.295", "0.305"], None]
     verdict = verdict_of(client, url)
-    for tid in ("T001", "T002", "T003"):
-        derivation = claim(verdict, tid)["derivation"]
-        assert "out/means.csv" in derivation and "out/result.html" in derivation
+    for tid, status in {"T001": "verified_within_rounding", "T002": "verified", "T003": "verified"}.items():
+        verified = claim(verdict, tid)
+        assert verified["status"] == status, (tid, verified)
+        assert "out/means.csv" in verified["derivation"] and "out/result.html" in verified["derivation"]
     (job / "artifacts/run1/E01/out/result.html").write_text(REPORT.replace("0.30", "0.33"))
     assert verdict_of(client, url)["package_status"] == "stale_or_invalid"
