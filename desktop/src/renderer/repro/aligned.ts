@@ -48,6 +48,8 @@ export interface AlignedFlag {
   label: string;
   /** What the flag means, as a tooltip. */
   hint?: string;
+  /** Pressing it does this (passed to onCard). */
+  act?: string;
 }
 
 export interface AlignedOptions {
@@ -158,7 +160,10 @@ export class AlignedView {
   }
 
   private card(i: AlignedItem) {
-    const flags = (i.flags ?? []).map((f) => `<span class="badge al-flag" data-flag="${esc(f.key)}" title="${esc(f.hint ?? "")}">${esc(f.label)}</span>`).join(" ");
+    const flags = (i.flags ?? []).map((f) => {
+      const tag = f.act ? "button" : "span";
+      return `<${tag} ${f.act ? `type="button" data-act="${esc(f.act)}"` : ""} class="badge al-flag" data-flag="${esc(f.key)}" title="${esc(f.hint ?? "")}">${esc(f.label)}</${tag}>`;
+    }).join(" ");
     return `<div class="al-card ${i.unused ? "off" : ""}" data-id="${esc(i.id)}" data-kind="${esc(i.kind)}" ${i.groups?.length ? `style="--depth:${Math.min(i.groups.length, 4)}"` : ""} tabindex="0" role="group" aria-label="${esc(i.label ?? i.id)}">${i.html}${flags ? `<div class="al-flags">${flags}</div>` : ""}</div>`;
   }
 
