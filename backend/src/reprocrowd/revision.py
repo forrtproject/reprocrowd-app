@@ -1,13 +1,16 @@
 """Editing-only proposals after a Recreation report. Only validated edits become attempts."""
 from __future__ import annotations
 
+import ast
+import io
 import json
+import tokenize
 from collections import Counter
 
 from pydantic import Field, ValidationError
 
 from . import attempts, blinding, evidence, files, run, scripts, staging
-from .errors import conflict
+from .errors import ApiError, conflict
 from .package import Package, atomic_write
 from .schemas.attempts import AgentJob, Blinding, RevisionChange
 from .schemas.common import Model
@@ -16,6 +19,10 @@ from .schemas.jobs import Job
 
 MARKER = "# RC_REVISION: "
 REVIEW_STATUSES = frozenset({"within", "deviation", "missing", "unparsable"})
+
+
+class Refused(ValueError):
+    """A proposal the editor can correct, rejected before changing the package."""
 
 
 class Proposal(Model):
@@ -66,7 +73,33 @@ numbers). The app removes the comment, records the rationale and runs the analys
 """
 
 
-def _code(text: str) -> list[str]:
+def _python_tokens(text: str):
+    # Only a standalone string is documentation. Keep strings in calls, assignments, etc.
+    # An expression can include several adjacent string tokens.
+    bare = {(expr.lineno, expr.col_offset): (expr.end_lineno, expr.end_col_offset)
+            for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Expr)
+            and isinstance(expr := node.value, ast.Constant) and isinstance(expr.value, str)}
+    skip_until = (0, 0)
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        if token.type == tokenize.COMMENT:
+            continue
+        if token.type == tokenize.STRING:
+            row, col = token.start
+            pos = (row, len(token.line[:col].encode()))  # AST columns count UTF-8 bytes
+            skip_until = bare.get(pos, skip_until)
+            if pos < skip_until:
+                yield token._replace(string="")
+                continue
+        yield token
+
+
+def _code(text: str, *, python: bool = False) -> list[str]:
+    if python:
+        try:
+            code = tokenize.untokenize(_python_tokens(text))
+            return [line.rstrip() for line in code.splitlines() if line.strip()]
+        except (SyntaxError, tokenize.TokenError, RecursionError):
+            pass  # keep searching even if the editor returned malformed code
     return [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
 
 
@@ -74,33 +107,45 @@ def _proposal(pkg: Package, text: str) -> tuple[Proposal, str]:
     lines = text.splitlines(keepends=True)
     notes = [line.removeprefix(MARKER) for line in lines if line.startswith(MARKER)]
     if len(notes) != 1:
-        raise ValueError("A revision needs one RC_REVISION rationale and its changes.")
+        raise Refused("A revision needs one RC_REVISION rationale and its changes.")
     try:
         proposal = Proposal.model_validate_json(notes[0])
     except ValidationError:
-        raise ValueError("Invalid revision rationale or changes.") from None
+        raise Refused("Invalid revision rationale or changes.") from None
     if not proposal.rationale.strip() or any(
         not c.note.strip() or not c.targets or (c.basis == "ambiguity" and not c.refs) for c in proposal.changes
     ):
-        raise ValueError("Give a rationale, notes, affected targets and a passage for each ambiguity.")
-    attempts.check_changes(pkg, proposal.changes)
+        raise Refused("Give a rationale, notes, affected targets and a passage for each ambiguity.")
+    try:
+        attempts.check_changes(pkg, proposal.changes)
+    except ApiError as exc:
+        if exc.code != "invalid_reference":
+            raise
+        raise Refused(exc.message) from exc
     return proposal, "".join(line for line in lines if not line.startswith(MARKER))
 
 
-def _check_literals(values: list[blinding.Value], added: str) -> str:
+def _check_literals(values: list[blinding.Value], added: str, matched_undeclared: set[str]) -> str:
     # Commas in code also separate arguments. Search both interpretations, including compact lists.
     search = blinding.Redactor(values)
+    coincidences = set()
     for text in (added, added.replace(",", " ")):
-        if hits := search.find(text):
-            raise ValueError(f"New code contains a literal expected value for {hits[0].target}.")
+        for hit in search.find(text):  # a number may also belong to a target that did not match
+            if hit.target not in matched_undeclared:
+                raise Refused(f"New code contains a literal expected value for {hit.target}.")
+            coincidences.add(f"{hit.printed} ({hit.target})")
         search(text)
+    warnings = []
+    if coincidences:
+        warnings.append("Possible coincidence in new code with already matched results: " + ", ".join(sorted(coincidences)) + ".")
     if search.short_seen:
         examples = ", ".join(sorted(search.short_seen)[:5])
-        return f" ReproCrowd flags a possible coincidence. Check new code for short reported values or bounds ({examples})."
-    return ""
+        warnings.append(f"ReproCrowd flags a possible coincidence. Check new code for short reported values or bounds ({examples}).")
+    return " ".join(warnings)
 
 
-def apply(pkg: Package, stage: staging.Stage, tpl: scripts.Template, job: Job, record: Blinding, previous: Job) -> None:
+def apply(pkg: Package, stage: staging.Stage, tpl: scripts.Template, job: Job, record: Blinding, previous: Job,
+          comparison: Comparison | None) -> str | None:
     """Under the package lock. The comment works even with the editing-only Codex master-script writer."""
     if evidence.snapshot(pkg) != previous.result.snapshot or attempts.stage(pkg) != "revision":
         raise conflict("script_stale", "The analysis changed during the revision.")
@@ -112,24 +157,29 @@ def apply(pkg: Package, stage: staging.Stage, tpl: scripts.Template, job: Job, r
         if not path.exists() and name == deps:
             continue
         if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > staging.MAX_FILE_BYTES:
-            raise ValueError(f"Expected a regular file for {name}.")
-        old = _code(pkg.path(name).read_text(encoding="utf-8")) if pkg.path(name).exists() else []
+            raise Refused(f"Expected a regular file for {name}.")
+        python = name.endswith(".py")
+        old = _code(pkg.path(name).read_text(encoding="utf-8"), python=python) if pkg.path(name).exists() else []
         text = path.read_text(encoding="utf-8")
-        new = _code(text)
+        new = _code(text, python=python)
         if name == tpl.master:
             if old == new:
                 return
             if not new or scripts.TODO_RE.search(text):
-                raise ValueError("The revised master script is empty or unfinished.")
+                raise Refused("The revised master script is empty or unfinished.")
             proposal, script = _proposal(pkg, text)
             atomic_write(master, script.encode())
         added.extend((Counter(new) - Counter(old)).elements())
 
-    warning = _check_literals(blinding.withheld_values(run.frozen_targets(pkg)), "\n".join(added))
-    if len(proposal.rationale + warning) > 8000:
-        raise ValueError("Shorten the rationale to leave room for the literal value warning.")
+    matched = {row.target for row in comparison.rows if row.status == "match"} if comparison else set()
+    declared = {target for change in proposal.changes for target in change.targets}
+    warning = _check_literals(blinding.withheld_values(run.frozen_targets(pkg)), "\n".join(added), matched - declared)
+    rationale = f"{proposal.rationale} {warning}" if warning else proposal.rationale
+    if len(rationale) > 8000:
+        raise Refused("Shorten the rationale to leave room for the literal value warning.")
     staging.copy_back(stage, pkg, lambda rel: rel in (tpl.master, deps))
     files.sync(pkg)
     attempts.record_revision(pkg, AgentJob(job=job.id, started_at=job.created_at, status=job.status, allow_exec=False,
                                           blinding=record, scripts_after=attempts.scripts(evidence.snapshot(pkg))),
-                             proposal.rationale + warning, proposal.changes)
+                             rationale, proposal.changes)
+    return warning or None

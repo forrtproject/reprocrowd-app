@@ -240,6 +240,7 @@ class _Pass:
         self.pkg, self.state, self.allow_execution = pkg, state, allow_execution
         self.attempted: set[tuple[str, str]] = set()
         self.install_warnings: list[str] = []
+        self.refusals: dict[str, str] = {}
         self.retry_report = state.stage == "report"
         self.key, self.slot = key, slot  # kept, not looked up again: the folder may be renamed meanwhile
         self.cancelled = threading.Event()
@@ -583,15 +584,29 @@ class _Pass:
                 self.state.warnings.append("Skipped the correction because the agent could see a withheld value.")
             else:
                 job = self.recreation_run(tpl)
-        while self.recreation_report(job):
-            self.code(tpl, revise=job)
+        # On resume, recover both the budget and any feedback still owed to the editor.
+        for jid in self.state.revision_jobs:
+            result = jobs.load(self.pkg, jid).result
+            if result and result.type == "codegen" and result.revision_refusal:
+                self.refusals[jid] = result.revision_refusal
+        counts = self.recreation_report(job)
+        while self.needs_revision(counts):
+            feedback = self.refusals.get(self.state.jobs.get("revision", ""))
+            refused = self.code(tpl, revise=job, refusal=feedback)
             self.check_cancel()
+            if refused:
+                self.refusals[self.state.jobs["revision"]] = refused
+                continue
             if not any(j.job == self.state.jobs["revision"] for j in attempts.load(self.pkg).attempts[-1].agent_jobs):
-                return  # the editor found no defensible change
+                break  # the editor found no defensible change
             job = self.recreation_run(tpl)
+            counts = self.recreation_report(job)
+        self.state.warnings.extend(self.refusals.values())
+        if self.refusals:
+            report.refresh_html(self.pkg)  # also show refusals if the retry left the code unchanged
 
     def needs_revision(self, counts: dict[str, int]) -> bool:
-        """Count applied edits from this pass, including one resumed between editing and running."""
+        """Count accepted and refused proposals, including those from before a resume."""
         if self.state.track != "recreation" or not self.state.options.max_revisions:
             return False
         if not any(counts.get(status) for status in revision.REVIEW_STATUSES):
@@ -600,15 +615,17 @@ class _Pass:
             return True
         history = attempts.load(self.pkg).attempts
         applied = {j.job for a in history for j in a.agent_jobs if j.job in self.state.revision_jobs}
-        if len(applied) >= self.state.options.max_revisions:
+        if len(applied) + len(self.refusals) >= self.state.options.max_revisions:
             return False
+        if len(self.state.revision_jobs) >= 2 and all(j in self.refusals for j in self.state.revision_jobs[-2:]):
+            return False  # the retry was also refused
         last = self.state.revision_jobs[-1]
         if last not in applied:
             return jobs.load(self.pkg, last).status != "succeeded"  # retry a failed or cancelled editor, never a no-op
         before, after = history[-2].outcome, history[-1].outcome
         return not before or not after or before.statuses != after.statuses
 
-    def recreation_report(self, job: Job) -> bool:
+    def recreation_report(self, job: Job) -> dict[str, int]:
         if job.status != "succeeded":
             hints = [h.model_dump() for h in (job.result.failure_hints if job.result and job.result.type == "run" else [])]
             raise _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}" + (f": {job.error}" if job.error else "") + ".",
@@ -626,7 +643,7 @@ class _Pass:
             raise _pause("outputs_invalid", "The run did not record a valid outputs/results.json.", status="failed", place="run", job=job.id)
         if res.output_errors:
             raise _pause("outputs_invalid", "outputs/results.json doesn't match the targets.", status="failed", place="run", job=job.id, errors=res.output_errors)
-        return self.needs_revision(self.report(job))
+        return self.report(job)
 
     def recreation_run(self, tpl: scripts.Template) -> Job:
         self.stage("consent")
@@ -705,7 +722,7 @@ class _Pass:
             raise _pause("todo_remaining", f"The {stage} left unimplemented steps.", status="failed", place="codegen",
                          hint="Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
 
-    def code(self, tpl: scripts.Template, *, correction: str | None = None, revise: Job | None = None) -> None:
+    def code(self, tpl: scripts.Template, *, correction: str | None = None, revise: Job | None = None, refusal: str | None = None) -> str | None:
         if correction is None and revise is None and (author := self.script_author()) is not None:
             if author.job in self.state.revision_jobs:
                 # Keep this pass's original codegen and correction history, but check all template files on resume.
@@ -735,7 +752,7 @@ class _Pass:
             with self.pkg.locked():
                 opts = self.state.options
                 return codegen.start(self.pkg, profile=opts.agent_profile, allow_exec=False, instructions="",
-                                     model=opts.agent_model, correction=correction, preview_warnings=self.state.warnings, revise=revise)
+                                     model=opts.agent_model, correction=correction, preview_warnings=self.state.warnings, revise=revise, refusal=refusal)
 
         try:
             job = self.start_job(stage, launch)
@@ -748,6 +765,8 @@ class _Pass:
             raise
         left = scripts.todo_status(self.pkg, tpl).remaining
         if job.status != "succeeded":
+            if revise and job.result and job.result.type == "codegen" and job.result.revision_refusal:
+                return job.result.revision_refusal
             if correction is not None:
                 raise self.correction_failed(job)
             raise _pause("codegen_failed", f"Code generation {job.id} ended with status {job.status}" + (f": {job.error}" if job.error else "") + ".",

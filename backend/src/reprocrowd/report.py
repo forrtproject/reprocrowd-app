@@ -728,6 +728,9 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     attempts_blinding = next((j.blinding for j in first_jobs if j.blinding.status == attempts_file.attempts[0].blinding_status),
                              first_jobs[-1].blinding if first_jobs else None)
     assistants = [j for j in jobs.list_jobs(pkg) if j.type == "original_code_assist"] if v is not None and not paper else []
+    refusals = [j.result.revision_refusal for j in jobs.list_jobs(pkg)
+                if j.request.get("revision_of") == execution.run["id"] and j.result and j.result.type == "codegen"
+                and j.result.revision_refusal] if attempts_summary and execution.run else []
     snapshots = [x["vetting"] for x in llm_runs]
     snapshots.extend(j.vetting for j in [context.get("codegen"), *assistants] if j)
     snapshots.extend(a.provenance.vetting for a in (interp, desc) if a)
@@ -748,7 +751,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         passage_anchors={f"{d['extraction']}:{d['id']}" for d in passage_list}, paper_export=paper, inventory=_inventory(inventory), checked_claims=checked, figure_claims=figure_claims,
         blocked_groups=sorted(blocked_groups.items(), key=lambda kv: -len(kv[1])), disclosure=disclosure, inputs_left_out=inputs_left_out,
         corrected=any(attempts.is_correction(j) for j in first_jobs),
-        attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
+        revision_refusals=refusals, attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
         blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT, **context)
 
 

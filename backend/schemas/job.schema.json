@@ -88,6 +88,32 @@
         "todo": {
           "$ref": "#/$defs/TodoStatus"
         },
+        "revision_refusal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the proposed edit was refused before application",
+          "title": "Revision Refusal"
+        },
+        "revision_warning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "possible coincidences with reported values in accepted code",
+          "title": "Revision Warning"
+        },
         "git_note": {
           "anyOf": [
             {
@@ -1599,8 +1625,8 @@
   "description": "jobs/<id>.json",
   "properties": {
     "schema_version": {
-      "const": "1.2",
-      "default": "1.2",
+      "const": "1.3",
+      "default": "1.3",
       "title": "Schema Version",
       "type": "string"
     },

@@ -7,6 +7,7 @@ attempts_file (AttemptsFile), attempts_blinding (the first attempt's weakest age
 <section id="attempts"><!--rc:attempts {{ attempts_sha or "none" }}--><h2>{{ rm.num(ns) }}First attempt and revisions</h2>
 <p class="src-note">Provenance record · <code>attempts.json</code> · policy reprocrowd-attempts/1 · it does not change the comparison above</p>
 <p class="verdict-line">{{ attempts.headline }}</p>
+{% for warning in revision_refusals %}<p class="prose warn">{{ warning }}</p>{% endfor %}
 {% if corrected %}<p class="prose">The agent had one turn to correct the script using run diagnostics before the comparison was revealed.</p>{% endif %}
 <p class="prose">Revealing the comparison with the paper froze the first attempt. Each later run of changed code, inputs, plan or targets is an informed revision, made after seeing the comparison. Running unchanged code again is a repeat run of the same attempt.</p>
 {% if not attempts_file.recorded_from_start %}<p class="prose warn">Code generation or runs happened before ReproCrowd recorded attempts, so the first attempt's blinding is not recorded.</p>{% endif %}

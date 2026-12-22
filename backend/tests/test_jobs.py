@@ -193,7 +193,7 @@ def test_codegen_live_stream_cancel_and_timeout(client, pkg):
     assert [j["status"] for j in client.get(P + "/jobs").json()] == ["cancelled", "timeout", "failed"]
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1"])
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2"])
 def test_interrupted_legacy_agent_job_is_shown_without_rewriting_the_record(client, pkg, version):
     url = f"/v1/packages/{pkg}"
     root = Path(client.get(url).json()["path"])
@@ -216,7 +216,7 @@ def test_codegen_needs_script_and_interrupted_jobs(client, pkg, tmp_path, monkey
     problem(client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen"}), 409, "script_missing")
     root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
     (root / "jobs").mkdir()
-    rec = {"schema_version": "1.2", "id": "job-old-1", "type": "codegen", "status": "running", "argv": ["x"], "created_at": "2026-01-01T00:00:00Z",
+    rec = {"schema_version": "1.3", "id": "job-old-1", "type": "codegen", "status": "running", "argv": ["x"], "created_at": "2026-01-01T00:00:00Z",
            "stdout": "jobs/job-old-1/stdout.log", "stderr": "jobs/job-old-1/stderr.log", "events_format": "text"}
     (root / "jobs" / "job-old-1.json").write_text(json.dumps(rec))
     assert client.get(f"/v1/packages/{pkg}/jobs/job-old-1").json()["status"] == "interrupted"
