@@ -33,8 +33,10 @@ import json
 import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import mean
+from threading import Lock
 
 from reprocrowd import childenv, extractions, llm, providers, recipes, step_settings, usage
 from reprocrowd.blinding import Redactor, withheld_values
@@ -65,8 +67,11 @@ def sha256(data: bytes) -> str:
 
 def package(ws: Workspace, path: Path, paper: dict, folder: Path) -> Package:
     """The paper as a package: its text, data, targets and steps, whose ids are given anew in the same order."""
+    ready = path.with_name(path.name + ".ready")
+    if ready.exists():
+        return ws.open_package(path)._pkg
     if path.exists():
-        return ws.create_package(path, adopt=True)._pkg
+        raise SystemExit(f"{path} wasn't finished; delete it and run the command again")
     handle = ws.create_package(path)
     pkg = handle._pkg
     doc = Document.model_validate_json((folder / paper["document"]).read_text(encoding="utf-8"))
@@ -84,6 +89,7 @@ def package(ws: Workspace, path: Path, paper: dict, folder: Path) -> Package:
                 fields |= {"inputs": [r.name for r in data], "depends_on": [ids[i] for i in item["depends_on"] if i in ids],
                            "produces": [ids[i] for i in item["produces"] if i in ids]}
             ids[item["id"]] = cur.add(fields).id
+    ready.touch()
     return pkg
 
 
@@ -97,6 +103,15 @@ class Calls:
         self.args, self.ws, self.versions, self.out = args, ws, versions, args.out
         self.missing: list[str] = []
         self.failed: list[str] = []
+        self.lock, self.started = Lock(), 0  # the calls of this process; earlier ones left their prompts in --out
+        self.earlier = self.attempts()
+
+    def _may_start(self) -> bool:
+        with self.lock:
+            if self.earlier + self.started >= self.args.max_calls:
+                return False
+            self.started += 1
+            return True
 
     def attempts(self) -> int:
         return len(list((self.out / "packages").glob("*/llm-calls/*/prompt.txt")))
@@ -113,7 +128,7 @@ class Calls:
                     self.failed.append(f"{key}: {saved['error']}")
                     return None
                 return saved
-        if not self.args.live or self.attempts() >= self.args.max_calls or self.args.only and key not in self.args.only:
+        if not self.args.live or self.args.only and key not in self.args.only or not self._may_start():
             self.missing.append(key)
             return None
         out = {"identity": identity, "error": None, "prompt": prompt}
@@ -269,10 +284,12 @@ def main() -> None:
         return
     calls = Calls(args, ws, versions)
     runs: dict[str, list[dict]] = {n: [] for n in papers}
-    for k in range(1, args.repeats + 1):
-        for n, pkg in packages.items():
-            if got := calls.get(n, pkg, k):
-                runs[n].append(got)
+    with ThreadPoolExecutor(len(packages)) as pool:  # the papers at the same time, the runs of a paper one after another
+        def all_runs(n: str) -> list[dict | None]:
+            return [calls.get(n, packages[n], k) for k in range(1, args.repeats + 1)]
+
+        for n, found in zip(packages, pool.map(all_runs, packages), strict=True):
+            runs[n] = [r for r in found if r]
     text, details = report(papers, runs, packages)
     text += "\n\n" + "\n\n".join(["Failed calls: " + ("; ".join(calls.failed) or "none"), "Calls not made: " + (", ".join(calls.missing) or "none"),
                                   f"Calls made, failed ones included: {calls.attempts()}"]) + "\n"
