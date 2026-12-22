@@ -5,6 +5,7 @@ from pathlib import Path
 
 import respx
 from frictionless import validate
+from lxml import html as lxml_html
 
 from test_api import problem
 from test_jobs import wait
@@ -97,6 +98,20 @@ def test_report_and_archive(client, pkg, tmp_path):
     (root / "fulltext" / "paper.tei.xml").write_text("<TEI/>")  # tampered source
     e = problem(client.put(P + "/archive"), 409, "package_invalid")
     assert e["errors"]
+
+
+def test_a_report_written_again_lists_the_files_as_they_are(client, pkg):
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    for settings in ({}, {"partial_units": 2}):  # the second changes comparison.json
+        assert client.put(P + "/report", json=settings).is_success
+        page = lxml_html.fromstring(client.get(P + "/report").text)
+        rows = page.xpath("//details[starts-with(summary, 'Every file')]//table/tbody/tr")
+        listed = {tr.xpath("string(td[1])"): tr.xpath("string(td[@class='hash']/@title)") for tr in rows}
+        current = {r["path"]: r["hash"] for r in client.get(P + "/manifest").json()["resources"]}
+        assert "comparison.json" in listed and listed == {p: h for p, h in current.items() if p != "report.html"}
 
 
 def test_a_table_left_out_of_the_results_counts_in_the_report(client, pkg):
