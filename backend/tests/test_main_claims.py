@@ -6,7 +6,7 @@ import json
 import pytest
 from typer.testing import CliRunner
 
-from reprocrowd import blinding, cli, extractions, files, llm, main_claims, same_results, scripts, versions
+from reprocrowd import blinding, cli, extractions, files, llm, main_claims, recipes, same_results, scripts, step_settings, versions
 from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.schemas.common import now
@@ -223,6 +223,23 @@ def test_the_blind_agent_and_the_plan_never_see_claims(pkg, monkeypatch):
              *(scripts.agent_prompt(pkg, template) for template in scripts.templates().values())]
     for text in texts:
         assert not any(words in text for words in (CLAIM, BOTH, REACH, "main claim", main_claims.FILE))
+
+
+def test_the_agents_lists_of_open_decisions_and_same_results_name_no_claim(pkg, monkeypatch):
+    """Both lists reach the blinded agent, and same results also extend a claim's support."""
+    Curation(pkg, "actions").add({"kind": "analysis", "summary": "Compare healing", "refs": [ref("sec2.p1.s1").model_dump()]})
+    step_settings.add(pkg, {"actions": ["A01"], "aspect": "test", "question": "One- or two-sided?", "options": ["one", "two"]})
+    same_results.decide(pkg, "same", ["T001", "T002[2,2]"])
+    prompts = lambda: [scripts.agent_prompt(pkg, t, open_settings=True) for t in scripts.templates().values()]  # noqa: E731
+    before = prompts()
+    assert all("One- or two-sided?" in p and "T002" in p for p in before)
+    answers(monkeypatch, [HEALING, HARM, SPARE])
+    main_claims.find(pkg)
+    main_claims.add(pkg, [ref("sec1.p1.s3")], ["T001"])
+    assert [e.through for e in main_claims.load(pkg).claims[0].direct] == [None, "T001"]
+    assert prompts() == before
+    search = step_settings.Reading(pkg).prompt(recipes.default("step-settings"))
+    assert not any(words in search for words in (CLAIM, BOTH, REACH, main_claims.FILE))
 
 
 def test_the_file_stays_local_and_is_checked(pkg):
