@@ -27,10 +27,12 @@ def ready_package(client, pkg) -> Path:
 
 
 def wait(client, pkg, jid, timeout=30):
+    """The finished job, once it has also let go of the package: its record says finished a moment before that, and a
+    request in between is refused with job_running."""
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         j = client.get(f"/v1/packages/{pkg}/jobs/{jid}").json()
-        if j["status"] != "running" and j.get("finished_at"):
+        if j["status"] != "running" and j.get("finished_at") and jid not in {running for _, running in jobs.running()}:
             return j
         time.sleep(0.05)
     raise TimeoutError(jid)
