@@ -2,12 +2,22 @@
 from reprocrowd.events import parse_codex, parse_opencode
 
 
-def test_opencode_tool_use_with_result():
+def test_opencode_events():
+    assert list(parse_opencode('{"type":"text","part":{"type":"text","text":"Hi!"}}')) == [("text", "Hi!", None, None)]
     line = ('{"type":"tool_use","part":{"type":"tool","tool":"read","state":'
             '{"status":"completed","input":{"filePath":"a.txt"},"output":"file contents"}}}')
     out = list(parse_opencode(line))
     assert out[0] == ("tool_use", "read a.txt", "read", None)
     assert out[1] == ("tool_result", "file contents", None, False)
+    err_line = ('{"type":"tool_use","part":{"type":"tool","tool":"bash","state":'
+                '{"status":"error","input":{"command":"false"},"output":"boom"}}}')
+    err_out = list(parse_opencode(err_line))
+    assert err_out[0] == ("tool_use", "bash false", "bash", None)
+    assert err_out[1] == ("tool_result", "boom", None, True)
+    assert list(parse_opencode('{"type":"step_start","part":{"type":"step-start"}}')) == [("start", "step started", None, None)]
+    assert list(parse_opencode('{"type":"reasoning","part":{"type":"reasoning","text":"thinking"}}')) == []
+    assert list(parse_opencode('{"type":"step_finish","part":{"type":"step-finish"}}')) == []
+    assert list(parse_opencode("some plain line")) == [("log", "some plain line", None, None)]
 
 
 def test_codex_events():

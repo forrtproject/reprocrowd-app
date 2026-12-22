@@ -253,3 +253,17 @@ def test_shared_difference_scores_each_affected_reference_once():
         assert metrics["dimensions"]["test"]["matrix"] == {"consistent": {"consistent": 1}, "differs": {"differs": 1}}
         assert metrics["citations"]["total"] == 20  # 4 rows, 5 local dimensions and 1 shared rule
     assert pred.model_dump() == before
+
+
+def test_cli(tmp_path):
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "runs" / "alpha.descriptive.json").write_text(PRED.model_dump_json(), encoding="utf-8")
+    (tmp_path / "reference.json").write_text(reference(REF).model_dump_json(), encoding="utf-8")
+    (tmp_path / "pairing.json").write_text(pairing(PAIRS).model_dump_json(), encoding="utf-8")
+    assert main(["--reference", str(tmp_path / "reference.json"), "--pairing", str(tmp_path / "pairing.json"),
+                 "--predictions", str(tmp_path / "runs"), "--split", "held_out", "--json", str(tmp_path / "out.json")]) == 0
+    out = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert out["papers_scored"] == ["alpha"] and out["pooled"]["inventory"]["recall"]["denominator"] == 6
+    with pytest.raises(SystemExit):
+        main(["--reference", str(tmp_path / "reference.json"), "--pairing", str(tmp_path / "pairing.json"),
+              "--predictions", str(tmp_path / "missing"), "--split", "held_out"])

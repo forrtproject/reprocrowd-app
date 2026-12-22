@@ -318,3 +318,28 @@ def test_a_patch_that_doesn_t_replay_or_match_what_the_run_staged_is_never_archi
     attempt.write_text(json.dumps(a))
     r = confined.put(url + "/archive")
     assert r.status_code == 409 and r.json()["code"] == "repair_patch_unavailable" and "latest run staged" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("other", ["code/a.py/b.py", "Code/A.py/b.py"])
+def test_a_file_that_is_also_a_folder_is_refused(tmp_path, other):
+    patch, _ = record(tmp_path)
+    patch["files"].append({**patch["files"][0], "staged_path": other})
+    with pytest.raises(apply_patch.PatchError, match="folder of another"):
+        apply_patch.replay(patch, [tmp_path])
+
+
+
+def test_the_script_writes_only_into_a_new_folder(tmp_path):
+    patch, result = record(tmp_path)
+    (tmp_path / "patch.json").write_text(json.dumps(patch))
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.py").write_bytes(b"x = 1\ny = 2\n")
+    taken = tmp_path / "taken"
+    taken.mkdir()
+    (taken / "other").write_text("mine")
+    assert apply_patch.main(["--patch", str(tmp_path / "patch.json"), "--source", str(src), "--out", str(taken)]) == 1
+    assert sorted(p.name for p in taken.iterdir()) == ["other"]
+    assert apply_patch.main(["--patch", str(tmp_path / "patch.json"), "--source", str(src), "--check"]) == 0
+    assert apply_patch.main(["--patch", str(tmp_path / "patch.json"), "--source", str(src), "--out", str(tmp_path / "new")]) == 0
+    assert (tmp_path / "new/code/a.py").read_bytes() == result and (src / "a.py").read_bytes() == b"x = 1\ny = 2\n"

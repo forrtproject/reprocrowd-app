@@ -549,3 +549,77 @@ def test_script_headers_keep_package_text_in_comments():
             paper=paper, tpl=tpl, s=step, ind=indent)
         lines = out.splitlines()  # splits on every kind of line break, like the stricter readers
         assert len(lines) > 10 and all(line.lstrip().startswith("#") for line in lines if line.strip()), out
+
+
+def test_inputs_bulk_delete(client, pkg, tmp_path):
+    P = f"/v1/packages/{pkg}"
+    merge = {"Content-Type": "application/merge-patch+json"}
+    names = lambda: sorted(x["name"] for x in client.get(P + "/inputs").json())  # noqa: E731
+    (tmp_path / "extra.csv").write_text("a,b\n1,2\n")
+    client.post(P + "/inputs", json={"path": str(FIXTURES / "data.csv")})
+    client.post(P + "/inputs", json={"path": str(tmp_path / "extra.csv")})
+    zip_, *members = client.post(P + "/inputs", json={"path": str(FIXTURES / "replication.zip")}).json()
+    client.patch(P + "/inputs/in-extra.csv", json={"used": False}, headers=merge)
+
+    # a partly used archive stays, with its unused member
+    client.patch(P + f"/inputs/{members[0]['name']}", json={"used": False}, headers=merge)
+    r = client.post(P + "/inputs:delete", json={"which": "unused"})
+    assert r.status_code == 200 and r.json() == {"deleted": ["in-extra.csv"]}
+    assert len(names()) == 2 + len(members)
+
+    # an archive none of whose members is used goes, with its members and their folder
+    client.patch(P + f"/inputs/{members[1]['name']}", json={"used": False}, headers=merge)
+    r = client.post(P + "/inputs:delete", json={"which": "unused"})
+    assert sorted(r.json()["deleted"]) == sorted([zip_["name"], *(m["name"] for m in members)])
+    assert names() == ["in-data.csv"]
+    root = Path(client.get(P).json()["path"])
+    assert not (root / "inputs" / "replication").exists()
+    assert client.post(P + "/inputs:delete", json={"which": "unused"}).json() == {"deleted": []}
+
+    # all or nothing: an input used by an action blocks the whole deletion
+    (tmp_path / "extra.csv").write_text("a,b\n3,4\n")
+    client.post(P + "/inputs", json={"path": str(tmp_path / "extra.csv")})
+    r = client.post(P + "/actions", json={"kind": "transform", "summary": "Load", "unreferenced": True, "note": "n", "inputs": ["in-data.csv"]})
+    assert r.status_code == 201, r.text
+    e = problem(client.post(P + "/inputs:delete", json={"which": "all"}), 409, "in_use")
+    assert e["used_by"] == [r.json()["id"]] and e["inputs"] == ["in-data.csv"] and e["by_input"] == {"in-data.csv": [r.json()["id"]]}
+    assert names() == ["in-data.csv", "in-extra.csv"]
+    client.delete(P + f"/actions/{r.json()['id']}")
+    assert sorted(client.post(P + "/inputs:delete", json={"which": "all"}).json()["deleted"]) == ["in-data.csv", "in-extra.csv"]
+    assert names() == []
+    problem(client.post(P + "/inputs:delete", json={"which": "some"}), 422, "request_invalid")
+
+
+
+def test_delete_run(client, pkg, tmp_path):
+    setup_paper(client, pkg)
+    T = f"/v1/packages/{pkg}/targets"
+    A = f"/v1/packages/{pkg}/actions"
+    ref = {"extraction": "ex-paper-tei", "id": "sec3.p1.s2"}
+    assert client.post(T, json={"type": "number", "description": "mean RT", "expected": 512.4, "decimals": 1, "unit": "ms", "refs": [ref]}).status_code == 201
+    assert client.post(T, json={"type": "categorical", "description": "from the authors", "expected": "yes", "unreferenced": True, "note": "email from the authors"}).status_code == 201
+    run = client.post(T + "/runs", json={"extraction": "ex-paper-tei", "scope": {"sections": ["sec3"]}}).json()
+    assert run["id"] == "run1" and [e["base"]["id"] for e in run["entries"]] == ["T003", "T004", "T005"]
+    # an action that produces T003 blocks deleting the run
+    a = client.post(A, json={"kind": "analysis", "summary": "compute T003", "produces": ["T003"], "refs": [ref]})
+    assert a.status_code == 201
+    problem(client.delete(T + "/runs/run1"), 409, "in_use")
+    # once nothing references the run's items, it is deleted
+    assert client.delete(A + "/" + a.json()["id"]).status_code == 204
+    # a cropped figure of one of the run's targets goes with it
+    from PIL import Image
+
+    from reprocrowd import figures
+    from reprocrowd.package import Package
+    p = Package(pkg, tmp_path / "pkg")
+    figures._store(p, "T003", figures._save(p, "T003", Image.new("RGB", (4, 4))), "crop")
+    assert client.delete(T + "/runs/run1").status_code == 204
+    raw = client.get(T, params={"view": "raw"}).json()
+    assert raw["llm_runs"] == [] and (raw["last_item"], raw["last_run"]) == (5, 1)
+    assert p.load().get("figure-t003") is None and not p.path("targets/figures/T003.png").exists()
+    problem(client.delete(T + "/runs/run1"), 404, "not_found")
+    # the ids and the number of the deleted run are not issued again (stopgap until issue #65)
+    assert client.post(T, json={"type": "categorical", "description": "x", "expected": "y", "unreferenced": True, "note": "n"}).json()["id"] == "T006"
+    run = client.post(T + "/runs", json={"extraction": "ex-paper-tei", "scope": {"sections": ["sec3"]}}).json()
+    assert run["id"] == "run2" and [e["base"]["id"] for e in run["entries"]] == ["T007", "T008", "T009"]
+    assert client.post(A, json={"kind": "analysis", "summary": "x", "refs": [ref]}).json()["id"] == "A02"

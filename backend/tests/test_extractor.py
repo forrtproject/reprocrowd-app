@@ -393,3 +393,25 @@ def test_batched_rds_extraction_uses_one_rscript_call(rds_artifact):
     assert r2.ok and r2.value == 4
     assert not r3.ok and r3.error_code == "missing_match"
     assert len(calls) == 1
+
+
+def test_duplicate_headers_and_rows_are_ambiguous(tmp_path):
+    (tmp_path / "duplicate.csv").write_text(",score,score\na,1,2\na,3,4\n")
+    for row, col in [("a", 1), (1, "score")]:
+        result = lookup(tmp_path, "duplicate.csv", "csv_cell", row=row, col=col)
+        assert not result.ok and result.error_code == "ambiguous_match"
+    assert lookup(tmp_path, "duplicate.csv", "csv_cell", row=1, col=2).value == 2
+
+
+
+def test_html_table_spans_and_unicode(tmp_path):
+    (tmp_path / "result.html").write_text("""
+<table><caption>Präzision</caption>
+<tr><th rowspan="2">Group</th><th colspan="2">Estimate</th></tr>
+<tr><th>One</th><th>Two</th></tr>
+<tr><td>Grüppe</td><td>1,250.50</td><td>3</td></tr></table>
+""")
+    table = lookup(tmp_path, "result.html", "html_table", caption_substring="Präzision")
+    assert table.table == [["Group", "Estimate", None], [None, "One", "Two"], ["Grüppe", 1250.5, 3]]
+    cell = lookup(tmp_path, "result.html", "html_table", row="Grüppe", col=1)
+    assert cell.ok and cell.value == 1250.5 and cell.raw_token == "1,250.50"

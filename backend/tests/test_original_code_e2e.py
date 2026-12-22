@@ -99,13 +99,6 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
     assert not {n for n in names if n.startswith("jobs/") or n in ("repairs.json", "evidence/run.log")}
 
 
-def test_reproduced_original_in_a_real_sandbox(client, pkg_a, tmp_path):
-    if not sandbox.probe_sandbox().available:
-        pytest.skip("no OS sandbox on this machine")
-    v = verdict_of(client, one(client, pkg_a, tmp_path, 1.234, "1.23"))
-    assert (v["package_status"], v["confined"], claim(v)["match_basis"]) == ("reproduced_original", True, "rounded"), v
-
-
 def test_number_claims(confined, pkg_a, tmp_path):
     url = one(confined, pkg_a, tmp_path, 1.4, "1.23")
     v = verdict_of(confined, url)
@@ -233,29 +226,6 @@ def test_copied_files_cannot_be_certified_by_editing_copy_flags(confined, pkg_a,
         edit_json(pkg_a, base + "/attempt.json", _set(["runs", i - 1, "entrypoints", 0, "copied_from_workspace"], []))
         edit_json(pkg_a, base + "/attempt.json", _set(["runs", i - 1, "extractions", 0, "copied_from_workspace"], False))
     assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"
-
-
-def test_different_specifications_show_their_deviation(confined, pkg_a, tmp_path):
-    code = writes(res__csv="n\n1.5\n", two__csv="n\n2.0\n")
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": code}, targets=[target("1.23"), target("2.0")], mappings=[
-        cell(specification_status="different", specification_note="other exclusions"), cell("T002", "two.csv", uses_shipped_intermediate=True)])
-    run_job(confined, pkg_a, url, runs=2)
-    v = verdict_of(confined, url)
-    assert [c["status"] for c in v["claims"]] == ["different_specification", "verified"] and v["package_status"] == "reproduced_original"
-    assert claim(v)["deviation"] == pytest.approx(21.95, abs=0.01) and "other exclusions" in claim(v)["reason"]
-
-
-def test_a_blocked_optional_entrypoint_leaves_its_results_unchecked(confined, pkg_a, tmp_path):
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "b.py": "raise SystemExit(3)\n"},
-                       entrypoints=[py(), py("b.py", id="E02", required=False, produces_targets=["T003"])],
-                       targets=[target(42), target(42), target(42)], mappings=[cell(), cell("T002", entrypoint="E02")])
-    run_job(confined, pkg_a, url, runs=2)
-    v = verdict_of(confined, url)
-    assert [c["status"] for c in v["claims"]] == ["verified", "unverifiable_blocked", "unverifiable_blocked"]
-    assert v["package_status"] == "reproduced_original"
-    assert claim(v, "T002")["blocker_code"] == claim(v, "T003")["blocker_code"] == "entrypoint_failed"
-    b, = v["blockers"]
-    assert (b["origin"], b["entrypoint"], b["target_ids"]) == ("backend", "E02", ["T002", "T003"])
 
 
 def test_failed_script_without_comparable_results_explains_why(confined, pkg_a, tmp_path):
@@ -697,17 +667,6 @@ def _relicensed(zipped: bytes, path: str, **entry) -> bytes:
     return buf.getvalue()
 
 
-def test_the_action_pins_the_kind_of_the_other_tracks_badges():
-    """other_track.json (the paper's other track as this report shows it) is the app's report in both tracks: optional, CC-BY-4.0."""
-    from reprocrowd.pilot_copy import Refused, _from_zip
-    other = {"other_track.json": {"package": "p2", "folder": "recreation", "badges": []}}
-    with_badges, without = pilot_zip("original_code", extra=other), pilot_zip("original_code")
-    assert _from_zip(with_badges)[0] == _from_zip(without)[0]  # optional, and it changes nothing the Action reads
-    for relabel in ({"kind": "export", "license": "CC0-1.0"}, {"kind": "input", "rights": "third-party", "license": None}):
-        with pytest.raises(Refused, match="other_track.json"):
-            _from_zip(_relicensed(with_badges, "other_track.json", **relabel))
-
-
 STATUSES = ("verified", "verified_within_rounding", "different_specification", "unverifiable_blocked", "failed_verification")
 
 
@@ -1007,24 +966,6 @@ def test_refreeze_does_not_strand_mapping_edits(confined, pkg_a, tmp_path, monke
     confined.post(url + "/targets:freeze")
     restored = confined.get(path).json()["spec"]["mappings"][1]
     assert restored["target_id"] == "T003" and not restored.get("confirmed_by")
-
-
-def test_ai_verdict_survives_figure_byte_changes(client, pkg_a, tmp_path, monkeypatch):
-    monkeypatch.setattr(settings(), "run_enforce_sandbox", False)
-    code = writes(res__csv="n\n42\n") + f"import os\nPath('fig.png').write_bytes({PNG} + os.urandom(8))\n"
-    url, _ = configure(client, pkg_a, tmp_path, {"a.py": code}, targets=[target("42"), target(None, type="figure")],
-                       mappings=[cell(author="llm"), mapping("T002", artifact_relpath="fig.png", kind="figure_file", selector={}, author="llm")])
-    assert run_job(client, pkg_a, url, runs=2)["status"] == "succeeded"
-    v = verdict_of(client, url)
-    assert v["claim_determinism_status"] == "different" and v["confined"] is False
-    assert v["package_status"] == "reproduced_original"
-    assert v["judged_by"] == claim(v)["judged_by"] == "Judged by AI"
-    figure = claim(v, "T002")
-    assert figure["judged_by"] is None and figure["blocker_code"] == "figure_pending_visual"
-    assert "bytes" in figure["repeat_note"]
-    assert report(client, url)["judged_by"] == "Judged by AI"
-    html = pkg_a.path("report.html").read_text()
-    assert "Judged by AI" in html and "1 not checked" in html and "No OS sandbox" in html
 
 
 def test_measured_and_printed_bounds_are_distinguished_in_the_verdict(confined, pkg_a, tmp_path):

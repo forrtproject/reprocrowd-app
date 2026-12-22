@@ -446,3 +446,47 @@ def test_parallel_mapping_prompt_schema_and_per_item_fault_isolation(client, tmp
     assert any("T002" in r for r in res.rejected)
     assert sum("missing or non-string target_id" in r for r in res.rejected) == 3
     assert sorted(m.target_id for m in original_code.get_spec(pkg).mappings) == ["T001", "T003"]
+
+
+def test_parallel_mapping_admits_valid_drops_invalid_and_keeps_blockers_unaccepted(client, tmp_path, sandboxed, monkeypatch):
+    csv_text = "name,val\n" + "\n".join(f"item_{i},{300 + i}.5" for i in range(1, 11)) + "\n"
+    script = f"import pathlib\npathlib.Path('res.csv').write_text({csv_text!r})\n"
+    url = new_package(client, tmp_path, name="mixedmap", track="original_code", paper=False, data=False)
+    pkg = Registry().get("mixedmap")
+    add_inputs(client, pkg, tmp_path, {"compute.py": script}, name="proj")
+    for i in range(1, 11):
+        assert client.post(url + "/targets", json=target(f"{300 + i}.5", description=f"Item {i}")).status_code == 201
+    assert client.put(url + "/original-code", json=spec(author_root="inputs/proj", entrypoints=[py("inputs/proj/compute.py")], mappings=[])).status_code == 201
+    job_dict = run_job(client, pkg, url, runs=2)
+    from reprocrowd import jobs as jobs_mod
+    job_obj = jobs_mod.load(pkg, job_dict["id"])
+    targets = {t.id: t for t in original_code.mapping_targets(pkg, None).values()}
+
+    def fake_llm_run(p, task, prompt_text, **kwargs):
+        batch_section = prompt_text.split("## Targets to map in this batch", 1)[1]
+        tids = re.findall(r"^- (T\d+) ", batch_section, re.M)
+        mappings = []
+        blockers = []
+        for tid in tids:
+            idx = int(tid[1:])
+            if tid == "T009":
+                # Invalid mapping (unknown entrypoint) must be dropped without breaking siblings
+                mappings.append({"target_id": tid, "entrypoint": "E99", "artifact_relpath": "res.csv", "kind": "csv_cell", "selector": {"row": 1, "col": 1}})
+            elif tid == "T010":
+                blockers.append({"code": "not_computed_by_code", "detail": "Not in script.", "target_ids": ["T010"], "accepted_by": "FakeHuman"})
+            else:
+                mappings.append({"target_id": tid, "entrypoint": "E01", "artifact_relpath": "res.csv", "kind": "csv_cell", "selector": {"row": f"item_{idx}", "col": "val"}})
+        out = json.dumps({"mappings": mappings, "suggested_blockers": blockers})
+        return LlmCall(id=f"reconcile-fake-{tids[0]}", task=task, profile="scenario", argv=["fake"], model="fake-1",
+                       effort="low", template="default", prompt=prompt_text, output=out, output_format="text",
+                       started_at=now(), duration_ms=5, exit_code=0)
+
+    monkeypatch.setattr(llm, "run", fake_llm_run)
+    res = original_code_agent.map_targets_parallel(pkg, job_obj, targets, unread=set(targets))
+    assert sorted(res.admitted) == [f"T{i:03}" for i in range(1, 9)]
+    assert res.blockers_added == 1
+    assert any("T009" in r and "no entrypoint" in r for r in res.rejected)
+    saved = original_code.get_spec(pkg)
+    assert len(saved.mappings) == 8
+    assert len(saved.suggested_blockers) == 1 and saved.suggested_blockers[0].accepted_by is None
+    assert saved.blockers == []

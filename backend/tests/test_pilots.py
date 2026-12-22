@@ -796,3 +796,24 @@ def test_a_declared_local_paper_goes_to_a_pilot_with_its_source_line(client, pkg
     comment = gh.comments[1][0]["body"]
     assert "**Paper source:**" in comment and "declared permission to share these results" in comment
     assert r"accepted \[ms\]\(http://x\) \*v2\* \$1 \&copy;" in comment and "[ms](http://x)" not in comment
+
+
+def test_check_needs_no_write_access(client, gh):
+    r = client.post("/v1/github-pilots:check", json={"github_token": TOKEN}).json()
+    assert r["can_submit"] is True and r["login"] == USER and r["files_in"].startswith(FORK) and gh.writes == []
+    gh.private = True
+    assert client.post("/v1/github-pilots:check", json={"github_token": TOKEN}).json()["can_submit"] is False
+
+
+
+def test_doi_search_is_cached_and_reports_the_rate_limit(client, pkg, gh):
+    ready_published(client, pkg)
+    client.post(f"/v1/packages/{pkg}/pilots", json=body())
+    reads = lambda: sum(1 for c in respx.calls if c.request.url.path == f"/repos/{REPO}/releases")
+    gh.issues.append({"number": 5, "id": 5, "title": "Pilot reproduction: A (doi:10.1000/a)", "body": "<!-- reprocrowd-pilot:repro-0000000000 -->",
+                      "user": {"login": "bob"}, "html_url": f"https://github.test/{REPO}/issues/5", "labels": [], "state": "open"})
+    for d in ("10.1371/journal.pbio.1002106", "10.1371/journal.pbio.1002106", "10.1000/a"):
+        assert client.get("/v1/github-pilots/records", params={"doi": d}).json()
+    assert gh.calls["search"] == 2 and reads() == 1  # the releases are read once a minute for all papers
+    gh.search_limited = True
+    problem(client.get("/v1/github-pilots/records", params={"doi": "10.1000/b"}), 429, "github_rate_limited")

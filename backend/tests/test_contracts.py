@@ -384,3 +384,46 @@ def test_exported_archive_schema_constraints():
     assert targets.is_valid(doc)
     doc["manual"][0]["printed"] = "1"
     assert not targets.is_valid(doc)
+
+
+def test_cli_previews_and_evidence_use_shared_api(client, pkg, monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+    ready_package(client, pkg)
+    def through_test_api(method, url, **kwargs):
+        return client.request(method, url, json=kwargs.get("json"), params=kwargs.get("params"), headers=kwargs.get("headers"))
+    monkeypatch.setattr(cli.httpx, "request", through_test_api)
+    runner = CliRunner()
+    agent = runner.invoke(cli.app, ["agent", "preview", pkg, "--no-exec"])
+    assert agent.exit_code == 0, agent.output
+    data = json.loads(agent.stdout)
+    assert data["exec_restriction"] == "tool_allowlist" and "Do not run the analysis" in data["prompt"]
+    llm = runner.invoke(cli.app, ["llm", "preview", pkg, "ex-paper-tei"])
+    assert llm.exit_code == 0, llm.output
+    data = json.loads(llm.stdout)
+    assert data["available"] and data["output_protocol"] == "text" and data["timeout_s"] == 30
+    evidence = runner.invoke(cli.app, ["evidence", pkg, "--json"])
+    assert evidence.exit_code == 0, evidence.output
+    assert json.loads(evidence.stdout) == client.get(f"/v1/packages/{pkg}/evidence").json()
+    human = runner.invoke(cli.app, ["evidence", pkg])
+    assert human.exit_code == 0 and "changed since run: unknown (no run)" in human.stdout and "{" not in human.stdout, human.output
+    assert client.get(f"/v1/packages/{pkg}/jobs").json() == []
+
+
+
+def test_cli_sends_printed_numbers_unchanged(client, pkg, monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+    def through_test_api(method, url, **kwargs):
+        return client.request(method, url, json=kwargs.get("json"), params=kwargs.get("params"), headers=kwargs.get("headers"))
+    monkeypatch.setattr(cli.httpx, "request", through_test_api)
+    runner = CliRunner()
+    added = runner.invoke(cli.app, ["target", "add", pkg, "-f", "type=number", "-f", "description=value",
+                                    "-f", "expected=0.1700", "--unreferenced", "--note", "fixture"])
+    assert added.exit_code == 0, added.output
+    item = json.loads(added.stdout)
+    assert (item["printed"], item["decimals"]) == ("0.1700", 4)
+    edited = runner.invoke(cli.app, ["target", "edit", pkg, item["id"], "--set", "expected=0.170"])
+    assert edited.exit_code == 0, edited.output
+    item = json.loads(edited.stdout)["item"]
+    assert (item["printed"], item["decimals"]) == ("0.170", 3)

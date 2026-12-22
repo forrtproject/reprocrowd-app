@@ -197,3 +197,28 @@ def test_one_step_produces_all_targets_of_a_result(pkg, monkeypatch):
     steps[0].produces.append("T001")  # and the other one to another step
     linked = curation.link_actions_to_targets(pkg, "ex-x", result, same_results._targets(pkg))
     assert [c.item.produces for c in linked.candidates] == [["T001", "T003", "T004"], ["T002", "T005"]]
+
+
+def test_the_api_and_the_cli(client, pkg_a, monkeypatch):
+    cur = Curation(pkg_a, "targets")
+    for value in ("8.9", "8.95"):
+        cur.add({"type": "number", "expected": value, "description": f"Change {value}", "unreferenced": True, "note": "text"})
+    url = f"/v1/packages/{pkg_a.id}/same-results"
+    empty = client.get(url).json()
+    assert empty["search"] is None and empty["linked"] == [] and not empty["stale"]
+    answers(monkeypatch, [("change", "same", ["T001", "T002"])])
+    found = client.post(url, json={})
+    assert found.status_code == 200, found.text
+    group, = found.json()["linked"]
+    assert [m["key"] for m in group["members"]] == ["T001", "T002"] and group["agreement"] == "rounded"
+    separated = client.post(url + "/decisions", json={"action": "different", "members": ["T001", "T002"]}).json()
+    assert separated["linked"] == [] and separated["separated"] == [["T001", "T002"]]
+    problem(client.post(url + "/decisions", json={"action": "same", "members": ["T001", "T009"]}), 404, "not_found")
+
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **_: [method, path, body])
+    run = lambda *args: json.loads(CliRunner().invoke(cli.app, ["same-results", *args]).stdout)  # noqa: E731
+    assert run("show", "p") == ["GET", "/packages/p/same-results", None]
+    assert run("find", "p", "--model", "m") == ["POST", "/packages/p/same-results", {"llm_profile": None, "llm_model": "m"}]
+    for name, action in (("link", "same"), ("separate", "different"), ("undo", "undo")):
+        assert run(name, "p", "T001", "T006[3,1]") == ["POST", "/packages/p/same-results/decisions", {"action": action, "members": ["T001", "T006[3,1]"], "others": []}]
+    assert run("separate", "p", "T001", "--from", "T002")[2]["others"] == ["T002"]

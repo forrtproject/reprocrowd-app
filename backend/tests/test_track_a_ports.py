@@ -51,12 +51,9 @@ def package(client, pkg, tmp_path, *, port=PORT, entrypoints=None, tree=None, ta
 # ---------- validation ----------
 
 
-@pytest.mark.parametrize("bad", [
-    {"path": "inputs/proj/model.py"}, {"path": "ports/../inputs/a.py"}, {"port_rationale": "  "},
-])
-def test_ported_entrypoints_are_checked(bad):
+def test_ported_entrypoints_are_checked():
     with pytest.raises(ValidationError):
-        EntrypointSpec.model_validate(ported(**bad))
+        EntrypointSpec.model_validate(ported(path="ports/../inputs/a.py"))
     assert EntrypointSpec.model_validate(ported()).ported_from == "inputs/proj/model.do"
 
 

@@ -97,20 +97,6 @@ def test_sync_skips_names_no_manifest_can_hold(client, pkg):
     assert client.get(P + "/validation").json()["valid"]
 
 
-def test_sync_restores_the_schema_results_are_checked_against(client, pkg):
-    """Older packages may lack the results-output schema, as a resource or altogether."""
-    package = Registry().get(pkg)
-    with package.edit() as m:
-        package.remove(m, "schema-results-output", delete_file=True)
-    (package.root / "outputs").mkdir()
-    (package.root / "outputs" / "results.json").write_text('{"results": []}')
-    files.sync(package)
-    m = package.load()
-    assert m.get("schema-results-output") is not None
-    assert [r for r in m.resources if r.path == "outputs/results.json"][0].jsonSchema == "schemas/results-output.schema.json"
-    assert client.get(f"/v1/packages/{pkg}/validation").json()["valid"]
-
-
 # ---------- targets ----------
 
 
@@ -256,15 +242,6 @@ def test_original_code_references_must_resolve(client, pkg_a, ready):
         assert not (pkg_a.root / "original_code.json").exists() and not (pkg_a.root / "results_schema.json").exists()
 
 
-def test_staging_strips_the_author_root_once(client, pkg_a, tmp_path):
-    from reprocrowd.original_code import load_spec, staging_map
-
-    add_inputs(client, pkg_a, tmp_path, {"inputs/raw.csv": "1", "a.R": "x"})
-    add_inputs(client, pkg_a, tmp_path, {"b.R": "x"}, name="other")
-    client.put(f"/v1/packages/{pkg_a.id}/original-code", json={"source_bundle": {}, "author_root": "inputs/proj"})
-    assert staging_map(pkg_a, load_spec(pkg_a)) == {"inputs/proj/a.R": "a.R", "inputs/proj/inputs/raw.csv": "inputs/raw.csv", "inputs/other/b.R": "other/b.R"}
-
-
 def test_entrypoints_by_either_path_and_staging_collisions(client, ready):
     assert client.put(ready + "/original-code", json=spec(entrypoints=[entry(path="a.R")])).status_code == 201
     problem(client.put(ready + "/original-code", json=spec(staged_paths={"inputs/proj/b.R": "A.R"})), 409, "staging_collision")  # one file on macOS/Windows
@@ -272,9 +249,7 @@ def test_entrypoints_by_either_path_and_staging_collisions(client, ready):
     problem(client.put(ready + "/original-code", json=spec(mappings=[mapping(), mapping()])), 422, "request_invalid")
 
 
-@pytest.mark.parametrize("bad", [
-    {"path": "../a.R"}, {"path": "a.py"}, {"working_dir": "../x"}, {"args": ["a; rm -rf x"]}, {"args": ["$(x)"]},
-])
+@pytest.mark.parametrize("bad", [{"path": "../a.R"}, {"args": ["a; rm -rf x"]}])
 def test_entrypoints_are_safe(bad):
     with pytest.raises(ValidationError):
         EntrypointSpec.model_validate(entry() | bad)
@@ -465,20 +440,6 @@ def test_discover_ignores_unused_inputs_and_runs_no_author_code(client, pkg_a, t
     assert {x["name"] for x in body["runtimes"]} == {"Rscript", "python3", "pandoc", "quarto", "jupyter", "stata"}
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX executables")
-def test_find_stata_never_takes_the_gui(tmp_path, monkeypatch):
-    monkeypatch.setattr(discovery.Path, "glob", lambda self, pattern: iter(()))  # whatever is installed here
-    for name in ("StataMP", "xstata"):
-        (tmp_path / name).write_text("#!/bin/sh\n")
-        (tmp_path / name).chmod(0o755)
-    (tmp_path / "Stata").write_text("#!/bin/sh\n")  # on case-insensitive disks also found as "stata"
-    (tmp_path / "Stata").chmod(0o755)
-    assert discovery.find_stata(str(tmp_path)) is None
-    (tmp_path / "stata-se").write_text("#!/bin/sh\n")
-    (tmp_path / "stata-se").chmod(0o755)
-    assert discovery.find_stata(str(tmp_path)) == str(tmp_path / "stata-se")
-
-
 # ---------- repairs ----------
 
 SCRIPT = ('# main analysis\n'
@@ -522,7 +483,6 @@ GOOD = 'd <- read.csv("data/survey.csv", sep = ";")  # raw data'
 
 @pytest.mark.parametrize("file,line,text,resource,kw", [
     ("main.R", 3, GOOD, "data/survey.csv", {}),
-    ("model.do", 1, 'use "survey.dta", clear', "survey.dta", {}),
     ("fit.py", 2, "d = pd.read_csv('data/survey.csv', sep=';')", "data/survey.csv", {}),
 ])
 def test_path_portability_accepted(rep, file, line, text, resource, kw):

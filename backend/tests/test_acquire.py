@@ -450,3 +450,106 @@ def test_preview_discloses_name_conflicts_and_acquire_keeps_local_files(tmp_path
     got = acquire.acquire(pkg)
     assert sorted(r.path for r in got["resources"]) == ["inputs/analysis-2.R", "inputs/data-2.csv", "inputs/data.csv"]
     assert pkg.path("inputs/analysis.R").read_text() == "my own edits\n"
+
+
+@respx.mock
+def test_fetch_figshare(tmp_path):
+    respx.get("https://api.figshare.com/v2/articles/999").mock(return_value=httpx.Response(200, json={
+        "title": "Article",
+        "files": [{"name": "data.csv", "size": 11, "download_url": "https://ndownloader.figshare.com/files/1"}],
+    }))
+    respx.get("https://ndownloader.figshare.com/files/1").mock(return_value=httpx.Response(200, content=b"a,b\n1,2\n"))
+    pkg = _make_pkg(tmp_path)
+    link = acquire.Link(repo="figshare", url="https://figshare.com/articles/999", id="999", kind="data",
+                        label="Figshare article 999")
+    res = acquire.fetch(pkg, link)
+    assert [r.name for r in res] == ["in-data.csv"]
+
+
+
+@respx.mock
+def test_status_messages(tmp_path):
+    respx.get("https://api.github.com/repos/o/r").mock(
+        return_value=httpx.Response(403, headers={"x-ratelimit-remaining": "0"}, json={"message": "rate limit"}))
+    respx.get("https://zenodo.org/api/records/2").mock(return_value=httpx.Response(403))
+    respx.get("https://zenodo.org/api/records/3").mock(return_value=httpx.Response(200, json=[1, 2]))
+    respx.get("https://zenodo.org/api/records/4").mock(return_value=httpx.Response(200, text="<html>"))
+    pkg = _make_pkg(tmp_path)
+
+    def err(repo, id):
+        with pytest.raises(ApiError) as e:
+            acquire.fetch(pkg, acquire.Link(repo=repo, url="", id=id, kind="data", label=""))
+        return e.value.message
+    assert err("github", "o/r") == "api.github.com's rate limit for anonymous requests is used up; try again in an hour"
+    assert err("zenodo", "2") == "zenodo.org refused access to the record (it may be restricted or under embargo)"
+    assert err("zenodo", "3") == "zenodo.org gave an unexpected answer (not the JSON its API documents)"
+    assert err("zenodo", "4") == "zenodo.org gave an unexpected answer (not the JSON its API documents)"
+
+
+
+@respx.mock
+def test_limit_known_size_is_skipped_and_reported(tmp_path, monkeypatch):
+    """A file whose listed size doesn't fit is reported (not silently dropped) and not requested; smaller ones still come."""
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None: ZENODO_TEXT)
+    _limit(monkeypatch, 2 * 2**20)
+    respx.get("https://zenodo.org/api/records/1").mock(return_value=_sized(("big.csv", 3 * 2**30), ("small.csv", 5)))
+    big = respx.get("https://zenodo.org/api/files/1/big.csv")
+    respx.get("https://zenodo.org/api/files/1/small.csv").mock(return_value=httpx.Response(200, content=b"small"))
+    out = acquire.acquire(_make_pkg(tmp_path))
+    assert [r.name for r in out["resources"]] == ["in-small.csv"]
+    assert _skips(out) == [("big.csv", "skipped: 3 GB, more than the 2 MB download limit")]
+    assert not big.called
+
+
+
+@respx.mock
+def test_github_annotated_tag_is_peeled_and_a_blob_link_fetches_one_file(tmp_path):
+    _gh_refs(tags=[("v1.0", {"type": "tag", "sha": "d" * 40})], first="v1.0")
+    respx.get(f"{GH}/git/tags/{'d' * 40}").mock(return_value=httpx.Response(200, json={"object": {"type": "commit", "sha": SHA_B}}))
+    _gh_tree(SHA_B, ["analysis.R", "other.R"])
+    link = acquire.detect("https://github.com/owner/repo/blob/v1.0/analysis.R")[0]
+    res = acquire.fetch(_make_pkg(tmp_path), link)
+    assert [(r.path, r.reprocrowd.origin.ref, r.reprocrowd.origin.commit) for r in res] == [("inputs/analysis.R", "v1.0", SHA_B)]
+
+
+
+@respx.mock
+@pytest.mark.parametrize("heads,tags,tree,match", [
+    ([("release", {"type": "commit", "sha": SHA_B})], [("release", {"type": "commit", "sha": SHA_C})], "release/data",
+     "branch 'release' with folder 'data'; tag 'release' with folder 'data'"),
+    ([("feature", {"type": "commit", "sha": SHA_B})], [("feature/x", {"type": "commit", "sha": SHA_C})], "feature/x/data",
+     "branch 'feature' with folder 'x/data'; tag 'feature/x' with folder 'data'"),
+])
+def test_github_ambiguous_tree_fetches_nothing(tmp_path, heads, tags, tree, match):
+    """A tree that names more than one branch or tag is an error naming the readings; nothing is fetched, and the default
+    branch isn't used instead."""
+    default = _gh_default()
+    _gh_refs(heads=heads, tags=tags, first=tree.split("/")[0])
+    with pytest.raises(ApiError) as e:
+        acquire.fetch(_make_pkg(tmp_path), _gh_link(tree))
+    assert e.value.code == "acquire_ambiguous" and match in e.value.message
+    assert not any(r.called for r in default)
+    assert not any("/git/trees/" in str(c.request.url) for c in respx.calls)
+
+
+
+@respx.mock
+def test_preview_counts_a_download_two_links_share_once(tmp_path, monkeypatch):
+    """The bare repository link and /tree/main reach the same files at the same commit: listed under both, counted and
+    fetched once."""
+    monkeypatch.setattr(acquire, "manuscript_text", lambda pkg, fulltext=None:
+                        "https://github.com/owner/repo and https://github.com/owner/repo/tree/main/code")
+    _gh_default()
+    _gh_refs(heads=[("main", {"type": "commit", "sha": SHA})], first="main")
+    _gh_tree(SHA, ["code/run.R", "data.csv"])
+    pkg = _make_pkg(tmp_path)
+    out = acquire.preview(pkg)
+    assert [(f["key"], f["duplicate_of"]) for f in out["files"]] == [
+        ("github:owner/repo:code/run.R", ""), ("github:owner/repo:data.csv", ""),
+        ("github:owner/repo/tree/main/code:code/run.R", "github:owner/repo:code/run.R")]
+    assert out["total_bytes"] == 4
+    assert [(l["source"], l["ref"], l["subtree"], l["commit"]) for l in out["links"]] == [
+        ("owner/repo", None, None, SHA), ("owner/repo/tree/main/code", "main", "code", SHA)]
+    got = acquire.acquire(pkg)
+    assert sorted(r.path for r in got["resources"]) == ["inputs/data.csv", "inputs/run.R"]
+    assert [r.path for r in got["existing"]] == ["inputs/run.R"]

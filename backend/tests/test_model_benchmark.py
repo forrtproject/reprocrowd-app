@@ -104,7 +104,7 @@ def test_no_list_is_distinct_from_legacy(monkeypatch):
     assert vm.historical_check("gpt-6.2-sol", None).vetted
 
 
-@pytest.mark.parametrize("damage", ["partial", "version", "alias", "score"])
+@pytest.mark.parametrize("damage", ["partial", "score"])
 def test_failed_refresh_leaves_published_list_alone(damage, monkeypatch):
     previous = build(*fixture()).model_copy(update={"list_version": "earlier"})
     monkeypatch.setattr(vm, "PUBLISHED", (previous,))

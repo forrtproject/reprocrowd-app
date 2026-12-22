@@ -582,3 +582,20 @@ def test_count_uses_exact_csv_p_values_and_blocks_on_a_coarse_print(confined, pk
     assert c["derivation"].count(" < .01") == 6 and ") = 3 (cells of p.csv)" in c["derivation"]
     c = claim(v, "T002")
     assert (c["status"], c["blocker_code"]) == ("unverifiable_blocked", "insufficient_precision")
+
+
+def test_the_cli_decides_a_suggestion_only_against_the_listed_hash(monkeypatch):
+    from typer.testing import CliRunner
+    from reprocrowd import cli
+    sha = "sha256:" + "a" * 64
+    review = {"spec": {"suggested_blockers": [{"code": "not_computed_by_code", "detail": "no ICC", "target_ids": ["T021"]}]}, "spec_sha256": sha}
+    posted = []
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: review if method == "GET" else posted.append((path, body)) or {})
+    runner = CliRunner()
+    listing = runner.invoke(cli.app, ["original-code", "suggested-blockers", "p"])
+    assert listing.exit_code == 0 and "[0] not_computed_by_code (T021): no ICC" in listing.stdout and sha in listing.stdout
+    assert runner.invoke(cli.app, ["original-code", "accept-blocker", "p", "0", "--by", "LW"]).exit_code != 0  # the hash is required
+    assert runner.invoke(cli.app, ["original-code", "accept-blocker", "p", "0", "--by", "LW", "--spec-sha256", sha]).exit_code == 0
+    assert runner.invoke(cli.app, ["original-code", "dismiss-blocker", "p", "3", "--spec-sha256", "sha256:" + "b" * 64]).exit_code == 0
+    assert posted == [("/packages/p/original-code/suggested-blockers/0:accept", {"expected_spec_sha256": sha, "accepted_by": "LW"}),
+                      ("/packages/p/original-code/suggested-blockers/3:dismiss", {"expected_spec_sha256": "sha256:" + "b" * 64})]

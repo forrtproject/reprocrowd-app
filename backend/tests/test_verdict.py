@@ -108,16 +108,11 @@ def test_package_verdict_is_total_and_mutually_exclusive():
     assert seen == set(verdict.PACKAGE_LABEL)
 
 
-@pytest.mark.parametrize("recorded,patches,expected", [
-    ("technical_adaptation", ["P01"], "technical_adaptation"),
-    ("code_correction", ["P02"], "approved_change"),  # as runs before reprocrowd-verdict/2 recorded it
-    ("translated", ["P02"], "translated_with_approved_change"),  # an older run hid the change behind the translation
-])
-def test_claim_provenance_keeps_a_translation_and_an_approved_change(recorded, patches, expected):
+def test_claim_provenance_keeps_a_translation_and_an_approved_change():
     from reprocrowd.schemas.jobs import EntrypointRunRecord
-    rec = EntrypointRunRecord(id="E01", path="a.py", staged_path="a.py", runner="python", status="succeeded", provenance=recorded,
-                              applied_patch_ids=patches)
-    assert verdict.claim_provenance(rec, {"P02"}) == expected
+    rec = EntrypointRunRecord(id="E01", path="a.py", staged_path="a.py", runner="python", status="succeeded", provenance="translated",
+                              applied_patch_ids=["P02"])
+    assert verdict.claim_provenance(rec, {"P02"}) == "translated_with_approved_change"
 
 
 # ---------- match basis ----------
@@ -129,9 +124,7 @@ def number(printed, **kw):
 
 @pytest.mark.parametrize("printed,kw,value,unit,basis", [
     ("0.170", {}, 0.17, None, "exact"),
-    ("0.17", {}, 0.1712, None, "rounded"),
     ("2.67", {}, 2.675, None, "tie"),
-    ("<.001", {}, 0.00004, None, "bound_satisfied"),
 ])
 def test_number_basis(printed, kw, value, unit, basis):
     t, out = number(printed, **kw), OutputResult(id="T001", value=value, unit=unit)

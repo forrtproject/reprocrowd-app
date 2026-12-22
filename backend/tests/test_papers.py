@@ -691,3 +691,62 @@ def test_copy_sibling_text_verifies_extraction_integrity_and_destination_duplica
         papers.copy_sibling_text(dst4)
     assert exc.value.code == "package_invalid"
     assert sha256_file(src4.path(ex4_src.path)) != "0" * 64
+
+
+def test_python_paper_routing_and_legacy_links(client, tmp_path):
+    from reprocrowd import Workspace
+
+    ws = Workspace()
+    root = tmp_path / "study"
+    ws.create_paper(root, DOI)
+    original = (root / "paper.json").read_bytes()
+    (root / "paper-checks.json").unlink()  # a pre-selection folder
+    assert ws.paper(root).selected == ["computational", "recreation"]
+    ws.select_checks(root, ["descriptive", "recreation"])
+    assert (root / "paper.json").read_bytes() == original
+    ws.create_package(tmp_path / "another", DOI)
+    entries = client.get("/v1/packages").json()
+    assert [p["paper_path"] for p in entries].count(str(root.resolve())) == 2
+    assert next(p for p in entries if p["id"] == "another")["paper_path"] is None
+    ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
+    code = tmp_path / "script.py"
+    code.write_text("print('independent checks')\n")
+    ws.add_paper_input(root, code)
+    assert ws.paper(root).checks["descriptive"].status == "ready"
+    outcome = ws.run_paper(root, checks=["recreation", "descriptive"])
+    assert outcome["recreation"]["status"] == "paused"
+    assert outcome["descriptive"]["status"] == "completed"
+    assert ws.run_paper(root)["recreation"]["status"] == "paused"
+    with pytest.raises(ApiError, match="outside"):
+        ws.add_paper_input(root, root / "original_code/descriptive.json")
+
+
+
+def test_copy_sibling_fulltexts_endpoint(client, pkg, tmp_path):
+    """HTTP route POST /v1/packages/{pkg}/fulltexts:copy-sibling handles 201, fulltexts filter, and 404 without sibling."""
+    # Standalone package without a sibling returns 404.
+    r404 = client.post(f"/v1/packages/{pkg}/fulltexts:copy-sibling", json={})
+    assert r404.status_code == 404 and r404.json()["code"] == "not_found"
+
+    # Paper with two tracks: add two fulltexts + one parsed extraction on original_code.
+    paper = make_paper(client, tmp_path / "ep")
+    src_id = paper["packages"]["original_code"]["id"]
+    dst_id = paper["packages"]["recreation"]["id"]
+    ft1 = client.post(f"/v1/packages/{src_id}/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")}).json()
+    ft2 = client.post(f"/v1/packages/{src_id}/fulltexts", json={"path": str(FIXTURES / "paper.jats.xml")}).json()
+    ex1 = client.post(f"/v1/packages/{src_id}/extractions", json={"method": "parse", "fulltext": ft1["name"]}).json()
+
+    # Filtered copy with extractions=False copies only the requested fulltext.
+    r_filt = client.post(f"/v1/packages/{dst_id}/fulltexts:copy-sibling",
+                         json={"fulltexts": [ft2["name"]], "extractions": False})
+    assert r_filt.status_code == 201, r_filt.text
+    body_filt = r_filt.json()
+    assert [f["name"] for f in body_filt["fulltexts"]] == [ft2["name"]]
+    assert body_filt["extractions"] == []
+
+    # Full copy with extractions=True copies remaining fulltext + extraction (reusing already-copied ft2).
+    r_all = client.post(f"/v1/packages/{dst_id}/fulltexts:copy-sibling", json={})
+    assert r_all.status_code == 201, r_all.text
+    body_all = r_all.json()
+    assert {f["name"] for f in body_all["fulltexts"]} == {ft1["name"], ft2["name"]}
+    assert [e["name"] for e in body_all["extractions"]] == [ex1["name"]]

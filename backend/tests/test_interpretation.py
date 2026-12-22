@@ -586,3 +586,40 @@ def test_comparison_digest_leaves_out_the_file_version():
     assert cmp.schema_version == "1.0"
     before_the_field = {k: v for k, v in cmp.model_dump(mode="json").items() if k not in ("basis", "schema_version")}  # what was hashed then
     assert _comparison_digest(cmp) == canonical_sha256(before_the_field)
+
+
+def test_interpretation_cli_commands(client, pkg, monkeypatch):
+    _track_b_with_report(client, pkg)
+
+    def through_test_api(method, url, **kwargs):
+        return client.request(method, url, json=kwargs.get("json"), params=kwargs.get("params"), headers=kwargs.get("headers"))
+
+    monkeypatch.setattr(cli.httpx, "request", through_test_api)
+    runner = CliRunner()
+
+    pv = runner.invoke(cli.app, ["interpret", "preview", pkg])
+    assert pv.exit_code == 0, pv.output
+    assert "prompt" in json.loads(pv.stdout)
+
+    run_res = runner.invoke(cli.app, ["interpret", "run", pkg])
+    assert run_res.exit_code == 0, run_res.output
+    assert json.loads(run_res.stdout)["stale"] is False
+
+    show_human = runner.invoke(cli.app, ["interpret", "show", pkg])
+    assert show_human.exit_code == 0, show_human.output
+    assert "conclusions_supported_with_caveats" in show_human.stdout
+    assert "False-assurance caveats:" in show_human.stdout
+
+    show_json = runner.invoke(cli.app, ["interpret", "show", pkg, "--json"])
+    assert show_json.exit_code == 0, show_json.output
+    assert json.loads(show_json.stdout)["interpretation"]["policy"] == "reprocrowd-interpretation/2"
+
+    prompt_res = runner.invoke(cli.app, ["interpret", "prompt", pkg])
+    assert prompt_res.exit_code == 0, prompt_res.output
+    saved = client.get(f"/v1/packages/{pkg}/interpretation/prompt").json()
+    on_disk = (Path(client.get(f"/v1/packages/{pkg}").json()["path"]) / saved["path"]).read_text(encoding="utf-8")
+    assert prompt_res.stdout.strip() == on_disk.strip()  # the prompt saved with the assessment's call, not a fresh preview
+
+    rm_res = runner.invoke(cli.app, ["interpret", "rm", pkg])
+    assert rm_res.exit_code == 0, rm_res.output
+    assert runner.invoke(cli.app, ["interpret", "show", pkg]).exit_code == 1

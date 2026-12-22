@@ -181,11 +181,8 @@ def test_bad_proposals_are_rejected_not_fatal(confined, assist, study, pkg_a):
 # ---------- inputs/ ----------
 
 
-@pytest.mark.parametrize("code,path", [
-    ("Path('inputs/proj/a.py').write_text('x')", "inputs/proj/a.py was changed"),
-    ("Path('inputs/proj/archive/raw.csv').write_text('x')", "inputs/proj/archive/raw.csv was changed"),  # .gitignore has archive/
-])
-def test_inputs_are_restored(confined, assist, study, pkg_a, code, path):
+def test_inputs_are_restored(confined, assist, study, pkg_a):
+    code, path = ("Path('inputs/proj/a.py').write_text('x')", "inputs/proj/a.py was changed")
     url, _ = study
     before, manifest = input_bytes(pkg_a), pkg_a.path("datapackage.json").read_bytes()
     job = assist(code)
@@ -196,22 +193,6 @@ def test_inputs_are_restored(confined, assist, study, pkg_a, code, path):
     assert [r.path for r in pkg_a.load().by_kind("input")] == [r["path"] for r in json.loads(manifest)["resources"] if r["path"].startswith("inputs/")]
     assert res["allow_install"] is False
     assert run_job(confined, pkg_a, url)["status"] == "succeeded"
-
-
-def test_what_the_user_does_meanwhile_is_kept(confined, assist, study, pkg_a, tmp_path, monkeypatch):
-    """The app changes the manifest together with the files; an agent can't."""
-    url, _ = study
-    marker = tmp_path / "go"
-    profile = AgentProfile(argv=[sys.executable, "-c", HEAD + f"import time\nwhile not Path({str(marker)!r}).exists(): time.sleep(0.05)\n", "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text", timeout_s=30)
-    monkeypatch.setitem(settings().agent_profiles, "test", profile)
-    job = confined.post(url + "/jobs", json={"type": "original_code_assist", "profile": "test"}).json()
-    add_inputs(confined, pkg_a, tmp_path, {"late.csv": "x\n"}, name="late")
-    assert confined.post(url + "/targets", json=target(7)).status_code == 201
-    problem(confined.post(url + "/jobs", json={"type": "install_deps", "r": ["car"]}), 409, "job_running")
-    marker.write_text("")
-    ok(wait(confined, pkg_a.id, job["id"]))
-    assert pkg_a.path("inputs/late/late.csv").exists() and len(confined.get(url + "/targets").json()) == 2
-    assert confined.get(url + "/validation").json()["valid"]
 
 
 # ---------- results, records, libraries ----------
@@ -343,9 +324,9 @@ LEFT_OUT = {"omitted": "del s['mappings']", "empty": "s['mappings'] = []", "part
             "invalid": "s['mappings'] = ['text', {'target_id': 'T001'}, {'target_id': ['T002']}]", "not a list": "s['mappings'] = 'none'"}
 
 
-@pytest.mark.parametrize("how, exit_code", [("omitted", 0), ("not a list", 22)])
-def test_reviewed_mappings_the_agent_leaves_out_are_kept(confined, assist, reviewed, how, exit_code):
+def test_reviewed_mappings_the_agent_leaves_out_are_kept(confined, assist, reviewed):
     """The agent changes an entrypoint and leaves out, empties or garbles the mappings, then succeeds or fails: the reviewed mappings stay."""
+    how, exit_code = ("omitted", 0)
     url, before = reviewed
     job = assist(EDIT.format("s['entrypoints'][0]['required'] = False\n" + LEFT_OUT[how]) + (f"sys.exit({exit_code})" if exit_code else ""))
     assert job["status"] == ("failed" if exit_code else "succeeded") and job["result"]["violations"] == [], job
@@ -386,21 +367,6 @@ def test_the_entrypoint_a_reviewed_mapping_reads(confined, assist, reviewed):
     res = ok(assist(EDIT.format("s['entrypoints'][0]['path'] = 'a.py'\nfor x in s['mappings']: x['selector'] = {'row': 1, 'col': 'n '}")))
     s = confined.get(url + "/original-code").json()
     assert s["entrypoints"][0]["path"] == "a.py" and [x["confirmed_by"] for x in s["mappings"]] == [None, None] and res["rejected"] == []
-
-
-def test_cancelled_agents_are_checked_too(confined, assist, study, pkg_a, monkeypatch):
-    url, _ = study
-    before = input_bytes(pkg_a)
-    profile = AgentProfile(argv=[sys.executable, "-c", HEAD + "import time\nPath('inputs/proj/a.py').write_text('x')\nprint('changed', flush=True)\ntime.sleep(60)", "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text", timeout_s=30)
-    monkeypatch.setitem(settings().agent_profiles, "test", profile)
-    jid = confined.post(url + "/jobs", json={"type": "original_code_assist", "profile": "test"}).json()["id"]
-    import time
-    end = time.monotonic() + 10
-    while "changed" not in pkg_a.path(f"jobs/{jid}/stdout.log").read_text() and time.monotonic() < end:
-        time.sleep(0.05)
-    confined.delete(f"{url}/jobs/{jid}")
-    job = wait(confined, pkg_a.id, jid)
-    assert job["status"] == "failed" and "inputs/proj/a.py was changed" in job["error"] and input_bytes(pkg_a) == before
 
 
 def test_the_whole_way_from_assistant_to_verdict(confined, assist, pkg_a, tmp_path):

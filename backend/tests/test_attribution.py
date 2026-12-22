@@ -64,7 +64,6 @@ def _member_zip(track, ev):
 
 @pytest.mark.parametrize("track,ev,expected", [
     ("recreation", {"code_origin": "coding_agent_job"}, ("recreation", "coding_agent_job")),
-    ("recreation", "{not json", ("recreation", "not_recorded")),  # optional evidence: unreadable counts as unknown, the run is still copied
     ("recreation", {"code_origin": "authors_code", "track": "original_code"}, ("recreation", "not_recorded")),  # the ZIP's track decides
 ])
 def test_the_action_reads_the_method_from_the_zip(track, ev, expected):

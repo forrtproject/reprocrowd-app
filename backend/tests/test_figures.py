@@ -293,3 +293,25 @@ def test_europe_pmcs_archive_is_tried_after_plos(client, pkg, tmp_path):
     route.mock(return_value=httpx.Response(404))
     detail = problem(client.put(f"{P}/figures/{t}", json={}), 422, "no_coordinates")["detail"]
     assert "PLOS figure 10.1371/journal.pbio.1234567.g001: HTTP 503" in detail and "Europe PMC files of PMC123: HTTP 404" in detail
+
+
+def fig(label: str, caption: str):
+    from reprocrowd.schemas.document import Figure, Sentence
+
+    return Figure(id="fig1", label=label, caption=[Sentence(id="fig1.s1", text=caption)] if caption else [])
+
+
+
+def test_which_fig_a_figure_is():
+    from reprocrowd.formats.base import Graphic
+    from reprocrowd.published import Gallery
+
+    one, other = "Reaction times of the participants by group", "Accuracy of the participants over all sessions"
+    gallery = Gallery.__new__(Gallery)
+    gallery.graphics = {"a": Graphic("Fig 1", one, "a"), "b": Graphic("Fig 2", other, "b"), "s": Graphic("S1 Fig", "Sessions of the pilot study", "s")}
+    file = lambda label, caption: getattr(gallery.find(fig(label, caption)), "file", None)
+    assert file("Figure 1.", one) == "a"
+    assert file("Figure 1", "A caption rewritten completely") == "a"  # label alone
+    assert file("unnumbered", other) == "b"  # caption alone
+    assert file("S1 Figure", "") == "s" and file("Fig 3", "") is None
+    assert file("Fig 1", other) is None  # they disagree: don't guess
