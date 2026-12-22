@@ -657,6 +657,23 @@ pre.port-review-code { padding-inline: 8px; max-height: 50vh; }
 .sr-group li { margin: 2px 0; }
 .badge.sr-conflict { background: var(--caution-soft); color: var(--caution); text-transform: none; }
 .badge.sr-rounded { text-transform: none; }
+.ss-list { list-style: none; margin: 0; padding: 0; }
+.ss-item { border-top: 1px solid var(--border); padding: 6px 0; line-height: 1.4; }
+.ss-head, .ss-actions { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; }
+.ss-q { font-weight: 600; }
+.ss-actions { margin-top: 4px; }
+.ss-item button { font-size: 12px; padding: 1px 8px; text-align: left; white-space: normal; }
+.step-settings .seg button { text-transform: capitalize; }
+.badge.ss-unspecified, .badge.al-flag[data-flag=unspecified] { background: var(--caution-soft); color: var(--caution); text-transform: none; }
+.badge.ss-assumed, .badge.al-flag[data-flag=assumed] { background: var(--info-soft); color: var(--ink); text-transform: none; }
+.badge.ss-unambiguous, .badge.al-flag[data-flag=unambiguous] { background: var(--ok-soft); color: var(--ok); text-transform: none; }
+button.badge.al-flag { border: 1px solid color-mix(in srgb, currentColor 35%, transparent); cursor: pointer; }
+.dlg-setting textarea { width: 100%; }
+.dlg-setting label.inline { display: flex; align-items: baseline; gap: 7px; margin: 0; }
+.dlg-setting label.inline input { width: auto; flex: none; margin: 0; }
+.dlg-setting [data-for][hidden] { display: none; }
+.dlg-setting fieldset { border: 0; padding: 0; margin: 8px 0; display: grid; gap: 3px; }
+.dlg-setting .steps { max-height: 9em; overflow-y: auto; }
 .al-nav { position: sticky; top: var(--al-nav-top, 0px); z-index: 3; display: flex; align-items: center; gap: 6px; margin: 0 0 10px; padding: 4px 0; background: var(--panel); }
 .al-nav button { padding: 1px 9px; font-size: 12px; }
 .al-pos { flex: 1; text-align: center; }

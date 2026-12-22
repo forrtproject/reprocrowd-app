@@ -12,7 +12,7 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, same_results, verdict, versions
+from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, original_code, publication_archive, repairs, same_results, step_settings, verdict, versions
 from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .findings import by_finding
@@ -662,6 +662,17 @@ def _original_context(pkg: Package, targets: list, spec, v: PackageVerdict) -> t
                    "ports": [e for e in spec.entrypoints if e.ported_from and e.port_approved_by] if spec else []}
 
 
+def _step_settings(pkg: Package, plan: AnalysisPlan) -> step_settings.StepSettings | None:
+    """What the paper leaves open in each step of the plan. Advice, so a file that can't be read doesn't stop the report."""
+    if not plan.steps or pkg.load().reprocrowd.track == "original_code":
+        return None
+    try:
+        return step_settings.load(pkg)
+    except ApiError as e:
+        log.warning("%s: the report leaves out the step settings: %s", pkg.id, e.message)
+        return None
+
+
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
             paper: PaperEvidence | None = None, exported: Manifest | None = None,
             validation: ValidationReport | None = None, code_checks: lint.CodeCheckReport | None = None, **context: Any) -> str:
@@ -760,7 +771,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, units_text=units_text, furthest_off=furthest_off, rounding_rule=rounding_rule(st), partial_rule=partial_rule(st), n_match=matched_count(cmp.summary) if cmp else 0, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
-        plan=plan, svg=provenance.svg(graph), lineage=graph.lineage(),
+        plan=plan, open_settings=_step_settings(pkg, plan), svg=provenance.svg(graph), lineage=graph.lineage(),
         data_start=data_sources.statement(pkg, execution, spec, tpl.master if tpl else None, {t.id for t in targets}),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         assistants=assistants, has_benchmark=has_benchmark,
