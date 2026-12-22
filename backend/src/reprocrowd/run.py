@@ -522,7 +522,7 @@ def no_value(problems: list[dict[str, list[str]]]) -> list[str]:
     return sorted({t for issues in problems for code, ids in issues.items() if code in NO_VALUE or code in correction.EXCEPTIONS for t in ids})
 
 
-def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
+def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revision_jobs: list[str] | None = None) -> Job:
     if pkg.load().reprocrowd.track == "original_code":
         return start_original_code(pkg, runs=runs, allow_unconfined=allow_unconfined)
     tpl = current_template(pkg)
@@ -552,10 +552,14 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
     if use_git:
         before = gitrepo.commit(pkg, f"Before run ({jid})") or gitrepo.head(pkg)
 
+    request = {"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend}
+    if revision_jobs:
+        # Keep the pass history with this run even after the local automation state is discarded.
+        request["revision_jobs"] = revision_jobs.copy()
     if runs >= 2:
         return _start_parallel_runs(
             pkg, tpl=tpl, argv=argv, jid=jid, runs=runs, boundary=boundary, targets=targets,
-            layouts=layouts, before_snapshot=before_snapshot,
+            layouts=layouts, before_snapshot=before_snapshot, request=request,
             before=before, use_git=use_git,
         )
 
@@ -694,7 +698,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False) -> Job:
             return result
 
         return jobs.start(pkg, jid=jid, type="run", argv=argv, exec_argv=exec_argv, stdin="", timeout_s=settings().run_timeout_s,
-                          events_format="text", profile=None, request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
+                          events_format="text", profile=None, request=request,
                           finish=finish, merge_stderr=True, env=clean_env,
                           runs=runs, between_runs=between_runs if runs >= 2 else None, cwd=stage.root if stage else None,
                           cleanup=lambda: (shutil.rmtree(scratch, ignore_errors=True), stage and staging.cleanup(stage)))
@@ -771,7 +775,7 @@ def _staged_boundary(boundary: recreation.Access, pkg: Package) -> recreation.Ac
 def _start_parallel_runs(
     pkg: Package, *, tpl: Any, argv: list[str], jid: str, runs: int,
     boundary: recreation.Access, targets: list[Target], layouts: dict[str, list[list[str | None]]],
-    before_snapshot: dict[str, str], before: str | None, use_git: bool,
+    before_snapshot: dict[str, str], before: str | None, use_git: bool, request: dict[str, Any],
 ) -> Job:
     """Run Repeat 1 and Repeat 2 concurrently in independent staged workspaces with fast-fail cancellation."""
     base_script = childenv.for_script()
@@ -1083,7 +1087,7 @@ def _start_parallel_runs(
         return jobs.start_custom(
             pkg, jid=jid, type="run", argv=argv, stdin="", timeout_s=settings().run_timeout_s,
             events_format="text", profile=None,
-            request={"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend},
+            request=request,
             worker=worker, finish=finish, cleanup=cleanup_all,
         )
     except BaseException:

@@ -131,7 +131,7 @@ def test_a_newer_package_says_to_update_and_is_still_listed(client, pkg):
 def test_a_newer_job_record_is_newer_too(client, pkg):
     root = _root(client, pkg)
     (root / "jobs").mkdir(exist_ok=True)
-    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.3"}))
+    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.4"}))
     (root / "jobs" / "automation.json").write_text(json.dumps({"schema_version": "7"}))  # state: replaced, never a refusal
     v = client.get(f"/v1/packages/{pkg}").json()["version"]
     assert v["access"] == "newer" and [f["path"] for f in v["files"]] == ["jobs/job-x.json"]

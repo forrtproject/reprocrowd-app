@@ -49,6 +49,8 @@ class CodegenResult(Model):
     commit_after: str | None = Field(default=None, description="commit of the agent's changes (null: nothing changed)")
     changed_files: list[str] = Field(default_factory=list)
     todo: TodoStatus
+    revision_refusal: str | None = Field(default=None, description="why the proposed edit was refused before application")
+    revision_warning: str | None = Field(default=None, description="possible coincidences with reported values in accepted code")
     git_note: str | None = Field(default=None, description="why git was skipped, if it was")
 
 
@@ -212,7 +214,7 @@ class JobOwner(Model):
 class Job(Model):
     """jobs/<id>.json"""
 
-    schema_version: Literal["1.2"] = "1.2"
+    schema_version: Literal["1.3"] = "1.3"
     id: str = Field(pattern=r"^job-[0-9a-z-]+$")
     type: JobType
     status: JobStatus

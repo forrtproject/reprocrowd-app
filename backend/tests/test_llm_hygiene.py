@@ -319,7 +319,7 @@ def test_claude_usage_accounting_for_json_and_stream_json(client, pkg):
     job_dir = root / "jobs" / "job-20261221-120000-abcd"
     job_dir.mkdir(parents=True)
     (root / "jobs" / "job-20261221-120000-abcd.json").write_text(json.dumps({
-        "schema_version": "1.2", "id": "job-20261221-120000-abcd", "type": "codegen",
+        "schema_version": "1.3", "id": "job-20261221-120000-abcd", "type": "codegen",
         "status": "succeeded", "profile": "claude-opus", "argv": ["claude", "-p"],
         "events_format": "claude-stream-json",
         "request": {"model": "claude-opus-5-5", "effort": "high"},
