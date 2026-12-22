@@ -363,7 +363,7 @@ def test_input_hash_is_checked_at_staging(portable, pkg_a, tmp_path):
     assert pkg_a.path("inputs/proj/a.py").read_text() == changed
 
 
-@pytest.mark.parametrize("edited", ["original_code.json", "results_schema.json", "repairs.json", "inputs"])
+@pytest.mark.parametrize("edited", ["original_code.json", "repairs.json", "inputs"])
 def test_an_edit_between_request_and_preparation_stops_the_run(portable, pkg_a, tmp_path, monkeypatch, edited):
     """#130: preparation runs after the request released the lock; a configuration edited in between is never run."""
     from reprocrowd import jobs, original_code

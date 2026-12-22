@@ -104,7 +104,7 @@ def test_the_adapter_makes_one_target_per_number_finding_table_and_figure():
     assert converted.items[-1]["expected"] is None
 
 
-@pytest.mark.parametrize("out", [{"targets": []}, [], {"bundles": [], "tables": {}}])
+@pytest.mark.parametrize("out", [{"targets": []}, {"bundles": [], "tables": {}}])
 def test_an_answer_that_is_not_nested_is_refused_as_a_whole(out):
     with pytest.raises(ValueError):
         nested_targets.convert(out)

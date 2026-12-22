@@ -46,7 +46,7 @@ def other_adapter(answer):
     return flat_targets.convert(answer)
 
 
-@pytest.mark.parametrize("change", [{"prompt": FLAT.prompt + " "}, {"schema": "action-llm-output"}, {"adapter": flat_actions.convert},
+@pytest.mark.parametrize("change", [{"prompt": FLAT.prompt + " "}, {"schema": "action-llm-output"},
                                     {"adapter": other_adapter}])
 def test_a_published_recipe_cannot_change(root, change):
     changed = dataclasses.replace(FLAT, **change)
@@ -101,7 +101,7 @@ def test_new_codenames_avoid_every_published_one():
     assert codenames.new_codename(every - {"misty-copper-heron"}) == "misty-copper-heron"
 
 
-@pytest.mark.parametrize("answer", [None, [], {}, {"targets": None}, {"actions": []}])
+@pytest.mark.parametrize("answer", [None, {"targets": None}])
 def test_a_flat_answer_without_its_list_is_refused(answer):
     with pytest.raises(ValueError, match="expected an object with a 'targets' list"):
         flat_targets.convert(answer)

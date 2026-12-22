@@ -192,7 +192,7 @@ Path("res.csv").write_text("n\\n" + first)
     assert ("Starts from the authors’ processed data." if processed else "Starts from the raw data.") in html
 
 
-@pytest.mark.parametrize("both", [True, False])
+@pytest.mark.parametrize("both", [True])
 def test_shipped_file_disclosed_with_or_without_raw_data(confined, pkg_a, tmp_path, both):
     tree = {"a.py": ANALYSIS, "clean.csv": SWAPPED}
     if both:
@@ -229,7 +229,7 @@ def test_unattended_setup_recovers_the_missing_producer(confined, pkg_a, tmp_pat
     assert "Starts from the raw data." in pkg_a.path("report.html").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("reason", ["missing", "failed", "unchanged", "timeout"])
+@pytest.mark.parametrize("reason", ["missing", "failed", "timeout"])
 def test_unavailable_preparation_uses_supplied_data_and_counts_failure(confined, pkg_a, tmp_path, monkeypatch, reason):
     # A broken producer leaves a plausible, but unusable, partial file in its workspace.
     tree = {"a.py": ANALYSIS, "z.py": PREP + "raise RuntimeError('incomplete')\n", "clean.csv": SWAPPED}

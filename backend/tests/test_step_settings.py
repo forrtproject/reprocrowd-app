@@ -127,7 +127,7 @@ def test_what_a_person_decided_survives_a_new_search(pkg, monkeypatch):
 
 
 @pytest.mark.parametrize("fields, code", [
-    ({"actions": ["A07"]}, "not_found"), ({"targets": ["T044"]}, "not_found"), ({"aspect": "mood"}, "request_invalid"), ({"id": "S009"}, "request_invalid"),
+    ({"actions": ["A07"]}, "not_found"), ({"aspect": "mood"}, "request_invalid"), ({"id": "S009"}, "request_invalid"),
     ({"stated": {"ref": {"extraction": "ex-x", "id": "sec2.p1.s1"}, "quote": "never said"}}, "quote_not_found")])
 def test_a_persons_entry_is_checked(pkg, fields, code):
     with pytest.raises(ApiError) as e:

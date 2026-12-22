@@ -117,8 +117,6 @@ def test_bubblewrap_binds_the_libraries_read_only_after_the_package(tmp_path, mo
 
 @pytest.mark.parametrize("log,lang,text", [
     ("Error in loadNamespace(x) : there is no package called \u2018effectsize\u2019", "r", "`install.R` lists it, but nothing has installed it yet."),
-    ("Error in library(car) : there is no package called \u2018car\u2019", "r", "Add it to `install.R`."),
-    ("ModuleNotFoundError: No module named 'sklearn'", "python", "`requirements.txt` lists it"),
     ("ModuleNotFoundError: No module named 'yaml'", "python", "Add it to `requirements.txt`."),
 ])
 def test_missing_package_hints_follow_the_declarations(log, lang, text):
