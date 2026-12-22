@@ -21,9 +21,10 @@ What a setting can be about ("aspect"):
 Rules:
 - Go through the steps one by one, and compare the paper with the description of the data: the data can raise questions of their own.
 - The plan is somebody's reading of the paper, not the paper. If a step says something that the paper doesn't, the paper hasn't settled it.
-- Each setting must be a real decision with this paper and these data. Leave out what can't change a number, such as layout or the choice of software when the methods give the same result.
-- Name a decision once. If it belongs to several steps, list all of them in "steps".
-- Ask one thing per setting. "Which trials are left out, and how are reaction times averaged?" is two settings.
+- An open setting must be a real decision with this paper and these data: competent analysts, or common software, would settle it in different ways, and that changes a result to reproduce. Leave out what nearly everyone does unless told otherwise, such as two-sided tests or least squares for a linear regression, and what changes no result to reproduce, such as layout, how a plot is drawn or which check of an assumption is used.
+- Use "data" only where the choice takes some judgement. Leave out columns and codes whose names already say what they are.
+- Name a decision once. If it belongs to several steps, list all of them in "steps". If the same question comes up for several variables, such as what happens to their missing values, make it one setting that names them.
+- Ask one thing per setting. "Which trials are left out, and how are reading times averaged?" is two settings.
 - Include the stated settings that matter as well, so that a reader sees what is settled.
 
 An example, from a paper on reading times: {"steps": ["A02"], "aspect": "sample", "question": "From which reading time on is a trial left out as too slow?", "status": "open", "value": null, "ref": null, "quote": null, "detail": "The paper says that unusually slow trials were left out but gives no limit.", "options": ["2.5 standard deviations above the participant's mean", "3 seconds"], "targets": ["T004", "T005"]}
