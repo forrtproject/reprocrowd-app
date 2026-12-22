@@ -432,14 +432,15 @@ class _Pass:
         has run: the file quotes results, and the mask of a blinded agent that already works wouldn't cover it."""
         if self.claims is None:
             return
-        claims, self.claims = self.claims, None
         try:
-            main_claims.keep(self.pkg, claims.result(), cancel=self.cancelled)
+            main_claims.keep(self.pkg, self.claims.result(), cancel=self.cancelled)
         except ApiError as e:
             if e.code == "llm_call_cancelled":
                 raise
             if e.code != "no_cited_targets":
                 self.state.warnings.append(f"The search for the paper's main claims failed: {e.message}")
+        finally:
+            self.claims = None  # not before: stop_all waits for a search that it finds here
 
     def open_settings(self) -> None:
         """Find what the paper leaves open in the steps, once, so that the agent can name what it assumes about each. The workflow goes on
