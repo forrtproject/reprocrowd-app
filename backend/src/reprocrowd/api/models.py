@@ -77,6 +77,8 @@ class TemplateView(BaseModel):
     language: str
     command: str
     master: str
+    usable: bool = Field(description="whether this computer has the program that runs it")
+    automatic: bool = Field(description="whether the automated workflow uses it when no template is chosen")
 
 
 # ---------- packages ----------

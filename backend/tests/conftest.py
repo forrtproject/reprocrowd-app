@@ -52,6 +52,20 @@ def _lock_dir(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("REPROCROWD_LOCK_DIR", str(tmp_path_factory.mktemp("locks")))
 
 
+@pytest.fixture(autouse=True)
+def _python_by_default(request, monkeypatch):
+    """The automated workflow's default template depends on whether R is installed; the tests' fake agents write Python."""
+    if "real_default_template" not in request.fixturenames:
+        from reprocrowd import scripts
+
+        monkeypatch.setattr(scripts, "default_template", lambda: "python")
+
+
+@pytest.fixture
+def real_default_template():
+    """Asks for the default template of this computer."""
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     cfg = tmp_path / "config.toml"

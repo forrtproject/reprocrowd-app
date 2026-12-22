@@ -234,7 +234,8 @@ export interface LlmRun<T> {
 export interface CurationFile<T> { schema_version: string; kind: "targets" | "actions"; manual: T[]; llm_runs: LlmRun<T>[] }
 export interface TargetsFile extends CurationFile<Target> { kind: "targets"; bundles: TargetBundle[] }
 
-export interface TemplateView { id: string; label: string; language: string; command: string; master: string }
+/** `usable`: its program is on this computer; `automatic`: what the automated workflow uses when nothing is chosen. */
+export interface TemplateView { id: string; label: string; language: string; command: string; master: string; usable: boolean; automatic: boolean }
 export interface LlmProfile { available: boolean; name: string; default: boolean; argv: string[]; model: string; effort: string; timeout_s: number; output: string }
 export interface AgentProfile extends LlmProfile { exec_restriction: "tool_allowlist" | "cli_settings" | "unsupported"; tools: string[]; exec_tools: string[]; events: string; no_exec_argv?: string[]; no_exec_env?: Record<string, string> }
 export interface Converter { name: string; configured: boolean; output: string; detail: string }

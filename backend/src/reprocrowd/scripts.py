@@ -55,6 +55,18 @@ def require_template(template_id: str) -> Template:
     return tpl
 
 
+def usable(tpl: Template) -> bool:
+    """Whether this computer has the program that runs the template. The automated workflow installs the packages it needs before a run."""
+    from .run import find_program  # avoid an import cycle
+
+    return find_program(tpl.command.split()[0]) is not None
+
+
+def default_template() -> str:
+    """What the automated workflow writes when nobody chose: a pipeline in R where R is installed, otherwise Python."""
+    return "targets" if usable(templates()["targets"]) else "python"
+
+
 _BREAKS = re.compile(r"\r\n?|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _CONTROL = re.compile(f"[{CONTROL_CHARS}]")
 

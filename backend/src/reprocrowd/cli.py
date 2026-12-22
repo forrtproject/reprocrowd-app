@@ -1042,6 +1042,7 @@ _REVISION_HELP = "Recreation only. Maximum informed revisions after the first re
 _RECIPE_HELP = ("Recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding. "
                 "Used only while the package has no targets. The other track's targets are then reused only if this recipe made them. "
                 "Without this option they are reused in any case, and the default recipe is used if there are none.")
+_TEMPLATE_HELP = "Recreation only. Template for a new master script (rc script templates; default targets where R is installed, otherwise python)."
 _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
               "Recreation may correct the script once before comparison, then revise it after seeing the results. "
               "Computational may apply unreviewed AI repairs and translations and install their dependencies. "
@@ -1052,7 +1053,7 @@ _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run
 def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to the local report) or review-targets (stop after the targets)"),
                      allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                      extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
-                     template: Optional[str] = typer.Option(None, help="master-script template for a new script (default python)"),
+                     template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP),
                      targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
                      max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
@@ -1065,7 +1066,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
 
 @auto.command("resume")
 def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
-                      extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
+                      extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
                       targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
                       max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                       agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
@@ -1313,7 +1314,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
               check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + ". Naming descriptive opts in to its model call."),
               only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
-              extraction: Optional[str] = None, template: Optional[str] = None, llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
+              extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
               targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
               max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
               agent_profile: Optional[str] = None, agent_model: Optional[str] = None):

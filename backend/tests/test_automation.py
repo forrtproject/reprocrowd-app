@@ -1050,3 +1050,28 @@ def test_an_unknown_template_is_refused_before_any_model_call(client, tmp_path):
     r = client.post(url + "/automation", json={"action": "start", "template": "nope"})
     assert r.status_code == 400 and r.json()["code"] == "unknown_template"
     assert client.get(url + "/automation").json() is None and not runs(client, url, "targets")
+
+
+@pytest.mark.parametrize("has_r, default", [(True, "targets"), (False, "python")])
+def test_without_a_choice_the_template_follows_the_computer(client, tmp_path, monkeypatch, real_default_template, has_r, default):
+    from reprocrowd import run
+
+    find = run.find_program
+    monkeypatch.setattr(run, "find_program", lambda name: ["Rscript"] if name == "Rscript" and has_r else None if name == "Rscript" else find(name))
+    listed = {t["id"]: t for t in client.get("/v1/templates").json()}
+    assert [t for t in listed if listed[t]["automatic"]] == [default] and listed["targets"]["usable"] is has_r
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", mode="review_targets")
+    s = settle(client, url)
+    assert s["problem"]["code"] == "targets_review" and s["options"]["template"] == default
+
+
+def test_an_existing_script_needs_no_template_choice(client, tmp_path):
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", template="r", agent_profile="fail")
+    assert settle(client, url)["problem"]["code"] == "codegen_failed"
+    client.delete(url + "/automation")
+    post(client, url, action="start", agent_profile="fail")
+    s = settle(client, url)
+    assert s["options"]["template"] is None and not [w for w in s["warnings"] if "template" in w]
+    assert client.get(url + "/script").json()["template"] == "r"

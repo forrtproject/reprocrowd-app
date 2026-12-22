@@ -3,8 +3,8 @@
 // this card starts it, shows its progress, takes the person to the step where they can act, and resumes it. Consent to
 // run the analysis is asked for each start or resume and never stored. (The problem's `hint` names rc commands, for the
 // CLI; here the step button stands in for it.)
-import { cliModel, pkg } from "../api";
-import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, FailureHint } from "../types";
+import { cliModel, host, pkg } from "../api";
+import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, FailureHint, ScriptState, TemplateView } from "../types";
 import { choose, esc, showError } from "../util";
 import { failureHintsHtml } from "./run";
 import type { Wizard } from "./wizard";
@@ -31,6 +31,11 @@ export class AutomationPanel {
   private mode: AutomationMode = "full";
   private maxRevisions = 2;
   private targetsRecipe = "";
+  private templates: TemplateView[] = [];
+  /** The template picked here; "" = the workflow's own default. */
+  private template = "";
+  /** The template of the script the package has, which a pass keeps. */
+  private scriptTemplate: string | null = null;
   private busy = false;
   /** Start or resume while its request is under way (their buttons say so). */
   private pending?: "start" | "resume";
@@ -47,6 +52,12 @@ export class AutomationPanel {
 
   async load() {
     this.state = await pkg.get<AutomationState | null>("/automation");
+    if (this.w.originalCode) return;
+    [this.templates, this.scriptTemplate] = await Promise.all([
+      host.service<TemplateView[]>("/v1/templates"),
+      pkg.get<ScriptState>("/script").then((s) => s.template),
+    ]);
+    if (!this.templates.find((t) => t.id === this.template)?.usable) this.template = ""; // its program is gone
   }
 
   /** While a pass runs: refresh, and when it stops, take the person to where they can act (or to the report). */
@@ -75,7 +86,7 @@ export class AutomationPanel {
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     return {
-      action, ...(action === "start" ? { mode: this.mode, template: st.template || undefined, targets_recipe: this.targetsRecipe || null } : {}), allow_execution: allow,
+      action, ...(action === "start" ? { mode: this.mode, template: (!this.scriptTemplate && this.template) || undefined, targets_recipe: this.targetsRecipe || null } : {}), allow_execution: allow,
       ...(action === "start" && !this.w.originalCode ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
@@ -137,6 +148,19 @@ export class AutomationPanel {
     }
   }
 
+  /** The form of the generated analysis. Only for a new script: a pass keeps the one the package has. */
+  private templateHtml(off: string): string {
+    const kept = this.templates.find((t) => t.id === this.scriptTemplate);
+    const chosen = kept?.id ?? (this.template || this.templates.find((t) => t.automatic)?.id);
+    const options = [...this.templates].sort((a, b) => Number(b.id === "targets") - Number(a.id === "targets"));
+    const hint = kept
+      ? "This package already has an analysis script, so the workflow keeps it. To use another form, switch the template in step 4."
+      : "The form of the analysis script that the coding agent writes. Packages it needs are installed before the run.";
+    return `<label>Analysis code <select id="auto-template" ${kept ? "disabled" : off} aria-describedby="auto-template-help">${options.map((t) =>
+      `<option value="${esc(t.id)}" ${t.id === chosen ? "selected" : ""} ${t.usable ? "" : "disabled"}>${esc(t.label)}${t.usable ? "" : ` (${esc(t.command.split(" ")[0])} not found)`}</option>`).join("")}</select></label>
+        <p id="auto-template-help" class="hint">${hint}</p>`;
+  }
+
   html(inputsBusy = false): string {
     const s = this.state;
     const original = this.w.originalCode;
@@ -192,7 +216,8 @@ export class AutomationPanel {
         <label>Targets <select id="auto-targets-recipe" ${off} aria-describedby="auto-targets-recipe-help">${TARGETS_RECIPES.map(([name, label]) =>
           `<option value="${esc(name)}" ${this.targetsRecipe === name ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
         <p id="auto-targets-recipe-help" class="hint">Automatic reuses the targets of this paper's other workflow, or extracts them one by one if it has none. Grouped by finding also records which values belong together, such as an estimate with its interval and p-value. Each value is still checked on its own. Targets already in this package are kept.</p>
-        ${original ? "" : `<label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
+        ${original ? "" : `${this.templateHtml(off)}
+        <label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
         <p id="auto-revisions-help" class="hint">After the first report, the agent can use the comparison to try justified changes. Each revision runs twice. Set 0 to stop at the first report.</p>`}
       </fieldset>
       <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : "Start"}</button></div>
@@ -204,6 +229,7 @@ export class AutomationPanel {
     body.querySelectorAll<HTMLInputElement>('input[name="auto-mode"]').forEach((r) => r.addEventListener("change", () => (this.mode = r.value as AutomationMode)));
     const recipe = body.querySelector<HTMLSelectElement>("#auto-targets-recipe");
     recipe?.addEventListener("change", () => (this.targetsRecipe = recipe.value));
+    body.querySelector<HTMLSelectElement>("#auto-template")?.addEventListener("change", (e) => (this.template = (e.currentTarget as HTMLSelectElement).value));
     const revisions = body.querySelector<HTMLInputElement>("#auto-revisions");
     revisions?.addEventListener("input", () => {
       if (revisions.validity.valid) this.maxRevisions = revisions.valueAsNumber;

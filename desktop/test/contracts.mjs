@@ -16,7 +16,6 @@ globalThis.window = { reprocrowd: {} };
   panel.maxRevisions = 0;
   assert.equal(panel.request('start', true).max_revisions, 0);
   assert.equal(panel.request('resume', true).max_revisions, undefined);
-  assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions/);
   assert.equal(panel.request('start', true).targets_recipe, null);
   assert.equal('targets_recipe' in panel.request('resume', true), false);  // the pass keeps its choice
   const offered = [...panel.html().matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
@@ -25,6 +24,19 @@ globalThis.window = { reprocrowd: {} };
   panel.targetsRecipe = offered[0];
   assert.equal(panel.request('start', true).targets_recipe, offered[0]);
   assert.match(panel.html(), /<option value="targets\/[^"]+" selected>/);
+  assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions|auto-template/);
+  // the form of the analysis code: the workflow's default is preselected, and a script the package has is kept
+  const template = (id, label, usable, automatic) => ({ id, label, command: `${id}-program run`, usable, automatic });
+  panel.templates = [template('python', 'Python script', true, false), template('snakemake', 'Snakemake', false, false), template('targets', 'R targets pipeline', true, true)];
+  assert.match(panel.html(), /id="auto-template"[^>]*><option value="targets" selected >R targets pipeline<\/option>/);
+  assert.match(panel.html(), /value="snakemake"  disabled>Snakemake \(snakemake-program not found\)/);
+  assert.equal(panel.request('start', true).template, undefined);
+  panel.template = 'python';
+  assert.match(panel.html(), /value="python" selected/);
+  assert.equal(panel.request('start', true).template, 'python');
+  panel.scriptTemplate = 'targets';
+  assert.match(panel.html(), /id="auto-template" disabled.*value="targets" selected.*already has an analysis script/s);
+  assert.equal(panel.request('start', true).template, undefined);
   panel.state = { status: 'running', stage: 'revision' };
   assert.match(panel.html(), /id="auto-show" data-step="4">Show progress/);
   panel.state = { status: 'running', stage: 'correction' };
