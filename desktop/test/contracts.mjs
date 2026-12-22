@@ -667,6 +667,7 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
     writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ 'zenodo-token:zenodo': 'c2VhbGVk' }));
     assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, hasToken: true });
     assert.equal((await api.zenodoAccount()).hasToken, true); // the report step
+    delete process.env.REPROCROWD_UPDATES; // an inherited "off" would skip the check
     process.env.REPROCROWD_UPDATE_SERVER = 'http://127.0.0.1:9'; // the notify check on every system; net.fetch is replaced
     await api.checkForUpdates();
     assert.deepEqual(requests.map((o) => o.credentials), ['omit']); // cookies would open the encrypted cookie store
