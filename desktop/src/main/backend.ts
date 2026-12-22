@@ -372,6 +372,7 @@ async function start(): Promise<Running> {
 
 /** The running backend, started if needed. Concurrent callers share one start; a failed start is not retried for a while. */
 export async function ensure(): Promise<{ base: string; token: string }> {
+  if (closing) throw new StartError("ReproCrowd is quitting.");
   if (running && running.exited === undefined) return running;
   if (starting) return starting;
   if (lastFailure && Date.now() - lastFailure.at < RETRY_AFTER) throw new StartError(lastFailure.message);
@@ -423,6 +424,13 @@ export async function stop(): Promise<void> {
   const timer = setTimeout(() => r.proc.kill("SIGKILL"), 10_000);
   await done;
   clearTimeout(timer);
+}
+
+let closing = false;
+/** Stop the backend for good, as the app quits: a window still open meanwhile can't start another, which would outlive the app. */
+export function shutdown(): Promise<void> {
+  closing = true;
+  return stop();
 }
 
 export async function restart() {

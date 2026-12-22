@@ -175,7 +175,7 @@ app.on("before-quit", async (e) => {
   }
   quitting = true;
   docling.cancel();
-  await backend.stop().catch(() => {});
+  await backend.shutdown().catch(() => {});
   app.quit();
 });
 

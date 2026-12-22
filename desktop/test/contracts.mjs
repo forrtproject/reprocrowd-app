@@ -680,6 +680,19 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   assert.match(library, /host\.getSetup\(\)/);
   assert.doesNotMatch(library, /getConfig/, 'the start page asks getSetup, which leaves the keychain alone');
 }
+{ // Once the app is quitting, nothing starts another backend, which would outlive the app.
+  const bundled = await build({ entryPoints: ['src/main/backend.ts'], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron'] });
+  const { createRequire } = await import('node:module');
+  const real = createRequire(import.meta.url);
+  const module = { exports: {} };
+  const touched = [];
+  const app = { on() {}, getPath: () => { touched.push('getPath'); throw new Error('a start was attempted'); } };
+  new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? { app } : real(id), module, module.exports);
+  await module.exports.shutdown();
+  await assert.rejects(module.exports.ensure(), /quitting/);
+  await assert.rejects(module.exports.restart(), /quitting/);
+  assert.deepEqual(touched, []);
+}
 { // a backend with another API is refused with a reason
   const { BACKEND_API, apiMismatch } = await load('src/main/compat.ts');
   const backend = (await import('node:fs')).readFileSync('../backend/src/reprocrowd/__init__.py', 'utf8');

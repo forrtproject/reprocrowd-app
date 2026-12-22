@@ -216,6 +216,13 @@ if (pid !== undefined && alive(pid)) {
   process.kill(pid, "SIGKILL");
   errors.push(`the backend (pid ${pid}) was still running after the app quit`);
 }
+// A window still open while the backend stops must not start another one.
+const pidLeft = path.join(userData, "backend", "pid");
+const second = fs.existsSync(pidLeft) ? Number(fs.readFileSync(pidLeft, "utf8")) : undefined;
+if (second && second !== pid && alive(second)) {
+  process.kill(second, "SIGKILL");
+  errors.push(`a second backend (pid ${second}) was started while the app quit`);
+}
 fs.rmSync(userData, { recursive: true, force: true });
 if (errors.length) console.error(`\nerrors:\n${errors.join("\n")}`);
 if (failed || errors.length) process.exit(1);
