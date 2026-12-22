@@ -286,6 +286,8 @@ def _run(root: Path, task: str, prompt: str, *, profile_name: str | None, templa
                     proc.kill()
             except ProcessLookupError:
                 pass
+            except PermissionError:  # macOS, if the group has already exited; kill() checks that first
+                proc.kill()
             out, err = proc.communicate()
         record(out, err, None)
         if isinstance(e, (_CallCancelled, sandbox.Stopped)):

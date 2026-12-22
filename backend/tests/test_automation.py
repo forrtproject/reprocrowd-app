@@ -1,5 +1,6 @@
 """The automated workflow (POST/GET/DELETE …/automation): both tracks, both modes, pauses, resume, retries and failures.
 Offline: the fake LLM and agent of the paper scenario, synthetic author code."""
+import errno
 import io
 import json
 import re
@@ -18,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reprocrowd import attempts, automation, deps, evidence, figure_check, figures, jobs, llm, passages, recipes
-from reprocrowd.errors import conflict
+from reprocrowd.errors import ApiError, conflict
 from reprocrowd.package import Registry
 from reprocrowd.schemas.jobs import UnavailableDependency
 from test_original_code_e2e import cell, py, writes
@@ -376,6 +377,25 @@ def test_windows_cancellation_terminates_tree_and_keeps_partial_output(client, t
     assert kill.call_args_list == [call(proc, grace_s=1)]  # and its Job Object is closed
     proc.communicate.assert_not_called()
     assert next(pkg.path("llm-calls").glob("*/stdout.txt")).read_text() == "partial result"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+@pytest.mark.parametrize("stopped,code", [(llm._CallCancelled(), "llm_call_cancelled"),
+                                          (subprocess.TimeoutExpired("cli", 1), "llm_timeout")])
+def test_call_stopped_just_as_the_cli_exits_keeps_its_own_error(client, tmp_path, monkeypatch, stopped, code):
+    pkg = Registry().get(new_package(client, tmp_path).rsplit("/", 1)[-1])
+
+    def communicate(proc, *_):
+        proc.stdin.close()
+        proc.wait(timeout=30)
+        raise stopped
+
+    monkeypatch.setattr(llm, "_communicate", communicate)
+    # What macOS does for a group whose processes have all exited.
+    monkeypatch.setattr(llm.os, "killpg", Mock(side_effect=PermissionError(errno.EPERM, "Operation not permitted")))
+    with pytest.raises(ApiError) as error:
+        llm.run(pkg, "targets", "fixture prompt", profile_name=None, recipe=recipes.default("targets").use(), instructions="")
+    assert error.value.code == code
 
 
 def test_duplicate_submit_is_refused_atomically(client, tmp_path):
