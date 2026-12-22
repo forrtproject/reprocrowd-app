@@ -437,6 +437,76 @@ def test_only_plos_figure_dois_are_fetched_from_plos(client, pkg, tmp_path):
     assert out["method"] == "page" and "no PMCID" in out["note"]
 
 
+PLOS_FILE = '<graphic xlink:href="pbio.1234567.g001.jpg"/>'
+
+
+def of_plos(client, P, doi: str = "10.1371/journal.pbio.1234567") -> None:
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.common import Identifier
+
+    with Registry().get(P.rsplit("/", 1)[-1]).edit() as m:
+        m.reprocrowd.identifier = Identifier(scheme="doi", value=doi)
+
+
+@respx.mock  # no Europe PMC route: its archive isn't needed
+def test_europe_pmcs_name_of_a_plos_figure_leads_to_plos(client, pkg, tmp_path):
+    P = f"/v1/packages/{pkg}"
+    of_plos(client, P)
+    t = published(client, P, tmp_path, graphics=PLOS_FILE)
+    plos("original").mock(return_value=httpx.Response(200, content=image((90, 60), "TIFF")))
+    out = client.put(f"{P}/figures/{t}", json={}).json()
+    assert out["method"] == "published" and out["size"] == [90, 60] and out["source"].startswith(PLOS_IMAGE)
+
+
+@respx.mock
+def test_europe_pmcs_archive_is_tried_after_plos(client, pkg, tmp_path):
+    P = f"/v1/packages/{pkg}"
+    of_plos(client, P)
+    t = published(client, P, tmp_path, graphics=PLOS_FILE)
+    plos("original").mock(return_value=httpx.Response(503))
+    plos("large").mock(return_value=httpx.Response(503))
+    route = respx.get(ARCHIVE).mock(return_value=httpx.Response(200, content=archive({"pbio.1234567.g001.jpg": image()})))
+    out = client.put(f"{P}/figures/{t}", json={}).json()
+    assert out["method"] == "published" and out["source"] == f"{ARCHIVE}#pbio.1234567.g001.jpg"
+    route.mock(return_value=httpx.Response(404))
+    detail = problem(client.put(f"{P}/figures/{t}", json={}), 422, "no_coordinates")["detail"]
+    assert "PLOS figure 10.1371/journal.pbio.1234567.g001: HTTP 503" in detail and "Europe PMC files of PMC123: HTTP 404" in detail
+
+
+@respx.mock  # no PLOS route: asking it would fail the test
+@pytest.mark.parametrize("doi", ["10.1371/journal.pbio.7654321", "10.5555/journal.pbio.1234567"])
+def test_a_file_name_of_another_article_isnt_asked_from_plos(client, pkg, tmp_path, doi):
+    P = f"/v1/packages/{pkg}"
+    of_plos(client, P, doi)
+    t = published(client, P, tmp_path, graphics=PLOS_FILE)
+    respx.get(ARCHIVE).mock(return_value=httpx.Response(200, content=archive({"pbio.1234567.g001.jpg": image()})))
+    assert client.put(f"{P}/figures/{t}", json={}).json()["source"].startswith(ARCHIVE)
+
+
+@respx.mock
+def test_fetching_figures_has_a_time_limit_in_all(client, pkg, tmp_path, monkeypatch):
+    from reprocrowd import openalex
+
+    P = f"/v1/packages/{pkg}"
+    of_plos(client, P)
+    t = published(client, P, tmp_path, graphics=PLOS_FILE, caption=CAPTION)
+    add(client, P, tmp_path, "paper.pdf", pdf_with(CAPTION))
+    clock = [0.0]
+    monkeypatch.setattr(openalex, "_now", lambda: clock[0])
+
+    def trickle():
+        for _ in range(1000):
+            clock[0] += 10
+            yield b"x"
+
+    original = plos("original").mock(side_effect=lambda _: httpx.Response(200, content=trickle()))
+    plos("large").mock(side_effect=lambda _: httpx.Response(200, content=trickle()))
+    respx.get(ARCHIVE).mock(side_effect=lambda _: httpx.Response(200, content=trickle()))
+    out = client.put(f"{P}/figures/{t}", json={}).json()
+    assert out["method"] == "page" and "not complete within 45 s" in out["note"]
+    assert original.call_count == 1 and clock[0] <= 210  # the PDF took over soon after the limit of 180 s
+
+
 @respx.mock
 def test_plos_and_archive_figures_share_the_temp_folder():
     """Opening Europe PMC's archive after a PLOS figure must not throw away the PLOS figure's downloaded file."""
@@ -451,6 +521,7 @@ def test_plos_and_archive_figures_share_the_temp_folder():
         "a": Graphic("Fig 2", "Accuracy of the participants over all sessions", "pub.g002.jpg"),
     }
     gallery.pmcid, gallery._folder, gallery._archive, gallery._failed, gallery._plos_images = "PMC123", None, None, None, {}
+    gallery.doi, gallery._deadline = None, None
     with gallery:
         assert gallery.image(fig("Fig 1", ""))[0].size == (90, 60)
         assert gallery.image(fig("Fig 2", ""))[0].size == (30, 20)
