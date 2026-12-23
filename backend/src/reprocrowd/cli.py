@@ -435,6 +435,15 @@ def curation_commands(kind: str) -> typer.Typer:
     def show(pkg: str, item_id: str):
         out(call("GET", f"/packages/{pkg}/{kind}/{item_id}"))
 
+    @t.command("verbatim", help="List fields with unverified copied wording.")
+    def verbatim(pkg: str):
+        out(call("GET", f"/packages/{pkg}/{kind}/verbatim"))
+
+    if kind == "targets":
+        @t.command("edit-bundle", help="Edit a finding's description, kind, measure or method.")
+        def edit_bundle(pkg: str, bundle_id: str, set_: list[str] = typer.Option(..., "--set", help="field=value (JSON-parsed), repeatable")):
+            out(call("PATCH", f"/packages/{pkg}/target-bundles/{bundle_id}", key_values(set_)))
+
     @t.command("add", help=f"Add a {noun} by hand: --json body and/or --field/--ref options.")
     def add(pkg: str, json_file: Optional[Path] = typer.Option(None, "--json", help="full body as JSON ('-' = stdin)"),
             field: list[str] = typer.Option([], "--field", "-f", help="key=value (value parsed as JSON if possible)"),

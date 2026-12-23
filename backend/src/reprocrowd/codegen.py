@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, NamedTuple
 
 from . import history as local_history
-from . import attempts, blinding, data_preview, deps, files, jobs, recreation, revision, snapshot, staging
+from . import attempts, blinding, data_preview, deps, files, jobs, paper_export, recreation, revision, snapshot, staging
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .childenv import cli_name
 from .config import CODEX_FILES_ARGS, AgentProfile, expand_argv, isolate_argv, resolve_effort, resolve_model, settings
@@ -301,6 +301,7 @@ def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: 
 
 def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: str, model: str | None, blind: bool,
            correction: str | None, preview_warnings: list[str] | None, revise: Job | None, refusal: str | None) -> Job:
+    paper_export.require_frozen_workflow_text(pkg)
     name, prof, tpl, tools, argv, prompt, env, blind = plan(pkg, profile=profile, allow_exec=allow_exec, instructions=instructions,
                                                             model=model, blind=blind)
     jobs.ensure_idle(pkg)

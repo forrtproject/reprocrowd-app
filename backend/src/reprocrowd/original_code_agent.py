@@ -30,7 +30,7 @@ from typing import Any, Callable, NamedTuple
 from pydantic import ValidationError
 
 from . import history
-from . import blinding, childenv, curation, data_preview, deps, discovery, evidence, extractor, files, jobs, llm, original_code, recreation, repairs, sandbox, snapshot, staging, verdict
+from . import blinding, childenv, curation, data_preview, deps, discovery, evidence, extractor, files, jobs, llm, original_code, paper_export, recreation, repairs, sandbox, snapshot, staging, verdict
 from .codegen import agent_profile, command
 from .compare import BOUND_NOTE, unit_ambiguous
 from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
@@ -1483,6 +1483,7 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
     held = contextlib.ExitStack()
     with held:
         held.enter_context(pkg.locked())
+        paper_export.require_frozen_workflow_text(pkg)
         p = plan(pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions, feedback=feedback)
         stage = None
         argv = p.argv

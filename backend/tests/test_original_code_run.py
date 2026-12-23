@@ -40,7 +40,7 @@ def configure(client, pkg, tmp_path, tree, *, entrypoints=None, mappings=None, t
 def start(client, url, **options):
     response = client.post(url + "/jobs", json={"type": "run"} | options)
     assert response.status_code == 202, response.text
-    assert response.json()["status"] == "running"
+    assert response.json()["status"] in ("running", "succeeded")  # a short run can finish before the response is serialized
     return response.json()["id"]
 
 

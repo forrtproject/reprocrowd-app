@@ -228,6 +228,13 @@ export interface Shown {
   chunk?: { number: number; of: number };
   selection?: { call: string | null; left_out: { id: string; title: string; reason: string }[]; note: string | null };
 }
+export interface VerbatimFinding {
+  item: string;
+  field: string;
+  location: string;
+  normalized_span: [number, number];
+}
+
 export interface LlmRun<T> {
   id: string;
   disabled?: boolean;
