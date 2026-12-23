@@ -38,5 +38,26 @@
   "desktopName": "reprocrowd.desktop",
   "dependencies": {
     "electron-updater": "^6.8.11"
+  },
+  "overrides": {
+    "@electron/osx-sign": {
+      "plist": "^5.2.2"
+    },
+    "@electron/universal": {
+      "plist": "^5.2.2"
+    },
+    "app-builder-lib": {
+      "plist": "^5.2.2",
+      "semver": "^7.8.6",
+      "tar": "^8.1.12"
+    },
+    "cross-spawn@^7": "^7.1.1",
+    "electron-updater": {
+      "semver": "^7.8.6"
+    },
+    "minimatch@7 - 11.0.7": "^11.0.22",
+    "node-gyp": {
+      "tar": "^8.1.12"
+    }
   }
 }
