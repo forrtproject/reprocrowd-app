@@ -153,7 +153,7 @@ def test_quotes_only_include_unique_pdf_sentences_and_captions(tmp_path):
 
 @pytest.mark.parametrize("source_status", ["verified", "different_text", "missing_authors", "unlicensed", "unreadable"])
 @respx.mock
-def test_archives_keep_verified_pdf_excerpts_with_attribution(client, pkg, tmp_path, source_status):
+def test_workflow_allows_verified_pdf_excerpts_and_archives_credit_source(client, pkg, tmp_path, source_status):
     p = f"/v1/packages/{pkg}"
     work = WORK | {"best_oa_location": {"pdf_url": PDF_URL, "license": "cc-by" if source_status != "unlicensed" else None}}
     if source_status == "missing_authors":
@@ -173,23 +173,33 @@ def test_archives_keep_verified_pdf_excerpts_with_attribution(client, pkg, tmp_p
         result = client.post(p + "/inputs", json={"path": str(FIXTURES / "data.csv"), "note": QUOTE})
         assert result.is_success, result.text
     assert client.patch(p + "/targets/T001", json={"description": description}).is_success
-    assert client.put(p + "/script", json={"template": "python"}).is_success
+    before = (root / "results_schema.json").read_bytes()
+    script = client.put(p + "/script", json={"template": "python"})
+    if source_status != "verified":
+        assert problem(script, 409, "verbatim_overlap")["file"] == "Target T001 description"
+        assert (root / "results_schema.json").read_bytes() == before
+        assert problem(client.post(p + "/targets:freeze"), 409, "verbatim_overlap")["file"] == "Target T001 description"
+        assert client.patch(p + "/targets/T001", json={"description": "Difference between groups"}).is_success
+        assert client.put(p + "/script", json={"template": "python"}).is_success
+        if source_status == "unlicensed":
+            before_plan = (root / "analysis_plan.json").read_bytes()
+            assert client.patch(p + "/actions/A01", json={"summary": description}).is_success
+            result = client.put(p + "/script", json={"template": "python"})
+            assert problem(result, 409, "verbatim_overlap")["file"] == "Action A01 summary"
+            assert (root / "analysis_plan.json").read_bytes() == before_plan
+        return
+    assert script.is_success, script.text
     (root / "analysis.py").write_text(SCRIPT)
     run = client.post(p + "/jobs", json={"type": "run"})
     assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
-    if source_status == "verified":
-        # The crate's root dataset name includes the manifest name.
-        with Registry().get(pkg).edit() as manifest:
-            manifest.name = "-".join(QUOTE.rstrip(".").lower().split())
+    # The crate's root dataset name includes the manifest name.
+    with Registry().get(pkg).edit() as manifest:
+        manifest.name = "-".join(QUOTE.rstrip(".").lower().split())
     assert client.put(p + "/report", json={}).is_success
 
     frozen = (root / "results_schema.json").read_bytes()
     for kind in ("archive", "extraction-archive"):
         result = client.put(p + "/" + kind)
-        if source_status != "verified":
-            error = problem(result, 409, "verbatim_overlap")
-            assert error["file"] == "results_schema.json.results[0].description"
-            continue
         assert result.is_success, result.text
         with zipfile.ZipFile(root / result.json()["path"]) as z:
             results = z.read("results_schema.json")
@@ -284,6 +294,28 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
             exclude={"paper_access", "pdf_status", "source_manifest_sha256", "annotated_passages"}))
     problem(client.get(path + "/archive"), 409, "archive_stale")
     problem(client.get(path + "/archive/status"), 409, "archive_stale")
+
+
+def test_saved_script_and_report_stop_before_reusing_unverified_target_text(client, pkg, tmp_path):
+    p = f"/v1/packages/{pkg}"
+    root = package_with_targets(client, pkg)
+    assert client.patch(p + "/targets/T001", json={"description": QUOTE}).is_success
+    assert client.put(p + "/script", json={"template": "python"}).is_success
+    (root / "analysis.py").write_text(SCRIPT)
+    run = client.post(p + "/jobs", json={"type": "run"})
+    assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
+    assert client.put(p + "/report", json={}).is_success
+    paths = [root / name for name in ("outputs/results.json", "comparison.json", "report.html")]
+    before = [path.read_bytes() for path in paths]
+
+    tei = tmp_path / "canary.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace(TEXT, QUOTE))
+    assert client.post(p + "/fulltexts", json={"path": str(tei)}).is_success
+    for kind in ("codegen", "run"):
+        assert problem(client.post(p + "/jobs", json={"type": kind}), 409, "verbatim_overlap")["file"] == "Target T001 description"
+    assert problem(client.put(p + "/report", json={}), 409, "verbatim_overlap")["file"] == "Target T001 description"
+    assert problem(client.put(p + "/archive"), 409, "verbatim_overlap")["file"] == "results_schema.json.results[0].description"
+    assert [path.read_bytes() for path in paths] == before
 
 
 @pytest.mark.parametrize("outcome", ["interrupted", "success"])

@@ -4,7 +4,7 @@
 // sentences there leads to new items), and Table, manual items first, then one group per LLM run.
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
-import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile } from "../types";
+import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile, type VerbatimFinding } from "../types";
 import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
@@ -34,6 +34,7 @@ export class CurationStep implements Step {
   private file?: CurationFile<Item>;
   /** Every item as the backend applies it (LLM edits merged and normalized: printed precision, comparator), by id. */
   private effective = new Map<string, Item>();
+  private verbatim: VerbatimFinding[] = [];
   /** Which of the targets' numbers report the same result (targets only). */
   private same?: SameResults;
   private sameOpen = false;
@@ -79,8 +80,12 @@ export class CurationStep implements Step {
   /** The raw file (runs, entries, edit overlays) and the canonical effective items, disabled ones included. */
   private async refresh() {
     const P = `/${this.kind}`;
-    const [file, items, same, claims, settings] = await Promise.all([
+    const [file, items, verbatim, same, claims, settings] = await Promise.all([
       pkg.get<CurationFile<Item>>(P, { view: "raw" }), pkg.get<{ item: Item }[]>(P, { include_disabled: true }),
+      pkg.get<VerbatimFinding[]>(`${P}/verbatim`).catch((e) => {
+        showError("Checking for copied wording", e);
+        return [];
+      }),
       this.kind === "targets" ? pkg.get<SameResults>("/same-results").catch((e) => void showError("Reading which numbers report the same result", e)) : undefined,
       this.kind === "targets" ? pkg.get<MainClaims>("/main-claims").catch((e) => void showError("Reading the main claims", e)) : undefined,
       this.kind === "actions" && !this.w.originalCode ? pkg.get<StepSettings>("/step-settings").catch((e) => void showError("Reading how well the paper specifies the steps", e)) : undefined,
@@ -89,6 +94,7 @@ export class CurationStep implements Step {
     this.claims = claims ?? undefined;
     this.settings = settings ?? undefined;
     this.file = file;
+    this.verbatim = verbatim;
     this.effective = new Map(items.map((x) => [x.item.id, x.item]));
   }
 
@@ -215,7 +221,7 @@ export class CurationStep implements Step {
 
   private idCell(r: Row) {
     const why = leftOutReason(r);
-    return `<b>${esc(r.value.id)}</b>${this.kind === "targets" && (r.value as Target).role ? `<br>${roleBadge(r.value as Target)}` : ""}${r.entry?.edit ? `<br><span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}${why ? `<br><span class="muted small" title="Why it is left out (shown in the report under “What was not checked”)">${esc(trunc(why, 60))}</span>` : ""}`;
+    return `<b>${esc(r.value.id)}</b>${this.kind === "targets" && (r.value as Target).role ? `<br>${roleBadge(r.value as Target)}` : ""}${r.entry?.edit ? `<br><span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}${why ? `<br><span class="muted small" title="Why it is left out (shown in the report under “What was not checked”)">${esc(trunc(why, 60))}</span>` : ""}${this.verbatim.some((f) => f.item === r.value.id) ? '<br><span class="warn-inline small">Copied wording</span>' : ""}`;
   }
 
   /** The body that leaves an item out or uses it again; for a target, asks why it is left out. Null: cancelled. */
@@ -285,6 +291,7 @@ export class CurationStep implements Step {
         ${view === "reader" ? `<div class="al-legend" role="group" aria-label="Show or hide ${NOUN[this.kind]}s by kind"></div>` : ""}</div>
       <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those. Click a card, or step through them with Prev/Next or the j and k keys, to line it up with its passage.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
+      <div data-curation-verbatim aria-live="polite">${verbatimNotice(this.verbatim)}</div>
       ${this.claims && (enabled || this.claims.claims.length || this.claims.removed.length) ? mainClaimsHtml(this.claims, this.claimsOpen, this.w.running.has("main-claims")) : ""}
       ${this.same ? sameResultsHtml(this.same, this.sameOpen, this.w.running.has("same-results")) : ""}
       ${this.settings ? this.settingsList() : ""}
@@ -606,7 +613,7 @@ export class CurationStep implements Step {
       detail = `<div class="al-desc">${esc(a.summary)}</div>${links ? `<div class="small">${esc(links)}</div>` : ""}`;
     }
     return `<div class="al-card-head">${use}<b>${esc(v.id)}</b><span class="badge al-kind">${esc(this.kindOf(v))}</span>${this.kind === "targets" ? roleBadge(v as Target) : ""}${r.entry?.edit ? `<span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}<span class="spacer"></span>${actions}</div>
-      ${detail}<div class="small muted">${origin}${v.unreferenced ? ` · no passage${v.note ? `: ${esc(v.note)}` : ""}` : ""}${other ? ` · ${other} reference${other > 1 ? "s" : ""} to another text` : ""}</div>`;
+      ${detail}${this.verbatim.some((f) => f.item === v.id) ? '<div class="warn-inline small">Copied wording</div>' : ""}<div class="small muted">${origin}${v.unreferenced ? ` · no passage${v.note ? `: ${esc(v.note)}` : ""}` : ""}${other ? ` · ${other} reference${other > 1 ? "s" : ""} to another text` : ""}</div>`;
   }
 
   private drawReader(host: HTMLElement, findings: Map<string, TargetBundle[]>) {
@@ -811,6 +818,8 @@ export class CurationStep implements Step {
       try {
         await pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
         await this.refresh();
+        const notice = table.closest(".card")?.querySelector("[data-curation-verbatim]");
+        if (notice) notice.innerHTML = verbatimNotice(this.verbatim);
         // Redraw only for changes that alter the row's layout; otherwise keep focus on the next field.
         if (el.dataset.act === "toggle") void this.w.refreshStates(); // the route counts the items in use
         if (el.dataset.act === "toggle" || el.dataset.f === "type") return this.w.draw();
@@ -1074,6 +1083,13 @@ export class CurationStep implements Step {
     });
     picker = await this.sourcePicker(dlg.querySelector(".picker")!, { floats: isT, presets: isT ? TARGET_PRESETS : ACTION_PRESETS, initial: (name) => marked ?? st.scopes[`${this.kind}:${name}`] });
   }
+}
+
+export function verbatimNotice(findings: VerbatimFinding[]): string {
+  if (!findings.length) return "";
+  return `<details class="warn" open><summary>Copied wording needs review</summary>
+    <p>Paraphrase these fields before continuing to a step that uses them.</p>
+    <ul>${findings.map((f) => `<li>${esc(f.location)}</li>`).join("")}</ul></details>`;
 }
 
 function rejectedHtml(run: LlmRun<Item>) {

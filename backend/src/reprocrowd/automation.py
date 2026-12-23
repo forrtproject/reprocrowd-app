@@ -26,7 +26,7 @@ from pydantic import Field
 from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, same_results, scripts, step_settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
-from . import history, package_provenance
+from . import history, package_provenance, paper_export
 from .package import Package, atomic_write, dump_json
 from .schemas.attempts import AgentJob
 from .schemas.automation import (AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput, Mode, Place, Stage, Status)
@@ -295,6 +295,9 @@ class _Pass:
         except ApiError as e:
             self.state.status = "failed" if e.status >= 500 or e.code == "llm_output_invalid" else "paused"
             place = "actions" if e.code == "llm_output_invalid" and self.state.stage == "actions" else PLACES.get(e.code)
+            if e.code == "verbatim_overlap" and isinstance(e.details, dict):
+                field = e.details.get("file", "").split(" ", 1)[0]
+                place = {"Action": "actions", "Input": "inputs"}.get(field, "targets")
             self.state.problem = AutomationProblem(code=e.code, detail=e.message, data=e.details if isinstance(e.details, dict) else
                                                    ({"details": e.details} if e.details is not None else {}), place=place)
         except Exception as e:  # never leave a record that says running
@@ -392,6 +395,10 @@ class _Pass:
                 detail = f"All {kind} are disabled or deleted; the automated workflow doesn't extract them again over your choices."
             raise _pause(f"{kind}_empty", detail, place=kind, hint=f"Add or enable {kind} (rc {kind[:-1]} add / rc {kind[:-1]} edit), then resume.",
                          rejected=rejected, fresh=fresh)
+        if kind == "targets":
+            paper_export.require_workflow_text(self.pkg, targets=items, bundles=curation.active_bundles(self.pkg, items))
+        else:
+            paper_export.require_workflow_text(self.pkg, actions=items)
         return items
 
     def same_results(self, *, catch_up: bool = False) -> None:
@@ -486,15 +493,13 @@ class _Pass:
                     cur._save_run(result, source, result.scope, sha256, self.cancelled)
                     self.state.warnings.extend(warnings)
             self.check_cancel()
-            if kind == "targets" and self.state.track != "original_code":
-                self._require_items(cur, kind, fresh=True)
-                self.same_results()
         elif kind == "targets":
             if (recipe := self.state.options.targets_recipe) and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
                 self.state.warnings.append(f"kept the existing targets; recipe {recipe} applies only to a package without targets")
-            if self.state.track != "original_code":
-                self.same_results(catch_up=True)
-        return self._require_items(cur, kind, fresh=fresh)
+        items = self._require_items(cur, kind, fresh=fresh)
+        if kind == "targets" and self.state.track != "original_code":
+            self.same_results(catch_up=not fresh)
+        return items
 
     def targets_and_actions_concurrent(self) -> None:
         """Run fresh targets and actions extractions concurrently in full recreation mode, then link produces."""
@@ -574,9 +579,14 @@ class _Pass:
             if a_err is not None:
                 raise a_err
             assert a_res is not None
-            linked = curation.link_actions_to_targets(
-                self.pkg, source, a_res[0], targets, profile=opts.llm_profile, model=opts.llm_model, cancel=self.cancelled,
-            )
+            try:
+                linked = curation.link_actions_to_targets(
+                    self.pkg, source, a_res[0], targets, profile=opts.llm_profile, model=opts.llm_model, cancel=self.cancelled,
+                )
+            except ApiError as exc:
+                if exc.code == "verbatim_overlap":
+                    cur_a._save_run(a_res[0], source, a_res[0].scope, a_res[1], self.cancelled)
+                raise
             cur_a._save_run(linked, source, linked.scope, a_res[1], self.cancelled)
         self.check_cancel()
         self._require_items(cur_a, "actions", fresh=True)

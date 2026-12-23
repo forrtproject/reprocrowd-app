@@ -37,7 +37,7 @@ from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtracti
 from ..schemas.paper_index import PaperIndex
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
 from .. import attempts, attestations, automation, evidence, extraction_archive, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
-from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
+from .. import API_VERSION, __version__, acquire, papers, openalex, paper_export, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
 from ..errors import ApiError, conflict, not_found, request_errors
@@ -832,8 +832,9 @@ def acquire_preview(pkg: Pkg, body: M.AcquireCreate):
 def curation_routes(kind: str, fields: type, view: type, patch_model: type, blinded_view: type | None = None) -> None:
     noun = kind[:-1]
     base = f"/packages/{{pkg}}/{kind}"
-    run_errors = errors("not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
+    run_errors = errors("verbatim_overlap", "paper_scan_failed", "not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
+    GeneratedRunModel = curation.GeneratedRun[curation.CURATIONS[kind].item]
     FileModel = curation.CURATIONS[kind].file_model
     Views = Literal["effective", "raw", "blinded"] if blinded_view else Literal["effective", "raw"]
     Listing = list[view] | list[blinded_view] | FileModel if blinded_view else list[view] | FileModel  # type: ignore[valid-type]
@@ -862,10 +863,16 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
     def list_runs(pkg: Pkg, page: Paged):
         return page(curation.Curation(pkg, kind).load().llm_runs)
 
-    @api.post(base + "/runs", tags=[kind], status_code=201, response_model=LlmRunModel, summary=f"Extract {kind} with an LLM",
+    @api.get(base + "/verbatim", tags=[kind], response_model=list[paper_export.VerbatimFinding],
+             summary=f"Find {kind} with unverified copied wording", responses=errors("paper_scan_failed"))
+    def verbatim_findings(pkg: Pkg):
+        return curation.Curation(pkg, kind).verbatim_findings()
+
+    @api.post(base + "/runs", tags=[kind], status_code=201, response_model=GeneratedRunModel, summary=f"Extract {kind} with an LLM",
               description="Runs a recipe's prompt (the task's default recipe unless `recipe` names another), or a custom one, over the extraction (or a scope of it) with a configured profile. "
                           "Items that fail validation are kept in the run's `rejected` list; the call itself fails only if the "
-                          "output has no usable JSON (`llm_output_invalid`).", responses=run_errors)
+                          "output has no usable JSON (`llm_output_invalid`). Accepted items with unverified copied wording stay editable and "
+                          "are identified in `verbatim_findings`.", responses=run_errors)
     def create_run(pkg: Pkg, body: M.RunCreate, response: Response):
         run = curation.Curation(pkg, kind).generate(body.extraction, Scope(body.scope.sections, body.scope.items),
                                                     instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model,
@@ -943,7 +950,7 @@ def get_same_results(pkg: Pkg):
 
 @api.post("/packages/{pkg}/same-results", tags=["targets"], response_model=same_results.SameResults, summary="Ask a model which numbers report the same result",
           description="One call, with every value hidden from the model. Replaces the last search and keeps what a person decided.",
-          responses=errors("nothing_to_link", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+          responses=errors("verbatim_overlap", "paper_scan_failed", "nothing_to_link", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
 def post_same_results(pkg: Pkg, body: M.SameResultsFind = Body(default_factory=M.SameResultsFind)):
     return same_results.find(pkg, profile=body.llm_profile, model=body.llm_model)
 
@@ -963,7 +970,7 @@ def get_main_claims(pkg: Pkg):
 
 @api.post("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="Ask a model for the paper's main claims",
           description="One call. Replaces the last search and keeps what a person added, corrected or removed.",
-          responses=errors("no_cited_targets", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+          responses=errors("verbatim_overlap", "paper_scan_failed", "no_cited_targets", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
 def post_main_claims(pkg: Pkg, body: M.MainClaimsFind = Body(default_factory=M.MainClaimsFind)):
     return main_claims.find(pkg, profile=body.llm_profile, model=body.llm_model)
 
@@ -1004,7 +1011,7 @@ def get_step_settings(pkg: Pkg):
 
 @api.post("/packages/{pkg}/step-settings", tags=["actions"], response_model=step_settings.StepSettings, summary="Ask a model for the settings of each analysis step",
           description="One call, with the paper's results and the expected values hidden from the model. Replaces the last search and keeps what a person decided.",
-          responses=errors("no_steps", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+          responses=errors("verbatim_overlap", "paper_scan_failed", "no_steps", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
 def post_step_settings(pkg: Pkg, body: M.StepSettingsFind = Body(default_factory=M.StepSettingsFind)):
     return step_settings.find(pkg, profile=body.llm_profile, model=body.llm_model)
 
@@ -1033,7 +1040,7 @@ def reset_step_setting(pkg: Pkg, id: str):
 @api.post("/packages/{pkg}/targets:freeze", tags=["targets"], response_model=ResultsSchema, summary="Freeze the enabled targets",
           description="Writes `results_schema.json` from the enabled targets, without actions or a master script. In an original-code "
                       "package, confirmations of extraction mappings that were given for other targets are cleared.",
-          responses=errors("job_running", "invalid_reference"))
+          responses=errors("verbatim_overlap", "paper_scan_failed", "job_running", "invalid_reference"))
 def freeze_targets(pkg: Pkg):
     return curation.freeze_targets(pkg)
 
@@ -1182,7 +1189,7 @@ def get_script(pkg: Pkg):
                      "`analysis_plan.json`, `results_schema.json`, the template's files and README.md. Returns 201 the first "
                      "time, 200 when replacing. Files edited since they were generated (e.g. by the agent) are "
                      "protected: `on_modified` = refuse (409), keep (regenerate the rest) or overwrite.",
-         responses={201: {"model": M.ScriptResult, "description": "created"}, **errors("track_mismatch", "unknown_template", "nothing_to_script", "script_modified", "invalid_reference")})
+         responses={201: {"model": M.ScriptResult, "description": "created"}, **errors("verbatim_overlap", "paper_scan_failed", "track_mismatch", "unknown_template", "nothing_to_script", "script_modified", "invalid_reference")})
 def put_script(pkg: Pkg, body: M.ScriptRequest, response: Response):
     out = scripts.write(pkg, body.template, body.on_modified)
     if out["created"]:
@@ -1216,7 +1223,7 @@ def run_isolation():
                       "any of the package's scripts; packages that don't exist are listed in the result and don't make it fail. `type: original_code_assist` "
                       "runs a coding agent that proposes repairs and translated scripts; whatever it may not change is undone and makes the "
                       "job fail, and nothing it proposes is approved. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
-          responses=errors("script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "exec_restriction_unsupported",
+          responses=errors("verbatim_overlap", "paper_scan_failed", "script_missing", "track_exec_disallowed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "exec_restriction_unsupported",
                            "job_start_failed", "program_not_found", "original_code_blocked", "isolation_unavailable", "staging_collision", "patch_stale",
                            "port_unapproved", "port_stale", "track_mismatch", "library_unusable", "schema_invalid"))
 def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response):
@@ -1397,7 +1404,7 @@ def delete_automation(pkg: Pkg):
          description="Reads `outputs/results.json` and compares it with the targets of `results_schema.json` (the ones the code "
                      "was written against). Numbers are rounded to the reported decimals (`rounding=reported`) or to a fixed "
                      "number; one that then differs by 1 unit of its last decimal is a rounding match, which counts as a match, and any other that differs by at most `partial_units` units of the last digit is partial (by 1 if the paper prints a single significant digit); tables are compared cell by cell.",
-         responses=errors("script_missing", "results_missing", "run_required", "job_running"))
+         responses=errors("script_missing", "results_missing", "run_required", "job_running", "verbatim_overlap", "paper_scan_failed"))
 def get_comparison(pkg: Pkg, rounding: Annotated[str, Query(pattern=r"^(reported|[0-9]|10)$")] = "reported",
                    partial_units: Annotated[int, Query(ge=0, le=9)] = 5):
     st = CompareSettings(rounding="reported" if rounding == "reported" else int(rounding), partial_units=partial_units)
@@ -1555,7 +1562,7 @@ def get_figure(pkg: Pkg, target: str):
          description="Writes `report.html` (results comparison, provenance diagram, sources and LLM provenance, inputs, plan, "
                      "every file with its hash) and `comparison.json`. In an original-code package also `verdict.json`; a blocked one "
                      "gets a report without results and comparison. 201 the first time, 200 when replacing.",
-         responses={201: {"model": M.ReportResult, "description": "created"}, **errors("script_missing", "results_missing", "package_invalid", "job_running")})
+         responses={201: {"model": M.ReportResult, "description": "created"}, **errors("verbatim_overlap", "paper_scan_failed", "script_missing", "results_missing", "package_invalid", "job_running")})
 def put_report(pkg: Pkg, body: CompareSettings, response: Response):
     first = pkg.load().get("report") is None
     out = report.write_report(pkg, body)
@@ -1617,7 +1624,7 @@ def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(defaul
                      "citation-grounded assessment (`interpretation.json`) and refreshes `report.html`. Never alters `comparison.json` or `verdict.json`. "
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": M.InterpretationView, "description": "created"},
-                    **errors("report_missing", "report_stale", "interpretation_changed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
+                    **errors("verbatim_overlap", "paper_scan_failed", "report_missing", "report_stale", "interpretation_changed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
 def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
     saved, first = interpretation.generate(
         pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model

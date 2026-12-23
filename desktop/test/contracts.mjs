@@ -273,7 +273,10 @@ assert.ok(!adviceHtml({ target: 'T001', judgement: 'looks_same', differences: []
   assert.equal(passagesText(readClaim(form, 'e').body.quotes, 'e'), form.quotes);
   for (const bad of [{ quotes: ' ' }, { direct: 'T1' }, { direct: 'T006[3,1]#1' }, { context: 'T001' }]) assert.ok(readClaim({ ...form, ...bad }, 'e').problem);
 }
-const { parseTableRows, parseOptions, shownHtml } = await load('src/renderer/repro/curation.ts');
+const { parseTableRows, parseOptions, shownHtml, verbatimNotice } = await load('src/renderer/repro/curation.ts');
+assert.equal(verbatimNotice([]), "");
+assert.match(verbatimNotice([{item: "T001", field: "description", location: "Target T001 description", normalized_span: [0, 60]}]),
+  /Copied wording needs review.*Target T001 description/s);
 // A run says what its call was shown and what was left out why; runs from before this was recorded say nothing.
 assert.equal(shownHtml(undefined), '');
 const shown = { selected_by: 'selection', passages: ['sec1.p1.s1', 'tab1'], characters: 1200, table_cells: false, sha256: 'sha256:0', chunk: { number: 1, of: 2 },

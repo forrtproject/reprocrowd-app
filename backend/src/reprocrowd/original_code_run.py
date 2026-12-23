@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
-from . import childenv, deps, discovery, drivers, evidence, extractor, files, jobs, lint, original_code, repairs, sandbox, staging
+from . import childenv, deps, discovery, drivers, evidence, extractor, files, jobs, lint, original_code, paper_export, repairs, sandbox, staging
 from .compare import check_output
 from .config import private_folders, settings
 from .curation import canonical_sha256
@@ -830,6 +830,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
         if not pkg.path("results_schema.json").is_file():
             raise conflict("script_missing", "Freeze the original-code targets first (POST …/targets:freeze).")
         targets = {target.id: target for target in frozen_targets(pkg)}
+        paper_export.require_frozen_workflow_text(pkg)
         original_code.require_ports(pkg, spec)
         ports = {e.path: e.port_sha256 for e in spec.entrypoints if e.enabled and e.ported_from}
         staged = original_code.staging_map(pkg, spec) | {p: p for p in ports}

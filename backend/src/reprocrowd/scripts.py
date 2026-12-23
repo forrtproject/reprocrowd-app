@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from . import jobs, recreation
+from . import jobs, paper_export, recreation
 from .curation import Curation, active_bundles, item_origins, load_frozen, paper_of, producer, refrozen, target_selection
 from .errors import ApiError, conflict, invalid
 from .extractions import Passages
@@ -169,6 +169,9 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         plan = resolve_plan(pkg)
         paper = paper_of(m)
         selection, bundles = target_selection(pkg), active_bundles(pkg, targets)  # before any file is written
+        paper_export.require_workflow_text(pkg, targets=targets, actions=plan.steps, bundles=bundles,
+                                           inputs=(r for r in m.by_kind("input") if recreation.selected(pkg, r)),
+                                           left_out=((t.id, t.description) for t in selection.left_out))
         try:
             before = load_frozen(pkg)
         except (OSError, ValueError):

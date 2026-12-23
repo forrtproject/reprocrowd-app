@@ -21,7 +21,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
-from . import llm, recipes, versions
+from . import llm, paper_export, recipes, versions
 from .curation import Curation, canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages
@@ -303,6 +303,7 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
         digests = {t.id: _digest(t) for t in targets}
         if len(reading.slots) < 2:
             raise conflict("nothing_to_link", "There are fewer than two printed numbers among the targets.")
+        paper_export.require_workflow_text(pkg, targets=targets)
         prompt = llm.render(recipe.prompt, {"text": reading.text(), "numbers": reading.descriptions(), "tables": reading.tables()},
                             required=("text", "numbers", "tables"))
     # Recorded as a call for targets, whose recipe says what it was: a task of its own would make every existing package read-only.

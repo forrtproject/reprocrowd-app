@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 
 log = logging.getLogger(__name__)
 
-from . import llm, providers, recipes, recreation, versions
+from . import llm, paper_export, providers, recipes, recreation, versions
 from .cycles import find_cycle
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
@@ -71,6 +71,10 @@ CURATIONS: dict[str, Spec] = {
     "targets": Spec("targets", TargetsFile, Target, TargetFields, TargetLlmItem, "T", 3),
     "actions": Spec("actions", ActionsFile, Action, ActionFields, ActionLlmItem, "A", 2),
 }
+
+
+class GeneratedRun[T: (Target, Action)](LlmRun[T]):
+    verbatim_findings: list[paper_export.VerbatimFinding]
 
 
 # ---------- semantic checks ----------
@@ -181,6 +185,14 @@ class Curation:
     def effective(self, include_disabled: bool = False) -> list[tuple[Any, dict]]:
         """Manual items plus enabled LLM entries with their edits applied; origin says where each came from."""
         return self._effective_of(self.load(), include_disabled)
+
+    def verbatim_findings(self) -> list[paper_export.VerbatimFinding]:
+        with self.pkg.locked():
+            f = self.load()
+            items = [item for item, _ in self._effective_of(f, include_disabled=True)]
+            if self.spec.kind == "targets":
+                return paper_export.workflow_text_findings(self.pkg, targets=items, bundles=f.bundles)
+            return paper_export.workflow_text_findings(self.pkg, actions=items)
 
     def _all_ids(self, f) -> set[str]:
         return {i.id for i in f.manual} | {e.base.id for r in f.llm_runs for e in r.entries}
@@ -414,15 +426,16 @@ class Curation:
         """The full prompt of a run; nothing is written."""
         chosen = self.recipe(recipe)
         _, doc = self._extraction(extraction)
-        return extract.prompt(chosen, doc, scope, instructions=instructions, template=prompt, context=self._context())[0]
+        return extract.prompt(chosen, doc, scope, instructions=instructions, template=prompt, context=self._context(check_text=False))[0]
 
     def _extraction(self, name: str) -> tuple[Resource, Document]:
         with self.pkg.locked():  # the hash and the text read together
             return get_extraction(self.pkg, name)
 
-    def _context(self) -> dict[str, str]:
+    def _context(self, *, check_text: bool = True) -> dict[str, str]:
         """What a prompt of this kind shows from the package besides the document (extract.CONTEXT)."""
-        return {"inputs": self._inputs_listing(), "targets": self._targets_listing()} if self.spec.kind == "actions" else {}
+        return {"inputs": self._inputs_listing(check_text=check_text),
+                "targets": self._targets_listing(check_text=check_text)} if self.spec.kind == "actions" else {}
 
     def extract_only(self, extraction: str, scope: Scope, *, instructions: str = "", prompt: str | None = None,
                      profile: str | None = None, model: str | None = None, cancel: Event | None = None,
@@ -437,12 +450,14 @@ class Curation:
         return result, resource.hash
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
-                 model: str | None = None, cancel: Event | None = None, recipe: str | None = None) -> LlmRun:
+                 model: str | None = None, cancel: Event | None = None, recipe: str | None = None) -> GeneratedRun:
         """Ask a model for items in an extraction (recipes.extract) and save them, with the run's record, to the package. ``recipe``:
         the name of a registered recipe for these items; default the default."""
         result, source_hash = self.extract_only(extraction, scope, instructions=instructions, prompt=prompt, profile=profile,
                                                 model=model, cancel=cancel, recipe=recipe)
-        return self._save_run(result, extraction, result.scope, source_hash, cancel)
+        with self.pkg.locked():
+            run = self._save_run(result, extraction, result.scope, source_hash, cancel)
+            return GeneratedRun[self.spec.item](**run.model_dump(), verbatim_findings=self.verbatim_findings())
 
     def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None) -> LlmRun:
         """The items of ``result`` that the package accepts, with IDs, and the rest as rejected, saved as a new run. Its bundles are
@@ -557,22 +572,29 @@ class Curation:
             data["inputs"] = [by_path.get(i.removeprefix("inputs/"), i) for i in it.inputs]
         return self.spec.item.model_validate(data)
 
-    def _inputs_listing(self) -> str:
+    def _inputs_listing(self, *, check_text: bool = True) -> str:
         from .data_sources import source_kind
+        from .paper_export import require_workflow_text
 
         # Show explicitly identified observations first. The planner gets metadata only, never participants' rows.
         inputs = [r for r in Context(self.pkg).action_inputs.values() if r.reprocrowd.used and r.reprocrowd.role != "code"]
+        if check_text:
+            require_workflow_text(self.pkg, inputs=inputs)
         inputs.sort(key=lambda r: ("raw", "unknown", "processed").index(source_kind(r.reprocrowd.note)))
         rows = [f"- {r.name}: {r.path} [{r.reprocrowd.role}]{' — ' + r.reprocrowd.note if r.reprocrowd.note else ''}"
                 for r in inputs]
         return "\n".join(rows) or "(no input files)"
 
-    def _targets_listing(self) -> str:
+    def _targets_listing(self, *, check_text: bool = True) -> str:
         from . import same_results  # avoid import cycle
+        from .paper_export import require_workflow_text
 
+        targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
+        if check_text:
+            require_workflow_text(self.pkg, targets=targets)
         linked = same_results.number_groups(self.pkg)
         rows = [f"- {t.id} ({t.type}): {t.description}" + (f" (same result as {linked[t.id][0]}: the same step produces both)" if linked.get(t.id, [t.id])[0] != t.id else "")
-                for t, _ in Curation(self.pkg, "targets").effective()]
+                for t in targets]
         return "\n".join(rows) or "(no targets defined yet)"
 
 
@@ -595,12 +617,14 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
     falling back deterministically on ref/section/token overlap for any remaining unassigned targets.
     Targets that report the same result are matched once, and the step that computes one of them produces them all."""
     from . import same_results  # avoid import cycle
+    from .paper_export import require_workflow_text
 
     if not targets:
         return actions_result
     # Identify valid actions using the same sequential depends_on rule as Curation._save_run.
     seen_keys: set[str] = set()
     valid_indices: list[int] = []
+    valid_actions: list[ActionLlmItem] = []
     for idx, c in enumerate(actions_result.candidates):
         if c.errors or not isinstance(c.item, ActionLlmItem):
             continue
@@ -608,9 +632,11 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
             continue
         seen_keys.add(c.item.key)
         valid_indices.append(idx)
+        valid_actions.append(c.item)
     if not valid_indices:
         return actions_result
 
+    require_workflow_text(pkg, targets=targets, actions=valid_actions)
     by_id = {t.id: t for t in targets}
     already: set[str] = set()
     for idx in valid_indices:
@@ -929,14 +955,17 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
     """Write the enabled targets to results_schema.json, without needing actions or a master script. In an original-code
     package, mapping confirmations given for another set of targets are cleared."""
     from . import jobs, original_code  # avoid import cycles
+    from .paper_export import require_workflow_text
 
     jobs.ensure_idle(pkg)
     cur = Curation(pkg, "targets")
     with pkg.locked():
         everything = cur.effective(include_disabled=True)
         targets = sorted((t for t, o in everything if not o.get("disabled")), key=lambda t: t.id)
-        frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, bundles=active_bundles(pkg, targets), target_set_sha256=target_set_sha256(targets),
-                               disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=target_selection(pkg),
+        bundles, selection = active_bundles(pkg, targets), target_selection(pkg)
+        require_workflow_text(pkg, targets=targets, bundles=bundles, left_out=((t.id, t.description) for t in selection.left_out))
+        frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, bundles=bundles, target_set_sha256=target_set_sha256(targets),
+                               disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=selection,
                                producer=producer(), origins=item_origins(pkg, "targets", [t.id for t in targets]))
         try:
             before = load_frozen(pkg)

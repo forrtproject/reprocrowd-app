@@ -23,7 +23,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import attestations, evidence, jobs, lint, llm, original_code, recreation, repairs, verdict, versions
+from . import attestations, evidence, jobs, lint, llm, original_code, paper_export, recreation, repairs, verdict, versions
 from .curation import canonical_sha256
 from .errors import ApiError, conflict, not_found, pydantic_errors
 from .extractions import Passages
@@ -959,6 +959,7 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
 
     jobs.ensure_idle(pkg)
     cmp, v = _require_report(pkg)
+    paper_export.require_frozen_workflow_text(pkg, include_report_fields=True)
     before = revision(pkg)  # a removal or another generation while the model runs wins over this one
     valid_targets = {t.id for t in frozen_targets(pkg)}
     context_text, sources, parts = build_context(pkg, cmp, v)
