@@ -132,7 +132,7 @@ print('done')
     assert (res["type"], res["allow_install"], res["ports_created"], res["repairs_proposed"], res["rejected"]) == (
         "original_code_assist", False, ["ports/model.py"], ["P01"], [])
     assert {"ports/model.py", "original_code.json", "repairs.json"} <= set(res["changed_files"]) and "notes.md" in res["changed_files"]
-    assert "commit_before" not in res or res["commit_before"] is None
+    assert not {"commit_before", "commit_after", "git_note"} & set(res)
     assert (job["request"]["allow_install"], job["request"]["exec_restriction"]) == (False, "tool_allowlist")
     assert "please" in pkg_a.path(f"jobs/{job['id']}/stdin.txt").read_text()
     patch, = confined.get(url + "/repairs").json()["patches"]

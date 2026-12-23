@@ -634,7 +634,7 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
     try:
         f = load(pkg)
     except (ValueError, OSError) as e:
-        raise _unavailable(f"{FILE} can't be read ({type(e).__name__})", "Restore it from git, or reject and approve the repairs again.")
+        raise _unavailable(f"{FILE} can't be read ({type(e).__name__})", "Restore it from a copy, or reject and approve the repairs again.")
     approved = sorted((p for p in f.patches if p.status == "approved" and p.target_file in staged), key=lambda p: p.id)
     job = latest_run(pkg)
     run = job.result if job and job.result and job.result.type == "run" else None

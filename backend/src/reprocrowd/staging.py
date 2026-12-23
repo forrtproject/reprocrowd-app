@@ -340,7 +340,7 @@ def copy_back(stage: Stage, pkg: Package, may_change: Callable[[str], bool], *, 
     rest of the staged copy is scratch and discarded). Everything is checked, and copied next to its target, before any
     project file is replaced: a link or special file, a disallowed path, too much data, or a project file that changed
     since it was staged refuses the whole copy (StagingRefused), and no project file is touched. Deletions are not
-    propagated. ``discard``: paths whose changes are dropped without refusing (git's own files)."""
+    propagated. ``discard``: paths whose changes are dropped without refusing."""
     root_dir = pkg.root.resolve()
     changed, problems = _scan_staged(stage, may_change, only=only, discard=discard)
     temps: list[tuple[Path, Path]] = []

@@ -207,7 +207,8 @@ ROOT = Path({str(root.resolve())!r})
     job = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert job["request"]["code_context"] == backend
     assert job["status"] == "failed", job
-    for text in ("verdict.json was created", "schemas/targets.schema.json was changed"):
+    assert sorted(job["result"]["violations"]) == ["schemas/targets.schema.json was changed", "verdict.json was created"]
+    for text in job["result"]["violations"]:
         assert text in job["error"], job["error"]
     assert "notes.md" not in job["error"] and (root / "notes.md").read_text() == "mine"
     assert not (root / "verdict.json").exists() and (root / "schemas/targets.schema.json").read_bytes() == schema

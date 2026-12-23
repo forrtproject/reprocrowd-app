@@ -371,8 +371,8 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
         if record is not None and not revise:
             attempts.record_agent_end(pkg, jid, job.status)
         changed = snapshot.diff_trees(guard.tree, snapshot.snapshot_tree(pkg.root))
-        return CodegenResult(commit_before=None, commit_after=None, changed_files=changed, todo=todo_status(pkg, tpl), git_note=None,
-                             revision_refusal=refused, revision_warning=warning)
+        return CodegenResult(changed_files=changed, todo=todo_status(pkg, tpl), revision_refusal=refused, revision_warning=warning,
+                             violations=violations)
 
     try:
         request = {"profile": name, "model": resolve_model(name, prof, model), "effort": resolve_effort(name, prof), "allow_exec": allow_exec, "instructions": instructions,

@@ -2,7 +2,7 @@
 
 A job is a configured command run in the package folder in its own process group, with stdout and stderr
 written to jobs/<id>/. Its record (jobs/<id>.json, schema "job") is written when it starts and when it ends.
-A ``finish`` hook (sync files, git commit, count TODOs, check outputs) produces the job's result.
+A ``finish`` hook (check protected files, sync files, list changed files, count TODOs, check outputs) produces the job's result.
 
 At most one job runs per package: jobs change the package's files. That holds across processes (the app's service,
 rc, scripts): the process running a job holds the package's job slot (locks.job_slot) until the job's record is final,

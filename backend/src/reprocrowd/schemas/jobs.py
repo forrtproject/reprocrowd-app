@@ -45,13 +45,12 @@ class TodoStatus(Model):
 
 class CodegenResult(Model):
     type: Literal["codegen"] = "codegen"
-    commit_before: str | None = Field(default=None, description="package git commit before the agent ran")
-    commit_after: str | None = Field(default=None, description="commit of the agent's changes (null: nothing changed)")
-    changed_files: list[str] = Field(default_factory=list)
+    changed_files: list[str] = Field(default_factory=list, description="package paths whose content differs from the snapshot taken before the agent started, "
+                                                                     "including what the app wrote for the job")
     todo: TodoStatus
     revision_refusal: str | None = Field(default=None, description="why the proposed edit was refused before application")
     revision_warning: str | None = Field(default=None, description="possible coincidences with reported values in accepted code")
-    git_note: str | None = Field(default=None, description="why git was skipped, if it was")
+    violations: list[str] = Field(default_factory=list, description="changes to files the agent may not change, undone by the server; any makes the job fail")
 
 
 DeterminismStatus = Literal["identical", "numerically_close", "different", "failed"]
@@ -137,7 +136,6 @@ class FailureHint(Model):
 
 
 class RunResult(Model):
-    commit_before: str | None = Field(default=None, description="git commit of the package just before the run")
     snapshot: dict[str, str] | None = Field(default=None, description='package path -> "sha256:<hex>" of the targets, plan, scripts/code and used inputs at launch; null for older runs. '
                                                          'original_code.json: "launch2-sha256:<hex>" of its content without blockers, suggested_blockers and the source locator '
                                                          '(older runs: "launch-sha256:<hex>" or the bytes\' hash); results_schema.json: "launch-sha256:<hex>" of its content without '
@@ -150,7 +148,6 @@ class RunResult(Model):
     results_file: bool = Field(description="outputs/results.json exists after the run")
     output_errors: list[str] = Field(default_factory=list, description="outputs/results.json problems (format, unknown ids)")
     output_warnings: list[str] = Field(default_factory=list, description="coverage problems (targets missing from the output)")
-    commit_after: str | None = None
     runs: int = Field(default=1, ge=1, description="number of script runs requested (2 = determinism check)")
     determinism: DeterminismCheck | None = Field(default=None, description="two-run determinism check result when runs=2")
     isolation: RunIsolation | None = Field(default=None, description="clean-room environment and network isolation applied to the run")
@@ -190,15 +187,12 @@ class OriginalCodeAssistResult(Model):
     """What the assistant of an original-code package left behind, after the server's checks."""
 
     type: Literal["original_code_assist"] = "original_code_assist"
-    commit_before: str | None = Field(default=None, description="package git commit before the agent ran")
-    commit_after: str | None = Field(default=None, description="commit of the agent's admitted changes (null: nothing changed)")
-    changed_files: list[str] = Field(default_factory=list)
+    changed_files: list[str] = Field(default_factory=list, description="package paths whose content differs from the snapshot taken before the agent started")
     ports_created: list[str] = Field(default_factory=list, description="new files under ports/. Manual setup requires approval. Automated setup marks applied translations as unreviewed.")
     repairs_proposed: list[str] = Field(default_factory=list, description="IDs of proposed repairs. See repairs.json for decisions and attribution.")
     rejected: list[str] = Field(default_factory=list, description="proposals and settings that weren't admitted, and why: those that failed the server's checks, removals only a person may make (a stored mapping left out, or the entrypoint it reads), which keep the stored version, and confirmations cleared because the agent changed the script a mapping reads")
     violations: list[str] = Field(default_factory=list, description="changes the agent may not make, undone by the server; any makes the job fail")
     allow_install: bool
-    git_note: str | None = None
 
 
 JobResult = Annotated[Union[CodegenResult, RunResult, InstallDepsResult, OriginalCodeAssistResult], Field(discriminator="type")]
@@ -214,7 +208,7 @@ class JobOwner(Model):
 class Job(Model):
     """jobs/<id>.json"""
 
-    schema_version: Literal["1.3"] = "1.3"
+    schema_version: Literal["1.4"] = "1.4"
     id: str = Field(pattern=r"^job-[0-9a-z-]+$")
     type: JobType
     status: JobStatus

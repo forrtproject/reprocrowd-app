@@ -338,15 +338,12 @@ export interface OriginalCodeAssistJobCreate {
 }
 export interface OriginalCodeAssistResult {
   type: "original_code_assist";
-  commit_before: string | null;
-  commit_after: string | null;
   changed_files: string[];
   ports_created: string[];
   repairs_proposed: string[];
   rejected: string[];
   violations: string[];
   allow_install: boolean;
-  git_note: string | null;
 }
 export interface Job {
   id: string;
@@ -366,8 +363,8 @@ export interface Job {
   /** Advisory model decision when the record was made; absent in older records. */
   vetting?: ModelVetting | null;
   result?:
-    | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; revision_refusal?: string | null; revision_warning?: string | null; git_note?: string | null }
-    | { type: "run"; entrypoints?: { id: string; artifacts: Record<string, string> }[]; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
+    | { type: "codegen"; changed_files: string[]; todo: TodoStatus; revision_refusal?: string | null; revision_warning?: string | null; violations?: string[] }
+    | { type: "run"; entrypoints?: { id: string; artifacts: Record<string, string> }[]; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
     | InstallDepsResult
     | OriginalCodeAssistResult
     | null;

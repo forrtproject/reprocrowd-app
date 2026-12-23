@@ -684,7 +684,7 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revisi
                     else:
                         det = _compare_runs(run1_state["results_bytes"], run1_state["outputs"], r2_bytes, r2_outputs,
                                             elapsed, exited == "succeeded").model_copy(update={"invalid_runs": [], "run1_output_errors": run1_errors})
-            result = RunResult(commit_before=None, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
+            result = RunResult(snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
                                log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
                                output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
                                isolation=final_isolation, failure_hints=hints,
@@ -1069,7 +1069,7 @@ def _start_parallel_runs(
                     )
 
             result = RunResult(
-                commit_before=None, snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
+                snapshot=before_snapshot, results_sha256=evidence.digest(pkg, RESULTS),
                 log_sha256=evidence.digest(pkg, job.stdout), command=tpl.command, log=job.stdout, results_file=exists,
                 output_errors=errors, output_warnings=warnings, runs=runs, determinism=det,
                 isolation=final_isolation, failure_hints=hints,

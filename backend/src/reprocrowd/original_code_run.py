@@ -1026,7 +1026,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                     "claim_determinism": det.model_dump(mode="json", exclude_none=True) if det else None,
                     "results_sha256": results_sha256,
                 }))
-            return RunResult(commit_before=None, commit_after=None, snapshot=attempt.snapshot,
+            return RunResult(snapshot=attempt.snapshot,
                              results_file=results_sha256 is not None, results_sha256=results_sha256, command=command,
                              log=job.stdout, log_sha256=evidence.digest(pkg, job.stdout), runs=runs, isolation=isolation,
                              attempt_file=attempt_file, extraction_file=extraction_file, claim_determinism=det,

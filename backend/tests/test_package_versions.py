@@ -132,7 +132,7 @@ def test_a_newer_package_says_to_update_and_is_still_listed(client, pkg):
 def test_a_newer_job_record_is_newer_too(client, pkg):
     root = _root(client, pkg)
     (root / "jobs").mkdir(exist_ok=True)
-    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.4"}))
+    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.5"}))
     (root / "jobs" / "automation.json").write_text(json.dumps({"schema_version": "11"}))  # state: replaced, never a refusal
     v = client.get(f"/v1/packages/{pkg}").json()["version"]
     assert v["access"] == "newer" and [f["path"] for f in v["files"]] == ["jobs/job-x.json"]
@@ -458,7 +458,9 @@ def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss(nam
     stored = json.loads(((path / "datapackage.json") if name == "datapackage" else next(path.glob("*.json"))).read_bytes())
     Draft202012Validator(json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())).validate(stored)
     shown = versions.read(name, stored).model_dump(mode="json", exclude_none=True)
-    assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version"}
+    # The one loss: a job's result named the package's git commits up to 1.3, and ReproCrowd no longer keeps a git history.
+    dropped = {f".result.{f}" for f in versions.GIT_FIELDS} if name == "job" else set()
+    assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version", *dropped}
 
 
 def test_the_1_0_manifest_reader_adds_nothing():

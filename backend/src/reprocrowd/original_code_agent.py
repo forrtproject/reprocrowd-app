@@ -1531,9 +1531,9 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
             job.error = "the agent made changes it may not make (undone): " + "; ".join(before.violations[:20])
         files.sync(pkg)
         changed = snapshot.diff_trees(before.before_tree, snapshot.snapshot_tree(pkg.root))
-        return OriginalCodeAssistResult(commit_before=None, commit_after=None, changed_files=changed, ports_created=sorted(_ports(pkg) - before.ports),
+        return OriginalCodeAssistResult(changed_files=changed, ports_created=sorted(_ports(pkg) - before.ports),
                                         repairs_proposed=before.proposed, rejected=before.rejected, violations=before.violations,
-                                        allow_install=allow_install, git_note=None)
+                                        allow_install=allow_install)
 
     def cleanup() -> None:
         if stage:

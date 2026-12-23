@@ -1,0 +1,1755 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/job.schema.json",
+  "title": "Job (jobs/<id>.json (including original-code entrypoint records))",
+  "$defs": {
+    "BenchmarkSource": {
+      "additionalProperties": false,
+      "description": "The single extract behind a published ReproCrowd recommendation.",
+      "properties": {
+        "source": {
+          "const": "Artificial Analysis Intelligence Index",
+          "title": "Source",
+          "type": "string"
+        },
+        "index_version": {
+          "pattern": "^[0-9]+(?:\\.[0-9]+)*$",
+          "title": "Index Version",
+          "type": "string"
+        },
+        "extract_date": {
+          "format": "date",
+          "title": "Extract Date",
+          "type": "string"
+        },
+        "reference": {
+          "const": "gpt-6.2-sol",
+          "title": "Reference",
+          "type": "string"
+        },
+        "reference_effort": {
+          "const": "medium",
+          "title": "Reference Effort",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "index_version",
+        "extract_date",
+        "reference",
+        "reference_effort"
+      ],
+      "title": "BenchmarkSource",
+      "type": "object"
+    },
+    "CodegenResult": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "codegen",
+          "default": "codegen",
+          "title": "Type",
+          "type": "string"
+        },
+        "changed_files": {
+          "description": "package paths whose content differs from the snapshot taken before the agent started, including what the app wrote for the job",
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed Files",
+          "type": "array"
+        },
+        "todo": {
+          "$ref": "#/$defs/TodoStatus"
+        },
+        "revision_refusal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "why the proposed edit was refused before application",
+          "title": "Revision Refusal"
+        },
+        "revision_warning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "possible coincidences with reported values in accepted code",
+          "title": "Revision Warning"
+        },
+        "violations": {
+          "description": "changes to files the agent may not change, undone by the server; any makes the job fail",
+          "items": {
+            "type": "string"
+          },
+          "title": "Violations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "todo"
+      ],
+      "title": "CodegenResult",
+      "type": "object"
+    },
+    "DeterminismCheck": {
+      "additionalProperties": false,
+      "description": "Outcome of running the master script twice and comparing outputs/results.json and produced output files.",
+      "properties": {
+        "runs": {
+          "minimum": 2,
+          "title": "Runs",
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "identical",
+            "numerically_close",
+            "different",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "run1_results_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run1 Results Sha256"
+        },
+        "run2_results_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run2 Results Sha256"
+        },
+        "differences": {
+          "items": {
+            "$ref": "#/$defs/DeterminismDiff"
+          },
+          "title": "Differences",
+          "type": "array"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "invalid_runs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: runs whose outputs/results.json was missing or failed validation; such runs are not compared (status failed)",
+          "title": "Invalid Runs"
+        },
+        "run1_output_errors": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "recreation: outputs/results.json problems of run 1, checked before run 2 replaced its outputs; run 2's are the result's output_errors (or, with no file, results_file false)",
+          "title": "Run1 Output Errors"
+        }
+      },
+      "required": [
+        "runs",
+        "status",
+        "summary"
+      ],
+      "title": "DeterminismCheck",
+      "type": "object"
+    },
+    "DeterminismDiff": {
+      "additionalProperties": false,
+      "description": "One difference observed between two consecutive runs of the master script.",
+      "properties": {
+        "target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "target id in outputs/results.json, if applicable",
+          "title": "Target"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "package-relative output file path, if applicable",
+          "title": "Path"
+        },
+        "kind": {
+          "enum": [
+            "missing_in_run",
+            "value_changed",
+            "table_changed",
+            "file_changed",
+            "parse_error"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "max_rel_diff": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "largest relative numeric change between runs, if numeric",
+          "title": "Max Rel Diff"
+        },
+        "looks_like_clock": {
+          "default": false,
+          "description": "heuristic: the difference looks like a clock/timestamp reading",
+          "title": "Looks Like Clock",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "detail"
+      ],
+      "title": "DeterminismDiff",
+      "type": "object"
+    },
+    "EntrypointRunRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "staged_path": {
+          "title": "Staged Path",
+          "type": "string"
+        },
+        "runner": {
+          "title": "Runner",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "blocked",
+            "skipped",
+            "timeout",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exit Code"
+        },
+        "duration_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration Ms"
+        },
+        "sentinel_ok": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sentinel Ok"
+        },
+        "blocker_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blocker Code"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "log_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Log Path"
+        },
+        "artifacts": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Artifacts",
+          "type": "object"
+        },
+        "copied_from_workspace": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Copied From Workspace",
+          "type": "array"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "enum": [
+                "unmodified_author_code",
+                "technical_adaptation",
+                "approved_change",
+                "translated",
+                "translated_with_approved_change",
+                "code_correction"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the entrypoint's provenance, ProvenanceClass of the verdict; code_correction: approved_change, as runs recorded it before reprocrowd-verdict/2",
+          "title": "Provenance"
+        },
+        "applied_patch_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Applied Patch Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "staged_path",
+        "runner",
+        "status"
+      ],
+      "title": "EntrypointRunRecord",
+      "type": "object"
+    },
+    "FailureHint": {
+      "additionalProperties": false,
+      "description": "Actionable hint parsed from a failed run's log.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "missing_package",
+            "path",
+            "network",
+            "encoding",
+            "session_state",
+            "permission",
+            "syntax",
+            "memory"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "suggestion": {
+          "title": "Suggestion",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "detail",
+        "suggestion"
+      ],
+      "title": "FailureHint",
+      "type": "object"
+    },
+    "InstallDepsResult": {
+      "additionalProperties": false,
+      "description": "What an install job did. Packages that don't exist or don't install are listed, and don't make the job fail: it fails only\nif the installer itself couldn't do its work (no network, no pip, a Python that refuses user installs).",
+      "properties": {
+        "type": {
+          "const": "install_deps",
+          "default": "install_deps",
+          "title": "Type",
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "isolated",
+            "global"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "r_lib_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "library the R packages went to; null: no R packages were asked for",
+          "title": "R Lib Path"
+        },
+        "python_lib_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Python Lib Path"
+        },
+        "installed": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "description": "language → package → version, of the packages this job installed",
+          "title": "Installed",
+          "type": "object"
+        },
+        "already_installed": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Already Installed",
+          "type": "object"
+        },
+        "unavailable": {
+          "description": "packages that don't exist or couldn't be installed, and why",
+          "items": {
+            "$ref": "#/$defs/UnavailableDependency"
+          },
+          "title": "Unavailable",
+          "type": "array"
+        },
+        "r_github": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "R packages installed from GitHub: package → owner/repo@commit it was built from",
+          "title": "R Github",
+          "type": "object"
+        }
+      },
+      "required": [
+        "scope"
+      ],
+      "title": "InstallDepsResult",
+      "type": "object"
+    },
+    "JobOwner": {
+      "additionalProperties": false,
+      "description": "The process a job runs in, named when another process asks about the job (it can't cancel it).",
+      "properties": {
+        "pid": {
+          "title": "Pid",
+          "type": "integer"
+        },
+        "host": {
+          "title": "Host",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "host"
+      ],
+      "title": "JobOwner",
+      "type": "object"
+    },
+    "ModelBenchmark": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "list_version": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "list_version"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "benchmark"
+            ]
+          },
+          "then": {
+            "properties": {
+              "list_version": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "list_version"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "meets",
+                  "below"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "effort": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "benchmark": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "effort",
+              "benchmark"
+            ]
+          }
+        }
+      ],
+      "description": "Snapshot for a release at the effort passed to the CLI. Never recomputed on read.",
+      "properties": {
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mismatch"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
+        "status": {
+          "enum": [
+            "meets",
+            "below",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "list_version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "List Version"
+        },
+        "benchmark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BenchmarkSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ModelBenchmark",
+      "type": "object"
+    },
+    "ModelVetting": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "requested": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "requested"
+              ]
+            },
+            {
+              "properties": {
+                "reported": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "reported"
+              ]
+            }
+          ]
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "mismatch": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "mismatch"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "requested": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "reported": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "requested",
+              "reported"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mismatch": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "mismatch"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "properties": {
+                "entry": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "entry"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "vetted": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "entry"
+            ]
+          }
+        }
+      ],
+      "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
+      "properties": {
+        "list_version": {
+          "description": "version of the vetted-model list checked against (vetted-models.json in the reprocrowd package has every version)",
+          "title": "List Version",
+          "type": "string"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model passed to the CLI",
+          "title": "Requested"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the model identified from the CLI output: named by Claude's stream-json and Antigravity's init event, inferred from Claude's modelUsage. None when the output does not identify it (Codex, OpenCode, ambiguous modelUsage)",
+          "title": "Reported"
+        },
+        "mismatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "whether the reported model differs from the requested one. Case, a bracketed CLI option, a provider prefix, a dated snapshot suffix and a Claude tier alias ('opus' reported as 'claude-opus-5-5') are no difference; None unless both are known",
+          "title": "Mismatch"
+        },
+        "vetted": {
+          "description": "whether the checked model matched an entry of that list version",
+          "title": "Vetted",
+          "type": "boolean"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the list entry it matched, exactly when vetted",
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "list_version",
+        "vetted"
+      ],
+      "title": "ModelVetting",
+      "type": "object"
+    },
+    "OriginalCodeAssistResult": {
+      "additionalProperties": false,
+      "description": "What the assistant of an original-code package left behind, after the server's checks.",
+      "properties": {
+        "type": {
+          "const": "original_code_assist",
+          "default": "original_code_assist",
+          "title": "Type",
+          "type": "string"
+        },
+        "changed_files": {
+          "description": "package paths whose content differs from the snapshot taken before the agent started",
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed Files",
+          "type": "array"
+        },
+        "ports_created": {
+          "description": "new files under ports/. Manual setup requires approval. Automated setup marks applied translations as unreviewed.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Ports Created",
+          "type": "array"
+        },
+        "repairs_proposed": {
+          "description": "IDs of proposed repairs. See repairs.json for decisions and attribution.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Repairs Proposed",
+          "type": "array"
+        },
+        "rejected": {
+          "description": "proposals and settings that weren't admitted, and why: those that failed the server's checks, removals only a person may make (a stored mapping left out, or the entrypoint it reads), which keep the stored version, and confirmations cleared because the agent changed the script a mapping reads",
+          "items": {
+            "type": "string"
+          },
+          "title": "Rejected",
+          "type": "array"
+        },
+        "violations": {
+          "description": "changes the agent may not make, undone by the server; any makes the job fail",
+          "items": {
+            "type": "string"
+          },
+          "title": "Violations",
+          "type": "array"
+        },
+        "allow_install": {
+          "title": "Allow Install",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "allow_install"
+      ],
+      "title": "OriginalCodeAssistResult",
+      "type": "object"
+    },
+    "RunIsolation": {
+      "additionalProperties": false,
+      "description": "Clean-room settings applied to the script run (honest record, not an OS container).",
+      "properties": {
+        "network_denied_by": {
+          "description": "how network access was denied: Linux network namespace, macOS sandbox-exec, or dead-proxy env vars only",
+          "enum": [
+            "namespace",
+            "sandbox",
+            "proxy"
+          ],
+          "title": "Network Denied By",
+          "type": "string"
+        },
+        "clean_home": {
+          "default": true,
+          "description": "private empty HOME/TMPDIR and scratch R library (user libraries stay readable)",
+          "title": "Clean Home",
+          "type": "boolean"
+        },
+        "tz": {
+          "default": "UTC",
+          "title": "Tz",
+          "type": "string"
+        },
+        "locale": {
+          "default": "C.UTF-8",
+          "title": "Locale",
+          "type": "string"
+        },
+        "runtime_caches": {
+          "description": "runtime cache files left behind in the package by the run",
+          "items": {
+            "type": "string"
+          },
+          "title": "Runtime Caches",
+          "type": "array"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Platform"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "enum": [
+                "macos_sandbox_exec",
+                "linux_bwrap",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backend"
+        },
+        "confined": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confined"
+        },
+        "fs_write_confined": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fs Write Confined"
+        },
+        "home_read_denied": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Home Read Denied"
+        },
+        "localhost_allowed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Localhost Allowed"
+        },
+        "sandbox_inactive_platform": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sandbox Inactive Platform"
+        },
+        "override_unconfined": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Override Unconfined"
+        },
+        "requested_policy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requested Policy"
+        },
+        "residual_risks": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Residual Risks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "network_denied_by"
+      ],
+      "title": "RunIsolation",
+      "type": "object"
+    },
+    "RunResult": {
+      "additionalProperties": false,
+      "properties": {
+        "snapshot": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "package path -> \"sha256:<hex>\" of the targets, plan, scripts/code and used inputs at launch; null for older runs. original_code.json: \"launch2-sha256:<hex>\" of its content without blockers, suggested_blockers and the source locator (older runs: \"launch-sha256:<hex>\" or the bytes' hash); results_schema.json: \"launch-sha256:<hex>\" of its content without the selection (older runs: the bytes' hash)",
+          "title": "Snapshot"
+        },
+        "results_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "\"sha256:<hex>\" of outputs/results.json at finish; null if none was written",
+          "title": "Results Sha256"
+        },
+        "log_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "\"sha256:<hex>\" of the complete run log at finish",
+          "title": "Log Sha256"
+        },
+        "type": {
+          "const": "run",
+          "default": "run",
+          "title": "Type",
+          "type": "string"
+        },
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "log": {
+          "description": "package-relative path of the run log",
+          "title": "Log",
+          "type": "string"
+        },
+        "results_file": {
+          "description": "outputs/results.json exists after the run",
+          "title": "Results File",
+          "type": "boolean"
+        },
+        "output_errors": {
+          "description": "outputs/results.json problems (format, unknown ids)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Output Errors",
+          "type": "array"
+        },
+        "output_warnings": {
+          "description": "coverage problems (targets missing from the output)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Output Warnings",
+          "type": "array"
+        },
+        "runs": {
+          "default": 1,
+          "description": "number of script runs requested (2 = determinism check)",
+          "minimum": 1,
+          "title": "Runs",
+          "type": "integer"
+        },
+        "determinism": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeterminismCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "two-run determinism check result when runs=2"
+        },
+        "isolation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunIsolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "clean-room environment and network isolation applied to the run"
+        },
+        "failure_hints": {
+          "description": "structured failure hints parsed from the run log when a run fails",
+          "items": {
+            "$ref": "#/$defs/FailureHint"
+          },
+          "title": "Failure Hints",
+          "type": "array"
+        },
+        "attempt_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attempt File"
+        },
+        "extraction_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extraction File"
+        },
+        "entrypoints": {
+          "items": {
+            "$ref": "#/$defs/EntrypointRunRecord"
+          },
+          "title": "Entrypoints",
+          "type": "array"
+        },
+        "quarantined_preexisting": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Quarantined Preexisting",
+          "type": "object"
+        },
+        "applied_patches": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Applied Patches",
+          "type": "array"
+        },
+        "staged_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "original code: each file as it was staged in the run's workspace (with any approved repairs), by its path there; empty for older runs",
+          "title": "Staged Sha256",
+          "type": "object"
+        },
+        "environment_snapshot": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Environment Snapshot"
+        },
+        "claim_determinism": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeterminismCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "command",
+        "log",
+        "results_file"
+      ],
+      "title": "RunResult",
+      "type": "object"
+    },
+    "TodoFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "remaining": {
+          "title": "Remaining",
+          "type": "integer"
+        },
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/TodoLine"
+          },
+          "title": "Lines",
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "remaining",
+        "lines"
+      ],
+      "title": "TodoFile",
+      "type": "object"
+    },
+    "TodoLine": {
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "minimum": 1,
+          "title": "Line",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "line",
+        "text"
+      ],
+      "title": "TodoLine",
+      "type": "object"
+    },
+    "TodoStatus": {
+      "additionalProperties": false,
+      "description": "Actionable TODO(LLM): markers left in the template's files. The header line that explains the marker\n(\"Every TODO(LLM) block must be implemented…\") is not counted: only the marker followed by a colon is.",
+      "properties": {
+        "remaining": {
+          "title": "Remaining",
+          "type": "integer"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/TodoFile"
+          },
+          "title": "Files",
+          "type": "array"
+        }
+      },
+      "required": [
+        "remaining",
+        "files"
+      ],
+      "title": "TodoStatus",
+      "type": "object"
+    },
+    "UnavailableDependency": {
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "enum": [
+            "r",
+            "python"
+          ],
+          "title": "Language",
+          "type": "string"
+        },
+        "package": {
+          "title": "Package",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "package",
+        "reason"
+      ],
+      "title": "UnavailableDependency",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "jobs/<id>.json",
+  "properties": {
+    "schema_version": {
+      "const": "1.4",
+      "default": "1.4",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^job-[0-9a-z-]+$",
+      "title": "Id",
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "codegen",
+        "run",
+        "install_deps",
+        "original_code_assist"
+      ],
+      "title": "Type",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "timeout",
+        "interrupted"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "profile": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "agent profile (codegen, original_code_assist)",
+      "title": "Profile"
+    },
+    "argv": {
+      "description": "the command that runs (configured, never caller-supplied)",
+      "items": {
+        "type": "string"
+      },
+      "title": "Argv",
+      "type": "array"
+    },
+    "request": {
+      "additionalProperties": true,
+      "title": "Request",
+      "type": "object"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "finished_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Finished At"
+    },
+    "duration_ms": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Duration Ms"
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Exit Code"
+    },
+    "stdout": {
+      "description": "package-relative path of the raw stdout",
+      "title": "Stdout",
+      "type": "string"
+    },
+    "stderr": {
+      "title": "Stderr",
+      "type": "string"
+    },
+    "events_format": {
+      "enum": [
+        "claude-stream-json",
+        "opencode-json",
+        "codex-json",
+        "agy-stream-json",
+        "text"
+      ],
+      "title": "Events Format",
+      "type": "string"
+    },
+    "model_used": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "session model reported by the agent CLI, if known",
+      "title": "Model Used"
+    },
+    "vetting": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelBenchmark"
+        },
+        {
+          "$ref": "#/$defs/ModelVetting"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "advisory decision recorded at the time, absent in older records",
+      "title": "Vetting"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "discriminator": {
+            "mapping": {
+              "codegen": "#/$defs/CodegenResult",
+              "install_deps": "#/$defs/InstallDepsResult",
+              "original_code_assist": "#/$defs/OriginalCodeAssistResult",
+              "run": "#/$defs/RunResult"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/CodegenResult"
+            },
+            {
+              "$ref": "#/$defs/RunResult"
+            },
+            {
+              "$ref": "#/$defs/InstallDepsResult"
+            },
+            {
+              "$ref": "#/$defs/OriginalCodeAssistResult"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Result"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "owner": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobOwner"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the process that ran the job; absent in records made before it was recorded"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "status",
+    "argv",
+    "created_at",
+    "stdout",
+    "stderr",
+    "events_format"
+  ],
+  "type": "object"
+}
