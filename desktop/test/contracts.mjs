@@ -693,6 +693,92 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   await assert.rejects(module.exports.restart(), /quitting/);
   assert.deepEqual(touched, []);
 }
+{ // Quitting again while the app is asking or stopping neither ends it early nor asks twice; "Keep running" leaves it quittable.
+  const { quitHandler } = await load('src/main/quit.ts');
+  const { readFileSync } = await import('node:fs');
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const answers = [], events = [];
+  let stopped;
+  const handler = quitHandler(() => new Promise((r) => { events.push('ask'); answers.push(r); }), () => new Promise((r) => { events.push('stop'); stopped = r; }), () => events.push('quit'));
+  const attempt = () => { let held = false; void handler({ preventDefault: () => { held = true; } }); return held; };
+  assert.equal(attempt(), true);
+  assert.equal(attempt(), true, 'held while asking');
+  assert.deepEqual(events, ['ask']);
+  answers[0](false); await settle();
+  assert.equal(attempt(), true);
+  answers[1](true); await settle();
+  assert.equal(attempt(), true, 'held while stopping');
+  assert.deepEqual(events, ['ask', 'ask', 'stop']);
+  stopped(); await settle();
+  assert.equal(attempt(), false, 'let through once everything has stopped');
+  assert.deepEqual(events, ['ask', 'ask', 'stop', 'quit']);
+  assert.match(readFileSync('src/main/index.ts', 'utf8'), /quitHandler\(confirmQuit, \(\) => Promise\.allSettled\(\[docling\.shutdown\(\), backend\.shutdown\(\)\]\)/);
+}
+{ // Quitting waits for every process: a backend a restart is already stopping, one still starting, and a Docling install.
+  const { createRequire } = await import('node:module');
+  const { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } = await import('node:fs');
+  const { join, delimiter } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { BACKEND_API } = await load('src/main/compat.ts');
+  const real = createRequire(import.meta.url);
+  const dir = mkdtempSync(join(tmpdir(), 'rc-quit-'));
+  const started = join(dir, 'started');
+  const electron = { app: { on() {}, isPackaged: false, getPath: () => dir, getAppPath: () => dir } };
+  const fresh = async (file) => {
+    const bundled = await build({ entryPoints: [file], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron'] });
+    const module = { exports: {} };
+    new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => (id === 'electron' ? electron : real(id)), module, module.exports);
+    return module.exports;
+  };
+  const pids = () => (existsSync(started) ? readFileSync(started, 'utf8').trim().split('\n').map(Number) : []);
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const until = async (ok, what) => { for (let i = 0; !ok(); i++) { assert.ok(i < 200, what); await new Promise((r) => setTimeout(r, 50)); } };
+  const PATH = process.env.PATH;
+  try {
+    // A backend that takes a moment to stop, as with a running job; "mute" never answers, so it stays "starting".
+    const fake = join(dir, 'fake.cjs');
+    writeFileSync(fake, `const [port, mute] = process.argv.slice(2);
+      process.on('SIGTERM', () => setTimeout(() => process.exit(0), 400));
+      require('node:http').createServer((q, r) => { if (!mute) r.end(JSON.stringify({ api_version: ${JSON.stringify(BACKEND_API)} })); })
+        .listen(Number(port), '127.0.0.1', () => require('node:fs').appendFileSync(${JSON.stringify(started)}, process.pid + '\\n'));`);
+    const command = (mute) => writeFileSync(join(dir, 'settings.json'), JSON.stringify({ backendCmd: `'${process.execPath}' '${fake}' {port}${mute}` }));
+    command('');
+    const a = await fresh('src/main/backend.ts');
+    await a.ensure();
+    const restarting = assert.rejects(a.restart(), /quitting/);
+    await a.shutdown();
+    assert.deepEqual(pids().map(alive), [false], 'the backend a restart was stopping is gone, and no other was started');
+    await restarting;
+    rmSync(started);
+    command(' mute');
+    const b = await fresh('src/main/backend.ts');
+    const starting = assert.rejects(b.ensure());
+    await until(() => pids().length, 'the backend started');
+    await b.shutdown();
+    assert.deepEqual(pids().map(alive), [false], 'the backend that was starting is gone');
+    await starting;
+    rmSync(started);
+    if (process.platform !== 'win32' && !(process.platform === 'darwin' && process.arch === 'x64')) { // uv is a shell script here
+      writeFileSync(join(dir, 'uv'), `#!/bin/sh\n[ "$1" = python ] && { echo /usr/bin/true; exit; }\necho $$ >> '${started}'\nexec sleep 60\n`, { mode: 0o755 });
+      process.env.PATH = `${dir}${delimiter}${PATH}`;
+      const docling = await fresh('src/main/docling.ts');
+      const early = assert.rejects(docling.install(), /Cancelled/);
+      docling.cancel(); // before the first step has a process
+      await early;
+      assert.deepEqual(pids(), []);
+      const install = assert.rejects(docling.install(), /Cancelled/);
+      await until(() => pids().length, 'the install started');
+      await docling.shutdown();
+      assert.deepEqual(pids().map(alive), [false], 'the install is gone');
+      await install;
+      await assert.rejects(docling.install(), /quitting/);
+    }
+  } finally {
+    process.env.PATH = PATH;
+    for (const pid of pids()) if (alive(pid)) process.kill(pid, 'SIGKILL');
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 { // a backend with another API is refused with a reason
   const { BACKEND_API, apiMismatch } = await load('src/main/compat.ts');
   const backend = (await import('node:fs')).readFileSync('../backend/src/reprocrowd/__init__.py', 'utf8');

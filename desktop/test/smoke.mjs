@@ -212,15 +212,18 @@ if (!closed) {
   app.process().kill("SIGKILL");
   errors.push("the app didn't close within 20 s (on macOS, an unanswered keychain password prompt does this)");
 }
+const kill = (p) => { try { process.kill(p, "SIGKILL"); } catch { /* it has just exited */ } };
 if (pid !== undefined && alive(pid)) {
-  process.kill(pid, "SIGKILL");
+  kill(pid);
   errors.push(`the backend (pid ${pid}) was still running after the app quit`);
 }
 // A window still open while the backend stops must not start another one.
-const pidLeft = path.join(userData, "backend", "pid");
-const second = fs.existsSync(pidLeft) ? Number(fs.readFileSync(pidLeft, "utf8")) : undefined;
+let second;
+try {
+  second = Number(fs.readFileSync(path.join(userData, "backend", "pid"), "utf8"));
+} catch { /* removed when the backend exits */ }
 if (second && second !== pid && alive(second)) {
-  process.kill(second, "SIGKILL");
+  kill(second);
   errors.push(`a second backend (pid ${second}) was started while the app quit`);
 }
 fs.rmSync(userData, { recursive: true, force: true });
