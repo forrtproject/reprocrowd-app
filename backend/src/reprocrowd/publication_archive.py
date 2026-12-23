@@ -11,7 +11,7 @@ from pathlib import Path
 from lxml import html as html_doc
 from pydantic_core import to_json
 
-from . import descriptive, licensing, paper_export, versions, writer, zip_inventory
+from . import descriptive, licensing, package_provenance, paper_export, versions, writer, zip_inventory
 from .errors import ApiError, conflict
 from .files import TEXT_SUFFIXES
 from .package import MANIFEST, Package, dump_json, sha256_file, slug
@@ -200,12 +200,17 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
 
     def finish(target: Manifest, files: dict[str, bytes], rel: str) -> tuple[Path, bytes]:
         """Add the report and licences of exactly these files, and write the ZIP (as a .part file, put in place with the others)."""
+        into = (target, files)
+        edits = package_provenance.export_redacted(pkg, target)
+        data = dump_json(edits.model_dump(mode="json"))  # explicit null paths for private files
+        edit_path = "evidence/edit-provenance.json"
+        _check_file(check, edit_path, data.decode())
+        store("edit-provenance", edit_path, data, meta=export_meta, schema=add_schema("edit-provenance", into=into), into=into)
         html = render(paper, target)
         body = html_doc.fromstring(html).find("body")
         for content in body.xpath(".//text()[not(ancestor::header or ancestor::script or ancestor::style or ancestor::td[@class='n'] or ancestor::table[@class='cells'])]"):
             check.check("report.html", str(content))
         report = m.get("report")
-        into = (target, files)
         store(report.name, report.path, html.encode(), format=report.format, media=report.mediatype, meta=report.reprocrowd, into=into)
         license_schema = add_schema("licenses", into=into)
         licenses = licensing.license_map(pkg, manifest=target, paper=paper)

@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from .attempts import AttemptsFile
 from .automation import AutomationState
 from .history import HistoryEvent
-from .package_provenance import PackageProvenance
+from .package_provenance import ExportedEditProvenance, PackageProvenance
 from .common import LlmCallRecord
 from .curation import ActionLlmOutput, ActionsFile, PassageSelectionLlmOutput, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
@@ -79,6 +79,7 @@ class Schema:
 SCHEMAS: dict[str, Schema] = {
     "execution-evidence": Schema(ExecutionEvidence, "evidence/execution.json"),
     "datapackage": Schema(Manifest, "datapackage.json"),
+    "edit-provenance": Schema(ExportedEditProvenance, "evidence/edit-provenance.json (redacted workflow attribution and history)"),
     "paper-evidence": Schema(PaperEvidence, "evidence/paper.json (cited paper passages in the shareable archive)"),
     "document": Schema(Document, "extractions/<id>.json"),
     "document-draft": Schema(DocumentDraft, "parser / reconcile-LLM output, before ids are assigned", "prompt", "1"),
