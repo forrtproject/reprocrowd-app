@@ -1,0 +1,275 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/package-provenance.schema.json",
+  "title": "PackageProvenance (.reprocrowd/history/provenance.json (local workflow attribution))",
+  "$defs": {
+    "BaselineFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "blob": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Blob",
+          "type": "string"
+        },
+        "component": {
+          "enum": [
+            "inputs",
+            "extraction",
+            "code",
+            "run",
+            "report"
+          ],
+          "title": "Component",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "blob",
+        "component"
+      ],
+      "title": "BaselineFile",
+      "type": "object"
+    },
+    "ComponentProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "component": {
+          "enum": [
+            "inputs",
+            "extraction",
+            "code",
+            "run",
+            "report"
+          ],
+          "title": "Component",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pure_ai",
+            "edited_ai",
+            "custom",
+            "not_run"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "edited_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Edited At"
+        },
+        "reasons": {
+          "items": {
+            "enum": [
+              "changed_by_person",
+              "rerun_by_person",
+              "inputs_changed",
+              "changed_outside_app",
+              "copied_edits",
+              "review_requested"
+            ],
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "changed_files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed Files",
+          "type": "array"
+        },
+        "event_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Event Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "component",
+        "status"
+      ],
+      "title": "ComponentProvenance",
+      "type": "object"
+    },
+    "PureAiBaseline": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "automation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Automation Id"
+        },
+        "event_seq": {
+          "minimum": 0,
+          "title": "Event Seq",
+          "type": "integer"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/BaselineFile"
+          },
+          "title": "Files",
+          "type": "array"
+        },
+        "input_hashes": {
+          "additionalProperties": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "title": "Input Hashes",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "captured_at",
+        "event_seq"
+      ],
+      "title": "PureAiBaseline",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "pure_ai",
+        "edited_ai",
+        "custom"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Started At"
+    },
+    "baseline": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PureAiBaseline"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "edited_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Edited At"
+    },
+    "reasons": {
+      "items": {
+        "enum": [
+          "changed_by_person",
+          "rerun_by_person",
+          "inputs_changed",
+          "changed_outside_app",
+          "copied_edits",
+          "review_requested"
+        ],
+        "type": "string"
+      },
+      "title": "Reasons",
+      "type": "array"
+    },
+    "components": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ComponentProvenance"
+      },
+      "propertyNames": {
+        "enum": [
+          "inputs",
+          "extraction",
+          "code",
+          "run",
+          "report"
+        ]
+      },
+      "title": "Components",
+      "type": "object"
+    },
+    "can_restore_baseline": {
+      "default": false,
+      "title": "Can Restore Baseline",
+      "type": "boolean"
+    },
+    "restore_blockers": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Restore Blockers",
+      "type": "array"
+    }
+  },
+  "required": [
+    "mode",
+    "components"
+  ],
+  "type": "object"
+}
