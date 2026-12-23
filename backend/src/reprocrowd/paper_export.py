@@ -53,7 +53,13 @@ def _payload(item) -> str:
     return item_text(item)
 
 
-def passage_evidence(lookup: Passages, targets, plan) -> tuple[list[PaperPassage], dict[tuple[str, str], str]]:
+def passage_evidence(
+    lookup: Passages,
+    targets,
+    plan,
+    *,
+    fallback: dict[tuple[str, str], PaperPassage] | None = None,
+) -> tuple[list[PaperPassage], dict[tuple[str, str], str]]:
     refs: dict[tuple[str, str], list[str]] = defaultdict(list)
     for target in targets:
         for ref in target.refs:
@@ -65,7 +71,11 @@ def passage_evidence(lookup: Passages, targets, plan) -> tuple[list[PaperPassage
     for (extraction, item_id), target_ids in sorted(refs.items()):
         item = lookup.item(extraction, item_id)
         if item is None:
-            raise conflict("report_stale", f"source reference {extraction} {item_id} is missing; review the references and regenerate the report")
+            fb = fallback.get((extraction, item_id)) if fallback else None
+            if fb is None:
+                raise conflict("report_stale", f"source reference {extraction} {item_id} is missing; review the references and regenerate the report")
+            rows.append(PaperPassage(extraction=extraction, id=item_id, kind=fb.kind, sha256=fb.sha256, targets=sorted(set(target_ids))))
+            continue
         rows.append(PaperPassage(extraction=extraction, id=item_id, kind=ref_kind(item_id),
                                  sha256=digest(_payload(item)), targets=sorted(set(target_ids))))
         texts[extraction, item_id] = normalize(" ".join(s.text for s in item.caption) if hasattr(item, "caption") else item_text(item))

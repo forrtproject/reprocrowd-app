@@ -34,7 +34,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 
 from pydantic import BaseModel, ValidationError
 
-from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, figure_check, fulltexts, inputs,
+from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extractions, figure_check, fulltexts, inputs,
                interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, papers, recipes, report, run, same_results, scripts,
                step_settings, usage,
                validation, verdict, versions)
@@ -763,6 +763,31 @@ class PackageHandle:
         """Write the shareable ZIP of the package. Uploads nothing."""
         report.write_archive(self._pkg)
         return report.archive_path(self._pkg)
+
+    @_changes
+    def export_extraction(self, *, include_plan: bool = True):
+        """Write a standalone Extraction ZIP (targets, optional plan, fingerprints, RO-Crate)."""
+        return extraction_archive.export(self._pkg, include_plan=include_plan)
+
+    @_changes
+    def import_extraction(
+        self,
+        zip_path: Path,
+        *,
+        source_doi: str | None = None,
+        source_url: str | None = None,
+        overwrite: bool = False,
+        note: str = "",
+    ):
+        """Import a validated standalone Extraction ZIP and record upstream lineage."""
+        return extraction_archive.import_into(
+            self._pkg,
+            Path(zip_path),
+            source_doi=source_doi,
+            source_url=source_url,
+            overwrite=overwrite,
+            note=note,
+        )
 
 
 class JobHandle:

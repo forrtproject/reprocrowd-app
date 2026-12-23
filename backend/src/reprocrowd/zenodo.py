@@ -390,8 +390,21 @@ def sharing_html(d: PaperSharing | None) -> str:
     return f"<p><b>Paper source:</b> {escape(paper_sharing.disclosure(d))}</p>" if d else ""
 
 
+def _load_upstream(pkg: Package) -> dict[str, Any] | None:
+    path = pkg.path("evidence/upstream-extraction.json")
+    if not path.is_file():
+        return None
+    try:
+        import json
+
+        data = json.loads(path.read_bytes())
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: list[str], community: str | None,
-             sharing: PaperSharing | None = None) -> dict[str, Any]:
+             sharing: PaperSharing | None = None, *, upstream: dict[str, Any] | None = None) -> dict[str, Any]:
     work, doi = p.work, p.doi
     src = sharing.source if sharing and doi is None else None
     summary = p.cmp.summary if p.cmp else {}
@@ -446,6 +459,13 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         f"<p>Left out of this upload: {escape('; '.join(GROUPS[g] for g in excluded))}. <code>excluded-files.json</code> lists "
         "them with their hashes.</p>" if excluded else "",
     ]
+    related = ([{"identifier": doi, "relation": "reviews", "resource_type": "publication-article", "scheme": "doi"}] if doi else
+               [{"identifier": src.url, "relation": "reviews", "resource_type": "publication-article", "scheme": "url"}] if src and src.url else [])
+    if isinstance(upstream, dict):
+        if up_doi := upstream.get("source_doi"):
+            related.append({"identifier": identifiers.doi(up_doi), "relation": "isDerivedFrom", "resource_type": "dataset", "scheme": "doi"})
+        elif up_url := upstream.get("source_url"):
+            related.append({"identifier": up_url, "relation": "isDerivedFrom", "resource_type": "dataset", "scheme": "url"})
     md: dict[str, Any] = {
         "title": f"Computational reproduction of: {work['title']}",
         "upload_type": "publication",
@@ -456,8 +476,51 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         "access_right": "open",
         "license": settings().zenodo_license,
         "keywords": KEYWORDS,
-        "related_identifiers": ([{"identifier": doi, "relation": "reviews", "resource_type": "publication-article", "scheme": "doi"}] if doi else
-                                [{"identifier": src.url, "relation": "reviews", "resource_type": "publication-article", "scheme": "url"}] if src and src.url else []),
+        "related_identifiers": related,
+        "notes": f"Made with ReproCrowd {__version__}.",
+        "prereserve_doi": True,
+    }
+    if community:
+        md["communities"] = [{"identifier": community}]
+    return md
+
+
+def extraction_metadata(
+    meta: Any,
+    paper_work: dict[str, Any] | None,
+    creators: list[ZenodoCreator],
+    note: str = "",
+    community: str | None = None,
+) -> dict[str, Any]:
+    """Zenodo metadata for a standalone ReproCrowd Extraction package deposit."""
+    title = (paper_work or {}).get("title") or meta.paper.title or meta.paper.doi or "paper"
+    doi = meta.paper.doi or meta.paper.identifiers.get("doi")
+    related = (
+        [{"identifier": identifiers.doi(doi), "relation": "isSupplementTo", "resource_type": "publication-article", "scheme": "doi"}]
+        if doi
+        else []
+    )
+    parts = [
+        f"<p>A standalone ReproCrowd extraction package ({meta.target_count} targets"
+        f"{f', {meta.plan_step_count} plan steps' if meta.has_analysis_plan else ''}) for <i>{escape(title)}</i>"
+        f"{f' <a href=\"https://doi.org/{escape(doi)}\">https://doi.org/{escape(doi)}</a>' if doi else ''}.</p>",
+        f"<p><b>Target set hash:</b> <code>{escape(meta.target_set_sha256)}</code>.</p>",
+        f"<p><b>Note:</b> {escape(note)}</p>" if note else "",
+        submitter_html(sub) if (sub := _valid_submitter(creators)) else "",
+        "<p>Contains frozen targets, passage fingerprints (no raw article text unless OA-licensed), "
+        "RO-Crate 1.1 metadata (<code>ro-crate-metadata.json</code>), Frictionless manifest (<code>datapackage.json</code>), "
+        "and per-file licences (<code>licenses.json</code>).</p>",
+    ]
+    md: dict[str, Any] = {
+        "title": f"ReproCrowd extraction package for: {title}",
+        "upload_type": "dataset",
+        "publication_date": date.today().isoformat(),
+        "description": "\n".join(x for x in parts if x),
+        "creators": [{k: v for k, v in c.model_dump().items() if v} for c in creators],
+        "access_right": "open",
+        "license": "cc-zero",
+        "keywords": ["ReproCrowd", "reproduction extraction", "targets"],
+        "related_identifiers": related,
         "notes": f"Made with ReproCrowd {__version__}.",
         "prereserve_doi": True,
     }
@@ -495,7 +558,7 @@ def preview(pkg: Package, exclude: list[str] | None, note: str, creators: list[Z
         sub, problem = submitter(cr).model_dump(), None
     except ApiError as e:
         sub, problem = None, e.message
-    return {"metadata": metadata(p, cr, note, ex, community if community is not None else settings().zenodo_community or None, sharing),
+    return {"metadata": metadata(p, cr, note, ex, community if community is not None else settings().zenodo_community or None, sharing, upstream=_load_upstream(pkg)),
             "contents": c, "exclude": ex, "submitter": sub, "submitter_problem": problem}
 
 
@@ -527,7 +590,7 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
                 if d.server == url and d.archive_sha256 == archive_sha and sorted(d.exclude) == sorted(ex) and d.status in ("draft", "published"):
                     raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
                                                            "and create the archive again for a new deposit", {"existing": d.model_dump(mode="json")})
-            md = metadata(p, creators, note, ex, community, sharing)
+            md = metadata(p, creators, note, ex, community, sharing, upstream=_load_upstream(pkg))
             zip_path, left_out = _publication_zip(pkg, p, archive_path(pkg), set(ex), Path(tmp))
             if zip_path == archive_path(pkg):
                 zip_path = Path(shutil.copy2(zip_path, Path(tmp) / zip_path.name))

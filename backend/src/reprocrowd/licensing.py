@@ -26,7 +26,15 @@ POLICY = "reprocrowd-licensing/1"
 METADATA, OUTPUTS = "CC0-1.0", "CC-BY-4.0"
 THIRD_PARTY = THIRD_PARTY_KINDS
 FILE = "licenses.json"
-OWN_LISTS = {"inputs.json", "excluded-files.json", "ro-crate-metadata.json", FILE}
+OWN_LISTS = {
+    "inputs.json",
+    "excluded-files.json",
+    "ro-crate-metadata.json",
+    "extraction-package.json",
+    "evidence/upstream-extraction.json",
+    "evidence/upstream-paper.json",
+    FILE,
+}
 QUOTES = "may quote the article; quoted passages remain under the article's terms"
 
 

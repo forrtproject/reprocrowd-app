@@ -2267,6 +2267,45 @@ def sync(pkg: str):
     out(call("POST", f"/packages/{pkg}:sync"))
 
 
+extraction_cli = typer.Typer(help="Export, inspect, and import standalone Extraction packages.", no_args_is_help=True)
+app.add_typer(extraction_cli, name="extraction")
+
+
+@extraction_cli.command("export")
+def extraction_export(
+    pkg: str,
+    no_plan: bool = typer.Option(False, "--no-plan", help="Export targets only without analysis_plan.json"),
+):
+    """Export a standalone Extraction ZIP (no analysis run or report required)."""
+    out(call("PUT", f"/packages/{pkg}/extraction-archive", params={"include_plan": not no_plan}, timeout=None))
+
+
+@extraction_cli.command("inspect")
+def extraction_inspect(zip_path: Path):
+    """Validate and inspect a standalone Extraction ZIP offline."""
+    from . import extraction_archive
+
+    out(extraction_archive.inspect(zip_path.expanduser().resolve()))
+
+
+@extraction_cli.command("import")
+def extraction_import(
+    pkg: str,
+    zip_path: Path,
+    doi: Optional[str] = typer.Option(None, "--doi", help="Upstream extraction package DOI"),
+    url: Optional[str] = typer.Option(None, "--url", help="Upstream extraction package URL"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets in the package"),
+    note: str = typer.Option("", "--note", help="Optional import note"),
+):
+    """Import a standalone Extraction ZIP into a downstream package."""
+    body: dict[str, Any] = {"zip_path": str(zip_path.expanduser().resolve()), "overwrite": overwrite, "note": note}
+    if doi:
+        body["source_doi"] = doi
+    if url:
+        body["source_url"] = url
+    out(call("POST", f"/packages/{pkg}/extraction:import", json=body, timeout=None))
+
+
 def main() -> None:
     app()
 

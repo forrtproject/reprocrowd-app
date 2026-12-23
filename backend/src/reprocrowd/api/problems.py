@@ -132,6 +132,10 @@ CATALOG: dict[str, tuple[int, str]] = {
     "report_missing": (409, "Create the report first"),
     "comparison_missing": (409, "Create a report with a comparison first"),
     "archive_missing": (409, "Create the archive first"),
+    "targets_not_frozen": (409, "Freeze at least one target into results_schema.json before exporting an extraction package"),
+    "targets_exist": (409, "Package already has targets; pass overwrite=true to replace them"),
+    "extraction_archive_invalid": (422, "The extraction archive failed validation"),
+    "extraction_archive_missing": (409, "Create the extraction archive first"),
     # figure crops
     "not_a_figure_target": (422, "Crops are made for figure targets"),
     "no_figure_reference": (422, "The target doesn't reference a figure"),
