@@ -5,6 +5,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import Field, field_validator
 
 from .common import Model
+from .history import HistoryEvent
 
 ProvenanceMode = Literal["pure_ai", "edited_ai", "custom"]
 ProvenanceComponent = Literal["inputs", "extraction", "code", "run", "report"]
@@ -66,3 +67,16 @@ class PackageProvenance(Model):
         if any(part.component != name for name, part in parts.items()):
             raise ValueError("component must match its key")
         return parts
+
+
+class BaselineDiff(Model):
+    baseline_id: str
+    captured_at: datetime
+    added: list[str] = Field(default_factory=list)
+    modified: list[str] = Field(default_factory=list)
+    deleted: list[str] = Field(default_factory=list)
+    input_mismatches: list[str] = Field(default_factory=list)
+    by_component: dict[ProvenanceComponent, list[str]] = Field(default_factory=dict)
+    events_since_baseline: list[HistoryEvent] = Field(default_factory=list)
+    can_restore_baseline: bool = False
+    restore_blockers: list[str] = Field(default_factory=list)

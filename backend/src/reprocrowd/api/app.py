@@ -31,7 +31,7 @@ from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.history import HistoryComponent, HistoryList
 from .. import history, package_provenance
-from ..schemas.package_provenance import PackageProvenance
+from ..schemas.package_provenance import BaselineDiff, PackageProvenance
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
 from .. import attempts, attestations, automation, evidence, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
@@ -166,6 +166,7 @@ def etag(pkg: Package) -> str:
 # decide at their call sites, where the validated options and outcome are known.
 PACKAGE_ROUTE = "/v1/packages/{pkg}"
 KEEPS_PURE_AI = {
+    ("POST", "/provenance:restore-baseline"),
     ("DELETE", ""), ("POST", "/metadata"), ("PUT", "/metadata"), ("PUT", "/paper-sharing"), ("DELETE", "/paper-sharing"),
     ("POST", "/original-code:discover"), ("POST", "/targets:freeze"), ("DELETE", "/jobs/{job}"),
     ("POST", "/automation"), ("POST", "/automation:cancel"), ("DELETE", "/automation"),
@@ -1244,6 +1245,19 @@ def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
 @api.get("/packages/{pkg}/provenance", tags=["packages"], response_model=PackageProvenance, summary="Local workflow attribution and baseline")
 def get_provenance(pkg: Pkg):
     return package_provenance.get(pkg)
+
+
+@api.get("/packages/{pkg}/provenance/diff", tags=["packages"], response_model=BaselineDiff,
+         summary="Compare current files with the pure AI baseline", responses=errors("baseline_missing", "baseline_corrupt"))
+def provenance_diff(pkg: Pkg):
+    return package_provenance.diff_from_baseline(pkg)
+
+
+@api.post("/packages/{pkg}/provenance:restore-baseline", tags=["packages"], response_model=PackageProvenance,
+          summary="Restore tracked products from the pure AI baseline",
+          responses=errors("baseline_missing", "baseline_corrupt", "baseline_inputs_changed", "automation_running", "job_running"))
+def restore_baseline(pkg: Pkg):
+    return package_provenance.restore_baseline(pkg)
 
 
 @api.get("/packages/{pkg}/history", tags=["packages"], response_model=HistoryList, summary="Local package history, oldest first")

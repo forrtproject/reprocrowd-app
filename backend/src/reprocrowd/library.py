@@ -54,7 +54,7 @@ from .schemas.evidence import ExecutionEvidence
 from .schemas.history import HistoryComponent, HistoryList
 from .history import read_events
 from . import package_provenance
-from .schemas.package_provenance import EditReason, PackageProvenance, ProvenanceComponent
+from .schemas.package_provenance import BaselineDiff, EditReason, PackageProvenance, ProvenanceComponent
 from .schemas.exports import ResultsSchema
 from .schemas.interpretation import Interpretation
 from .schemas.jobs import Job, JobEvent
@@ -387,6 +387,16 @@ class PackageHandle:
     def provenance(self) -> PackageProvenance:
         """Local workflow attribution, current differences and baseline availability."""
         return package_provenance.get(self._pkg)
+
+    @_reads
+    def provenance_diff(self) -> BaselineDiff:
+        """File differences and history since the pure AI baseline."""
+        return package_provenance.diff_from_baseline(self._pkg)
+
+    @_changes
+    def restore_pure_ai_baseline(self) -> PackageProvenance:
+        """Restore the captured products, retaining local edit history."""
+        return package_provenance.restore_baseline(self._pkg)
 
     @_reads
     def history(self, component: HistoryComponent | None = None, limit: int | None = None, since_seq: int | None = None) -> HistoryList:

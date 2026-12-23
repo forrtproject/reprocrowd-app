@@ -863,19 +863,63 @@ def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-ca
     typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
 
 
-@app.command("provenance")
+class _ProvenanceGroup(typer.core.TyperGroup):
+    def parse_args(self, ctx, args):
+        # Keep the positional package shorthand without consuming a subcommand as a package ID.
+        if args and args[0] not in self.commands and args[0] != "--help":
+            args = ["show", *args]
+        return super().parse_args(ctx, args)
+
+
+provenance = typer.Typer(cls=_ProvenanceGroup, no_args_is_help=True)
+app.add_typer(provenance, name="provenance")
+
+
+@provenance.callback(invoke_without_command=True)
+def provenance_group():
+    """Inspect or restore workflow attribution. Use `rc provenance PKG [--json]` to show it."""
+
+
+@provenance.command("show")
 def provenance_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="Machine-readable package provenance")):
     """Show workflow attribution and whether the AI baseline can be restored."""
-    data = call("GET", f"/packages/{pkg}/provenance")
+    _show_provenance(call("GET", f"/packages/{pkg}/provenance"), json_)
+
+
+@provenance.command("diff")
+def provenance_diff(pkg: str, json_: bool = typer.Option(False, "--json")):
+    """List file changes since the pure AI baseline."""
+    data = call("GET", f"/packages/{pkg}/provenance/diff")
+    if json_:
+        out(data)
+        return
+    typer.echo(f"Baseline: {data['baseline_id']} ({data['captured_at']})")
+    for key in ("added", "modified", "deleted", "input_mismatches"):
+        for path in data[key]:
+            typer.echo(f"{key:18} {path}")
+    _show_restore_status(data)
+
+
+@provenance.command("restore")
+def provenance_restore(pkg: str, json_: bool = typer.Option(False, "--json")):
+    """Restore baseline files and remove later tracked additions."""
+    _show_provenance(call("POST", f"/packages/{pkg}/provenance:restore-baseline"), json_)
+
+
+def _show_restore_status(data):
+    typer.echo("Can restore baseline: " + ("yes" if data["can_restore_baseline"] else "no"))
+    for blocker in data["restore_blockers"]:
+        typer.echo(f"  {blocker}")
+
+
+def _show_provenance(data, json_):
     if json_:
         out(data)
         return
     typer.echo(f"Mode: {data['mode']}")
     baseline = data.get("baseline")
     typer.echo(f"Baseline: {baseline['id']} ({baseline['captured_at']})" if baseline else "Baseline: none")
-    typer.echo("Can restore baseline: " + ("yes" if data["can_restore_baseline"] else "no"))
-    for blocker in data["restore_blockers"]:
-        typer.echo(f"  {blocker}")
+    _show_restore_status(data)
     typer.echo("COMPONENT     STATUS      CHANGED FILES")
     for name, part in data["components"].items():
         typer.echo(f"{name:13} {part['status']:11} {', '.join(part['changed_files'])}")
