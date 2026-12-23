@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 
 from pydantic import Field, field_validator
 
@@ -18,6 +18,8 @@ Sha256Digest = str
 
 
 _SHA256_RE = r"^sha256:[0-9a-f]{64}$"
+_TARGET_REF_PATTERN = r"^(?:sha256:[0-9a-f]{64}|10\.[0-9]+(?:\.[0-9]+)*/\S+)$"
+TargetRef = Annotated[str, Field(min_length=1, pattern=_TARGET_REF_PATTERN, description="Normalized DOI or sha256:<64 hex> digest")]
 
 
 def _by_kind_schema(schema: dict) -> None:
@@ -56,7 +58,7 @@ class IndexedPackage(Model):
     total: int | None = Field(default=None, ge=0)
     badges: list[Badge] = Field(default_factory=list)
     provenance_mode: Literal["pure_ai", "edited_ai", "custom"] | None = None
-    derived_from: list[str] = Field(default_factory=list, description="upstream DOIs or sha256:... archive hashes")
+    derived_from: list[TargetRef] = Field(default_factory=list, description="upstream DOIs or sha256:... archive hashes")
 
     @field_validator("doi")
     @classmethod
@@ -80,7 +82,7 @@ class LineageEdge(Model):
     from_id: str = Field(min_length=1)
     to_id: str = Field(min_length=1)
     relation: Literal["isDerivedFrom", "earlier_reproduction"]
-    target_identifier: str = Field(min_length=1, description="DOI or archive hash connecting the two packages")
+    target_identifier: TargetRef = Field(description="DOI or archive hash connecting the two packages")
 
     @field_validator("target_identifier")
     @classmethod

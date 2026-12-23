@@ -67,7 +67,11 @@ def _inspect_zip(path: Path) -> tuple[IndexedPackage, str | None]:
     zip_sha = "sha256:" + sha256_file(path)
     with zipfile.ZipFile(path) as z:
         manifest = _read_zip_json(z, MANIFEST)
-        if not isinstance(manifest, dict) or not isinstance(manifest.get("reprocrowd"), dict):
+        if not isinstance(manifest, dict):
+            raise invalid("invalid_archive", f"{path.name} is not a ReproCrowd package archive")
+        if "reprocrowd" not in manifest and isinstance(manifest.get("metareader"), dict):
+            manifest = {**manifest, "reprocrowd": manifest["metareader"]}
+        if not isinstance(manifest.get("reprocrowd"), dict):
             raise invalid("invalid_archive", f"{path.name} is not a ReproCrowd package archive")
         rc = manifest["reprocrowd"]
         pkg_doi = _norm_doi((rc.get("identifiers") or {}).get("doi")) or (
@@ -101,7 +105,7 @@ def _inspect_zip(path: Path) -> tuple[IndexedPackage, str | None]:
                 )
 
             track = rc.get("track")
-            if track not in ("original_code", "recreation"):
+            if track not in ("original_code", "recreation", None):
                 raise invalid("invalid_archive", f"{path.name} has unrecognized ReproCrowd track: {track!r}")
             kind: PackageKind = "original_code" if track == "original_code" else "recreation"
             target_set_sha = rs.get("target_set_sha256") if isinstance(rs.get("target_set_sha256"), str) else None
@@ -291,8 +295,15 @@ def build(
     """Build a deduplicated per-paper publication index across the requested sources."""
     norm_doi = identifiers.doi(doi) if doi else None
     raw_entries: list[IndexedPackage] = []
+    inferred_zip_doi: str | None = None
     if zip_paths:
-        raw_entries.extend(from_zips(zip_paths, doi=norm_doi))
+        for raw in zip_paths:
+            entry, zip_doi = _inspect_zip(Path(raw))
+            if norm_doi and zip_doi != norm_doi:
+                continue
+            if inferred_zip_doi is None and zip_doi:
+                inferred_zip_doi = zip_doi
+            raw_entries.append(entry)
     if include_local and norm_doi:
         raw_entries.extend(from_local(norm_doi, registry=registry))
     if include_zenodo and norm_doi:
@@ -351,7 +362,7 @@ def build(
         if p.verdict_status:
             verdict_counts[p.verdict_status] = verdict_counts.get(p.verdict_status, 0) + 1
 
-    paper_doi = norm_doi or next((p.doi for p in deduped if p.doi), None)
+    paper_doi = norm_doi or inferred_zip_doi or next((p.doi for p in deduped if p.doi), None)
     paper = Paper(doi=paper_doi, identifiers={"doi": paper_doi} if paper_doi else {})
     summary = PaperIndexSummary(
         total_packages=len(deduped),
