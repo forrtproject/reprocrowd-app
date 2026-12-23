@@ -72,6 +72,20 @@ class RunningJob(BaseModel):
     job: Job
 
 
+class RecipeView(BaseModel):
+    name: str
+    task: str
+    description: str
+    default: bool
+    prompt: str
+    schema_name: str
+    schema_text: str
+    adapter_name: str
+    adapter_source: str
+    derived_from: str | None
+    digest: str
+
+
 class TemplateView(BaseModel):
     id: str
     label: str

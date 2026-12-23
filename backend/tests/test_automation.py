@@ -1328,11 +1328,11 @@ def test_version_9_resumes_with_all_searches_on(client, tmp_path):
     assert all(client.get(url + "/automation").json()["options"][name] for name in _SEARCHES)
     post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
-    assert state["status"] == "completed" and state["schema_version"] == "10"
+    assert state["status"] == "completed" and state["schema_version"] == "11"
     assert all(state["options"][name] for name in _SEARCHES)
 
 
-def test_cli_can_switch_off_searches(monkeypatch):
+def test_cli_can_choose_actions_recipe_and_switch_off_searches(monkeypatch):
     from typer.testing import CliRunner
 
     from reprocrowd import cli
@@ -1342,9 +1342,11 @@ def test_cli_can_switch_off_searches(monkeypatch):
     monkeypatch.setattr(cli, "_auto_submit", submit)
     monkeypatch.setattr(cli, "_paper_run", paper)
     for command, run in [(["automation", "start"], submit), (["automation", "resume"], submit), (["paper", "run"], paper)]:
-        result = CliRunner().invoke(cli.app, [*command, "pkg", "--no-link-same-results", "--no-find-step-settings", "--no-find-main-claims"])
+        result = CliRunner().invoke(cli.app, [*command, "pkg", "--actions-recipe", "actions/mossy-lantern",
+                                                      "--no-link-same-results", "--no-find-step-settings", "--no-find-main-claims"])
         assert result.exit_code == 0, result.output
         body = run.call_args.args[1]
+        assert body["actions_recipe"] == "actions/mossy-lantern"
         assert all(body[name] is False for name in _SEARCHES)
 
 

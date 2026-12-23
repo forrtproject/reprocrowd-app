@@ -52,6 +52,19 @@
           "description": "the recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding; null: the default, or the other track's targets whatever their recipe",
           "title": "Targets Recipe"
         },
+        "actions_recipe": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Recreation recipe for a fresh analysis plan. Existing steps are kept.",
+          "title": "Actions Recipe"
+        },
         "select_passages": {
           "default": true,
           "description": "ask a model first which passages the extraction of targets and of actions each need; false: they read the whole document, as they do for a short one",
@@ -392,8 +405,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "10",
-      "default": "10",
+      "const": "11",
+      "default": "11",
       "title": "Schema Version",
       "type": "string"
     },

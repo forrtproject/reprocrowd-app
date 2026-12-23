@@ -51,6 +51,7 @@ class AutomationOptions(BaseModel):
     template: str | None = Field(default=None, description="master-script template for a new script (default targets where R is installed, otherwise python; null when the pass started with an existing script)")
     targets_recipe: str | None = Field(default=None, description="the recipe to extract the targets with, e.g. targets/inland-slate-thistle to group "
                                                                  "values by finding; null: the default, or the other track's targets whatever their recipe")
+    actions_recipe: str | None = Field(default=None, description="Recreation recipe for a fresh analysis plan. Existing steps are kept.")
     select_passages: bool = Field(default=True, description="ask a model first which passages the extraction of targets and of actions each need; "
                                                             "false: they read the whole document, as they do for a short one")
     link_same_results: bool = Field(default=True, description="Recreation: link numbers that report the same result")
@@ -65,7 +66,7 @@ class AutomationOptions(BaseModel):
 
 
 class AutomationState(BaseModel):
-    schema_version: Literal["10"] = "10"
+    schema_version: Literal["11"] = "11"
     revision_jobs: list[str] = Field(default_factory=list, description="Recreation: informed editing jobs launched by this pass, in order")
     installed_packages: dict[str, dict[str, str]] = Field(default_factory=dict, description="R and Python package versions installed by this workflow, including after setup")
     mode: Mode

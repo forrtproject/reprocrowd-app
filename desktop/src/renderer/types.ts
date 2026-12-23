@@ -1016,6 +1016,7 @@ export interface AutomationOptions {
   max_revisions?: number;
   extraction?: string | null;
   template?: string | null;
+  actions_recipe?: string | null;
   targets_recipe?: string | null;
   select_passages?: boolean;
   link_same_results?: boolean;
@@ -1028,7 +1029,7 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "10";
+  schema_version: "11";
   revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;

@@ -313,13 +313,16 @@ def test_a_full_pass_uses_the_chosen_recipe_and_says_when_it_kept_other_targets(
     url = f"/v1/packages/{pid}"
     post(client, url, expect=400, action="start", targets_recipe="targets/no-such-recipe")
     assert client.get(url + "/automation").json() is None
-    post(client, url, action="start", mode="full", targets_recipe=NESTED)  # targets and actions at the same time
+    post(client, url, expect=400, action="start", actions_recipe=NESTED)
+    chosen = "actions/mossy-lantern"
+    post(client, url, action="start", mode="full", targets_recipe=NESTED, actions_recipe=chosen)  # targets and actions at the same time
     state = settle(client, url)
     assert state["problem"]["code"] == "execution_consent_required" and target_runs(client, pid) == [(NESTED, False)]
-    assert client.get(url + "/actions/runs").json()[0]["call"]["recipe"]["name"] == recipes.DEFAULTS["actions"]
+    assert client.get(url + "/actions/runs").json()[0]["call"]["recipe"]["name"] == chosen
     post(client, url, action="resume")  # the choice is kept, and its own targets need no warning
     state = settle(client, url)
     assert state["problem"]["code"] == "execution_consent_required" and state["options"]["targets_recipe"] == NESTED
+    assert state["options"]["actions_recipe"] == chosen
     assert not any("kept the existing targets" in w for w in state["warnings"])
 
     assert client.delete(url + "/automation").status_code == 204
@@ -327,6 +330,16 @@ def test_a_full_pass_uses_the_chosen_recipe_and_says_when_it_kept_other_targets(
     state = settle(client, url)
     assert f"kept the existing targets; recipe {FLAT} applies only to a package without targets" in state["warnings"]
     assert target_runs(client, pid) == [(NESTED, False)]
+
+
+def test_a_full_pass_without_actions_recipe_uses_the_default_recipe(client, tmp_path):
+    _, pid = both_tracks(client, tmp_path)
+    url = f"/v1/packages/{pid}"
+    post(client, url, action="start", mode="full")
+    state = settle(client, url)
+    assert state["problem"]["code"] == "execution_consent_required"
+    assert state["options"]["actions_recipe"] is None
+    assert client.get(url + "/actions/runs").json()[0]["call"]["recipe"]["name"] == recipes.DEFAULTS["actions"]
 
 
 def test_cross_track_target_reuse_returns_false_when_copy_would_be_incomplete(client, tmp_path):
@@ -462,3 +475,14 @@ def test_cli_paper_run_handles_keyboard_interrupt_promptly(monkeypatch, capsys):
     assert stop_events and all(ev.is_set() for ev in stop_events)
     err = capsys.readouterr().err
     assert "detached; workflows keep running in the service" in err and "p-a" in err and "p-b" in err
+
+
+def test_actions_recipe_survives_target_review(client, tmp_path):
+    _, pid = both_tracks(client, tmp_path)
+    url = f"/v1/packages/{pid}"
+    chosen = "actions/foggy-linen-hare"
+    post(client, url, action="start", mode="review_targets", actions_recipe=chosen)
+    assert settle(client, url)["problem"]["code"] == "targets_review"
+    post(client, url, action="resume")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    assert client.get(url + "/actions/runs").json()[0]["call"]["recipe"]["name"] == chosen

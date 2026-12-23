@@ -56,11 +56,15 @@ class Recipe:
         """The answer format as the prompt shows it."""
         return json.dumps(json_schema(self.schema), indent=1)
 
+    @property
+    def adapter_source(self) -> str:
+        return _source(self.adapter)
+
     def digest(self) -> str:
         """Hash of the prompt, the answer format as sent (its wording is part of the prompt) and the adapter's source file. Code
         that every recipe's items go through afterwards, such as their validation, isn't covered."""
         parts = {"prompt": self.prompt, "schema": self.schema_text,
-                 "adapter": {"function": self.adapter.__name__, "source": _source(self.adapter)}}
+                 "adapter": {"function": self.adapter.__name__, "source": self.adapter_source}}
         return "sha256:" + hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
     def use(self, prompt: str | None = None) -> RecipeUse:
@@ -81,31 +85,51 @@ def _prompt(name: str) -> str:
 
 
 _ALL = (
-    Recipe("targets", "linen-lantern", "flat list, one call", _prompt("targets-flat"), "target-llm-output", flat_targets.convert),
-    Recipe("targets", "coastal-island", "nested: findings as bundles holding their numbers, tables and figures apart; one call",
-           _prompt("targets-nested"), "target-nested-llm-output", nested_targets.convert, derived_from="targets/linen-lantern"),
+    Recipe("targets", "linen-lantern",
+        "Lists each result separately, even when several numbers describe the same finding. The model reads all "
+        "selected passages together and transcribes table rows.",
+        _prompt("targets-flat"), "target-llm-output", flat_targets.convert),
+    Recipe("targets", "coastal-island",
+        "Groups related results, such as an estimate and its confidence interval, under one finding. The model reads "
+        "all selected passages together and transcribes table rows.",
+        _prompt("targets-nested"), "target-nested-llm-output", nested_targets.convert, derived_from="targets/linen-lantern"),
     Recipe("targets", "windy-russet-thicket",
-           "flat list, cache-friendly document prefix, deterministic table rows from the parsed document, parallel section chunking on large papers",
-           _prompt("targets-compact"), "target-llm-output", compact_targets.convert, derived_from="targets/linen-lantern"),
+        "Lists each result separately and copies table rows directly from the parsed paper. Long selections can be "
+        "split into sections that the model reads in parallel.",
+        _prompt("targets-compact"), "target-llm-output", compact_targets.convert, derived_from="targets/linen-lantern"),
     Recipe("targets", "inland-slate-thistle",
-           "nested: findings as bundles holding their numbers, tables and figures apart; cache-friendly document prefix, deterministic table "
-           "rows from the parsed document, parallel section chunking on large papers",
-           _prompt("targets-inland-slate-thistle"), "target-nested-compact-llm-output", compact_nested_targets.convert,
+        "Groups related results by finding and copies table rows directly from the parsed paper. On long selections, "
+        "the model may read sections separately, so a finding can appear in more than one group.",
+        _prompt("targets-inland-slate-thistle"), "target-nested-compact-llm-output", compact_nested_targets.convert,
            derived_from="targets/windy-russet-thicket"),
-    Recipe("passages", "inland-amber-ember", "what the target and action extractions can each do without, with a reason; tables by caption; one call",
-           _prompt("passages-inland-amber-ember"), "passage-selection-llm-output", passage_selection.convert),
-    Recipe("same-results", "autumn-linen-cavern", "groups of numbers with the same meaning; every value is hidden from the model; one call",
-           _prompt("same-results-autumn-linen-cavern"), "same-results-llm-output", same_results.convert),
-    Recipe("main-claims", "wooded-velvet-meadow", "the paper's main claims as sentences, each with the estimates that directly support it; one call",
-           _prompt("main-claims-wooded-velvet-meadow"), "main-claims-llm-output", main_claims.convert),
-    Recipe("step-settings", "inland-jade-dune", "the decisions in each analysis step and whether the paper settles them; results are hidden from the model; one call",
-           _prompt("step-settings-inland-jade-dune"), "step-settings-llm-output", step_settings.convert),
-    Recipe("actions", "mossy-lantern", "ordered list of steps, one call", _prompt("actions-mossy-lantern"), "action-llm-output", flat_actions.convert),
-    Recipe("actions", "foggy-linen-hare", "rebuild preparation from the least processed data, one call",
-           _prompt("actions"), "action-llm-output", flat_actions.convert, derived_from="actions/mossy-lantern"),
+    Recipe("passages", "inland-amber-ember",
+        "Suggests which passages to skip when extracting results and which to skip when planning the analysis. It "
+        "gives a reason for each omission and uses captions to judge tables.",
+        _prompt("passages-inland-amber-ember"), "passage-selection-llm-output", passage_selection.convert),
+    Recipe("same-results", "autumn-linen-cavern",
+        "Finds numbers that report the same result in different places, such as the text and a table. The model sees "
+        "the context with the values hidden, so it can link results even when rounding differs.",
+        _prompt("same-results-autumn-linen-cavern"), "same-results-llm-output", same_results.convert),
+    Recipe("main-claims", "wooded-velvet-meadow",
+        "Summarizes the paper’s main claims and links each one to the estimates that directly support it. Use these "
+        "links to decide which results to check.",
+        _prompt("main-claims-wooded-velvet-meadow"), "main-claims-llm-output", main_claims.convert),
+    Recipe("step-settings", "inland-jade-dune",
+        "Identifies choices that could change each step’s results, such as how to calculate a confidence interval. "
+        "With results hidden, the model checks how clearly the paper specifies each choice.",
+        _prompt("step-settings-inland-jade-dune"), "step-settings-llm-output", step_settings.convert),
+    Recipe("actions", "mossy-lantern",
+        "Turns the reported methods into a sequence of preparation and analysis steps, following the paper’s order "
+        "where possible. It leaves the choice of starting dataset open.",
+        _prompt("actions-mossy-lantern"), "action-llm-output", flat_actions.convert),
+    Recipe("actions", "foggy-linen-hare",
+        "Plans how to rebuild the analysis from the least processed data available, including exclusions, joins and "
+        "scoring. The model can see the numbers in selected tables.",
+        _prompt("actions"), "action-llm-output", flat_actions.convert, derived_from="actions/mossy-lantern"),
     Recipe("actions", "starry-copper-plover",
-           "rebuild preparation from the least processed data, cache-friendly document prefix, omits numeric table grids, one call",
-           _prompt("actions-compact"), "action-llm-output", compact_actions.convert, derived_from="actions/foggy-linen-hare"),
+        "Plans how to rebuild the analysis from the least processed data available, including exclusions, joins and "
+        "scoring. The model sees table captions and skips grids of numeric cells.",
+        _prompt("actions-compact"), "action-llm-output", compact_actions.convert, derived_from="actions/foggy-linen-hare"),
 )
 RECIPES: dict[str, Recipe] = {r.name: r for r in _ALL}
 DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/starry-copper-plover",

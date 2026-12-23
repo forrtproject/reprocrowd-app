@@ -3,6 +3,7 @@
 // this card starts it, shows its progress, takes the person to the step where they can act, and resumes it. Consent to
 // run the analysis is asked for each start or resume and never stored. (The problem's `hint` names rc commands, for the
 // CLI; here the step button stands in for it.)
+import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, cliModel, host, pkg } from "../api";
 import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, BaselineDiff, FailureHint, PackageProvenance, ProvenanceComponent, ProvenanceMode, ScriptState, TemplateView } from "../types";
 import { choose, esc, showError } from "../util";
@@ -76,13 +77,11 @@ const STATUS: Record<AutomationState["status"], [string, string]> = {
   failed: ["failed", "warn-badge"], cancelled: ["cancelled", ""], interrupted: ["interrupted", "warn-badge"],
 };
 
-/** The recipes a pass can extract the targets with; "" makes no choice: the other track's targets, else the backend's default. */
-const TARGETS_RECIPES: [string, string][] = [["", "Automatic"], ["targets/windy-russet-thicket", "One by one"], ["targets/inland-slate-thistle", "Grouped by finding (new)"]];
-
 export class AutomationPanel {
   state: AutomationState | null = null;
   private mode: AutomationMode = "full";
   private maxRevisions = 2;
+  private actionsRecipe = "";
   private targetsRecipe = "";
   private selectPassages = true;
   private searchesOpen = false;
@@ -114,7 +113,15 @@ export class AutomationPanel {
     return this.busy || this.running;
   }
 
+  private recipes: Recipe[] = [];
+
   async load() {
+    this.recipes = await loadRecipes().catch((e) => {
+      showError("Loading recipes", e);
+      return [];
+    });
+    if (!this.recipes.some((r) => r.task === "targets" && r.name === this.targetsRecipe)) this.targetsRecipe = "";
+    if (!this.recipes.some((r) => r.task === "actions" && r.name === this.actionsRecipe)) this.actionsRecipe = "";
     this.state = await pkg.get<AutomationState | null>("/automation");
     await this.loadProvenance();
     if (this.w.originalCode) return;
@@ -209,6 +216,7 @@ export class AutomationPanel {
     return {
       action, ...(action === "start" ? {
         mode: this.mode, template: (!this.scriptTemplate && this.template) || undefined, targets_recipe: this.targetsRecipe || null,
+        ...(!this.w.originalCode && this.actionsRecipe ? { actions_recipe: this.actionsRecipe } : {}),
         select_passages: this.selectPassages, link_same_results: this.linkSameResults, find_step_settings: this.findStepSettings,
         find_main_claims: this.findMainClaims, compare_figures: this.compareFigures,
       } : {}), allow_execution: allow,
@@ -343,9 +351,10 @@ export class AutomationPanel {
           ? "Extracts and freezes targets, sets up the authors' code, checks mappings against actual outputs and retries failed steps before writing the report. AI repairs and translations can run without human review."
           : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report. The agent can fix failed or incomplete runs once before seeing any comparison.")}
         ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
-        <label>Targets <select id="auto-targets-recipe" ${off} aria-describedby="auto-targets-recipe-help">${TARGETS_RECIPES.map(([name, label]) =>
-          `<option value="${esc(name)}" ${this.targetsRecipe === name ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
-        <p id="auto-targets-recipe-help" class="hint">Automatic reuses the targets of this paper's other workflow, or extracts them one by one if it has none. Grouped by finding also records which values belong together, such as an estimate with its interval and p-value. Each value is still checked on its own. Targets already in this package are kept.</p>
+        ${recipePicker(this.recipes, "targets", this.targetsRecipe, true, off)}
+        <p class="hint">Automatic reuses the other workflow’s targets when available. Choosing a recipe limits reuse to targets made with that recipe. Each value is checked separately.</p>
+        ${original ? "" : recipePicker(this.recipes, "actions", this.actionsRecipe, false, off)}
+        <p class="hint">This package keeps its existing targets${original ? "" : " and analysis steps"}.</p>
         <label class="inline"><input id="auto-passages" type="checkbox" ${this.selectPassages ? "checked" : ""} ${off} aria-describedby="auto-passages-help" /> Select passages first</label>
         <p id="auto-passages-help" class="hint">For a long paper, one extra model call picks what the extraction of targets${original ? "" : " and of actions"} needs to read. Passages left out that print numbers are checked for missed results afterwards. The details of each LLM run show what was left out and why.</p>
         <details id="auto-searches" ${this.searchesOpen ? "open" : ""}>
@@ -370,8 +379,8 @@ export class AutomationPanel {
 
   bind(body: HTMLElement) {
     body.querySelectorAll<HTMLInputElement>('input[name="auto-mode"]').forEach((r) => r.addEventListener("change", () => (this.mode = r.value as AutomationMode)));
-    const recipe = body.querySelector<HTMLSelectElement>("#auto-targets-recipe");
-    recipe?.addEventListener("change", () => (this.targetsRecipe = recipe.value));
+    bindRecipe(body, this.recipes, "targets", (name) => this.targetsRecipe = name);
+    bindRecipe(body, this.recipes, "actions", (name) => this.actionsRecipe = name);
     const select = body.querySelector<HTMLInputElement>("#auto-passages");
     select?.addEventListener("change", () => (this.selectPassages = select.checked));
     const searches = body.querySelector<HTMLDetailsElement>("#auto-searches");

@@ -135,6 +135,7 @@ def status(pkg: Package) -> AutomationState | None:
 def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
     """Claim the package for one pass and start it in a thread. Atomic: a second submit while one runs, in this process or
     another, is refused."""
+    recipes.get(req.actions_recipe, "actions")
     recipes.get(req.targets_recipe, "targets")  # an unknown recipe is refused now, not after the pass has started
     # Match cancel(): provenance initialization re-enters the package lock.
     with pkg.locked(), _lock:
@@ -481,10 +482,10 @@ class _Pass:
         """Extract with an LLM only in a package that never had any: a retry, or a set someone emptied or disabled, is kept."""
         cur = Curation(self.pkg, kind)
         fresh = self._is_fresh(cur)
+        recipe = self.state.options.targets_recipe if kind == "targets" else self.state.options.actions_recipe
         if fresh:
             source = self.extraction(kind)
             self.stage(kind)
-            recipe = self.state.options.targets_recipe if kind == "targets" else None
             reused = kind == "targets" and papers.copy_matching_targets(self.pkg, source, recipe=recipe)
             if not reused:
                 with self.phase_lock:
@@ -494,9 +495,9 @@ class _Pass:
                     cur._save_run(result, source, result.scope, sha256, self.cancelled)
                     self.state.warnings.extend(warnings)
             self.check_cancel()
-        elif kind == "targets":
-            if (recipe := self.state.options.targets_recipe) and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
-                self.state.warnings.append(f"kept the existing targets; recipe {recipe} applies only to a package without targets")
+        else:
+            if recipe and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
+                self.state.warnings.append(f"kept the existing {kind}; recipe {recipe} applies only to a package without {kind}")
         if kind == "actions":
             # Hold the package lock across reading effective items, checking copied wording, and
             # completing any pending link so a concurrent edit cannot slip in between scan and link.
@@ -549,7 +550,8 @@ class _Pass:
             return passages.read(cur_t, source, chosen, profile=opts.llm_profile, model=opts.llm_model, cancel=cancel, recipe=opts.targets_recipe)
 
         def run_actions():
-            return passages.read(cur_a, source, chosen, profile=opts.llm_profile, model=opts.llm_model, cancel=cancel, context=action_ctx)
+            return passages.read(cur_a, source, chosen, profile=opts.llm_profile, model=opts.llm_model, cancel=cancel, context=action_ctx,
+                                 recipe=opts.actions_recipe)
 
         def keep_targets(res) -> list:
             cur_t._save_run(res[0], source, res[0].scope, res[1], self.cancelled)

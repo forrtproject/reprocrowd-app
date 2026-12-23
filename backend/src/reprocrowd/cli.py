@@ -1291,11 +1291,12 @@ def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
     _auto_report(_auto_drive(pkg, body))
 
 
-def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, targets_recipe,
+def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, targets_recipe, actions_recipe,
                llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures) -> dict:
     return {"action": action, "mode": mode, "allow_execution": allow_execution, "extraction": extraction, "template": template,
-            "targets_recipe": targets_recipe, "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model, "max_revisions": max_revisions,
+            "targets_recipe": targets_recipe, "actions_recipe": actions_recipe,
+            "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model, "max_revisions": max_revisions,
             "select_passages": select_passages, "link_same_results": link_same_results, "find_step_settings": find_step_settings,
             "find_main_claims": find_main_claims, "compare_figures": compare_figures}
 
@@ -1324,6 +1325,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
                      extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
                      template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP),
                      targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
+                     actions_recipe: Optional[str] = typer.Option(None, help="Recreation recipe for a new analysis plan. Existing steps are kept."),
                      max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                      select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
                      link_same_results: Optional[bool] = typer.Option(None, "--link-same-results/--no-link-same-results", help=_SAME_RESULTS_HELP),
@@ -1335,7 +1337,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
     """Start the automated workflow on a package that has its paper (parsed) and inputs."""
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe,
+    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, actions_recipe,
                       llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                       select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures)
     _auto_submit(pkg, body, follow_)
@@ -1345,6 +1347,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
 def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                       extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
                       targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
+                      actions_recipe: Optional[str] = typer.Option(None, help="Recreation recipe for a new analysis plan. Existing steps are kept."),
                       max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                       select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
                       link_same_results: Optional[bool] = typer.Option(None, "--link-same-results/--no-link-same-results", help=_SAME_RESULTS_HELP),
@@ -1354,7 +1357,7 @@ def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--a
                       agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                       follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
-    body = _auto_body("resume", None, allow_execution, extraction, template, targets_recipe,
+    body = _auto_body("resume", None, allow_execution, extraction, template, targets_recipe, actions_recipe,
                       llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                       select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures)
     _auto_submit(pkg, body, follow_)
@@ -1653,6 +1656,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
               extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
               targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
+              actions_recipe: Optional[str] = typer.Option(None, help="Recreation recipe for a new analysis plan. Existing steps are kept."),
               max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
               select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
               link_same_results: Optional[bool] = typer.Option(None, "--link-same-results/--no-link-same-results", help=_SAME_RESULTS_HELP),
@@ -1670,7 +1674,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
         raise typer.BadParameter(CHECK_HELP)
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe,
+    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, actions_recipe,
                       llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                       select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures)
     tracks = (only,) if only else None
