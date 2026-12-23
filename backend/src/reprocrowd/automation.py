@@ -395,26 +395,29 @@ class _Pass:
                 detail = f"All {kind} are disabled or deleted; the automated workflow doesn't extract them again over your choices."
             raise _pause(f"{kind}_empty", detail, place=kind, hint=f"Add or enable {kind} (rc {kind[:-1]} add / rc {kind[:-1]} edit), then resume.",
                          rejected=rejected, fresh=fresh)
-        if kind == "targets":
+        if kind == "targets" and self.state.track == "original_code":
             paper_export.require_workflow_text(self.pkg, targets=items, bundles=curation.active_bundles(self.pkg, items))
-        else:
+        elif kind == "actions":
             paper_export.require_workflow_text(self.pkg, actions=items)
         return items
 
-    def same_results(self, *, catch_up: bool = False) -> None:
+    def same_results(self, targets: list[Target], *, catch_up: bool = False) -> None:
         """Link the numbers that report the same result, so that the plan and the code compute it once. The workflow goes on without
         links if that fails. ``catch_up``: only if the targets as they are now were never searched, such as after a stop during the search or
         an edit in the review, and there is no script yet: new links would change the plan it was written for."""
         if not self.state.options.link_same_results or (catch_up and scripts.current_template(self.pkg) is not None):
+            paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
             return
         try:
             if catch_up:
                 found = same_results.load(self.pkg)
                 if found.search is not None and not found.stale:
+                    paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
                     return
-            same_results.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
+            same_results.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled,
+                              workflow_preflight=True)
         except ApiError as e:
-            if e.code == "llm_call_cancelled":
+            if e.code in ("llm_call_cancelled", "verbatim_overlap", "paper_scan_failed"):
                 raise
             if e.code != "nothing_to_link":
                 self.state.warnings.append(f"The numbers that report the same result were not linked: {e.message}")
@@ -498,7 +501,10 @@ class _Pass:
                 self.state.warnings.append(f"kept the existing targets; recipe {recipe} applies only to a package without targets")
         items = self._require_items(cur, kind, fresh=fresh)
         if kind == "targets" and self.state.track != "original_code":
-            self.same_results(catch_up=not fresh)
+            self.same_results(items, catch_up=not fresh)
+        if kind == "actions":
+            cur.finish_pending_action_links(profile=self.state.options.llm_profile, model=self.state.options.llm_model,
+                                            cancel=self.cancelled)
         return items
 
     def targets_and_actions_concurrent(self) -> None:
@@ -508,8 +514,8 @@ class _Pass:
         self.stage("targets")
         if papers.copy_matching_targets(self.pkg, source, recipe=self.state.options.targets_recipe):
             self.check_cancel()
-            self._require_items(cur_t, "targets", fresh=True)
-            self.same_results()
+            targets = self._require_items(cur_t, "targets", fresh=True)
+            self.same_results(targets)
             self.stage("review")
             self.review()
             self.items("actions")
@@ -541,7 +547,7 @@ class _Pass:
             self.state.warnings.extend(res[2])
             self.check_cancel()
             targets = self._require_items(cur_t, "targets", fresh=True)
-            self.same_results()  # needs only the targets, so it runs beside the actions; also if those fail: these targets are kept
+            self.same_results(targets)  # needs only the targets, so it runs beside the actions; also if those fail: these targets are kept
             return targets
 
         with self.phase_lock:
@@ -585,7 +591,7 @@ class _Pass:
                 )
             except ApiError as exc:
                 if exc.code == "verbatim_overlap":
-                    cur_a._save_run(a_res[0], source, a_res[0].scope, a_res[1], self.cancelled)
+                    cur_a._save_run(a_res[0], source, a_res[0].scope, a_res[1], self.cancelled, pending_link=True)
                 raise
             cur_a._save_run(linked, source, linked.scope, a_res[1], self.cancelled)
         self.check_cancel()

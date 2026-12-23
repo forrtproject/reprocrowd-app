@@ -188,11 +188,53 @@ class Curation:
 
     def verbatim_findings(self) -> list[paper_export.VerbatimFinding]:
         with self.pkg.locked():
+            return self._verbatim_for(self.load())
+
+    def _verbatim_for(self, f) -> list[paper_export.VerbatimFinding]:
+        items = [item for item, _ in self._effective_of(f, include_disabled=True)]
+        if self.spec.kind == "targets":
+            return paper_export.workflow_text_findings(self.pkg, targets=items, bundles=f.bundles)
+        return paper_export.workflow_text_findings(self.pkg, actions=items)
+
+    def edit_bundle(self, bid: str, values: dict[str, str | None]) -> TargetBundle:
+        with self.pkg.locked():
             f = self.load()
-            items = [item for item, _ in self._effective_of(f, include_disabled=True)]
-            if self.spec.kind == "targets":
-                return paper_export.workflow_text_findings(self.pkg, targets=items, bundles=f.bundles)
-            return paper_export.workflow_text_findings(self.pkg, actions=items)
+            for idx, bundle in enumerate(f.bundles):
+                if bundle.id == bid:
+                    updated = TargetBundle.model_validate(bundle.model_dump() | values)
+                    f.bundles[idx] = updated
+                    self._save(f)
+                    return updated
+        raise not_found("target bundle", bid)
+
+    def finish_pending_action_links(self, *, profile: str | None, model: str | None, cancel: Event) -> None:
+        """Complete the links of a concurrent extraction that was paused for a wording edit."""
+        with self.pkg.locked():
+            saved = self.load()
+            targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
+            for run in saved.llm_runs:
+                if run.disabled or not run.request.get("pending_link"):
+                    continue
+                source = run.request["extraction"]
+                actions = [Action.model_validate(entry.base.model_dump() | (entry.edit or {}))
+                           for entry in run.entries if not entry.disabled]
+                candidates = []
+                for action in actions:
+                    item = ActionLlmItem.model_construct(key=action.id, kind=action.kind, summary=action.summary,
+                                                         refs=[ref.id for ref in action.refs if ref.extraction == source], produces=action.produces)
+                    candidates.append(extract.Candidate({}, item))
+                recipe = self.recipe(run.call.recipe.name if run.call.recipe else None)
+                pending = extract.Extracted(recipe=recipe, call=run.call, answer=None, candidates=candidates)
+                result = link_actions_to_targets(self.pkg, source, pending, targets, profile=profile, model=model, cancel=cancel)
+                if cancel.is_set():
+                    raise conflict("llm_call_cancelled", "The action linking call was cancelled.")
+                links = {candidate.item.key: candidate.item.produces for candidate in result.candidates}
+                for entry in run.entries:
+                    if entry.base.id in links and "produces" not in (entry.edit or {}):
+                        entry.base.produces = links[entry.base.id]
+                del run.request["pending_link"]
+                with history.actor_context("model", llm_call_id=run.call.id):
+                    self._save(saved)
 
     def _all_ids(self, f) -> set[str]:
         return {i.id for i in f.manual} | {e.base.id for r in f.llm_runs for e in r.entries}
@@ -455,11 +497,10 @@ class Curation:
         the name of a registered recipe for these items; default the default."""
         result, source_hash = self.extract_only(extraction, scope, instructions=instructions, prompt=prompt, profile=profile,
                                                 model=model, cancel=cancel, recipe=recipe)
-        with self.pkg.locked():
-            run = self._save_run(result, extraction, result.scope, source_hash, cancel)
-            return GeneratedRun[self.spec.item](**run.model_dump(), verbatim_findings=self.verbatim_findings())
+        return self._save_run(result, extraction, result.scope, source_hash, cancel, check=True)
 
-    def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None) -> LlmRun:
+    def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None,
+                  *, check: bool = False, pending_link: bool = False) -> LlmRun:
         """The items of ``result`` that the package accepts, with IDs, and the rest as rejected, saved as a new run. Its bundles are
         added to the file's, with IDs too; a bundle in which (and below which) no item was accepted is rejected.
         When parallel section chunking produced multiple chunks, each chunk is recorded as its own LlmRun with its exact scope and call
@@ -485,6 +526,8 @@ class Curation:
             saved_runs: list[LlmRun] = []
             for part in parts:
                 request = {"extraction": extraction, "scope": {"sections": part.scope.sections, "items": part.scope.items}}
+                if pending_link:
+                    request["pending_link"] = True
                 if part.shown is not None:
                     request["shown"] = part.shown.record()
                 key_to_id: dict[str, str] = {}
@@ -529,11 +572,14 @@ class Curation:
                 if self.spec.kind == "actions":
                     existing_actions.extend(e.base for e in entries)
                 saved_runs.append(run)
-            with history.actor_context("model", llm_call_id=saved_runs[0].call.id):
+            first = saved_runs[0]
+            if check:
+                first = GeneratedRun[self.spec.item](**first.model_dump(), verbatim_findings=self._verbatim_for(f))
+            with history.actor_context("model", llm_call_id=first.call.id):
                 self._save(f)
                 for extra in saved_runs[1:]:
                     history.note(self.pkg, self.spec.kind + "_chunk", "extraction", llm_call_id=extra.call.id)
-            return saved_runs[0]
+            return first
 
     def _new_bundles(self, f, found: list[extract.Candidate], extraction: str, run_id: str) -> dict[str, TargetBundle]:
         """The accepted bundles of an answer, by their key in it, with the next free IDs."""

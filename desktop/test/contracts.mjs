@@ -277,6 +277,10 @@ const { parseTableRows, parseOptions, shownHtml, verbatimNotice } = await load('
 assert.equal(verbatimNotice([]), "");
 assert.match(verbatimNotice([{item: "T001", field: "description", location: "Target T001 description", normalized_span: [0, 60]}]),
   /Copied wording needs review.*Target T001 description/s);
+const bundleNotice = verbatimNotice([{item: 'B001" onclick="bad', field: "method", location: "Bundle B001 <em>method</em>", normalized_span: [0, 60]}]);
+assert.match(bundleNotice, /Bundle B001 &lt;em&gt;method&lt;\/em&gt;/);
+assert.match(bundleNotice, /data-edit-bundle="B001&quot; onclick=&quot;bad"/);
+assert.doesNotMatch(bundleNotice, /<em>|onclick="bad/);
 // A run says what its call was shown and what was left out why; runs from before this was recorded say nothing.
 assert.equal(shownHtml(undefined), '');
 const shown = { selected_by: 'selection', passages: ['sec1.p1.s1', 'tab1'], characters: 1200, table_cells: false, sha256: 'sha256:0', chunk: { number: 1, of: 2 },

@@ -930,6 +930,12 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
 
 
 curation_routes("targets", curation.TargetFields, M.TargetView, M.TargetPatch, M.BlindedTargetView)
+
+
+@api.patch("/packages/{pkg}/target-bundles/{bid}", tags=["targets"], response_model=curation.TargetBundle,
+           summary="Edit the wording of a finding", responses=errors("not_found", "request_invalid"))
+def edit_target_bundle(pkg: Pkg, bid: str, body: M.BundleWordingPatch):
+    return curation.Curation(pkg, "targets").edit_bundle(bid, body.model_dump(exclude_unset=True))
 curation_routes("actions", curation.ActionFields, M.ActionView, M.ActionPatch)
 
 

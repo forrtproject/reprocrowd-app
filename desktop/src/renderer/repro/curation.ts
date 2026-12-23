@@ -299,6 +299,10 @@ export class CurationStep implements Step {
       ${view === "reader" ? `<div class="al-host"></div>` : `<table class="tbl-list rp-items"><thead><tr><th>Use</th><th>ID</th>${this.head().map((h) => `<th>${h}</th>`).join("")}<th></th></tr></thead>
         <tbody>${tbody || `<tr><td colspan="${ncol}" class="muted">No ${NOUN[this.kind]}s yet. Generate them with the LLM or add them by hand.</td></tr>`}</tbody></table>`}
     </div>`;
+    body.querySelector("[data-curation-verbatim]")!.addEventListener("click", (event) => {
+      const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-edit-bundle]");
+      if (button) this.editBundle(button.dataset.editBundle!);
+    });
     body.querySelector("#rp-add")!.addEventListener("click", () => this.addDialog());
     body.querySelector("#rp-llm")!.addEventListener("click", () => this.generateDialog());
     const same = body.querySelector<HTMLDetailsElement>(".same-results:not(.main-claims)");
@@ -979,6 +983,24 @@ export class CurationStep implements Step {
     });
   }
 
+  private editBundle(id: string) {
+    const bundle = (this.file as TargetsFile).bundles.find((b) => b.id === id);
+    if (!bundle) return;
+    const fields = ["description", "kind", "measure", "method"] as const;
+    const dialog = modal("", `<form method="dialog"><h3>Edit finding ${esc(id)}</h3>
+      ${fields.map((field) => `<label>${field[0].toUpperCase() + field.slice(1)}
+        <textarea name="${field}" rows="2" ${field === "description" ? "required" : ""}>${esc(bundle[field] ?? "")}</textarea>
+      </label>`).join("")}
+      <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save</button></menu></form>`);
+    const form = dialog.querySelector("form")!;
+    form.addEventListener("submit", (event) => {
+      if ((event.submitter as HTMLButtonElement | null)?.value !== "ok") return;
+      const values = new FormData(form);
+      const patch = Object.fromEntries(fields.map((field) => [field, String(values.get(field)).trim() || null]));
+      void this.w.busy("edit", `Editing finding ${id}`, () => pkg.patch(`/target-bundles/${encodeURIComponent(id)}`, patch));
+    });
+  }
+
   private async generateDialog(marked?: { sections: string[]; items: string[] }) {
     const isT = this.kind === "targets";
     const st = this.state;
@@ -1089,7 +1111,7 @@ export function verbatimNotice(findings: VerbatimFinding[]): string {
   if (!findings.length) return "";
   return `<details class="warn" open><summary>Copied wording needs review</summary>
     <p>Paraphrase these fields before continuing to a step that uses them.</p>
-    <ul>${findings.map((f) => `<li>${esc(f.location)}</li>`).join("")}</ul></details>`;
+    <ul>${findings.map((f) => `<li>${esc(f.location)}${f.location.startsWith("Bundle ") ? ` <button type="button" data-edit-bundle="${esc(f.item)}">Edit finding</button>` : ""}</li>`).join("")}</ul></details>`;
 }
 
 function rejectedHtml(run: LlmRun<Item>) {

@@ -531,6 +531,11 @@ def no_value(problems: list[dict[str, list[str]]]) -> list[str]:
 def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revision_jobs: list[str] | None = None) -> Job:
     if pkg.load().reprocrowd.track == "original_code":
         return start_original_code(pkg, runs=runs, allow_unconfined=allow_unconfined)
+    with pkg.locked():
+        return _start_recreation(pkg, runs, revision_jobs)
+
+
+def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) -> Job:
     tpl = current_template(pkg)
     if tpl is None:
         raise conflict("script_missing", "create the master script first (PUT …/script)")

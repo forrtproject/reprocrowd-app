@@ -22,7 +22,7 @@ from typing import Any
 from pydantic import Field, ValidationError
 
 from . import data_preview, llm, paper_export, recipes, recreation, versions
-from .blinding import BlindView
+from .blinding import BlindView, _output_targets
 from .curation import Curation, canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from . import history
@@ -288,7 +288,8 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
         if not actions:
             raise conflict("no_steps", "There are no analysis steps yet. Extract or add them first.")
         digests = {i: _digest(a) for i, a in actions.items()}
-        paper_export.require_workflow_text(pkg, targets=(t for t, _ in Curation(pkg, "targets").effective()), actions=actions.values())
+        paper_export.require_workflow_text(pkg, targets=_output_targets(pkg), actions=actions.values(),
+                                           inputs=(r for r in pkg.load().by_kind("input") if recreation.selected(pkg, r)))
         reading, paper = Reading(pkg), _paper(pkg)
         prompt = reading.prompt(recipe, f.reviewed)
     # Recorded as a call for actions, whose recipe says what it was: a task of its own would make every existing package read-only.

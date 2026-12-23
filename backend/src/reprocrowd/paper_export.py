@@ -268,7 +268,8 @@ def workflow_text_findings(pkg: Package, *, targets: Iterable[Target] = (),
     for a in actions:
         aid = a.key if isinstance(a, ActionLlmItem) else a.id
         fields.extend(((aid, "summary", "Action", a.summary), (aid, "note", "Action", getattr(a, "note", None))))
-    fields.extend((b.id, "description", "Bundle", b.description) for b in bundles)
+    for b in bundles:
+        fields.extend((b.id, field, "Bundle", getattr(b, field)) for field in ("description", "kind", "measure", "method"))
     fields.extend((r.path, "note", "Input", r.reprocrowd.note) for r in inputs)
     fields.extend((tid, "description", "Left-out target", description) for tid, description in left_out)
     windows = [(item, field, kind, list(_windows(text))) for item, field, kind, text in fields if text]
@@ -303,16 +304,17 @@ def require_workflow_text(pkg: Package, *, targets: Iterable[Target] = (),
 
 
 def require_frozen_workflow_text(pkg: Package, *, include_report_fields: bool = False) -> None:
-    try:
-        schema = ResultsSchema.model_validate(pkg.read_json("results_schema.json"))
-    except (OSError, ValueError):
-        schema = None  # the consuming step handles a missing or invalid schema
-    try:
-        plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
-    except (OSError, ValueError):
-        plan = None  # the consuming step handles a missing or invalid plan
-    require_workflow_text(pkg, targets=schema.results if schema else (), actions=plan.steps if plan else (),
-                          bundles=schema.bundles if schema and include_report_fields else (),
-                          inputs=(r for r in pkg.load().by_kind("input") if r.reprocrowd.used or include_report_fields),
-                          left_out=((t.id, t.description) for t in schema.selection.left_out)
-                          if schema and schema.selection and include_report_fields else ())
+    with pkg.locked():
+        try:
+            schema = ResultsSchema.model_validate(pkg.read_json("results_schema.json"))
+        except (OSError, ValueError):
+            schema = None  # the consuming step handles a missing or invalid schema
+        try:
+            plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+        except (OSError, ValueError):
+            plan = None  # the consuming step handles a missing or invalid plan
+        require_workflow_text(pkg, targets=schema.results if schema else (), actions=plan.steps if plan else (),
+                              bundles=schema.bundles if schema and include_report_fields else (),
+                              inputs=(r for r in pkg.load().by_kind("input") if r.reprocrowd.used or include_report_fields),
+                              left_out=((t.id, t.description) for t in schema.selection.left_out)
+                              if schema and schema.selection and include_report_fields else ())

@@ -315,7 +315,30 @@ def test_saved_script_and_report_stop_before_reusing_unverified_target_text(clie
         assert problem(client.post(p + "/jobs", json={"type": kind}), 409, "verbatim_overlap")["file"] == "Target T001 description"
     assert problem(client.put(p + "/report", json={}), 409, "verbatim_overlap")["file"] == "Target T001 description"
     assert problem(client.put(p + "/archive"), 409, "verbatim_overlap")["file"] == "results_schema.json.results[0].description"
+    assert problem(client.put(p + "/extraction-archive"), 409, "verbatim_overlap")["file"] == "results_schema.json.results[0].description"
     assert [path.read_bytes() for path in paths] == before
+
+
+def test_bundle_verbatim_finding_has_an_editable_field(client, pkg, tmp_path):
+    from reprocrowd.curation import Curation
+    from reprocrowd.schemas.curation import TargetBundle
+
+    p = f"/v1/packages/{pkg}"
+    package_with_targets(client, pkg)
+    tei = tmp_path / "canary.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace(TEXT, QUOTE))
+    assert client.post(p + "/fulltexts", json={"path": str(tei)}).is_success
+    cur = Curation(Registry().get(pkg), "targets")
+    f = cur.load()
+    f.bundles.append(TargetBundle(id="B001", description="Group comparison", method=QUOTE))
+    cur._save(f)
+    assert client.patch(p + "/targets/T001", json={"bundle": "B001"}).is_success
+    finding, = client.get(p + "/targets/verbatim").json()
+    assert (finding["item"], finding["field"]) == ("B001", "method")
+    assert problem(client.put(p + "/script", json={"template": "python"}), 409, "verbatim_overlap")["file"] == "Bundle B001 method"
+    assert client.patch(p + "/target-bundles/B001", json={"method": "Independent groups test"}).is_success
+    assert client.get(p + "/targets/verbatim").json() == []
+    assert client.put(p + "/script", json={"template": "python"}).is_success
 
 
 @pytest.mark.parametrize("outcome", ["interrupted", "success"])
