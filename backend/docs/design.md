@@ -643,6 +643,9 @@ sequenceDiagram
   and `[zenodo] community` if set. `GET /v1/zenodo/records?doi=` finds published records by that DOI and keyword.
 - Deposits are recorded in the manifest (`reprocrowd.deposits`); the same archive and exclusions on the same
   server again is `duplicate_submission`.
+- For the architecture assessment covering modular per-track publishing (standalone extraction packages),
+  RO-Crate profiles alongside Frictionless manifests, and per-paper indexing, see
+  [modular track publishing research](../../docs/research/modular-track-publishing.md).
 
 > **Implemented in:** `zenodo.py`, `schemas/manifest.py` (`ZenodoDeposit`), CLI `rc zenodo …`. Tested with a
 > mocked Zenodo (`tests/test_zenodo.py`) and against live `sandbox.zenodo.org` (token check, record search,
