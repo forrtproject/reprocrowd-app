@@ -292,3 +292,27 @@ def test_a_record_an_agent_linked_to_a_device_is_never_read(tmp_path):
     assert sorted(b.violations) == ["jobs/job-link.json was created", "jobs/job-linked was created"]
     assert not os.path.lexists(pkg.root / "jobs/job-link.json") and not os.path.lexists(pkg.root / "jobs/job-linked")
     assert (outside / "attempt.json").read_text() == "{}" and (pkg.root / "jobs/job-real/attempt.json").read_text() == "{}"
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "link"), reason="no hard links")
+def test_hardlinked_record_and_symlinked_jobs_dir_are_rejected(tmp_path):
+    import os
+    from reprocrowd.package import Package
+
+    pkg = Package("p", tmp_path / "pkg")
+    (pkg.root / "jobs").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.json"
+    secret.write_text('{"id":"job-hard","status":"succeeded"}')
+    hard = pkg.root / "jobs/job-hard.json"
+    os.link(secret, hard)
+    assert not jobs.regular(hard)
+    with pytest.raises(ValueError, match="not a regular file"):
+        jobs.load(pkg, "job-hard")
+
+    pkg2 = Package("p2", tmp_path / "pkg2")
+    pkg2.root.mkdir(parents=True)
+    (outside / "job-other.json").write_text('{"id":"job-other"}')
+    os.symlink(outside, pkg2.root / "jobs", target_is_directory=True)
+    assert jobs.records(pkg2, "job-x") == [pkg2.root / "jobs"]

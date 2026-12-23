@@ -274,7 +274,10 @@ def _set_aside(pkg: Package, jid: str, rel: str) -> None:
     """Move a file out of the way, to jobs/<id>/rejected/; links are just removed."""
     p = pkg.path(rel)
     if p.is_symlink() or os.path.isjunction(p):
-        p.unlink()
+        if os.path.isjunction(p):
+            os.rmdir(p)
+        else:
+            p.unlink()
     elif p.exists():
         dest = pkg.path(f"jobs/{jid}/rejected/{rel}")
         if dest.is_dir() and not dest.is_symlink():

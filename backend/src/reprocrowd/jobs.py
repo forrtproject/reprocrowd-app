@@ -195,9 +195,10 @@ RECORDS = ("job-*.json", "job-*/attempt.json", "job-*/extraction*.json")
 
 
 def regular(p: Path) -> bool:
-    """Whether ``p`` is a regular file, not a link to one (nor a device or pipe, which a read could hang on)."""
+    """Whether ``p`` is a plain, unlinked regular file (not a symlink, hardlink, device or pipe)."""
     try:
-        return stat.S_ISREG(p.lstat().st_mode)
+        st = p.lstat()
+        return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
     except OSError:
         return False
 
@@ -212,6 +213,8 @@ def records(pkg: Package, jid: str) -> list[Path]:
     Links are never followed: a record that is a link (an agent may plant one to /dev/zero) is returned but never read, and
     one in a job folder that is a link is returned as that folder."""
     folder = pkg.path("jobs")
+    if _link(folder):
+        return [folder]
     found = {p.parent if p.parent != folder and _link(p.parent) else p
              for pattern in RECORDS for p in folder.glob(pattern) if jid not in (p.stem, p.parent.name)}
     for p in found:

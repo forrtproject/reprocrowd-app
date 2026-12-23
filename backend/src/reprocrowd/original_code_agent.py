@@ -583,11 +583,18 @@ def _before(pkg: Package, jid: str) -> Before:
 # ---------- undoing what an agent may not change ----------
 
 
+def _unlink_link(p: Path) -> None:
+    if os.path.isjunction(p):
+        os.rmdir(p)
+    else:
+        p.unlink()
+
+
 def _set_aside(pkg: Package, b: Before, rel: str) -> None:
     """Move a file out of the way, to jobs/<id>/rejected/; links are just removed."""
     p = pkg.path(rel)
     if p.is_symlink() or os.path.isjunction(p):
-        p.unlink()
+        _unlink_link(p)
     elif p.exists():
         dest = pkg.path(f"jobs/{b.jid}/rejected/{rel}")
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -676,7 +683,7 @@ def _undo_libraries(pkg: Package, b: Before) -> None:
     folder = pkg.path(deps.FOLDER)
     if folder.is_symlink() or os.path.isjunction(folder):
         b.violations.append(f"{deps.FOLDER} was replaced by a link")
-        folder.unlink()
+        _unlink_link(folder)
     elif _libraries(pkg) != b.libs:
         # they aren't backed up, so they can't be put back; runs must not use them either
         b.violations.append(f"{deps.FOLDER} was changed without permission to install packages; it was moved away, so install the packages again")
