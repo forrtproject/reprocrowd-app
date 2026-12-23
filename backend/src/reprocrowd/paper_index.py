@@ -38,7 +38,20 @@ def _read_zip_json(z: zipfile.ZipFile, name: str) -> dict[str, Any] | None:
         return None
 
 
-def _inspect_zip(path: Path) -> IndexedPackage | None:
+def _norm_ref(raw: str | None) -> str | None:
+    import re
+
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", s):
+        return s
+    return _norm_doi(s)
+
+
+def _inspect_zip(path: Path) -> tuple[IndexedPackage, str | None]:
+    from pydantic import ValidationError
+
     if path.is_symlink() or not path.is_file():
         raise invalid("invalid_archive", f"archive path must be a regular file (not a symlink): {path}")
     try:
@@ -53,8 +66,10 @@ def _inspect_zip(path: Path) -> IndexedPackage | None:
                       {"problems": problems})
     zip_sha = "sha256:" + sha256_file(path)
     with zipfile.ZipFile(path) as z:
-        manifest = _read_zip_json(z, MANIFEST) or {}
-        rc = manifest.get("reprocrowd") if isinstance(manifest.get("reprocrowd"), dict) else {}
+        manifest = _read_zip_json(z, MANIFEST)
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("reprocrowd"), dict):
+            raise invalid("invalid_archive", f"{path.name} is not a ReproCrowd package archive")
+        rc = manifest["reprocrowd"]
         pkg_doi = _norm_doi((rc.get("identifiers") or {}).get("doi")) or (
             _norm_doi((rc.get("identifier") or {}).get("value"))
             if isinstance(rc.get("identifier"), dict) and rc["identifier"].get("scheme") == "doi"
@@ -65,73 +80,92 @@ def _inspect_zip(path: Path) -> IndexedPackage | None:
         edit_prov = _read_zip_json(z, "evidence/edit-provenance.json") or {}
         prov_mode = edit_prov.get("mode") if edit_prov.get("mode") in ("pure_ai", "edited_ai", "custom") else None
 
-        if ext_raw is not None:
-            meta = ExtractionPackageMeta.model_validate(ext_raw)
-            paper_doi = _norm_doi(meta.paper.doi) or _norm_doi(meta.paper.identifiers.get("doi")) or pkg_doi
-            return IndexedPackage(
-                id=f"zip:{zip_sha[7:19]}",
-                package_kind="extraction",
-                source="zip",
-                title=manifest.get("title") or meta.paper.title,
-                doi=paper_doi,
-                archive_sha256=zip_sha,
-                target_set_sha256=meta.target_set_sha256,
-                target_count=meta.target_count,
-                provenance_mode=prov_mode or meta.provenance_mode,
-                published_at=meta.created_at.isoformat(),
+        try:
+            if ext_raw is not None:
+                meta = ExtractionPackageMeta.model_validate(ext_raw)
+                paper_doi = _norm_doi(meta.paper.doi) or _norm_doi(meta.paper.identifiers.get("doi")) or pkg_doi
+                return (
+                    IndexedPackage(
+                        id=f"zip:{zip_sha[7:19]}",
+                        package_kind="extraction",
+                        source="zip",
+                        title=manifest.get("title") or meta.paper.title,
+                        doi=None,
+                        archive_sha256=zip_sha,
+                        target_set_sha256=meta.target_set_sha256,
+                        target_count=meta.target_count,
+                        provenance_mode=prov_mode or meta.provenance_mode,
+                        published_at=meta.created_at.isoformat(),
+                    ),
+                    paper_doi,
+                )
+
+            track = rc.get("track")
+            if track not in ("original_code", "recreation"):
+                raise invalid("invalid_archive", f"{path.name} has unrecognized ReproCrowd track: {track!r}")
+            kind: PackageKind = "original_code" if track == "original_code" else "recreation"
+            target_set_sha = rs.get("target_set_sha256") if isinstance(rs.get("target_set_sha256"), str) else None
+            target_count = len(rs["results"]) if isinstance(rs.get("results"), list) else None
+            verdict = _read_zip_json(z, "verdict.json") or {}
+            verdict_status = verdict.get("status") if isinstance(verdict.get("status"), str) else None
+            cmp_data = _read_zip_json(z, "comparison.json") or {}
+            summary = cmp_data.get("summary") if isinstance(cmp_data.get("summary"), dict) else {}
+            matched = matched_count(summary) if summary else None
+            rows = cmp_data.get("rows")
+            total = sum(1 for row in rows if isinstance(row, dict) and row.get("type") != "figure") if isinstance(rows, list) else None
+
+            derived_from: list[str] = []
+            up_raw = _read_zip_json(z, extraction_archive.UPSTREAM_FILE)
+            if up_raw is not None:
+                up = UpstreamExtraction.model_validate(up_raw)
+                if up.source_doi:
+                    derived_from.append(up.source_doi)
+                if up.archive_sha256:
+                    derived_from.append(up.archive_sha256)
+            for rel_pkg in rc.get("related") or []:
+                if isinstance(rel_pkg, dict) and isinstance(rel_pkg.get("doi"), str):
+                    if norm := _norm_doi(rel_pkg["doi"]):
+                        derived_from.append(norm)
+
+            return (
+                IndexedPackage(
+                    id=f"zip:{zip_sha[7:19]}",
+                    package_kind=kind,
+                    source="zip",
+                    title=manifest.get("title") or manifest.get("name"),
+                    doi=None,
+                    archive_sha256=zip_sha,
+                    target_set_sha256=target_set_sha if target_set_sha and target_set_sha.startswith("sha256:") else None,
+                    target_count=target_count,
+                    verdict_status=verdict_status,
+                    matched=matched,
+                    total=total,
+                    provenance_mode=prov_mode,
+                    derived_from=list(dict.fromkeys(derived_from)),
+                ),
+                pkg_doi,
             )
+        except ValidationError as exc:
+            raise invalid("invalid_archive", f"invalid metadata in {path.name}: {exc}") from exc
 
-        track = rc.get("track")
-        kind: PackageKind = "original_code" if track == "original_code" else "recreation"
-        target_set_sha = rs.get("target_set_sha256") if isinstance(rs.get("target_set_sha256"), str) else None
-        target_count = len(rs["results"]) if isinstance(rs.get("results"), list) else None
-        verdict = _read_zip_json(z, "verdict.json") or {}
-        verdict_status = verdict.get("status") if isinstance(verdict.get("status"), str) else None
-        cmp_data = _read_zip_json(z, "comparison.json") or {}
-        summary = cmp_data.get("summary") if isinstance(cmp_data.get("summary"), dict) else {}
-        matched = matched_count(summary) if summary else None
-        rows = cmp_data.get("rows")
-        total = sum(1 for row in rows if isinstance(row, dict) and row.get("type") != "figure") if isinstance(rows, list) else None
 
-        derived_from: list[str] = []
-        up_raw = _read_zip_json(z, extraction_archive.UPSTREAM_FILE)
-        if up_raw is not None:
-            up = UpstreamExtraction.model_validate(up_raw)
-            if up.source_doi:
-                derived_from.append(up.source_doi)
-            if up.archive_sha256:
-                derived_from.append(up.archive_sha256)
-        for rel_pkg in rc.get("related") or []:
-            if isinstance(rel_pkg, dict) and isinstance(rel_pkg.get("doi"), str):
-                if norm := _norm_doi(rel_pkg["doi"]):
-                    derived_from.append(norm)
-
-        return IndexedPackage(
-            id=f"zip:{zip_sha[7:19]}",
-            package_kind=kind,
-            source="zip",
-            title=manifest.get("title") or manifest.get("name"),
-            doi=pkg_doi,
-            archive_sha256=zip_sha,
-            target_set_sha256=target_set_sha if target_set_sha and target_set_sha.startswith("sha256:") else None,
-            target_count=target_count,
-            verdict_status=verdict_status,
-            matched=matched,
-            total=total,
-            provenance_mode=prov_mode,
-            derived_from=list(dict.fromkeys(derived_from)),
-        )
+def zip_paper_dois(zip_paths: Iterable[Path]) -> set[str]:
+    """Return the normalized paper DOIs found across the given archive ZIPs."""
+    dois: set[str] = set()
+    for raw in zip_paths:
+        _, paper_doi = _inspect_zip(Path(raw))
+        if paper_doi:
+            dois.add(paper_doi)
+    return dois
 
 
 def from_zips(zip_paths: Iterable[Path], *, doi: str | None = None) -> list[IndexedPackage]:
-    """Inspect extraction or reproduction ZIPs offline and optionally filter by paper DOI."""
+    """Inspect extraction or reproduction ZIPs offline and optionally filter by exact paper DOI."""
     want_doi = _norm_doi(doi) if doi else None
     out: list[IndexedPackage] = []
     for raw in zip_paths:
-        entry = _inspect_zip(Path(raw))
-        if entry is None:
-            continue
-        if want_doi and entry.doi and entry.doi != want_doi:
+        entry, paper_doi = _inspect_zip(Path(raw))
+        if want_doi and paper_doi != want_doi:
             continue
         out.append(entry)
     return out
@@ -193,7 +227,7 @@ def _classify_zenodo(record: dict[str, Any]) -> PackageKind:
     keywords = {k.casefold() for k in record.get("keywords") or [] if isinstance(k, str)}
     if upload_type == "dataset" or "reproduction extraction" in keywords:
         return "extraction"
-    if "original code" in keywords or "computational" in keywords:
+    if "original code" in keywords or any(k.startswith("computational") for k in keywords):
         return "original_code"
     if "descriptive" in keywords:
         return "descriptive"
@@ -208,8 +242,9 @@ def from_zenodo(doi: str, *, sandbox: bool | None = None) -> list[IndexedPackage
         for ri in rec.get("related_identifiers") or []:
             rel = str(ri.get("relation") or "").casefold()
             ident = ri.get("identifier")
-            if rel == "isderivedfrom" and isinstance(ident, str) and ident.strip():
-                derived.append(_norm_doi(ident) or ident.strip())
+            if rel == "isderivedfrom" and isinstance(ident, str):
+                if ref := _norm_ref(ident):
+                    derived.append(ref)
         rec_doi = _norm_doi(rec.get("doi"))
         out.append(IndexedPackage(
             id=f"zenodo:{rec.get('id')}",

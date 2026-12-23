@@ -114,27 +114,33 @@ def verify_token(token: str | None, sandbox: bool | None = None) -> dict[str, An
     return {"ok": True, "url": url, "sandbox": sb}
 
 
-def find_detailed(doi: str, sandbox: bool | None = None) -> list[dict[str, Any]]:
+def find_detailed(doi: str, sandbox: bool | None = None, *, max_pages: int = 40) -> list[dict[str, Any]]:
     """Published ReproCrowd records for a paper DOI including upload type, keywords, and related identifiers."""
     url, _ = server(sandbox)
     doi = identifiers.doi(doi)
     q = f'metadata.related_identifiers.identifier:"{doi}" AND keywords:"ReproCrowd"'
-    # Zenodo caps unauthenticated /api/records requests at size=25.
-    r = _request("GET", f"{url}/api/records", params={"q": q, "size": 25, "sort": "mostrecent"}, timeout=15)
-    out = []
-    for h in _body(r).get("hits", {}).get("hits", []):
-        md = h.get("metadata") or {}
-        out.append({
-            "id": h.get("id"),
-            "doi": h.get("doi") or md.get("doi"),
-            "title": md.get("title"),
-            "creators": [c.get("name") for c in md.get("creators") or [] if isinstance(c, dict) and c.get("name")],
-            "published": md.get("publication_date"),
-            "url": (h.get("links") or {}).get("self_html") or (h.get("links") or {}).get("html") or f"{url}/records/{h.get('id')}",
-            "upload_type": md.get("upload_type"),
-            "keywords": [k for k in md.get("keywords") or [] if isinstance(k, str)],
-            "related_identifiers": [ri for ri in md.get("related_identifiers") or [] if isinstance(ri, dict)],
-        })
+    out: list[dict[str, Any]] = []
+    # Zenodo caps unauthenticated /api/records requests at size=25; paginate until all hits are collected.
+    for page in range(1, max_pages + 1):
+        r = _request("GET", f"{url}/api/records", params={"q": q, "size": 25, "page": page, "sort": "mostrecent"}, timeout=15)
+        hits_block = _body(r).get("hits") or {}
+        hits = hits_block.get("hits") or []
+        for h in hits:
+            md = h.get("metadata") or {}
+            out.append({
+                "id": h.get("id"),
+                "doi": h.get("doi") or md.get("doi"),
+                "title": md.get("title"),
+                "creators": [c.get("name") for c in md.get("creators") or [] if isinstance(c, dict) and c.get("name")],
+                "published": md.get("publication_date"),
+                "url": (h.get("links") or {}).get("self_html") or (h.get("links") or {}).get("html") or f"{url}/records/{h.get('id')}",
+                "upload_type": md.get("upload_type"),
+                "keywords": [k for k in md.get("keywords") or [] if isinstance(k, str)],
+                "related_identifiers": [ri for ri in md.get("related_identifiers") or [] if isinstance(ri, dict)],
+            })
+        total = hits_block.get("total")
+        if len(hits) < 25 or (isinstance(total, int) and len(out) >= total):
+            break
     return out
 
 

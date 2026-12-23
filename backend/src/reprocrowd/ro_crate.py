@@ -456,7 +456,7 @@ def for_paper_index(index: Any) -> dict[str, Any]:
     pkg_entity_id: dict[str, str] = {}
     has_part: list[dict[str, str]] = []
     for p in sorted(index.packages, key=lambda item: item.id):
-        eid = _doi_url(p.doi) if p.doi else f"#pkg-{p.id}"
+        eid = _doi_url(p.doi) if p.doi and _doi_url(p.doi) != paper_id else f"#pkg-{p.id}"
         pkg_entity_id[p.id] = eid
         ent: dict[str, Any] = {
             "@id": eid,

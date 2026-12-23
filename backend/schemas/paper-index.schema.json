@@ -379,15 +379,19 @@
           "additionalProperties": false,
           "properties": {
             "extraction": {
+              "minimum": 0,
               "type": "integer"
             },
             "original_code": {
+              "minimum": 0,
               "type": "integer"
             },
             "recreation": {
+              "minimum": 0,
               "type": "integer"
             },
             "descriptive": {
+              "minimum": 0,
               "type": "integer"
             }
           },

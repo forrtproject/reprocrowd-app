@@ -1424,20 +1424,36 @@ def paper_index_cmd(
     zip_path: Optional[list[Path]] = typer.Option(None, "--zip", help="Local extraction or reproduction ZIP to include"),
     local: bool = typer.Option(True, "--local/--no-local", help="Include registered local packages"),
     zenodo: bool = typer.Option(False, "--zenodo", help="Include published Zenodo records"),
-    sandbox: bool = typer.Option(False, "--sandbox", help="Use Zenodo sandbox when querying Zenodo"),
+    sandbox: Optional[bool] = typer.Option(None, "--sandbox/--production", help="Use Zenodo sandbox or production (default: config)"),
     ro_crate_out: bool = typer.Option(False, "--ro-crate", help="Emit a paper-level RO-Crate 1.1 Collection JSON-LD"),
 ):
     """Build a per-paper publication index across tracks and sources."""
+    from pydantic import ValidationError
+
     from . import extraction_archive, paper_index
     from .errors import ApiError
 
     if zip_path:
         try:
             checked = [extraction_archive.resolve_import_path(p) for p in zip_path]
-            idx = paper_index.build(doi, zip_paths=checked, include_local=local, include_zenodo=zenodo, sandbox=sandbox)
+            inferred_doi = doi
+            if not inferred_doi and (local or zenodo):
+                found_dois = paper_index.zip_paper_dois(checked)
+                if len(found_dois) == 1:
+                    inferred_doi = next(iter(found_dois))
+                elif not found_dois:
+                    typer.echo("error invalid_identifier: pass a DOI when using --local or --zenodo with ZIPs that lack a paper DOI", err=True)
+                    raise typer.Exit(1)
+                else:
+                    typer.echo("error invalid_identifier: ZIPs reference multiple paper DOIs; pass a DOI explicitly", err=True)
+                    raise typer.Exit(1)
+            idx = paper_index.build(inferred_doi, zip_paths=checked, include_local=local, include_zenodo=zenodo, sandbox=sandbox)
             out(paper_index.to_ro_crate(idx) if ro_crate_out else idx.model_dump(mode="json"))
         except ApiError as e:
             typer.echo(f"error {e.code}: {e.message}", err=True)
+            raise typer.Exit(1) from None
+        except ValidationError as e:
+            typer.echo(f"error invalid_archive: {e}", err=True)
             raise typer.Exit(1) from None
         return
     if not doi:
@@ -1449,8 +1465,8 @@ def paper_index_cmd(
         "include_zenodo": zenodo,
         "format": "ro-crate" if ro_crate_out else "json",
     }
-    if sandbox:
-        params["sandbox"] = True
+    if sandbox is not None:
+        params["sandbox"] = sandbox
     out(call("GET", "/papers/index", params=params, timeout=None))
 
 

@@ -465,7 +465,7 @@ def get_paper_index(
 ):
     idx = paper_index.build(doi, include_local=include_local, include_zenodo=include_zenodo, sandbox=sandbox)
     if format == "ro-crate":
-        return paper_index.to_ro_crate(idx)
+        return JSONResponse(paper_index.to_ro_crate(idx), media_type="application/ld+json")
     return idx
 
 

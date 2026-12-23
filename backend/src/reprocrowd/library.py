@@ -151,7 +151,7 @@ class Workspace:
         include_local: bool = True,
         include_zenodo: bool = False,
         sandbox: bool | None = None,
-    ):
+    ) -> paper_index.PaperIndex:
         """Build a deduplicated per-paper publication index across ZIPs, local packages, and Zenodo."""
         with config.using(self.settings):
             checked = [extraction_archive.resolve_import_path(p) for p in zip_paths]

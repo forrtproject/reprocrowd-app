@@ -97,7 +97,10 @@ def test_build_from_zips_local_and_zenodo_with_lineage_and_ro_crate(client, pkg,
         )
         assert idx.paper.doi == src_doi
         assert set(idx.summary.by_kind.keys()) == {"extraction", "original_code", "recreation", "descriptive"}
-        assert idx.summary.by_kind["extraction"] >= 2  # zip + zenodo (distinct DOIs/hashes)
+        # Both the extraction ZIP and reproduction ZIP stay distinct (no collision on paper DOI).
+        assert idx.summary.by_kind["extraction"] == 2  # extraction ZIP + Zenodo extraction record
+        assert idx.summary.by_kind["recreation"] == 1  # reproduction ZIP (merged with local package by archive_sha256)
+        assert idx.summary.by_kind["original_code"] == 1  # Zenodo "computational reproducibility" record
         assert any(e.relation == "isDerivedFrom" and e.target_identifier == "10.5072/zenodo.1001" for e in idx.lineage)
 
         # Paper-level RO-Crate Collection export.
@@ -106,9 +109,10 @@ def test_build_from_zips_local_and_zenodo_with_lineage_and_ro_crate(client, pkg,
         by_id = {n["@id"]: n for n in crate["@graph"]}
         assert by_id["./"]["@type"] == ["Dataset", "Collection"]
         assert by_id["./"]["about"] == {"@id": f"https://doi.org/{src_doi}"}
+        assert by_id[f"https://doi.org/{src_doi}"]["@type"] == "ScholarlyArticle"
         assert by_id["https://doi.org/10.5072/zenodo.1002"]["isBasedOn"] == {"@id": "https://doi.org/10.5072/zenodo.1001"}
 
-        # HTTP endpoint (JSON and RO-Crate).
+        # HTTP endpoint (JSON and RO-Crate with application/ld+json).
         r_json = client.get("/v1/papers/index", params={"doi": src_doi, "include_local": True, "include_zenodo": True, "sandbox": True})
         assert r_json.status_code == 200, r_json.text
         parsed = PaperIndex.model_validate(r_json.json())
@@ -119,6 +123,7 @@ def test_build_from_zips_local_and_zenodo_with_lineage_and_ro_crate(client, pkg,
             params={"doi": src_doi, "include_local": True, "include_zenodo": True, "sandbox": True, "format": "ro-crate"},
         )
         assert r_rc.status_code == 200, r_rc.text
+        assert "application/ld+json" in r_rc.headers["content-type"]
         assert r_rc.json()["@graph"][1]["@type"] == ["Dataset", "Collection"]
 
 
