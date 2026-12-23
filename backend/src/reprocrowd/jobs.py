@@ -187,6 +187,23 @@ def list_jobs(pkg: Package) -> list[Job]:
     return sorted((load(pkg, p.stem) for p in d.glob("job-*.json")), key=lambda j: j.created_at)
 
 
+#: The records of a job that a verdict rests on (in jobs/).
+RECORDS = ("job-*.json", "job-*/attempt.json", "job-*/extraction*.json")
+
+
+def records(pkg: Package, jid: str) -> list[Path]:
+    """The records of the package's jobs other than ``jid``. No job writes another's, so while one runs they don't change:
+    those that processes which ended left "running" are closed first (load() does), not later, when the job starts."""
+    folder = pkg.path("jobs")
+    for p in folder.glob("job-*.json"):
+        if p.stem != jid:
+            try:
+                load(pkg, p.stem)
+            except Exception:  # an unreadable record is still protected as it is
+                pass
+    return sorted({p for pattern in RECORDS for p in folder.glob(pattern) if jid not in (p.stem, p.parent.name)})
+
+
 def active(pkg: Package) -> Job | None:
     """The job running in the package, in this process or another."""
     with _guard:

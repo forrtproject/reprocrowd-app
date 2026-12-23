@@ -100,7 +100,7 @@ export class CodegenStep implements Step {
           <button id="rp-stop" ${running ? "" : "disabled"}>Stop</button>
         </div>
         <div class="log-head"><h4>Agent activity</h4><span class="muted small">${j ? `${statusBadge(j)} · started ${esc(when(j.created_at))}` : ""}</span></div>${stagedNote(j, "agent")}
-        ${res ? `<p class="small">${res.todo.remaining ? `<span class="warn-inline">${res.todo.remaining} TODO(LLM) ${res.todo.remaining === 1 ? "marker" : "markers"} left</span>` : `<span class="ok">✓ all TODO(LLM) markers implemented</span>`} · ${res.changed_files.length} ${res.changed_files.length === 1 ? "file" : "files"} changed</p>` : ""}
+        ${res ? `<p class="small">${res.todo.remaining ? `<span class="warn-inline">${res.todo.remaining} TODO(LLM) ${res.todo.remaining === 1 ? "marker" : "markers"} left</span>` : `<span class="ok">✓ all TODO(LLM) markers implemented</span>`} · ${res.changed_files === null ? "changed files unknown" : `${res.changed_files.length} ${res.changed_files.length === 1 ? "file" : "files"} changed`}</p>` : ""}
         ${j?.error ? `<p class="warn">${esc(j.error)}</p>` : ""}
         ${j ? "" : `<p class="muted">No agent run yet.</p>`}
         <ul id="rp-events" class="events" ${j ? "" : "hidden"}></ul>

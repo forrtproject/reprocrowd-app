@@ -10,6 +10,7 @@ import pytest
 
 from reprocrowd import sandbox
 from reprocrowd.config import AgentProfile, LlmProfile, settings
+from reprocrowd.schemas import SCHEMAS
 from test_api import problem
 from test_jobs import ready_package, wait
 
@@ -218,10 +219,52 @@ ROOT = Path({str(root.resolve())!r})
     assert not (root / ".git").exists()
 
 
+@pytest.mark.parametrize("request_mode", ["staged", "sandboxed"])
+def test_the_history_and_the_libraries_the_agent_may_not_change_are_checked_too(client, pkg, monkeypatch, request_mode):
+    """Snapshots leave out jobs/, llm-calls/, archive/ and .reprocrowd/. An OS mask hides the first three from the agent, but
+    without one it can write there by absolute path, and nothing masks .reprocrowd/: a change to another job's record, an
+    ended model call, an archive or the isolated libraries is undone (the libraries moved away) and fails the job."""
+    root = ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    backend = mode(request_mode, monkeypatch)
+    _agent(monkeypatch, "pass")
+    past = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])["id"]
+    record = (root / f"jobs/{past}.json").read_bytes()
+    (root / "llm-calls/extract-1").mkdir(parents=True)
+    (root / "llm-calls/extract-1/call.json").write_text(json.dumps({"schema_version": SCHEMAS["llm-call"].version}))
+    (root / "llm-calls/extract-1/stdout.txt").write_text("ended")
+    (root / "archive").mkdir()
+    (root / "archive/old.zip").write_bytes(b"zip")
+    (root / ".reprocrowd/libs/python").mkdir(parents=True)
+    (root / ".reprocrowd/libs/python/lib.py").write_text("ok")
+    _agent(monkeypatch, f"""
+from pathlib import Path
+ROOT = Path({str(root.resolve())!r})
+for rel, text in (('jobs/{past}.json', '{{}}'), ('jobs/job-forged.json', '{{}}'), ('llm-calls/extract-1/stdout.txt', 'forged'),
+                  ('archive/old.zip', 'forged'), ('.reprocrowd/libs/python/lib.py', 'forged')):
+    try:
+        (ROOT / rel).write_text(text)
+    except OSError:
+        pass  # masked
+""")
+    job = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    assert job["request"]["code_context"] == backend and job["status"] == "failed", job
+    libraries = ".reprocrowd was changed; its libraries can't be restored, so they were moved away: install the packages again"
+    assert sorted(job["result"]["violations"]) == ([libraries] if backend != "staged" else [
+        libraries, "archive/old.zip was changed", f"jobs/{past}.json was changed", "jobs/job-forged.json was created",
+        "llm-calls/extract-1/stdout.txt was changed"])
+    assert (root / f"jobs/{past}.json").read_bytes() == record and not (root / "jobs/job-forged.json").exists()
+    assert (root / "llm-calls/extract-1/stdout.txt").read_text() == "ended" and (root / "archive/old.zip").read_bytes() == b"zip"
+    assert not (root / ".reprocrowd").exists()
+    assert (root / "jobs" / job["id"] / "rejected/.reprocrowd/libs/python/lib.py").read_text() == "forged"
+
+
 def test_a_change_the_app_makes_while_the_agent_works_is_kept(client, pkg, monkeypatch, tmp_path):
     root = ready_package(client, pkg)
     url = f"/v1/packages/{pkg}"
     unconfined(monkeypatch)
+    (root / "llm-calls/running").mkdir(parents=True)  # a model call that hasn't ended when the agent starts
+    (root / "llm-calls/running/prompt.txt").write_text("prompt")
     started, go = tmp_path / "started", tmp_path / "go"
     _agent(monkeypatch, f"""
 import time
@@ -236,9 +279,16 @@ Path('analysis.R').write_text('x <- 1\\n')
     end = time.monotonic() + 20
     while not started.exists() and time.monotonic() < end:
         time.sleep(0.05)
+    assert started.exists(), "agent did not start"
     r = client.post(url + "/targets", json={"type": "number", "description": "added while the agent worked", "expected": 1.5, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
     assert r.status_code == 201, r.text
     targets = (root / "targets.json").read_bytes()
+    # The app's own bookkeeping meanwhile: the running call ends, another one runs, the automation state changes.
+    call = json.dumps({"schema_version": SCHEMAS["llm-call"].version})
+    (root / "llm-calls/running/call.json").write_text(call)
+    (root / "llm-calls/other").mkdir()
+    (root / "llm-calls/other/call.json").write_text(call)
+    (root / "jobs/automation.json").write_text("{}")
     go.write_text("1")
     job = wait(client, pkg, jid)
     assert job["status"] == "succeeded", job

@@ -105,6 +105,12 @@ def snapshot_tree(root: Path, *, ignore: tuple[str, ...] = DEFAULT_IGNORE, skip_
     return out
 
 
+def sizes(root: Path) -> dict[str, tuple[int, int]]:
+    """Relative POSIX path → (size, modification time) of every file below ``root``: cheaper than a snapshot for a large folder
+    that nothing but one job writes (the isolated libraries), and enough to tell that something else wrote there."""
+    return {p.relative_to(root).as_posix(): (st.st_size, st.st_mtime_ns) for p in root.rglob("*") if not p.is_dir() and (st := p.lstat())}
+
+
 def diff_trees(before: dict[str, str], after: dict[str, str]) -> list[str]:
     """Sorted paths whose entry changed, was added or was deleted."""
     return sorted(rel for rel in before.keys() | after.keys() if before.get(rel) != after.get(rel))

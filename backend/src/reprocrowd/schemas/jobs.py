@@ -45,8 +45,9 @@ class TodoStatus(Model):
 
 class CodegenResult(Model):
     type: Literal["codegen"] = "codegen"
-    changed_files: list[str] = Field(default_factory=list, description="package paths whose content differs from the snapshot taken before the agent started, "
-                                                                     "including what the app wrote for the job")
+    changed_files: list[str] | None = Field(default=None, description="package paths whose content differs from the snapshot taken before the agent "
+                                                                         "started, including what the app wrote for the job; null when unknown "
+                                                                         "(a job up to 1.3 that ran without git)")
     todo: TodoStatus
     revision_refusal: str | None = Field(default=None, description="why the proposed edit was refused before application")
     revision_warning: str | None = Field(default=None, description="possible coincidences with reported values in accepted code")

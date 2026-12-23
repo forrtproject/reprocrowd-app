@@ -16,7 +16,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, NamedTuple
 
-from . import attempts, blinding, data_preview, files, jobs, recreation, revision, snapshot, staging
+from . import attempts, blinding, data_preview, deps, files, jobs, recreation, revision, snapshot, staging
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .childenv import cli_name
 from .config import CODEX_FILES_ARGS, AgentProfile, expand_argv, isolate_argv, resolve_effort, resolve_model, settings
@@ -152,21 +152,62 @@ def agent_may_change(pkg: Package):
     return lambda rel: rel.split("/")[0].lower() not in protected
 
 
+def _finished_calls(pkg: Package) -> list[str]:
+    """The folders in llm-calls/ of the model calls that have ended: a call writes its call.json last."""
+    return sorted(p.parent.name for p in pkg.path("llm-calls").glob("*/call.json"))
+
+
+def _history(pkg: Package, jid: str, calls: list[str]) -> dict[str, str]:
+    """The package's history, by content, which snapshots leave out: the records of its other jobs (what a verdict rests on),
+    of the model calls ``calls`` (those that had ended when the agent started; others may start and end while it works), and
+    its archives. An OS mask hides these from a recreation's agent, but without one (a staged copy, an original-code package)
+    it can write there by absolute path. This job's own files, and the app's state in jobs/ (automation.json, blind/, …),
+    are written while it works, and left out."""
+    out = {p.relative_to(pkg.root).as_posix(): snapshot.entry(p) or "special" for p in jobs.records(pkg, jid)}
+    for top in (*(f"llm-calls/{c}" for c in calls), "archive"):
+        out |= {f"{top}/{rel}": what for rel, what in snapshot.snapshot_tree(pkg.path(top), ignore=()).items()}
+    return out
+
+
+def _libraries(pkg: Package) -> object:
+    """The isolated libraries (.reprocrowd/), which no OS mask hides and only the install job writes: by size and modification
+    time, as they can be large. Python's caches are left out: running code that imports them may write those."""
+    folder = pkg.path(deps.FOLDER)
+    if folder.is_symlink() or os.path.isjunction(folder) or (folder.exists() and not folder.is_dir()):
+        return snapshot.entry(folder) or "special"
+    return {rel: v for rel, v in snapshot.sizes(folder).items() if "__pycache__" not in rel.split("/")} if folder.is_dir() else {}
+
+
+def _vouched(pkg: Package) -> dict[str, str]:
+    """What the manifest says the app wrote, path → content: its resources, and its archives (which aren't resources)."""
+    m = pkg.load()
+    out = {r.path: r.hash for r in m.resources}
+    archive = m.reprocrowd.archive
+    for info in (archive, archive and archive.without_inputs):
+        if info:
+            out[info.path] = f"sha256:{info.sha256}"
+    return out
+
+
 @dataclass
 class Guard:
-    """The package as the agent found it: a snapshot, and a backup of every file it may not change."""
+    """The package as the agent found it: a snapshot (with its history), and a backup of every file it may not change."""
 
     tree: dict[str, str]
+    history: dict[str, str]
     may_change: Callable[[str], bool]
     registered: set[str]
     backup: snapshot.Backup
+    calls: list[str]
+    libraries: object
     violations: list[str] = field(default_factory=list)
 
     @classmethod
-    def take(cls, pkg: Package, may_change: Callable[[str], bool]) -> Guard:
-        tree = snapshot.snapshot_tree(pkg.root)
-        protected = [rel for rel, what in tree.items() if what.startswith("sha256:") and not may_change(rel)]
-        return cls(tree, may_change, {r.path for r in pkg.load().resources}, snapshot.Backup.create(pkg, protected))
+    def take(cls, pkg: Package, may_change: Callable[[str], bool], jid: str) -> Guard:
+        calls = _finished_calls(pkg)
+        tree, history = snapshot.snapshot_tree(pkg.root), _history(pkg, jid, calls)
+        protected = [rel for rel, what in (tree | history).items() if what.startswith("sha256:") and not may_change(rel)]
+        return cls(tree, history, may_change, set(_vouched(pkg)), snapshot.Backup.create(pkg, protected), calls, _libraries(pkg))
 
     def _trusted_manifest(self, pkg: Package, now: str | None) -> bool:
         """What the server last wrote, or the manifest as the agent found it."""
@@ -179,8 +220,9 @@ class Guard:
         """Undo every change to a file the agent may not change, except those the app made meanwhile: a file the manifest
         registers with its new content (written through the app), or one it no longer registers (removed through it).
         What the agent wrote is kept aside under jobs/<id>/rejected/. Returns what was undone."""
+        before = self.tree | self.history
         with pkg.locked():
-            after = snapshot.snapshot_tree(pkg.root)
+            after = snapshot.snapshot_tree(pkg.root) | _history(pkg, jid, self.calls)
             wrong: list[str] = []
             if not self._trusted_manifest(pkg, after.get(MANIFEST)):
                 wrong.append(MANIFEST)
@@ -188,14 +230,14 @@ class Guard:
                 _set_aside(pkg, jid, MANIFEST)
                 if saved is not None:
                     pkg.restore_manifest(saved)
-                elif not (self.tree.get(MANIFEST) or "").startswith("sha256:") or not self.backup.restore(pkg, MANIFEST, self.tree[MANIFEST]):
+                elif not (before.get(MANIFEST) or "").startswith("sha256:") or not self.backup.restore(pkg, MANIFEST, before[MANIFEST]):
                     self.violations.append(f"{MANIFEST} could not be restored; restore it before anything else")
             try:
-                registered = {r.path: r.hash for r in pkg.load().resources}
+                registered = _vouched(pkg)
             except Exception:  # an unreadable manifest vouches for nothing
                 registered = {}
-            for rel in sorted(self.tree.keys() | after.keys()):
-                was, now = self.tree.get(rel), after.get(rel)
+            for rel in sorted(before.keys() | after.keys()):
+                was, now = before.get(rel), after.get(rel)
                 if rel == MANIFEST or was == now or self.may_change(rel):
                     continue
                 if now is not None and registered.get(rel) == now:
@@ -207,12 +249,12 @@ class Guard:
                 if rel == MANIFEST:
                     self.violations.insert(0, f"{MANIFEST} was changed")
                     continue
-                was, now = self.tree.get(rel), after.get(rel)
+                was, now = before.get(rel), after.get(rel)
                 self.violations.append(f"{rel} was {'created' if was is None else 'deleted' if now is None else 'changed'}")
                 if now is not None:
                     _set_aside(pkg, jid, rel)
             for rel in wrong:  # after everything was set aside: a restored file may replace a folder the agent made
-                was = self.tree.get(rel)
+                was = before.get(rel)
                 if rel == MANIFEST or was is None:
                     continue
                 if was.startswith("link:"):
@@ -221,6 +263,9 @@ class Guard:
                     os.symlink(was.removeprefix("link:"), target)
                 elif not was.startswith("sha256:") or not self.backup.restore(pkg, rel, was):
                     self.violations.append(f"{rel} could not be restored; restore it before anything else")
+            if _libraries(pkg) != self.libraries:  # not backed up, so they can't be put back; runs must not use them either
+                self.violations.append(f"{deps.FOLDER} was changed; its libraries can't be restored, so they were moved away: install the packages again")
+                _set_aside(pkg, jid, deps.FOLDER)
         return self.violations
 
 
@@ -321,7 +366,7 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
             recorded = True
         # Last, after every file the app writes for this job (blinded copies, previews, the attempt record): what changes
         # from here on outside what the agent may change, and isn't the app's own doing, is the agent's.
-        guard = Guard.take(pkg, agent_may_change(pkg))
+        guard = Guard.take(pkg, agent_may_change(pkg), jid)
     except BaseException:
         cleanup()
         if recorded:

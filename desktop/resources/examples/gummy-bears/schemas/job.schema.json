@@ -53,12 +53,20 @@
           "type": "string"
         },
         "changed_files": {
-          "description": "package paths whose content differs from the snapshot taken before the agent started, including what the app wrote for the job",
-          "items": {
-            "type": "string"
-          },
-          "title": "Changed Files",
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "package paths whose content differs from the snapshot taken before the agent started, including what the app wrote for the job; null when unknown (a job up to 1.3 that ran without git)",
+          "title": "Changed Files"
         },
         "todo": {
           "$ref": "#/$defs/TodoStatus"

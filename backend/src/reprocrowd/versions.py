@@ -21,7 +21,8 @@ field and has no reader (#266).
 
 One reader leaves something out: job records up to 1.3 named the git commits ReproCrowd made in the package
 (``commit_before``, ``commit_after``, ``git_note``). ReproCrowd no longer keeps a git history, so the job 1.4 model has no
-such fields; the stored file keeps them.
+such fields; the stored file keeps them. A code-generation job that ran without git (``git_note``) compared nothing, so its
+``changed_files`` is shown as unknown (null) rather than as the empty list it stored.
 """
 from __future__ import annotations
 
@@ -67,7 +68,10 @@ def _read_job(*, legacy: bool) -> Reader:
     def reader(data: Any) -> BaseModel:
         result = data.get("result") if isinstance(data, dict) else None
         if isinstance(result, dict):
-            data = {**data, "result": {k: v for k, v in result.items() if k not in GIT_FIELDS}}
+            shown = {k: v for k, v in result.items() if k not in GIT_FIELDS}
+            if result.get("git_note"):  # git was missing, so nothing was compared: its empty list means unknown, not "nothing changed"
+                shown["changed_files"] = None
+            data = {**data, "result": shown}
         return read(data)
     return reader
 

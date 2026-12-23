@@ -239,7 +239,8 @@ def test_libraries_are_bookkeeping(confined, pkg_a, tmp_path):
     assert ".reprocrowd" in SKIP
 
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
-    assert not any(".reprocrowd" in r.path for r in pkg_a.load().resources)
+    registered = [r.path for r in pkg_a.load().resources]
+    assert "original_code.json" in registered and not any(".reprocrowd" in p for p in registered)
     report(confined, url)
     r = confined.put(url + "/archive")
     assert r.status_code == 201, r.text

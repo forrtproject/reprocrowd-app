@@ -521,15 +521,9 @@ def _tree(root: Path) -> dict[str, str]:
     return snapshot.snapshot_tree(root, ignore=())
 
 
-def _sizes(root: Path) -> dict[str, tuple[int, int]]:
-    return {p.relative_to(root).as_posix(): (st.st_size, st.st_mtime_ns) for p in root.rglob("*") if not p.is_dir() and (st := p.lstat())}
-
-
 def _records(pkg: Package, jid: str) -> dict[str, bytes]:
-    """The records of the package's jobs (not of this one): what a verdict rests on. Kept in memory, as snapshots leave jobs/ out."""
-    found = [p for pattern in ("job-*.json", "job-*/attempt.json", "job-*/extraction*.json") for p in pkg.path("jobs").glob(pattern)]
-    return {p.relative_to(pkg.root).as_posix(): p.read_bytes() for p in found
-            if jid not in (p.stem, p.parent.name) and p.is_file() and not p.is_symlink()}
+    """The records of the package's other jobs (jobs.records). Kept in memory, as snapshots leave jobs/ out."""
+    return {p.relative_to(pkg.root).as_posix(): p.read_bytes() for p in jobs.records(pkg, jid) if p.is_file() and not p.is_symlink()}
 
 
 def _read(path: Path) -> bytes | None:
@@ -575,7 +569,7 @@ def _before(pkg: Package, jid: str) -> Before:
         trees = {t: _tree(pkg.path(t)) for t in _TREES}
         libs = pkg.path(deps.FOLDER)
         return Before(jid=jid, backup=backup, before_tree=snapshot.snapshot_tree(pkg.root), manifest=m, fingerprint=original_code.bundle_fingerprint(pkg), trees=trees,
-                      records=_records(pkg, jid), libs=_sizes(libs) if libs.is_dir() else {}, ports=_ports(pkg),
+                      records=_records(pkg, jid), libs=snapshot.sizes(libs) if libs.is_dir() else {}, ports=_ports(pkg),
                       spec=_read(pkg.path(original_code.FILE)), repairs=_read(pkg.path(repairs.FILE)))
     except BaseException:
         backup.cleanup()
@@ -673,7 +667,7 @@ def _undo_libraries(pkg: Package, b: Before) -> None:
     if folder.is_symlink():
         b.violations.append(f"{deps.FOLDER} was replaced by a link")
         folder.unlink()
-    elif (_sizes(folder) if folder.is_dir() else {}) != b.libs:
+    elif (snapshot.sizes(folder) if folder.is_dir() else {}) != b.libs:
         # they aren't backed up, so they can't be put back; runs must not use them either
         b.violations.append(f"{deps.FOLDER} was changed without permission to install packages; it was moved away, so install the packages again")
         _set_aside(pkg, b, deps.FOLDER)
