@@ -46,12 +46,23 @@ def _safe_http_url(raw: str | None) -> str | None:
     return None
 
 
+_SPDX_ALIASES = {
+    "cc-by": "CC-BY-4.0",
+    "cc-by-sa": "CC-BY-SA-4.0",
+    "cc-by-nc": "CC-BY-NC-4.0",
+    "cc-by-nc-sa": "CC-BY-NC-SA-4.0",
+    "cc0": "CC0-1.0",
+    "public-domain": "PDM-1.0",
+}
+
+
 def _spdx_url(license_id: str | None) -> str | None:
     if not license_id:
         return None
     if license_id.startswith(("http://", "https://")):
         return _safe_http_url(license_id)
-    return f"{_SPDX_PREFIX}{license_id}"
+    spdx_id = _SPDX_ALIASES.get(license_id.casefold(), license_id)
+    return f"{_SPDX_PREFIX}{spdx_id}"
 
 
 def _is_forbidden_local(path: str) -> bool:
@@ -298,14 +309,14 @@ def build_for_archive(
             action["endTime"] = run["finished_at"]
         entities[mentions_id] = action
 
-    # Root Dataset entity.
+    # Root Dataset entity (uses manifest.name, not manifest.title, so a paper title stays only on the exempt ScholarlyArticle node).
     if package_kind == "extraction":
-        default_name = f"ReproCrowd extraction package: {manifest.title or manifest.name}"
+        default_name = f"ReproCrowd extraction package: {manifest.name}"
         default_desc = "Standalone ReproCrowd extraction package containing frozen targets, passage fingerprints, and licensing metadata."
         default_lic = root_license or "CC0-1.0"
     else:
         track = manifest.reprocrowd.track or "reproduction"
-        default_name = f"ReproCrowd {track} archive: {manifest.title or manifest.name}"
+        default_name = f"ReproCrowd {track} archive: {manifest.name}"
         default_desc = "Shareable ReproCrowd reproduction archive packaged as both a Frictionless Data Package and an RO-Crate 1.1 crate."
         default_lic = root_license or "CC-BY-4.0"
 

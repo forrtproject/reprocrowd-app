@@ -234,6 +234,35 @@ def test_validate_catches_invalid_crates():
     assert any("#missing" in p for p in probs)
 
 
+def test_spdx_aliases_and_root_name_without_paper_title():
+    from reprocrowd.schemas.paper import PublishedPdf
+
+    long_title = "This Twelve Word Synthetic Paper Title Appears Verbatim Inside The Source Article Body"
+    manifest = _sample_manifest(with_input=False).model_copy(update={"title": long_title})
+    licenses = _sample_licenses(manifest)
+    paper = PaperEvidence(
+        access="open",
+        pdf_status="annotated",
+        pdf=PublishedPdf(
+            path="paper/annotated.pdf",
+            source_url="https://example.org/paper.pdf",
+            source_license="cc-by",
+            source_sha256="1" * 64,
+            source_title=long_title,
+            source_authors=["Ada Lovelace"],
+        ),
+        passages=[],
+    )
+    crate = ro_crate.build_for_archive(manifest, licenses=licenses, paper=paper)
+    by_id = {n["@id"]: n for n in crate["@graph"]}
+    assert by_id["https://doi.org/10.1234/example.2026"]["name"] == long_title
+    assert by_id["https://doi.org/10.1234/example.2026"]["license"] == "https://spdx.org/licenses/CC-BY-4.0"
+    assert long_title not in by_id["./"]["name"]
+    assert by_id["./"]["name"] == "ReproCrowd recreation archive: example-pkg"
+    assert ro_crate._spdx_url("public-domain") == "https://spdx.org/licenses/PDM-1.0"
+    assert ro_crate._spdx_url("cc0") == "https://spdx.org/licenses/CC0-1.0"
+
+
 def test_archive_endpoint_emits_valid_ro_crate(client, pkg):
     from test_zenodo import ready
 

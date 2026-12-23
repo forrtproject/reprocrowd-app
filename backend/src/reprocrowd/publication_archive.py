@@ -174,7 +174,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         rel, kind = r.path, r.reprocrowd.kind
         if local_path(rel):  # even a hand-edited manifest cannot export local state
             continue
-        if kind in _PAPER_KINDS or rel in _LOCAL | {"report.html", licensing.FILE}:
+        if kind in _PAPER_KINDS or rel in _LOCAL | {"report.html", licensing.FILE, ro_crate.FILE}:
             continue
         if r.hash in private_hashes:
             raise conflict("verbatim_overlap", f"{rel} is an exact copy of a local-only file. Remove the copy before creating the ZIP.",
@@ -253,7 +253,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
             execution=_load_execution_evidence(target, files, pkg),
             excluded=excluded,
             edit_provenance=edits,
-            published_at=exported_at,
+            published_at=m.reprocrowd.created_at,
         )
         _check_ro_crate(check, crate)
         crate_bytes = (json.dumps(crate, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
