@@ -652,12 +652,12 @@ def consistent(z: zipfile.ZipFile):
         InputsList.model_validate_json(z.read("inputs.json"))
     if "excluded-files.json" in listed:
         ExcludedFiles.model_validate_json(z.read("excluded-files.json"))
-    # the report's file list gives every file this ZIP holds, with its hash (but itself and the licences, written after it)
+    # the report's file list gives every file this ZIP holds, with its hash (but itself, the licences and RO-Crate metadata, written after it)
     table = lxml_html.fromstring(z.read("report.html")).xpath("//details[starts-with(summary, 'Every file')]//table")[0]
     trs = table.xpath("./tbody/tr")
     rows = {tr.xpath("string(td[1])"): tr.xpath("string(td[@class='hash']/@title)") for tr in trs}
     assert len(rows) == len(trs), "the report lists a file twice"
-    assert set(rows) == set(listed) - {"report.html", "licenses.json"}, set(rows) ^ (set(listed) - {"report.html", "licenses.json"})
+    assert set(rows) == set(listed) - {"report.html", "licenses.json", "ro-crate-metadata.json"}, set(rows) ^ (set(listed) - {"report.html", "licenses.json", "ro-crate-metadata.json"})
     assert all(rows[p] == listed[p]["hash"] for p in rows), "the report's file list is out of date"
     return listed
 
