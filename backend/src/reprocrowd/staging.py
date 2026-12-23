@@ -186,6 +186,8 @@ def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, sk
                         (stage.root / p.relative_to(root_dir)).unlink(missing_ok=True)
             for p in allowed:
                 p = Path(p)
+                if Path(os.path.abspath(p)).is_relative_to(root_dir / ".reprocrowd"):
+                    raise conflict("package_invalid", "Local package state cannot be staged.")
                 st = p.lstat()
                 if (_is_link(p, st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not _plain_path(p, root_dir)):
                     raise conflict("package_invalid", "Can only stage regular files inside the project.")

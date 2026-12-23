@@ -140,6 +140,8 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
 
     for r in m.resources:
         rel, kind = r.path, r.reprocrowd.kind
+        if Path(rel).as_posix().casefold().startswith(".reprocrowd/"):  # even a hand-edited manifest cannot export local state
+            continue
         if kind in _PAPER_KINDS or rel in _LOCAL | {"report.html", licensing.FILE}:
             continue
         if r.hash in private_hashes:
