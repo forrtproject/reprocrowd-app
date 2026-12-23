@@ -25,6 +25,9 @@ CATALOG: dict[str, tuple[int, str]] = {
     "internal_error": (500, "Unexpected server error"),
     "archive_inventory_mismatch": (500, "The ZIP made doesn't describe its own files"),
     # packages and paths
+    "baseline_missing": (409, "This package has no pure AI baseline"),
+    "baseline_corrupt": (409, "The baseline cannot be restored safely"),
+    "baseline_inputs_changed": (409, "Package inputs differ from the baseline"),
     "invalid_path": (400, "Invalid package-relative path"),
     "path_not_allowed": (403, "Path is outside the configured allowed roots"),
     "not_a_file": (400, "The path is not a readable file"),

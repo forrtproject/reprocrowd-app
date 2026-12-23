@@ -16,7 +16,7 @@ from typing import Any
 
 from .package import MANIFEST, Package, sha256_file, slug
 from .schemas.common import now
-from .schemas.manifest import Manifest, OtherMeta, unsafe_parts
+from .schemas.manifest import Manifest, OtherMeta, Resource, unsafe_parts
 
 REFRESHABLE = {"script", "code", "output"}
 # Top-level folders that are bookkeeping, and folder names that are tool caches.
@@ -115,11 +115,30 @@ def untracked(pkg: Package, m: Manifest) -> list[str]:
     return [rel for p in disk_files(pkg) if (rel := p.relative_to(pkg.root).as_posix()) not in tracked]
 
 
-def sync(pkg: Package) -> dict[str, list[str]]:
+def sync(pkg: Package, *, restored: dict[str, bytes | None] | None = None) -> dict[str, list[str]]:
+    """For baseline restores sync only verified products, including curation and reports.
+    Never scan unrelated paths or re-open a restored path through a substituted link.
+    """
+    from . import history
+    from .staging import Stage
+
+    pending = {Stage.key(p): (p, data) for p, data in (restored or {}).items()}
     report: dict[str, list[str]] = {"added": [], "updated": [], "removed": []}
     with pkg.edit() as m:
         local = _local_only(pkg)
         for r in list(m.resources):
+            if restored is not None:
+                item = pending.pop(Stage.key(r.path), None)
+                if item is None:
+                    continue
+                path, data = item
+                if data is None or path in local:
+                    pkg.remove(m, r.name, delete_file=False)
+                    report["removed"].append(r.path)
+                elif r.hash != history._digest(data) or r.path != path or r.bytes != len(data):
+                    r.path, r.bytes, r.hash = path, len(data), history._digest(data)
+                    report["updated"].append(path)
+                continue
             if r.path in local:
                 pkg.remove(m, r.name, delete_file=False)
                 report["removed"].append(r.path)
@@ -133,17 +152,25 @@ def sync(pkg: Package) -> dict[str, list[str]]:
             elif r.hash != f"sha256:{sha256_file(p)}":
                 pkg.refresh(m, r.name)
                 report["updated"].append(r.path)
-        if pkg.path("outputs/results.json").exists():
+        if restored is None and pkg.path("outputs/results.json").exists():
             # packages made by older versions may lack the copy results.json is checked against, or hold one without a newer field
             pkg.ensure_schema(m, "results-output")
-        for rel in untracked(pkg, m):
+        new = untracked(pkg, m) if restored is None else [
+            p for p, data in pending.values() if data is not None and p not in local
+        ]
+        for rel in new:
             kind = "output" if rel.startswith("outputs/") else "code"
             name = Package.free_name(m, ("out-" if kind == "output" else "code-") + slug(rel.removeprefix("outputs/"), 60))
             is_json = rel.lower().endswith(".json")
             ext = rel.rsplit(".", 1)[-1].lower() if "." in Path(rel).name else "bin"
-            pkg.put(m, pkg.describe(name, rel, type="json" if is_json else "file", format=ext,
-                                    mediatype=mimetypes.guess_type(rel)[0] or "application/octet-stream",
-                                    meta=OtherMeta(kind=kind, added_at=now()),
-                                    json_schema="schemas/results-output.schema.json" if rel == "outputs/results.json" else None))
+            if restored is None:
+                size, digest = pkg.path(rel).stat().st_size, "sha256:" + sha256_file(pkg.path(rel))
+            else:
+                data = restored[rel]
+                size, digest = len(data), history._digest(data)
+            pkg.put(m, Resource(name=name, path=rel, bytes=size, hash=digest, type="json" if is_json else "file", format=ext,
+                                mediatype=mimetypes.guess_type(rel)[0] or "application/octet-stream",
+                                reprocrowd=OtherMeta(kind=kind, added_at=now()),
+                                jsonSchema="schemas/results-output.schema.json" if rel == "outputs/results.json" else None))
             report["added"].append(rel)
     return report

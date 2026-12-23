@@ -37,7 +37,7 @@ from pydantic import BaseModel, Field, RootModel, computed_field
 
 from .errors import conflict
 from .schemas import SCHEMAS, schema_path
-from .schemas.manifest import Manifest
+from .schemas.manifest import Manifest, unsafe_parts
 from .schemas.tolerance_comparison import ToleranceComparison
 
 MANIFEST = "datapackage.json"
@@ -282,7 +282,9 @@ def regular_stat(root_resolved: Path, path: Path) -> os.stat_result | None:
         st = path.lstat()
     except OSError:
         return None
-    if not stat.S_ISREG(st.st_mode):
+    from .staging import _is_link
+
+    if not stat.S_ISREG(st.st_mode) or _is_link(path, st):
         return None
     try:
         if not path.resolve().is_relative_to(root_resolved):
@@ -292,10 +294,29 @@ def regular_stat(root_resolved: Path, path: Path) -> os.stat_result | None:
     return st
 
 
+def _plain_directory(path: Path) -> bool:
+    from .staging import _is_link
+
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not _is_link(path, st)
+
+
 def _check_file(name: str, root: Path, rel: str, root_resolved: Path | None = None) -> StoredFileVersion | None:
     """Missing, non-regular, escaping, or unparseable files are left to validation, which says what is wrong with them."""
     root_resolved = root_resolved or root.resolve()
-    p = root / rel
+    # Version checks run before restore can remove links blocking a product.
+    parts = rel.split("/")
+    if unsafe_parts(parts) or not all(parts):
+        return None
+    p = root
+    for part in parts[:-1]:
+        p /= part
+        if not _plain_directory(p):
+            return None
+    p /= parts[-1]
     st = regular_stat(root_resolved, p)
     if st is None:
         return None
@@ -330,14 +351,15 @@ def _stored_files(root: Path, manifest: Any) -> list[tuple[str, str]]:
     out.setdefault("main_claims.json", "main-claims")
     out.setdefault("step_settings.json", "step-settings")
     jobs = root / "jobs"
-    if not jobs.is_symlink() and jobs.is_dir():
+    if _plain_directory(jobs):
         for f in jobs.glob("*.json"):
             if f.name != "automation.json":  # the workflow's own state: replaced when unreadable, never a reason to refuse
                 out.setdefault(f"jobs/{f.name}", "job")
     calls = root / "llm-calls"
-    if not calls.is_symlink() and calls.is_dir():
-        for f in calls.glob("*/call.json"):
-            out.setdefault(f"llm-calls/{f.parent.name}/call.json", "llm-call")
+    if _plain_directory(calls):
+        for folder in calls.iterdir():
+            if _plain_directory(folder):
+                out.setdefault(f"llm-calls/{folder.name}/call.json", "llm-call")
     return [(n, rel) for rel, n in sorted(out.items())]
 
 
