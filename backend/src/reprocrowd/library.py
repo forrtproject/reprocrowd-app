@@ -35,7 +35,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 from pydantic import BaseModel, ValidationError
 
 from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extractions, figure_check, fulltexts, inputs,
-               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, papers, recipes, report, run, same_results, scripts,
+               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, paper_index, papers, recipes, report, run, same_results, scripts,
                step_settings, usage,
                validation, verdict, versions)
 from .config import Settings
@@ -142,6 +142,26 @@ class Workspace:
         """A reproduction folder: its packages, and whether each one's recorded result is current."""
         with config.using(self.settings):
             return papers.summary(Path(path))
+
+    def paper_index(
+        self,
+        doi: str | None = None,
+        *,
+        zip_paths: Sequence[PathLike] = (),
+        include_local: bool = True,
+        include_zenodo: bool = False,
+        sandbox: bool | None = None,
+    ) -> paper_index.PaperIndex:
+        """Build a deduplicated per-paper publication index across ZIPs, local packages, and Zenodo."""
+        with config.using(self.settings):
+            checked = [extraction_archive.resolve_import_path(p) for p in zip_paths]
+            return paper_index.build(
+                doi,
+                zip_paths=checked,
+                include_local=include_local,
+                include_zenodo=include_zenodo,
+                sandbox=sandbox,
+            )
 
     def select_checks(self, path: PathLike, checks: list[BadgeKind]) -> PaperSummary:
         """Save the checks of interest without starting work or changing either package."""

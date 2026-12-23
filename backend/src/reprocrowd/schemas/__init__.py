@@ -46,6 +46,7 @@ from .jobs import Job
 from .manifest import Manifest, PackageMeta
 from .paper import PaperEvidence
 from .paper_folder import PaperChecks, PaperFile
+from .paper_index import PaperIndex
 from .main_claims import MainClaimsFile, MainClaimsLlmOutput
 from .original_code import AttestationsFile, OriginalCodeMappingLlmOutput, OriginalCodeSpec, PackageVerdict, RepairPatchRecord, RepairsFile
 from .same_results import SameResultsFile, SameResultsLlmOutput
@@ -130,6 +131,7 @@ SCHEMAS: dict[str, Schema] = {
     "descriptive-same-cause-llm-output": Schema(DescriptiveSameCauseLlmOutput, "output of the Phase 3 same-cause matching of the descriptive-reproducibility check", "prompt", "1"),
     "other-track": Schema(OtherTrack, "other_track.json (written with the report of a package in a reproduction folder: the other track's badges)"),
     "paper": Schema(PaperFile, "paper.json (in a reproduction folder: one package per track)", "paper"),
+    "paper-index": Schema(PaperIndex, "paper-index.json (synthesized per-paper index across tracks and sources)", "state"),
 }
 
 
