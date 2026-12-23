@@ -185,20 +185,14 @@ def export(pkg: Package, *, include_plan: bool = True) -> ExtractionArchiveInfo:
         store("extraction-package", META_FILE, meta_bytes, schema=add_schema("extraction-package"))
 
         license_schema = add_schema("licenses")
-        licenses = licensing.license_map(pkg, manifest=exported, paper=paper, quoted_files=check.quoted_files,
-                                         extra_files=((ro_crate.FILE, "export"),))
-        store("licenses", licensing.FILE, dump_json(licenses.model_dump(mode="json")), schema=license_schema)
-
-        crate = ro_crate.build_for_archive(
-            exported,
-            licenses=licenses,
-            paper=paper,
+        crate = publication_archive._build_licensed_crate(
+            pkg, exported, paper, check,
+            lambda data: store("licenses", licensing.FILE, data, schema=license_schema),
             package_kind="extraction",
             edit_provenance=edits,
             published_at=m.reprocrowd.created_at,
             root_license="CC0-1.0",
         )
-        publication_archive._check_ro_crate(check, crate)
         crate_bytes = (json.dumps(crate, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         store("ro-crate-metadata", ro_crate.FILE, crate_bytes, meta=export_meta, fmt="json", media="application/ld+json")
 

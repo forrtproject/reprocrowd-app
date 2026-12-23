@@ -177,6 +177,10 @@ def test_archives_keep_verified_pdf_excerpts_with_attribution(client, pkg, tmp_p
     (root / "analysis.py").write_text(SCRIPT)
     run = client.post(p + "/jobs", json={"type": "run"})
     assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
+    if source_status == "verified":
+        # The crate's root dataset name includes the manifest name.
+        with Registry().get(pkg).edit() as manifest:
+            manifest.name = "-".join(QUOTE.rstrip(".").lower().split())
     assert client.put(p + "/report", json={}).is_success
 
     frozen = (root / "results_schema.json").read_bytes()
@@ -193,17 +197,20 @@ def test_archives_keep_verified_pdf_excerpts_with_attribution(client, pkg, tmp_p
             if kind == "archive":
                 assert results == frozen
             entries = {entry["path"]: entry for entry in json.loads(z.read("licenses.json"))["files"]}
-            paths = ["results_schema.json"]
+            paths = ["results_schema.json", "ro-crate-metadata.json"]
             if kind == "archive":
                 paths += ["report.html", "datapackage.json", "inputs.json"]
             for path in paths:
                 entry = entries[path]
                 assert (entry["source_license"], entry["source"]) == ("cc-by", PDF_URL)
                 assert WORK["authorships"][0]["author"]["display_name"] in entry["note"]
+            graph = {node["@id"]: node for node in json.loads(z.read("ro-crate-metadata.json"))["@graph"]}
+            assert f"sha256:{hashlib.sha256(z.read('licenses.json')).hexdigest()}" == graph["licenses.json"]["sha256"]
         if kind == "archive":
             with zipfile.ZipFile(root / result.json()["without_inputs"]["path"]) as z:
                 entries = {entry["path"]: entry for entry in json.loads(z.read("licenses.json"))["files"]}
                 assert entries["results_schema.json"]["source_license"] == "cc-by"
+                assert entries["ro-crate-metadata.json"]["source_license"] == "cc-by"
                 assert entries["datapackage.json"]["source_license"] is None
                 assert entries["inputs.json"]["source_license"] is None
 
