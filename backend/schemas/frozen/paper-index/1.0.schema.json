@@ -1,0 +1,474 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/paper-index.schema.json",
+  "title": "PaperIndex (paper-index.json (synthesized per-paper index across tracks and sources))",
+  "$defs": {
+    "Badge": {
+      "additionalProperties": false,
+      "description": "One check's badge. The award rules are provisional (see docs/contracts.md); a badge is never a certificate.",
+      "properties": {
+        "kind": {
+          "description": "computational: the authors' code reproduces the paper's results; descriptive: the paper describes what the code does (advisory, machine-assessed); recreation: an analysis rebuilt from the paper reproduces them",
+          "enum": [
+            "computational",
+            "descriptive",
+            "recreation"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "earned",
+            "partial",
+            "not_earned",
+            "not_assessed"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "line": {
+          "description": "one sentence on what earned this level",
+          "title": "Line",
+          "type": "string"
+        },
+        "machine": {
+          "description": "rests on an AI model's work that no person has reviewed",
+          "title": "Machine",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "level",
+        "line",
+        "machine"
+      ],
+      "title": "Badge",
+      "type": "object"
+    },
+    "Identifier": {
+      "additionalProperties": false,
+      "description": "A work identifier that OpenAlex can resolve.",
+      "properties": {
+        "scheme": {
+          "enum": [
+            "doi",
+            "openalex",
+            "pmid",
+            "pmcid"
+          ],
+          "title": "Scheme",
+          "type": "string"
+        },
+        "value": {
+          "description": "normalized: DOI lower-case without resolver prefix, OpenAlex id like W123, PMID digits, PMCID like PMC123",
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheme",
+        "value"
+      ],
+      "title": "Identifier",
+      "type": "object"
+    },
+    "IndexedPackage": {
+      "additionalProperties": false,
+      "description": "One published or local package entry associated with a paper.",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "package_kind": {
+          "enum": [
+            "extraction",
+            "original_code",
+            "recreation",
+            "descriptive"
+          ],
+          "title": "Package Kind",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "local",
+            "zip",
+            "zenodo",
+            "database"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doi"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "pattern": "^https?://\\S+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        },
+        "creators": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Creators",
+          "type": "array"
+        },
+        "published_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Published At"
+        },
+        "archive_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Archive Sha256"
+        },
+        "target_set_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Set Sha256"
+        },
+        "target_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Count"
+        },
+        "verdict_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verdict Status"
+        },
+        "matched": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Matched"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total"
+        },
+        "badges": {
+          "items": {
+            "$ref": "#/$defs/Badge"
+          },
+          "title": "Badges",
+          "type": "array"
+        },
+        "provenance_mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "pure_ai",
+                "edited_ai",
+                "custom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provenance Mode"
+        },
+        "derived_from": {
+          "description": "upstream DOIs or sha256:... archive hashes",
+          "items": {
+            "type": "string"
+          },
+          "title": "Derived From",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "package_kind",
+        "source"
+      ],
+      "title": "IndexedPackage",
+      "type": "object"
+    },
+    "LineageEdge": {
+      "additionalProperties": false,
+      "description": "Directed relationship between two indexed packages for the same paper.",
+      "properties": {
+        "from_id": {
+          "minLength": 1,
+          "title": "From Id",
+          "type": "string"
+        },
+        "to_id": {
+          "minLength": 1,
+          "title": "To Id",
+          "type": "string"
+        },
+        "relation": {
+          "enum": [
+            "isDerivedFrom",
+            "earlier_reproduction"
+          ],
+          "title": "Relation",
+          "type": "string"
+        },
+        "target_identifier": {
+          "description": "DOI or archive hash connecting the two packages",
+          "minLength": 1,
+          "title": "Target Identifier",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from_id",
+        "to_id",
+        "relation",
+        "target_identifier"
+      ],
+      "title": "LineageEdge",
+      "type": "object"
+    },
+    "Paper": {
+      "additionalProperties": false,
+      "properties": {
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the paper's DOI, if known (the package database requires it)",
+          "title": "Doi"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "identifier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "identifiers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Identifiers",
+          "type": "object"
+        }
+      },
+      "title": "Paper",
+      "type": "object"
+    },
+    "PaperIndexSummary": {
+      "additionalProperties": false,
+      "description": "Aggregate counts across all packages indexed for a paper.",
+      "properties": {
+        "total_packages": {
+          "minimum": 0,
+          "title": "Total Packages",
+          "type": "integer"
+        },
+        "by_kind": {
+          "additionalProperties": false,
+          "properties": {
+            "extraction": {
+              "type": "integer"
+            },
+            "original_code": {
+              "type": "integer"
+            },
+            "recreation": {
+              "type": "integer"
+            },
+            "descriptive": {
+              "type": "integer"
+            }
+          },
+          "propertyNames": {
+            "enum": [
+              "extraction",
+              "original_code",
+              "recreation",
+              "descriptive"
+            ]
+          },
+          "required": [
+            "extraction",
+            "original_code",
+            "recreation",
+            "descriptive"
+          ],
+          "title": "By Kind",
+          "type": "object"
+        },
+        "unique_target_sets": {
+          "minimum": 0,
+          "title": "Unique Target Sets",
+          "type": "integer"
+        },
+        "verdict_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Verdict Counts",
+          "type": "object"
+        }
+      },
+      "required": [
+        "total_packages",
+        "by_kind",
+        "unique_target_sets"
+      ],
+      "title": "PaperIndexSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "paper-index.json: synthesized per-paper index across tracks and publication sources.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "paper": {
+      "$ref": "#/$defs/Paper"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "title": "Generated At",
+      "type": "string"
+    },
+    "packages": {
+      "items": {
+        "$ref": "#/$defs/IndexedPackage"
+      },
+      "title": "Packages",
+      "type": "array"
+    },
+    "lineage": {
+      "items": {
+        "$ref": "#/$defs/LineageEdge"
+      },
+      "title": "Lineage",
+      "type": "array"
+    },
+    "summary": {
+      "$ref": "#/$defs/PaperIndexSummary"
+    }
+  },
+  "required": [
+    "paper",
+    "generated_at",
+    "summary"
+  ],
+  "type": "object"
+}

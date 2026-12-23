@@ -424,3 +424,86 @@ def validate(
                     problems.append(f"unresolved reference in {nid}.{field}: {ref}")
 
     return problems
+
+
+def for_paper_index(index: Any) -> dict[str, Any]:
+    """Emit a paper-level RO-Crate 1.1 Collection JSON-LD graph for a ``PaperIndex``."""
+    doi = index.paper.doi or index.paper.identifiers.get("doi")
+    paper_id = _doi_url(doi) if doi else "#target-paper"
+    paper_entity: dict[str, Any] = {"@id": paper_id, "@type": "ScholarlyArticle"}
+    if index.paper.title:
+        paper_entity["name"] = index.paper.title
+    if doi:
+        paper_entity["identifier"] = paper_id
+
+    descriptor: dict[str, Any] = {
+        "@id": FILE,
+        "@type": "CreativeWork",
+        "conformsTo": {"@id": CRATE_PROFILE},
+        "about": {"@id": "./"},
+    }
+    software: dict[str, Any] = {
+        "@id": "#reprocrowd",
+        "@type": "SoftwareApplication",
+        "name": "ReproCrowd",
+        "version": __version__,
+    }
+
+    entities: dict[str, dict[str, Any]] = {
+        paper_id: paper_entity,
+        "#reprocrowd": software,
+    }
+    pkg_entity_id: dict[str, str] = {}
+    has_part: list[dict[str, str]] = []
+    for p in sorted(index.packages, key=lambda item: item.id):
+        eid = _doi_url(p.doi) if p.doi else f"#pkg-{p.id}"
+        pkg_entity_id[p.id] = eid
+        ent: dict[str, Any] = {
+            "@id": eid,
+            "@type": "Dataset",
+            "name": p.title or p.id,
+            "additionalProperty": [
+                {"@type": "PropertyValue", "name": "reprocrowd:package_kind", "value": p.package_kind},
+                {"@type": "PropertyValue", "name": "reprocrowd:source", "value": p.source},
+            ],
+        }
+        if p.doi:
+            ent["identifier"] = _doi_url(p.doi)
+        if safe_u := _safe_http_url(p.url):
+            ent["url"] = safe_u
+        if p.archive_sha256:
+            ent["sha256"] = p.archive_sha256
+        if p.published_at:
+            ent["datePublished"] = p.published_at
+        if p.verdict_status:
+            ent["additionalProperty"].append(
+                {"@type": "PropertyValue", "name": "reprocrowd:verdict_status", "value": p.verdict_status}
+            )
+        entities[eid] = ent
+        has_part.append({"@id": eid})
+
+    derived_map: dict[str, list[dict[str, str]]] = {}
+    for edge in index.lineage:
+        if edge.relation != "isDerivedFrom":
+            continue
+        from_eid = pkg_entity_id.get(edge.from_id)
+        to_eid = pkg_entity_id.get(edge.to_id)
+        if from_eid and to_eid:
+            ref = {"@id": to_eid}
+            if ref not in derived_map.setdefault(from_eid, []):
+                derived_map[from_eid].append(ref)
+    for eid, refs in derived_map.items():
+        entities[eid]["isBasedOn"] = refs[0] if len(refs) == 1 else refs
+
+    root: dict[str, Any] = {
+        "@id": "./",
+        "@type": ["Dataset", "Collection"],
+        "name": f"ReproCrowd paper index: {doi or 'paper'}",
+        "description": "Synthesized per-paper index of published ReproCrowd extraction, computational, recreation, and descriptive packages.",
+        "conformsTo": {"@id": CRATE_PROFILE},
+        "about": {"@id": paper_id},
+        "hasPart": has_part,
+        "sdPublisher": {"@id": "#reprocrowd"},
+    }
+    graph = [descriptor, root] + [entities[k] for k in sorted(entities)]
+    return {"@context": CONTEXT, "@graph": graph}

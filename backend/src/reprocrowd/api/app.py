@@ -34,8 +34,9 @@ from .. import history, package_provenance
 from ..schemas.package_provenance import BaselineDiff, PackageProvenance
 from ..schemas.exports import ResultsSchema
 from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtraction
+from ..schemas.paper_index import PaperIndex
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import attempts, attestations, automation, evidence, extraction_archive, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
+from .. import attempts, attestations, automation, evidence, extraction_archive, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
@@ -448,6 +449,24 @@ def paper_input(path: Annotated[str, Query(min_length=1)], body: M.InputCreate):
                      "(null when the folder holds no registered package of that track).", responses=errors("not_found", "paper_invalid", "path_not_allowed"))
 def get_paper(path: Annotated[str, Query(min_length=1, description="reproduction folder on the service's machine")]):
     return papers.summary(FsPath(path))
+
+
+@api.get("/papers/index", tags=["papers"], response_model=PaperIndex | dict[str, Any],
+         summary="Build a per-paper publication index",
+         description="Aggregates extraction, computational, recreation, and descriptive packages for a paper DOI "
+                     "from local packages and optionally Zenodo public records. Pass `format=ro-crate` for an RO-Crate 1.1 Collection.",
+         responses=errors("invalid_identifier", "zenodo_unreachable", "zenodo_error", "zenodo_rejected"))
+def get_paper_index(
+    doi: str = Query(..., description="Paper DOI to index"),
+    include_local: bool = Query(True, description="Include registered local packages matching this DOI"),
+    include_zenodo: bool = Query(False, description="Also query Zenodo public records"),
+    sandbox: bool | None = Query(None, description="Query Zenodo sandbox when include_zenodo is true"),
+    format: Literal["json", "ro-crate"] = Query("json", description="Output format: json or ro-crate"),
+):
+    idx = paper_index.build(doi, include_local=include_local, include_zenodo=include_zenodo, sandbox=sandbox)
+    if format == "ro-crate":
+        return paper_index.to_ro_crate(idx)
+    return idx
 
 
 @api.get("/packages/{pkg}/other-track", tags=["papers"], response_model=papers.TrackResult | None,

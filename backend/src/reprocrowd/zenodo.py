@@ -114,8 +114,8 @@ def verify_token(token: str | None, sandbox: bool | None = None) -> dict[str, An
     return {"ok": True, "url": url, "sandbox": sb}
 
 
-def find(doi: str, sandbox: bool | None = None) -> list[dict[str, Any]]:
-    """Published ReproCrowd records that relate to the paper with this DOI (public search, no token)."""
+def find_detailed(doi: str, sandbox: bool | None = None) -> list[dict[str, Any]]:
+    """Published ReproCrowd records for a paper DOI including upload type, keywords, and related identifiers."""
     url, _ = server(sandbox)
     doi = identifiers.doi(doi)
     q = f'metadata.related_identifiers.identifier:"{doi}" AND keywords:"ReproCrowd"'
@@ -128,11 +128,20 @@ def find(doi: str, sandbox: bool | None = None) -> list[dict[str, Any]]:
             "id": h.get("id"),
             "doi": h.get("doi") or md.get("doi"),
             "title": md.get("title"),
-            "creators": [c.get("name") for c in md.get("creators") or []],
+            "creators": [c.get("name") for c in md.get("creators") or [] if isinstance(c, dict) and c.get("name")],
             "published": md.get("publication_date"),
             "url": (h.get("links") or {}).get("self_html") or (h.get("links") or {}).get("html") or f"{url}/records/{h.get('id')}",
+            "upload_type": md.get("upload_type"),
+            "keywords": [k for k in md.get("keywords") or [] if isinstance(k, str)],
+            "related_identifiers": [ri for ri in md.get("related_identifiers") or [] if isinstance(ri, dict)],
         })
     return out
+
+
+def find(doi: str, sandbox: bool | None = None) -> list[dict[str, Any]]:
+    """Published ReproCrowd records that relate to the paper with this DOI (public search, no token)."""
+    keys = ("id", "doi", "title", "creators", "published", "url")
+    return [{k: item[k] for k in keys} for item in find_detailed(doi, sandbox=sandbox)]
 
 
 # ---------- what goes into the upload ----------

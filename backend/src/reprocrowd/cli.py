@@ -1418,6 +1418,42 @@ def paper_show(path: str):
     out(_paper(path))
 
 
+@paper_app.command("index")
+def paper_index_cmd(
+    doi: Optional[str] = typer.Argument(None, help="Paper DOI to index"),
+    zip_path: Optional[list[Path]] = typer.Option(None, "--zip", help="Local extraction or reproduction ZIP to include"),
+    local: bool = typer.Option(True, "--local/--no-local", help="Include registered local packages"),
+    zenodo: bool = typer.Option(False, "--zenodo", help="Include published Zenodo records"),
+    sandbox: bool = typer.Option(False, "--sandbox", help="Use Zenodo sandbox when querying Zenodo"),
+    ro_crate_out: bool = typer.Option(False, "--ro-crate", help="Emit a paper-level RO-Crate 1.1 Collection JSON-LD"),
+):
+    """Build a per-paper publication index across tracks and sources."""
+    from . import extraction_archive, paper_index
+    from .errors import ApiError
+
+    if zip_path:
+        try:
+            checked = [extraction_archive.resolve_import_path(p) for p in zip_path]
+            idx = paper_index.build(doi, zip_paths=checked, include_local=local, include_zenodo=zenodo, sandbox=sandbox)
+            out(paper_index.to_ro_crate(idx) if ro_crate_out else idx.model_dump(mode="json"))
+        except ApiError as e:
+            typer.echo(f"error {e.code}: {e.message}", err=True)
+            raise typer.Exit(1) from None
+        return
+    if not doi:
+        typer.echo("error invalid_identifier: pass a DOI or at least one --zip", err=True)
+        raise typer.Exit(1)
+    params: dict[str, Any] = {
+        "doi": doi,
+        "include_local": local,
+        "include_zenodo": zenodo,
+        "format": "ro-crate" if ro_crate_out else "json",
+    }
+    if sandbox:
+        params["sandbox"] = True
+    out(call("GET", "/papers/index", params=params, timeout=None))
+
+
 @paper_app.command("fulltext")
 def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool = typer.Option(True, help="parse it into an extraction in both"),
                    convert: Optional[str] = typer.Option(None, help="a PDF: convert it first with this converter (grobid or docling; rc converters)")):
