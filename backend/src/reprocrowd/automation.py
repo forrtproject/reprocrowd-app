@@ -26,7 +26,7 @@ from pydantic import Field
 from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, same_results, scripts, step_settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
-from . import history
+from . import history, package_provenance
 from .package import Package, atomic_write, dump_json
 from .schemas.attempts import AgentJob
 from .schemas.automation import (AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput, Mode, Place, Stage, Status)
@@ -136,7 +136,8 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
     """Claim the package for one pass and start it in a thread. Atomic: a second submit while one runs, in this process or
     another, is refused."""
     recipes.get(req.targets_recipe, "targets")  # an unknown recipe is refused now, not after the pass has started
-    with _lock:
+    # Match cancel(): provenance initialization re-enters the package lock.
+    with pkg.locked(), _lock:
         if _stopping:
             raise ApiError(503, "automation_stopping", "The service is stopping. Start or resume the workflow after it restarts.")
         key = _key(pkg)
@@ -184,6 +185,9 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
             state.options.template = scripts.default_template()  # stored, so it holds and shows from here on
         if state.options.template is not None:
             scripts.require_template(state.options.template)
+    resumes = req.action == "resume" and (
+        previous.status == "interrupted" or bool(previous.problem and previous.problem.code == "execution_consent_required"))
+    package_provenance.begin_auto(pkg, full=state.mode == "full", resumes=resumes, automation_id=state.started_at.isoformat())
     _save(pkg, state)
     p = _Pass(pkg, state, req.allow_execution, key, slot)
     _passes[key] = p
@@ -304,7 +308,7 @@ class _Pass:
                 pass  # cancelled, as the pass is
             except Exception:  # never leave a record that says running
                 log.exception("the main claims of %s were not kept", self.pkg.id)
-            with _lock:
+            with self.pkg.locked(), _lock:  # capture_baseline also needs the package lock
                 if self.state.status != "completed" and self.interrupted:
                     self.state.status = "interrupted"
                     self.state.problem = AutomationProblem(code="automation_interrupted", detail="The service stopped the automated workflow.",
@@ -314,6 +318,8 @@ class _Pass:
                     self.state.problem = AutomationProblem(code="automation_cancelled", detail="The automated workflow was cancelled.",
                                                            hint="Resume it when you are ready (rc automation resume).")
                 try:
+                    if self.state.status in ("completed", "paused"):
+                        package_provenance.capture_baseline(self.pkg, automation_id=self.state.started_at.isoformat())
                     history.note(self.pkg, "automation_" + self.state.status, "package")
                     _save(self.pkg, self.state)
                 finally:
