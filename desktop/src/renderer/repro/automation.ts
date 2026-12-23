@@ -116,7 +116,10 @@ export class AutomationPanel {
   private recipes: Recipe[] = [];
 
   async load() {
-    this.recipes = await loadRecipes();
+    this.recipes = await loadRecipes().catch((e) => {
+      showError("Loading recipes", e);
+      return [];
+    });
     if (!this.recipes.some((r) => r.task === "targets" && r.name === this.targetsRecipe)) this.targetsRecipe = "";
     if (!this.recipes.some((r) => r.task === "actions" && r.name === this.actionsRecipe)) this.actionsRecipe = "";
     this.state = await pkg.get<AutomationState | null>("/automation");

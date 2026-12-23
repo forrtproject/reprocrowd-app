@@ -332,6 +332,16 @@ def test_a_full_pass_uses_the_chosen_recipe_and_says_when_it_kept_other_targets(
     assert target_runs(client, pid) == [(NESTED, False)]
 
 
+def test_a_full_pass_without_actions_recipe_uses_the_default_recipe(client, tmp_path):
+    _, pid = both_tracks(client, tmp_path)
+    url = f"/v1/packages/{pid}"
+    post(client, url, action="start", mode="full")
+    state = settle(client, url)
+    assert state["problem"]["code"] == "execution_consent_required"
+    assert state["options"]["actions_recipe"] is None
+    assert client.get(url + "/actions/runs").json()[0]["call"]["recipe"]["name"] == recipes.DEFAULTS["actions"]
+
+
 def test_cross_track_target_reuse_returns_false_when_copy_would_be_incomplete(client, tmp_path):
     paper = make_paper(client, tmp_path, name="partial-study")
     a_id = paper["packages"]["original_code"]["id"]

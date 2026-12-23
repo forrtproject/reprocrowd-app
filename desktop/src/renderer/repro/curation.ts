@@ -70,7 +70,10 @@ export class CurationStep implements Step {
   private recipes: Recipe[] = [];
 
   async load() {
-    this.recipes = await loadRecipes();
+    this.recipes = await loadRecipes().catch((e) => {
+      showError("Loading recipes", e);
+      return [];
+    });
     const [, inputs, targets] = await Promise.all([
       this.refresh(),
       this.kind === "actions" ? pkg.get<Resource[]>("/inputs") : Promise.resolve([]),
