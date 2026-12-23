@@ -1,7 +1,7 @@
 """R and Python packages a package's scripts need (the authors' code, or a recreation's): where they live, and the job that installs them.
 
 Scope ``isolated`` (the default): a library in the package folder, .reprocrowd/libs/{r,python}. It is bookkeeping, like jobs/:
-never a resource, never in git, never archived; a run may read it but not write to it. Scope ``global``: the user's own libraries.
+never a resource, never in a snapshot or backup (snapshot.py), never archived; a run may read it but not write to it. Scope ``global``: the user's own libraries.
 
 Installing needs the network, so it happens outside the sandbox, before any run, and never starts author code: R runs with
 --vanilla and pip by itself, in an empty folder, and package names are checked before they become arguments.

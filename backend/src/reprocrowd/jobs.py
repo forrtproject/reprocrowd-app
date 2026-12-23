@@ -2,7 +2,7 @@
 
 A job is a configured command run in the package folder in its own process group, with stdout and stderr
 written to jobs/<id>/. Its record (jobs/<id>.json, schema "job") is written when it starts and when it ends.
-A ``finish`` hook (sync files, git commit, count TODOs, check outputs) produces the job's result.
+A ``finish`` hook (check protected files, sync files, list changed files, count TODOs, check outputs) produces the job's result.
 
 At most one job runs per package: jobs change the package's files. That holds across processes (the app's service,
 rc, scripts): the process running a job holds the package's job slot (locks.job_slot) until the job's record is final,
@@ -17,6 +17,7 @@ import logging
 import os
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -124,6 +125,8 @@ def save(pkg: Package, job: Job) -> None:
 
 
 def _read(p: Path) -> Job:
+    if p.is_symlink() or (p.exists() and not regular(p)):
+        raise ValueError(f"{p.name} is not a regular file")  # a link or a device an agent planted is never read
     for attempt in range(50):
         try:
             return versions.read("job", json.loads(p.read_bytes()))
@@ -185,6 +188,42 @@ def list_jobs(pkg: Package) -> list[Job]:
     if not d.exists():
         return []
     return sorted((load(pkg, p.stem) for p in d.glob("job-*.json")), key=lambda j: j.created_at)
+
+
+#: The records of a job that a verdict rests on (in jobs/).
+RECORDS = ("job-*.json", "job-*/attempt.json", "job-*/extraction*.json")
+
+
+def regular(p: Path) -> bool:
+    """Whether ``p`` is a plain, unlinked regular file (not a symlink, hardlink, device or pipe)."""
+    try:
+        st = p.lstat()
+        return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+    except OSError:
+        return False
+
+
+def _link(p: Path) -> bool:
+    return p.is_symlink() or os.path.isjunction(p)
+
+
+def records(pkg: Package, jid: str) -> list[Path]:
+    """The records of the package's jobs other than ``jid``. No job writes another's, so while one runs they don't change:
+    those that processes which ended left "running" are closed first (load() does), not later, when the job starts.
+    Links are never followed: a record that is a link (an agent may plant one to /dev/zero) is returned but never read, and
+    one in a job folder that is a link is returned as that folder."""
+    folder = pkg.path("jobs")
+    if _link(folder):
+        return [folder]
+    found = {p.parent if p.parent != folder and _link(p.parent) else p
+             for pattern in RECORDS for p in folder.glob(pattern) if jid not in (p.stem, p.parent.name)}
+    for p in found:
+        if p.parent == folder and p.name.startswith("job-") and p.suffix == ".json" and regular(p):
+            try:
+                load(pkg, p.stem)
+            except Exception:  # an unreadable record is still protected as it is
+                pass
+    return sorted(found)
 
 
 def active(pkg: Package) -> Job | None:

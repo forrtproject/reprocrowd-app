@@ -1,23 +1,27 @@
 """Code generation: a headless coding agent implements the TODO(LLM): markers of the master script.
 
-Runs as a job. Before it starts, the package is committed to its git repository; afterwards the manifest is
-synced with the files the agent created or changed, the changes are committed, and the remaining actionable
-markers are counted.
+Runs as a job. Before it starts, the package is snapshotted by content and every file the agent may not change is
+copied to a backup outside the package. Afterwards those files are checked (a change the app didn't make is undone and
+fails the job), the manifest is synced with the files the agent created or changed, the changed files are listed, and
+the remaining actionable markers are counted.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import stat
 import sys
-from typing import Any, NamedTuple
+from dataclasses import dataclass, field
+from typing import Any, Callable, NamedTuple
 
-from . import attempts, blinding, data_preview, files, gitrepo, jobs, recreation, revision, staging
+from . import attempts, blinding, data_preview, deps, files, jobs, recreation, revision, snapshot, staging
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .childenv import cli_name
 from .config import CODEX_FILES_ARGS, AgentProfile, expand_argv, isolate_argv, resolve_effort, resolve_model, settings
 from .errors import ApiError, conflict
-from .package import Package, atomic_write
+from .package import MANIFEST, Package, atomic_write
 from .schemas.jobs import CodegenResult, Job
 from .scripts import Template, agent_prompt, agent_prompt_written, current_template, todo_status
 
@@ -148,6 +152,140 @@ def agent_may_change(pkg: Package):
     return lambda rel: rel.split("/")[0].lower() not in protected
 
 
+def _finished_calls(pkg: Package) -> list[str]:
+    """The folders in llm-calls/ of the model calls that have ended: a call writes its call.json last."""
+    return sorted(p.parent.name for p in pkg.path("llm-calls").glob("*/call.json"))
+
+
+def _history(pkg: Package, jid: str, calls: list[str]) -> dict[str, str]:
+    """The package's history, by content, which snapshots leave out: the records of its other jobs (what a verdict rests on),
+    of the model calls ``calls`` (those that had ended when the agent started; others may start and end while it works), and
+    its archives. An OS mask hides these from a recreation's agent, but without one (a staged copy, an original-code package)
+    it can write there by absolute path. This job's own files, and the app's state in jobs/ (automation.json, blind/, …),
+    are written while it works, and left out."""
+    out = {p.relative_to(pkg.root).as_posix(): snapshot.entry(p) or "special" for p in jobs.records(pkg, jid)}
+    for top in (*(f"llm-calls/{c}" for c in calls), "archive"):
+        out |= {f"{top}/{rel}": what for rel, what in snapshot.snapshot_tree(pkg.path(top), ignore=()).items()}
+    return out
+
+
+def _libraries(pkg: Package) -> object:
+    """The isolated libraries (.reprocrowd/), which no OS mask hides and only the install job writes: by content, never
+    following a link, so a file rewritten with its size and modification time kept, or a folder replaced by a link, is seen.
+    Python's caches are left out: running code that imports them may write those."""
+    folder = pkg.path(deps.FOLDER)
+    if folder.is_symlink() or os.path.isjunction(folder) or (folder.exists() and not folder.is_dir()):
+        return snapshot.entry(folder) or "special"
+    return {rel: v for rel, v in snapshot.snapshot_tree(folder, ignore=()).items() if "__pycache__" not in rel.split("/")}
+
+
+def _vouched(pkg: Package) -> dict[str, str]:
+    """What the manifest says the app wrote, path → content: its resources, and its archives (which aren't resources)."""
+    m = pkg.load()
+    out = {r.path: r.hash for r in m.resources}
+    archive = m.reprocrowd.archive
+    for info in (archive, archive and archive.without_inputs):
+        if info:
+            out[info.path] = f"sha256:{info.sha256}"
+    return out
+
+
+@dataclass
+class Guard:
+    """The package as the agent found it: a snapshot (with its history), and a backup of every file it may not change."""
+
+    tree: dict[str, str]
+    history: dict[str, str]
+    may_change: Callable[[str], bool]
+    registered: set[str]
+    backup: snapshot.Backup
+    calls: list[str]
+    libraries: object
+    violations: list[str] = field(default_factory=list)
+
+    @classmethod
+    def take(cls, pkg: Package, may_change: Callable[[str], bool], jid: str) -> Guard:
+        calls = _finished_calls(pkg)
+        tree, history = snapshot.snapshot_tree(pkg.root), _history(pkg, jid, calls)
+        protected = [rel for rel, what in (tree | history).items() if what.startswith("sha256:") and not may_change(rel)]
+        return cls(tree, history, may_change, set(_vouched(pkg)), snapshot.Backup.create(pkg, protected), calls, _libraries(pkg))
+
+    def _trusted_manifest(self, pkg: Package, now: str | None) -> bool:
+        """What the server last wrote, or the manifest as the agent found it."""
+        if now == self.tree.get(MANIFEST):
+            return True
+        saved = pkg.last_saved()
+        return saved is not None and now == f"sha256:{hashlib.sha256(saved).hexdigest()}"
+
+    def check(self, pkg: Package, jid: str) -> list[str]:
+        """Undo every change to a file the agent may not change, except those the app made meanwhile: a file the manifest
+        registers with its new content (written through the app), or one it no longer registers (removed through it).
+        What the agent wrote is kept aside under jobs/<id>/rejected/. Returns what was undone."""
+        before = self.tree | self.history
+        with pkg.locked():
+            after = snapshot.snapshot_tree(pkg.root) | _history(pkg, jid, self.calls)
+            wrong: list[str] = []
+            if not self._trusted_manifest(pkg, after.get(MANIFEST)):
+                wrong.append(MANIFEST)
+                saved = pkg.last_saved()
+                _set_aside(pkg, jid, MANIFEST)
+                if saved is not None:
+                    pkg.restore_manifest(saved)
+                elif not (before.get(MANIFEST) or "").startswith("sha256:") or not self.backup.restore(pkg, MANIFEST, before[MANIFEST]):
+                    self.violations.append(f"{MANIFEST} could not be restored; restore it before anything else")
+            try:
+                registered = _vouched(pkg)
+            except Exception:  # an unreadable manifest vouches for nothing
+                registered = {}
+            for rel in sorted(before.keys() | after.keys()):
+                was, now = before.get(rel), after.get(rel)
+                if rel == MANIFEST or was == now or self.may_change(rel):
+                    continue
+                if now is not None and registered.get(rel) == now:
+                    continue  # written through the app while the agent worked
+                if now is None and rel in self.registered and rel not in registered:
+                    continue  # removed through the app
+                wrong.append(rel)
+            for rel in wrong:
+                if rel == MANIFEST:
+                    self.violations.insert(0, f"{MANIFEST} was changed")
+                    continue
+                was, now = before.get(rel), after.get(rel)
+                self.violations.append(f"{rel} was {'created' if was is None else 'deleted' if now is None else 'changed'}")
+                if now is not None:
+                    _set_aside(pkg, jid, rel)
+            for rel in wrong:  # after everything was set aside: a restored file may replace a folder the agent made
+                was = before.get(rel)
+                if rel == MANIFEST or was is None:
+                    continue
+                if was.startswith("link:"):
+                    target = pkg.path(rel)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.symlink(was.removeprefix("link:"), target)
+                elif not was.startswith("sha256:") or not self.backup.restore(pkg, rel, was):
+                    self.violations.append(f"{rel} could not be restored; restore it before anything else")
+            if _libraries(pkg) != self.libraries:  # not backed up, so they can't be put back; runs must not use them either
+                self.violations.append(f"{deps.FOLDER} was changed; its libraries can't be restored, so they were moved away: install the packages again")
+                _set_aside(pkg, jid, deps.FOLDER)
+        return self.violations
+
+
+def _set_aside(pkg: Package, jid: str, rel: str) -> None:
+    """Move a file out of the way, to jobs/<id>/rejected/; links are just removed."""
+    p = pkg.path(rel)
+    if p.is_symlink() or os.path.isjunction(p):
+        if os.path.isjunction(p):
+            os.rmdir(p)
+        else:
+            p.unlink()
+    elif p.exists():
+        dest = pkg.path(f"jobs/{jid}/rejected/{rel}")
+        if dest.is_dir() and not dest.is_symlink():
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(p, dest)
+
+
 def start(pkg: Package, *, profile: str | None, allow_exec: bool, instructions: str, model: str | None = None, blind: bool = True,
           correction: str | None = None, preview_warnings: list[str] | None = None, revise: Job | None = None,
           refusal: str | None = None) -> Job:
@@ -216,27 +354,51 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
         # Keep the OS sandbox around the copy and hide the original package, including its inputs and jobs.
         boundary = recreation.Access(boundary.backend, [], [pkg.root, *(p for p in boundary.hidden if not p.is_relative_to(pkg.root))])
     readme_hidden = any(p.name.lower() == "readme.md" for p in boundary.hidden)
-    git_note, before = None, None
-    try:
-        if gitrepo.available():
-            files.sync(pkg)
-            before = gitrepo.commit(pkg, f"Before code generation ({jid})") or gitrepo.head(pkg)
-        else:
-            git_note = "git not found: changes are not committed"
-        if record is not None and not revise:  # after the setup that can fail; a job that then fails to start is closed below
-            attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
-    except BaseException:
+    guard: Guard | None = None
+    recorded = False
+
+    def cleanup() -> None:
         if stage is not None:
             staging.cleanup(stage)
+        if guard is not None:
+            guard.backup.cleanup()
+
+    try:
+        files.sync(pkg)
+        if record is not None and not revise:  # after the setup that can fail; a job that then fails to start is closed below
+            attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
+            recorded = True
+        # Last, after every file the app writes for this job (blinded copies, previews, the attempt record): what changes
+        # from here on outside what the agent may change, and isn't the app's own doing, is the agent's.
+        guard = Guard.take(pkg, agent_may_change(pkg), jid)
+    except BaseException:
+        cleanup()
+        if recorded:
+            attempts.record_agent_end(pkg, jid, "not_started")
         raise
 
     def finish(job: Job) -> CodegenResult:
+        try:
+            return _finish(job)
+        finally:
+            guard.backup.cleanup()
+
+    def _finish(job: Job) -> CodegenResult:
         refused = warning = None
         if job.status == "succeeded":
             with pkg.path(job.stdout).open(encoding="utf-8", errors="replace") as log:  # line by line: logs can be large
                 failure = terminal_error(log, prof.events)
             if failure:
                 job.status, job.error = "failed", f"the agent reported an error: {failure}"
+        # First, before the app writes anything for this job: everything that changed until here is the agent's or the
+        # app's while it worked, whether the agent worked in the project (under an OS mask) or in a staged copy.
+        try:
+            violations = guard.check(pkg, jid)
+        except Exception as e:  # what was found until then still counts
+            violations = [*guard.violations, f"the package could not be checked completely: {type(e).__name__}: {e}"]
+        if violations:
+            job.status = "failed"
+            job.error = "the agent changed files it may not change (undone): " + "; ".join(violations[:20])
         if revise:
             if job.status == "succeeded":
                 try:
@@ -247,24 +409,19 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
                     job.status, job.error = "failed", refused
                 except (ApiError, ValueError) as exc:
                     job.status, job.error = "failed", f"Could not apply revision: {exc}"
-        elif stage is not None and job.status not in ("cancelled", "interrupted"):
+        elif stage is not None and job.status not in ("cancelled", "interrupted") and not violations:
             try:
-                # .gitignore is the app's (it keeps jobs/ and archive/ out of git), and a README the blinded first attempt
-                # couldn't see stays the project's: an agent's version of either is dropped, not refused.
-                dropped = {".gitignore"} | ({"readme.md"} if readme_hidden else set())
-                staging.copy_back(stage, pkg, agent_may_change(pkg), discard=lambda rel: rel.lower() in dropped)
+                # A README the blinded first attempt couldn't see stays the project's: an agent's version is dropped, not refused.
+                staging.copy_back(stage, pkg, agent_may_change(pkg), discard=lambda rel: readme_hidden and rel.lower() == "readme.md")
             except staging.StagingRefused as e:
                 job.status, job.error = "failed", f"the agent's changes were not copied into the project: {e}"
         if not revise:
             files.sync(pkg)
         if record is not None and not revise:
             attempts.record_agent_end(pkg, jid, job.status)
-        after, changed = None, []
-        if git_note is None:
-            after = gitrepo.commit(pkg, f"Code generated by the agent ({jid}, {job.status}, exit {job.exit_code})")
-            changed = gitrepo.changed_files(pkg, before, after)
-        return CodegenResult(commit_before=before, commit_after=after, changed_files=changed, todo=todo_status(pkg, tpl), git_note=git_note,
-                             revision_refusal=refused, revision_warning=warning)
+        changed = snapshot.diff_trees(guard.tree, snapshot.snapshot_tree(pkg.root))
+        return CodegenResult(changed_files=changed, todo=todo_status(pkg, tpl), revision_refusal=refused, revision_warning=warning,
+                             violations=violations)
 
     try:
         request = {"profile": name, "model": resolve_model(name, prof, model), "effort": resolve_effort(name, prof), "allow_exec": allow_exec, "instructions": instructions,
@@ -277,11 +434,9 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
             request["revision_of"] = revise.id
         return jobs.start(pkg, jid=jid, type="codegen", argv=argv, stdin=cli_stdin(prompt, prof.events), timeout_s=prof.timeout_s,
                           events_format=prof.events, profile=name, request=request, exec_argv=boundary.wrap(argv, root=stage.root if revise else None), finish=finish, env=env,
-                          env_pass=prof.env_pass, cwd=stage.root if stage else None,
-                          cleanup=(lambda: staging.cleanup(stage)) if stage else None)
+                          env_pass=prof.env_pass, cwd=stage.root if stage else None, cleanup=cleanup)
     except BaseException:
-        if stage is not None:
-            staging.cleanup(stage)
+        cleanup()
         if record is not None and not revise:
             attempts.record_agent_end(pkg, jid, "not_started")
         raise

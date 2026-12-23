@@ -168,8 +168,8 @@ def collect(pkg: Package) -> ExecutionEvidence:
     cg = codegen_before(history, run)
     if cg:
         ev.codegen = {"id": cg.id, "status": cg.status, "finished_at": cg.finished_at.isoformat() if cg.finished_at else None,
-                      # null when unknown (no result, or git was skipped), never an empty list that reads as "nothing changed"
-                      "changed_files": cg.result.changed_files if cg.result and cg.result.type == "codegen" and not cg.result.git_note else None,
+                      # null when unknown (no result, or a job up to 1.3 that ran without git), never an empty list that reads as "nothing changed"
+                      "changed_files": cg.result.changed_files if cg.result and cg.result.type == "codegen" else None,
                       "profile": cg.profile, "model": cg.request.get("model"), "model_used": cg.model_used, "allow_exec": cg.request.get("allow_exec"),
                       "exec_restriction": cg.request.get("exec_restriction", "unknown"),
                       "code_context": cg.request.get("code_context", "unknown"),

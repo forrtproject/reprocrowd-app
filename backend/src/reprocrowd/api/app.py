@@ -1142,8 +1142,8 @@ def run_isolation():
 @api.post("/packages/{pkg}/jobs", tags=["jobs"], status_code=202, response_model=Job, summary="Start a job",
           description="`type: codegen` runs the configured coding agent in the package folder to implement the master script's "
                       "`TODO(LLM):` markers. `type: run` runs the package's master script or staged original-code entrypoints "
-                      "(output and errors as `log` events), then checks `outputs/results.json`. The package is committed to git before "
-                      "and after. `type: install_deps` (either track) installs R and Python packages, outside the sandbox and without starting "
+                      "(output and errors as `log` events), then checks `outputs/results.json`. A coding agent's job lists the files "
+                      "it changed and undoes changes to files it may not change. `type: install_deps` (either track) installs R and Python packages, outside the sandbox and without starting "
                       "any of the package's scripts; packages that don't exist are listed in the result and don't make it fail. `type: original_code_assist` "
                       "runs a coding agent that proposes repairs and translated scripts; whatever it may not change is undone and makes the "
                       "job fail, and nothing it proposes is approved. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",

@@ -731,8 +731,10 @@ def summarize(job: dict) -> None:
     if job.get("type") in ("codegen", "original_code_assist"):
         typer.echo(f"Model: {model_label(job['request'].get('model'), job.get('model_used'))} · {vetting_label(job.get('vetting'))}", err=True)
     if res.get("type") == "codegen":
-        typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {', '.join(res['changed_files']) or '—'}; "
-                   f"commit {res.get('commit_after') or '—'}", err=True)
+        changed = "unknown" if res["changed_files"] is None else ", ".join(res["changed_files"]) or "—"
+        typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {changed}", err=True)
+        if res.get("violations"):
+            typer.echo(f"undone: {'; '.join(res['violations'])}", err=True)
     elif res.get("type") == "install_deps":
         for lang, libs in res["installed"].items():
             for name, version in libs.items():
@@ -743,7 +745,7 @@ def summarize(job: dict) -> None:
         for u in res["unavailable"]:
             typer.echo(f"not installed ({u['language']}): {u['package']}: {u['reason']}", err=True)
     elif res.get("type") == "original_code_assist":
-        typer.echo(f"changed: {', '.join(res['changed_files']) or '—'}; commit {res.get('commit_after') or '—'}", err=True)
+        typer.echo(f"changed: {', '.join(res['changed_files']) or '—'}", err=True)
         for label, key in (("translations to review", "ports_created"), ("repairs to review", "repairs_proposed"), ("not accepted", "rejected"), ("undone", "violations")):
             if res[key]:
                 typer.echo(f"{label}: {'; '.join(res[key])}", err=True)

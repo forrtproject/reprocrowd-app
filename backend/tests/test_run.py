@@ -53,7 +53,7 @@ def test_run_and_compare(client, pkg):
     assert job["status"] == "succeeded", job
     res = job["result"]
     assert res["type"] == "run" and res["results_file"] and res["output_errors"] == []
-    assert res["output_warnings"] == ["T004: missing from the output"] and res["commit_after"]
+    assert res["output_warnings"] == ["T004: missing from the output"]
     log = [e["text"] for e in client.get(f"{P}/jobs/{job['id']}/events").json()]
     assert log == ["computing", "a warning"]  # stderr is merged into the log
     files = {f["path"]: f["kind"] for f in client.get(P + "/files").json()}
