@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import zipfile
 
 import pytest
@@ -35,6 +36,8 @@ def deposit(client, pkg, tmp_path):
     (other / "inputs").mkdir(exist_ok=True)
     (other / "inputs/author.R").write_text("original analysis")
     (root / "inputs/unregistered.R").write_text("original analysis")
+    (root / ".git").mkdir()  # the project's own version history, which may hold author code; ReproCrowd never makes one
+    (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
     assert client.put(url + "/script", json={"template": "r"}).status_code == 200
     return root, url
 
@@ -161,26 +164,85 @@ def test_linked_input_is_never_granted(client, pkg, tmp_path, link):
     problem(client.post(url + "/jobs", json={"type": "codegen"}), 409, "package_invalid")
 
 
-def test_deleted_author_script_in_history_stays_out_of_the_staged_copy(client, pkg, monkeypatch, tmp_path):
-    from reprocrowd import gitrepo
-    from reprocrowd.package import Registry
-
-    if not gitrepo.available():
-        pytest.skip("git required for history test")
+def test_a_history_folder_stays_out_of_the_staged_copy(client, pkg, monkeypatch, tmp_path):
+    """A project folder may hold its own version history (.git, which ReproCrowd never creates or runs): an author script
+    deleted from inputs/ may still be in it, so it is never staged."""
     root = ready_package(client, pkg)
     url = f"/v1/packages/{pkg}"
     assert client.put(url + "/script", json={"template": "r"}).is_success
-    source = root / "inputs/removed.R"
-    source.write_text("original analysis")
-    package = Registry().get(pkg)
-    gitrepo.commit(package, "mixed inputs")
-    source.unlink()
-    gitrepo.commit(package, "remove author script")
+    (root / ".git/objects").mkdir(parents=True)
+    (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
+    (root / ".git/objects/removed.R").write_text("original analysis")
     unconfined(monkeypatch)
-    script = "from pathlib import Path\nassert not Path('.git').exists() and not Path('inputs/removed.R').exists()\nPath('seen.txt').write_text('ok')\n"
+    script = ("from pathlib import Path\nassert not Path('.git').exists() and not list(Path('.').rglob('removed.R'))\n"
+              "Path('seen.txt').write_text('ok')\n")
     monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))
     job = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert job["status"] == "succeeded" and job["request"]["code_context"] == "staged" and (root / "seen.txt").read_text() == "ok"
+    assert (root / ".git/objects/removed.R").read_text() == "original analysis"  # left as it was
+
+
+def _agent(monkeypatch, script):
+    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))
+
+
+@pytest.mark.parametrize("request_mode", ["staged", "sandboxed"])
+def test_files_the_agent_may_not_change_are_put_back(client, pkg, monkeypatch, request_mode):
+    """Wherever the agent works, a file outside what it may change that it creates or changes in the project is undone, kept
+    aside, and fails the job; what it may change stays."""
+    import tempfile
+    from pathlib import Path
+
+    root = ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    backend = mode(request_mode, monkeypatch)
+    schema = (root / "schemas/targets.schema.json").read_bytes()
+    _agent(monkeypatch, f"""
+from pathlib import Path
+ROOT = Path({str(root.resolve())!r})
+(ROOT / 'verdict.json').write_text('{{"package_status": "reproduced"}}')
+(ROOT / 'schemas/targets.schema.json').write_text('x')
+(ROOT / 'notes.md').write_text('mine')
+""")
+    job = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
+    assert job["request"]["code_context"] == backend
+    assert job["status"] == "failed", job
+    for text in ("verdict.json was created", "schemas/targets.schema.json was changed"):
+        assert text in job["error"], job["error"]
+    assert "notes.md" not in job["error"] and (root / "notes.md").read_text() == "mine"
+    assert not (root / "verdict.json").exists() and (root / "schemas/targets.schema.json").read_bytes() == schema
+    rejected = root / "jobs" / job["id"] / "rejected"
+    assert (rejected / "schemas/targets.schema.json").read_text() == "x" and (rejected / "verdict.json").exists()
+    assert not list(Path(tempfile.gettempdir()).glob("reprocrowd-backup-*"))
+    assert not (root / ".git").exists()
+
+
+def test_a_change_the_app_makes_while_the_agent_works_is_kept(client, pkg, monkeypatch, tmp_path):
+    root = ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    unconfined(monkeypatch)
+    started, go = tmp_path / "started", tmp_path / "go"
+    _agent(monkeypatch, f"""
+import time
+from pathlib import Path
+Path({str(started)!r}).write_text('1')
+end = time.monotonic() + 20
+while not Path({str(go)!r}).exists() and time.monotonic() < end:
+    time.sleep(0.05)
+Path('analysis.R').write_text('x <- 1\\n')
+""")
+    jid = client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"]
+    end = time.monotonic() + 20
+    while not started.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    r = client.post(url + "/targets", json={"type": "number", "description": "added while the agent worked", "expected": 1.5, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
+    assert r.status_code == 201, r.text
+    targets = (root / "targets.json").read_bytes()
+    go.write_text("1")
+    job = wait(client, pkg, jid)
+    assert job["status"] == "succeeded", job
+    assert (root / "targets.json").read_bytes() == targets and b"added while the agent worked" in targets
+    assert "targets.json" in job["result"]["changed_files"] and "analysis.R" in job["result"]["changed_files"]
 
 
 def test_bundled_example_contains_only_independent_inputs(client, tmp_path):

@@ -159,7 +159,7 @@ def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_firs
     written while it works. The pass must not wait for them either."""
     url, root = new_package(client, tmp_path), tmp_path / "pkg"
     real_search, real_start, real_keep = automation.main_claims.search, automation.codegen.start, automation.main_claims.keep
-    real_commit = automation.codegen.gitrepo.commit
+    real_tree = automation.codegen.snapshot.snapshot_tree
     agent_started, searched, seen = threading.Event(), threading.Event(), {}
 
     def search(*args, **kwargs):
@@ -169,10 +169,10 @@ def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_firs
         finally:
             searched.set()
 
-    def commit(pkg, message, **kwargs):
-        if message.startswith("Code generated"):
+    def tree(root, **kwargs):
+        if agent_started.is_set():  # the snapshots after the agent: the search has written its call records by then
             assert searched.wait(30)
-        return real_commit(pkg, message, **kwargs)
+        return real_tree(root, **kwargs)
 
     def start(pkg, *args, **kwargs):
         seen["claims before the agent"] = (root / "main_claims.json").exists()
@@ -185,7 +185,7 @@ def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_firs
         return real_keep(pkg, *args, **kwargs)
 
     monkeypatch.setattr(automation.main_claims, "search", search)
-    monkeypatch.setattr(automation.codegen.gitrepo, "commit", commit)
+    monkeypatch.setattr(automation.codegen.snapshot, "snapshot_tree", tree)
     monkeypatch.setattr(automation.main_claims, "keep", keep)
     monkeypatch.setattr(automation.codegen, "start", start)
     post(client, url, action="start", mode="full", allow_execution=True)

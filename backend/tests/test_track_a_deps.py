@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from reprocrowd import deps, discovery, files, gitrepo, lint, sandbox
+from reprocrowd import deps, discovery, files, lint, sandbox
 from reprocrowd.config import load_settings, settings
 from reprocrowd.mcp_files import SKIP
 from reprocrowd.run import find_program
@@ -238,10 +238,8 @@ def test_libraries_are_bookkeeping(confined, pkg_a, tmp_path):
     assert not any(".reprocrowd" in (f.file or "") for f in lint.check_package(pkg_a).findings) and "rcdemo" not in lint._local_py_modules(pkg_a.root, [])
     assert ".reprocrowd" in SKIP
 
-    pkg_a.path(".gitignore").write_text("jobs/\n")  # as an older version of the app wrote it
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
-    tracked = gitrepo._git(pkg_a, "ls-files").stdout.splitlines()
-    assert "original_code.json" in tracked and not any(f.startswith(".reprocrowd") for f in tracked)
+    assert not any(".reprocrowd" in r.path for r in pkg_a.load().resources)
     report(confined, url)
     r = confined.put(url + "/archive")
     assert r.status_code == 201, r.text
