@@ -437,7 +437,7 @@ def _write_recreation(pkg: Package, st: CompareSettings, other: OtherTrack | Non
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
                    numeric=len(numeric), verdict=None, original=None,
                    interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, other=other)
-    with pkg.edit() as m:
+    with history.actor_context(job_id=(execution.run or {}).get("id")), pkg.edit() as m:
         _put_report(pkg, m, html)
     out = _result(cmp, numeric, interp=interp, interp_stale=interp_stale)
     out["attempts"] = attempts.summarize(pkg)
@@ -530,7 +530,7 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
     html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                    verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                    descriptive_stale=desc_stale, other=other, validation=val, code_checks=code_checks)
-    with pkg.edit() as m:
+    with history.actor_context(job_id=(execution.run or {}).get("id")), pkg.edit() as m:
         _put_report(pkg, m, html)
     ok = v.counts["verified"] + v.counts["verified_within_rounding"]
     return _result(cmp, numeric, interp=interp, interp_stale=interp_stale, desc=desc, desc_stale=desc_stale) | {

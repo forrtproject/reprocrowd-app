@@ -188,6 +188,7 @@ def test_review_mode_stops_before_actions_and_resumes_with_edited_targets(client
     code = next(e for e in events if e.actor == "agent" and any(f.path == "analysis.py" and f.after_blob for f in e.files))
     run = next(e for e in events if e.job_id == s["outcome"]["run_job"] and any(f.path == "outputs/results.json" and f.after_blob for f in e.files))
     report = next(e for e in events if e.action == "report_generated")
+    assert report.job_id == s["outcome"]["run_job"]
     assert generated.seq < manual.seq < code.seq < run.seq < report.seq
     assert code.job_id == s["jobs"]["codegen"] and run.component == "run"
     assert history.read_blob(pkg, report.files[0].after_blob) == pkg.path("report.html").read_bytes()

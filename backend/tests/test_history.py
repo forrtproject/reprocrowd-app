@@ -85,7 +85,6 @@ def test_external(package):
     assert h.detect_external_edits(package) is None
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks require privileges")
 @pytest.mark.parametrize("rel", [".reprocrowd", h.FOLDER, h.LOG, h.STATE, h.FOLDER + "/blobs"])
 def test_links(package, rel):
     target = package.path("outside")
@@ -96,7 +95,12 @@ def test_links(package, rel):
         target.write_bytes(b"")
     link = package.path(rel)
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(target, target_is_directory=directory)
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege unavailable")
+        raise
     with pytest.raises(OSError):
         if rel.endswith("blobs"):
             h.store_blob(package, b"data")
@@ -139,6 +143,8 @@ def test_history_clients(client, pkg, monkeypatch):
     assert Workspace().package(pkg).history(**params).events == [expected]
     for bad in ({"limit": 0}, {"since_seq": -1}, {"component": "invalid"}):
         assert client.get(url, params=bad).status_code == 422
+        with pytest.raises(ValueError):
+            Workspace().package(pkg).history(**bad)
 
     monkeypatch.setattr(cli, "call", lambda method, path, params: client.request(method, "/v1" + path, params=params).json())
     args = ["history", pkg, "--component", "code", "--since-seq", str(start), "--limit", "1"]
@@ -146,3 +152,142 @@ def test_history_clients(client, pkg, monkeypatch):
     assert json.loads(runner.invoke(cli.app, [*args, "--json"]).stdout) == result.json()
     table = runner.invoke(cli.app, args)
     assert table.exit_code == 0 and "edited" in table.stdout and "package_created" not in table.stdout
+
+
+@pytest.mark.parametrize("field", ["before_sha256", "after_sha256", "before_blob", "after_blob"])
+def test_digest_fields(field):
+    from pydantic import ValidationError
+
+    for value in (None, "sha256:" + "a" * 64):
+        assert getattr(h.FileChange(path="x", **{field: value}), field) == value
+    for value in ("a" * 64, "sha256:" + "a" * 63, "sha256:" + "A" * 64):
+        with pytest.raises(ValidationError):
+            h.FileChange(path="x", **{field: value})
+
+
+def test_mixed_case_results(package):
+    append(package)
+    results = package.path("OUTPUTS/Results.JSON")
+    results.parent.mkdir()
+    results.write_bytes(b"{}")
+    event = h.detect_external_edits(package)
+    assert event.component == "run"
+    change, = event.files
+    assert change.path == "OUTPUTS/Results.JSON"
+    assert h.read_blob(package, change.after_blob) == b"{}"
+
+
+def test_history_file_is_not_absent(package):
+    guard = h.Guard(package)
+    path = package.path(h.FOLDER)
+    path.parent.mkdir()
+    path.write_bytes(b"unexpected")
+    assert guard.changed(package)
+    guard = h.Guard(package)
+    path.write_bytes(b"changed")
+    assert guard.changed(package)
+
+
+@pytest.mark.parametrize("track", ["original_code", "recreation"])
+def test_agent_history_quarantine(client, tmp_path, track):
+    from reprocrowd.package import Registry
+
+    pkg = Registry().create(tmp_path / track, None, track=track)
+    jid = "job-history"
+    original = track == "original_code"
+    guard = original_code_agent._before(pkg, jid) if original else codegen.Guard.take(pkg, lambda _: False, jid)
+    try:
+        pkg.path(h.LOG).write_bytes(b"forged")
+        if original:
+            original_code_agent.check(pkg, guard, allow_install=True)
+        else:
+            guard.check(pkg, jid)
+        assert "local package history was changed outside the app" in guard.violations
+        rejected, = pkg.path(f"jobs/{jid}/rejected").glob("history-*")
+        assert (rejected / "events.jsonl").read_bytes() == b"forged"
+        event = append(pkg)
+        assert h.read_events(pkg).events[-1] == event
+    finally:
+        guard.backup.cleanup()
+
+
+@pytest.mark.parametrize("tag", [0xA0000003, 0xA000001D, 0x8000001B])
+def test_reparse_file_refused(package, monkeypatch, tag):
+    from types import SimpleNamespace
+
+    append(package)
+    before = package.path(h.LOG).read_bytes()
+    real_stat = os.stat
+
+    def tagged(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if str(path).endswith("events.jsonl") and not kwargs.get("follow_symlinks", True):
+            return SimpleNamespace(st_mode=st.st_mode, st_nlink=1, st_reparse_tag=tag)
+        return st
+
+    monkeypatch.setattr(os, "stat", tagged)
+    with pytest.raises(OSError, match="unsafe history file"):
+        append(package)
+    assert package.path(h.LOG).read_bytes() == before
+
+
+def test_hardlinked_log_refused(package):
+    append(package)
+    target = package.path("other")
+    target.hardlink_to(package.path(h.LOG))
+    before = target.read_bytes()
+    with pytest.raises(OSError):
+        append(package)
+    assert target.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor-relative writes")
+def test_swapped_blob_directory(package, monkeypatch):
+    data = b"content"
+    folder = package.path(h._blob(h._digest(data))).parent
+    outside = package.path("outside")
+    outside.mkdir()
+    real_open = os.open
+
+    def swap(path, flags, *args, **kwargs):
+        if flags & os.O_EXCL and str(path).endswith(".tmp"):
+            folder.rename(folder.with_name("saved"))
+            folder.symlink_to(outside, target_is_directory=True)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap)
+    h.store_blob(package, data)
+    assert folder.is_symlink() and not list(outside.iterdir())
+
+
+def test_windows_parent_reparse_refused(package, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    append(package)
+    folder = package.path(h.FOLDER)
+    before = package.path(h.LOG).read_bytes()
+    real_stat = os.stat
+    handles = []
+
+    def tagged(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if path == folder and not kwargs.get("follow_symlinks", True):
+            assert handles == [package.root, folder.parent, folder]
+            return SimpleNamespace(st_mode=st.st_mode, st_reparse_tag=0xA000001D)
+        return st
+
+    def pin(path, access, share, security, disposition, flags, template):
+        assert not share & 4 and flags & 0x00200000
+        handles.append(type(folder)(path))
+        return handles[-1]
+
+    # Exercise the Windows walk on POSIX too, including cleanup on refusal.
+    monkeypatch.setitem(sys.modules, "_winapi", Mock(CreateFile=pin, CloseHandle=handles.remove))
+    monkeypatch.setattr(h, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+    monkeypatch.setattr(os, "stat", tagged)
+    with pytest.raises(OSError, match="unsafe history directory"):
+        h.store_blob(package, b"private")
+    assert not handles
+    assert package.path(h.LOG).read_bytes() == before

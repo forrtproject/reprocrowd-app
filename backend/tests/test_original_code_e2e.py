@@ -80,6 +80,8 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
     job = confined.get(url + "/jobs").json()[-1]
     assert c["artifact_sha256"] == "sha256:" + sha256_file(pkg_a.path(f"jobs/{job['id']}/artifacts/run2/E01/res.csv"))
     r = report(confined, url)
+    events = confined.get(url + "/history").json()["events"]
+    assert next(e for e in events if e["action"] == "report_generated")["job_id"] == job["id"]
     assert (r["package_status"], r["claim_counts"]["verified"], r["reproduced"], r["verdict"]) == ("reproduced_original", 1, "1/1", "verdict.json")
     stored = read(pkg_a, "verdict.json")
     assert stored["counts"] == v["counts"] and stored["basis"]["attempt_job_id"] == job["id"]

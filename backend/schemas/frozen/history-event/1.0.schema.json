@@ -13,6 +13,7 @@
         "before_sha256": {
           "anyOf": [
             {
+              "pattern": "^sha256:[0-9a-f]{64}$",
               "type": "string"
             },
             {
@@ -25,6 +26,7 @@
         "after_sha256": {
           "anyOf": [
             {
+              "pattern": "^sha256:[0-9a-f]{64}$",
               "type": "string"
             },
             {
@@ -37,6 +39,7 @@
         "before_blob": {
           "anyOf": [
             {
+              "pattern": "^sha256:[0-9a-f]{64}$",
               "type": "string"
             },
             {
@@ -49,6 +52,7 @@
         "after_blob": {
           "anyOf": [
             {
+              "pattern": "^sha256:[0-9a-f]{64}$",
               "type": "string"
             },
             {

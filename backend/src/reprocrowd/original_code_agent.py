@@ -1033,7 +1033,7 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
             _undo_tree(pkg, b, m, tree)
         _undo_resources(pkg, b, m)
         _undo_records(pkg, b)
-        if b.local and b.local.changed(pkg):
+        if b.local and b.local.quarantine_if_changed(pkg, b.jid):
             b.violations.append("local package history was changed outside the app")
         if not allow_install:
             _undo_libraries(pkg, b)

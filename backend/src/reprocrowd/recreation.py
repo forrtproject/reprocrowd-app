@@ -10,12 +10,13 @@ import json
 import os
 import sys
 import shutil
+import stat
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import childenv, sandbox
+from . import childenv, sandbox, staging
 from .errors import conflict
 from .inputs import DATA_EXT, ZIP_DOCUMENTS, guess_role
 from .package import Package, Registry
@@ -223,11 +224,14 @@ def access(pkg: Package) -> Access:
     root = pkg.root.resolve()
     folder = root / "inputs"
     hidden = [folder, *(root / name for name in _PRIVATE)]
-    if (root / ".reprocrowd").is_symlink() or (root / ".reprocrowd").is_junction():
-        raise conflict("package_invalid", "Recreation requires ordinary package bookkeeping directories.")
     hidden.append(root / ".reprocrowd/history")
-    if any(p.is_symlink() or os.path.isjunction(p) or (p.exists() and not p.is_dir()) for p in hidden):
-        raise conflict("package_invalid", "Recreation requires ordinary input and package bookkeeping directories.")
+    for p in (root / ".reprocrowd", *hidden):
+        try:
+            st = p.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or staging._is_link(p, st):
+            raise conflict("package_invalid", "Recreation requires ordinary input and package bookkeeping directories.")
     allowed = []
     for r in m.by_kind("input"):
         p = pkg.path(r.path)

@@ -266,7 +266,7 @@ class Guard:
                     os.symlink(was.removeprefix("link:"), target)
                 elif not was.startswith("sha256:") or not self.backup.restore(pkg, rel, was):
                     self.violations.append(f"{rel} could not be restored; restore it before anything else")
-            if self.local and self.local.changed(pkg):
+            if self.local and self.local.quarantine_if_changed(pkg, jid):
                 self.violations.append("local package history was changed outside the app")
             if _libraries(pkg) != self.libraries:  # not backed up, so they can't be put back; runs must not use them either
                 self.violations.append(f"{deps.FOLDER} was changed; its libraries can't be restored, so they were moved away: install the packages again")

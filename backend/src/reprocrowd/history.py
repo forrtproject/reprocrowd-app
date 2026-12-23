@@ -10,14 +10,14 @@ import stat
 import uuid
 import zlib
 from weakref import WeakValueDictionary
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
-from typing import Sequence
+from typing import Sequence, get_args
 
-from . import snapshot
+from . import snapshot, staging
 from .locks import history_lock
 from .package import Package
 from .schemas.common import now
@@ -66,11 +66,12 @@ def _tracked(rel: str) -> bool:
     if parts[0] in _PRIVATE | {"schemas", "archive", "jobs", "llm-calls", "metadata", "evidence"}:
         return False
     if parts[0] == "outputs":
-        return rel == "outputs/results.json"
+        return parts == ["outputs", "results.json"]
     return not rel.lower().endswith(".pdf") and not snapshot.is_ignored(rel)
 
 
 def _component(rel: str) -> HistoryComponent:
+    rel = rel.casefold()
     if rel.split("/")[0] in _PRIVATE or rel == "inputs.json":
         return "inputs"
     if rel.startswith(("outputs/", "evidence/")):
@@ -90,14 +91,27 @@ def _component(rel: str) -> HistoryComponent:
     return "code"
 
 
+def _pin_windows(path: Path, handles: ExitStack) -> None:
+    """Open the entry itself and deny deletion/rename until the path operation finishes."""
+    import _winapi
+
+    share_read_write = 0x1 | 0x2  # omit FILE_SHARE_DELETE
+    backup_semantics = 0x02000000  # allow directories
+    open_reparse_point = 0x00200000
+    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, share_read_write, _winapi.NULL,
+                                _winapi.OPEN_EXISTING, backup_semantics | open_reparse_point, _winapi.NULL)
+    handles.callback(_winapi.CloseHandle, handle)
+
+
 @contextmanager
-def _parent(pkg: Package, rel: str, create: bool = False):
+def _pinned_parent(pkg: Package, rel: str, create: bool = False):
     """Pin each parent with O_NOFOLLOW on POSIX. On Windows check every component for reparse points."""
     parts = rel.split("/")
     if unsafe_parts(parts) or any(p in ("", ".") for p in parts):
         raise ValueError("invalid history path")
     path = pkg.root
     fd = None
+    handles = ExitStack()
     try:
         for i, part in enumerate([pkg.root, *parts[:-1]]):
             if i:
@@ -108,7 +122,9 @@ def _parent(pkg: Package, rel: str, create: bool = False):
                     except FileExistsError:
                         pass
             if os.name == "nt":
-                if path.is_symlink() or path.is_junction() or not path.is_dir():
+                _pin_windows(path, handles)
+                st = path.lstat()
+                if staging._is_link(path, st) or not stat.S_ISDIR(st.st_mode):
                     raise OSError(f"unsafe history directory: {path}")
             else:
                 child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
@@ -116,36 +132,50 @@ def _parent(pkg: Package, rel: str, create: bool = False):
                     os.close(fd)
                 fd = child
         name = parts[-1] if fd is not None else path / parts[-1]
-        try:
-            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or os.path.isjunction(path / parts[-1]):
-                raise OSError(f"unsafe history file: {rel}")
         yield name, fd
     finally:
+        handles.close()
         if fd is not None:
             os.close(fd)
 
 
+def _check_file(pkg: Package, rel: str, name: str | Path, fd: int | None) -> None:
+    try:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or staging._is_link(pkg.root / rel, st):
+            raise OSError(f"unsafe history file: {rel}")
+
+
 def _open(pkg: Package, rel: str, append: bool = False):
-    with _parent(pkg, rel, append) as (name, parent):
+    with ExitStack() as handles:
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND if append else os.O_RDONLY
+        name, parent = handles.enter_context(_pinned_parent(pkg, rel, append))
+        if os.name == "nt":
+            try:
+                _pin_windows(name, handles)
+            except FileNotFoundError:
+                if not append:
+                    raise
+                flags |= os.O_EXCL  # refuse an entry that appears before creation
+        _check_file(pkg, rel, name, parent)
         fd = os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600, dir_fd=parent)
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or staging._is_link(pkg.root / rel, st):
             os.close(fd)
             raise OSError(f"unsafe history file: {rel}")
         return os.fdopen(fd, "ab" if append else "rb")
 
 
 def _replace(pkg: Package, rel: str, data: bytes):
-    with _parent(pkg, rel, True) as (name, parent):
+    with _pinned_parent(pkg, rel, True) as (name, parent):
+        _check_file(pkg, rel, name, parent)
         tmp = f".{uuid.uuid4().hex}.tmp"
         if parent is None:
             tmp = Path(name).with_name(tmp)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(data)
@@ -248,6 +278,12 @@ def record_event(pkg: Package, *, action: str, component: HistoryComponent, acto
 
 def read_events(pkg: Package, *, component: HistoryComponent | None = None, limit: int | None = None,
                 since_seq: int | None = None) -> HistoryList:
+    if component is not None and component not in get_args(HistoryComponent):
+        raise ValueError("invalid history component")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("limit must be a positive integer")
+    if since_seq is not None and (type(since_seq) is not int or since_seq < 0):
+        raise ValueError("since_seq must be a non-negative integer")
     with history_lock(pkg.root):
         page = HistoryList()
         for event in _events(pkg):
@@ -289,7 +325,7 @@ def detect_external_edits(pkg: Package) -> HistoryEvent | None:
         paths = {p for p in state if _tracked(p)}
         for base, dirs, names in pkg.root.walk():
             dirs[:] = [d for d in dirs if not (base / d).is_junction() and
-                       (_tracked((base / d / "file").relative_to(pkg.root).as_posix()) or base / d == pkg.root / "outputs")]
+                       (_tracked((base / d / "file").relative_to(pkg.root).as_posix()) or (base == pkg.root and d.casefold() == "outputs"))]
             for name in names:
                 path = base / name
                 rel = path.relative_to(pkg.root).as_posix()
@@ -323,13 +359,36 @@ class Guard:
     def _snapshot(pkg: Package) -> dict[str, str]:
         root = pkg.root / FOLDER
         for path in (root.parent, root):
-            if path.is_symlink() or path.is_junction():
-                return {FOLDER: "link"}
+            try:
+                st = path.lstat()
+            except FileNotFoundError:
+                return {}
+            if staging._is_link(path, st):
+                return {path.relative_to(pkg.root).as_posix(): "link"}
+            if not stat.S_ISDIR(st.st_mode):
+                return {path.relative_to(pkg.root).as_posix(): snapshot.entry(path) or "special"}
         return {f"{FOLDER}/{k}": v for k, v in snapshot.snapshot_tree(root, ignore=()).items()}
 
     def changed(self, pkg: Package) -> bool:
         with history_lock(pkg.root):
             return self.expected != self._snapshot(pkg)
+
+    def quarantine_if_changed(self, pkg: Package, jid: str) -> bool:
+        """Keep untrusted bytes for inspection, away from subsequent reads and appends."""
+        with history_lock(pkg.root):
+            current = self._snapshot(pkg)
+            if current == self.expected:
+                return False
+            # A replaced parent must itself move, never traverse it to reach history.
+            rel = ".reprocrowd" if ".reprocrowd" in current else FOLDER
+            if current:
+                # A unique destination also keeps simultaneous library rejections separate.
+                dest = f"jobs/{jid}/rejected/history-{uuid.uuid4().hex}"
+                with _pinned_parent(pkg, rel) as (name, src), _pinned_parent(pkg, dest, True) as (target, dst):
+                    os.rename(name, target, src_dir_fd=src, dst_dir_fd=dst)
+            self.expected.clear()
+            self.log = hashlib.sha256()
+            return True
 
 
 def library_paths(pkg: Package) -> list[str]:

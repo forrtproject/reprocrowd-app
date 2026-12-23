@@ -294,3 +294,20 @@ def test_verbatim_check_always_scans_fulltexts_even_when_parsed_extraction_omits
     with pytest.raises(ApiError) as exc:
         paper_export.VerbatimCheck(pk)
     assert exc.value.code == "paper_scan_failed" and pdf_parse_calls == 2
+
+
+def test_archive_rejects_local_report_path(client, pkg):
+    from test_submit import ready
+
+    root = ready(client, pkg)
+    package = Registry().get(pkg)
+    rel = ".reprocrowd/report.html"
+    (root / rel).write_bytes((root / "report.html").read_bytes())
+    with package.edit() as manifest:
+        manifest.get("report").path = rel
+    response = client.put(f"/v1/packages/{pkg}/archive")
+    problem(response, 409, "package_invalid")
+    assert "local package state" in response.text
+    for path in (root / "archive").glob("*.zip"):
+        with zipfile.ZipFile(path) as archive:
+            assert rel not in archive.namelist()

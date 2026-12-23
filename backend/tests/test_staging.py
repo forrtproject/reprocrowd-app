@@ -251,3 +251,29 @@ def test_a_blinded_agents_readme_is_dropped_not_refused(client, pkg, monkeypatch
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert job["status"] == "succeeded" and job["request"]["blind"] == "unverified", job
     assert (root / "analysis.py").read_text() == "new code" and (root / "README.md").read_text() == before
+
+
+def test_darwin_case_preserved_history(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    folder = root / ".REPROCROWD"
+    (root / ".reprocrowd").rename(folder)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    stage = staging.prepare(package, [], [])
+    try:
+        assert not (stage.root / folder.name).exists()
+    finally:
+        staging.cleanup(stage)
+    with pytest.raises(ApiError, match="Local package state"):
+        staging.prepare(package, [], [folder / "history/events.jsonl"], only_allowed=True)
+
+
+def test_refuse_non_directory_bookkeeping(client, pkg):
+    from reprocrowd import recreation
+
+    package = _package(client, pkg)
+    folder = package.root / ".reprocrowd"
+    folder.rename(package.root / "saved")
+    folder.write_bytes(b"private")
+    with pytest.raises(ApiError, match="bookkeeping"):
+        recreation.access(package)
