@@ -30,7 +30,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.history import HistoryComponent, HistoryList
-from .. import history
+from .. import history, package_provenance
+from ..schemas.package_provenance import PackageProvenance
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
 from .. import attempts, attestations, automation, evidence, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
@@ -161,6 +162,43 @@ def etag(pkg: Package) -> str:
     return '"' + hashlib.sha256(p.read_bytes()).hexdigest()[:20] + '"'
 
 
+# Successful package writes count by default. Jobs, reports, sync and automation
+# decide at their call sites, where the validated options and outcome are known.
+PACKAGE_ROUTE = "/v1/packages/{pkg}"
+KEEPS_PURE_AI = {
+    ("DELETE", ""), ("POST", "/metadata"), ("PUT", "/metadata"), ("PUT", "/paper-sharing"), ("DELETE", "/paper-sharing"),
+    ("POST", "/original-code:discover"), ("POST", "/targets:freeze"), ("DELETE", "/jobs/{job}"),
+    ("POST", "/automation"), ("POST", "/automation:cancel"), ("DELETE", "/automation"),
+    ("POST", "/jobs"), ("PUT", "/report"), ("POST", ":sync"),
+    ("PUT", "/verdict/review"), ("POST", "/figures/comparison"), ("PUT", "/figures/{target}"), ("PUT", "/figures"),
+    ("PUT", "/interpretation"), ("DELETE", "/interpretation"), ("PUT", "/descriptive"), ("DELETE", "/descriptive"),
+    ("PUT", "/archive"), ("POST", "/submissions"), ("POST", "/deposits"), ("POST", "/deposits/{dep}:refresh"),
+    ("POST", "/deposits/{dep}:publish"), ("POST", "/deposits/{dep}:discard"), ("POST", "/pilots"),
+}
+
+
+def _record_person(request: Request) -> None:
+    route = getattr(request.scope.get("route"), "path", "")
+    if not route.startswith(PACKAGE_ROUTE) or route.endswith(":preview"):
+        return
+    path = route.removeprefix(PACKAGE_ROUTE)
+    if (request.method, path) in KEEPS_PURE_AI:
+        return
+    pkg = Registry().get(request.path_params["pkg"])
+    area = re.split("[/:]", path.lstrip("/"), maxsplit=1)[0]
+    if area in {"fulltexts", "extractions", "inputs", "acquire"}:
+        package_provenance.record_person_change(pkg, "inputs", "inputs_changed")
+    elif area in {"script", "original-code", "repairs"}:
+        package_provenance.record_person_change(pkg, "code", "changed_by_person")
+    elif area in {"attempts", "figures", "verdict"}:
+        package_provenance.record_person_change(pkg, "run", "changed_by_person")
+    elif area == "report":
+        package_provenance.record_person_change(pkg, "report", "changed_by_person")
+    else:
+        rerun = request.method == "POST" and (path.endswith("/runs") or path in ("/same-results", "/main-claims", "/step-settings"))
+        package_provenance.record_person_change(pkg, "extraction", "rerun_by_person" if rerun else "changed_by_person")
+
+
 @app.middleware("http")
 async def _headers(request: Request, call_next):
     rid = request.headers.get("x-request-id") or uuid.uuid4().hex
@@ -168,6 +206,8 @@ async def _headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Request-ID"] = rid
     response.headers["X-API-Version"] = str(API_VERSION)
+    if request.method not in SAFE and 200 <= response.status_code < 300:
+        await run_in_threadpool(_record_person, request)
     m = PKG_PATH.match(request.url.path)
     if m and response.status_code < 400:
         try:  # fails after the package itself was unregistered: no ETag then
@@ -1162,6 +1202,7 @@ def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Respons
         job = original_code_agent.start(pkg, **body.model_dump(exclude={"type"}))
     else:
         job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
+    package_provenance.manual_job(pkg, job.type)
     response.headers["Location"] = f"/v1/packages/{pkg.id}/jobs/{job.id}"
     return job
 
@@ -1193,6 +1234,11 @@ def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
         p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
     return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=resolve_model(p.name, p.profile, body.model), effort=resolve_effort(p.name, p.profile), env=p.env,
                            **providers.preview(p.profile, p.argv))
+
+
+@api.get("/packages/{pkg}/provenance", tags=["packages"], response_model=PackageProvenance, summary="Local workflow attribution and baseline")
+def get_provenance(pkg: Pkg):
+    return package_provenance.get(pkg)
 
 
 @api.get("/packages/{pkg}/history", tags=["packages"], response_model=HistoryList, summary="Local package history, oldest first")
@@ -1473,6 +1519,8 @@ def get_figure(pkg: Pkg, target: str):
 def put_report(pkg: Pkg, body: CompareSettings, response: Response):
     first = pkg.load().get("report") is None
     out = report.write_report(pkg, body)
+    if body != CompareSettings():
+        package_provenance.record_person_change(pkg, "report", "changed_by_person")
     if first:
         created(response, f"/v1/packages/{pkg.id}/report")
     return out
@@ -1863,7 +1911,9 @@ def get_file(pkg: Pkg, path: str):
                       "visible as integrity errors. Jobs do this automatically when they finish.", responses=errors("job_running"))
 def sync_files(pkg: Pkg):
     jobs.ensure_idle(pkg)
-    return files.sync(pkg)
+    found = files.sync(pkg)
+    package_provenance.check_sync(pkg, found)
+    return found
 
 
 app.include_router(service)

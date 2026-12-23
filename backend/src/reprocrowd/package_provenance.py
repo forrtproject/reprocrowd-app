@@ -289,3 +289,22 @@ def get(pkg: Package) -> PackageProvenance:
         elif state.baseline and not (state.mode == "pure_ai" and locks.probe(locks.automation_slot(pkg.root))):
             _inspect(pkg, state)
         return state
+
+
+def manual_job(pkg: Package, kind: str) -> None:
+    if kind == "codegen":
+        # A recreation coding job opens or joins an attempt as well as editing code.
+        record_person_change(pkg, ["code", "run"], "rerun_by_person")
+    elif kind != "install_deps":
+        record_person_change(pkg, "run" if kind == "run" else "code", "rerun_by_person")
+
+
+@history._best_effort
+def check_sync(pkg: Package, found: dict[str, list[str]]) -> None:
+    """Sync leaves changed inputs unregistered. Inspect disk even for an empty sync."""
+    state = get(pkg)
+    if state.mode == "pure_ai" and not state.baseline and has_results(pkg):
+        paths = _paths(pkg)
+        components = {paths[p] for group in found.values() for p in group if p in paths}
+        if components:
+            record_person_change(pkg, sorted(components), "changed_outside_app")

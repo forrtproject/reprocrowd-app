@@ -863,6 +863,24 @@ def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-ca
     typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
 
 
+@app.command("provenance")
+def provenance_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="Machine-readable package provenance")):
+    """Show workflow attribution and whether the AI baseline can be restored."""
+    data = call("GET", f"/packages/{pkg}/provenance")
+    if json_:
+        out(data)
+        return
+    typer.echo(f"Mode: {data['mode']}")
+    baseline = data.get("baseline")
+    typer.echo(f"Baseline: {baseline['id']} ({baseline['captured_at']})" if baseline else "Baseline: none")
+    typer.echo("Can restore baseline: " + ("yes" if data["can_restore_baseline"] else "no"))
+    for blocker in data["restore_blockers"]:
+        typer.echo(f"  {blocker}")
+    typer.echo("COMPONENT     STATUS      CHANGED FILES")
+    for name, part in data["components"].items():
+        typer.echo(f"{name:13} {part['status']:11} {', '.join(part['changed_files'])}")
+
+
 @app.command("history")
 def history_cmd(pkg: str, component: Optional[str] = typer.Option(None, "--component"),
                 limit: Optional[int] = typer.Option(None, "--limit", min=1),
