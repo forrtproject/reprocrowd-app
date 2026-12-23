@@ -975,6 +975,10 @@ export class CurationStep implements Step {
   }
 
   private async generateDialog(marked?: { sections: string[]; items: string[] }) {
+    this.recipes = await loadRecipes().catch((e) => {
+      showError("Loading recipes", e);
+      return [];
+    });
     const isT = this.kind === "targets";
     const st = this.state;
     // The profile used last time, else the default; offer only models listed by its CLI.

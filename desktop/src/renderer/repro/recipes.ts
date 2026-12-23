@@ -15,11 +15,9 @@ export interface Recipe {
   digest: string;
 }
 
-// Definitions are fixed for the lifetime of the backend. Retry a failed load.
-let catalog: Recipe[] | undefined;
 export async function loadRecipes() {
   try {
-    return catalog ??= await host.service<Recipe[]>("/v1/recipes");
+    return await host.service<Recipe[]>("/v1/recipes");
   } catch (e) {
     // A custom backend can speak this API version but predate recipe discovery.
     if (e instanceof ApiError && e.problem?.status === 404) return [];

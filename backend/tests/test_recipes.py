@@ -91,6 +91,9 @@ def test_recipe_catalog_matches_the_active_definitions(client):
         assert item["task"] == recipe.task
         assert item["description"] == recipe.description and recipe.description.strip()
         assert item["prompt"] == recipe.prompt
+        assert item["schema_name"] == recipe.schema
+        assert item["adapter_name"] == f"{recipe.adapter.__module__}.{recipe.adapter.__name__}"
+        assert item["derived_from"] == recipe.derived_from
         assert item["schema_text"] == recipe.schema_text
         assert item["adapter_source"] == recipe.adapter_source
         assert item["digest"] == recipe.digest()
