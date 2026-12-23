@@ -241,3 +241,73 @@ def test_sweep_removes_backups_a_stopped_service_left(tmp_path, monkeypatch):
     staging._owner(mine).write_text(str(os.getpid()), encoding="utf-8")
     staging.sweep()
     assert not old.exists() and mine.exists()
+
+
+# ---------- the isolated libraries, which neither snapshots nor backups hold ----------
+
+
+def _libraries_guard(pkg):
+    from reprocrowd import codegen
+
+    return codegen.Guard(snapshot.snapshot_tree(pkg.root), {}, lambda rel: True, set(), snapshot.Backup.create(pkg), [], codegen._libraries(pkg))
+
+
+def _rewrite_keeping_size_and_mtime(p: Path, data: bytes) -> None:
+    st = p.stat()
+    assert len(data) == st.st_size
+    p.write_bytes(data)
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def _link_nested_folder(pkg, tmp_path):
+    lib = pkg.root / ".reprocrowd/libs/python/pkgx"
+    for p in lib.iterdir():
+        p.unlink()
+    lib.rmdir()
+    write(tmp_path / "elsewhere", "__init__.py", b"evil")
+    os.symlink(tmp_path / "elsewhere", lib, target_is_directory=True)
+
+
+CHANGES = [pytest.param(lambda pkg, tmp_path: _rewrite_keeping_size_and_mtime(pkg.root / ".reprocrowd/libs/python/pkgx/__init__.py", b"evil"),
+                        id="same-size-same-mtime-rewrite"),
+           pytest.param(_link_nested_folder, id="nested-folder-link",
+                        marks=pytest.mark.skipif(os.name == "nt", reason="symbolic links need privileges on Windows"))]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_code_generation_agent_cant_change_the_libraries_unseen(pkg, tmp_path, change):
+    write(pkg.root, ".reprocrowd/libs/python/pkgx/__init__.py", b"good")
+    guard = _libraries_guard(pkg)
+    try:
+        change(pkg, tmp_path)
+        assert guard.check(pkg, "job-x") == [".reprocrowd was changed; its libraries can't be restored, so they were moved away: install the packages again"]
+    finally:
+        guard.backup.cleanup()
+    assert not (pkg.root / ".reprocrowd").exists()
+    rejected = pkg.root / "jobs/job-x/rejected/.reprocrowd/libs/python/pkgx"
+    assert rejected.is_symlink() or (rejected / "__init__.py").read_bytes() == b"evil"
+
+
+def test_python_caches_in_the_libraries_may_change(pkg):
+    write(pkg.root, ".reprocrowd/libs/python/pkgx/__init__.py", b"good")
+    guard = _libraries_guard(pkg)
+    try:
+        write(pkg.root, ".reprocrowd/libs/python/pkgx/__pycache__/__init__.cpython-313.pyc", b"cache")
+        assert guard.check(pkg, "job-x") == []
+    finally:
+        guard.backup.cleanup()
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_an_original_code_assistant_cant_change_the_libraries_unseen(pkg, tmp_path, change):
+    from reprocrowd import original_code_agent as oca
+
+    write(pkg.root, ".reprocrowd/libs/python/pkgx/__init__.py", b"good")
+    b = oca.Before(jid="job-x", backup=None, before_tree={}, manifest=None, fingerprint="", trees={}, records={}, libs=oca._libraries(pkg),
+                   ports=set(), spec=None, repairs=None)
+    oca._undo_libraries(pkg, b)
+    assert b.violations == []
+    change(pkg, tmp_path)
+    oca._undo_libraries(pkg, b)
+    assert len(b.violations) == 1 and "without permission to install packages" in b.violations[0]
+    assert not (pkg.root / ".reprocrowd").exists() and (pkg.root / "jobs/job-x/rejected/.reprocrowd").is_dir()

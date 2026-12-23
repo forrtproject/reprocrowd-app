@@ -170,12 +170,13 @@ def _history(pkg: Package, jid: str, calls: list[str]) -> dict[str, str]:
 
 
 def _libraries(pkg: Package) -> object:
-    """The isolated libraries (.reprocrowd/), which no OS mask hides and only the install job writes: by size and modification
-    time, as they can be large. Python's caches are left out: running code that imports them may write those."""
+    """The isolated libraries (.reprocrowd/), which no OS mask hides and only the install job writes: by content, never
+    following a link, so a file rewritten with its size and modification time kept, or a folder replaced by a link, is seen.
+    Python's caches are left out: running code that imports them may write those."""
     folder = pkg.path(deps.FOLDER)
     if folder.is_symlink() or os.path.isjunction(folder) or (folder.exists() and not folder.is_dir()):
         return snapshot.entry(folder) or "special"
-    return {rel: v for rel, v in snapshot.sizes(folder).items() if "__pycache__" not in rel.split("/")} if folder.is_dir() else {}
+    return {rel: v for rel, v in snapshot.snapshot_tree(folder, ignore=()).items() if "__pycache__" not in rel.split("/")}
 
 
 def _vouched(pkg: Package) -> dict[str, str]:

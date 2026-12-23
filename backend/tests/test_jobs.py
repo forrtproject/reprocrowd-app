@@ -262,3 +262,33 @@ def test_preparation_runs_after_the_request_returns(client, pkg):
     release.set()
     job = jobs.wait(package, job.id)
     assert (job.status, job.error) == ("cancelled", None) and len(finished) == 1
+
+
+@pytest.mark.skipif(not Path("/dev/zero").exists(), reason="no /dev/zero")
+def test_a_record_an_agent_linked_to_a_device_is_never_read(tmp_path):
+    """An agent without an OS mask could plant jobs/job-link.json -> /dev/zero: reading it would never end. It is listed (so it
+    is seen as created) but never read, and the original-code assistant's check removes it."""
+    import os
+    from reprocrowd import original_code_agent as oca
+    from reprocrowd.package import Package
+
+    pkg = Package("p", tmp_path / "pkg")
+    (pkg.root / "jobs/job-real").mkdir(parents=True)
+    (pkg.root / "jobs/job-real/attempt.json").write_text("{}")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "attempt.json").write_text("{}")
+    b = oca.Before(jid="job-x", backup=None, before_tree={}, manifest=None, fingerprint="", trees={}, records=oca._records(pkg, "job-x"),
+                   libs={}, ports=set(), spec=None, repairs=None)
+    os.symlink("/dev/zero", pkg.root / "jobs/job-link.json")
+    os.symlink(outside, pkg.root / "jobs/job-linked", target_is_directory=True)
+    listed = jobs.records(pkg, "job-x")
+    assert [p.relative_to(pkg.root).as_posix() for p in listed] == ["jobs/job-link.json", "jobs/job-linked", "jobs/job-real/attempt.json"]
+    assert oca._records(pkg, "job-x") == {"jobs/job-link.json": "link:/dev/zero", "jobs/job-linked": f"link:{outside}",
+                                          "jobs/job-real/attempt.json": b"{}"}
+    with pytest.raises(ValueError, match="not a regular file"):
+        jobs.load(pkg, "job-link")
+    oca._undo_records(pkg, b)
+    assert sorted(b.violations) == ["jobs/job-link.json was created", "jobs/job-linked was created"]
+    assert not os.path.lexists(pkg.root / "jobs/job-link.json") and not os.path.lexists(pkg.root / "jobs/job-linked")
+    assert (outside / "attempt.json").read_text() == "{}" and (pkg.root / "jobs/job-real/attempt.json").read_text() == "{}"

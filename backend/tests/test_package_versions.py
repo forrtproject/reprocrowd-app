@@ -483,6 +483,17 @@ def test_a_codegen_job_that_ran_without_git_shows_its_changed_files_as_unknown(c
     assert codegen["id"] == "job-old-3" and codegen["changed_files"] is None
 
 
+def test_an_original_code_assistant_job_keeps_its_changed_files_whatever_its_git_note():
+    """Only a code-generation job left changed_files empty when git was missing: an original-code assistant's came from
+    snapshots, so its list is shown as stored even beside a git_note."""
+    stored = json.loads((VERSIONS / "job-1.3" / "job-old-3.json").read_bytes())
+    stored |= {"type": "original_code_assist", "result": {"type": "original_code_assist", "allow_install": False, "commit_before": "dbd089b",
+                                                          "commit_after": None, "changed_files": ["ports/a.R"],
+                                                          "git_note": "git not found: changes are not committed"}}
+    result = versions.read("job", stored).result
+    assert result.type == "original_code_assist" and result.changed_files == ["ports/a.R"]
+
+
 def test_the_1_0_manifest_reader_adds_nothing():
     stored = json.loads((VERSIONS / "datapackage-1.0" / "datapackage.json").read_text())
     shown = versions.read("datapackage", stored).model_dump(mode="json", exclude_none=True)

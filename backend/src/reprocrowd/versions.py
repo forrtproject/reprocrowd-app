@@ -69,7 +69,9 @@ def _read_job(*, legacy: bool) -> Reader:
         result = data.get("result") if isinstance(data, dict) else None
         if isinstance(result, dict):
             shown = {k: v for k, v in result.items() if k not in GIT_FIELDS}
-            if result.get("git_note"):  # git was missing, so nothing was compared: its empty list means unknown, not "nothing changed"
+            # A code-generation job that found no git compared nothing: its empty list means unknown, not "nothing changed".
+            # An original-code assistant's changed_files came from snapshots, whatever its git_note says.
+            if result.get("type") == "codegen" and result.get("git_note"):
                 shown["changed_files"] = None
             data = {**data, "result": shown}
         return read(data)

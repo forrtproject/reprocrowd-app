@@ -521,9 +521,14 @@ def _tree(root: Path) -> dict[str, str]:
     return snapshot.snapshot_tree(root, ignore=())
 
 
-def _records(pkg: Package, jid: str) -> dict[str, bytes]:
-    """The records of the package's other jobs (jobs.records). Kept in memory, as snapshots leave jobs/ out."""
-    return {p.relative_to(pkg.root).as_posix(): p.read_bytes() for p in jobs.records(pkg, jid) if p.is_file() and not p.is_symlink()}
+def _records(pkg: Package, jid: str) -> dict[str, bytes | str]:
+    """The records of the package's other jobs (jobs.records). Kept in memory, as snapshots leave jobs/ out. Only regular
+    files are read; anything else there (a link an agent planted, say to /dev/zero) is kept as what snapshot.entry says."""
+    out: dict[str, bytes | str] = {}
+    for p in jobs.records(pkg, jid):
+        data = _read(p) if jobs.regular(p) else None
+        out[p.relative_to(pkg.root).as_posix()] = data if data is not None else snapshot.entry(p) or "special"
+    return out
 
 
 def _read(path: Path) -> bytes | None:
@@ -544,8 +549,8 @@ class Before:
     manifest: Manifest
     fingerprint: str
     trees: dict[str, dict[str, str]]
-    records: dict[str, bytes]
-    libs: dict[str, tuple[int, int]]
+    records: dict[str, bytes | str]
+    libs: dict[str, str]
     ports: set[str]
     spec: bytes | None
     repairs: bytes | None
@@ -567,9 +572,8 @@ def _before(pkg: Package, jid: str) -> Before:
     backup = snapshot.Backup.create(pkg, protected, trees=_TREES)
     try:
         trees = {t: _tree(pkg.path(t)) for t in _TREES}
-        libs = pkg.path(deps.FOLDER)
         return Before(jid=jid, backup=backup, before_tree=snapshot.snapshot_tree(pkg.root), manifest=m, fingerprint=original_code.bundle_fingerprint(pkg), trees=trees,
-                      records=_records(pkg, jid), libs=snapshot.sizes(libs) if libs.is_dir() else {}, ports=_ports(pkg),
+                      records=_records(pkg, jid), libs=_libraries(pkg), ports=_ports(pkg),
                       spec=_read(pkg.path(original_code.FILE)), repairs=_read(pkg.path(repairs.FILE)))
     except BaseException:
         backup.cleanup()
@@ -582,7 +586,7 @@ def _before(pkg: Package, jid: str) -> Before:
 def _set_aside(pkg: Package, b: Before, rel: str) -> None:
     """Move a file out of the way, to jobs/<id>/rejected/; links are just removed."""
     p = pkg.path(rel)
-    if p.is_symlink():
+    if p.is_symlink() or os.path.isjunction(p):
         p.unlink()
     elif p.exists():
         dest = pkg.path(f"jobs/{b.jid}/rejected/{rel}")
@@ -658,16 +662,22 @@ def _undo_records(pkg: Package, b: Before) -> None:
             continue
         b.violations.append(f"{rel} was {'created' if rel not in b.records else 'changed'}")
         _set_aside(pkg, b, rel)
-        if rel in b.records:
+        if isinstance(b.records.get(rel), bytes):
             atomic_write(pkg.path(rel), b.records[rel])
+
+
+def _libraries(pkg: Package) -> dict[str, str]:
+    """The isolated libraries (.reprocrowd/), by content and never following a link: they aren't backed up, so a change
+    (a file rewritten with its size and modification time kept, a folder replaced by a link) must at least be seen."""
+    return _tree(pkg.path(deps.FOLDER))
 
 
 def _undo_libraries(pkg: Package, b: Before) -> None:
     folder = pkg.path(deps.FOLDER)
-    if folder.is_symlink():
+    if folder.is_symlink() or os.path.isjunction(folder):
         b.violations.append(f"{deps.FOLDER} was replaced by a link")
         folder.unlink()
-    elif (snapshot.sizes(folder) if folder.is_dir() else {}) != b.libs:
+    elif _libraries(pkg) != b.libs:
         # they aren't backed up, so they can't be put back; runs must not use them either
         b.violations.append(f"{deps.FOLDER} was changed without permission to install packages; it was moved away, so install the packages again")
         _set_aside(pkg, b, deps.FOLDER)
