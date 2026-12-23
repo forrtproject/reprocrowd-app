@@ -223,6 +223,9 @@ def access(pkg: Package) -> Access:
     root = pkg.root.resolve()
     folder = root / "inputs"
     hidden = [folder, *(root / name for name in _PRIVATE)]
+    if (root / ".reprocrowd").is_symlink() or (root / ".reprocrowd").is_junction():
+        raise conflict("package_invalid", "Recreation requires ordinary package bookkeeping directories.")
+    hidden.append(root / ".reprocrowd/history")
     if any(p.is_symlink() or os.path.isjunction(p) or (p.exists() and not p.is_dir()) for p in hidden):
         raise conflict("package_invalid", "Recreation requires ordinary input and package bookkeeping directories.")
     allowed = []

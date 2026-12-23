@@ -16,6 +16,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, NamedTuple
 
+from . import history as local_history
 from . import attempts, blinding, data_preview, deps, files, jobs, recreation, revision, snapshot, staging
 from .providers import exec_restriction, stdin as cli_stdin, terminal_error
 from .childenv import cli_name
@@ -176,7 +177,7 @@ def _libraries(pkg: Package) -> object:
     folder = pkg.path(deps.FOLDER)
     if folder.is_symlink() or os.path.isjunction(folder) or (folder.exists() and not folder.is_dir()):
         return snapshot.entry(folder) or "special"
-    return {rel: v for rel, v in snapshot.snapshot_tree(folder, ignore=()).items() if "__pycache__" not in rel.split("/")}
+    return {rel: v for rel, v in snapshot.snapshot_tree(folder, ignore=(), skip_top=("history",)).items() if "__pycache__" not in rel.split("/")}
 
 
 def _vouched(pkg: Package) -> dict[str, str]:
@@ -201,6 +202,7 @@ class Guard:
     backup: snapshot.Backup
     calls: list[str]
     libraries: object
+    local: local_history.Guard | None = None
     violations: list[str] = field(default_factory=list)
 
     @classmethod
@@ -208,7 +210,7 @@ class Guard:
         calls = _finished_calls(pkg)
         tree, history = snapshot.snapshot_tree(pkg.root), _history(pkg, jid, calls)
         protected = [rel for rel, what in (tree | history).items() if what.startswith("sha256:") and not may_change(rel)]
-        return cls(tree, history, may_change, set(_vouched(pkg)), snapshot.Backup.create(pkg, protected), calls, _libraries(pkg))
+        return cls(tree, history, may_change, set(_vouched(pkg)), snapshot.Backup.create(pkg, protected), calls, _libraries(pkg), local_history.Guard(pkg))
 
     def _trusted_manifest(self, pkg: Package, now: str | None) -> bool:
         """What the server last wrote, or the manifest as the agent found it."""
@@ -264,9 +266,12 @@ class Guard:
                     os.symlink(was.removeprefix("link:"), target)
                 elif not was.startswith("sha256:") or not self.backup.restore(pkg, rel, was):
                     self.violations.append(f"{rel} could not be restored; restore it before anything else")
+            if self.local and self.local.changed(pkg):
+                self.violations.append("local package history was changed outside the app")
             if _libraries(pkg) != self.libraries:  # not backed up, so they can't be put back; runs must not use them either
                 self.violations.append(f"{deps.FOLDER} was changed; its libraries can't be restored, so they were moved away: install the packages again")
-                _set_aside(pkg, jid, deps.FOLDER)
+                for path in local_history.library_paths(pkg):
+                    _set_aside(pkg, jid, path)
         return self.violations
 
 
