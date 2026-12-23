@@ -166,8 +166,8 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
             upstream_meta = json.loads(up_meta_path.read_bytes())
         except (OSError, ValueError):
             upstream_meta = None
-    paper, pdf, pdf_meta, licensed_windows = paper_export.publication_pdf(pkg, rows, snippets)
-    check = paper_export.VerbatimCheck(pkg, passages=passages, licensed_windows=licensed_windows)
+    check = paper_export.VerbatimCheck(pkg, passages=passages)
+    paper, pdf, pdf_meta, check.licensed_windows = paper_export.publication_pdf(pkg, rows, snippets, candidate_windows=check.windows)
     exported = m.model_copy(deep=True)
     exported.reprocrowd.written_by, exported.reprocrowd.front_end = writer.producer(), writer.front_end()  # of the ZIP's own file list
     exported.reprocrowd.archive = None

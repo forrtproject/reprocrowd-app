@@ -106,8 +106,8 @@ def export(pkg: Package, *, include_plan: bool = True) -> ExtractionArchiveInfo:
         passages = Passages(pkg)
         fallback = _load_fallback_passages(pkg)
         rows, snippets = paper_export.passage_evidence(passages, frozen.results, plan, fallback=fallback)
-        paper, pdf, pdf_meta, licensed_windows = paper_export.publication_pdf(pkg, rows, snippets)
-        check = paper_export.VerbatimCheck(pkg, passages=passages, licensed_windows=licensed_windows)
+        check = paper_export.VerbatimCheck(pkg, passages=passages)
+        paper, pdf, pdf_meta, check.licensed_windows = paper_export.publication_pdf(pkg, rows, snippets, candidate_windows=check.windows)
 
         exported = m.model_copy(deep=True)
         exported.reprocrowd.written_by, exported.reprocrowd.front_end = writer.producer(), writer.front_end()

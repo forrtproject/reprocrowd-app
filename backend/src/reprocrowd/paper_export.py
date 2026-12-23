@@ -103,15 +103,17 @@ def licensed_pdf_locations(work: dict) -> dict[str, str]:
 
 
 def _annotate(path: Path, rows: list[PaperPassage], texts: dict[tuple[str, str], str],
-              attribution: str, *, verify_excerpts: bool) -> tuple[bytes, dict[tuple[str, str], tuple[int, str | None]], set[WordWindow]]:
+              attribution: str, *, candidate_windows: set[WordWindow],
+              ) -> tuple[bytes, dict[tuple[str, str], tuple[int, str | None]], set[WordWindow]]:
     """Annotate only a unique PDFium text-layer match. Keep an attribution note even without text coordinates."""
     matches = defaultdict(list)
     licensed_windows = set()
     with open_pdf(path) as pdf:
         for index in range(len(pdf)):
             with closing(pdf[index]) as page, closing(page.get_textpage()) as text:
-                if verify_excerpts:
-                    licensed_windows.update(words for words, _, _ in _windows(text.get_text_bounded()))
+                if len(licensed_windows) < len(candidate_windows):
+                    licensed_windows.update(words for words, _, _ in _windows(text.get_text_bounded())
+                                            if words in candidate_windows)
                 for query in set(texts.values()) - {""}:
                     if len(matches[query]) > 1:
                         continue
@@ -141,7 +143,8 @@ def _annotate(path: Path, rows: list[PaperPassage], texts: dict[tuple[str, str],
     return out.getvalue(), locations, licensed_windows
 
 
-def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tuple[PaperEvidence, bytes | None, FulltextMeta | None, set[WordWindow]]:
+def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict, *, candidate_windows: set[WordWindow],
+                    ) -> tuple[PaperEvidence, bytes | None, FulltextMeta | None, set[WordWindow]]:
     m = pkg.load()
     work = metadata.load(pkg) if m.get(metadata.RESOURCE) else {}
     options = licensed_pdf_locations(work)
@@ -173,7 +176,7 @@ def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tupl
                 pdf = PublishedPdf(source_url=url, source_license=license_id, source_sha256=sha256_file(source),
                                    source_title=title, source_authors=authors)
                 data, locations, licensed_windows = _annotate(source, rows, texts, attribution,
-                                                              verify_excerpts=pdf.has_quote_attribution)
+                                                              candidate_windows=candidate_windows if pdf.has_quote_attribution else set())
             except Exception as exc:  # a PDF download or PDF library failure must not stop a restricted export
                 if isinstance(exc, ApiError) and exc.code == "package_invalid":
                     raise
@@ -201,9 +204,9 @@ def _windows(text: str):
 class VerbatimCheck:
     """Find long runs of the paper's words in retained text, ignoring spacing and markup punctuation."""
 
-    def __init__(self, pkg: Package, *, passages: Passages | None = None, licensed_windows: set[WordWindow] | None = None):
-        self.windows = set()
-        self.licensed_windows = licensed_windows or set()
+    def __init__(self, pkg: Package, *, passages: Passages | None = None):
+        self.windows: set[WordWindow] = set()
+        self.licensed_windows: set[WordWindow] = set()
         self.quoted_files: set[str] = set()
         texts = []
         m = pkg.load()

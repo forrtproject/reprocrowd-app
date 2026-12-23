@@ -139,13 +139,16 @@ def test_access_without_an_eligible_readable_pdf(client, pkg, location):
 
 def test_quotes_only_include_unique_pdf_sentences_and_captions(tmp_path):
     source = tmp_path / "licensed.pdf"
-    source.write_bytes(text_pdf("Caption. Repeated. Repeated."))
+    source.write_bytes(text_pdf(f"Caption. Repeated. Repeated. {QUOTE}"))
     texts = {"tab1": "Caption.", "sec1.p1.s1": "Repeated.", "sec1.p1.s2": "Local-only wording."}
     rows = [PaperPassage(extraction="ex-paper", id=ref, kind="table" if ref == "tab1" else "sentence",
                          sha256=paper_export.digest(text), targets=["T001"]) for ref, text in texts.items()]
-    _, locations, _ = paper_export._annotate(source, rows, {("ex-paper", ref): text for ref, text in texts.items()},
-                                              "Test PDF", verify_excerpts=False)
+    verified = next(words for words, _, _ in paper_export._windows(QUOTE))
+    absent = next(words for words, _, _ in paper_export._windows("An unrelated sentence that happens to contain enough words to be checked."))
+    _, locations, licensed = paper_export._annotate(source, rows, {("ex-paper", ref): text for ref, text in texts.items()},
+                                                    "Test PDF", candidate_windows={verified, absent})
     assert locations == {("ex-paper", "tab1"): (1, "Caption.")}
+    assert licensed == {verified}
 
 
 @pytest.mark.parametrize("source_status", ["verified", "different_text", "missing_authors", "unlicensed", "unreadable"])
