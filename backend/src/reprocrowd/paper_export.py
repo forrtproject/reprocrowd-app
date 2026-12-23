@@ -34,6 +34,7 @@ PDF = "paper/annotated.pdf"
 OPEN_LICENSES = {"cc-by", "cc-by-sa", "cc-by-nc", "cc-by-nc-sa", "cc0", "public-domain"}
 MIN_QUOTE_WORDS = 12
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
+WordWindow = tuple[str, ...]
 log = logging.getLogger(__name__)
 
 
@@ -102,12 +103,15 @@ def licensed_pdf_locations(work: dict) -> dict[str, str]:
 
 
 def _annotate(path: Path, rows: list[PaperPassage], texts: dict[tuple[str, str], str],
-              attribution: str) -> tuple[bytes, dict[tuple[str, str], tuple[int, str | None]]]:
+              attribution: str, *, verify_excerpts: bool) -> tuple[bytes, dict[tuple[str, str], tuple[int, str | None]], set[WordWindow]]:
     """Annotate only a unique PDFium text-layer match. Keep an attribution note even without text coordinates."""
     matches = defaultdict(list)
+    licensed_windows = set()
     with open_pdf(path) as pdf:
         for index in range(len(pdf)):
             with closing(pdf[index]) as page, closing(page.get_textpage()) as text:
+                if verify_excerpts:
+                    licensed_windows.update(words for words, _, _ in _windows(text.get_text_bounded()))
                 for query in set(texts.values()) - {""}:
                     if len(matches[query]) > 1:
                         continue
@@ -134,10 +138,10 @@ def _annotate(path: Path, rows: list[PaperPassage], texts: dict[tuple[str, str],
         locations[key] = page + 1, quote
     out = io.BytesIO()
     writer.write(out)
-    return out.getvalue(), locations
+    return out.getvalue(), locations, licensed_windows
 
 
-def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tuple[PaperEvidence, bytes | None, FulltextMeta | None]:
+def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tuple[PaperEvidence, bytes | None, FulltextMeta | None, set[WordWindow]]:
     m = pkg.load()
     work = metadata.load(pkg) if m.get(metadata.RESOURCE) else {}
     options = licensed_pdf_locations(work)
@@ -166,14 +170,15 @@ def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tupl
                 attribution = f"{title or m.title or 'Article'}\n{', '.join(authors)}\n"
                 attribution += f"{'https://doi.org/' + doi if doi else url}\nSource: {url}\nLicence: {license_id}\n"
                 attribution += "ReproCrowd added highlights and reference labels. The source licence applies to this copy."
-                data, locations = _annotate(source, rows, texts, attribution)
+                pdf = PublishedPdf(source_url=url, source_license=license_id, source_sha256=sha256_file(source),
+                                   source_title=title, source_authors=authors)
+                data, locations, licensed_windows = _annotate(source, rows, texts, attribution,
+                                                              verify_excerpts=pdf.has_quote_attribution)
             except Exception as exc:  # a PDF download or PDF library failure must not stop a restricted export
                 if isinstance(exc, ApiError) and exc.code == "package_invalid":
                     raise
                 log.info("Licensed PDF unavailable for %s: %s", pkg.id, type(exc).__name__)
                 continue
-            pdf = PublishedPdf(source_url=url, source_license=license_id, source_sha256=sha256_file(source),
-                               source_title=title, source_authors=authors)
             can_quote = pdf.has_quote_attribution
             for row in rows:
                 if location := locations.get((row.extraction, row.id)):
@@ -182,9 +187,9 @@ def publication_pdf(pkg: Package, rows: list[PaperPassage], texts: dict) -> tupl
             meta = FulltextMeta(added_at=now(), flavor="pdf", document_role="article",
                                 origin=UrlOrigin(url=url, candidate="licensed-pdf", label="OpenAlex PDF, annotated by ReproCrowd"),
                                 check=CheckResult(passed=True, checked_at=now()))
-            return PaperEvidence(access="open", pdf=pdf, pdf_status="annotated", passages=rows), data, meta
+            return PaperEvidence(access="open", pdf=pdf, pdf_status="annotated", passages=rows), data, meta, licensed_windows
     status = "pdf_unavailable" if options else "no_licensed_pdf"
-    return PaperEvidence(access="closed", pdf_status=status, passages=rows), None, None
+    return PaperEvidence(access="closed", pdf_status=status, passages=rows), None, None, set()
 
 
 def _windows(text: str):
@@ -196,8 +201,10 @@ def _windows(text: str):
 class VerbatimCheck:
     """Find long runs of the paper's words in retained text, ignoring spacing and markup punctuation."""
 
-    def __init__(self, pkg: Package, *, passages: Passages | None = None):
+    def __init__(self, pkg: Package, *, passages: Passages | None = None, licensed_windows: set[WordWindow] | None = None):
         self.windows = set()
+        self.licensed_windows = licensed_windows or set()
+        self.quoted_files: set[str] = set()
         texts = []
         m = pkg.load()
         lookup = passages if passages is not None else Passages(pkg)
@@ -223,10 +230,14 @@ class VerbatimCheck:
             for row in getattr(item, "rows", []):
                 yield " ".join(row)
 
-    def check(self, path: str, text: str, *, next_action: str = "Paraphrase it before creating the ZIP.") -> None:
+    def check(self, path: str, text: str, *, archive_member: str | None = None,
+              next_action: str = "Paraphrase it before creating the ZIP.") -> None:
         if not self.windows:
             return
         for words, start, end in _windows(text):
             if words in self.windows:
+                if archive_member is not None and words in self.licensed_windows:
+                    self.quoted_files.add(archive_member)
+                    continue
                 raise conflict("verbatim_overlap", f"{path} repeats a passage of the paper. {next_action}",
                                {"file": path, "normalized_span": [start, end], "words": MIN_QUOTE_WORDS})

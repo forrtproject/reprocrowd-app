@@ -100,9 +100,9 @@ def _check_file(check: paper_export.VerbatimCheck, rel: str, text: str) -> None:
             pass
         else:
             for field, value in _json_text(data, rel, _FACT_FIELDS.get(rel, set()), join_lines=suffix == ".ipynb"):
-                check.check(field, value, **kw)
+                check.check(field, value, archive_member=rel, **kw)
             return
-    check.check(rel, text, **kw)
+    check.check(rel, text, archive_member=rel, **kw)
 
 
 def _check_ro_crate(check: paper_export.VerbatimCheck, crate: dict) -> None:
@@ -166,8 +166,8 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
             upstream_meta = json.loads(up_meta_path.read_bytes())
         except (OSError, ValueError):
             upstream_meta = None
-    paper, pdf, pdf_meta = paper_export.publication_pdf(pkg, rows, snippets)
-    check = paper_export.VerbatimCheck(pkg, passages=passages)
+    paper, pdf, pdf_meta, licensed_windows = paper_export.publication_pdf(pkg, rows, snippets)
+    check = paper_export.VerbatimCheck(pkg, passages=passages, licensed_windows=licensed_windows)
     exported = m.model_copy(deep=True)
     exported.reprocrowd.written_by, exported.reprocrowd.front_end = writer.producer(), writer.front_end()  # of the ZIP's own file list
     exported.reprocrowd.archive = None
@@ -208,7 +208,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         if kind == "schema":
             continue
         if kind == "input":
-            check.check(f"{rel} (input note)", r.reprocrowd.note)
+            check.check(f"{rel} (input note)", r.reprocrowd.note, archive_member=MANIFEST)
         is_text = (r.type == "json" or r.mediatype.startswith("text/") or rel == "Snakefile"
                    or Path(rel).suffix.lower() in TEXT_SUFFIXES | {".xml", ".html", ".svg", ".jsonl", ".ipynb"})
         if not is_text:
@@ -264,11 +264,13 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         html = render(paper, target, edits)
         body = html_doc.fromstring(html).find("body")
         for content in body.xpath(".//text()[not(ancestor::header or ancestor::script or ancestor::style or ancestor::td[@class='n'] or ancestor::table[@class='cells'])]"):
-            check.check("report.html", str(content))
+            check.check("report.html", str(content), archive_member="report.html")
         report = m.get("report")
         store(report.name, report.path, html.encode(), format=report.format, media=report.mediatype, meta=report.reprocrowd, into=into)
         license_schema = add_schema("licenses", into=into)
-        licenses = licensing.license_map(pkg, manifest=target, paper=paper, extra_files=((ro_crate.FILE, "export"),))
+        quoted_files = check.quoted_files - {MANIFEST, "inputs.json"} if excluded is not None else check.quoted_files
+        licenses = licensing.license_map(pkg, manifest=target, paper=paper, quoted_files=quoted_files,
+                                         extra_files=((ro_crate.FILE, "export"),))
         store("licenses", licensing.FILE, dump_json(licenses.model_dump(mode="json")), schema=license_schema, into=into)
         crate = ro_crate.build_for_archive(
             target,

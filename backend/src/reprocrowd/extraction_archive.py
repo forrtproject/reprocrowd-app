@@ -106,8 +106,8 @@ def export(pkg: Package, *, include_plan: bool = True) -> ExtractionArchiveInfo:
         passages = Passages(pkg)
         fallback = _load_fallback_passages(pkg)
         rows, snippets = paper_export.passage_evidence(passages, frozen.results, plan, fallback=fallback)
-        paper, pdf, pdf_meta = paper_export.publication_pdf(pkg, rows, snippets)
-        check = paper_export.VerbatimCheck(pkg, passages=passages)
+        paper, pdf, pdf_meta, licensed_windows = paper_export.publication_pdf(pkg, rows, snippets)
+        check = paper_export.VerbatimCheck(pkg, passages=passages, licensed_windows=licensed_windows)
 
         exported = m.model_copy(deep=True)
         exported.reprocrowd.written_by, exported.reprocrowd.front_end = writer.producer(), writer.front_end()
@@ -185,7 +185,8 @@ def export(pkg: Package, *, include_plan: bool = True) -> ExtractionArchiveInfo:
         store("extraction-package", META_FILE, meta_bytes, schema=add_schema("extraction-package"))
 
         license_schema = add_schema("licenses")
-        licenses = licensing.license_map(pkg, manifest=exported, paper=paper, extra_files=((ro_crate.FILE, "export"),))
+        licenses = licensing.license_map(pkg, manifest=exported, paper=paper, quoted_files=check.quoted_files,
+                                         extra_files=((ro_crate.FILE, "export"),))
         store("licenses", licensing.FILE, dump_json(licenses.model_dump(mode="json")), schema=license_schema)
 
         crate = ro_crate.build_for_archive(

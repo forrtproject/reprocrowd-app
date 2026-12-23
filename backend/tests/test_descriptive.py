@@ -1279,6 +1279,7 @@ def test_archive_scan_says_how_to_fix_a_descriptive_summary_that_repeats_the_pap
     sentence = "participants who reported higher income were more likely to endorse the redistribution items in every wave"
     check = object.__new__(paper_export.VerbatimCheck)
     check.windows = {w for w, *_ in paper_export._windows(sentence)}
+    check.licensed_windows = set()
     doc = json.dumps({"reported_analyses": [{"paper_description": f"The paper says {sentence}."}]})
     with pytest.raises(ApiError) as e:
         publication_archive._check_file(check, descriptive.FILE, doc)

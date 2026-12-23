@@ -11,6 +11,7 @@ The app's own source code stays MIT-licensed; this policy is about what a reprod
 """
 from __future__ import annotations
 
+from collections.abc import Set
 from typing import Any
 
 from . import paper_export
@@ -126,6 +127,7 @@ def license_map(
     *,
     manifest: Manifest | None = None,
     paper: PaperEvidence | None = None,
+    quoted_files: Set[str] = frozenset(),
     extra_files: tuple[tuple[str, str], ...] = (),
 ) -> LicenseMap:
     """The mapping for datapackage.json and every resource of the package."""
@@ -155,6 +157,15 @@ def license_map(
             files.append(LicenseEntry(path=rel, kind=kind, rights="ours", license=METADATA))
             seen.add(rel)
     files.append(LicenseEntry(path=FILE, kind="export", rights="ours", license=METADATA))
+    if pdf and quoted_files:
+        note = (f"Includes excerpts from {pdf.source_title} by {', '.join(pdf.source_authors)} "
+                f"({pdf.source_url}), under {pdf.source_license}. The file's own licence applies only to original material.")
+        for entry in files:
+            if entry.path in quoted_files:
+                if entry.rights == "ours":
+                    entry.source = pdf.source_url
+                    entry.source_license = pdf.source_license
+                entry.note = f"{entry.note.rstrip('.')}. {note}" if entry.note else note
     files.sort(key=lambda f: f.path)
     return LicenseMap(policy=POLICY, rules=rules(), paper_license=article_license, files=files)
 
