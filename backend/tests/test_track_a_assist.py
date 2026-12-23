@@ -2,12 +2,15 @@
 what is tested is that the package doesn't depend on it behaving."""
 import json
 import os
+import shutil
 import sys
+import tempfile
 import zipfile
+from pathlib import Path
 
 import pytest
 
-from reprocrowd import deps, discovery, files, gitrepo, repairs
+from reprocrowd import deps, discovery, files, repairs, snapshot
 from reprocrowd.config import AgentProfile, settings
 from reprocrowd.package import sha256_file
 from test_api import problem
@@ -23,8 +26,6 @@ NAME = "model.do"
 
 @pytest.fixture
 def assist(confined, pkg_a, monkeypatch):
-    if not gitrepo.available():
-        pytest.skip("no git")
     monkeypatch.setattr(discovery, "LocalProbe", lambda libs=None: FakeProbe(missing=("stata",)))
 
     def go(code="", expect=202, events="text", **body):
@@ -130,7 +131,8 @@ print('done')
     res = ok(job)
     assert (res["type"], res["allow_install"], res["ports_created"], res["repairs_proposed"], res["rejected"]) == (
         "original_code_assist", False, ["ports/model.py"], ["P01"], [])
-    assert {"ports/model.py", "original_code.json", "repairs.json"} <= set(res["changed_files"]) and res["commit_before"] != res["commit_after"]
+    assert {"ports/model.py", "original_code.json", "repairs.json"} <= set(res["changed_files"]) and "notes.md" in res["changed_files"]
+    assert "commit_before" not in res or res["commit_before"] is None
     assert (job["request"]["allow_install"], job["request"]["exec_restriction"]) == (False, "tool_allowlist")
     assert "please" in pkg_a.path(f"jobs/{job['id']}/stdin.txt").read_text()
     patch, = confined.get(url + "/repairs").json()["patches"]
@@ -203,6 +205,21 @@ def test_inputs_are_restored(confined, assist, study, pkg_a):
     assert [r.path for r in pkg_a.load().by_kind("input")] == [r["path"] for r in json.loads(manifest)["resources"] if r["path"].startswith("inputs/")]
     assert res["allow_install"] is False
     assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+
+
+def test_the_assistant_needs_no_git(confined, assist, study, pkg_a, monkeypatch):
+    """Without git on this computer, the assistant still runs and what it may not change is still put back, from a backup
+    outside the package that is gone afterwards."""
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda cmd, *a, **k: None if Path(cmd).stem.lower() == "git" else real_which(cmd, *a, **k))
+    assert shutil.which("git") is None
+    before = input_bytes(pkg_a)
+    job = assist("Path('inputs/proj/a.py').write_text('x')\nos.unlink('inputs/proj/b.R')\nPath('notes.md').write_text('n')")
+    res = refused(job, "inputs/proj/a.py was changed", "inputs/proj/b.R was deleted")
+    assert input_bytes(pkg_a) == before and "notes.md" in res["changed_files"]
+    assert not pkg_a.path(".git").exists()
+    assert not any(p.name.startswith(snapshot.PREFIX) for p in Path(tempfile.gettempdir()).iterdir())
+    assert "notes2.md" in ok(assist("Path('notes2.md').write_text('n')"))["changed_files"]
 
 
 # ---------- results, records, libraries ----------

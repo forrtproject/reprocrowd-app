@@ -29,7 +29,7 @@ from typing import Any, Callable, NamedTuple
 
 from pydantic import ValidationError
 
-from . import blinding, childenv, curation, data_preview, deps, discovery, evidence, extractor, files, gitrepo, jobs, llm, original_code, recreation, repairs, sandbox, staging, verdict
+from . import blinding, childenv, curation, data_preview, deps, discovery, evidence, extractor, files, jobs, llm, original_code, recreation, repairs, sandbox, snapshot, staging, verdict
 from .codegen import agent_profile, command
 from .compare import BOUND_NOTE, unit_ambiguous
 from .config import CODEX_FILES_ARGS, AgentProfile, resolve_effort, resolve_model, settings
@@ -47,7 +47,7 @@ from .schemas.original_code import (PORTS, Blocker, EntrypointSpec, ExtractionMa
 from .scripts import _env
 from .table_layout import blinded_grid, label_positions, shape
 
-#: Folders whose every file is checked, hidden and unregistered ones too, and which git holds completely.
+#: Folders whose every file is checked, hidden and unregistered ones too, and which the backup made before a job holds completely.
 _TREES = ("inputs", "outputs")
 #: What an agent says about a repair; everything else in repairs.json is the server's.
 _PROPOSAL = ("target_file", "edits", "category", "output_changing", "working_dir", "target_input_resource", "rationale")
@@ -518,20 +518,7 @@ def plan(pkg: Package, *, profile: str | None = None, model: str | None = None, 
 
 def _tree(root: Path) -> dict[str, str]:
     """relative path → what is there, of everything but folders below ``root``; links are never followed."""
-    out: dict[str, str] = {}
-    if root.is_symlink() or not root.is_dir():
-        return out
-    for current, dirs, names in os.walk(root):
-        for name in [*dirs, *names]:
-            p = Path(current) / name
-            rel = p.relative_to(root).as_posix()
-            if p.is_symlink():
-                out[rel] = f"link:{os.readlink(p)}"
-            elif p.is_file():
-                out[rel] = f"sha256:{sha256_file(p)}"
-            elif not p.is_dir():
-                out[rel] = "special"
-    return out
+    return snapshot.snapshot_tree(root, ignore=())
 
 
 def _sizes(root: Path) -> dict[str, tuple[int, int]]:
@@ -539,7 +526,7 @@ def _sizes(root: Path) -> dict[str, tuple[int, int]]:
 
 
 def _records(pkg: Package, jid: str) -> dict[str, bytes]:
-    """The records of the package's jobs (not of this one): what a verdict rests on. They are not in git."""
+    """The records of the package's jobs (not of this one): what a verdict rests on. Kept in memory, as snapshots leave jobs/ out."""
     found = [p for pattern in ("job-*.json", "job-*/attempt.json", "job-*/extraction*.json") for p in pkg.path("jobs").glob(pattern)]
     return {p.relative_to(pkg.root).as_posix(): p.read_bytes() for p in found
             if jid not in (p.stem, p.parent.name) and p.is_file() and not p.is_symlink()}
@@ -558,7 +545,8 @@ class Before:
     """What the package was when the agent started, and what the server found afterwards."""
 
     jid: str
-    commit: str
+    backup: snapshot.Backup
+    before_tree: dict[str, str]
     manifest: Manifest
     fingerprint: str
     trees: dict[str, dict[str, str]]
@@ -576,12 +564,22 @@ def _ports(pkg: Package) -> set[str]:
     return {PORTS + rel for rel in _tree(pkg.path("ports"))}
 
 
-def _snapshot(pkg: Package, jid: str, commit: str) -> Before:
-    trees = {t: _tree(pkg.path(t)) for t in _TREES}
-    libs = pkg.path(deps.FOLDER)
-    return Before(jid=jid, commit=commit, manifest=pkg.load(), fingerprint=original_code.bundle_fingerprint(pkg), trees=trees,
-                  records=_records(pkg, jid), libs=_sizes(libs) if libs.is_dir() else {}, ports=_ports(pkg),
-                  spec=_read(pkg.path(original_code.FILE)), repairs=_read(pkg.path(repairs.FILE)))
+def _before(pkg: Package, jid: str) -> Before:
+    """Snapshot the package and copy what may have to be put back (the trees, and every registered file the agent may not
+    propose in) to a backup outside it. The caller cleans up ``backup``."""
+    m = pkg.load()
+    protected = [r.path for r in m.resources if not (r.path.startswith(PORTS) or r.path == original_code.FILE
+                                                     or r.path.startswith(tuple(f"{t}/" for t in _TREES)))]
+    backup = snapshot.Backup.create(pkg, protected, trees=_TREES)
+    try:
+        trees = {t: _tree(pkg.path(t)) for t in _TREES}
+        libs = pkg.path(deps.FOLDER)
+        return Before(jid=jid, backup=backup, before_tree=snapshot.snapshot_tree(pkg.root), manifest=m, fingerprint=original_code.bundle_fingerprint(pkg), trees=trees,
+                      records=_records(pkg, jid), libs=_sizes(libs) if libs.is_dir() else {}, ports=_ports(pkg),
+                      spec=_read(pkg.path(original_code.FILE)), repairs=_read(pkg.path(repairs.FILE)))
+    except BaseException:
+        backup.cleanup()
+        raise
 
 
 # ---------- undoing what an agent may not change ----------
@@ -599,18 +597,9 @@ def _set_aside(pkg: Package, b: Before, rel: str) -> None:
 
 
 def _restore(pkg: Package, b: Before, rel: str, digest: str) -> None:
-    """Put back a file as the commit before the job has it; a violation if that isn't possible."""
-    data = gitrepo.blob(pkg, b.commit, rel)
-    if data is None or repairs._sha(data) != digest:
+    """Put back a file as the backup made before the job has it; a violation if that isn't possible."""
+    if not b.backup.restore(pkg, rel, digest):
         b.violations.append(f"{rel} could not be restored; restore it before anything else")
-        return
-    p = pkg.path(rel)
-    for parent in reversed(p.parents):  # a file or a link where a folder was
-        if parent.is_relative_to(pkg.root) and parent != pkg.root and (parent.is_symlink() or (parent.exists() and not parent.is_dir())):
-            parent.unlink()
-    if p.is_dir() and not p.is_symlink():
-        shutil.rmtree(p)
-    atomic_write(p, data)
 
 
 def _undo_manifest(pkg: Package, b: Before) -> Manifest:
@@ -661,7 +650,7 @@ def _undo_resources(pkg: Package, b: Before, m: Manifest) -> None:
         if _read(p) is not None and original_code.file_digest(pkg, r.path) == r.hash:
             continue
         if b.manifest.get(r.name) and b.manifest.get(r.name).hash != r.hash:
-            b.violations.append(f"{r.path} was changed, and is newer than the commit before the job")
+            b.violations.append(f"{r.path} was changed, and is newer than the backup made before the job")
             continue
         b.violations.append(f"{r.path} was changed")
         _set_aside(pkg, b, r.path)
@@ -685,7 +674,7 @@ def _undo_libraries(pkg: Package, b: Before) -> None:
         b.violations.append(f"{deps.FOLDER} was replaced by a link")
         folder.unlink()
     elif (_sizes(folder) if folder.is_dir() else {}) != b.libs:
-        # they aren't in git, so they can't be put back; runs must not use them either
+        # they aren't backed up, so they can't be put back; runs must not use them either
         b.violations.append(f"{deps.FOLDER} was changed without permission to install packages; it was moved away, so install the packages again")
         _set_aside(pkg, b, deps.FOLDER)
 
@@ -1022,8 +1011,6 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
           ai_ports: dict[str, str] | None = None, mapping_only: bool = False) -> None:
     """Undo, then admit. The order matters: nothing is admitted on top of a file the agent may not change."""
     with pkg.locked():
-        if not (pkg.root / ".git" / "objects").is_dir():
-            b.violations.append(".git was removed")
         m = _undo_manifest(pkg, b)
         for tree in _TREES:
             _undo_tree(pkg, b, m, tree)
@@ -1481,8 +1468,6 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
         stage = None
         argv = p.argv
         jobs.ensure_idle(pkg)
-        if not gitrepo.available():
-            raise conflict("program_not_found", "git isn't installed or can't be found; without it, changes an agent may not make couldn't be undone", {"program": "git"})
         scope = settings().run_dependency_install_scope
         if allow_install and scope == "isolated":
             for lang in deps.LIBS:
@@ -1492,35 +1477,41 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
                                    "exec_restriction": "none" if allow_install else exec_restriction(p.profile, p.tools)}
         jid = jobs.new_id(pkg)
         files.sync(pkg)  # rewrites the manifest, so what the server trusts is the manifest as it is now, whoever wrote it last
-        short = gitrepo.commit(pkg, f"Before the original-code assistant ({jid})", force=_TREES) or gitrepo.head(pkg)
-        commit = gitrepo.full_head(pkg)
-        if commit is None:
-            raise conflict("package_invalid", "the package's git repository has no commit to return to")
-        before = _snapshot(pkg, jid, commit)
-        inputs = original_code.staging_map(pkg, original_code.load_spec(pkg))
-        previews = data_preview.prepare(pkg, data_preview.paths(inputs), warnings=preview_warnings)
-        if previews:
-            redact = blinding.BlindView(pkg).redact
-            for dest, text in previews.items():
-                atomic_write(pkg.path(dest), redact(text).encode())
-            request["data_previews"] = {dest: sha256_file(pkg.path(dest)) for dest in previews}
-        if feedback:
-            boundary = _automated_boundary(pkg)
-            boundary.require_login(argv, p.env)
-            allowed = [*inputs, *previews, *before.ports, original_code.FILE, *feedback.paths]
-            if before.repairs is not None:
-                allowed.append(repairs.FILE)
-            stage = staging.prepare(pkg, [], [pkg.path(rel) for rel in allowed], only_allowed=True)
-            try:
-                argv = boundary.wrap(argv, root=stage.root)
-            except BaseException:
-                staging.cleanup(stage)
-                raise
-            request.update(automated=True, code_context=boundary.backend, run=feedback.job.id if feedback.job else None,
-                           mapping_only=feedback.mapping_only)
+        before = _before(pkg, jid)
+        try:
+            inputs = original_code.staging_map(pkg, original_code.load_spec(pkg))
+            previews = data_preview.prepare(pkg, data_preview.paths(inputs), warnings=preview_warnings)
+            if previews:
+                redact = blinding.BlindView(pkg).redact
+                for dest, text in previews.items():
+                    atomic_write(pkg.path(dest), redact(text).encode())
+                request["data_previews"] = {dest: sha256_file(pkg.path(dest)) for dest in previews}
+            if feedback:
+                boundary = _automated_boundary(pkg)
+                boundary.require_login(argv, p.env)
+                allowed = [*inputs, *previews, *before.ports, original_code.FILE, *feedback.paths]
+                if before.repairs is not None:
+                    allowed.append(repairs.FILE)
+                stage = staging.prepare(pkg, [], [pkg.path(rel) for rel in allowed], only_allowed=True)
+                try:
+                    argv = boundary.wrap(argv, root=stage.root)
+                except BaseException:
+                    staging.cleanup(stage)
+                    raise
+                request.update(automated=True, code_context=boundary.backend, run=feedback.job.id if feedback.job else None,
+                               mapping_only=feedback.mapping_only)
+        except BaseException:
+            before.backup.cleanup()
+            raise
         held = held.pop_all()  # kept past this block, released below once the job has started (or failed to); nothing in between can raise
 
     def finish(job: Job) -> OriginalCodeAssistResult:
+        try:
+            return _finish(job)
+        finally:
+            before.backup.cleanup()
+
+    def _finish(job: Job) -> OriginalCodeAssistResult:
         if job.status == "succeeded":
             try:
                 with pkg.path(job.stdout).open(encoding="utf-8", errors="replace") as log:
@@ -1538,24 +1529,23 @@ def start(pkg: Package, *, profile: str | None = None, model: str | None = None,
         if before.violations:
             job.status = "failed"
             job.error = "the agent made changes it may not make (undone): " + "; ".join(before.violations[:20])
-        after, changed, note = None, [], None
         files.sync(pkg)
-        try:
-            after = gitrepo.commit(pkg, f"Original-code assistant ({jid}, {job.status}, exit {job.exit_code})")
-            changed = gitrepo.changed_files(pkg, short, after)
-        except RuntimeError as e:
-            note = str(e)
-        return OriginalCodeAssistResult(commit_before=short, commit_after=after, changed_files=changed, ports_created=sorted(_ports(pkg) - before.ports),
+        changed = snapshot.diff_trees(before.before_tree, snapshot.snapshot_tree(pkg.root))
+        return OriginalCodeAssistResult(commit_before=None, commit_after=None, changed_files=changed, ports_created=sorted(_ports(pkg) - before.ports),
                                         repairs_proposed=before.proposed, rejected=before.rejected, violations=before.violations,
-                                        allow_install=allow_install, git_note=note)
+                                        allow_install=allow_install, git_note=None)
+
+    def cleanup() -> None:
+        if stage:
+            staging.cleanup(stage)
+        before.backup.cleanup()
 
     with held:
         try:
             return jobs.start(pkg, jid=jid, type="original_code_assist", argv=p.argv, stdin=cli_stdin(p.prompt, p.profile.events),
                               timeout_s=p.profile.timeout_s, events_format=p.profile.events, profile=p.name, request=request, finish=finish,
                               env=p.env, env_pass=p.profile.env_pass, exec_argv=argv, cwd=stage.root if stage else None,
-                              cleanup=(lambda: staging.cleanup(stage)) if stage else None)
+                              cleanup=cleanup)
         except BaseException:
-            if stage:
-                staging.cleanup(stage)
+            cleanup()
             raise
