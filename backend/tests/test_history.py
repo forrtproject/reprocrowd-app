@@ -116,3 +116,33 @@ def test_unwritable_history_does_not_block_package_edits(package, monkeypatch):
     with package.edit() as manifest:
         manifest.title = "An edited title"
     assert package.load().title == "An edited title"
+
+
+def test_history_clients(client, pkg, monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from reprocrowd import Workspace, cli
+    from reprocrowd.package import Registry
+
+    package = Registry().get(pkg)
+    start = append(package).seq
+    expected = append(package, "edited")
+    append(package)
+    params = dict(component="code", since_seq=start, limit=1)
+    url = f"/v1/packages/{pkg}/history"
+    result = client.get(url, params=params)
+    assert result.status_code == 200
+    assert result.json()["total"] == 2
+    assert [e["id"] for e in result.json()["events"]] == [expected.id]
+    assert Workspace().package(pkg).history(**params).events == [expected]
+    for bad in ({"limit": 0}, {"since_seq": -1}, {"component": "invalid"}):
+        assert client.get(url, params=bad).status_code == 422
+
+    monkeypatch.setattr(cli, "call", lambda method, path, params: client.request(method, "/v1" + path, params=params).json())
+    args = ["history", pkg, "--component", "code", "--since-seq", str(start), "--limit", "1"]
+    runner = CliRunner()
+    assert json.loads(runner.invoke(cli.app, [*args, "--json"]).stdout) == result.json()
+    table = runner.invoke(cli.app, args)
+    assert table.exit_code == 0 and "edited" in table.stdout and "package_created" not in table.stdout

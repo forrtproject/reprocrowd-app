@@ -29,6 +29,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
+from ..schemas.history import HistoryComponent, HistoryList
+from .. import history
 from ..schemas.exports import ResultsSchema
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
 from .. import attempts, attestations, automation, evidence, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
@@ -1191,6 +1193,13 @@ def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
         p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
     return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=resolve_model(p.name, p.profile, body.model), effort=resolve_effort(p.name, p.profile), env=p.env,
                            **providers.preview(p.profile, p.argv))
+
+
+@api.get("/packages/{pkg}/history", tags=["packages"], response_model=HistoryList, summary="Local package history, oldest first")
+def get_history(pkg: Pkg, component: HistoryComponent | None = None,
+                limit: Annotated[int | None, Query(ge=1)] = None, since_seq: Annotated[int | None, Query(ge=0)] = None):
+    """Return events after since_seq. The total counts matching events before applying the limit."""
+    return history.read_events(pkg, component=component, limit=limit, since_seq=since_seq)
 
 
 @api.get("/packages/{pkg}/jobs", tags=["jobs"], response_model=list[Job], summary="List jobs (oldest first)")

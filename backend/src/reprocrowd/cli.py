@@ -863,6 +863,22 @@ def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-ca
     typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
 
 
+@app.command("history")
+def history_cmd(pkg: str, component: Optional[str] = typer.Option(None, "--component"),
+                limit: Optional[int] = typer.Option(None, "--limit", min=1),
+                since_seq: Optional[int] = typer.Option(None, "--since-seq", min=0, help="Only events after this sequence number"),
+                json_: bool = typer.Option(False, "--json", help="Machine-readable events and matching total")):
+    """List local package history, oldest first."""
+    filters = {"component": component, "limit": limit, "since_seq": since_seq}
+    data = call("GET", f"/packages/{pkg}/history", params={k: v for k, v in filters.items() if v is not None})
+    if json_:
+        out(data)
+        return
+    typer.echo("  SEQ  TIME                  ACTOR       COMPONENT     ACTION")
+    for e in data["events"]:
+        typer.echo(f"{e['seq']:5}  {e['at'][:19]:19}   {e['actor']:10}  {e['component']:12}  {e['action']}")
+
+
 @app.command("evidence")
 def evidence_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="machine-readable process evidence")):
     data = call("GET", f"/packages/{pkg}/evidence")
