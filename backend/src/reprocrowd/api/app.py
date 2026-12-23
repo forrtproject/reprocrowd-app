@@ -1683,7 +1683,7 @@ def delete_descriptive(pkg: Pkg):
                      "`repairs/patch.json`: the approved repairs as a patch, replayed before the ZIP is written.",
          responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "extraction_replaced",
                      "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed", "repair_patch_unavailable", "archive_inventory_mismatch",
-                     "results_missing")})
+                     "ro_crate_invalid", "results_missing")})
 def put_archive(pkg: Pkg, response: Response):
     first = pkg.load().reprocrowd.archive is None
     info = report.write_archive(pkg)

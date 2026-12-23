@@ -24,6 +24,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "method_not_allowed": (405, "Method not allowed on this resource"),
     "internal_error": (500, "Unexpected server error"),
     "archive_inventory_mismatch": (500, "The ZIP made doesn't describe its own files"),
+    "ro_crate_invalid": (500, "The ZIP's ro-crate-metadata.json failed offline validation"),
     # packages and paths
     "baseline_missing": (409, "This package has no pure AI baseline"),
     "baseline_corrupt": (409, "The baseline cannot be restored safely"),
