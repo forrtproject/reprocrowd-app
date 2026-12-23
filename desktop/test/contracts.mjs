@@ -730,7 +730,7 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
     new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => (id === 'electron' ? electron : real(id)), module, module.exports);
     return module.exports;
   };
-  const pids = () => (existsSync(started) ? readFileSync(started, 'utf8').trim().split('\n').map(Number) : []);
+  const pids = () => (existsSync(started) ? readFileSync(started, 'utf8').split('\n').map(Number).filter((pid) => pid > 0) : []); // it may exist but still be empty
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const until = async (ok, what) => { for (let i = 0; !ok(); i++) { assert.ok(i < 200, what); await new Promise((r) => setTimeout(r, 50)); } };
   const PATH = process.env.PATH;

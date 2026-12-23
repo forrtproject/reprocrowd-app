@@ -408,6 +408,7 @@ export function status(): BackendStatus {
 /** End a backend process and wait until it is gone: SIGTERM lets it end running jobs (they're recorded as interrupted);
  * SIGKILL after 10 s. */
 function end(r: Running): Promise<void> {
+  if (r.exited !== undefined) return Promise.resolve();
   return (r.ending ??= new Promise<void>((resolve) => {
     const timer = setTimeout(() => r.proc.kill("SIGKILL"), 10_000);
     r.proc.once("exit", () => {
