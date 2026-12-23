@@ -272,3 +272,6 @@ article.desc-shared{background:white;border-left:3px solid var(--bad);padding:.9
 .check .scope-line{font-size:.8rem;color:var(--muted);margin:.2rem 0 0}
 @media print{.badge svg,.check-head .badge svg{width:3.2rem}}
 #summary .src-note{margin:0}
+.workflow-provenance{break-inside:avoid;max-width:44rem}
+.workflow-mode{display:inline-block;margin-left:.4em;padding:.2em .65em;border:1px solid var(--ai-rule);border-radius:1em;background:var(--ai-bg);color:var(--ai);font:600 .85rem var(--sans)}
+.workflow-provenance th{text-align:left}

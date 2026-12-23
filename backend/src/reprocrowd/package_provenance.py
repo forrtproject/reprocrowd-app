@@ -561,3 +561,18 @@ def export_redacted(pkg: Package, m: Manifest) -> ExportedEditProvenance:
     return ExportedEditProvenance(
         mode=state.mode, baseline_captured_at=state.baseline.captured_at if state.baseline else None,
         edited_at=state.edited_at, reasons=state.reasons, components=parts, events=events)
+
+
+def for_report(pkg: Package, *, changed_settings: bool) -> PackageProvenance:
+    """Preview attribution without recording edits during a render."""
+    state = get(pkg, persist=False)
+    # Automation captures the baseline only after writing its report, including on resume.
+    if state.mode == "pure_ai":
+        for name in _products(pkg, include_inputs=True):
+            state.components[name].status = "pure_ai"
+    if state.components["report"].status == "not_run":
+        state.components["report"].status = state.mode
+    # The API and library record this intervention only after a successful write.
+    if changed_settings and state.mode != "custom":
+        _mark(state, ["report"], "changed_by_person", None)
+    return state

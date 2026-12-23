@@ -63,3 +63,27 @@ for findings: their results would be apart. -#}
 
 {#- Target IDs as ranges; an ID that is no longer a frozen target (removed when the targets were refrozen) stays plain text. -#}
 {%- macro tid_links(ids) -%}{% set gone = ids|reject("in", targets)|list %}{% for r in ids|select("in", targets)|id_ranges %}<a href="#target-{{ r.split("–")[0] }}">{{ r }}</a>{{ ", " if not loop.last }}{% endfor %}{% if gone %}{{ ", " if gone|length < ids|length }}{{ gone|id_ranges|join(", ") }} <span class="sub">(no longer {{ "a target" if gone|length == 1 else "targets" }})</span>{% endif %}{%- endmacro -%}
+
+{% macro workflow_provenance(edits) %}
+{% set labels = dict(pure_ai="Pure AI", edited_ai="Edited AI", custom="Custom", not_run="Not run") %}
+{% set names = ["inputs", "extraction", "code", "run", "report"] %}
+<div class="workflow-provenance">
+<h3>Workflow provenance <span class="workflow-mode">{{ labels[edits.mode] }}</span></h3>
+{% if edits.mode == "edited_ai" %}
+<p>Edited or rerun since the AI run: {% for name in names if edits.components[name].status == "edited_ai" %}{{ name|capitalize }}{{ ", " if not loop.last }}{% endfor %}.</p>
+{% endif %}
+<table>
+<thead><tr><th>Component</th><th>Status</th><th>Changes</th></tr></thead>
+<tbody>
+{% for name in names %}
+{% set part = edits.components[name] %}
+<tr><th scope="row">{{ name|capitalize }}</th><td>{{ labels[part.status] }}</td><td>
+{% if part.status == "edited_ai" %}
+{% set n = part.changed_files|length + (part.private_changed_count|default(0)) %}
+{{ part.reasons|join(", ")|replace("_", " ")|capitalize }}{% if part.reasons %} · {% endif %}{{ n }} changed file{{ "s" if n != 1 }}
+{% else %}—{% endif %}
+</td></tr>
+{% endfor %}
+</tbody></table>
+</div>
+{% endmacro %}

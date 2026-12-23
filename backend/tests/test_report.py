@@ -262,3 +262,47 @@ def test_results_that_did_not_match_come_with_the_furthest_off_first(client, pkg
     zero = re.search(r'<tr data-id="T005".*?</tr>', table, re.S)[0]
     assert 'data-abs="0.03"' in zero and "data-rel" not in zero and ">0.03</td>" in zero and ">—</td>" in zero  # no % of a printed 0
     assert table.count("<tr") == 8 and html.count('class="sortable"') == 1
+
+
+def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg, monkeypatch):
+    """Both tracks show Pure AI / Edited AI / Custom provenance and per-component status without leaking private names in ZIPs."""
+    import zipfile
+    from reprocrowd import package_provenance
+    from reprocrowd.package import Registry
+
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    (root / "analysis.py").write_text(SCRIPT)
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    custom_html = (root / "report.html").read_text(encoding="utf-8")
+    assert 'class="workflow-mode">Custom</span>' in custom_html
+    for name in ("Inputs", "Extraction", "Code", "Run", "Report"):
+        assert f'<th scope="row">{name}</th>' in custom_html
+
+    # Simulate a pure-AI baseline, then an edit to targets (extraction only) and verify both states + redacted ZIP HTML.
+    package = Registry().get(pkg)
+    package_provenance.begin_auto(package, full=False, resumes=False)
+    package.path(".reprocrowd/history/provenance.json").unlink(missing_ok=True)
+    monkeypatch.setattr(package_provenance, "has_results", lambda _p: False)
+    package_provenance.begin_auto(package, full=True, resumes=False, automation_id="2026-12-23T00:00:00+00:00")
+    monkeypatch.undo()
+    package_provenance.capture_baseline(package, automation_id="2026-12-23T00:00:00+00:00")
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert 'class="workflow-mode">Pure AI</span>' in (root / "report.html").read_text(encoding="utf-8")
+
+    assert client.patch(P + "/targets/T001", json={"description": "edited t"},
+                        headers={"Content-Type": "application/merge-patch+json"}).is_success
+    assert client.put(P + "/report", json={}).status_code == 200
+    edited_html = (root / "report.html").read_text(encoding="utf-8")
+    assert 'class="workflow-mode">Edited AI</span>' in edited_html
+    assert "Edited or rerun since the AI run: Extraction." in edited_html
+
+    info = client.put(P + "/archive").json()
+    with zipfile.ZipFile(root / info["path"]) as z:
+        archived_html = z.read("report.html").decode("utf-8")
+        assert 'class="workflow-mode">Edited AI</span>' in archived_html
+        assert "Edited or rerun since the AI run: Extraction." in archived_html
+        prov_section = re.search(r'<div class="workflow-provenance">.*?</div>', archived_html, re.S)[0]
+        for secret in ("targets.json", "actions.json", "paper.tei.xml"):
+            assert secret not in prov_section

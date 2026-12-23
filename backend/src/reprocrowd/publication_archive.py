@@ -206,7 +206,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         edit_path = "evidence/edit-provenance.json"
         _check_file(check, edit_path, data.decode())
         store("edit-provenance", edit_path, data, meta=export_meta, schema=add_schema("edit-provenance", into=into), into=into)
-        html = render(paper, target)
+        html = render(paper, target, edits)
         body = html_doc.fromstring(html).find("body")
         for content in body.xpath(".//text()[not(ancestor::header or ancestor::script or ancestor::style or ancestor::td[@class='n'] or ancestor::table[@class='cells'])]"):
             check.check("report.html", str(content))
