@@ -101,7 +101,7 @@ def test_prompt_preview(confined, assist, study, pkg_a):
     on = confined.post(url + "/jobs:preview", json=body | {"allow_install": True}).json()
     assert "Bash(Rscript:*)" in on["argv"][-1] and 'install.packages("NAME", lib = "' + str(pkg_a.root.resolve() / ".reprocrowd/libs/r") in on["prompt"]
     assert "--target" in on["prompt"] and "You can't run commands" not in on["prompt"] and "Run no author script" in on["prompt"]
-    assert not pkg_a.path(".reprocrowd").exists() and [p for p in before if not pkg_a.root.joinpath(p).exists()] == []
+    assert not pkg_a.path(".reprocrowd/libs").exists() and [p for p in before if not pkg_a.root.joinpath(p).exists()] == []
     settings().run_dependency_install_scope = "global"
     on = confined.post(url + "/jobs:preview", json=body | {"allow_install": True}).json()
     assert "--user" in on["prompt"] and ".reprocrowd/libs" not in on["prompt"]

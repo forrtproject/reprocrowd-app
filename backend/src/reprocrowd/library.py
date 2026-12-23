@@ -51,6 +51,8 @@ from .schemas.curation import Action, LlmRun, Ref, Target
 from .schemas.descriptive import Descriptive
 from .schemas.document import Document
 from .schemas.evidence import ExecutionEvidence
+from .schemas.history import HistoryComponent, HistoryList
+from .history import read_events
 from .schemas.exports import ResultsSchema
 from .schemas.interpretation import Interpretation
 from .schemas.jobs import Job, JobEvent
@@ -369,6 +371,11 @@ class PackageHandle:
     @_reads
     def manifest(self) -> Manifest:
         return self._pkg.load()
+
+    @_reads
+    def history(self, component: HistoryComponent | None = None, limit: int | None = None, since_seq: int | None = None) -> HistoryList:
+        """Local package changes after since_seq, oldest first."""
+        return read_events(self._pkg, component=component, limit=limit, since_seq=since_seq)
 
     @_reads
     def activity(self) -> activity.PackageActivity:

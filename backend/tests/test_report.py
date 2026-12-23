@@ -52,7 +52,7 @@ def test_report_and_archive(client, pkg, tmp_path):
         exported = json.loads(archive.read("datapackage.json"))
     assert names == {"datapackage.json"} | {res["path"] for res in exported["resources"]}
     assert "evidence/paper.json" in names and not {"targets.json", "actions.json", "evidence/run.log"} & names
-    assert "report.html" in names and "outputs/results.json" in names and not any(n.startswith(("jobs/", "archive/", ".git")) for n in names)
+    assert "report.html" in names and "outputs/results.json" in names and not any(n.startswith(("jobs/", "archive/", ".git", ".reprocrowd/")) for n in names)
     assert manifest["reprocrowd"]["archive"]["sha256"] == info["sha256"]
     extracted = tmp_path / "unzipped"
     zipfile.ZipFile(z).extractall(extracted)

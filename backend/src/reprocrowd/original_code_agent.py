@@ -29,6 +29,7 @@ from typing import Any, Callable, NamedTuple
 
 from pydantic import ValidationError
 
+from . import history
 from . import blinding, childenv, curation, data_preview, deps, discovery, evidence, extractor, files, jobs, llm, original_code, recreation, repairs, sandbox, snapshot, staging, verdict
 from .codegen import agent_profile, command
 from .compare import BOUND_NOTE, unit_ambiguous
@@ -554,6 +555,7 @@ class Before:
     ports: set[str]
     spec: bytes | None
     repairs: bytes | None
+    local: history.Guard | None = None
     violations: list[str] = field(default_factory=list)
     rejected: list[str] = field(default_factory=list)
     proposed: list[str] = field(default_factory=list)
@@ -573,7 +575,7 @@ def _before(pkg: Package, jid: str) -> Before:
     try:
         trees = {t: _tree(pkg.path(t)) for t in _TREES}
         return Before(jid=jid, backup=backup, before_tree=snapshot.snapshot_tree(pkg.root), manifest=m, fingerprint=original_code.bundle_fingerprint(pkg), trees=trees,
-                      records=_records(pkg, jid), libs=_libraries(pkg), ports=_ports(pkg),
+                      records=_records(pkg, jid), libs=_libraries(pkg), local=history.Guard(pkg), ports=_ports(pkg),
                       spec=_read(pkg.path(original_code.FILE)), repairs=_read(pkg.path(repairs.FILE)))
     except BaseException:
         backup.cleanup()
@@ -676,7 +678,10 @@ def _undo_records(pkg: Package, b: Before) -> None:
 def _libraries(pkg: Package) -> dict[str, str]:
     """The isolated libraries (.reprocrowd/), by content and never following a link: they aren't backed up, so a change
     (a file rewritten with its size and modification time kept, a folder replaced by a link) must at least be seen."""
-    return _tree(pkg.path(deps.FOLDER))
+    folder = pkg.path(deps.FOLDER)
+    if folder.is_symlink() or folder.is_junction():
+        return {"": "link"}
+    return snapshot.snapshot_tree(folder, ignore=(), skip_top=("history",))
 
 
 def _undo_libraries(pkg: Package, b: Before) -> None:
@@ -687,7 +692,8 @@ def _undo_libraries(pkg: Package, b: Before) -> None:
     elif _libraries(pkg) != b.libs:
         # they aren't backed up, so they can't be put back; runs must not use them either
         b.violations.append(f"{deps.FOLDER} was changed without permission to install packages; it was moved away, so install the packages again")
-        _set_aside(pkg, b, deps.FOLDER)
+        for path in history.library_paths(pkg):
+            _set_aside(pkg, b, path)
 
 
 # ---------- admitting what it proposes ----------
@@ -1027,6 +1033,8 @@ def check(pkg: Package, b: Before, *, allow_install: bool, stage: staging.Stage 
             _undo_tree(pkg, b, m, tree)
         _undo_resources(pkg, b, m)
         _undo_records(pkg, b)
+        if b.local and b.local.quarantine_if_changed(pkg, b.jid):
+            b.violations.append("local package history was changed outside the app")
         if not allow_install:
             _undo_libraries(pkg, b)
         if _used(m) == _used(b.manifest) and original_code.bundle_fingerprint(pkg) != b.fingerprint:

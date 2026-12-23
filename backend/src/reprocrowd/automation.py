@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from datetime import datetime, timezone
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
 from contextvars import copy_context
 from typing import Callable, Literal
@@ -25,6 +26,7 @@ from pydantic import Field
 from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, same_results, scripts, step_settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
+from . import history
 from .package import Package, atomic_write, dump_json
 from .schemas.attempts import AgentJob
 from .schemas.automation import (AutomationOptions, AutomationOutcome, AutomationProblem, AutomationState, MissingOutput, Mode, Place, Stage, Status)
@@ -97,7 +99,7 @@ def _load(pkg: Package) -> AutomationState | None:
 
 
 def _save(pkg: Package, state: AutomationState) -> None:
-    state.updated_at = now()
+    state.updated_at = datetime.now(timezone.utc)
     pkg.path("jobs").mkdir(exist_ok=True)
     atomic_write(pkg.path(FILE), dump_json(state))
 
@@ -165,7 +167,7 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
                        {"automation": _dump(previous)})
     jobs.ensure_idle(pkg)
     track = pkg.load().reprocrowd.track
-    t = now()
+    t = datetime.now(timezone.utc)  # also identifies the pass across resumes, including rapid restarts
     overrides = req.model_dump(include=set(AutomationOptions.model_fields), exclude_unset=True)
     if req.action == "start":
         state = AutomationState(mode=req.mode, status="running", stage="prerequisites", track=track, started_at=t, updated_at=t,
@@ -186,7 +188,9 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
     p = _Pass(pkg, state, req.allow_execution, key, slot)
     _passes[key] = p
     initial = state.model_copy(deep=True)
-    threading.Thread(target=copy_context().run, args=(p.drive,), daemon=True, name=f"automation-{pkg.id}").start()
+    with history.actor_context("automation", automation_id=state.started_at.isoformat()):
+        history.note(pkg, "automation_started" if req.action == "start" else "automation_resumed", "package")
+        threading.Thread(target=copy_context().run, args=(p.drive,), daemon=True, name=f"automation-{pkg.id}").start()
     return initial
 
 
@@ -310,6 +314,7 @@ class _Pass:
                     self.state.problem = AutomationProblem(code="automation_cancelled", detail="The automated workflow was cancelled.",
                                                            hint="Resume it when you are ready (rc automation resume).")
                 try:
+                    history.note(self.pkg, "automation_" + self.state.status, "package")
                     _save(self.pkg, self.state)
                 finally:
                     _passes.pop(self.key, None)

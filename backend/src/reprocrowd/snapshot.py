@@ -1,7 +1,7 @@
 """What a package folder holds, by content: snapshots, the files that changed between two of them, and backups kept
 outside the package to undo what an agent may not change.
 
-ReproCrowd keeps no version history of its own in the package (and never runs git): a job hashes the package before and
+Independently of local history and without running git, a job hashes the package before and
 after, and copies the files it must be able to put back to a temporary folder outside every project.
 """
 from __future__ import annotations

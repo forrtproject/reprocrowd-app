@@ -64,7 +64,8 @@ class Stage:
     #: path → size of the staged copy (an unchanged file is never held against the limits)
     sizes: dict[str, int] = field(default_factory=dict)
 
-    def key(self, rel: str) -> str:
+    @staticmethod
+    def key(rel: str) -> str:
         """Windows and macOS (by default) compare names without case: so does the basis."""
         return rel.lower() if sys.platform in ("win32", "darwin") else rel
 
@@ -141,7 +142,7 @@ def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, sk
     package-relative paths left out of the copy for this step (an analysis run starts without old outputs), whose current
     files are still recorded so the step may replace them; ``track``: record hashes (needed only for copy_back). With only_allowed, start empty and copy just the named files."""
     root_dir = pkg.root.resolve()
-    norm = os.path.normcase
+    norm = Stage.key
     hidden_keys = {norm(str(Path(p).resolve())) for p in hidden}
     never_keys = {norm(str(root_dir / n)) for n in NEVER}
     skip_keys = {norm(str(root_dir / s)) for s in skip}
@@ -186,6 +187,8 @@ def prepare(pkg: Package, hidden: Iterable[Path], allowed: Iterable[Path], *, sk
                         (stage.root / p.relative_to(root_dir)).unlink(missing_ok=True)
             for p in allowed:
                 p = Path(p)
+                if Path(norm(os.path.abspath(p))).is_relative_to(norm(str(root_dir / ".reprocrowd"))):
+                    raise conflict("package_invalid", "Local package state cannot be staged.")
                 st = p.lstat()
                 if (_is_link(p, st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not _plain_path(p, root_dir)):
                     raise conflict("package_invalid", "Can only stage regular files inside the project.")

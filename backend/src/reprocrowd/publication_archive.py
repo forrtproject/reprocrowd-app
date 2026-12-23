@@ -131,7 +131,12 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
     export_meta = OtherMeta(kind="export", added_at=exported_at)
     private_hashes = {r.hash for r in m.resources if r.bytes and (r.reprocrowd.kind in _PAPER_KINDS or r.path in _LOCAL)}
 
+    def local_path(rel: str) -> bool:
+        return Path(rel).as_posix().partition("/")[0].casefold() == ".reprocrowd"
+
     def store(name, rel, data, *, meta=export_meta, format="json", media="application/json", schema=None, into=None):
+        if local_path(rel):
+            raise conflict("package_invalid", f"Cannot archive local package state at {rel}")
         target, files = into or (exported, blobs)
         files[rel] = data
         return pkg.put(target, Resource(name=name, path=rel, type="json" if format == "json" else "file",
@@ -140,6 +145,8 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
 
     for r in m.resources:
         rel, kind = r.path, r.reprocrowd.kind
+        if local_path(rel):  # even a hand-edited manifest cannot export local state
+            continue
         if kind in _PAPER_KINDS or rel in _LOCAL | {"report.html", licensing.FILE}:
             continue
         if r.hash in private_hashes:

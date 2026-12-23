@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from .attempts import AttemptsFile
 from .automation import AutomationState
+from .history import HistoryEvent
 from .common import LlmCallRecord
 from .curation import ActionLlmOutput, ActionsFile, PassageSelectionLlmOutput, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
@@ -97,6 +98,7 @@ SCHEMAS: dict[str, Schema] = {
     "llm-call": Schema(LlmCallRecord, "llm-calls/<id>/call.json (local only, never archived)"),
     "paper-checks": Schema(PaperChecks, "paper-checks.json (local check choices beside paper.json, never archived)", "state"),
     "automation": Schema(AutomationState, "jobs/automation.json (the automated workflow's state; local only, never archived)", "state"),
+    "history-event": Schema(HistoryEvent, ".reprocrowd/history/events.jsonl (one local event per line)", "state"),
     "attempts": Schema(AttemptsFile, "attempts.json (Track B: the blinded first attempt and informed revisions)"),
     "comparison": Schema(Comparison, "comparison.json (written with the report; also GET …/comparison)"),
     "figure-comparison-llm-output": Schema(FigureComparisonLlmOutput, "output of the visual figure comparison prompt", "prompt", "1"),
