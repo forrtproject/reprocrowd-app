@@ -27,7 +27,7 @@ Splitting publication along these boundaries turns each stage into a citable, im
 | --- | --- | --- |
 | Format | Plain JSON with ReproCrowd extension block (`reprocrowd`) | JSON-LD graph using Schema.org + community profiles |
 | File integrity & validation | Strong: `bytes`, `sha256`, `jsonSchema`, offline `zip_inventory.py` checks | Weak out of the box: profiles validate graph structure, not per-file JSON Schemas |
-| Tabular / schema ergonomics | First-class (`jsonSchema`, `frictionless validate`) | Delegates to external specs |
+| Tabular / schema ergonomics | ReproCrowd extension (`jsonSchema`) validated in a separate JSON-Schema stage; `frictionless validate` checks descriptor and file integrity | Delegates to external specs |
 | Scholarly PID Graph alignment | Custom fields (`reprocrowd.identifiers`, `related`) | Native (`@id` DOIs, ORCIDs, RORs, `about`, `isBasedOn`, `citation`) |
 | Execution & workflow provenance | Custom (`evidence/execution.json`, `analysis_plan.json`) | Standardized via Workflow Run RO-Crate profiles (`CreateAction`) |
 | Restricted / omitted inputs | Custom (`excluded-files.json`, `-without-inputs.zip`) | Standardized pattern via Five Safes RO-Crate |
@@ -47,7 +47,7 @@ Splitting publication along these boundaries turns each stage into a citable, im
 
 Replacing `datapackage.json` with RO-Crate outright would discard strict JSON-Schema and byte-level integrity checks and break `zip_inventory.py`, `pilot_copy.py`, and existing consumers for little gain. Instead, ReproCrowd adopts a **hybrid dual-manifest**:
 
-1. **Keep Frictionless `datapackage.json` (version `1.1`)** as the authoritative byte-verified file list and JSON-Schema index.
+1. **Keep Frictionless `datapackage.json` (`reprocrowd.version: "1.1"`)** as the authoritative byte-verified file list and JSON-Schema index.
 2. **Emit a companion `ro-crate-metadata.json`** inside every shareable ZIP (reproduction archives, `-without-inputs` copies, and standalone extraction archives), conforming to RO-Crate 1.1 with Process Run Crate `CreateAction` when execution evidence exists and Five Safes-inspired external entities for omitted inputs.
 
 Both manifests are checked offline when building an archive. Neither changes `comparison.json` or `verdict.json`.
@@ -83,8 +83,8 @@ An Extraction package (`archive/<slug>-extraction.zip`) bundles only what downst
 ### Copyright, redaction, and immutability invariants
 
 - Standalone Extraction exports apply the exact same `VerbatimCheck` (12-word overlap limit), `refuse_replaced_extractions`, and `_LOCAL` exclusion rules as full reproduction ZIPs.
-- Raw `fulltexts/`, `extractions/`, `targets.json`, `actions.json`, `inputs/`, and `.reprocrowd/` are **never** included.
-- `datapackage.json` stays at version `1.1` so existing packages, bundled examples, and `pilot_copy.py` continue to work without migration.
+- Raw `fulltext/`, `extractions/`, `targets.json`, `actions.json`, `inputs/`, and `.reprocrowd/` are **never** included.
+- `datapackage.json` stays at ReproCrowd manifest version `1.1` (`reprocrowd.version`) so existing packages, bundled examples, and `pilot_copy.py` continue to work without migration.
 - When a downstream team imports an Extraction package, `evidence/upstream-extraction.json` records the upstream archive SHA-256, manifest SHA-256, `results_schema_sha256`, optional `analysis_plan_sha256`, `target_set_sha256`, and optional `source_doi` / `source_url`.
 
 ### DataCite / Zenodo `related_identifiers`
