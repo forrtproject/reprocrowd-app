@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 from lxml import html as html_doc
@@ -23,6 +24,7 @@ from .schemas.evidence import ExecutionEvidence
 from .schemas.exports import ExcludedFile, ExcludedFiles, InputsList
 from .schemas.manifest import ArchiveCopy, ArchiveInfo, Manifest, OtherMeta, Resource
 from .schemas.original_code import RepairPatchRecord
+from .schemas.paper import PaperEvidence
 
 ARCHIVE_DIR = "archive"
 EXCLUDED, WITHOUT_INPUTS = "excluded-files.json", "without-inputs"
@@ -100,9 +102,9 @@ def _check_file(check: paper_export.VerbatimCheck, rel: str, text: str) -> None:
             pass
         else:
             for field, value in _json_text(data, rel, _FACT_FIELDS.get(rel, set()), join_lines=suffix == ".ipynb"):
-                check.check(field, value, **kw)
+                check.check(field, value, archive_member=rel, **kw)
             return
-    check.check(rel, text, **kw)
+    check.check(rel, text, archive_member=rel, **kw)
 
 
 def _check_ro_crate(check: paper_export.VerbatimCheck, crate: dict) -> None:
@@ -114,7 +116,24 @@ def _check_ro_crate(check: paper_export.VerbatimCheck, crate: dict) -> None:
         is_paper = ntype == "ScholarlyArticle" or (isinstance(ntype, list) and "ScholarlyArticle" in ntype)
         exempt = paper_id_exempt | ({"name"} if is_paper else set())
         for field, value in _json_text(node, f"{ro_crate.FILE}[{node.get('@id', '?')}]", exempt, join_lines=False):
-            check.check(field, value)
+            check.check(field, value, archive_member=ro_crate.FILE)
+
+
+def _build_licensed_crate(pkg: Package, manifest: Manifest, paper: PaperEvidence, check: paper_export.VerbatimCheck,
+                          write_licenses: Callable[[bytes], object], **crate_options) -> dict:
+    def build():
+        licenses = licensing.license_map(pkg, manifest=manifest, paper=paper, quoted_files=check.quoted_files,
+                                         extra_files=((ro_crate.FILE, "export"),))
+        write_licenses(dump_json(licenses.model_dump(mode="json")))
+        return ro_crate.build_for_archive(manifest, licenses=licenses, paper=paper, **crate_options)
+
+    crate = build()
+    _check_ro_crate(check, crate)
+    if ro_crate.FILE in check.quoted_files:
+        # Attribution changes the licenses.json bytes, whose hash is recorded in the crate.
+        crate = build()
+        _check_ro_crate(check, crate)
+    return crate
 
 
 def _load_execution_evidence(target: Manifest, files: dict[str, bytes], pkg: Package) -> ExecutionEvidence | None:
@@ -166,8 +185,8 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
             upstream_meta = json.loads(up_meta_path.read_bytes())
         except (OSError, ValueError):
             upstream_meta = None
-    paper, pdf, pdf_meta = paper_export.publication_pdf(pkg, rows, snippets)
     check = paper_export.VerbatimCheck(pkg, passages=passages)
+    paper, pdf, pdf_meta, check.licensed_windows = paper_export.publication_pdf(pkg, rows, snippets, candidate_windows=check.windows)
     exported = m.model_copy(deep=True)
     exported.reprocrowd.written_by, exported.reprocrowd.front_end = writer.producer(), writer.front_end()  # of the ZIP's own file list
     exported.reprocrowd.archive = None
@@ -208,7 +227,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         if kind == "schema":
             continue
         if kind == "input":
-            check.check(f"{rel} (input note)", r.reprocrowd.note)
+            check.check(f"{rel} (input note)", r.reprocrowd.note, archive_member=MANIFEST)
         is_text = (r.type == "json" or r.mediatype.startswith("text/") or rel == "Snakefile"
                    or Path(rel).suffix.lower() in TEXT_SUFFIXES | {".xml", ".html", ".svg", ".jsonl", ".ipynb"})
         if not is_text:
@@ -264,16 +283,13 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         html = render(paper, target, edits)
         body = html_doc.fromstring(html).find("body")
         for content in body.xpath(".//text()[not(ancestor::header or ancestor::script or ancestor::style or ancestor::td[@class='n'] or ancestor::table[@class='cells'])]"):
-            check.check("report.html", str(content))
+            check.check("report.html", str(content), archive_member="report.html")
         report = m.get("report")
         store(report.name, report.path, html.encode(), format=report.format, media=report.mediatype, meta=report.reprocrowd, into=into)
         license_schema = add_schema("licenses", into=into)
-        licenses = licensing.license_map(pkg, manifest=target, paper=paper, extra_files=((ro_crate.FILE, "export"),))
-        store("licenses", licensing.FILE, dump_json(licenses.model_dump(mode="json")), schema=license_schema, into=into)
-        crate = ro_crate.build_for_archive(
-            target,
-            licenses=licenses,
-            paper=paper,
+        crate = _build_licensed_crate(
+            pkg, target, paper, check,
+            lambda data: store("licenses", licensing.FILE, data, schema=license_schema, into=into),
             package_kind="reproduction",
             execution=_load_execution_evidence(target, files, pkg),
             excluded=excluded,
@@ -281,7 +297,6 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
             upstream=upstream_meta,
             published_at=m.reprocrowd.created_at,
         )
-        _check_ro_crate(check, crate)
         crate_bytes = (json.dumps(crate, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         store("ro-crate-metadata", ro_crate.FILE, crate_bytes, meta=export_meta, format="json", media="application/ld+json", into=into)
         out = pkg.path(rel)
@@ -313,6 +328,8 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         if left_out:
             # The copy uploaded without the inputs: its own file list, inputs.json, report and licences, and the record of what it
             # leaves out. Made here, with the same checks, so that every upload is a ZIP the app built and verified.
+            quoted_files = check.quoted_files
+            check.quoted_files = quoted_files - {MANIFEST, "inputs.json"}
             target, files = exported.model_copy(deep=True), dict(blobs)
             names = {r.name for r in left_out}
             target.resources = [r for r in target.resources if r.name not in names and r.path != "inputs.json"]
@@ -329,6 +346,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
             _check_file(check, EXCLUDED, excluded_json.decode())
             store("excluded-files", EXCLUDED, excluded_json, schema=add_schema("excluded-files", into=(target, files)), into=(target, files))
             path, raw = finish(target, files, copy_rel, excluded=record)
+            check.quoted_files = quoted_files
             copy = ArchiveCopy(path=copy_rel, bytes=path.stat().st_size, sha256=sha256_file(path), manifest_sha256=hashlib.sha256(raw).hexdigest(),
                                files=len(target.resources) + 1)
         rel = f"{ARCHIVE_DIR}/{stem}-reproduction.zip"

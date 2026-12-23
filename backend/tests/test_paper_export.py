@@ -27,7 +27,7 @@ TEXT = "The effect was significant, t(38) = 2.31, p = .026."
 
 def text_pdf(text):
     writer = PdfWriter()
-    page = writer.add_blank_page(width=450, height=200)
+    page = writer.add_blank_page(width=900, height=200)
     font = DictionaryObject({NameObject(f"/{k}"): NameObject(f"/{v}") for k, v in
                              {"Type": "Font", "Subtype": "Type1", "BaseFont": "Helvetica"}.items()})
     page[NameObject("/Resources")] = DictionaryObject({
@@ -139,12 +139,80 @@ def test_access_without_an_eligible_readable_pdf(client, pkg, location):
 
 def test_quotes_only_include_unique_pdf_sentences_and_captions(tmp_path):
     source = tmp_path / "licensed.pdf"
-    source.write_bytes(text_pdf("Caption. Repeated. Repeated."))
+    source.write_bytes(text_pdf(f"Caption. Repeated. Repeated. {QUOTE}"))
     texts = {"tab1": "Caption.", "sec1.p1.s1": "Repeated.", "sec1.p1.s2": "Local-only wording."}
     rows = [PaperPassage(extraction="ex-paper", id=ref, kind="table" if ref == "tab1" else "sentence",
                          sha256=paper_export.digest(text), targets=["T001"]) for ref, text in texts.items()]
-    _, locations = paper_export._annotate(source, rows, {("ex-paper", ref): text for ref, text in texts.items()}, "Test PDF")
+    verified = next(words for words, _, _ in paper_export._windows(QUOTE))
+    absent = next(words for words, _, _ in paper_export._windows("An unrelated sentence that happens to contain enough words to be checked."))
+    _, locations, licensed = paper_export._annotate(source, rows, {("ex-paper", ref): text for ref, text in texts.items()},
+                                                    "Test PDF", candidate_windows={verified, absent})
     assert locations == {("ex-paper", "tab1"): (1, "Caption.")}
+    assert licensed == {verified}
+
+
+@pytest.mark.parametrize("source_status", ["verified", "different_text", "missing_authors", "unlicensed", "unreadable"])
+@respx.mock
+def test_archives_keep_verified_pdf_excerpts_with_attribution(client, pkg, tmp_path, source_status):
+    p = f"/v1/packages/{pkg}"
+    work = WORK | {"best_oa_location": {"pdf_url": PDF_URL, "license": "cc-by" if source_status != "unlicensed" else None}}
+    if source_status == "missing_authors":
+        work["authorships"] = []
+    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(return_value=httpx.Response(200, json=work))
+    pdf_text = TEXT if source_status == "different_text" else QUOTE
+    content = b"access denied" if source_status == "unreadable" else text_pdf(pdf_text)
+    respx.get(PDF_URL).mock(return_value=httpx.Response(200, content=content))
+    assert client.post(p + "/metadata", json={}).is_success
+    root = package_with_targets(client, pkg)
+    tei = tmp_path / "canary.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace(TEXT, QUOTE))
+    assert client.post(p + "/fulltexts", json={"path": str(tei)}).is_success
+    # A description that overlaps the source even with changes in capitalization and punctuation.
+    description = QUOTE.rstrip(".").upper()
+    if source_status == "verified":
+        result = client.post(p + "/inputs", json={"path": str(FIXTURES / "data.csv"), "note": QUOTE})
+        assert result.is_success, result.text
+    assert client.patch(p + "/targets/T001", json={"description": description}).is_success
+    assert client.put(p + "/script", json={"template": "python"}).is_success
+    (root / "analysis.py").write_text(SCRIPT)
+    run = client.post(p + "/jobs", json={"type": "run"})
+    assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
+    if source_status == "verified":
+        # The crate's root dataset name includes the manifest name.
+        with Registry().get(pkg).edit() as manifest:
+            manifest.name = "-".join(QUOTE.rstrip(".").lower().split())
+    assert client.put(p + "/report", json={}).is_success
+
+    frozen = (root / "results_schema.json").read_bytes()
+    for kind in ("archive", "extraction-archive"):
+        result = client.put(p + "/" + kind)
+        if source_status != "verified":
+            error = problem(result, 409, "verbatim_overlap")
+            assert error["file"] == "results_schema.json.results[0].description"
+            continue
+        assert result.is_success, result.text
+        with zipfile.ZipFile(root / result.json()["path"]) as z:
+            results = z.read("results_schema.json")
+            assert json.loads(results)["results"][0]["description"] == description
+            if kind == "archive":
+                assert results == frozen
+            entries = {entry["path"]: entry for entry in json.loads(z.read("licenses.json"))["files"]}
+            paths = ["results_schema.json", "ro-crate-metadata.json"]
+            if kind == "archive":
+                paths += ["report.html", "datapackage.json", "inputs.json"]
+            for path in paths:
+                entry = entries[path]
+                assert (entry["source_license"], entry["source"]) == ("cc-by", PDF_URL)
+                assert WORK["authorships"][0]["author"]["display_name"] in entry["note"]
+            graph = {node["@id"]: node for node in json.loads(z.read("ro-crate-metadata.json"))["@graph"]}
+            assert f"sha256:{hashlib.sha256(z.read('licenses.json')).hexdigest()}" == graph["licenses.json"]["sha256"]
+        if kind == "archive":
+            with zipfile.ZipFile(root / result.json()["without_inputs"]["path"]) as z:
+                entries = {entry["path"]: entry for entry in json.loads(z.read("licenses.json"))["files"]}
+                assert entries["results_schema.json"]["source_license"] == "cc-by"
+                assert entries["ro-crate-metadata.json"]["source_license"] == "cc-by"
+                assert entries["datapackage.json"]["source_license"] is None
+                assert entries["inputs.json"]["source_license"] is None
 
 
 def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
