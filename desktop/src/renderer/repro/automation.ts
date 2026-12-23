@@ -3,11 +3,63 @@
 // this card starts it, shows its progress, takes the person to the step where they can act, and resumes it. Consent to
 // run the analysis is asked for each start or resume and never stored. (The problem's `hint` names rc commands, for the
 // CLI; here the step button stands in for it.)
-import { cliModel, host, pkg } from "../api";
-import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, FailureHint, ScriptState, TemplateView } from "../types";
+import { ApiError, cliModel, host, pkg } from "../api";
+import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, BaselineDiff, FailureHint, PackageProvenance, ProvenanceComponent, ProvenanceMode, ScriptState, TemplateView } from "../types";
 import { choose, esc, showError } from "../util";
 import { failureHintsHtml } from "./run";
 import type { Wizard } from "./wizard";
+
+const PROV_LABELS: Record<ProvenanceMode | "not_run", [string, string]> = {
+  pure_ai: ["Pure AI", "ok-badge"],
+  edited_ai: ["Edited AI", "warn-badge"],
+  custom: ["Custom", ""],
+  not_run: ["Not run", ""],
+};
+const PROV_COMPONENTS: [ProvenanceComponent, string][] = [
+  ["inputs", "Inputs"],
+  ["extraction", "Extraction"],
+  ["code", "Code"],
+  ["run", "Run"],
+  ["report", "Report"],
+];
+
+/** Render the workflow provenance badge, per-component breakdown, and optional baseline restore control. */
+export function provenanceHtml(
+  prov: PackageProvenance | null,
+  diff: BaselineDiff | null,
+  opts: { open?: boolean; busy?: boolean; notice?: string; disabled?: boolean } = {},
+): string {
+  if (!prov) return "";
+  const [modeLabel, modeCls] = PROV_LABELS[prov.mode];
+  const edited = prov.mode === "edited_ai";
+  const rows = PROV_COMPONENTS.map(([key, label]) => {
+    const part = prov.components[key];
+    const [stLabel, stCls] = PROV_LABELS[part.status];
+    const detail = part.status === "edited_ai"
+      ? [part.reasons.map((r) => r.replace(/_/g, " ")).join(", "), part.changed_files.length ? `${part.changed_files.length} changed file${part.changed_files.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") || "edited"
+      : "—";
+    return `<tr><th scope="row">${esc(label)}</th><td><span class="badge ${stCls}">${esc(stLabel)}</span></td><td class="small muted">${esc(detail)}</td></tr>`;
+  }).join("");
+  const changed = diff ? [...diff.added, ...diff.modified, ...diff.deleted, ...diff.input_mismatches] : [];
+  const canRestore = prov.can_restore_baseline && !opts.disabled && !opts.busy;
+  const restoreArea = edited
+    ? `<div class="prov-restore">
+        ${changed.length ? `<p class="small"><b>Changes since AI run:</b> ${changed.slice(0, 6).map((f) => `<code>${esc(f)}</code>`).join(", ")}${changed.length > 6 ? ` and ${changed.length - 6} more` : ""}</p>` : ""}
+        <div class="auto-actions">
+          <button type="button" id="auto-restore-baseline"${canRestore ? "" : ` aria-disabled="true"`}${opts.busy ? ` aria-busy="true"` : ""}>${opts.busy ? "Restoring…" : "Restore pure AI run"}</button>
+          ${opts.busy ? `<span role="status" class="small muted"><span class="spinner" aria-hidden="true"></span> Restoring pure AI baseline…</span>` : ""}
+          ${opts.notice ? `<span class="small warn-inline" id="auto-restore-notice" role="alert">${esc(opts.notice)}</span>` : ""}
+        </div>
+      </div>`
+    : "";
+  return `<div class="prov-panel" id="auto-provenance-panel">
+    <details id="auto-provenance"${opts.open ? " open" : ""}>
+      <summary>Workflow provenance <span class="badge ${modeCls}">${esc(modeLabel)}</span></summary>
+      <table class="prov-table"><thead><tr><th>Component</th><th>Status</th><th>Changes</th></tr></thead><tbody>${rows}</tbody></table>
+      ${restoreArea}
+    </details>
+  </div>`;
+}
 
 /** The wizard step where the person acts on a pause (the steps are the same for both tracks; step 3 is Original code there). */
 const STEP: Partial<Record<AutomationPlace, number>> = { inputs: 0, targets: 1, actions: 2, script: 3, original_code: 3, codegen: 4, run: 5, report: 6 };
@@ -45,6 +97,11 @@ export class AutomationPanel {
   private busy = false;
   /** Start or resume while its request is under way (their buttons say so). */
   private pending?: "start" | "resume";
+  private provenance: PackageProvenance | null = null;
+  private provenanceDiff: BaselineDiff | null = null;
+  private provenanceOpen = false;
+  private restoring = false;
+  private restoreNotice = "";
 
   constructor(private w: Wizard) {}
 
@@ -58,12 +115,59 @@ export class AutomationPanel {
 
   async load() {
     this.state = await pkg.get<AutomationState | null>("/automation");
+    await this.loadProvenance();
     if (this.w.originalCode) return;
     [this.templates, this.scriptTemplate] = await Promise.all([
       host.service<TemplateView[]>("/v1/templates"),
       pkg.get<ScriptState>("/script").then((s) => s.template),
     ]);
     if (!this.templates.find((t) => t.id === this.template)?.usable) this.template = ""; // its program is gone
+  }
+
+  private async loadProvenance() {
+    try {
+      this.provenance = await pkg.getProvenance();
+      this.provenanceDiff = this.provenance.baseline
+        ? await pkg.getProvenanceDiff().catch((e) => {
+          if (e instanceof ApiError && e.code === "baseline_missing") return null;
+          throw e;
+        })
+        : null;
+      if (this.provenance.can_restore_baseline || this.provenance.mode !== "edited_ai") this.restoreNotice = "";
+    } catch {
+      this.provenance = null;
+      this.provenanceDiff = null;
+    }
+  }
+
+  private async restoreBaseline() {
+    const p = this.provenance;
+    if (!p || this.restoring) return;
+    if (this.busy || this.running) {
+      this.restoreNotice = "Wait for the running workflow to finish before restoring the pure AI run.";
+      return this.w.draw();
+    }
+    if (!p.can_restore_baseline) {
+      this.restoreNotice = p.restore_blockers.length
+        ? `Cannot restore yet: ${p.restore_blockers.join("; ")}.`
+        : "No intact pure AI baseline is available to restore.";
+      return this.w.draw();
+    }
+    this.restoreNotice = "";
+    this.restoring = true;
+    this.w.draw();
+    try {
+      this.provenance = await pkg.restorePureAiBaseline();
+      this.provenanceDiff = null;
+      this.w.setStatus("Pure AI run restored. Earlier edits remain in the package history.", "info");
+      void this.w.refreshStates();
+    } catch (e) {
+      showError("Restoring the pure AI run", e);
+      await this.loadProvenance();
+    } finally {
+      this.restoring = false;
+      this.w.draw();
+    }
   }
 
   /** While a pass runs: refresh, and when it stops, take the person to where they can act (or to the report). */
@@ -178,12 +282,15 @@ export class AutomationPanel {
     const original = this.w.originalCode;
     const [label, cls] = s ? STATUS[s.status] : ["", ""];
     const head = `<div class="card-head"><h3>Automated workflow</h3>${s ? `<span class="badge ${cls}">${esc(label)}</span>` : ""}</div>`;
+    const provBlock = provenanceHtml(this.provenance, this.provenanceDiff, {
+      open: this.provenanceOpen, busy: this.restoring, notice: this.restoreNotice, disabled: this.busy || this.running,
+    });
     const off = this.busy || inputsBusy ? "disabled" : "";
     if (s?.status === "running") {
       const job = s.job ? ` <span class="muted small">job ${esc(s.job)}</span>` : "";
       // the installation shows in the Run step, or for the authors' code in the Original code step
       const where = s.stage === "codegen" || s.stage === "correction" || s.stage === "revision" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
-      return `<div class="card auto-card" id="auto-card">${head}
+      return `<div class="card auto-card" id="auto-card">${head}${provBlock}
         <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
         <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
       </div>`;
@@ -196,7 +303,7 @@ export class AutomationPanel {
       // A failed model command: what it printed (a sandboxed CLI that couldn't start says why there). One that never started
       // has no output; its detail names the cause.
       const output = [p?.data.stderr, p?.data.stdout].filter((x): x is string => typeof x === "string" && !!x.trim()).join("\n").trim();
-      return `<div class="card auto-card" id="auto-card">${head}
+      return `<div class="card auto-card" id="auto-card">${head}${provBlock}
         <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the profile is the cause, change" : "Change"} the profile in step 2 or 5, or in ⚙ Settings, then resume.</p>` : ""}</div>
         ${hints.length ? failureHintsHtml(hints) : ""}
         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
@@ -219,7 +326,7 @@ export class AutomationPanel {
       <div class="auto-actions"><button id="auto-report" class="primary">Open the report</button></div>` : "";
     const radio = (m: AutomationMode, title: string, hint: string) =>
       `<label><input type="radio" name="auto-mode" value="${m}" ${this.mode === m ? "checked" : ""} ${off} /> <b>${title}</b></label><p class="hint">${hint}</p>`;
-    return `<div class="card auto-card" id="auto-card">${head}${done}
+    return `<div class="card auto-card" id="auto-card">${head}${provBlock}${done}
       <fieldset class="track-choices auto-modes"><legend class="small">${s ? "Run it again" : "Let ReproCrowd do the steps for you, up to the local report"}</legend>
         ${radio("full", "Full run", original
           ? "Extracts and freezes targets, sets up the authors' code, checks mappings against actual outputs and retries failed steps before writing the report. AI repairs and translations can run without human review."
@@ -283,5 +390,10 @@ export class AutomationPanel {
     body.querySelector<HTMLButtonElement>("#auto-go")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLButtonElement).dataset.step)));
     body.querySelector<HTMLElement>("#auto-show")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLElement).dataset.step)));
     body.querySelector("#auto-report")?.addEventListener("click", () => this.w.go(6));
+    const provDetails = body.querySelector<HTMLDetailsElement>("#auto-provenance");
+    provDetails?.addEventListener("toggle", () => (this.provenanceOpen = provDetails.open));
+    body.querySelector("#auto-restore-baseline")?.addEventListener("click", () => {
+      this.restoreBaseline().catch((e) => showError("Restoring the pure AI run", e));
+    });
   }
 }

@@ -857,3 +857,8 @@ button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-bl
   .dlg-new form { gap: 4px; }
   .dlg-new h3, .dlg-new menu { margin: 0; }
 }
+.prov-panel { margin: 6px 0 10px; }
+.prov-panel summary { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13.5px; }
+.prov-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+.prov-table th, .prov-table td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+.prov-restore { margin-top: 8px; }

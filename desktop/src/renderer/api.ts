@@ -4,7 +4,7 @@
 import type {
   AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
   GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, Check, NewPaper, Paper, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
-  ZenodoDeposit,
+  BaselineDiff, HistoryEvent, HistoryList, PackageProvenance, ZenodoDeposit,
 } from "./types";
 
 /** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
@@ -201,6 +201,10 @@ export const pkg = {
   /** What an acquire would download: the files with their sizes and the total, without downloading anything. */
   acquirePreview: (opts: { fulltext?: string; repos?: string[] } = {}) => pkg.post<AcquirePreview>("/acquire:preview", opts),
   discoverOriginalCode: () => pkg.post<DiscoveryReport>("/original-code:discover"),
+  getProvenance: () => pkg.get<PackageProvenance>("/provenance"),
+  getProvenanceDiff: () => pkg.get<BaselineDiff>("/provenance/diff"),
+  restorePureAiBaseline: () => pkg.post<PackageProvenance>("/provenance:restore-baseline"),
+  getHistory: (query?: { component?: HistoryEvent["component"]; since_seq?: number; limit?: number }) => pkg.get<HistoryList>("/history", query),
   originalCode: () => pkg.get<OriginalCodeSpec>("/original-code").catch((e) => {
     if (e instanceof ApiError && e.code === "not_found") return undefined;
     throw e;
