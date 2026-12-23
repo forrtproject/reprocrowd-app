@@ -497,13 +497,23 @@ class _Pass:
         elif kind == "targets":
             if (recipe := self.state.options.targets_recipe) and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
                 self.state.warnings.append(f"kept the existing targets; recipe {recipe} applies only to a package without targets")
+        if kind == "actions":
+            # Hold the package lock across reading effective items, checking copied wording, and
+            # completing any pending link so a concurrent edit cannot slip in between scan and link.
+            with self.pkg.locked():
+                items = self._require_items(cur, kind, fresh=fresh)
+                has_pending = any(not r.disabled and r.request.get("pending_link") for r in cur.load().llm_runs)
+                if has_pending:
+                    targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
+                    paper_export.require_workflow_text(self.pkg, targets=targets, actions=items)
+                    cur.finish_pending_action_links(profile=self.state.options.llm_profile, model=self.state.options.llm_model,
+                                                    cancel=self.cancelled, preflight=False)
+                else:
+                    paper_export.require_workflow_text(self.pkg, actions=items)
+            return items
         items = self._require_items(cur, kind, fresh=fresh)
         if kind == "targets" and self.state.track != "original_code":
             self.same_results(items, catch_up=not fresh)
-        if kind == "actions":
-            paper_export.require_workflow_text(self.pkg, actions=items)
-            cur.finish_pending_action_links(profile=self.state.options.llm_profile, model=self.state.options.llm_model,
-                                            cancel=self.cancelled, preflight=False)
         return items
 
     def targets_and_actions_concurrent(self) -> None:

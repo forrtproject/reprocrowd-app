@@ -231,20 +231,20 @@ def test_concurrent_action_is_linked_after_resolving_verbatim_pause(client, tmp_
     assert job_types(client, url) == []
     assert client.get(url + "/actions/verbatim").json()[0]["item"] == "A01"
     assert client.patch(url + "/actions/A01", json={"summary": "Compare the groups"}).is_success
-    link_calls: list[bool] = []
+    link_calls: list[tuple[bool, bool]] = []
     real_link = automation.curation.link_actions_to_targets
-
-    def record_link(*args, **kwargs):
-        link_calls.append(kwargs.get("preflight", True))
-        return real_link(*args, **kwargs)
-
-    action_only_scans = 0
+    scans: list[tuple[bool, bool]] = []
     scan = automation.paper_export.workflow_text_findings
 
+    def record_link(*args, **kwargs):
+        before = len(scans)
+        link_calls.append((kwargs.get("preflight", True), before > 0 and scans[-1] == (True, True)))
+        result = real_link(*args, **kwargs)
+        assert len(scans) == before  # linking does not repeat the wording scan
+        return result
+
     def record_scan(*args, **kwargs):
-        nonlocal action_only_scans
-        if kwargs.get("actions") and not kwargs.get("targets"):
-            action_only_scans += 1
+        scans.append((bool(kwargs.get("targets")), bool(kwargs.get("actions"))))
         return scan(*args, **kwargs)
 
     monkeypatch.setattr(automation.curation, "link_actions_to_targets", record_link)
@@ -252,8 +252,8 @@ def test_concurrent_action_is_linked_after_resolving_verbatim_pause(client, tmp_
     post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed", state
-    assert link_calls == [False]
-    assert action_only_scans == 1
+    assert link_calls == [(False, True)]
+    assert not any(has_actions and not has_targets for has_targets, has_actions in scans)
     run, = runs(client, url, "actions")
     assert not run["request"].get("pending_link")
     assert {tid for entry in run["entries"] for tid in entry["base"]["produces"]} == {"T001", "T002", "T003"}
