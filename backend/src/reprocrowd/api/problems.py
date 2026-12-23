@@ -24,7 +24,11 @@ CATALOG: dict[str, tuple[int, str]] = {
     "method_not_allowed": (405, "Method not allowed on this resource"),
     "internal_error": (500, "Unexpected server error"),
     "archive_inventory_mismatch": (500, "The ZIP made doesn't describe its own files"),
+    "ro_crate_invalid": (500, "The ZIP's ro-crate-metadata.json failed offline validation"),
     # packages and paths
+    "baseline_missing": (409, "This package has no pure AI baseline"),
+    "baseline_corrupt": (409, "The baseline cannot be restored safely"),
+    "baseline_inputs_changed": (409, "Package inputs differ from the baseline"),
     "invalid_path": (400, "Invalid package-relative path"),
     "path_not_allowed": (403, "Path is outside the configured allowed roots"),
     "not_a_file": (400, "The path is not a readable file"),
@@ -128,6 +132,10 @@ CATALOG: dict[str, tuple[int, str]] = {
     "report_missing": (409, "Create the report first"),
     "comparison_missing": (409, "Create a report with a comparison first"),
     "archive_missing": (409, "Create the archive first"),
+    "targets_not_frozen": (409, "Freeze at least one target into results_schema.json before exporting an extraction package"),
+    "targets_exist": (409, "Package already has targets; pass overwrite=true to replace them"),
+    "extraction_archive_invalid": (422, "The extraction archive failed validation"),
+    "extraction_archive_missing": (409, "Create the extraction archive first"),
     # figure crops
     "not_a_figure_target": (422, "Crops are made for figure targets"),
     "no_figure_reference": (422, "The target doesn't reference a figure"),

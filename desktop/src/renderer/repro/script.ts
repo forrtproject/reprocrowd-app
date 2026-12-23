@@ -624,7 +624,6 @@ function assistSummary(result: OriginalCodeAssistResult) {
     ${list("Proposed repairs", result.repairs_proposed)}
     ${result.rejected.length ? list("Rejected proposals", result.rejected, true) : ""}
     ${result.violations.length ? list("Reverted changes", result.violations, true) : ""}
-    ${result.git_note ? `<p class="hint">${esc(result.git_note)}</p>` : ""}
   </div>`;
 }
 

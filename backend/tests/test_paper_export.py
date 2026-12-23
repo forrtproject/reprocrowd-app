@@ -294,3 +294,79 @@ def test_verbatim_check_always_scans_fulltexts_even_when_parsed_extraction_omits
     with pytest.raises(ApiError) as exc:
         paper_export.VerbatimCheck(pk)
     assert exc.value.code == "paper_scan_failed" and pdf_parse_calls == 2
+
+
+def test_archive_rejects_local_report_path(client, pkg):
+    from test_submit import ready
+
+    root = ready(client, pkg)
+    package = Registry().get(pkg)
+    rel = ".reprocrowd/report.html"
+    (root / rel).write_bytes((root / "report.html").read_bytes())
+    with package.edit() as manifest:
+        manifest.get("report").path = rel
+    response = client.put(f"/v1/packages/{pkg}/archive")
+    problem(response, 409, "package_invalid")
+    assert "local package state" in response.text
+    for path in (root / "archive").glob("*.zip"):
+        with zipfile.ZipFile(path) as archive:
+            assert rel not in archive.namelist()
+
+
+def test_redacted_edit_provenance(client, pkg):
+    import jsonschema
+
+    from reprocrowd import history, package_provenance
+    from reprocrowd.schemas.history import FileChange
+    from reprocrowd.schemas.package_provenance import ExportedEditProvenance
+
+    ready_published(client, pkg)
+    package = Registry().get(pkg)
+    manifest = package.load()
+    registered_private = [
+        r.path for r in manifest.resources
+        if r.reprocrowd.kind in {"input", "fulltext", "extraction", "figure"}
+    ]
+    assert {r.reprocrowd.kind for r in manifest.resources if r.path in registered_private} >= {"fulltext", "extraction"}
+    private = [
+        "targets.json", "actions.json", "metadata/openalex.json", "interpretation.json",
+        "evidence/run.log", "AGENT_PROMPT.md",
+        *registered_private,
+        "fulltexts/private.pdf", "extractions/private.json", "targets/figures/private.png",
+        "inputs/private.csv", "figures/private.png", "deleted.py", ".reprocrowd/history/events.jsonl",
+    ]
+    private = list(dict.fromkeys(private))
+    digest = history.store_blob(package, b"private blob bytes")
+    event = history.record_event(package, actor="person", action=QUOTE, component="extraction",
+                                 detail=TEXT, job_id="targets.json", llm_call_id=QUOTE, automation_id=TEXT,
+                                 files=[FileChange(path=p, after_blob=digest, after_sha256=digest)
+                                        for p in [*private, "analysis.py"]], update_tracked=False)
+    state = package_provenance.get(package)
+    state.mode = "edited_ai"
+    part = state.components["extraction"]
+    part.status = "edited_ai"
+    part.changed_files = private
+    part.event_ids = [event.id]
+    package_provenance._save(package, state)
+    p = f"/v1/packages/{pkg}"
+    assert client.put(p + "/archive").is_success
+    with archive_download(client, p) as z:
+        raw = z.read("evidence/edit-provenance.json").decode()
+        schema = json.loads(z.read(schema_path("edit-provenance")))
+        jsonschema.validate(json.loads(raw), schema)
+        assert all(s not in raw for s in [*private, QUOTE, TEXT, event.id, "private blob bytes", "_blob", "detail", "event_ids"])
+        result = ExportedEditProvenance.model_validate_json(raw)
+        assert result.mode == "edited_ai"
+        assert result.components["extraction"].private_changed_count == len(private)
+        assert result.components["extraction"].changed_files == []
+        changes = result.events[event.seq - 1].files
+        assert all(f.private and f.path is None and f.after_sha256 == digest for f in changes[:-1])
+        assert changes[-1].path == "analysis.py" and not changes[-1].private
+        with pytest.raises(ValidationError):
+            ExportedEditProvenance.model_validate(json.loads(raw) | {"components": {}})
+        with pytest.raises(ValidationError):
+            type(changes[0])(path="analysis.py", private=False, before_sha256=TEXT)
+        with pytest.raises(ValidationError):
+            type(changes[0])(path="targets.json", private=True)
+        with pytest.raises(ValidationError):
+            type(changes[0])(path=None, private=False)

@@ -731,8 +731,10 @@ def summarize(job: dict) -> None:
     if job.get("type") in ("codegen", "original_code_assist"):
         typer.echo(f"Model: {model_label(job['request'].get('model'), job.get('model_used'))} · {vetting_label(job.get('vetting'))}", err=True)
     if res.get("type") == "codegen":
-        typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {', '.join(res['changed_files']) or '—'}; "
-                   f"commit {res.get('commit_after') or '—'}", err=True)
+        changed = "unknown" if res["changed_files"] is None else ", ".join(res["changed_files"]) or "—"
+        typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {changed}", err=True)
+        if res.get("violations"):
+            typer.echo(f"undone: {'; '.join(res['violations'])}", err=True)
     elif res.get("type") == "install_deps":
         for lang, libs in res["installed"].items():
             for name, version in libs.items():
@@ -743,7 +745,7 @@ def summarize(job: dict) -> None:
         for u in res["unavailable"]:
             typer.echo(f"not installed ({u['language']}): {u['package']}: {u['reason']}", err=True)
     elif res.get("type") == "original_code_assist":
-        typer.echo(f"changed: {', '.join(res['changed_files']) or '—'}; commit {res.get('commit_after') or '—'}", err=True)
+        typer.echo(f"changed: {', '.join(res['changed_files']) or '—'}", err=True)
         for label, key in (("translations to review", "ports_created"), ("repairs to review", "repairs_proposed"), ("not accepted", "rejected"), ("undone", "violations")):
             if res[key]:
                 typer.echo(f"{label}: {'; '.join(res[key])}", err=True)
@@ -859,6 +861,84 @@ def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-ca
             model += " · " + vetting_label(row["vetting"])
         typer.echo(f"{row['id']}  {row['stage']}  {row['profile']}  {model}  {row['status']}  {counts(row['usage'])}")
     typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
+
+
+class _ProvenanceGroup(typer.core.TyperGroup):
+    def parse_args(self, ctx, args):
+        # Keep the positional package shorthand without consuming a subcommand as a package ID.
+        if args and args[0] not in self.commands and args[0] != "--help":
+            args = ["show", *args]
+        return super().parse_args(ctx, args)
+
+
+provenance = typer.Typer(cls=_ProvenanceGroup, no_args_is_help=True)
+app.add_typer(provenance, name="provenance")
+
+
+@provenance.callback(invoke_without_command=True)
+def provenance_group():
+    """Inspect or restore workflow attribution. Use `rc provenance PKG [--json]` to show it."""
+
+
+@provenance.command("show")
+def provenance_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="Machine-readable package provenance")):
+    """Show workflow attribution and whether the AI baseline can be restored."""
+    _show_provenance(call("GET", f"/packages/{pkg}/provenance"), json_)
+
+
+@provenance.command("diff")
+def provenance_diff(pkg: str, json_: bool = typer.Option(False, "--json")):
+    """List file changes since the pure AI baseline."""
+    data = call("GET", f"/packages/{pkg}/provenance/diff")
+    if json_:
+        out(data)
+        return
+    typer.echo(f"Baseline: {data['baseline_id']} ({data['captured_at']})")
+    for key in ("added", "modified", "deleted", "input_mismatches"):
+        for path in data[key]:
+            typer.echo(f"{key:18} {path}")
+    _show_restore_status(data)
+
+
+@provenance.command("restore")
+def provenance_restore(pkg: str, json_: bool = typer.Option(False, "--json")):
+    """Restore baseline files and remove later tracked additions."""
+    _show_provenance(call("POST", f"/packages/{pkg}/provenance:restore-baseline"), json_)
+
+
+def _show_restore_status(data):
+    typer.echo("Can restore baseline: " + ("yes" if data["can_restore_baseline"] else "no"))
+    for blocker in data["restore_blockers"]:
+        typer.echo(f"  {blocker}")
+
+
+def _show_provenance(data, json_):
+    if json_:
+        out(data)
+        return
+    typer.echo(f"Mode: {data['mode']}")
+    baseline = data.get("baseline")
+    typer.echo(f"Baseline: {baseline['id']} ({baseline['captured_at']})" if baseline else "Baseline: none")
+    _show_restore_status(data)
+    typer.echo("COMPONENT     STATUS      CHANGED FILES")
+    for name, part in data["components"].items():
+        typer.echo(f"{name:13} {part['status']:11} {', '.join(part['changed_files'])}")
+
+
+@app.command("history")
+def history_cmd(pkg: str, component: Optional[str] = typer.Option(None, "--component"),
+                limit: Optional[int] = typer.Option(None, "--limit", min=1),
+                since_seq: Optional[int] = typer.Option(None, "--since-seq", min=0, help="Only events after this sequence number"),
+                json_: bool = typer.Option(False, "--json", help="Machine-readable events and matching total")):
+    """List local package history, oldest first."""
+    filters = {"component": component, "limit": limit, "since_seq": since_seq}
+    data = call("GET", f"/packages/{pkg}/history", params={k: v for k, v in filters.items() if v is not None})
+    if json_:
+        out(data)
+        return
+    typer.echo("  SEQ  TIME                  ACTOR       COMPONENT     ACTION")
+    for e in data["events"]:
+        typer.echo(f"{e['seq']:5}  {e['at'][:19]:19}   {e['actor']:10}  {e['component']:12}  {e['action']}")
 
 
 @app.command("evidence")
@@ -1336,6 +1416,58 @@ def paper_create(path: str, id: Optional[str] = typer.Option(None, "--id", help=
 def paper_show(path: str):
     """Both packages, and per track whether its recorded result (comparison.json, verdict.json) is current and where it is."""
     out(_paper(path))
+
+
+@paper_app.command("index")
+def paper_index_cmd(
+    doi: Optional[str] = typer.Argument(None, help="Paper DOI to index"),
+    zip_path: Optional[list[Path]] = typer.Option(None, "--zip", help="Local extraction or reproduction ZIP to include"),
+    local: bool = typer.Option(True, "--local/--no-local", help="Include registered local packages"),
+    zenodo: bool = typer.Option(False, "--zenodo", help="Include published Zenodo records"),
+    sandbox: Optional[bool] = typer.Option(None, "--sandbox/--production", help="Use Zenodo sandbox or production (default: config)"),
+    ro_crate_out: bool = typer.Option(False, "--ro-crate", help="Emit a paper-level RO-Crate 1.1 Collection JSON-LD"),
+):
+    """Build a per-paper publication index across tracks and sources."""
+    from pydantic import ValidationError
+
+    from . import extraction_archive, paper_index
+    from .errors import ApiError
+
+    if zip_path:
+        try:
+            checked = [extraction_archive.resolve_import_path(p) for p in zip_path]
+            inferred_doi = doi
+            if not inferred_doi and (local or zenodo):
+                found_dois = paper_index.zip_paper_dois(checked)
+                if len(found_dois) == 1:
+                    inferred_doi = next(iter(found_dois))
+                elif not found_dois:
+                    typer.echo("error invalid_identifier: pass a DOI when using --local or --zenodo with ZIPs that lack a paper DOI", err=True)
+                    raise typer.Exit(1)
+                else:
+                    typer.echo("error invalid_identifier: ZIPs reference multiple paper DOIs; pass a DOI explicitly", err=True)
+                    raise typer.Exit(1)
+            idx = paper_index.build(inferred_doi, zip_paths=checked, include_local=local, include_zenodo=zenodo, sandbox=sandbox)
+            out(paper_index.to_ro_crate(idx) if ro_crate_out else idx.model_dump(mode="json"))
+        except ApiError as e:
+            typer.echo(f"error {e.code}: {e.message}", err=True)
+            raise typer.Exit(1) from None
+        except ValidationError as e:
+            typer.echo(f"error invalid_archive: {e}", err=True)
+            raise typer.Exit(1) from None
+        return
+    if not doi:
+        typer.echo("error invalid_identifier: pass a DOI or at least one --zip", err=True)
+        raise typer.Exit(1)
+    params: dict[str, Any] = {
+        "doi": doi,
+        "include_local": local,
+        "include_zenodo": zenodo,
+        "format": "ro-crate" if ro_crate_out else "json",
+    }
+    if sandbox is not None:
+        params["sandbox"] = sandbox
+    out(call("GET", "/papers/index", params=params, timeout=None))
 
 
 @paper_app.command("fulltext")
@@ -2185,6 +2317,91 @@ def files_cmd(pkg: str):
 def sync(pkg: str):
     """Register files created or changed outside the API (agents, manual edits)."""
     out(call("POST", f"/packages/{pkg}:sync"))
+
+
+extraction_cli = typer.Typer(help="Export, inspect, and import standalone Extraction packages.", no_args_is_help=True)
+app.add_typer(extraction_cli, name="extraction")
+
+
+@extraction_cli.command("export")
+def extraction_export(
+    pkg: str,
+    no_plan: bool = typer.Option(False, "--no-plan", help="Export targets only without analysis_plan.json"),
+):
+    """Export a standalone Extraction ZIP (no analysis run or report required)."""
+    out(call("PUT", f"/packages/{pkg}/extraction-archive", params={"include_plan": not no_plan}, timeout=None))
+
+
+@extraction_cli.command("inspect")
+def extraction_inspect(zip_path: Path):
+    """Validate and inspect a standalone Extraction ZIP offline."""
+    from . import extraction_archive
+    from .errors import ApiError
+
+    given = zip_path.expanduser()
+    if given.is_symlink():
+        typer.echo("error extraction_archive_invalid: extraction archive must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    try:
+        out(extraction_archive.inspect(given.resolve()))
+    except ApiError as e:
+        typer.echo(f"error {e.code}: {e.message}", err=True)
+        raise typer.Exit(1) from None
+
+
+@extraction_cli.command("import")
+def extraction_import(
+    pkg: str,
+    zip_path: Path,
+    doi: Optional[str] = typer.Option(None, "--doi", help="Upstream extraction package DOI"),
+    url: Optional[str] = typer.Option(None, "--url", help="Upstream extraction package URL"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets in the package"),
+    note: str = typer.Option("", "--note", help="Optional import note"),
+):
+    """Import a standalone Extraction ZIP into a downstream package."""
+    given = zip_path.expanduser()
+    if given.is_symlink():
+        typer.echo("error extraction_archive_invalid: extraction archive must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    body: dict[str, Any] = {"zip_path": str(given.resolve()), "overwrite": overwrite, "note": note}
+    if doi:
+        body["source_doi"] = doi
+    if url:
+        body["source_url"] = url
+    out(call("POST", f"/packages/{pkg}/extraction:import", body, timeout=None))
+
+
+@extraction_cli.command("zenodo-preview")
+def extraction_zenodo_preview(
+    pkg: str,
+    note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    creator: Optional[list[str]] = _CREATOR,
+    orcid: Optional[list[str]] = _ORCID,
+    affiliation: Optional[list[str]] = _AFFIL,
+    community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
+):
+    """Preview a standalone Extraction deposit on Zenodo without contacting Zenodo."""
+    body = _deposit_options(note, None, False, creator, orcid, affiliation, community)
+    body.pop("exclude", None)
+    out(call("POST", f"/packages/{pkg}/extraction-deposits:preview", body, timeout=None))
+
+
+@extraction_cli.command("zenodo-deposit")
+def extraction_zenodo_deposit(
+    pkg: str,
+    note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    creator: Optional[list[str]] = _CREATOR,
+    orcid: Optional[list[str]] = _ORCID,
+    affiliation: Optional[list[str]] = _AFFIL,
+    community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
+    sandbox: Optional[bool] = typer.Option(None, "--sandbox/--production", help="Use Zenodo sandbox or production"),
+    publish: bool = typer.Option(False, "--publish", help="Publish immediately (permanent DOI)"),
+):
+    """Deposit a standalone Extraction archive on Zenodo (draft by default)."""
+    opts = _deposit_options(note, None, False, creator, orcid, affiliation, community)
+    opts.pop("exclude", None)
+    body = _zauth(opts) | {"sandbox": sandbox, "publish": publish}
+    out(call("POST", f"/packages/{pkg}/extraction-deposits", body, timeout=None))
 
 
 def main() -> None:

@@ -339,6 +339,9 @@ def copy_matching_targets(pkg: Package, extraction: str, *, recipe: str | None =
         if f"sha256:{sha256_file(pkg.path(ex_now.path))}" != my_hash:
             return False
         cur._save(copied)
+        if copied.manual or any(r.disabled or any(e.edit or e.disabled for e in r.entries) for r in copied.llm_runs):
+            from . import package_provenance
+            package_provenance.record_person_change(pkg, "extraction", "copied_edits")
         log.info("copied targets for %s from sibling %s (%s)", pkg.id, sibling.id, my_hash)
         return True
 

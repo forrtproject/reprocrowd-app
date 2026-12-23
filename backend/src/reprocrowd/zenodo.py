@@ -114,25 +114,40 @@ def verify_token(token: str | None, sandbox: bool | None = None) -> dict[str, An
     return {"ok": True, "url": url, "sandbox": sb}
 
 
-def find(doi: str, sandbox: bool | None = None) -> list[dict[str, Any]]:
-    """Published ReproCrowd records that relate to the paper with this DOI (public search, no token)."""
+def find_detailed(doi: str, sandbox: bool | None = None, *, max_pages: int = 40) -> list[dict[str, Any]]:
+    """Published ReproCrowd records for a paper DOI including upload type, keywords, and related identifiers."""
     url, _ = server(sandbox)
     doi = identifiers.doi(doi)
     q = f'metadata.related_identifiers.identifier:"{doi}" AND keywords:"ReproCrowd"'
-    # Zenodo caps unauthenticated /api/records requests at size=25.
-    r = _request("GET", f"{url}/api/records", params={"q": q, "size": 25, "sort": "mostrecent"}, timeout=15)
-    out = []
-    for h in _body(r).get("hits", {}).get("hits", []):
-        md = h.get("metadata") or {}
-        out.append({
-            "id": h.get("id"),
-            "doi": h.get("doi") or md.get("doi"),
-            "title": md.get("title"),
-            "creators": [c.get("name") for c in md.get("creators") or []],
-            "published": md.get("publication_date"),
-            "url": (h.get("links") or {}).get("self_html") or (h.get("links") or {}).get("html") or f"{url}/records/{h.get('id')}",
-        })
+    out: list[dict[str, Any]] = []
+    # Zenodo caps unauthenticated /api/records requests at size=25; paginate until all hits are collected.
+    for page in range(1, max_pages + 1):
+        r = _request("GET", f"{url}/api/records", params={"q": q, "size": 25, "page": page, "sort": "mostrecent"}, timeout=15)
+        hits_block = _body(r).get("hits") or {}
+        hits = hits_block.get("hits") or []
+        for h in hits:
+            md = h.get("metadata") or {}
+            out.append({
+                "id": h.get("id"),
+                "doi": h.get("doi") or md.get("doi"),
+                "title": md.get("title"),
+                "creators": [c.get("name") for c in md.get("creators") or [] if isinstance(c, dict) and c.get("name")],
+                "published": md.get("publication_date"),
+                "url": (h.get("links") or {}).get("self_html") or (h.get("links") or {}).get("html") or f"{url}/records/{h.get('id')}",
+                "upload_type": md.get("upload_type"),
+                "keywords": [k for k in md.get("keywords") or [] if isinstance(k, str)],
+                "related_identifiers": [ri for ri in md.get("related_identifiers") or [] if isinstance(ri, dict)],
+            })
+        total = hits_block.get("total")
+        if len(hits) < 25 or (isinstance(total, int) and len(out) >= total):
+            break
     return out
+
+
+def find(doi: str, sandbox: bool | None = None) -> list[dict[str, Any]]:
+    """Published ReproCrowd records that relate to the paper with this DOI (public search, no token)."""
+    keys = ("id", "doi", "title", "creators", "published", "url")
+    return [{k: item[k] for k in keys} for item in find_detailed(doi, sandbox=sandbox)]
 
 
 # ---------- what goes into the upload ----------
@@ -390,8 +405,21 @@ def sharing_html(d: PaperSharing | None) -> str:
     return f"<p><b>Paper source:</b> {escape(paper_sharing.disclosure(d))}</p>" if d else ""
 
 
+def _load_upstream(pkg: Package) -> dict[str, Any] | None:
+    path = pkg.path("evidence/upstream-extraction.json")
+    if not path.is_file():
+        return None
+    try:
+        import json
+
+        data = json.loads(path.read_bytes())
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: list[str], community: str | None,
-             sharing: PaperSharing | None = None) -> dict[str, Any]:
+             sharing: PaperSharing | None = None, *, upstream: dict[str, Any] | None = None) -> dict[str, Any]:
     work, doi = p.work, p.doi
     src = sharing.source if sharing and doi is None else None
     summary = p.cmp.summary if p.cmp else {}
@@ -446,6 +474,13 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         f"<p>Left out of this upload: {escape('; '.join(GROUPS[g] for g in excluded))}. <code>excluded-files.json</code> lists "
         "them with their hashes.</p>" if excluded else "",
     ]
+    related = ([{"identifier": doi, "relation": "reviews", "resource_type": "publication-article", "scheme": "doi"}] if doi else
+               [{"identifier": src.url, "relation": "reviews", "resource_type": "publication-article", "scheme": "url"}] if src and src.url else [])
+    if isinstance(upstream, dict):
+        if up_doi := upstream.get("source_doi"):
+            related.append({"identifier": identifiers.doi(up_doi), "relation": "isDerivedFrom", "resource_type": "dataset", "scheme": "doi"})
+        elif up_url := upstream.get("source_url"):
+            related.append({"identifier": up_url, "relation": "isDerivedFrom", "resource_type": "dataset", "scheme": "url"})
     md: dict[str, Any] = {
         "title": f"Computational reproduction of: {work['title']}",
         "upload_type": "publication",
@@ -456,8 +491,51 @@ def metadata(p: Prepared, creators: list[ZenodoCreator], note: str, excluded: li
         "access_right": "open",
         "license": settings().zenodo_license,
         "keywords": KEYWORDS,
-        "related_identifiers": ([{"identifier": doi, "relation": "reviews", "resource_type": "publication-article", "scheme": "doi"}] if doi else
-                                [{"identifier": src.url, "relation": "reviews", "resource_type": "publication-article", "scheme": "url"}] if src and src.url else []),
+        "related_identifiers": related,
+        "notes": f"Made with ReproCrowd {__version__}.",
+        "prereserve_doi": True,
+    }
+    if community:
+        md["communities"] = [{"identifier": community}]
+    return md
+
+
+def extraction_metadata(
+    meta: Any,
+    paper_work: dict[str, Any] | None,
+    creators: list[ZenodoCreator],
+    note: str = "",
+    community: str | None = None,
+) -> dict[str, Any]:
+    """Zenodo metadata for a standalone ReproCrowd Extraction package deposit."""
+    title = (paper_work or {}).get("title") or meta.paper.title or meta.paper.doi or "paper"
+    doi = meta.paper.doi or meta.paper.identifiers.get("doi")
+    related = (
+        [{"identifier": identifiers.doi(doi), "relation": "isSupplementTo", "resource_type": "publication-article", "scheme": "doi"}]
+        if doi
+        else []
+    )
+    parts = [
+        f"<p>A standalone ReproCrowd extraction package ({meta.target_count} targets"
+        f"{f', {meta.plan_step_count} plan steps' if meta.has_analysis_plan else ''}) for <i>{escape(title)}</i>"
+        f"{f' <a href=\"https://doi.org/{escape(doi)}\">https://doi.org/{escape(doi)}</a>' if doi else ''}.</p>",
+        f"<p><b>Target set hash:</b> <code>{escape(meta.target_set_sha256)}</code>.</p>",
+        f"<p><b>Note:</b> {escape(note)}</p>" if note else "",
+        submitter_html(sub) if (sub := _valid_submitter(creators)) else "",
+        "<p>Contains frozen targets, passage fingerprints (no raw article text unless OA-licensed), "
+        "RO-Crate 1.1 metadata (<code>ro-crate-metadata.json</code>), Frictionless manifest (<code>datapackage.json</code>), "
+        "and per-file licences (<code>licenses.json</code>).</p>",
+    ]
+    md: dict[str, Any] = {
+        "title": f"ReproCrowd extraction package for: {title}",
+        "upload_type": "dataset",
+        "publication_date": date.today().isoformat(),
+        "description": "\n".join(x for x in parts if x),
+        "creators": [{k: v for k, v in c.model_dump().items() if v} for c in creators],
+        "access_right": "open",
+        "license": "cc-zero",
+        "keywords": ["ReproCrowd", "reproduction extraction", "targets"],
+        "related_identifiers": related,
         "notes": f"Made with ReproCrowd {__version__}.",
         "prereserve_doi": True,
     }
@@ -495,7 +573,7 @@ def preview(pkg: Package, exclude: list[str] | None, note: str, creators: list[Z
         sub, problem = submitter(cr).model_dump(), None
     except ApiError as e:
         sub, problem = None, e.message
-    return {"metadata": metadata(p, cr, note, ex, community if community is not None else settings().zenodo_community or None, sharing),
+    return {"metadata": metadata(p, cr, note, ex, community if community is not None else settings().zenodo_community or None, sharing, upstream=_load_upstream(pkg)),
             "contents": c, "exclude": ex, "submitter": sub, "submitter_problem": problem}
 
 
@@ -527,7 +605,7 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
                 if d.server == url and d.archive_sha256 == archive_sha and sorted(d.exclude) == sorted(ex) and d.status in ("draft", "published"):
                     raise conflict("duplicate_submission", f"this archive is already on Zenodo ({d.status}, {d.url}); change the package "
                                                            "and create the archive again for a new deposit", {"existing": d.model_dump(mode="json")})
-            md = metadata(p, creators, note, ex, community, sharing)
+            md = metadata(p, creators, note, ex, community, sharing, upstream=_load_upstream(pkg))
             zip_path, left_out = _publication_zip(pkg, p, archive_path(pkg), set(ex), Path(tmp))
             if zip_path == archive_path(pkg):
                 zip_path = Path(shutil.copy2(zip_path, Path(tmp) / zip_path.name))
@@ -540,6 +618,135 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
 
 #: (package folder, archive hash) of deposits being created
 _creating: set[tuple[str, str]] = set()
+
+
+def _extraction_context(pkg: Package, *, local_only: bool = False) -> tuple[Path, dict[str, Any], Any, dict[str, Any] | None, list[str]]:
+    """Validate the standalone extraction archive and resolve its bibliographic context."""
+    from . import database, extraction_archive, openalex
+    from .schemas.common import Identifier
+    from .schemas.extraction_package import ExtractionPackageMeta
+
+    m = pkg.load()
+    doi = database._doi(m, allow_source=True)
+    path = extraction_archive.archive_path(pkg)
+    summary = extraction_archive.inspect(path)
+    meta = ExtractionPackageMeta.model_validate(summary["meta"])
+    with zipfile.ZipFile(path) as z:
+        members = sorted(z.namelist())
+    paper_work: dict[str, Any] | None = None
+    if not local_only and doi:
+        try:
+            paper_work = openalex.fetch_work(Identifier(scheme="doi", value=identifiers.doi(doi)))
+        except ApiError:
+            paper_work = None
+    elif not local_only and doi is None and m.reprocrowd.paper_sharing and m.reprocrowd.paper_sharing.source:
+        paper_work = paper_sharing.source_work(m.reprocrowd.paper_sharing.source)
+    return path, summary, meta, paper_work, members
+
+
+def preview_extraction(pkg: Package, note: str, creators: list[ZenodoCreator] | None, community: str | None) -> dict[str, Any]:
+    """Preview what a standalone Extraction archive deposit would send to Zenodo."""
+    sharing = paper_sharing.require(pkg, "zenodo")
+    path, summary, meta, paper_work, members = _extraction_context(pkg, local_only=False)
+    if note:
+        paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
+    try:
+        cr = _creators(creators)
+    except ApiError:
+        cr = [ZenodoCreator(name="(you)")]
+    try:
+        sub, problem = submitter(cr).model_dump(), None
+    except ApiError as e:
+        sub, problem = None, e.message
+    md = extraction_metadata(meta, paper_work, cr, note, community if community is not None else settings().zenodo_community or None)
+    if sharing is not None:
+        md["description"] = md["description"] + "\n" + sharing_html(sharing)
+    return {
+        "metadata": md,
+        "submitter": sub,
+        "submitter_problem": problem,
+        "file": path.name,
+        "archive_sha256": summary["archive_sha256"],
+        "files": members,
+    }
+
+
+def create_extraction(
+    pkg: Package,
+    *,
+    token: str | None,
+    sandbox: bool | None,
+    note: str,
+    creators: list[ZenodoCreator] | None,
+    community: str | None,
+    publish: bool,
+) -> dict[str, Any]:
+    """Deposit the standalone Extraction ZIP to Zenodo (draft by default; cleans up empty draft on upload failure)."""
+    url, sb = server(sandbox)
+    paper_sharing.require(pkg, "zenodo")
+    tok = _token(token)
+    creators = _creators(creators)
+    if publish:
+        submitter(creators)
+    community = community if community is not None else settings().zenodo_community or None
+    # Fetch OpenAlex metadata before taking the package lock so a slow service never blocks the package.
+    _, _, _, paper_work, _ = _extraction_context(pkg, local_only=False)
+    with tempfile.TemporaryDirectory() as tmp:
+        with pkg.locked():
+            sharing = paper_sharing.require(pkg, "zenodo")
+            path, summary, meta, _, _ = _extraction_context(pkg, local_only=True)
+            if note:
+                paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
+            md = extraction_metadata(meta, paper_work, creators, note, community)
+            if sharing is not None:
+                md["description"] = md["description"] + "\n" + sharing_html(sharing)
+            snap = Path(shutil.copy2(path, Path(tmp) / path.name))
+            sha = "sha256:" + sha256_file(snap)
+        r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
+        dep = _body(r)
+        dep_id = dep.get("id")
+        if dep_id is None or not str(dep_id).isdigit():
+            raise ApiError(502, "zenodo_error", "Zenodo's answer has no valid deposition id for the new deposit")
+        try:
+            bucket = (dep.get("links") or {}).get("bucket")
+            if not bucket:
+                raise ApiError(502, "zenodo_error", "Zenodo's answer has no file bucket for the new deposit")
+            with snap.open("rb") as f:
+                _request("PUT", f"{bucket}/{snap.name}", tok, content=f, headers={"Content-Type": "application/octet-stream"}, timeout=3600)
+        except ApiError:
+            try:
+                _request("DELETE", f"{url}/api/deposit/depositions/{dep_id}", tok, timeout=15)
+            except ApiError:
+                pass
+            raise
+        sub: Submitter | None = None
+        published_at: str | None = None
+        status = "draft"
+        if publish:
+            sub = submitter(creators)
+            r_pub = _request("POST", f"{url}/api/deposit/depositions/{dep_id}/actions/publish", tok, timeout=120)
+            dep = {**_body(r_pub), "submitted": True}
+            status = "published"
+            published_at = now()
+        page, doi = _links(url, dep)
+        return {
+            "server": url,
+            "sandbox": sb,
+            "deposition_id": int(dep_id),
+            "status": status,
+            "title": md["title"],
+            "doi": doi,
+            "url": page,
+            "file": snap.name,
+            "sha256": sha,
+            "target_set_sha256": meta.target_set_sha256,
+            "creators": [c.model_dump() for c in creators],
+            "community": community,
+            "note": note,
+            "created_at": now(),
+            "published_at": published_at,
+            "submitter": sub.model_dump() if sub else None,
+        }
 
 
 def _upload(pkg: Package, url: str, sb: bool, tok: str, md: dict, zip_path: Path, archive_sha: str, ex: list[str], left_out: list,

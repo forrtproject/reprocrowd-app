@@ -14,6 +14,7 @@ from . import formats, llm
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .formats.builder import build_document
 from .fulltexts import get as get_fulltext
+from . import history
 from .package import Package, dump_json, slug
 from .schemas import json_schema
 from .schemas.document import Document, DocumentDraft, DocumentSource, ref_kind
@@ -205,7 +206,8 @@ def reconcile(pkg: Package, sources: list[str], *, prompt: str | None, instructi
     except ValidationError as e:
         raise llm.output_invalid(call, "schema", pydantic_errors(e))
     meta = ExtractionMeta(added_at=now(), method="reconcile", fulltexts=[r.name for r in fts], llm_call=call.id)
-    return _store(pkg, name or Package.free_name(pkg.load(), "ex-reconciled"), doc, meta, replace)
+    with history.actor_context("model", llm_call_id=call.id):
+        return _store(pkg, name or Package.free_name(pkg.load(), "ex-reconciled"), doc, meta, replace)
 
 
 def get(pkg: Package, name: str) -> tuple[Resource, Document]:

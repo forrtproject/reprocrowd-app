@@ -62,6 +62,16 @@ def package_lock(root: Path) -> FileLock:
     return file_lock(lock_dir() / f"{_package_name(root)}.lock")
 
 
+def history_lock(root: Path) -> FileLock:
+    """Serialize local history independently of package edits and running jobs."""
+    return file_lock(lock_dir() / f"{_package_name(root)}.history.lock")
+
+
+def provenance_lock(root: Path) -> FileLock:
+    """Serialize changes to the local workflow baseline and edit record."""
+    return file_lock(lock_dir() / f"{_package_name(root)}.provenance.lock")
+
+
 def job_slot(root: Path) -> Path:
     """The lock file held by the process running a job in the package folder ``root``, for as long as the job runs. Its
     holder is never in doubt: the system releases the lock when the process ends, however it ends."""

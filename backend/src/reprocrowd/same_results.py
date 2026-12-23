@@ -26,6 +26,7 @@ from .curation import Curation, canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages
 from .numbers import rounded_both
+from . import history
 from .package import Package, atomic_write, dump_json
 from .printed_results import Reading, Slot, shifted, table_slots, value_cells
 from .schemas.common import Model, now
@@ -96,6 +97,7 @@ def _load(pkg: Package) -> SameResultsFile:
 
 def _save(pkg: Package, f: SameResultsFile) -> None:
     atomic_write(pkg.path(FILE), dump_json(f))
+    history.local_saved(pkg, FILE)
 
 
 def _targets(pkg: Package) -> list[Target]:
@@ -319,7 +321,8 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
     with pkg.locked():
         if cancel is not None and cancel.is_set():
             raise conflict("llm_call_cancelled", "The LLM call was cancelled.", {"call": call.id})
-        _save(pkg, _load(pkg).model_copy(update={"run": run}))
+        with history.actor_context("model", llm_call_id=run.call):
+            _save(pkg, _load(pkg).model_copy(update={"run": run}))
     return load(pkg)
 
 

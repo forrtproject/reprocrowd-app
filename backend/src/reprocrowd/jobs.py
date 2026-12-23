@@ -2,7 +2,7 @@
 
 A job is a configured command run in the package folder in its own process group, with stdout and stderr
 written to jobs/<id>/. Its record (jobs/<id>.json, schema "job") is written when it starts and when it ends.
-A ``finish`` hook (sync files, git commit, count TODOs, check outputs) produces the job's result.
+A ``finish`` hook (check protected files, sync files, list changed files, count TODOs, check outputs) produces the job's result.
 
 At most one job runs per package: jobs change the package's files. That holds across processes (the app's service,
 rc, scripts): the process running a job holds the package's job slot (locks.job_slot) until the job's record is final,
@@ -17,6 +17,7 @@ import logging
 import os
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -34,6 +35,7 @@ from .events import EventReader
 from . import childenv, locks, providers, sandbox, versions, vetted_models
 from .config import ISOLATION_ENV
 from .llm import resolve_argv
+from . import history
 from .package import Package, atomic_write, dump_json
 from .schemas.common import now
 from .schemas.jobs import Job, JobEvent, JobOwner, JobStatus, JobType
@@ -124,6 +126,8 @@ def save(pkg: Package, job: Job) -> None:
 
 
 def _read(p: Path) -> Job:
+    if p.is_symlink() or (p.exists() and not regular(p)):
+        raise ValueError(f"{p.name} is not a regular file")  # a link or a device an agent planted is never read
     for attempt in range(50):
         try:
             return versions.read("job", json.loads(p.read_bytes()))
@@ -185,6 +189,42 @@ def list_jobs(pkg: Package) -> list[Job]:
     if not d.exists():
         return []
     return sorted((load(pkg, p.stem) for p in d.glob("job-*.json")), key=lambda j: j.created_at)
+
+
+#: The records of a job that a verdict rests on (in jobs/).
+RECORDS = ("job-*.json", "job-*/attempt.json", "job-*/extraction*.json")
+
+
+def regular(p: Path) -> bool:
+    """Whether ``p`` is a plain, unlinked regular file (not a symlink, hardlink, device or pipe)."""
+    try:
+        st = p.lstat()
+        return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+    except OSError:
+        return False
+
+
+def _link(p: Path) -> bool:
+    return p.is_symlink() or os.path.isjunction(p)
+
+
+def records(pkg: Package, jid: str) -> list[Path]:
+    """The records of the package's jobs other than ``jid``. No job writes another's, so while one runs they don't change:
+    those that processes which ended left "running" are closed first (load() does), not later, when the job starts.
+    Links are never followed: a record that is a link (an agent may plant one to /dev/zero) is returned but never read, and
+    one in a job folder that is a link is returned as that folder."""
+    folder = pkg.path("jobs")
+    if _link(folder):
+        return [folder]
+    found = {p.parent if p.parent != folder and _link(p.parent) else p
+             for pattern in RECORDS for p in folder.glob(pattern) if jid not in (p.stem, p.parent.name)}
+    for p in found:
+        if p.parent == folder and p.name.startswith("job-") and p.suffix == ".json" and regular(p):
+            try:
+                load(pkg, p.stem)
+            except Exception:  # an unreadable record is still protected as it is
+                pass
+    return sorted(found)
 
 
 def active(pkg: Package) -> Job | None:
@@ -304,10 +344,17 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
             cleanup()
         raise failure
     _close_orphans(pkg, jid)
-    threading.Thread(target=copy_context().run, args=(_watch, pkg, job, proc, stdin, timeout_s, finish, out, err),
+    threading.Thread(target=_job_context(pkg, job).run, args=(_watch, pkg, job, proc, stdin, timeout_s, finish, out, err),
                      kwargs={"resolved_argv": resolved_argv, "proc_env": proc_env, "merge_stderr": merge_stderr,
                              "runs": max(1, runs), "between_runs": between_runs, "cleanup": cleanup, "cwd": workdir}, daemon=True).start()
     return job
+
+
+def _job_context(pkg: Package, job: Job):
+    actor = "agent" if job.type in ("codegen", "original_code_assist") else None
+    with history.actor_context(actor, job_id=job.id):
+        history.note(pkg, job.type + "_started", "run" if job.type == "run" else "code")
+        return copy_context()
 
 
 def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s: int, finish, out, err, *,
@@ -459,6 +506,7 @@ def _settle(pkg: Package, key: str, job: Job) -> None:
     # A run (or any job) can leave the opt-in assessment in report.html out of date. Take it out once the job's work is done
     # but before its record says finished: whoever sees finished_at must find report.html already reconciled.
     report.reconcile(pkg)
+    history.note(pkg, job.type + "_finished", "run" if job.type == "run" else "code", detail=job.status)
     job.finished_at = now()
     try:
         save(pkg, job)
@@ -651,7 +699,7 @@ def start_custom(
                 _settle(pkg, key, job)
 
     initial = job.model_copy()
-    threading.Thread(target=copy_context().run, args=(watch,), daemon=True).start()
+    threading.Thread(target=_job_context(pkg, job).run, args=(watch,), daemon=True).start()
     return initial
 
 

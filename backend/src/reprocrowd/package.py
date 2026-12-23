@@ -75,6 +75,7 @@ def dump_json(data: BaseModel | Any) -> bytes:
 class Package:
     def __init__(self, pid: str, root: Path):
         self.id, self.root = pid, root
+        self.resources_changed = False  # cumulative across edits made through this handle
 
     @property
     def _lock(self) -> FileLock:
@@ -144,9 +145,17 @@ class Package:
         with self._lock:
             self._ensure_no_job_elsewhere()  # before the block changes anything
             versions.ensure_writable(self.root)
+            from . import history
+
             m = self.load()
+            before = {r.path: r.model_copy(deep=True) for r in m.resources}
             yield m
             self.save(Manifest.model_validate(m.model_dump()))  # re-validate before writing
+            after = {r.path: r for r in m.resources}
+            self.resources_changed |= any(
+                not p.startswith("schemas/") and before.get(p) != after.get(p) for p in before.keys() | after.keys()
+            )
+            history.manifest_saved(self, before, m)
 
     @contextmanager
     def locked(self) -> Iterator[None]:
@@ -265,10 +274,11 @@ class Package:
 Track = Literal["recreation", "original_code"]
 
 
-def init_package(root: Path, name: str, identifier: Identifier | None) -> None:
+def init_package(root: Path, name: str, identifier: Identifier | None, *, track: Track | None = None,
+                 related: list[RelatedPackage] | None = None) -> None:
     """Write the minimal package: manifest, schema copies, empty targets/actions."""
     root.mkdir(parents=True, exist_ok=True)
-    m = Manifest(name=slug(name), reprocrowd=PackageMeta(created_at=now(), identifier=identifier))
+    m = Manifest(name=slug(name), reprocrowd=PackageMeta(created_at=now(), identifier=identifier, track=track, related=related or []))
     pkg = Package("-", root)
     for sname in (n for n, e in SCHEMAS.items() if e.copied):
         rel = schema_path(sname)
@@ -278,6 +288,8 @@ def init_package(root: Path, name: str, identifier: Identifier | None) -> None:
     pkg.write_json(m, "targets", "targets.json", TargetsFile(), schema="targets", meta=OtherMeta(kind="curation", added_at=now()))
     pkg.write_json(m, "actions", "actions.json", ActionsFile(), schema="actions", meta=OtherMeta(kind="curation", added_at=now()))
     pkg.save(m)
+    from . import history
+    history.manifest_saved(pkg, None, m)
 
 
 class Registry:
@@ -343,10 +355,7 @@ class Registry:
             elif root.exists() and any(root.iterdir()):
                 raise conflict("folder_not_empty", f"{root} exists and is not empty")
             else:
-                init_package(root, root.name, identifier)
-                with Package("-", root).edit() as manifest:
-                    manifest.reprocrowd.track = track or "recreation"
-                    manifest.reprocrowd.related = related
+                init_package(root, root.name, identifier, track=track or "recreation", related=related)
             pid = slug(pid or root.name)
             base, i = pid, 2
             while pid in data:

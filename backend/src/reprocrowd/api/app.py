@@ -29,9 +29,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
+from ..schemas.history import HistoryComponent, HistoryList
+from .. import history, package_provenance
+from ..schemas.package_provenance import BaselineDiff, PackageProvenance
 from ..schemas.exports import ResultsSchema
+from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtraction
+from ..schemas.paper_index import PaperIndex
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import attempts, attestations, automation, evidence, extractor, figure_check, lifecycle, lint, providers, sandbox, usage, verdict, versions, writer
+from .. import attempts, attestations, automation, evidence, extraction_archive, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
@@ -159,6 +164,49 @@ def etag(pkg: Package) -> str:
     return '"' + hashlib.sha256(p.read_bytes()).hexdigest()[:20] + '"'
 
 
+# Successful package writes count by default. Jobs, reports, sync and automation
+# decide at their call sites, where the validated options and outcome are known.
+PACKAGE_ROUTE = "/v1/packages/{pkg}"
+KEEPS_PURE_AI = {
+    ("POST", "/provenance:restore-baseline"),
+    ("DELETE", ""), ("POST", "/metadata"), ("PUT", "/metadata"), ("PUT", "/paper-sharing"), ("DELETE", "/paper-sharing"),
+    ("POST", "/original-code:discover"), ("POST", "/targets:freeze"), ("DELETE", "/jobs/{job}"),
+    ("POST", "/automation"), ("POST", "/automation:cancel"), ("DELETE", "/automation"),
+    ("POST", "/jobs"), ("PUT", "/report"), ("POST", ":sync"),
+    ("PUT", "/verdict/review"), ("PUT", "/figures/{target}/attestation"),
+    ("POST", "/figures/comparison"), ("PUT", "/figures/{target}"), ("PUT", "/figures"),
+    ("PUT", "/interpretation"), ("DELETE", "/interpretation"), ("PUT", "/descriptive"), ("DELETE", "/descriptive"),
+    ("PUT", "/archive"), ("POST", "/submissions"), ("POST", "/deposits"), ("POST", "/deposits/{dep}:refresh"),
+    ("POST", "/deposits/{dep}:publish"), ("POST", "/deposits/{dep}:discard"), ("POST", "/pilots"),
+    ("PUT", "/extraction-archive"), ("POST", "/extraction-deposits:preview"), ("POST", "/extraction-deposits"),
+}
+
+
+def _record_person(request: Request) -> None:
+    route = getattr(request.scope.get("route"), "path", "")
+    if not route.startswith(PACKAGE_ROUTE) or route.endswith(":preview"):
+        return
+    path = route.removeprefix(PACKAGE_ROUTE)
+    if (request.method, path) in KEEPS_PURE_AI:
+        return
+    pkg = request.state.package
+    area = re.split("[/:]", path.lstrip("/"), maxsplit=1)[0]
+    if area in {"fulltexts", "extractions", "inputs", "acquire"}:
+        if pkg.resources_changed:
+            package_provenance.record_person_change(pkg, "inputs", "inputs_changed")
+    elif area in {"targets", "actions", "attempts", "original-code", "script"} and request.method in {"PATCH", "PUT"} and not pkg.resources_changed:
+        return
+    elif area in {"script", "original-code", "repairs"}:
+        package_provenance.record_person_change(pkg, "code", "changed_by_person")
+    elif area in {"attempts", "figures", "verdict"}:
+        package_provenance.record_person_change(pkg, "run", "changed_by_person")
+    elif area == "report":
+        package_provenance.record_person_change(pkg, "report", "changed_by_person")
+    else:
+        rerun = request.method == "POST" and (path.endswith("/runs") or path in ("/same-results", "/main-claims", "/step-settings"))
+        package_provenance.record_person_change(pkg, "extraction", "rerun_by_person" if rerun else "changed_by_person")
+
+
 @app.middleware("http")
 async def _headers(request: Request, call_next):
     rid = request.headers.get("x-request-id") or uuid.uuid4().hex
@@ -166,6 +214,8 @@ async def _headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Request-ID"] = rid
     response.headers["X-API-Version"] = str(API_VERSION)
+    if request.method not in SAFE and 200 <= response.status_code < 300:
+        await run_in_threadpool(_record_person, request)
     m = PKG_PATH.match(request.url.path)
     if m and response.status_code < 400:
         try:  # fails after the package itself was unregistered: no ETag then
@@ -191,6 +241,7 @@ def get_any_pkg(request: Request, pkg: Annotated[str, Path(description="package 
     """The package, whatever the versions of its files: for the few endpoints that say what they are (summary, manifest,
     validation) or only unregister it."""
     p = Registry().get(pkg)
+    request.state.package = p  # fresh handle for this request, including its committed edits
     if request.method not in SAFE and (match := request.headers.get("if-match")):
         if match.strip() != "*" and etag(p) not in [x.strip() for x in match.split(",")]:
             raise ApiError(412, "precondition_failed", "the package changed since you read it (ETag mismatch)", {"etag": etag(p)})
@@ -398,6 +449,24 @@ def paper_input(path: Annotated[str, Query(min_length=1)], body: M.InputCreate):
                      "(null when the folder holds no registered package of that track).", responses=errors("not_found", "paper_invalid", "path_not_allowed"))
 def get_paper(path: Annotated[str, Query(min_length=1, description="reproduction folder on the service's machine")]):
     return papers.summary(FsPath(path))
+
+
+@api.get("/papers/index", tags=["papers"], response_model=PaperIndex | dict[str, Any],
+         summary="Build a per-paper publication index",
+         description="Aggregates extraction, computational, recreation, and descriptive packages for a paper DOI "
+                     "from local packages and optionally Zenodo public records. Pass `format=ro-crate` for an RO-Crate 1.1 Collection.",
+         responses=errors("invalid_identifier", "zenodo_unreachable", "zenodo_error", "zenodo_rejected"))
+def get_paper_index(
+    doi: str = Query(..., description="Paper DOI to index"),
+    include_local: bool = Query(True, description="Include registered local packages matching this DOI"),
+    include_zenodo: bool = Query(False, description="Also query Zenodo public records"),
+    sandbox: bool | None = Query(None, description="Query Zenodo sandbox when include_zenodo is true"),
+    format: Literal["json", "ro-crate"] = Query("json", description="Output format: json or ro-crate"),
+):
+    idx = paper_index.build(doi, include_local=include_local, include_zenodo=include_zenodo, sandbox=sandbox)
+    if format == "ro-crate":
+        return JSONResponse(paper_index.to_ro_crate(idx), media_type="application/ld+json")
+    return idx
 
 
 @api.get("/packages/{pkg}/other-track", tags=["papers"], response_model=papers.TrackResult | None,
@@ -1142,8 +1211,8 @@ def run_isolation():
 @api.post("/packages/{pkg}/jobs", tags=["jobs"], status_code=202, response_model=Job, summary="Start a job",
           description="`type: codegen` runs the configured coding agent in the package folder to implement the master script's "
                       "`TODO(LLM):` markers. `type: run` runs the package's master script or staged original-code entrypoints "
-                      "(output and errors as `log` events), then checks `outputs/results.json`. The package is committed to git before "
-                      "and after. `type: install_deps` (either track) installs R and Python packages, outside the sandbox and without starting "
+                      "(output and errors as `log` events), then checks `outputs/results.json`. A coding agent's job lists the files "
+                      "it changed and undoes changes to files it may not change. `type: install_deps` (either track) installs R and Python packages, outside the sandbox and without starting "
                       "any of the package's scripts; packages that don't exist are listed in the result and don't make it fail. `type: original_code_assist` "
                       "runs a coding agent that proposes repairs and translated scripts; whatever it may not change is undone and makes the "
                       "job fail, and nothing it proposes is approved. Returns 202 at once; follow the job at its `Location`, its progress at `…/events`.",
@@ -1160,6 +1229,7 @@ def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Respons
         job = original_code_agent.start(pkg, **body.model_dump(exclude={"type"}))
     else:
         job = codegen.start(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
+    package_provenance.manual_job(pkg, job.type)
     response.headers["Location"] = f"/v1/packages/{pkg.id}/jobs/{job.id}"
     return job
 
@@ -1191,6 +1261,31 @@ def preview_job(pkg: Pkg, body: Annotated[M.AgentJobCreate, Body()]):
         p = codegen.plan(pkg, profile=body.profile, allow_exec=body.allow_exec, instructions=body.instructions, model=body.model, blind=body.blind)
     return M.PromptPreview(prompt=p.prompt, argv=p.argv, profile=p.name, model=resolve_model(p.name, p.profile, body.model), effort=resolve_effort(p.name, p.profile), env=p.env,
                            **providers.preview(p.profile, p.argv))
+
+
+@api.get("/packages/{pkg}/provenance", tags=["packages"], response_model=PackageProvenance, summary="Local workflow attribution and baseline")
+def get_provenance(pkg: Pkg):
+    return package_provenance.get(pkg)
+
+
+@api.get("/packages/{pkg}/provenance/diff", tags=["packages"], response_model=BaselineDiff,
+         summary="Compare current files with the pure AI baseline", responses=errors("baseline_missing", "baseline_corrupt"))
+def provenance_diff(pkg: Pkg):
+    return package_provenance.diff_from_baseline(pkg)
+
+
+@api.post("/packages/{pkg}/provenance:restore-baseline", tags=["packages"], response_model=PackageProvenance,
+          summary="Restore tracked products from the pure AI baseline",
+          responses=errors("baseline_missing", "baseline_corrupt", "baseline_inputs_changed", "automation_running", "job_running"))
+def restore_baseline(pkg: Pkg):
+    return package_provenance.restore_baseline(pkg)
+
+
+@api.get("/packages/{pkg}/history", tags=["packages"], response_model=HistoryList, summary="Local package history, oldest first")
+def get_history(pkg: Pkg, component: HistoryComponent | None = None,
+                limit: Annotated[int | None, Query(ge=1)] = None, since_seq: Annotated[int | None, Query(ge=0)] = None):
+    """Return events after since_seq. The total counts matching events before applying the limit."""
+    return history.read_events(pkg, component=component, limit=limit, since_seq=since_seq)
 
 
 @api.get("/packages/{pkg}/jobs", tags=["jobs"], response_model=list[Job], summary="List jobs (oldest first)")
@@ -1464,6 +1559,8 @@ def get_figure(pkg: Pkg, target: str):
 def put_report(pkg: Pkg, body: CompareSettings, response: Response):
     first = pkg.load().get("report") is None
     out = report.write_report(pkg, body)
+    if body != CompareSettings():
+        package_provenance.record_person_change(pkg, "report", "changed_by_person")
     if first:
         created(response, f"/v1/packages/{pkg.id}/report")
     return out
@@ -1607,7 +1704,7 @@ def delete_descriptive(pkg: Pkg):
                      "`repairs/patch.json`: the approved repairs as a patch, replayed before the ZIP is written.",
          responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "extraction_replaced",
                      "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed", "repair_patch_unavailable", "archive_inventory_mismatch",
-                     "results_missing")})
+                     "ro_crate_invalid", "results_missing")})
 def put_archive(pkg: Pkg, response: Response):
     first = pkg.load().reprocrowd.archive is None
     info = report.write_archive(pkg)
@@ -1631,6 +1728,67 @@ def get_archive(pkg: Pkg):
                 yield data
 
     return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
+
+
+@api.put("/packages/{pkg}/extraction-archive", tags=["report"], response_model=ExtractionArchiveInfo,
+         summary="Export a standalone Extraction package ZIP",
+         description="Builds archive/<stem>-extraction.zip with frozen targets, optional analysis plan, passage fingerprints, "
+                     "redacted edit provenance, RO-Crate 1.1 metadata, and licenses — without requiring a run or report.",
+         responses=errors("job_running", "targets_not_frozen", "extraction_replaced", "verbatim_overlap", "paper_scan_failed",
+                          "archive_inventory_mismatch", "ro_crate_invalid"))
+def put_extraction_archive(pkg: Pkg, include_plan: bool = Query(True, description="Include analysis_plan.json if present")):
+    return extraction_archive.export(pkg, include_plan=include_plan)
+
+
+@api.get("/packages/{pkg}/extraction-archive", tags=["report"], response_class=FileResponse,
+         summary="Download the standalone Extraction package ZIP",
+         responses=errors("extraction_archive_missing"))
+def get_extraction_archive(pkg: Pkg):
+    with pkg.locked():
+        path = extraction_archive.archive_path(pkg)
+        f = path.open("rb")
+
+    def chunks():
+        with f:
+            while data := f.read(1 << 20):
+                yield data
+
+    return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
+
+
+class ExtractionImportBody(M.Req):
+    zip_path: str
+    source_doi: str | None = None
+    source_url: str | None = None
+    overwrite: bool = False
+    note: str = ""
+
+
+@api.post("/packages/{pkg}/extraction:import", tags=["report"], response_model=UpstreamExtraction,
+          summary="Import a standalone Extraction package ZIP",
+          description="Validates an extraction ZIP offline (inventory, RO-Crate, size bounds, symlinks, target_set_sha256), "
+                      "writes targets/plan, stores quote-stripped passage fingerprints locally at evidence/upstream-paper.json, "
+                      "and records upstream lineage in evidence/upstream-extraction.json.",
+          responses=errors("request_invalid", "invalid_identifier", "extraction_archive_invalid", "path_not_allowed", "paper_doi_mismatch",
+                           "targets_exist", "job_running"))
+def import_extraction(
+    pkg: Pkg,
+    body: ExtractionImportBody,
+):
+    if not body.zip_path.strip():
+        raise ApiError(422, "request_invalid", "zip_path is required")
+    zip_path = extraction_archive.resolve_import_path(body.zip_path)
+    try:
+        return extraction_archive.import_into(
+            pkg,
+            zip_path,
+            source_doi=body.source_doi,
+            source_url=body.source_url,
+            overwrite=body.overwrite,
+            note=body.note,
+        )
+    except ValidationError as exc:
+        raise ApiError(422, "request_invalid", str(exc)) from exc
 
 
 @api.get("/packages/{pkg}/archive/status", tags=["report"], response_model=ArchiveInfo, summary="Check the ZIP before revealing it on disk",
@@ -1729,6 +1887,33 @@ def create_deposit(pkg: Pkg, response: Response, body: M.DepositCreate = Body(de
     d = zenodo.create(pkg, token=_tok(body), sandbox=body.sandbox, exclude=body.exclude, note=body.note, creators=body.creators,
                       community=body.community, publish=body.publish)
     created(response, f"/v1/packages/{pkg.id}/deposits/{d.id}")
+    return d
+
+
+EXTRACTION_DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "invalid_identifier", "extraction_archive_missing",
+                                    "extraction_archive_invalid", "paper_scan_failed", "verbatim_overlap")
+
+
+@api.post("/packages/{pkg}/extraction-deposits:preview", tags=["zenodo"], response_model=M.ExtractionDepositPreview,
+          summary="Show what a standalone extraction deposit would send",
+          description="The Zenodo metadata (related to the paper with `isSupplementTo`) and the files of the extraction ZIP "
+                      "(`PUT …/extraction-archive`), without contacting Zenodo.",
+          responses=errors(*EXTRACTION_DEPOSIT_PRECONDITIONS))
+def preview_extraction_deposit(pkg: Pkg, body: M.ExtractionDepositOptions = Body(default_factory=M.ExtractionDepositOptions)):
+    return zenodo.preview_extraction(pkg, body.note, body.creators, body.community)
+
+
+@api.post("/packages/{pkg}/extraction-deposits", tags=["zenodo"], status_code=201, response_model=M.ExtractionDeposit,
+          summary="Deposit the standalone extraction package on Zenodo",
+          description="Creates a Zenodo draft (upload type dataset, CC0) with a snapshot of the checked extraction ZIP and reserves a DOI. "
+                      "With `publish: true` it is published at once. The deposit is returned, not recorded in the package.",
+          responses=errors(*EXTRACTION_DEPOSIT_PRECONDITIONS, "duplicate_submission", "zenodo_token_missing", "zenodo_token_invalid",
+                           "zenodo_creators_missing", "submitter_orcid_missing", "orcid_invalid", "zenodo_rejected", "zenodo_unreachable",
+                           "zenodo_error"))
+def create_extraction_deposit(pkg: Pkg, response: Response, body: M.ExtractionDepositCreate = Body(default_factory=M.ExtractionDepositCreate)):
+    d = zenodo.create_extraction(pkg, token=_tok(body), sandbox=body.sandbox, note=body.note, creators=body.creators,
+                                 community=body.community, publish=body.publish)
+    response.headers["Location"] = d["url"]
     return d
 
 
@@ -1854,7 +2039,9 @@ def get_file(pkg: Pkg, path: str):
                       "visible as integrity errors. Jobs do this automatically when they finish.", responses=errors("job_running"))
 def sync_files(pkg: Pkg):
     jobs.ensure_idle(pkg)
-    return files.sync(pkg)
+    found = files.sync(pkg)
+    package_provenance.check_sync(pkg, found)
+    return found
 
 
 app.include_router(service)

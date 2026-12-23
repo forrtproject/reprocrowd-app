@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from reprocrowd import deps, discovery, files, gitrepo, lint, sandbox
+from reprocrowd import deps, discovery, files, lint, sandbox
 from reprocrowd.config import load_settings, settings
 from reprocrowd.mcp_files import SKIP
 from reprocrowd.run import find_program
@@ -30,7 +30,7 @@ def test_bad_names_are_refused(client, pkg_a):
         with pytest.raises(ValueError):
             deps.check_names(language, [bad])
         problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps", language: [bad]}), 422, "request_invalid")
-        assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
+        assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd/libs").exists()
 
 
 # ---------- the job ----------
@@ -188,6 +188,7 @@ def test_cancelling_an_install(client, pkg_a, monkeypatch):
 
 def test_a_linked_library_folder_is_refused(client, pkg_a, tmp_path):
     (tmp_path / "elsewhere").mkdir()
+    pkg_a.path(".reprocrowd").rename(tmp_path / "original-state")
     pkg_a.path(".reprocrowd").symlink_to(tmp_path / "elsewhere")
     assert deps.isolated_libs(pkg_a) == {}
     if find_program("Rscript"):
@@ -238,10 +239,9 @@ def test_libraries_are_bookkeeping(confined, pkg_a, tmp_path):
     assert not any(".reprocrowd" in (f.file or "") for f in lint.check_package(pkg_a).findings) and "rcdemo" not in lint._local_py_modules(pkg_a.root, [])
     assert ".reprocrowd" in SKIP
 
-    pkg_a.path(".gitignore").write_text("jobs/\n")  # as an older version of the app wrote it
     assert run_job(confined, pkg_a, url, runs=2)["status"] == "succeeded"
-    tracked = gitrepo._git(pkg_a, "ls-files").stdout.splitlines()
-    assert "original_code.json" in tracked and not any(f.startswith(".reprocrowd") for f in tracked)
+    registered = [r.path for r in pkg_a.load().resources]
+    assert "original_code.json" in registered and not any(".reprocrowd" in p for p in registered)
     report(confined, url)
     r = confined.put(url + "/archive")
     assert r.status_code == 201, r.text
@@ -411,7 +411,7 @@ def test_global_scope(install, pkg_a, monkeypatch):
     i = Installer(cran=["car"], pypi=["pandas"])
     res = install(i, r=["car"], python=["pandas"], scope="global")["result"]
     assert (res["scope"], res["r_lib_path"], res["python_lib_path"]) == ("global", "/user/R", "/user/python")
-    assert not pkg_a.path(".reprocrowd").exists()
+    assert not pkg_a.path(".reprocrowd/libs").exists()
     argv = next(argv for argv, _ in i.calls if "install" in argv)
     assert "--user" in argv and "--target" not in argv
     monkeypatch.setattr(settings(), "run_dependency_install_scope", "global")
@@ -453,7 +453,7 @@ def test_r_sources_are_checked_before_creating_a_job(client, pkg_a):
         {"r": ["car", "car@3.1-2"]}, {"r": ["car@3.1-2"], "r_forge": ["car"]}, {"r_forge": ["https://example.com/carEx"]},
     ]:
         problem(client.post(f"/v1/packages/{pkg_a.id}/jobs", json={"type": "install_deps"} | body), 422, "request_invalid")
-        assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd").exists()
+        assert not pkg_a.path("jobs").exists() and not pkg_a.path(".reprocrowd/libs").exists()
 
 
 def test_bad_github_specs_and_gating(client, pkg_a):

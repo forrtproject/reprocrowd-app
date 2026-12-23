@@ -9,7 +9,7 @@ import httpx
 import pytest
 import respx
 
-from reprocrowd import evidence, original_code_run, sandbox, verdict
+from reprocrowd import evidence, original_code_run, package_provenance, sandbox, verdict
 from reprocrowd.config import settings
 from reprocrowd.package import Registry, sha256_file
 from test_api import mock_openalex, problem
@@ -80,6 +80,8 @@ def test_reproduced_original_report_and_archive(confined, pkg_a, tmp_path):
     job = confined.get(url + "/jobs").json()[-1]
     assert c["artifact_sha256"] == "sha256:" + sha256_file(pkg_a.path(f"jobs/{job['id']}/artifacts/run2/E01/res.csv"))
     r = report(confined, url)
+    events = confined.get(url + "/history").json()["events"]
+    assert next(e for e in events if e["action"] == "report_generated")["job_id"] == job["id"]
     assert (r["package_status"], r["claim_counts"]["verified"], r["reproduced"], r["verdict"]) == ("reproduced_original", 1, "1/1", "verdict.json")
     stored = read(pkg_a, "verdict.json")
     assert stored["counts"] == v["counts"] and stored["basis"]["attempt_job_id"] == job["id"]
@@ -358,8 +360,10 @@ def test_figure_attestation_lifecycle(confined, pkg_a, tmp_path):
     assert confined.get(url + "/figures/attestations").json() == {"schema_version": "1.1", "figures": [], "review": None}
 
     snapshot = evidence.snapshot(pkg_a)
+    attribution = package_provenance.get(pkg_a).components["run"]
     r = attest(confined, url, note="same curves")
     assert r.status_code == 200, r.text
+    assert package_provenance.get(pkg_a).components["run"] == attribution
     assert evidence.snapshot(pkg_a) == snapshot and "attestations.json" not in snapshot
     ev = confined.get(url + "/evidence").json()
     assert ev["stale"] == [] and ev["added_since_run"] == [] and ev.get("verdict_summary") is None

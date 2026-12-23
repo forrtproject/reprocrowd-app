@@ -77,7 +77,6 @@ belong in the core, so that every caller gets them.
                               trail; not listed as resources)
   jobs/<id>.json, jobs/<id>/  job records; the agent's prompt (stdin.txt), stdout.log, stderr.log
   AGENT_PROMPT.md             instructions for a coding agent (written by the script step)
-  .git/                       created by the first job: commits before and after every agent run
   targets/figures/<id>.png    originals: published images, crops, or full pages (PUT …/figures)
   report.html, comparison.json  the reproduction report (PUT …/report)
   archive/<doi>-reproduction.zip  the package as a ZIP (PUT …/archive; not itself a resource)
@@ -184,7 +183,7 @@ clients) works without special cases.
 | `GET /v1/jobs` | | `[{package, job}]`: the jobs running now in all packages (to warn before stopping the service) | |
 | `GET …/jobs/{j}/events` | `?after=N`; `Accept: text/event-stream`, `Last-Event-ID` | events (JSON) or live SSE ending with `end` | |
 | `DELETE …/jobs/{j}` | | 202, cancels | `job_finished`, `job_elsewhere` |
-| `POST …/jobs` | `{type:"run"}` | 202 job; result: results file present, output errors/warnings, commit | `script_missing`, `job_running` |
+| `POST …/jobs` | `{type:"run"}` | 202 job; result: results file present, output errors/warnings, snapshot and result hashes | `script_missing`, `job_running` |
 | `GET …/comparison` | `?rounding=reported\|N&partial_units=K` | per-target status, errors, table cells; summary | `script_missing`, `results_missing` |
 | `PUT …/figures/{target}` · `PUT …/figures` · `GET …/figures` · `GET …/figures/{target}` | `{pdf?, scale?}` | published image, crop or full page · per-target outcomes · the originals · the PNG | `not_a_figure_target`, `no_figure_reference`, `no_coordinates`, `pdf_unknown` |
 | `GET …/coordinates` | | what each full text locates, on which PDF | |
@@ -390,10 +389,10 @@ so it is an **asynchronous job resource**, not one long request:
 sequenceDiagram
   participant C as client
   participant S as service
-  participant G as package git repo
+  participant P as package folder
   participant A as agent (profile argv, package or staged copy)
   C->>S: POST /v1/packages/{p}/jobs {type: codegen, profile?, allow_exec, instructions}
-  S->>G: sync manifest, try to commit the starting state
+  S->>P: sync manifest, snapshot by content, back up what the agent may not change (outside the package)
   S->>A: spawn in a process group or Windows Job Object, prompt on stdin
   S-->>C: 202 Accepted, Location: …/jobs/{j}
   loop while running
@@ -404,8 +403,8 @@ sequenceDiagram
   opt cancel
     C->>S: DELETE …/jobs/{j} (stop the process tree)
   end
-  S->>G: sync manifest and try to commit the agent's changes
-  S-->>C: event: end, the job {status, exit_code, result: {todo, changed_files, commits}}
+  S->>P: undo changes the agent may not make (from the backup), sync manifest, snapshot again
+  S-->>C: event: end, the job {status, exit_code, result: {todo, changed_files, violations}}
 ```
 
 - **Recreation boundary**: the first reveal of a comparison freezes the first attempt and its run
@@ -437,7 +436,7 @@ sequenceDiagram
 > holds the package's job slot, a lock file, so other processes see the job as running and never close it, where lock
 > files can be made and locked; elsewhere a process closes any running record it doesn't own, as before), `locks.py`
 > (package locks and the job slot: `job_slot`, `hold`, `probe`), `events.py`
-> (stdout → events), `codegen.py` (agent job, git, finish hook), `gitrepo.py`, `files.py` (listing, sync),
+> (stdout → events), `codegen.py` (agent job, protected-file check, finish hook), `snapshot.py` (content snapshots, changed files, backups outside the package), `files.py` (listing, sync),
 > `scripts.py` (`todo_status`, `agent_prompt`, `TODO_RE`), `templates/_AGENT_PROMPT.md.j2`, `schemas/jobs.py`,
 > `config.py` (`AgentProfile`), routes and SSE in `api/app.py`, CLI `rc codegen`, `rc job …`.
 > Tested with a fake agent (`tests/fake_agent.py`) and a real Claude Code run (Haiku) on Head et al. (2015).
@@ -452,7 +451,7 @@ no bash. `python3` falls back to `python` or `py -3` (Windows), passing over the
 events (Python is run unbuffered so lines arrive live). Jobs get the service's environment minus
 ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 
-- The run removes the old `outputs/results.json` before execution. Git history can recover an older file only if a commit actually captured it.
+- The run removes the old `outputs/results.json` before execution, so a failed run never leaves stale results. ReproCrowd keeps no copy of the old file; its hash stays in the earlier run's record.
 - The app registers outputs and checks each run’s `outputs/results.json` against `results_schema.json` before judging repeatability. Format errors and coverage warnings are separate. A recreation script cannot set its own precision interval.
 - `GET …/comparison?rounding=reported|N&partial_units=K` compares outputs with targets (ported from the plugin):
   numbers rounded to the reported decimals (or N), comparators honoured, numbers off by one in the last printed decimal
@@ -644,6 +643,9 @@ sequenceDiagram
   and `[zenodo] community` if set. `GET /v1/zenodo/records?doi=` finds published records by that DOI and keyword.
 - Deposits are recorded in the manifest (`reprocrowd.deposits`); the same archive and exclusions on the same
   server again is `duplicate_submission`.
+- For the architecture assessment covering modular per-track publishing (standalone extraction packages),
+  RO-Crate profiles alongside Frictionless manifests, and per-paper indexing, see
+  [modular track publishing research](../../docs/research/modular-track-publishing.md).
 
 > **Implemented in:** `zenodo.py`, `schemas/manifest.py` (`ZenodoDeposit`), CLI `rc zenodo …`. Tested with a
 > mocked Zenodo (`tests/test_zenodo.py`) and against live `sandbox.zenodo.org` (token check, record search,

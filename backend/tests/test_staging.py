@@ -7,6 +7,7 @@ import pytest
 from pathlib import Path
 
 from reprocrowd import staging
+from reprocrowd.errors import ApiError
 from reprocrowd.config import AgentProfile, settings
 from test_jobs import ready_package, wait
 from test_recreation_access import staged_dirs, unconfined
@@ -28,11 +29,15 @@ def test_what_is_staged_and_where(client, pkg, tmp_path):
     try:
         names = {p.relative_to(stage.root).as_posix() for p in stage.root.rglob("*") if p.is_file()}
         assert "inputs/data.csv" in names and "notes.txt" in names
-        assert not {"inputs/secret.R", "datapackage.json"} & names and not any(n.startswith((".git/", "jobs/")) for n in names)
+        assert not {"inputs/secret.R", "datapackage.json"} & names and not any(n.startswith((".git/", "jobs/", ".reprocrowd/")) for n in names)
         assert not stage.root.is_relative_to(root) and stage.root.name.startswith(staging.PREFIX)
     finally:
         staging.cleanup(stage)
     assert not stage.root.exists()
+    log = root / ".reprocrowd/history/events.jsonl"
+    assert log.is_file()
+    with pytest.raises(ApiError, match="Local package state"):
+        staging.prepare(package, [], [log], only_allowed=True)
 
 
 def test_copy_back_checks_everything_before_writing_anything(client, pkg):
@@ -95,7 +100,6 @@ def test_links_and_project_edits_meanwhile_are_refused(client, pkg, tmp_path):
 def test_the_temporary_folder_must_be_outside_every_project(client, pkg, monkeypatch):
     package = _package(client, pkg)
     monkeypatch.setattr(staging.tempfile, "mkdtemp", lambda prefix: str((package.root / "tmp-inside").mkdir() or package.root / "tmp-inside"))
-    from reprocrowd.errors import ApiError
 
     with pytest.raises(ApiError, match="inside a project"):
         staging.prepare(package, [package.root / "inputs"], [])
@@ -247,3 +251,29 @@ def test_a_blinded_agents_readme_is_dropped_not_refused(client, pkg, monkeypatch
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert job["status"] == "succeeded" and job["request"]["blind"] == "unverified", job
     assert (root / "analysis.py").read_text() == "new code" and (root / "README.md").read_text() == before
+
+
+def test_darwin_case_preserved_history(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    folder = root / ".REPROCROWD"
+    (root / ".reprocrowd").rename(folder)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    stage = staging.prepare(package, [], [])
+    try:
+        assert not (stage.root / folder.name).exists()
+    finally:
+        staging.cleanup(stage)
+    with pytest.raises(ApiError, match="Local package state"):
+        staging.prepare(package, [], [folder / "history/events.jsonl"], only_allowed=True)
+
+
+def test_refuse_non_directory_bookkeeping(client, pkg):
+    from reprocrowd import recreation
+
+    package = _package(client, pkg)
+    folder = package.root / ".reprocrowd"
+    folder.rename(package.root / "saved")
+    folder.write_bytes(b"private")
+    with pytest.raises(ApiError, match="bookkeeping"):
+        recreation.access(package)

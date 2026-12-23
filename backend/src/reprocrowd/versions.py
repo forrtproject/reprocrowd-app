@@ -18,6 +18,11 @@ in their last 1.0 shape: their 1.0 has no reader, so a package with such a file 
 
 The pre-#36 shape of ``targets.json`` and ``actions.json`` says ``1.0`` like the shape that followed it; it is recognised by its ``quote``
 field and has no reader (#266).
+
+One reader leaves something out: job records up to 1.3 named the git commits ReproCrowd made in the package
+(``commit_before``, ``commit_after``, ``git_note``). ReproCrowd no longer keeps a git history, so the job 1.4 model has no
+such fields; the stored file keeps them. A code-generation job that ran without git (``git_note``) compared nothing, so its
+``changed_files`` is shown as unknown (null) rather than as the empty list it stored.
 """
 from __future__ import annotations
 
@@ -32,7 +37,7 @@ from pydantic import BaseModel, Field, RootModel, computed_field
 
 from .errors import conflict
 from .schemas import SCHEMAS, schema_path
-from .schemas.manifest import Manifest
+from .schemas.manifest import Manifest, unsafe_parts
 from .schemas.tolerance_comparison import ToleranceComparison
 
 MANIFEST = "datapackage.json"
@@ -53,6 +58,26 @@ def _read_vetting(name: str, *, legacy: bool) -> Reader:
                                                     context={"stored": True, "before_benchmark": legacy})
 
 
+#: Fields of a job's result up to job 1.3 that no longer exist: the package's git commits.
+GIT_FIELDS = ("commit_before", "commit_after", "git_note")
+
+
+def _read_job(*, legacy: bool) -> Reader:
+    read = _read_vetting("job", legacy=legacy)
+
+    def reader(data: Any) -> BaseModel:
+        result = data.get("result") if isinstance(data, dict) else None
+        if isinstance(result, dict):
+            shown = {k: v for k, v in result.items() if k not in GIT_FIELDS}
+            # A code-generation job that found no git compared nothing: its empty list means unknown, not "nothing changed".
+            # An original-code assistant's changed_files came from snapshots, whatever its git_note says.
+            if result.get("type") == "codegen" and result.get("git_note"):
+                shown["changed_files"] = None
+            data = {**data, "result": shown}
+        return read(data)
+    return reader
+
+
 # schema name → older version → reader that shows a file of that version as the current model, in memory only
 READERS: dict[str, dict[str, Reader]] = {
     "datapackage": {"1.0": _datapackage_1_0},
@@ -68,7 +93,9 @@ READERS: dict[str, dict[str, Reader]] = {
     **{name: {"1.1": _read_vetting(name, legacy=True), "1.2": _read_vetting(name, legacy=False)}
        for name in ("llm-call", "targets", "actions")},
     "interpretation": {v: _read_vetting("interpretation", legacy=v == "1.0") for v in ("1.0", "1.1")},
-    "job": {v: _read_vetting("job", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2")},
+    # Up to 1.3, results named the git commits ReproCrowd made in the package (commit_before, commit_after) and why it couldn't
+    # (git_note). ReproCrowd no longer keeps a git history, so these are left out of what is shown.
+    "job": {v: _read_job(legacy=v == "1.0") for v in ("1.0", "1.1", "1.2", "1.3")},
     # Before 1.5, differences were recorded only on individual analyses; before 1.6, sub_call_ids was absent;
     # before 1.7, findings that a shared difference accounts for were removed or stayed among the analysis's own.
     "descriptive": {v: _read_vetting("descriptive", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6")},
@@ -255,7 +282,9 @@ def regular_stat(root_resolved: Path, path: Path) -> os.stat_result | None:
         st = path.lstat()
     except OSError:
         return None
-    if not stat.S_ISREG(st.st_mode):
+    from .staging import _is_link
+
+    if not stat.S_ISREG(st.st_mode) or _is_link(path, st):
         return None
     try:
         if not path.resolve().is_relative_to(root_resolved):
@@ -265,10 +294,29 @@ def regular_stat(root_resolved: Path, path: Path) -> os.stat_result | None:
     return st
 
 
+def _plain_directory(path: Path) -> bool:
+    from .staging import _is_link
+
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not _is_link(path, st)
+
+
 def _check_file(name: str, root: Path, rel: str, root_resolved: Path | None = None) -> StoredFileVersion | None:
     """Missing, non-regular, escaping, or unparseable files are left to validation, which says what is wrong with them."""
     root_resolved = root_resolved or root.resolve()
-    p = root / rel
+    # Version checks run before restore can remove links blocking a product.
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if not parts or unsafe_parts(parts):
+        return None
+    p = root
+    for part in parts[:-1]:
+        p /= part
+        if not _plain_directory(p):
+            return None
+    p /= parts[-1]
     st = regular_stat(root_resolved, p)
     if st is None:
         return None
@@ -303,14 +351,15 @@ def _stored_files(root: Path, manifest: Any) -> list[tuple[str, str]]:
     out.setdefault("main_claims.json", "main-claims")
     out.setdefault("step_settings.json", "step-settings")
     jobs = root / "jobs"
-    if not jobs.is_symlink() and jobs.is_dir():
+    if _plain_directory(jobs):
         for f in jobs.glob("*.json"):
             if f.name != "automation.json":  # the workflow's own state: replaced when unreadable, never a reason to refuse
                 out.setdefault(f"jobs/{f.name}", "job")
     calls = root / "llm-calls"
-    if not calls.is_symlink() and calls.is_dir():
-        for f in calls.glob("*/call.json"):
-            out.setdefault(f"llm-calls/{f.parent.name}/call.json", "llm-call")
+    if _plain_directory(calls):
+        for folder in calls.iterdir():
+            if _plain_directory(folder):
+                out.setdefault(f"llm-calls/{folder.name}/call.json", "llm-call")
     return [(n, rel) for rel, n in sorted(out.items())]
 
 

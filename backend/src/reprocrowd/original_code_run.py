@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
-from . import childenv, deps, discovery, drivers, evidence, extractor, files, gitrepo, jobs, lint, original_code, repairs, sandbox, staging
+from . import childenv, deps, discovery, drivers, evidence, extractor, files, jobs, lint, original_code, repairs, sandbox, staging
 from .compare import check_output
 from .config import private_folders, settings
 from .curation import canonical_sha256
@@ -60,7 +60,6 @@ class Repeat:
 class Attempt:
     snapshot: dict[str, str] | None = None
     staged_sha256: dict[str, str] = field(default_factory=dict)  # what the first repeat staged, by workspace path
-    commit_before: str | None = None
     environment: dict[str, Any] | None = None
     preserved: dict[str, dict[str, str]] = field(default_factory=dict)
     python_paths: list[Path] = field(default_factory=list)
@@ -851,7 +850,6 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
         if not all(_within(pkg.root, pkg.path(rel)) for rel in ("jobs", "outputs")):
             raise conflict("original_code_blocked", "The jobs and outputs directories must stay inside the package.")
         read_deny = [pkg.root, *private_folders()]
-        use_git = gitrepo.available()
         jid = jobs.new_id(pkg)
         run_dir = pkg.path(f"jobs/{jid}")
         attempt = Attempt(libs=deps.isolated_libs(pkg))
@@ -891,8 +889,6 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                 raise RuntimeError("the configuration, targets, repairs or inputs changed after the run was requested; start it again")
             files.sync(pkg)
             attempt.snapshot = evidence.snapshot(pkg)
-            if use_git:
-                attempt.commit_before = gitrepo.commit(pkg, f"Before original-code run ({jid})") or gitrepo.head(pkg)
 
         def worker(ctx: jobs.JobContext) -> tuple[JobStatus, int | None]:
             nonlocal spec
@@ -1013,7 +1009,6 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                     output_errors, output_warnings, _ = check_output(pkg.read_json(RESULTS), list(targets.values()), root=pkg.root,
                                                                      table_layouts=original_code.table_layouts(spec), trusted_intervals=True)
                 files.sync(pkg)
-                after = gitrepo.commit(pkg, f"Original-code run ({jid}, {job.status}, exit {job.exit_code})") if use_git else None
             except Exception:
                 job.status = "failed"
                 raise
@@ -1031,7 +1026,7 @@ def start(pkg: Package, *, runs: int, allow_unconfined: bool = False, automated:
                     "claim_determinism": det.model_dump(mode="json", exclude_none=True) if det else None,
                     "results_sha256": results_sha256,
                 }))
-            return RunResult(commit_before=attempt.commit_before, commit_after=after, snapshot=attempt.snapshot,
+            return RunResult(snapshot=attempt.snapshot,
                              results_file=results_sha256 is not None, results_sha256=results_sha256, command=command,
                              log=job.stdout, log_sha256=evidence.digest(pkg, job.stdout), runs=runs, isolation=isolation,
                              attempt_file=attempt_file, extraction_file=extraction_file, claim_determinism=det,

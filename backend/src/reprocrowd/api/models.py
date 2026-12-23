@@ -833,6 +833,48 @@ class DepositCreate(DepositOptions, ZenodoAuth):
                                                      "Default: leave a draft to look at on Zenodo first")
 
 
+class ExtractionDepositOptions(Req):
+    note: str = Field(default="", max_length=4000, description="shown in the record's description")
+    creators: list[ZenodoCreator] | None = Field(default=None, description="the record's creators (the person submitting). Default: [zenodo] creators")
+    community: str | None = Field(default=None, description="Zenodo community to submit to; default from the config, \"\" for none")
+
+
+class ExtractionDepositCreate(ExtractionDepositOptions, ZenodoAuth):
+    sandbox: bool | None = Field(default=None, description="deposit to Zenodo's sandbox; default from the config")
+    publish: bool = Field(default=False, description="publish at once (registers the DOI; the record can't be deleted afterwards). "
+                                                     "Default: leave a draft to look at on Zenodo first")
+
+
+class ExtractionDepositPreview(BaseModel):
+    metadata: dict[str, Any] = Field(description="the Zenodo metadata that would be sent")
+    submitter: Submitter | None = Field(default=None, description="the responsible submitter (the first creator), if their ORCID iD is valid")
+    submitter_problem: str | None = Field(default=None, description="why the deposit can be uploaded as a draft but not published yet")
+    file: str = Field(description="the extraction ZIP's file name, as uploaded")
+    archive_sha256: str = Field(description="SHA-256 of the extraction ZIP that would be uploaded")
+    files: list[str] = Field(description="the members of the extraction ZIP")
+
+
+class ExtractionDeposit(BaseModel):
+    """A standalone extraction package deposited on Zenodo. Returned only: the package doesn't record it."""
+
+    server: str
+    sandbox: bool
+    deposition_id: int
+    status: Literal["draft", "published"]
+    title: str
+    doi: str | None = Field(description="the reserved DOI of a draft, or the registered DOI once published")
+    url: str = Field(description="the draft's upload page, or the published record")
+    file: str
+    sha256: str = Field(description="SHA-256 of the uploaded extraction ZIP")
+    target_set_sha256: str
+    creators: list[ZenodoCreator]
+    community: str | None = None
+    note: str = ""
+    created_at: datetime
+    published_at: datetime | None = None
+    submitter: Submitter | None = Field(default=None, description="the responsible submitter, when published")
+
+
 class PaperSharingStatus(BaseModel):
     required: bool = Field(description="the paper's text came from a local file, so publishing needs a declaration")
     fulltexts: list[str] = Field(description="the local full texts")

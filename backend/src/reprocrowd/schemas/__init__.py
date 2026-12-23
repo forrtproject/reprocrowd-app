@@ -22,10 +22,13 @@ from pydantic import BaseModel
 
 from .attempts import AttemptsFile
 from .automation import AutomationState
+from .history import HistoryEvent
+from .package_provenance import ExportedEditProvenance, PackageProvenance
 from .common import LlmCallRecord
 from .curation import ActionLlmOutput, ActionsFile, PassageSelectionLlmOutput, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
+from .extraction_package import ExtractionPackageMeta, UpstreamExtraction
 from .comparison import Comparison
 from .evidence import ExecutionEvidence
 from .badges import OtherTrack
@@ -43,6 +46,7 @@ from .jobs import Job
 from .manifest import Manifest, PackageMeta
 from .paper import PaperEvidence
 from .paper_folder import PaperChecks, PaperFile
+from .paper_index import PaperIndex
 from .main_claims import MainClaimsFile, MainClaimsLlmOutput
 from .original_code import AttestationsFile, OriginalCodeMappingLlmOutput, OriginalCodeSpec, PackageVerdict, RepairPatchRecord, RepairsFile
 from .same_results import SameResultsFile, SameResultsLlmOutput
@@ -77,6 +81,7 @@ class Schema:
 SCHEMAS: dict[str, Schema] = {
     "execution-evidence": Schema(ExecutionEvidence, "evidence/execution.json"),
     "datapackage": Schema(Manifest, "datapackage.json"),
+    "edit-provenance": Schema(ExportedEditProvenance, "evidence/edit-provenance.json (redacted workflow attribution and history)"),
     "paper-evidence": Schema(PaperEvidence, "evidence/paper.json (cited paper passages in the shareable archive)"),
     "document": Schema(Document, "extractions/<id>.json"),
     "document-draft": Schema(DocumentDraft, "parser / reconcile-LLM output, before ids are assigned", "prompt", "1"),
@@ -89,6 +94,8 @@ SCHEMAS: dict[str, Schema] = {
     "action-llm-output": Schema(ActionLlmOutput, "output of the action-extraction prompt", "prompt", "1"),
     "results-schema": Schema(ResultsSchema, "results_schema.json"),
     "analysis-plan": Schema(AnalysisPlan, "analysis_plan.json"),
+    "extraction-package": Schema(ExtractionPackageMeta, "extraction-package.json (metadata in a standalone extraction archive)"),
+    "upstream-extraction": Schema(UpstreamExtraction, "evidence/upstream-extraction.json (lineage to an imported extraction archive)"),
     "inputs": Schema(InputsList, "inputs.json (written with the archive)"),
     "excluded-files": Schema(ExcludedFiles, "excluded-files.json (in the copy of the archive that leaves out the inputs)"),
     "licenses": Schema(LicenseMap, "licenses.json (written with the archive)"),
@@ -97,6 +104,8 @@ SCHEMAS: dict[str, Schema] = {
     "llm-call": Schema(LlmCallRecord, "llm-calls/<id>/call.json (local only, never archived)"),
     "paper-checks": Schema(PaperChecks, "paper-checks.json (local check choices beside paper.json, never archived)", "state"),
     "automation": Schema(AutomationState, "jobs/automation.json (the automated workflow's state; local only, never archived)", "state"),
+    "history-event": Schema(HistoryEvent, ".reprocrowd/history/events.jsonl (one local event per line)", "state"),
+    "package-provenance": Schema(PackageProvenance, ".reprocrowd/history/provenance.json (local workflow attribution)", "state"),
     "attempts": Schema(AttemptsFile, "attempts.json (Track B: the blinded first attempt and informed revisions)"),
     "comparison": Schema(Comparison, "comparison.json (written with the report; also GET …/comparison)"),
     "figure-comparison-llm-output": Schema(FigureComparisonLlmOutput, "output of the visual figure comparison prompt", "prompt", "1"),
@@ -122,6 +131,7 @@ SCHEMAS: dict[str, Schema] = {
     "descriptive-same-cause-llm-output": Schema(DescriptiveSameCauseLlmOutput, "output of the Phase 3 same-cause matching of the descriptive-reproducibility check", "prompt", "1"),
     "other-track": Schema(OtherTrack, "other_track.json (written with the report of a package in a reproduction folder: the other track's badges)"),
     "paper": Schema(PaperFile, "paper.json (in a reproduction folder: one package per track)", "paper"),
+    "paper-index": Schema(PaperIndex, "paper-index.json (synthesized per-paper index across tracks and sources)", "state"),
 }
 
 

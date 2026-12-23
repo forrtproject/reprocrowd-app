@@ -132,7 +132,7 @@ def test_a_newer_package_says_to_update_and_is_still_listed(client, pkg):
 def test_a_newer_job_record_is_newer_too(client, pkg):
     root = _root(client, pkg)
     (root / "jobs").mkdir(exist_ok=True)
-    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.4"}))
+    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.5"}))
     (root / "jobs" / "automation.json").write_text(json.dumps({"schema_version": "11"}))  # state: replaced, never a refusal
     v = client.get(f"/v1/packages/{pkg}").json()["version"]
     assert v["access"] == "newer" and [f["path"] for f in v["files"]] == ["jobs/job-x.json"]
@@ -458,7 +458,40 @@ def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss(nam
     stored = json.loads(((path / "datapackage.json") if name == "datapackage" else next(path.glob("*.json"))).read_bytes())
     Draft202012Validator(json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())).validate(stored)
     shown = versions.read(name, stored).model_dump(mode="json", exclude_none=True)
-    assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version"}
+    # The one loss: a job's result named the package's git commits up to 1.3, and ReproCrowd no longer keeps a git history.
+    dropped = {".result.commit_before", ".result.commit_after", ".result.git_note"} if name == "job" else set()
+    assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version", *dropped}
+
+
+def test_a_codegen_job_that_ran_without_git_shows_its_changed_files_as_unknown(client, pkg):
+    """Up to job 1.3, a code-generation job that found no git compared nothing: it stored an empty changed_files with its
+    git_note. Shown without the note, that list would read as "nothing changed", in the job and in the execution evidence."""
+    from reprocrowd import evidence
+    from reprocrowd.package import Registry
+
+    stored = json.loads((VERSIONS / "job-1.3" / "job-old-3.json").read_bytes())
+    stored["result"] |= {"commit_before": None, "commit_after": None, "changed_files": [], "git_note": "git not found: changes are not committed"}
+    assert versions.read("job", stored).result.changed_files is None
+    assert versions.read("job", json.loads((VERSIONS / "job-1.3" / "job-old-3.json").read_bytes())).result.changed_files == ["analysis.R"]
+    root = _root(client, pkg)
+    (root / "jobs").mkdir(exist_ok=True)
+    (root / "jobs" / "job-old-3.json").write_text(json.dumps(stored))
+    run = {**stored, "id": "job-run", "type": "run", "created_at": "2026-12-21T00:00:00Z", "finished_at": "2026-12-21T00:01:00Z",
+           "stdout": "jobs/job-run/stdout.log", "stderr": "jobs/job-run/stderr.log", "result": None}
+    (root / "jobs" / "job-run.json").write_text(json.dumps(run))  # the run the code-generation job came before
+    codegen = evidence.collect(Registry().get(pkg)).codegen
+    assert codegen["id"] == "job-old-3" and codegen["changed_files"] is None
+
+
+def test_an_original_code_assistant_job_keeps_its_changed_files_whatever_its_git_note():
+    """Only a code-generation job left changed_files empty when git was missing: an original-code assistant's came from
+    snapshots, so its list is shown as stored even beside a git_note."""
+    stored = json.loads((VERSIONS / "job-1.3" / "job-old-3.json").read_bytes())
+    stored |= {"type": "original_code_assist", "result": {"type": "original_code_assist", "allow_install": False, "commit_before": "dbd089b",
+                                                          "commit_after": None, "changed_files": ["ports/a.R"],
+                                                          "git_note": "git not found: changes are not committed"}}
+    result = versions.read("job", stored).result
+    assert result.type == "original_code_assist" and result.changed_files == ["ports/a.R"]
 
 
 def test_the_1_0_manifest_reader_adds_nothing():
