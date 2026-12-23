@@ -81,12 +81,12 @@ for name in ["../../author/inputs/author.R", "renamed.csv", "renamed.xlsx", "mod
     except OSError:
         continue
     raise AssertionError(name)
-try:
-    Path(".git/HEAD").read_text()
-except OSError:
-    pass
-else:
-    raise AssertionError("git history was readable")
+for private in (".git/HEAD", ".reprocrowd/history/events.jsonl"):
+    try:
+        Path(private).read_text()
+    except OSError:
+        continue
+    raise AssertionError(private + " was readable")
 """
 
 
@@ -255,7 +255,8 @@ for rel, text in (('jobs/{past}.json', '{{}}'), ('jobs/job-forged.json', '{{}}')
         "llm-calls/extract-1/stdout.txt was changed"])
     assert (root / f"jobs/{past}.json").read_bytes() == record and not (root / "jobs/job-forged.json").exists()
     assert (root / "llm-calls/extract-1/stdout.txt").read_text() == "ended" and (root / "archive/old.zip").read_bytes() == b"zip"
-    assert not (root / ".reprocrowd").exists()
+    assert not (root / ".reprocrowd/libs").exists()
+    assert (root / ".reprocrowd/history/events.jsonl").is_file()
     assert (root / "jobs" / job["id"] / "rejected/.reprocrowd/libs/python/lib.py").read_text() == "forged"
 
 

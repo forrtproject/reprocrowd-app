@@ -173,6 +173,28 @@ def test_review_mode_stops_before_actions_and_resumes_with_edited_targets(client
     frozen = json.loads((Path(client.get(url).json()["path"]) / "results_schema.json").read_text())
     assert [t["id"] for t in frozen["results"]] == ["T001", "T002"]
     assert len(runs(client, url, "targets")) == 1  # the disabled target was not extracted again
+    from reprocrowd import history
+
+    pkg = Registry().get("pkg")
+    events = history.read_events(pkg).events
+    assert events[0].action == "package_created"
+    private = [f for e in events for f in e.files if f.path.startswith(("inputs/", "fulltext/", "extractions/"))]
+    assert len(private) == 3 and all(f.after_sha256 and not f.after_blob for f in private)
+    generated = next(e for e in events if e.action == "targets_generated")
+    assert generated.actor == "model" and generated.llm_call_id == runs(client, url, "targets")[0]["call"]["id"]
+    manual, = [e for e in events if e.action == "targets_edited"]
+    assert manual.actor == "person" and manual.automation_id is None and manual.llm_call_id is None
+    assert manual.files[0].before_blob == generated.files[0].after_blob
+    code = next(e for e in events if e.actor == "agent" and any(f.path == "analysis.py" and f.after_blob for f in e.files))
+    run = next(e for e in events if e.job_id == s["outcome"]["run_job"] and any(f.path == "outputs/results.json" and f.after_blob for f in e.files))
+    report = next(e for e in events if e.action == "report_generated")
+    assert generated.seq < manual.seq < code.seq < run.seq < report.seq
+    assert code.job_id == s["jobs"]["codegen"] and run.component == "run"
+    assert history.read_blob(pkg, report.files[0].after_blob) == pkg.path("report.html").read_bytes()
+    automated = [e for e in events if e.seq >= generated.seq and e != manual]
+    assert generated.automation_id and all(e.automation_id == generated.automation_id for e in automated)
+    assert {e.actor for e in automated} == {"automation", "agent", "model"}
+    assert history.detect_external_edits(pkg) is None
 
 
 @pytest.mark.parametrize("outputs_changed", [False, True])

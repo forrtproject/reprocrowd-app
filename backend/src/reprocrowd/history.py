@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
@@ -12,6 +13,7 @@ from weakref import WeakValueDictionary
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 from typing import Sequence
 
@@ -71,6 +73,12 @@ def _tracked(rel: str) -> bool:
 def _component(rel: str) -> HistoryComponent:
     if rel.split("/")[0] in _PRIVATE or rel == "inputs.json":
         return "inputs"
+    if rel.startswith(("outputs/", "evidence/")):
+        return "run"
+    if rel in {"interpretation.json", "descriptive.json"}:
+        return "assessment"
+    if rel.startswith("metadata/"):
+        return "package"
     if rel in _CURATION:
         return "extraction"
     if rel in {"outputs/results.json", "comparison.json", "verdict.json"}:
@@ -305,7 +313,7 @@ class Guard:
         with history_lock(pkg.root):
             self.expected = self._snapshot(pkg)
             self.log = hashlib.sha256()
-            if LOG in self.expected:
+            if self.expected.get(LOG, "").startswith("sha256:"):
                 with _open(pkg, LOG) as stream:
                     for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                         self.log.update(chunk)
@@ -352,3 +360,74 @@ def _next_seq(pkg: Package) -> int:
     except FileNotFoundError:
         pass
     return 1
+
+
+def _best_effort(func):
+    """History is ancillary. A broken or read-only log must not undo a successful operation."""
+    @wraps(func)
+    def attempt(pkg, *args, **kwargs):
+        try:
+            return func(pkg, *args, **kwargs)
+        except Exception:
+            logging.getLogger(__name__).warning("Could not update local history of %s", pkg.id, exc_info=True)
+    return attempt
+
+
+@_best_effort
+def note(pkg: Package, action: str, component: HistoryComponent, **kwargs):
+    record_event(pkg, action=action, component=component, update_tracked=False, **kwargs)
+
+
+@_best_effort
+def local_saved(pkg: Package, rel: str):
+    """Working files that are deliberately absent from the manifest."""
+    with history_lock(pkg.root):
+        change = _disk_change(pkg, rel, (_state(pkg) or {}).get(rel))
+        if change:
+            record_event(pkg, action=Path(rel).stem + "_updated", component=_component(rel), files=[change])
+
+
+def _registered_change(pkg, rel, old, new):
+    # Reuse the manifest hashes, including for large inputs and files that have just been deleted.
+    before, after = getattr(old, "hash", None), getattr(new, "hash", None)
+    change = FileChange(path=rel, before_sha256=before, after_sha256=after)
+    if _tracked(rel):
+        if before and read_blob(pkg, before) is not None:
+            change.before_blob = before
+        if new and new.bytes <= MAX_BLOB_BYTES:
+            with _open(pkg, rel) as stream:
+                data = stream.read(MAX_BLOB_BYTES + 1)
+            if len(data) <= MAX_BLOB_BYTES and _digest(data) == after:
+                change.after_blob = store_blob(pkg, data)
+    return change
+
+
+@_best_effort
+def manifest_saved(pkg: Package, previous: dict | None, manifest):
+    """One event per committed package edit. Avoid scanning unrelated files during concurrent work."""
+    old = previous or {}
+    new = {r.path: r for r in manifest.resources}
+    changed = [p for p in sorted(old.keys() | new.keys()) if not p.startswith("schemas/") and old.get(p) != new.get(p)]
+    with history_lock(pkg.root):
+        state = _state(pkg) or {}
+        dp = _disk_change(pkg, "datapackage.json", state.get("datapackage.json"))
+        if not changed and not dp:
+            return
+        files = [_registered_change(pkg, p, old.get(p), new.get(p)) for p in changed]
+        if dp:
+            files.append(dp)
+        if previous is None:
+            return record_event(pkg, action="package_created", component="package", files=files, actor="app")
+        # Prefer the actual product over incidental files saved in the same edit.
+        primary = next((p for p in ("report.html", "verdict.json", "comparison.json", "outputs/results.json")
+                        if p in changed), changed[0] if changed else "datapackage.json")
+        component = _component(primary)
+        action = {"report.html": "report_generated", "verdict.json": "verdict_generated",
+                  "comparison.json": "comparison_generated", "outputs/results.json": "results_updated",
+                  "original_code.json": "original_code_updated", "attempts.json": "attempts_updated"}.get(primary)
+        if component == "inputs":
+            verb = "removed" if primary not in new else "added" if primary not in old else "updated"
+            action = primary.split("/")[0].removesuffix(".json") + "_" + verb
+        elif component == "extraction":
+            action = Path(primary).stem + ("_generated" if _context.get().llm_call_id else "_edited")
+        record_event(pkg, action=action or component + "_updated", component=component, files=files)

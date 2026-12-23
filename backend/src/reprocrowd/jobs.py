@@ -35,6 +35,7 @@ from .events import EventReader
 from . import childenv, locks, providers, sandbox, versions, vetted_models
 from .config import ISOLATION_ENV
 from .llm import resolve_argv
+from . import history
 from .package import Package, atomic_write, dump_json
 from .schemas.common import now
 from .schemas.jobs import Job, JobEvent, JobOwner, JobStatus, JobType
@@ -343,10 +344,17 @@ def start(pkg: Package, *, jid: str, type: JobType, argv: list[str], stdin: str,
             cleanup()
         raise failure
     _close_orphans(pkg, jid)
-    threading.Thread(target=copy_context().run, args=(_watch, pkg, job, proc, stdin, timeout_s, finish, out, err),
+    threading.Thread(target=_job_context(pkg, job).run, args=(_watch, pkg, job, proc, stdin, timeout_s, finish, out, err),
                      kwargs={"resolved_argv": resolved_argv, "proc_env": proc_env, "merge_stderr": merge_stderr,
                              "runs": max(1, runs), "between_runs": between_runs, "cleanup": cleanup, "cwd": workdir}, daemon=True).start()
     return job
+
+
+def _job_context(pkg: Package, job: Job):
+    actor = "agent" if job.type in ("codegen", "original_code_assist") else None
+    with history.actor_context(actor, job_id=job.id):
+        history.note(pkg, job.type + "_started", "run" if job.type == "run" else "code")
+        return copy_context()
 
 
 def _watch(pkg: Package, job: Job, proc: subprocess.Popen, stdin: str, timeout_s: int, finish, out, err, *,
@@ -498,6 +506,7 @@ def _settle(pkg: Package, key: str, job: Job) -> None:
     # A run (or any job) can leave the opt-in assessment in report.html out of date. Take it out once the job's work is done
     # but before its record says finished: whoever sees finished_at must find report.html already reconciled.
     report.reconcile(pkg)
+    history.note(pkg, job.type + "_finished", "run" if job.type == "run" else "code", detail=job.status)
     job.finished_at = now()
     try:
         save(pkg, job)
@@ -690,7 +699,7 @@ def start_custom(
                 _settle(pkg, key, job)
 
     initial = job.model_copy()
-    threading.Thread(target=copy_context().run, args=(watch,), daemon=True).start()
+    threading.Thread(target=_job_context(pkg, job).run, args=(watch,), daemon=True).start()
     return initial
 
 

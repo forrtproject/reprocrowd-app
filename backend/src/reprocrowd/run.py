@@ -33,6 +33,7 @@ from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
 from .llm import resolve_argv
+from . import history as local_history
 from .package import Package, atomic_write, dump_json
 from .schemas.comparison import CURRENT_POLICY, Comparison, CompareSettings, ComparisonBasis
 from .schemas.common import now
@@ -550,7 +551,8 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revisi
         pkg.path(rel).unlink(missing_ok=True)
     # Runtime caches are reported only when they reach the package (under outputs/); the rest go with the staged copy.
     pre_caches = set(_runtime_caches(pkg.root))
-    files.sync(pkg)
+    with local_history.actor_context(job_id=jid):
+        files.sync(pkg)
     before_snapshot = evidence.snapshot(pkg)
 
     request = {"template": tpl.id, "command": tpl.command, "runs": runs, "code_context": boundary.backend}
@@ -579,10 +581,10 @@ def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revisi
                               for p in clean_env.get(key, "").split(os.pathsep) if p)
             if Path(argv[0]).name.lower().startswith("python"):
                 libraries += tuple(python_runtime(argv[:1])[1])  # the interpreter's own standard library
-            # All of .reprocrowd, which holds only the libraries: with just libs/r read-only, the run could rename its writable
+            # Mount only libs, keeping history private. With just libs/r read-only, the run could rename its writable
             # parent away and leave a libs/r of its own for later runs. A mount point itself can't be renamed.
             exec_argv = _staged_boundary(boundary, pkg).wrap(
-                argv, scratch=scratch, libraries=libraries, readonly=(pkg.root / deps.FOLDER,) if libs else (),
+                argv, scratch=scratch, libraries=libraries, readonly=(pkg.root / deps.FOLDER / "libs",) if libs else (),
                 logs=tuple(pkg.path(f"jobs/{jid}/{name}.log") for name in ("stdout", "stderr")), root=stage.root)
             isolation.network_denied_by = "namespace" if boundary.backend == "linux_bwrap" else "sandbox"
         else:
@@ -786,7 +788,7 @@ def _start_parallel_runs(
     is_python = Path(argv[0]).name.lower().startswith("python")
     py_path = interpreter_first(base_env.get("PATH"), argv[0]) if is_python else None
     py_libs = tuple(python_runtime(argv[:1])[1]) if is_python else ()
-    readonly = (pkg.root / deps.FOLDER,) if libs else ()
+    readonly = (pkg.root / deps.FOLDER / "libs",) if libs else ()
 
     stage1: staging.Stage | None = None
     stage2: staging.Stage | None = None

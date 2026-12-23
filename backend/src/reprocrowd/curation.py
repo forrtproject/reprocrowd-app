@@ -25,6 +25,7 @@ from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, Scope, listing_with_ids
 from .extractions import get as get_extraction
+from . import history
 from .package import Package
 from .recipes import extract
 from .schemas.common import now
@@ -498,7 +499,10 @@ class Curation:
                 if self.spec.kind == "actions":
                     existing_actions.extend(e.base for e in entries)
                 saved_runs.append(run)
-            self._save(f)
+            with history.actor_context("model", llm_call_id=saved_runs[0].call.id):
+                self._save(f)
+                for extra in saved_runs[1:]:
+                    history.note(self.pkg, self.spec.kind + "_chunk", "extraction", llm_call_id=extra.call.id)
             return saved_runs[0]
 
     def _new_bundles(self, f, found: list[extract.Candidate], extraction: str, run_id: str) -> dict[str, TargetBundle]:

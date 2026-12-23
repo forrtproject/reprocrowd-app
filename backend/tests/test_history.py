@@ -103,3 +103,16 @@ def test_links(package, rel):
         else:
             append(package)
     assert not list(target.iterdir()) if directory else target.read_bytes() == b""
+
+
+def test_unwritable_history_does_not_block_package_edits(package, monkeypatch):
+    from reprocrowd.package import init_package
+
+    def broken(*args, **kwargs):
+        raise OSError("history storage unavailable")
+
+    monkeypatch.setattr(h, "record_event", broken)
+    init_package(package.root, "project", None)
+    with package.edit() as manifest:
+        manifest.title = "An edited title"
+    assert package.load().title == "An edited title"

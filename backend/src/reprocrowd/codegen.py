@@ -371,7 +371,8 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
     try:
         files.sync(pkg)
         if record is not None and not revise:  # after the setup that can fail; a job that then fails to start is closed below
-            attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
+            with local_history.actor_context("agent", job_id=jid):
+                attempts.record_agent_start(pkg, jid, allow_exec=allow_exec, blinding=record)
             recorded = True
         # Last, after every file the app writes for this job (blinded copies, previews, the attempt record): what changes
         # from here on outside what the agent may change, and isn't the app's own doing, is the agent's.
@@ -379,7 +380,8 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
     except BaseException:
         cleanup()
         if recorded:
-            attempts.record_agent_end(pkg, jid, "not_started")
+            with local_history.actor_context("agent", job_id=jid):
+                attempts.record_agent_end(pkg, jid, "not_started")
         raise
 
     def finish(job: Job) -> CodegenResult:
@@ -443,5 +445,6 @@ def _start(pkg: Package, profile: str | None, allow_exec: bool, instructions: st
     except BaseException:
         cleanup()
         if record is not None and not revise:
-            attempts.record_agent_end(pkg, jid, "not_started")
+            with local_history.actor_context("agent", job_id=jid):
+                attempts.record_agent_end(pkg, jid, "not_started")
         raise
