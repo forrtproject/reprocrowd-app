@@ -308,8 +308,8 @@ def _check_file(name: str, root: Path, rel: str, root_resolved: Path | None = No
     """Missing, non-regular, escaping, or unparseable files are left to validation, which says what is wrong with them."""
     root_resolved = root_resolved or root.resolve()
     # Version checks run before restore can remove links blocking a product.
-    parts = rel.split("/")
-    if unsafe_parts(parts) or not all(parts):
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if not parts or unsafe_parts(parts):
         return None
     p = root
     for part in parts[:-1]:

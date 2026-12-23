@@ -486,21 +486,29 @@ def restore_baseline(pkg: Package) -> PackageProvenance:
                                           after_sha256=target.sha256 if target else None,
                                           after_blob=target.blob if target else None))
 
-            # Drop stale spellings left in tracked_state by a case-only rename.
+            # Drop stale spellings left in tracked_state by a case-only rename or deleted post-baseline product.
             live_names = {Stage.key(p): p for p in verified}
+            stale_removed: dict[str, bytes | None] = {}
+            seen_changes = {c.path for c in changes}
             for path, digest in tracked.items():
-                live = live_names.get(Stage.key(path))
+                key = Stage.key(path)
+                live = live_names.get(key)
                 if live and live != path:
                     changes.append(FileChange(path=path, before_sha256=digest))
                     if live not in diff.modified:
-                        target = expected[Stage.key(live)]
+                        target = expected[key]
                         changes.append(FileChange(path=live, after_sha256=target.sha256, after_blob=target.blob))
+                elif live is None and key not in expected and path.casefold() != "datapackage.json" and history._tracked(path):
+                    stale_removed[path] = None
+                    if path not in seen_changes:
+                        changes.append(FileChange(path=path, before_sha256=digest))
+                        seen_changes.add(path)
 
             for path in sorted(remove):
                 _remove(pkg, path)
             for path, data in verified.items():
                 history._replace(pkg, path, data)
-            files.sync(pkg, restored=verified | dict.fromkeys(diff.added))
+            files.sync(pkg, restored=verified | stale_removed | dict.fromkeys(diff.added))
             history.record_event(pkg, action="baseline_restored", actor="person", component="package",
                                  files=changes, detail=baseline.id)
             restored = PackageProvenance(mode="pure_ai", started_at=state.started_at, baseline=baseline,

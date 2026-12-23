@@ -126,13 +126,14 @@ def sync(pkg: Package, *, restored: dict[str, bytes | None] | None = None) -> di
     report: dict[str, list[str]] = {"added": [], "updated": [], "removed": []}
     with pkg.edit() as m:
         local = _local_only(pkg)
+        local_keys = {Stage.key(p) for p in local}
         for r in list(m.resources):
             if restored is not None:
                 item = pending.pop(Stage.key(r.path), None)
                 if item is None:
                     continue
                 path, data = item
-                if data is None or path in local:
+                if data is None or Stage.key(path) in local_keys:
                     pkg.remove(m, r.name, delete_file=False)
                     report["removed"].append(r.path)
                 elif r.hash != history._digest(data) or r.path != path or r.bytes != len(data):
@@ -152,11 +153,13 @@ def sync(pkg: Package, *, restored: dict[str, bytes | None] | None = None) -> di
             elif r.hash != f"sha256:{sha256_file(p)}":
                 pkg.refresh(m, r.name)
                 report["updated"].append(r.path)
-        if restored is None and pkg.path("outputs/results.json").exists():
+        has_results = (pkg.path("outputs/results.json").exists() if restored is None
+                       else any(data is not None and Stage.key(p) == Stage.key("outputs/results.json") for p, data in restored.items()))
+        if has_results:
             # packages made by older versions may lack the copy results.json is checked against, or hold one without a newer field
             pkg.ensure_schema(m, "results-output")
         new = untracked(pkg, m) if restored is None else [
-            p for p, data in pending.values() if data is not None and p not in local
+            p for p, data in pending.values() if data is not None and Stage.key(p) not in local_keys
         ]
         for rel in new:
             kind = "output" if rel.startswith("outputs/") else "code"
