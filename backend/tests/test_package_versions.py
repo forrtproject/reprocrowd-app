@@ -133,7 +133,7 @@ def test_a_newer_job_record_is_newer_too(client, pkg):
     root = _root(client, pkg)
     (root / "jobs").mkdir(exist_ok=True)
     (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.5"}))
-    (root / "jobs" / "automation.json").write_text(json.dumps({"schema_version": "11"}))  # state: replaced, never a refusal
+    (root / "jobs" / "automation.json").write_text(json.dumps({"schema_version": "12"}))  # state: replaced, never a refusal
     v = client.get(f"/v1/packages/{pkg}").json()["version"]
     assert v["access"] == "newer" and [f["path"] for f in v["files"]] == ["jobs/job-x.json"]
 

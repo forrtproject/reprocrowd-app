@@ -863,3 +863,8 @@ button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-bl
 .prov-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
 .prov-table th, .prov-table td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
 .prov-restore { margin-top: 8px; }
+
+.recipe-files pre.log { max-height: 34vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.recipe-files details { margin: 8px 0; }
+.recipe-files { overflow-wrap: anywhere; }
+.recipe-picker select { max-width: 100%; }

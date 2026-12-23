@@ -56,11 +56,15 @@ class Recipe:
         """The answer format as the prompt shows it."""
         return json.dumps(json_schema(self.schema), indent=1)
 
+    @property
+    def adapter_source(self) -> str:
+        return _source(self.adapter)
+
     def digest(self) -> str:
         """Hash of the prompt, the answer format as sent (its wording is part of the prompt) and the adapter's source file. Code
         that every recipe's items go through afterwards, such as their validation, isn't covered."""
         parts = {"prompt": self.prompt, "schema": self.schema_text,
-                 "adapter": {"function": self.adapter.__name__, "source": _source(self.adapter)}}
+                 "adapter": {"function": self.adapter.__name__, "source": self.adapter_source}}
         return "sha256:" + hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
     def use(self, prompt: str | None = None) -> RecipeUse:

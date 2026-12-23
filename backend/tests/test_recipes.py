@@ -80,3 +80,17 @@ def test_new_codenames_avoid_every_published_one():
 def test_a_flat_answer_without_its_list_is_refused():
     with pytest.raises(ValueError, match="expected an object with a 'targets' list"):
         flat_targets.convert({"actions": []})
+
+
+def test_recipe_catalog_matches_the_active_definitions(client):
+    catalog = client.get("/v1/recipes").json()
+    assert {item["name"] for item in catalog} == set(recipes.RECIPES)
+    assert {item["name"] for item in catalog if item["default"]} == set(recipes.DEFAULTS.values())
+    for item in catalog:
+        recipe = recipes.RECIPES[item["name"]]
+        assert item["task"] == recipe.task
+        assert item["description"] == recipe.description and recipe.description.strip()
+        assert item["prompt"] == recipe.prompt
+        assert item["schema_text"] == recipe.schema_text
+        assert item["adapter_source"] == recipe.adapter_source
+        assert item["digest"] == recipe.digest()

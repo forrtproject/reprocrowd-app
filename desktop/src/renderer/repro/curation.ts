@@ -2,6 +2,7 @@
 // backend: items added by hand, plus LLM runs whose entries keep the LLM's version and store the user's changes on
 // top (restorable). Two views: Reader, the paper with each item as a card next to the passage it comes from (marking
 // sentences there leads to new items), and Table, manual items first, then one group per LLM run.
+import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
 import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile } from "../types";
@@ -64,7 +65,10 @@ export class CurationStep implements Step {
     this.title = kind === "targets" ? "Targets" : "Analysis plan";
   }
 
+  private recipes: Recipe[] = [];
+
   async load() {
+    this.recipes = await loadRecipes();
     const [, inputs, targets] = await Promise.all([
       this.refresh(),
       this.kind === "actions" ? pkg.get<Resource[]>("/inputs") : Promise.resolve([]),
@@ -979,6 +983,7 @@ export class CurationStep implements Step {
       <div class="grid2"><section class="picker"></section>
       <section>
         <p class="hint">${isT ? "The LLM reads the marked part of the text source (nothing marked: the whole document) and returns one target per reported result, with references to the sentences, tables and figures it comes from." : "The LLM turns the marked methods text (nothing marked: the whole document) into ordered analysis steps, linked to the input files of step 1 and the targets of step 2."}</p>
+        ${recipePicker(this.recipes, this.kind, "")}
         <label>LLM profile <select name="profile">${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defaultProfile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "no model")}${p.effort ? `, effort ${esc(p.effort)}` : ", no effort"}</option>`).join("")}</select></label>
         <label class="model-row" hidden>Model <select name="model"></select></label>
         <p class="hint model-notice"></p>
@@ -990,6 +995,8 @@ export class CurationStep implements Step {
       </section></div>
       <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary llm-action">Generate</button></menu></form>`);
     const form = dlg.querySelector("form")!;
+    let recipe: string | null = null;
+    bindRecipe(form, this.recipes, this.kind, (name) => recipe = name);
     const profileSel = form.querySelector<HTMLSelectElement>("[name=profile]")!;
     const modelRow = form.querySelector<HTMLElement>(".model-row")!;
     const modelSel = form.querySelector<HTMLSelectElement>("[name=model]")!;
@@ -1051,7 +1058,7 @@ export class CurationStep implements Step {
     const runRequest = () => {
       const scope = picker?.tree?.scope;
       if (!picker || !scope) return undefined;
-      return { extraction: picker.name, scope, instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(), profile: profileSel.value || undefined, model: modelSel.value ? cliModel(modelSel.value) : undefined };
+      return { extraction: picker.name, scope, recipe, instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(), profile: profileSel.value || undefined, model: modelSel.value ? cliModel(modelSel.value) : undefined };
     };
     form.querySelector(".show-prompt")!.addEventListener("click", () => {
       const request = runRequest();
