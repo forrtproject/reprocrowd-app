@@ -2284,8 +2284,17 @@ def extraction_export(
 def extraction_inspect(zip_path: Path):
     """Validate and inspect a standalone Extraction ZIP offline."""
     from . import extraction_archive
+    from .errors import ApiError
 
-    out(extraction_archive.inspect(zip_path.expanduser().resolve()))
+    given = zip_path.expanduser()
+    if given.is_symlink():
+        typer.echo("error extraction_archive_invalid: extraction archive must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    try:
+        out(extraction_archive.inspect(given.resolve()))
+    except ApiError as e:
+        typer.echo(f"error {e.code}: {e.message}", err=True)
+        raise typer.Exit(1) from None
 
 
 @extraction_cli.command("import")
@@ -2298,12 +2307,49 @@ def extraction_import(
     note: str = typer.Option("", "--note", help="Optional import note"),
 ):
     """Import a standalone Extraction ZIP into a downstream package."""
-    body: dict[str, Any] = {"zip_path": str(zip_path.expanduser().resolve()), "overwrite": overwrite, "note": note}
+    given = zip_path.expanduser()
+    if given.is_symlink():
+        typer.echo("error extraction_archive_invalid: extraction archive must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    body: dict[str, Any] = {"zip_path": str(given.resolve()), "overwrite": overwrite, "note": note}
     if doi:
         body["source_doi"] = doi
     if url:
         body["source_url"] = url
-    out(call("POST", f"/packages/{pkg}/extraction:import", json=body, timeout=None))
+    out(call("POST", f"/packages/{pkg}/extraction:import", body, timeout=None))
+
+
+@extraction_cli.command("zenodo-preview")
+def extraction_zenodo_preview(
+    pkg: str,
+    note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
+):
+    """Preview a standalone Extraction deposit on Zenodo without contacting Zenodo."""
+    body: dict[str, Any] = {"note": note}
+    if community is not None:
+        body["community"] = community
+    out(call("POST", f"/packages/{pkg}/extraction-deposits:preview", body, timeout=None))
+
+
+@extraction_cli.command("zenodo-deposit")
+def extraction_zenodo_deposit(
+    pkg: str,
+    note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
+    sandbox: Optional[bool] = typer.Option(None, "--sandbox/--production", help="Use Zenodo sandbox or production"),
+    publish: bool = typer.Option(False, "--publish", help="Publish immediately (permanent DOI)"),
+    token: Optional[str] = typer.Option(None, "--token", envvar="ZENODO_TOKEN", help="Zenodo access token"),
+):
+    """Deposit a standalone Extraction archive on Zenodo (draft by default)."""
+    body: dict[str, Any] = {"note": note, "publish": publish}
+    if community is not None:
+        body["community"] = community
+    if sandbox is not None:
+        body["sandbox"] = sandbox
+    if token:
+        body["zenodo_token"] = token
+    out(call("POST", f"/packages/{pkg}/extraction-deposits", body, timeout=None))
 
 
 def main() -> None:

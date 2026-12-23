@@ -75,6 +75,7 @@ def passage_evidence(
             if fb is None:
                 raise conflict("report_stale", f"source reference {extraction} {item_id} is missing; review the references and regenerate the report")
             rows.append(PaperPassage(extraction=extraction, id=item_id, kind=fb.kind, sha256=fb.sha256, targets=sorted(set(target_ids))))
+            texts[extraction, item_id] = ""  # no local text to find in a licensed PDF; _annotate skips empty queries
             continue
         rows.append(PaperPassage(extraction=extraction, id=item_id, kind=ref_kind(item_id),
                                  sha256=digest(_payload(item)), targets=sorted(set(target_ids))))

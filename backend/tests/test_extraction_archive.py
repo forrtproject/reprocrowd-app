@@ -220,7 +220,6 @@ def test_export_refuses_when_targets_not_frozen(client, pkg):
 
 def test_passage_evidence_uses_fallback_for_missing_extraction(tmp_path):
     from reprocrowd import paper_export
-    from reprocrowd.extractions import Passages
     from reprocrowd.schemas.exports import AnalysisPlan
 
     class EmptyPassages:
@@ -232,9 +231,183 @@ def test_passage_evidence_uses_fallback_for_missing_extraction(tmp_path):
     rows, texts = paper_export.passage_evidence(EmptyPassages(), [target], AnalysisPlan(steps=[]), fallback=fb)
     assert len(rows) == 1
     assert rows[0].sha256 == "b" * 64
-    assert texts == {}
+    assert texts == {("ex-up", "sec1.p1.s1"): ""}
 
     # Without fallback, still raises report_stale.
     with pytest.raises(Exception) as exc:
         paper_export.passage_evidence(EmptyPassages(), [target], AnalysisPlan(steps=[]))
     assert getattr(exc.value, "code", None) == "report_stale"
+
+
+def test_upstream_extraction_validators():
+    from datetime import datetime, timezone
+
+    from pydantic import ValidationError
+
+    base = {
+        "imported_at": datetime(2026, 6, 1, tzinfo=timezone.utc),
+        "archive_sha256": "sha256:" + "a" * 64,
+        "manifest_sha256": "sha256:" + "b" * 64,
+        "results_schema_sha256": "sha256:" + "c" * 64,
+        "target_set_sha256": "sha256:" + "d" * 64,
+        "imported_targets": 1,
+    }
+    # Malformed DOI raises ValidationError (not ApiError).
+    with pytest.raises(ValidationError):
+        UpstreamExtraction(**base, source_doi="not-a-doi")
+    # Nonzero plan steps without analysis_plan_sha256 rejected.
+    with pytest.raises(ValidationError):
+        UpstreamExtraction(**base, analysis_plan_sha256=None, imported_plan_steps=2)
+
+
+def test_overwrite_with_targets_only_removes_stale_plan(client, pkg, tmp_path):
+    from test_zenodo import ready
+
+    ready(client, pkg)
+    src = Registry().get(pkg)
+    src_doi = src.load().reprocrowd.identifiers.get("doi") or (
+        src.load().reprocrowd.identifier.value if src.load().reprocrowd.identifier and src.load().reprocrowd.identifier.scheme == "doi" else None
+    )
+    r_plan = client.put(f"/v1/packages/{pkg}/extraction-archive", params={"include_plan": True})
+    assert r_plan.status_code == 200
+    zip_plan = src.path(r_plan.json()["path"])
+
+    dst_dir = tmp_path / "dst-overwrite"
+    dst_dir.mkdir()
+    dst = Registry().create(dst_dir, Identifier(scheme="doi", value=src_doi or "10.1234/ex"), track="recreation", pid="dst-overwrite")
+    assert client.post("/v1/packages/dst-overwrite/extraction:import", json={"zip_path": str(zip_plan)}).status_code == 200
+    assert dst.path("analysis_plan.json").is_file()
+
+    r_no_plan = client.put(f"/v1/packages/{pkg}/extraction-archive", params={"include_plan": False})
+    assert r_no_plan.status_code == 200
+    zip_no_plan = src.path(r_no_plan.json()["path"])
+    assert client.post("/v1/packages/dst-overwrite/extraction:import", json={"zip_path": str(zip_no_plan), "overwrite": True}).status_code == 200
+    assert not dst.path("analysis_plan.json").exists()
+    assert dst.load().get("analysis-plan") is None
+
+
+def test_inspect_rejects_contradictory_meta_and_oversized_zip(client, pkg, tmp_path):
+    from test_zenodo import ready
+
+    ready(client, pkg)
+    src = Registry().get(pkg)
+    r = client.put(f"/v1/packages/{pkg}/extraction-archive")
+    assert r.status_code == 200
+    good_zip = src.path(r.json()["path"])
+
+    # Rewrite ZIP with contradictory plan_step_count in extraction-package.json.
+    bad_zip = tmp_path / "bad-meta.zip"
+    with zipfile.ZipFile(good_zip) as zin:
+        members = {n: zin.read(n) for n in zin.namelist()}
+    meta = json.loads(members["extraction-package.json"])
+    meta["pdf_status"] = "pdf_unavailable" if meta["pdf_status"] == "no_licensed_pdf" else "no_licensed_pdf"
+    members["extraction-package.json"] = json.dumps(meta).encode()
+    manifest = json.loads(members["datapackage.json"])
+    import hashlib
+    for res in manifest["resources"]:
+        if res["path"] == "extraction-package.json":
+            res["bytes"] = len(members["extraction-package.json"])
+            res["hash"] = "sha256:" + hashlib.sha256(members["extraction-package.json"]).hexdigest()
+    members["datapackage.json"] = json.dumps(manifest).encode()
+    lics = json.loads(members["licenses.json"])
+    with zipfile.ZipFile(bad_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+        for n, data in members.items():
+            zout.writestr(n, data)
+    with pytest.raises(Exception) as exc:
+        extraction_archive.inspect(bad_zip)
+    assert getattr(exc.value, "code", None) == "extraction_archive_invalid"
+
+    # Oversized compressed archive rejected before inventory hashing.
+    bomb_zip = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(bomb_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+        zout.writestr("big.bin", b"\x00" * (extraction_archive.MAX_ZIP_UNCOMPRESSED + 1024))
+    with pytest.raises(Exception) as exc2:
+        extraction_archive.inspect(bomb_zip)
+    assert getattr(exc2.value, "code", None) == "extraction_archive_invalid"
+
+
+def test_ref_errors_fallback_when_local_extraction_shares_name(tmp_path):
+    from datetime import datetime, timezone
+
+    from reprocrowd.curation import Context
+    from reprocrowd.schemas.document import Document, DocumentSource, Paragraph, Section, Sentence
+    from reprocrowd.schemas.manifest import OtherMeta
+
+    pkg_dir = tmp_path / "same-name"
+    pkg_dir.mkdir()
+    p = Registry().create(pkg_dir, Identifier(scheme="doi", value="10.1234/same"), track="recreation", pid="same-name")
+    ts = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    doc = Document(
+        source=DocumentSource(method="parse", format="md", fulltexts=[]),
+        sections=[Section(id="sec1", title="Intro", level=1, paragraphs=[Paragraph(id="sec1.p1", sentences=[Sentence(id="sec1.p1.s1", text="Hi.")])])],
+    )
+    up = PaperEvidence(
+        access="closed",
+        pdf_status="no_licensed_pdf",
+        passages=[PaperPassage(extraction="ex-local", id="sec9.p1.s1", kind="sentence", sha256="a" * 64, targets=["T001"])],
+    )
+    with p.edit() as m:
+        p.write_json(m, "ex-local", "extractions/ex-local.json", doc, schema="document",
+                     meta={"kind": "extraction", "added_at": ts, "method": "parse", "fulltexts": []})
+        p.write_json(m, "upstream-paper", "evidence/upstream-paper.json", up, schema="paper-evidence",
+                     meta=OtherMeta(kind="export", added_at=ts))
+    assert Context(p).ref_errors([Ref(extraction="ex-local", id="sec9.p1.s1")]) == []
+    assert Context(p).ref_errors([Ref(extraction="ex-local", id="sec9.p9.s9")]) != []
+
+
+def test_extraction_zenodo_preview_deposit_and_cli(client, pkg, tmp_path, monkeypatch):
+    import respx
+    import httpx
+    from typer.testing import CliRunner
+
+    from reprocrowd import cli
+    from test_zenodo import ME, mock_openalex, mock_zenodo, ready
+
+    ready(client, pkg)
+    assert client.put(f"/v1/packages/{pkg}/extraction-archive").status_code == 200
+
+    with respx.mock(assert_all_called=False) as router:
+        router.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(
+            return_value=httpx.Response(200, json={"id": "https://openalex.org/W1", "title": "Target Study", "publication_year": 2026})
+        )
+        assert client.post(f"/v1/packages/{pkg}/metadata", json={}).status_code == 201
+        assert client.put(f"/v1/packages/{pkg}/paper-sharing", json={"results_permission": True, "mismatch_confirmed": True, "version": "accepted manuscript"}).status_code == 200
+        pv = client.post(f"/v1/packages/{pkg}/extraction-deposits:preview", json={"creators": ME, "note": "targets only"})
+        assert pv.status_code == 200, pv.text
+        md = pv.json()["metadata"]
+        assert md["upload_type"] == "dataset"
+        assert md["related_identifiers"][0]["relation"] == "isSupplementTo"
+
+        router.post("http://sandbox.zenodo.test/api/deposit/depositions").mock(
+            return_value=httpx.Response(201, json={"id": 42, "links": {"bucket": "http://sandbox.zenodo.test/api/files/b", "html": "http://sandbox.zenodo.test/uploads/42"}, "metadata": {"prereserve_doi": {"doi": "10.5072/zenodo.42"}}})
+        )
+        upload = router.put(url__startswith="http://sandbox.zenodo.test/api/files/b/").mock(return_value=httpx.Response(201, json={}))
+        dep = client.post(f"/v1/packages/{pkg}/extraction-deposits", json={"creators": ME, "zenodo_token": "t", "sandbox": True, "note": "draft"})
+        assert dep.status_code == 201, dep.text
+        assert dep.json()["status"] == "draft"
+        assert upload.called
+
+    # CLI inspect handles missing file cleanly (exit 1, no traceback).
+    runner = CliRunner()
+    res = runner.invoke(cli.app, ["extraction", "inspect", str(tmp_path / "missing.zip")])
+    assert res.exit_code == 1
+    assert "error extraction_archive_invalid" in res.output or "error extraction_archive_invalid" in res.stderr
+
+    # Library import_extraction enforces allowed_roots.
+    from reprocrowd.config import settings
+    from reprocrowd.errors import ApiError
+    from reprocrowd.library import Workspace
+
+    outside = tmp_path / "outside.zip"
+    outside.write_bytes(b"not a zip")
+    monkeypatch.setattr(settings(), "allowed_roots", [Registry().get(pkg).root])
+    ws = Workspace()
+    with pytest.raises(ApiError) as exc:
+        ws.package(pkg).import_extraction(outside)
+    assert exc.value.code == "path_not_allowed"
+
+    # Export route keeps pure_ai provenance.
+    from reprocrowd.api.app import KEEPS_PURE_AI
+    assert ("PUT", "/extraction-archive") in KEEPS_PURE_AI
+    assert ("POST", "/extraction-deposits:preview") in KEEPS_PURE_AI
+    assert ("POST", "/extraction-deposits") in KEEPS_PURE_AI

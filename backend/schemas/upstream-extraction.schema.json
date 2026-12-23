@@ -3,6 +3,24 @@
   "$id": "https://reprocrowd.example/schemas/upstream-extraction.schema.json",
   "title": "UpstreamExtraction (evidence/upstream-extraction.json (lineage to an imported extraction archive))",
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "analysis_plan_sha256": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "imported_plan_steps": {
+            "const": 0
+          }
+        }
+      }
+    }
+  ],
   "description": "evidence/upstream-extraction.json: recorded in a downstream package that imported an extraction archive.",
   "properties": {
     "schema_version": {

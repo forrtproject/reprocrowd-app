@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .. import identifiers
+from ..errors import ApiError
 from .common import Model, Producer
 from .exports import Paper
 
@@ -53,6 +54,11 @@ class ExtractionPackageMeta(Model):
 class UpstreamExtraction(Model):
     """evidence/upstream-extraction.json: recorded in a downstream package that imported an extraction archive."""
 
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"allOf": [
+        {"if": {"properties": {"analysis_plan_sha256": {"type": "null"}}},
+         "then": {"properties": {"imported_plan_steps": {"const": 0}}}},
+    ]})
+
     schema_version: Literal["1.0"] = "1.0"
     imported_at: datetime
     source_doi: str | None = None
@@ -72,7 +78,16 @@ class UpstreamExtraction(Model):
     def _normalize_doi(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return identifiers.doi(value)
+        try:
+            return identifiers.doi(value)
+        except ApiError as exc:  # a validation error, so readers see a ValidationError and not an HTTP problem
+            raise ValueError(exc.message) from exc
+
+    @model_validator(mode="after")
+    def _consistent_plan(self):
+        if self.analysis_plan_sha256 is None and self.imported_plan_steps:
+            raise ValueError("imported_plan_steps must be 0 when no analysis plan was imported (analysis_plan_sha256 is null)")
+        return self
 
 
 class ExtractionArchiveInfo(Model):

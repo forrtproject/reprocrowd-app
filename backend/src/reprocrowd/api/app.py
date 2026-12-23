@@ -22,7 +22,7 @@ from fastapi import APIRouter, Body, Depends, FastAPI, Header, Path, Query, Requ
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -177,6 +177,7 @@ KEEPS_PURE_AI = {
     ("PUT", "/interpretation"), ("DELETE", "/interpretation"), ("PUT", "/descriptive"), ("DELETE", "/descriptive"),
     ("PUT", "/archive"), ("POST", "/submissions"), ("POST", "/deposits"), ("POST", "/deposits/{dep}:refresh"),
     ("POST", "/deposits/{dep}:publish"), ("POST", "/deposits/{dep}:discard"), ("POST", "/pilots"),
+    ("PUT", "/extraction-archive"), ("POST", "/extraction-deposits:preview"), ("POST", "/extraction-deposits"),
 }
 
 
@@ -1714,7 +1715,7 @@ def get_archive(pkg: Pkg):
          summary="Export a standalone Extraction package ZIP",
          description="Builds archive/<stem>-extraction.zip with frozen targets, optional analysis plan, passage fingerprints, "
                      "redacted edit provenance, RO-Crate 1.1 metadata, and licenses — without requiring a run or report.",
-         responses=errors("targets_not_frozen", "extraction_replaced", "verbatim_overlap", "paper_scan_failed",
+         responses=errors("job_running", "targets_not_frozen", "extraction_replaced", "verbatim_overlap", "paper_scan_failed",
                           "archive_inventory_mismatch", "ro_crate_invalid"))
 def put_extraction_archive(pkg: Pkg, include_plan: bool = Query(True, description="Include analysis_plan.json if present")):
     return extraction_archive.export(pkg, include_plan=include_plan)
@@ -1736,7 +1737,7 @@ def get_extraction_archive(pkg: Pkg):
     return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
 
 
-class ExtractionImportBody(BaseModel):
+class ExtractionImportBody(M.Req):
     zip_path: str
     source_doi: str | None = None
     source_url: str | None = None
@@ -1749,19 +1750,15 @@ class ExtractionImportBody(BaseModel):
           description="Validates an extraction ZIP offline (inventory, RO-Crate, size bounds, symlinks, target_set_sha256), "
                       "writes targets/plan, stores quote-stripped passage fingerprints locally at evidence/upstream-paper.json, "
                       "and records upstream lineage in evidence/upstream-extraction.json.",
-          responses=errors("request_invalid", "extraction_archive_invalid", "path_not_allowed", "paper_doi_mismatch", "targets_exist", "job_running"))
+          responses=errors("request_invalid", "invalid_identifier", "extraction_archive_invalid", "path_not_allowed", "paper_doi_mismatch",
+                           "targets_exist", "job_running"))
 def import_extraction(
     pkg: Pkg,
     body: ExtractionImportBody,
 ):
     if not body.zip_path.strip():
         raise ApiError(422, "request_invalid", "zip_path is required")
-    raw_fs = FsPath(body.zip_path).expanduser()
-    if raw_fs.is_symlink():
-        raise ApiError(422, "extraction_archive_invalid", "extraction archive must be a regular file (not a symlink)")
-    zip_path = raw_fs.resolve()
-    if not settings().path_allowed(zip_path):
-        raise ApiError(403, "path_not_allowed", f"{zip_path} is outside the configured allowed_roots")
+    zip_path = extraction_archive.resolve_import_path(body.zip_path)
     try:
         return extraction_archive.import_into(
             pkg,
@@ -1872,6 +1869,31 @@ def create_deposit(pkg: Pkg, response: Response, body: M.DepositCreate = Body(de
                       community=body.community, publish=body.publish)
     created(response, f"/v1/packages/{pkg.id}/deposits/{d.id}")
     return d
+
+
+EXTRACTION_DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "invalid_identifier", "extraction_archive_missing",
+                                    "extraction_archive_invalid", "archive_stale", "openalex_record_missing", "paper_scan_failed", "verbatim_overlap")
+
+
+@api.post("/packages/{pkg}/extraction-deposits:preview", tags=["zenodo"], response_model=M.ExtractionDepositPreview,
+          summary="Show what a standalone extraction deposit would send",
+          description="The Zenodo metadata (related to the paper with `isSupplementTo`) and the files of the extraction ZIP "
+                      "(`PUT …/extraction-archive`), without contacting Zenodo.",
+          responses=errors(*EXTRACTION_DEPOSIT_PRECONDITIONS))
+def preview_extraction_deposit(pkg: Pkg, body: M.ExtractionDepositOptions = Body(default_factory=M.ExtractionDepositOptions)):
+    return zenodo.preview_extraction(pkg, body.note, body.creators, body.community)
+
+
+@api.post("/packages/{pkg}/extraction-deposits", tags=["zenodo"], status_code=201, response_model=M.ExtractionDeposit,
+          summary="Deposit the standalone extraction package on Zenodo",
+          description="Creates a Zenodo draft (upload type dataset, CC0) with a snapshot of the checked extraction ZIP and reserves a DOI. "
+                      "With `publish: true` it is published at once. The deposit is returned, not recorded in the package.",
+          responses=errors(*EXTRACTION_DEPOSIT_PRECONDITIONS, "duplicate_submission", "zenodo_token_missing", "zenodo_token_invalid",
+                           "zenodo_creators_missing", "submitter_orcid_missing", "orcid_invalid", "zenodo_rejected", "zenodo_unreachable",
+                           "zenodo_error"))
+def create_extraction_deposit(pkg: Pkg, body: M.ExtractionDepositCreate = Body(default_factory=M.ExtractionDepositCreate)):
+    return zenodo.create_extraction(pkg, token=_tok(body), sandbox=body.sandbox, note=body.note, creators=body.creators,
+                                    community=body.community, publish=body.publish)
 
 
 @api.get("/packages/{pkg}/deposits/{dep}", tags=["zenodo"], response_model=ZenodoDeposit, summary="A deposit, as recorded",

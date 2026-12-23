@@ -780,9 +780,10 @@ class PackageHandle:
         note: str = "",
     ):
         """Import a validated standalone Extraction ZIP and record upstream lineage."""
+        resolved = extraction_archive.resolve_import_path(zip_path)
         return extraction_archive.import_into(
             self._pkg,
-            Path(zip_path),
+            resolved,
             source_doi=source_doi,
             source_url=source_url,
             overwrite=overwrite,

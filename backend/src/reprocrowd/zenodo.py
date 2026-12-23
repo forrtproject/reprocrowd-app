@@ -605,6 +605,132 @@ def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: li
 _creating: set[tuple[str, str]] = set()
 
 
+def _extraction_context(pkg: Package, *, local_only: bool = False) -> tuple[Path, dict[str, Any], Any, dict[str, Any] | None, list[str]]:
+    """Validate the standalone extraction archive and resolve its bibliographic context."""
+    from . import extraction_archive, openalex
+    from .schemas.common import Identifier
+    from .schemas.extraction_package import ExtractionPackageMeta
+
+    path = extraction_archive.archive_path(pkg)
+    summary = extraction_archive.inspect(path)
+    meta = ExtractionPackageMeta.model_validate(summary["meta"])
+    with zipfile.ZipFile(path) as z:
+        members = sorted(z.namelist())
+    m = pkg.load()
+    doi = m.reprocrowd.identifiers.get("doi") or (
+        m.reprocrowd.identifier.value if m.reprocrowd.identifier and m.reprocrowd.identifier.scheme == "doi" else None
+    ) or meta.paper.doi or meta.paper.identifiers.get("doi")
+    paper_work: dict[str, Any] | None = None
+    if not local_only and doi:
+        try:
+            paper_work = openalex.fetch_work(Identifier(scheme="doi", value=identifiers.doi(doi)))
+        except ApiError:
+            paper_work = None
+    elif not local_only and not doi and m.reprocrowd.paper_sharing and m.reprocrowd.paper_sharing.source:
+        paper_work = paper_sharing.source_work(m.reprocrowd.paper_sharing.source)
+    return path, summary, meta, paper_work, members
+
+
+def preview_extraction(pkg: Package, note: str, creators: list[ZenodoCreator] | None, community: str | None) -> dict[str, Any]:
+    """Preview what a standalone Extraction archive deposit would send to Zenodo."""
+    sharing = paper_sharing.require(pkg, "zenodo")
+    path, summary, meta, paper_work, members = _extraction_context(pkg, local_only=False)
+    if note:
+        paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
+    try:
+        cr = _creators(creators)
+    except ApiError:
+        cr = [ZenodoCreator(name="(you)")]
+    try:
+        sub, problem = submitter(cr).model_dump(), None
+    except ApiError as e:
+        sub, problem = None, e.message
+    md = extraction_metadata(meta, paper_work, cr, note, community if community is not None else settings().zenodo_community or None)
+    if sharing is not None:
+        md["description"] = md["description"] + "\n" + sharing_html(sharing)
+    return {
+        "metadata": md,
+        "submitter": sub,
+        "submitter_problem": problem,
+        "file": path.name,
+        "archive_sha256": summary["archive_sha256"],
+        "files": members,
+    }
+
+
+def create_extraction(
+    pkg: Package,
+    *,
+    token: str | None,
+    sandbox: bool | None,
+    note: str,
+    creators: list[ZenodoCreator] | None,
+    community: str | None,
+    publish: bool,
+) -> dict[str, Any]:
+    """Deposit the standalone Extraction ZIP to Zenodo (draft by default; cleans up empty draft on upload failure)."""
+    url, sb = server(sandbox)
+    paper_sharing.require(pkg, "zenodo")
+    tok = _token(token)
+    creators = _creators(creators)
+    if publish:
+        submitter(creators)
+    community = community if community is not None else settings().zenodo_community or None
+    with tempfile.TemporaryDirectory() as tmp:
+        with pkg.locked():
+            sharing = paper_sharing.require(pkg, "zenodo")
+            path, summary, meta, paper_work, _ = _extraction_context(pkg, local_only=False)
+            if note:
+                paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
+            md = extraction_metadata(meta, paper_work, creators, note, community)
+            if sharing is not None:
+                md["description"] = md["description"] + "\n" + sharing_html(sharing)
+            snap = Path(shutil.copy2(path, Path(tmp) / path.name))
+            sha = "sha256:" + sha256_file(snap)
+        r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
+        dep = _body(r)
+        try:
+            bucket = (dep.get("links") or {}).get("bucket")
+            if not bucket:
+                raise ApiError(502, "zenodo_error", "Zenodo's answer has no file bucket for the new deposit")
+            with snap.open("rb") as f:
+                _request("PUT", f"{bucket}/{snap.name}", tok, content=f, headers={"Content-Type": "application/octet-stream"}, timeout=3600)
+        except ApiError:
+            try:
+                _request("DELETE", f"{url}/api/deposit/depositions/{dep['id']}", tok, timeout=15)
+            except ApiError:
+                pass
+            raise
+        sub: Submitter | None = None
+        published_at: str | None = None
+        status = "draft"
+        if publish:
+            sub = submitter(creators)
+            r_pub = _request("POST", f"{url}/api/deposit/depositions/{dep['id']}/actions/publish", tok, timeout=120)
+            dep = {**_body(r_pub), "submitted": True}
+            status = "published"
+            published_at = now()
+        page, doi = _links(url, dep)
+        return {
+            "server": url,
+            "sandbox": sb,
+            "deposition_id": int(dep["id"]),
+            "status": status,
+            "title": md["title"],
+            "doi": doi,
+            "url": page,
+            "file": snap.name,
+            "sha256": sha,
+            "target_set_sha256": meta.target_set_sha256,
+            "creators": [c.model_dump() for c in creators],
+            "community": community,
+            "note": note,
+            "created_at": now(),
+            "published_at": published_at,
+            "submitter": sub.model_dump() if sub else None,
+        }
+
+
 def _upload(pkg: Package, url: str, sb: bool, tok: str, md: dict, zip_path: Path, archive_sha: str, ex: list[str], left_out: list,
             community: str | None, creators: list[ZenodoCreator], note: str, publish: bool,
             sharing: PaperSharing | None = None) -> ZenodoDeposit:

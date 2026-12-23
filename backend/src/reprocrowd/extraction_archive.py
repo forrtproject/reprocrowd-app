@@ -24,6 +24,7 @@ from . import (
     writer,
     zip_inventory,
 )
+from .config import settings
 from .errors import ApiError, conflict, invalid
 from .package import MANIFEST, Package, dump_json, sha256_file, slug
 from .schemas import json_schema_text, schema_path
@@ -59,6 +60,18 @@ def archive_path(pkg: Package) -> Path:
     return path
 
 
+def resolve_import_path(raw: str | os.PathLike[str]) -> Path:
+    """The extraction ZIP a caller named, resolved: never a symlink (checked before resolving it), and inside the
+    configured ``allowed_roots`` of the configuration in force."""
+    given = Path(raw).expanduser()
+    if given.is_symlink():
+        raise invalid("extraction_archive_invalid", "extraction archive must be a regular file (not a symlink)")
+    path = given.resolve()
+    if not settings().path_allowed(path):
+        raise ApiError(403, "path_not_allowed", f"{path} is outside the configured allowed_roots")
+    return path
+
+
 def _load_fallback_passages(pkg: Package) -> dict[tuple[str, str], PaperPassage]:
     path = pkg.path(UPSTREAM_PAPER_FILE)
     if not path.is_file():
@@ -76,6 +89,7 @@ def export(pkg: Package, *, include_plan: bool = True) -> ExtractionArchiveInfo:
     from .extractions import Passages
 
     with pkg.locked():
+        jobs.ensure_idle(pkg)
         extractions.refuse_replaced_extractions(pkg)
         m = pkg.load()
         frozen = curation.load_frozen(pkg)
@@ -223,17 +237,35 @@ def export(pkg: Package, *, include_plan: bool = True) -> ExtractionArchiveInfo:
         )
 
 
+_CHUNK = 1 << 20
+
+
 def _check_safe_zip_members(z: zipfile.ZipFile) -> None:
-    total = 0
+    """Member paths, symlinks and unpacked size, before anything reads a whole member. The sizes the headers declare are
+    checked first; then every member is streamed in bounded chunks and its actual bytes are counted, so a header that
+    understates a member's size can't get past ``MAX_ZIP_UNCOMPRESSED`` either."""
+    declared = 0
     for info in z.infolist():
         if info.filename.startswith("/") or "\\" in info.filename or unsafe_parts(info.filename.split("/")):
             raise invalid("extraction_archive_invalid", f"unsafe archive member path: {info.filename!r}")
         mode = info.external_attr >> 16
         if stat.S_ISLNK(mode):
             raise invalid("extraction_archive_invalid", f"archive contains symlink member: {info.filename!r}")
-        total += info.file_size
-        if total > MAX_ZIP_UNCOMPRESSED:
+        declared += info.file_size
+        if declared > MAX_ZIP_UNCOMPRESSED:
             raise invalid("extraction_archive_invalid", "extraction archive exceeds maximum unpacked size")
+    actual = 0
+    for info in z.infolist():
+        if info.is_dir():
+            continue
+        member = 0
+        with z.open(info) as f:
+            while chunk := f.read(_CHUNK):
+                member += len(chunk)
+                actual += len(chunk)
+                if member > info.file_size or actual > MAX_ZIP_UNCOMPRESSED:
+                    raise invalid("extraction_archive_invalid", f"{info.filename} unpacks to more than its header declares "
+                                                                "or exceeds the maximum unpacked size")
 
 
 def _read_bounded(z: zipfile.ZipFile, name: str, limit: int = MAX_JSON_MEMBER) -> bytes:
@@ -247,12 +279,17 @@ def _read_bounded(z: zipfile.ZipFile, name: str, limit: int = MAX_JSON_MEMBER) -
 def _read_and_validate_zip(zip_path: Path) -> tuple[dict[str, Any], ResultsSchema, AnalysisPlan | None, PaperEvidence, bytes, bytes, bytes | None]:
     if zip_path.is_symlink() or not zip_path.is_file():
         raise invalid("extraction_archive_invalid", "extraction archive must be a regular file (not a symlink)")
+    # Bound the archive before the inventory check, which reads and hashes every member.
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            _check_safe_zip_members(z)
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        raise invalid("extraction_archive_invalid", f"could not read extraction archive: {exc}") from exc
     if problems := zip_inventory.check(zip_path):
         raise invalid("extraction_archive_invalid", "invalid extraction archive inventory: " + "; ".join(problems[:5]),
                       {"problems": problems})
     try:
         with zipfile.ZipFile(zip_path) as z:
-            _check_safe_zip_members(z)
             names = set(z.namelist())
             for req in (META_FILE, "results_schema.json", paper_export.FILE, ro_crate.FILE):
                 if req not in names:
@@ -285,6 +322,18 @@ def _read_and_validate_zip(zip_path: Path) -> tuple[dict[str, Any], ResultsSchem
         raise invalid("extraction_archive_invalid", "target_count does not match results_schema.json targets")
     if meta.has_analysis_plan != (plan is not None):
         raise invalid("extraction_archive_invalid", "has_analysis_plan disagrees with archive contents")
+    contradictions = [
+        field for field, agrees in (
+            ("paper", meta.paper == rs.paper),
+            ("plan_step_count", meta.plan_step_count == (len(plan.steps) if plan is not None else 0)),
+            ("paper_access", meta.paper_access == paper_ev.access),
+            ("pdf_status", meta.pdf_status == paper_ev.pdf_status),
+            ("annotated_passages", meta.annotated_passages == sum(p.pdf_page is not None for p in paper_ev.passages)),
+        ) if not agrees
+    ]
+    if contradictions:
+        raise invalid("extraction_archive_invalid", f"{META_FILE} disagrees with the archive's files: {', '.join(contradictions)}",
+                      {"fields": contradictions})
 
     summary = {
         "meta": meta.model_dump(mode="json"),
@@ -400,6 +449,8 @@ def import_into(
             pkg.write_json(current, "results-schema", "results_schema.json", frozen_out, schema="results-schema", meta=export_meta)
             if plan is not None:
                 pkg.write_json(current, "analysis-plan", "analysis_plan.json", plan, schema="analysis-plan", meta=export_meta)
+            elif current.get("analysis-plan") is not None:  # a targets-only extraction leaves no earlier plan behind
+                pkg.remove(current, "analysis-plan")
             pkg.write_json(current, "upstream-paper", UPSTREAM_PAPER_FILE, upstream_paper, schema="paper-evidence", meta=export_meta)
             pkg.write_json(current, "upstream-extraction", UPSTREAM_FILE, lineage, schema="upstream-extraction", meta=export_meta)
 

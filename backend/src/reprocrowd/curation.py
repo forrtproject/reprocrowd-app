@@ -100,12 +100,12 @@ class Context:
     def ref_errors(self, refs: list[Ref]) -> list[str]:
         errors = []
         for ref in refs:
-            if self.passages.doc(ref.extraction) is None:
-                if (ref.extraction, ref.id) in self.upstream_passages:
-                    continue
-                errors.append(f"refs: no extraction {ref.extraction!r}")
-            elif ref.id not in self.passages.index(ref.extraction):
-                errors.append(f"refs: {ref.id!r} is not in {ref.extraction}")
+            local = self.passages.doc(ref.extraction) is not None
+            if local and ref.id in self.passages.index(ref.extraction):
+                continue
+            if (ref.extraction, ref.id) in self.upstream_passages:  # an imported extraction's fingerprint
+                continue
+            errors.append(f"refs: {ref.id!r} is not in {ref.extraction}" if local else f"refs: no extraction {ref.extraction!r}")
         return errors
 
     @cached_property
