@@ -7,6 +7,7 @@ import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
 import { Api, bindPackage, makeApi } from "./api";
+import { quitHandler } from "./quit";
 import { get } from "./service";
 import { initUpdater, promptUpdate } from "./updater";
 import { applyTheme, loadSettings } from "./settings";
@@ -153,31 +154,23 @@ function menu() {
 
 // ---------- quitting ----------
 
-let quitting = false;
-app.on("before-quit", async (e) => {
-  if (quitting) return;
-  e.preventDefault();
-  const st = backend.status();
-  if (st.state === "running") {
-    const jobs = await get<{ package: string; job: { id: string; type: string } }[]>("/v1/jobs", undefined, 3000).catch(() => []);
-    if (jobs.length) {
-      const { response } = await dialog.showMessageBox({
-        type: "warning",
-        buttons: ["Quit anyway", "Keep running"],
-        defaultId: 1,
-        cancelId: 1,
-        title: "Jobs are running",
-        message: `${jobs.length} job${jobs.length > 1 ? "s are" : " is"} still running (${jobs.map((j) => j.job.type).join(", ")}).`,
-        detail: "Quitting stops the backend; the jobs are ended and recorded as interrupted.",
-      });
-      if (response === 1) return;
-    }
-  }
-  quitting = true;
-  docling.cancel();
-  await backend.stop().catch(() => {});
-  app.quit();
-});
+/** With jobs still running, ask first. */
+async function confirmQuit(): Promise<boolean> {
+  if (backend.status().state !== "running") return true;
+  const jobs = await get<{ package: string; job: { id: string; type: string } }[]>("/v1/jobs", undefined, 3000).catch(() => []);
+  if (!jobs.length) return true;
+  const { response } = await dialog.showMessageBox({
+    type: "warning",
+    buttons: ["Quit anyway", "Keep running"],
+    defaultId: 1,
+    cancelId: 1,
+    title: "Jobs are running",
+    message: `${jobs.length} job${jobs.length > 1 ? "s are" : " is"} still running (${jobs.map((j) => j.job.type).join(", ")}).`,
+    detail: "Quitting stops the backend; the jobs are ended and recorded as interrupted.",
+  });
+  return response === 0;
+}
+app.on("before-quit", quitHandler(confirmQuit, () => Promise.allSettled([docling.shutdown(), backend.shutdown()]), () => app.quit()));
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
