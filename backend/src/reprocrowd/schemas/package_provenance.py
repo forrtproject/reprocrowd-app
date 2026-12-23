@@ -2,10 +2,10 @@
 from datetime import datetime
 from typing import Annotated, Literal, get_args
 
-from pydantic import Field, field_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .common import Model
-from .history import HistoryEvent
+from .history import HistoryActor, HistoryComponent, HistoryEvent
 
 ProvenanceMode = Literal["pure_ai", "edited_ai", "custom"]
 ProvenanceComponent = Literal["inputs", "extraction", "code", "run", "report"]
@@ -48,7 +48,18 @@ def _component_schema(schema: dict) -> None:
     })
 
 
-class PackageProvenance(Model):
+class _CompleteComponents(Model):
+    @field_validator("components", check_fields=False)
+    @classmethod
+    def _complete_components(cls, parts):
+        if parts.keys() != set(get_args(ProvenanceComponent)):
+            raise ValueError("every provenance component is required")
+        if any(part.component != name for name, part in parts.items()):
+            raise ValueError("component must match its key")
+        return parts
+
+
+class PackageProvenance(_CompleteComponents):
     schema_version: Literal["1.0"] = "1.0"
     mode: ProvenanceMode
     started_at: datetime | None = None
@@ -58,15 +69,6 @@ class PackageProvenance(Model):
     components: dict[ProvenanceComponent, ComponentProvenance] = Field(json_schema_extra=_component_schema)
     can_restore_baseline: bool = False
     restore_blockers: list[str] = Field(default_factory=list)
-
-    @field_validator("components")
-    @classmethod
-    def _complete_components(cls, parts: dict[ProvenanceComponent, ComponentProvenance]):
-        if parts.keys() != set(get_args(ProvenanceComponent)):
-            raise ValueError("every provenance component is required")
-        if any(part.component != name for name, part in parts.items()):
-            raise ValueError("component must match its key")
-        return parts
 
 
 class BaselineDiff(Model):
@@ -80,3 +82,58 @@ class BaselineDiff(Model):
     events_since_baseline: list[HistoryEvent] = Field(default_factory=list)
     can_restore_baseline: bool = False
     restore_blockers: list[str] = Field(default_factory=list)
+
+
+class RedactedFileChange(Model):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={
+        "allOf": [
+            {"if": {"properties": {"private": {"const": True}}, "required": ["private"]},
+             "then": {"properties": {"path": {"type": "null"}}, "required": ["path"]}},
+            {"if": {"properties": {"private": {"const": False}}},
+             "then": {"properties": {"path": {"type": "string", "minLength": 1}}, "required": ["path"]}},
+        ],
+    })
+
+    path: str | None = None
+    private: bool = False
+    before_sha256: Sha256Digest | None = None
+    after_sha256: Sha256Digest | None = None
+
+    @model_validator(mode="after")
+    def _redaction_matches_path(self):
+        if self.private and self.path is not None:
+            raise ValueError("private file changes must set path to null")
+        if not self.private and not self.path:
+            raise ValueError("non-private file changes must include path")
+        return self
+
+
+class RedactedHistoryEvent(Model):
+    seq: int = Field(ge=1)
+    at: datetime
+    actor: HistoryActor
+    action: str
+    component: HistoryComponent
+    job_id: str | None = None
+    llm_call_id: str | None = None
+    automation_id: str | None = None
+    files: list[RedactedFileChange] = Field(default_factory=list)
+
+
+class ExportedComponentProvenance(Model):
+    component: ProvenanceComponent
+    status: ComponentStatus
+    edited_at: datetime | None = None
+    reasons: list[EditReason] = Field(default_factory=list)
+    changed_files: list[str] = Field(default_factory=list)
+    private_changed_count: int = Field(default=0, ge=0)
+
+
+class ExportedEditProvenance(_CompleteComponents):
+    schema_version: Literal["1.0"] = "1.0"
+    mode: ProvenanceMode
+    baseline_captured_at: datetime | None = None
+    edited_at: datetime | None = None
+    reasons: list[EditReason] = Field(default_factory=list)
+    components: dict[ProvenanceComponent, ExportedComponentProvenance] = Field(json_schema_extra=_component_schema)
+    events: list[RedactedHistoryEvent] = Field(default_factory=list)

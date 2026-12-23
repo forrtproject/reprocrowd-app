@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import stat
 import uuid
 from collections.abc import Sequence
@@ -13,11 +14,12 @@ from . import attempts, files, history, jobs, locks, scripts, staging, versions
 from .curation import Curation
 from .errors import ApiError, conflict
 from .package import MANIFEST, Package
-from .schemas.manifest import unsafe_parts
+from .schemas.manifest import Manifest, unsafe_parts
 from .schemas.common import now
 from .schemas.history import FileChange
 from .schemas.package_provenance import (
     BaselineDiff, BaselineFile, ComponentProvenance, EditReason, PackageProvenance, ProvenanceComponent, PureAiBaseline,
+    ExportedComponentProvenance, ExportedEditProvenance, RedactedFileChange, RedactedHistoryEvent,
 )
 from .staging import Stage
 
@@ -322,7 +324,7 @@ def _inspect(pkg: Package, state: PackageProvenance, *, persist: bool = True,
     return diff
 
 
-def get(pkg: Package) -> PackageProvenance:
+def get(pkg: Package, *, persist: bool = True) -> PackageProvenance:
     with pkg.locked(), locks.provenance_lock(pkg.root):
         state = _load(pkg)
         if state is None:
@@ -333,7 +335,7 @@ def get(pkg: Package) -> PackageProvenance:
                     state.components[name].status = "custom"
         # During consent resume the workflow itself changes the previous snapshot.
         elif state.baseline and not (state.mode == "pure_ai" and locks.probe(locks.automation_slot(pkg.root))):
-            _inspect(pkg, state)
+            _inspect(pkg, state, persist=persist)
         return state
 
 
@@ -519,3 +521,62 @@ def restore_baseline(pkg: Package) -> PackageProvenance:
                 restored.components[f.component].status = "pure_ai"
             _save(pkg, restored)
             return restored
+
+
+# History is user-editable. Only publish known action names and machine-generated identifiers.
+_PUBLIC_ACTION = re.compile(
+    r"package_created|changed_outside_app|baseline_(captured|restored)|automation_(started|resumed|completed|paused|failed|cancelled)"
+    r"|(run|codegen|original_code_assist|install_deps)_(started|finished)|(comparison|report|verdict)_generated"
+    r"|(targets|actions|same_results|main_claims|step_settings)_(chunk|edited|generated|updated)"
+    r"|(inputs|fulltexts?|extractions|figures)_(added|removed|updated)"
+    r"|(package|code|results|run|report|assessment|publication|original_code|attempts|extraction)_updated"
+)
+
+
+def export_redacted(pkg: Package, m: Manifest) -> ExportedEditProvenance:
+    """Project onto this ZIP's inventory. Inputs stay private even in the full copy."""
+    from .publication_archive import _LOCAL, _PAPER_KINDS
+
+    private = {p.casefold() for p in _LOCAL}
+    public = {r.path for r in m.resources if r.reprocrowd.kind not in _PAPER_KINDS | {"input"}
+              and r.path.casefold() not in private
+              and r.path.casefold().split("/")[0] not in history._PRIVATE | {".reprocrowd", "targets"}}
+    # finish() writes the generated report resource right after calling export_redacted().
+    report_res = m.get("report") or pkg.load().get("report")
+    if report_res is not None and report_res.path.casefold() not in private:
+        public.add(report_res.path)
+    state = get(pkg, persist=False)
+    parts = {}
+    for key, part in state.components.items():
+        paths = [p for p in part.changed_files if p in public]
+        parts[key] = ExportedComponentProvenance(
+            component=key, status=part.status, edited_at=part.edited_at, reasons=part.reasons,
+            changed_files=paths, private_changed_count=len(part.changed_files) - len(paths))
+    events = []
+    for e in history.read_events(pkg).events:
+        events.append(RedactedHistoryEvent(
+            seq=e.seq, at=e.at, actor=e.actor, component=e.component,
+            action=e.action if _PUBLIC_ACTION.fullmatch(e.action) else "updated",
+            job_id=e.job_id if re.fullmatch(r"job-[0-9]{8}-[0-9]{6}-[a-f0-9]{4}", e.job_id or "") else None,
+            llm_call_id=e.llm_call_id if re.fullmatch(r"(reconcile|targets|actions|interpretation|descriptive)-[0-9]{8}T[0-9]{6}-[a-f0-9]{4}", e.llm_call_id or "") else None,
+            automation_id=e.automation_id if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+]00:00)", e.automation_id or "") else None,
+            files=[RedactedFileChange(path=f.path if f.path in public else None, private=f.path not in public,
+                                      before_sha256=f.before_sha256, after_sha256=f.after_sha256) for f in e.files]))
+    return ExportedEditProvenance(
+        mode=state.mode, baseline_captured_at=state.baseline.captured_at if state.baseline else None,
+        edited_at=state.edited_at, reasons=state.reasons, components=parts, events=events)
+
+
+def for_report(pkg: Package, *, changed_settings: bool) -> PackageProvenance:
+    """Preview attribution without recording edits during a render."""
+    state = get(pkg, persist=False)
+    # Automation captures the baseline only after writing its report, including on resume.
+    if state.mode == "pure_ai":
+        for name in _products(pkg, include_inputs=True):
+            state.components[name].status = "pure_ai"
+    if state.components["report"].status == "not_run":
+        state.components["report"].status = state.mode
+    # The API and library record this intervention only after a successful write.
+    if changed_settings and state.mode != "custom":
+        _mark(state, ["report"], "changed_by_person", None)
+    return state

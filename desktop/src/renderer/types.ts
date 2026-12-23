@@ -1066,3 +1066,74 @@ export interface Paper {
     attempts?: string | null;
   }>;
 }
+
+export type ProvenanceMode = "pure_ai" | "edited_ai" | "custom";
+export type ProvenanceComponent = "inputs" | "extraction" | "code" | "run" | "report";
+export type EditReason = "changed_by_person" | "rerun_by_person" | "inputs_changed" | "changed_outside_app" | "copied_edits" | "review_requested";
+export type Sha256Digest = `sha256:${string}`;
+
+export interface ComponentProvenance {
+  component: ProvenanceComponent;
+  status: ProvenanceMode | "not_run";
+  edited_at: string | null;
+  reasons: EditReason[];
+  changed_files: string[];
+  event_ids: string[];
+}
+
+export interface PureAiBaseline {
+  id: string;
+  captured_at: string;
+  automation_id: string | null;
+  event_seq: number;
+  files: { path: string; sha256: Sha256Digest; blob: Sha256Digest; component: ProvenanceComponent }[];
+  input_hashes: Record<string, Sha256Digest>;
+}
+
+export interface PackageProvenance {
+  schema_version: "1.0";
+  mode: ProvenanceMode;
+  started_at: string | null;
+  baseline: PureAiBaseline | null;
+  edited_at: string | null;
+  reasons: EditReason[];
+  components: Record<ProvenanceComponent, ComponentProvenance>;
+  can_restore_baseline: boolean;
+  restore_blockers: string[];
+}
+
+export interface HistoryEvent {
+  schema_version: "1.0";
+  seq: number;
+  id: string;
+  at: string;
+  actor: "person" | "model" | "agent" | "automation" | "app" | "external";
+  action: string;
+  component: ProvenanceComponent | "package" | "assessment" | "publication";
+  job_id: string | null;
+  llm_call_id: string | null;
+  automation_id: string | null;
+  files: {
+    path: string;
+    before_sha256: Sha256Digest | null;
+    after_sha256: Sha256Digest | null;
+    before_blob: Sha256Digest | null;
+    after_blob: Sha256Digest | null;
+  }[];
+  detail: string | null;
+}
+
+export interface HistoryList { events: HistoryEvent[]; total: number }
+
+export interface BaselineDiff {
+  baseline_id: string;
+  captured_at: string;
+  added: string[];
+  modified: string[];
+  deleted: string[];
+  input_mismatches: string[];
+  by_component: Partial<Record<ProvenanceComponent, string[]>>;
+  events_since_baseline: HistoryEvent[];
+  can_restore_baseline: boolean;
+  restore_blockers: string[];
+}

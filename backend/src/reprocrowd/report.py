@@ -13,11 +13,12 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, main_claims, original_code, paper_export, publication_archive, repairs, same_results, step_settings, verdict, versions
+from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, main_claims, original_code, package_provenance, paper_export, publication_archive, repairs, same_results, step_settings, verdict, versions
 from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .findings import by_finding
 from . import history
+from .schemas.package_provenance import ExportedEditProvenance
 from .package import Package, atomic_write, dump_json
 from .providers import model_label
 from . import vetted_models
@@ -549,6 +550,7 @@ def refresh_html(pkg: Package) -> None:
 
 
 def render_html(pkg: Package, *, assessment: Interpretation | None = None, descriptive_check: Descriptive | None = _UNSET,
+                edits: ExportedEditProvenance | None = None,
                 paper: PaperEvidence | None = None, exported: Manifest | None = None, other: OtherTrack | None = None,
                 _verified: tuple[Comparison | None, PackageVerdict | None] | None = None,
                 _validation: ValidationReport | None = None, _code_checks: lint.CodeCheckReport | None = None) -> str:
@@ -577,7 +579,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                            verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
-                           descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
+                           descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported, edits=edits,
                            validation=_validation, code_checks=_code_checks)
         else:
             tpl = current_template(pkg)
@@ -590,7 +592,7 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
                            numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None,
-                           other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
+                           other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported, edits=edits,
                            validation=_validation, code_checks=_code_checks)
         return html
 
@@ -717,6 +719,9 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     if cmp is not None and cmp.table_cells is None:  # recorded before the comparison counted table cells
         cmp = cmp.model_copy(update={"table_cells": table_cell_counts(cmp.rows)})
     context.setdefault("other", None)
+    if context.get("edits") is None:
+        context["edits"] = (package_provenance.export_redacted(pkg, exported) if exported is not None else
+                            package_provenance.for_report(pkg, changed_settings=st != CompareSettings()))
     work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     inventory = exported if exported is not None else m
     # without the report, which can't state its own size and hash; the ZIP's list doesn't have it yet either
@@ -976,8 +981,8 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         try:
             return publication_archive.build(
                 pkg, m, targets, plan,
-                lambda paper, exported: render_html(
-                    pkg, paper=paper, exported=exported, descriptive_check=current_desc,
+                lambda paper, exported, edits: render_html(
+                    pkg, paper=paper, exported=exported, edits=edits, descriptive_check=current_desc,
                     _verified=(cmp, v), _validation=val, _code_checks=code_checks,
                 ),
                 patch=patch,
