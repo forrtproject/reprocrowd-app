@@ -329,4 +329,5 @@ def test_original_code_report_shows_workflow_provenance(client, tmp_path):
     assert r_rep.is_success, r_rep.text
     orig_html = (Path(client.get(OP).json()["path"]) / "report.html").read_text(encoding="utf-8")
     assert 'class="workflow-mode">Custom</span>' in orig_html
-    assert '<th scope="row">Report</th><td>Custom</td>' in orig_html
+    for name, expected in (("Inputs", "Not run"), ("Extraction", "Custom"), ("Code", "Custom"), ("Run", "Custom"), ("Report", "Custom")):
+        assert f'<th scope="row">{name}</th><td>{expected}</td>' in orig_html
