@@ -8,6 +8,8 @@ In `.github/workflows/test.yml`, changes in `desktop/`, `backend/src/` or `backe
 
 `.github/workflows/nightly.yml` runs the full backend suite on Ubuntu (with bubblewrap), macOS and Windows when `main` has changed since its last run, whatever that run's outcome, or whenever triggered manually.
 
+Every nightly run also audits the desktop lockfile against the npm registry, including build and packaging dependencies. The audit runs even when `main` has stayed at the same commit and fails on moderate or higher findings. It uses the lockfile without installing packages.
+
 ## Pre-merge live verification
 
 Run live checks locally before merging qualifying changes into `main`. GitHub Actions workflows stay offline (no live model calls, external credentials, or deposits in GitHub Actions).
