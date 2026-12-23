@@ -207,7 +207,8 @@ class Curation:
                     return updated
         raise not_found("target bundle", bid)
 
-    def finish_pending_action_links(self, *, profile: str | None, model: str | None, cancel: Event) -> None:
+    def finish_pending_action_links(self, *, profile: str | None, model: str | None, cancel: Event,
+                                    preflight: bool = True) -> None:
         """Complete the links of a concurrent extraction that was paused for a wording edit."""
         with self.pkg.locked():
             saved = self.load()
@@ -225,7 +226,8 @@ class Curation:
                     candidates.append(extract.Candidate({}, item))
                 recipe = self.recipe(run.call.recipe.name if run.call.recipe else None)
                 pending = extract.Extracted(recipe=recipe, call=run.call, answer=None, candidates=candidates)
-                result = link_actions_to_targets(self.pkg, source, pending, targets, profile=profile, model=model, cancel=cancel)
+                result = link_actions_to_targets(self.pkg, source, pending, targets, profile=profile, model=model,
+                                                 cancel=cancel, preflight=preflight)
                 if cancel.is_set():
                     raise conflict("llm_call_cancelled", "The action linking call was cancelled.")
                 links = {candidate.item.key: candidate.item.produces for candidate in result.candidates}
@@ -655,7 +657,8 @@ def _tokens(text: str) -> set[str]:
 
 
 def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extract.Extracted, targets: Sequence[Target],
-                            *, profile: str | None = None, model: str | None = None, cancel: Event | None = None) -> extract.Extracted:
+                            *, profile: str | None = None, model: str | None = None, cancel: Event | None = None,
+                            preflight: bool = True) -> extract.Extracted:
     """Bind target IDs to extracted actions' ``produces`` after concurrent targets+actions extraction.
 
     Fast path: if there is a single valid analysis action, assign all unassigned targets deterministically (zero LLM calls).
@@ -682,7 +685,8 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
     if not valid_indices:
         return actions_result
 
-    require_workflow_text(pkg, targets=targets, actions=valid_actions)
+    if preflight:
+        require_workflow_text(pkg, targets=targets, actions=valid_actions)
     by_id = {t.id: t for t in targets}
     already: set[str] = set()
     for idx in valid_indices:

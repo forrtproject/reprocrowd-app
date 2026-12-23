@@ -397,8 +397,6 @@ class _Pass:
                          rejected=rejected, fresh=fresh)
         if kind == "targets" and self.state.track == "original_code":
             paper_export.require_workflow_text(self.pkg, targets=items, bundles=curation.active_bundles(self.pkg, items))
-        elif kind == "actions":
-            paper_export.require_workflow_text(self.pkg, actions=items)
         return items
 
     def same_results(self, targets: list[Target], *, catch_up: bool = False) -> None:
@@ -503,8 +501,9 @@ class _Pass:
         if kind == "targets" and self.state.track != "original_code":
             self.same_results(items, catch_up=not fresh)
         if kind == "actions":
+            paper_export.require_workflow_text(self.pkg, actions=items)
             cur.finish_pending_action_links(profile=self.state.options.llm_profile, model=self.state.options.llm_model,
-                                            cancel=self.cancelled)
+                                            cancel=self.cancelled, preflight=False)
         return items
 
     def targets_and_actions_concurrent(self) -> None:

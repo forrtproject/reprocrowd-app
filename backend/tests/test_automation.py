@@ -231,9 +231,29 @@ def test_concurrent_action_is_linked_after_resolving_verbatim_pause(client, tmp_
     assert job_types(client, url) == []
     assert client.get(url + "/actions/verbatim").json()[0]["item"] == "A01"
     assert client.patch(url + "/actions/A01", json={"summary": "Compare the groups"}).is_success
+    link_calls: list[bool] = []
+    real_link = automation.curation.link_actions_to_targets
+
+    def record_link(*args, **kwargs):
+        link_calls.append(kwargs.get("preflight", True))
+        return real_link(*args, **kwargs)
+
+    action_only_scans = 0
+    scan = automation.paper_export.workflow_text_findings
+
+    def record_scan(*args, **kwargs):
+        nonlocal action_only_scans
+        if kwargs.get("actions") and not kwargs.get("targets"):
+            action_only_scans += 1
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(automation.curation, "link_actions_to_targets", record_link)
+    monkeypatch.setattr(automation.paper_export, "workflow_text_findings", record_scan)
     post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
     assert state["status"] == "completed", state
+    assert link_calls == [False]
+    assert action_only_scans == 1
     run, = runs(client, url, "actions")
     assert not run["request"].get("pending_link")
     assert {tid for entry in run["entries"] for tid in entry["base"]["produces"]} == {"T001", "T002", "T003"}

@@ -35,6 +35,7 @@ export class CurationStep implements Step {
   /** Every item as the backend applies it (LLM edits merged and normalized: printed precision, comparator), by id. */
   private effective = new Map<string, Item>();
   private verbatim: VerbatimFinding[] = [];
+  private verbatimUnavailable = false;
   /** Which of the targets' numbers report the same result (targets only). */
   private same?: SameResults;
   private sameOpen = false;
@@ -84,7 +85,7 @@ export class CurationStep implements Step {
       pkg.get<CurationFile<Item>>(P, { view: "raw" }), pkg.get<{ item: Item }[]>(P, { include_disabled: true }),
       pkg.get<VerbatimFinding[]>(`${P}/verbatim`).catch((e) => {
         showError("Checking for copied wording", e);
-        return [];
+        return undefined;
       }),
       this.kind === "targets" ? pkg.get<SameResults>("/same-results").catch((e) => void showError("Reading which numbers report the same result", e)) : undefined,
       this.kind === "targets" ? pkg.get<MainClaims>("/main-claims").catch((e) => void showError("Reading the main claims", e)) : undefined,
@@ -94,7 +95,8 @@ export class CurationStep implements Step {
     this.claims = claims ?? undefined;
     this.settings = settings ?? undefined;
     this.file = file;
-    this.verbatim = verbatim;
+    this.verbatim = verbatim ?? [];
+    this.verbatimUnavailable = verbatim === undefined;
     this.effective = new Map(items.map((x) => [x.item.id, x.item]));
   }
 
@@ -291,7 +293,7 @@ export class CurationStep implements Step {
         ${view === "reader" ? `<div class="al-legend" role="group" aria-label="Show or hide ${NOUN[this.kind]}s by kind"></div>` : ""}</div>
       <p class="hint">${isT ? "The reported results to check against the paper." : this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in step 4 and run in step 6." : "Analysis steps from the paper, linked to inputs (step 1) and targets (step 2). Load and results-writing steps are added automatically when you create the master script."}
         ${view === "reader" ? `Each ${NOUN[this.kind]} sits next to the passage it comes from. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} or let the LLM read just those. Click a card, or step through them with Prev/Next or the j and k keys, to line it up with its passage.` : "Rows from an LLM run are grouped under it."} Your changes to LLM entries are stored on top of the LLM's version and can be restored. Unticked ${NOUN[this.kind]}s are not used.</p>
-      <div data-curation-verbatim aria-live="polite">${verbatimNotice(this.verbatim)}</div>
+      <div data-curation-verbatim aria-live="polite">${verbatimNotice(this.verbatim, this.verbatimUnavailable)}</div>
       ${this.claims && (enabled || this.claims.claims.length || this.claims.removed.length) ? mainClaimsHtml(this.claims, this.claimsOpen, this.w.running.has("main-claims")) : ""}
       ${this.same ? sameResultsHtml(this.same, this.sameOpen, this.w.running.has("same-results")) : ""}
       ${this.settings ? this.settingsList() : ""}
@@ -823,7 +825,7 @@ export class CurationStep implements Step {
         await pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
         await this.refresh();
         const notice = table.closest(".card")?.querySelector("[data-curation-verbatim]");
-        if (notice) notice.innerHTML = verbatimNotice(this.verbatim);
+        if (notice) notice.innerHTML = verbatimNotice(this.verbatim, this.verbatimUnavailable);
         // Redraw only for changes that alter the row's layout; otherwise keep focus on the next field.
         if (el.dataset.act === "toggle") void this.w.refreshStates(); // the route counts the items in use
         if (el.dataset.act === "toggle" || el.dataset.f === "type") return this.w.draw();
@@ -1107,7 +1109,8 @@ export class CurationStep implements Step {
   }
 }
 
-export function verbatimNotice(findings: VerbatimFinding[]): string {
+export function verbatimNotice(findings: VerbatimFinding[], unavailable = false): string {
+  if (unavailable) return '<p class="warn-inline">The copied wording check is unavailable. See the error above for details.</p>';
   if (!findings.length) return "";
   return `<details class="warn" open><summary>Copied wording needs review</summary>
     <p>Paraphrase these fields before continuing to a step that uses them.</p>

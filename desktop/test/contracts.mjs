@@ -275,6 +275,7 @@ assert.ok(!adviceHtml({ target: 'T001', judgement: 'looks_same', differences: []
 }
 const { parseTableRows, parseOptions, shownHtml, verbatimNotice } = await load('src/renderer/repro/curation.ts');
 assert.equal(verbatimNotice([]), "");
+assert.match(verbatimNotice([], true), /copied wording check is unavailable/);
 assert.match(verbatimNotice([{item: "T001", field: "description", location: "Target T001 description", normalized_span: [0, 60]}]),
   /Copied wording needs review.*Target T001 description/s);
 const bundleNotice = verbatimNotice([{item: 'B001" onclick="bad', field: "method", location: "Bundle B001 <em>method</em>", normalized_span: [0, 60]}]);
