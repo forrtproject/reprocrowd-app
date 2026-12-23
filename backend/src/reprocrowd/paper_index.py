@@ -295,15 +295,21 @@ def build(
     """Build a deduplicated per-paper publication index across the requested sources."""
     norm_doi = identifiers.doi(doi) if doi else None
     raw_entries: list[IndexedPackage] = []
-    inferred_zip_doi: str | None = None
+    zip_dois: set[str] = set()
     if zip_paths:
         for raw in zip_paths:
             entry, zip_doi = _inspect_zip(Path(raw))
             if norm_doi and zip_doi != norm_doi:
                 continue
-            if inferred_zip_doi is None and zip_doi:
-                inferred_zip_doi = zip_doi
+            if zip_doi:
+                zip_dois.add(zip_doi)
             raw_entries.append(entry)
+        if not norm_doi and len(zip_dois) > 1:
+            raise invalid(
+                "invalid_identifier",
+                f"ZIP archives reference multiple paper DOIs ({', '.join(sorted(zip_dois))}); pass a DOI explicitly",
+            )
+    inferred_zip_doi = next(iter(zip_dois)) if not norm_doi and len(zip_dois) == 1 else None
     if include_local and norm_doi:
         raw_entries.extend(from_local(norm_doi, registry=registry))
     if include_zenodo and norm_doi:
