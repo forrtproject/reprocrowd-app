@@ -151,7 +151,10 @@ class Package:
             before = {r.path: r.model_copy(deep=True) for r in m.resources}
             yield m
             self.save(Manifest.model_validate(m.model_dump()))  # re-validate before writing
-            self.resources_changed |= before != {r.path: r for r in m.resources}
+            after = {r.path: r for r in m.resources}
+            self.resources_changed |= any(
+                not p.startswith("schemas/") and before.get(p) != after.get(p) for p in before.keys() | after.keys()
+            )
             history.manifest_saved(self, before, m)
 
     @contextmanager
