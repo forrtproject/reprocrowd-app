@@ -294,7 +294,7 @@ def test_a_record_an_agent_linked_to_a_device_is_never_read(tmp_path):
     assert (outside / "attempt.json").read_text() == "{}" and (pkg.root / "jobs/job-real/attempt.json").read_text() == "{}"
 
 
-@pytest.mark.skipif(not hasattr(__import__("os"), "link"), reason="no hard links")
+@pytest.mark.skipif(__import__("os").name == "nt", reason="symbolic links need privileges on Windows")
 def test_hardlinked_record_and_symlinked_jobs_dir_are_rejected(tmp_path):
     import os
     from reprocrowd.package import Package
