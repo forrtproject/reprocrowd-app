@@ -63,7 +63,10 @@ def archive_path(pkg: Package) -> Path:
 def resolve_import_path(raw: str | os.PathLike[str]) -> Path:
     """The extraction ZIP a caller named, resolved: never a symlink (checked before resolving it), and inside the
     configured ``allowed_roots`` of the configuration in force."""
-    given = Path(raw).expanduser()
+    try:
+        given = Path(raw).expanduser()
+    except (RuntimeError, TypeError, ValueError) as exc:
+        raise invalid("extraction_archive_invalid", f"invalid extraction archive path: {exc}") from exc
     if given.is_symlink():
         raise invalid("extraction_archive_invalid", "extraction archive must be a regular file (not a symlink)")
     path = given.resolve()
@@ -283,7 +286,9 @@ def _read_and_validate_zip(zip_path: Path) -> tuple[dict[str, Any], ResultsSchem
     try:
         with zipfile.ZipFile(zip_path) as z:
             _check_safe_zip_members(z)
-    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+    except ApiError:
+        raise
+    except Exception as exc:
         raise invalid("extraction_archive_invalid", f"could not read extraction archive: {exc}") from exc
     if problems := zip_inventory.check(zip_path):
         raise invalid("extraction_archive_invalid", "invalid extraction archive inventory: " + "; ".join(problems[:5]),

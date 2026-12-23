@@ -326,7 +326,7 @@ def test_inspect_rejects_contradictory_meta_and_oversized_zip(client, pkg, tmp_p
     assert getattr(exc2.value, "code", None) == "extraction_archive_invalid"
 
 
-def test_ref_errors_fallback_when_local_extraction_shares_name(tmp_path):
+def test_ref_errors_fallback_when_local_extraction_shares_name(client, tmp_path):
     from datetime import datetime, timezone
 
     from reprocrowd.curation import Context

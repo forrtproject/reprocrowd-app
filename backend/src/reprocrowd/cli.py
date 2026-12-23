@@ -2323,12 +2323,14 @@ def extraction_import(
 def extraction_zenodo_preview(
     pkg: str,
     note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    creator: Optional[list[str]] = _CREATOR,
+    orcid: Optional[list[str]] = _ORCID,
+    affiliation: Optional[list[str]] = _AFFIL,
     community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
 ):
     """Preview a standalone Extraction deposit on Zenodo without contacting Zenodo."""
-    body: dict[str, Any] = {"note": note}
-    if community is not None:
-        body["community"] = community
+    body = _deposit_options(note, None, False, creator, orcid, affiliation, community)
+    body.pop("exclude", None)
     out(call("POST", f"/packages/{pkg}/extraction-deposits:preview", body, timeout=None))
 
 
@@ -2336,19 +2338,17 @@ def extraction_zenodo_preview(
 def extraction_zenodo_deposit(
     pkg: str,
     note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    creator: Optional[list[str]] = _CREATOR,
+    orcid: Optional[list[str]] = _ORCID,
+    affiliation: Optional[list[str]] = _AFFIL,
     community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
     sandbox: Optional[bool] = typer.Option(None, "--sandbox/--production", help="Use Zenodo sandbox or production"),
     publish: bool = typer.Option(False, "--publish", help="Publish immediately (permanent DOI)"),
-    token: Optional[str] = typer.Option(None, "--token", envvar="ZENODO_TOKEN", help="Zenodo access token"),
 ):
     """Deposit a standalone Extraction archive on Zenodo (draft by default)."""
-    body: dict[str, Any] = {"note": note, "publish": publish}
-    if community is not None:
-        body["community"] = community
-    if sandbox is not None:
-        body["sandbox"] = sandbox
-    if token:
-        body["zenodo_token"] = token
+    opts = _deposit_options(note, None, False, creator, orcid, affiliation, community)
+    opts.pop("exclude", None)
+    body = _zauth(opts) | {"sandbox": sandbox, "publish": publish}
     out(call("POST", f"/packages/{pkg}/extraction-deposits", body, timeout=None))
 
 

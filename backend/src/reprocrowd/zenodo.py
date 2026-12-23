@@ -607,26 +607,24 @@ _creating: set[tuple[str, str]] = set()
 
 def _extraction_context(pkg: Package, *, local_only: bool = False) -> tuple[Path, dict[str, Any], Any, dict[str, Any] | None, list[str]]:
     """Validate the standalone extraction archive and resolve its bibliographic context."""
-    from . import extraction_archive, openalex
+    from . import database, extraction_archive, openalex
     from .schemas.common import Identifier
     from .schemas.extraction_package import ExtractionPackageMeta
 
+    m = pkg.load()
+    doi = database._doi(m, allow_source=True)
     path = extraction_archive.archive_path(pkg)
     summary = extraction_archive.inspect(path)
     meta = ExtractionPackageMeta.model_validate(summary["meta"])
     with zipfile.ZipFile(path) as z:
         members = sorted(z.namelist())
-    m = pkg.load()
-    doi = m.reprocrowd.identifiers.get("doi") or (
-        m.reprocrowd.identifier.value if m.reprocrowd.identifier and m.reprocrowd.identifier.scheme == "doi" else None
-    ) or meta.paper.doi or meta.paper.identifiers.get("doi")
     paper_work: dict[str, Any] | None = None
     if not local_only and doi:
         try:
             paper_work = openalex.fetch_work(Identifier(scheme="doi", value=identifiers.doi(doi)))
         except ApiError:
             paper_work = None
-    elif not local_only and not doi and m.reprocrowd.paper_sharing and m.reprocrowd.paper_sharing.source:
+    elif not local_only and doi is None and m.reprocrowd.paper_sharing and m.reprocrowd.paper_sharing.source:
         paper_work = paper_sharing.source_work(m.reprocrowd.paper_sharing.source)
     return path, summary, meta, paper_work, members
 
@@ -676,10 +674,12 @@ def create_extraction(
     if publish:
         submitter(creators)
     community = community if community is not None else settings().zenodo_community or None
+    # Fetch OpenAlex metadata before taking the package lock so a slow service never blocks the package.
+    _, _, _, paper_work, _ = _extraction_context(pkg, local_only=False)
     with tempfile.TemporaryDirectory() as tmp:
         with pkg.locked():
             sharing = paper_sharing.require(pkg, "zenodo")
-            path, summary, meta, paper_work, _ = _extraction_context(pkg, local_only=False)
+            path, summary, meta, _, _ = _extraction_context(pkg, local_only=True)
             if note:
                 paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
             md = extraction_metadata(meta, paper_work, creators, note, community)
@@ -689,6 +689,9 @@ def create_extraction(
             sha = "sha256:" + sha256_file(snap)
         r = _request("POST", f"{url}/api/deposit/depositions", tok, json={"metadata": md})
         dep = _body(r)
+        dep_id = dep.get("id")
+        if dep_id is None or not str(dep_id).isdigit():
+            raise ApiError(502, "zenodo_error", "Zenodo's answer has no valid deposition id for the new deposit")
         try:
             bucket = (dep.get("links") or {}).get("bucket")
             if not bucket:
@@ -697,7 +700,7 @@ def create_extraction(
                 _request("PUT", f"{bucket}/{snap.name}", tok, content=f, headers={"Content-Type": "application/octet-stream"}, timeout=3600)
         except ApiError:
             try:
-                _request("DELETE", f"{url}/api/deposit/depositions/{dep['id']}", tok, timeout=15)
+                _request("DELETE", f"{url}/api/deposit/depositions/{dep_id}", tok, timeout=15)
             except ApiError:
                 pass
             raise
@@ -706,7 +709,7 @@ def create_extraction(
         status = "draft"
         if publish:
             sub = submitter(creators)
-            r_pub = _request("POST", f"{url}/api/deposit/depositions/{dep['id']}/actions/publish", tok, timeout=120)
+            r_pub = _request("POST", f"{url}/api/deposit/depositions/{dep_id}/actions/publish", tok, timeout=120)
             dep = {**_body(r_pub), "submitted": True}
             status = "published"
             published_at = now()
@@ -714,7 +717,7 @@ def create_extraction(
         return {
             "server": url,
             "sandbox": sb,
-            "deposition_id": int(dep["id"]),
+            "deposition_id": int(dep_id),
             "status": status,
             "title": md["title"],
             "doi": doi,

@@ -1872,7 +1872,7 @@ def create_deposit(pkg: Pkg, response: Response, body: M.DepositCreate = Body(de
 
 
 EXTRACTION_DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "invalid_identifier", "extraction_archive_missing",
-                                    "extraction_archive_invalid", "archive_stale", "openalex_record_missing", "paper_scan_failed", "verbatim_overlap")
+                                    "extraction_archive_invalid", "paper_scan_failed", "verbatim_overlap")
 
 
 @api.post("/packages/{pkg}/extraction-deposits:preview", tags=["zenodo"], response_model=M.ExtractionDepositPreview,
@@ -1891,9 +1891,11 @@ def preview_extraction_deposit(pkg: Pkg, body: M.ExtractionDepositOptions = Body
           responses=errors(*EXTRACTION_DEPOSIT_PRECONDITIONS, "duplicate_submission", "zenodo_token_missing", "zenodo_token_invalid",
                            "zenodo_creators_missing", "submitter_orcid_missing", "orcid_invalid", "zenodo_rejected", "zenodo_unreachable",
                            "zenodo_error"))
-def create_extraction_deposit(pkg: Pkg, body: M.ExtractionDepositCreate = Body(default_factory=M.ExtractionDepositCreate)):
-    return zenodo.create_extraction(pkg, token=_tok(body), sandbox=body.sandbox, note=body.note, creators=body.creators,
-                                    community=body.community, publish=body.publish)
+def create_extraction_deposit(pkg: Pkg, response: Response, body: M.ExtractionDepositCreate = Body(default_factory=M.ExtractionDepositCreate)):
+    d = zenodo.create_extraction(pkg, token=_tok(body), sandbox=body.sandbox, note=body.note, creators=body.creators,
+                                 community=body.community, publish=body.publish)
+    response.headers["Location"] = d["url"]
+    return d
 
 
 @api.get("/packages/{pkg}/deposits/{dep}", tags=["zenodo"], response_model=ZenodoDeposit, summary="A deposit, as recorded",
