@@ -27,7 +27,15 @@ from .schemas.original_code import RepairPatchRecord
 ARCHIVE_DIR = "archive"
 EXCLUDED, WITHOUT_INPUTS = "excluded-files.json", "without-inputs"
 APPLIER_SOURCE = Path(__file__).with_name("apply_patch.py")  # shipped as is: the script that verified the patch
-_LOCAL = {"targets.json", "actions.json", "metadata/openalex.json", "interpretation.json", "evidence/run.log", "AGENT_PROMPT.md"}
+_LOCAL = {
+    "targets.json",
+    "actions.json",
+    "metadata/openalex.json",
+    "interpretation.json",
+    "evidence/run.log",
+    "evidence/upstream-paper.json",
+    "AGENT_PROMPT.md",
+}
 _PAPER_KINDS = {"fulltext", "extraction", "figure"}
 _SOURCE_COMMENT = re.compile(
     r"^([ \t]*)# Source text:\r?\n\1#   \[(?:sec\d+\.p\d+|fig\d+|tab\d+)(?:\.s\d+)?\][^\r\n]*\r?\n"
@@ -35,6 +43,7 @@ _SOURCE_COMMENT = re.compile(
 )
 _FACT_FIELDS = {
     "results_schema.json": {"expected", "printed", "paper"},
+    "extraction-package.json": {"paper"},
     "comparison.json": {"expected", "expected_text"},
     "verdict.json": {"expected", "expected_text", "reported"},
 }
@@ -138,9 +147,25 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
     """Project export bytes without rewriting the working report, code or scientific records. ``patch``: an original-code
     package's repairs (repairs/patch.json, and the script that applies it when there are any)."""
     from .extractions import Passages
+    from .schemas.paper import PaperEvidence
 
     passages = Passages(pkg)
-    rows, snippets = paper_export.passage_evidence(passages, targets, plan)
+    fallback = None
+    up_paper_path = pkg.path("evidence/upstream-paper.json")
+    if up_paper_path.is_file():
+        try:
+            up_paper = PaperEvidence.model_validate_json(up_paper_path.read_bytes())
+            fallback = {(p.extraction, p.id): p for p in up_paper.passages}
+        except (OSError, ValueError):
+            fallback = None
+    rows, snippets = paper_export.passage_evidence(passages, targets, plan, fallback=fallback)
+    upstream_meta = None
+    up_meta_path = pkg.path("evidence/upstream-extraction.json")
+    if up_meta_path.is_file():
+        try:
+            upstream_meta = json.loads(up_meta_path.read_bytes())
+        except (OSError, ValueError):
+            upstream_meta = None
     paper, pdf, pdf_meta = paper_export.publication_pdf(pkg, rows, snippets)
     check = paper_export.VerbatimCheck(pkg, passages=passages)
     exported = m.model_copy(deep=True)
@@ -253,6 +278,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
             execution=_load_execution_evidence(target, files, pkg),
             excluded=excluded,
             edit_provenance=edits,
+            upstream=upstream_meta,
             published_at=m.reprocrowd.created_at,
         )
         _check_ro_crate(check, crate)

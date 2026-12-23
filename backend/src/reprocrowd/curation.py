@@ -84,13 +84,28 @@ class Context:
         self.manifest = pkg.load()
         self.passages = Passages(pkg)
 
+    @cached_property
+    def upstream_passages(self) -> set[tuple[str, str]]:
+        path = self.pkg.path("evidence/upstream-paper.json")
+        if not path.is_file():
+            return set()
+        from .schemas.paper import PaperEvidence
+
+        try:
+            ev = PaperEvidence.model_validate_json(path.read_bytes())
+        except (OSError, ValueError):
+            return set()
+        return {(p.extraction, p.id) for p in ev.passages}
+
     def ref_errors(self, refs: list[Ref]) -> list[str]:
         errors = []
         for ref in refs:
-            if self.passages.doc(ref.extraction) is None:
-                errors.append(f"refs: no extraction {ref.extraction!r}")
-            elif ref.id not in self.passages.index(ref.extraction):
-                errors.append(f"refs: {ref.id!r} is not in {ref.extraction}")
+            local = self.passages.doc(ref.extraction) is not None
+            if local and ref.id in self.passages.index(ref.extraction):
+                continue
+            if (ref.extraction, ref.id) in self.upstream_passages:  # an imported extraction's fingerprint
+                continue
+            errors.append(f"refs: {ref.id!r} is not in {ref.extraction}" if local else f"refs: no extraction {ref.extraction!r}")
         return errors
 
     @cached_property

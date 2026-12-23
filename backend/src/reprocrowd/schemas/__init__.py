@@ -28,6 +28,7 @@ from .common import LlmCallRecord
 from .curation import ActionLlmOutput, ActionsFile, PassageSelectionLlmOutput, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
+from .extraction_package import ExtractionPackageMeta, UpstreamExtraction
 from .comparison import Comparison
 from .evidence import ExecutionEvidence
 from .badges import OtherTrack
@@ -92,6 +93,8 @@ SCHEMAS: dict[str, Schema] = {
     "action-llm-output": Schema(ActionLlmOutput, "output of the action-extraction prompt", "prompt", "1"),
     "results-schema": Schema(ResultsSchema, "results_schema.json"),
     "analysis-plan": Schema(AnalysisPlan, "analysis_plan.json"),
+    "extraction-package": Schema(ExtractionPackageMeta, "extraction-package.json (metadata in a standalone extraction archive)"),
+    "upstream-extraction": Schema(UpstreamExtraction, "evidence/upstream-extraction.json (lineage to an imported extraction archive)"),
     "inputs": Schema(InputsList, "inputs.json (written with the archive)"),
     "excluded-files": Schema(ExcludedFiles, "excluded-files.json (in the copy of the archive that leaves out the inputs)"),
     "licenses": Schema(LicenseMap, "licenses.json (written with the archive)"),

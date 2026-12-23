@@ -2267,6 +2267,91 @@ def sync(pkg: str):
     out(call("POST", f"/packages/{pkg}:sync"))
 
 
+extraction_cli = typer.Typer(help="Export, inspect, and import standalone Extraction packages.", no_args_is_help=True)
+app.add_typer(extraction_cli, name="extraction")
+
+
+@extraction_cli.command("export")
+def extraction_export(
+    pkg: str,
+    no_plan: bool = typer.Option(False, "--no-plan", help="Export targets only without analysis_plan.json"),
+):
+    """Export a standalone Extraction ZIP (no analysis run or report required)."""
+    out(call("PUT", f"/packages/{pkg}/extraction-archive", params={"include_plan": not no_plan}, timeout=None))
+
+
+@extraction_cli.command("inspect")
+def extraction_inspect(zip_path: Path):
+    """Validate and inspect a standalone Extraction ZIP offline."""
+    from . import extraction_archive
+    from .errors import ApiError
+
+    given = zip_path.expanduser()
+    if given.is_symlink():
+        typer.echo("error extraction_archive_invalid: extraction archive must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    try:
+        out(extraction_archive.inspect(given.resolve()))
+    except ApiError as e:
+        typer.echo(f"error {e.code}: {e.message}", err=True)
+        raise typer.Exit(1) from None
+
+
+@extraction_cli.command("import")
+def extraction_import(
+    pkg: str,
+    zip_path: Path,
+    doi: Optional[str] = typer.Option(None, "--doi", help="Upstream extraction package DOI"),
+    url: Optional[str] = typer.Option(None, "--url", help="Upstream extraction package URL"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets in the package"),
+    note: str = typer.Option("", "--note", help="Optional import note"),
+):
+    """Import a standalone Extraction ZIP into a downstream package."""
+    given = zip_path.expanduser()
+    if given.is_symlink():
+        typer.echo("error extraction_archive_invalid: extraction archive must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    body: dict[str, Any] = {"zip_path": str(given.resolve()), "overwrite": overwrite, "note": note}
+    if doi:
+        body["source_doi"] = doi
+    if url:
+        body["source_url"] = url
+    out(call("POST", f"/packages/{pkg}/extraction:import", body, timeout=None))
+
+
+@extraction_cli.command("zenodo-preview")
+def extraction_zenodo_preview(
+    pkg: str,
+    note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    creator: Optional[list[str]] = _CREATOR,
+    orcid: Optional[list[str]] = _ORCID,
+    affiliation: Optional[list[str]] = _AFFIL,
+    community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
+):
+    """Preview a standalone Extraction deposit on Zenodo without contacting Zenodo."""
+    body = _deposit_options(note, None, False, creator, orcid, affiliation, community)
+    body.pop("exclude", None)
+    out(call("POST", f"/packages/{pkg}/extraction-deposits:preview", body, timeout=None))
+
+
+@extraction_cli.command("zenodo-deposit")
+def extraction_zenodo_deposit(
+    pkg: str,
+    note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    creator: Optional[list[str]] = _CREATOR,
+    orcid: Optional[list[str]] = _ORCID,
+    affiliation: Optional[list[str]] = _AFFIL,
+    community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
+    sandbox: Optional[bool] = typer.Option(None, "--sandbox/--production", help="Use Zenodo sandbox or production"),
+    publish: bool = typer.Option(False, "--publish", help="Publish immediately (permanent DOI)"),
+):
+    """Deposit a standalone Extraction archive on Zenodo (draft by default)."""
+    opts = _deposit_options(note, None, False, creator, orcid, affiliation, community)
+    opts.pop("exclude", None)
+    body = _zauth(opts) | {"sandbox": sandbox, "publish": publish}
+    out(call("POST", f"/packages/{pkg}/extraction-deposits", body, timeout=None))
+
+
 def main() -> None:
     app()
 
