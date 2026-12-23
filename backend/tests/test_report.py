@@ -9,7 +9,7 @@ from lxml import html as lxml_html
 
 from test_api import problem
 from test_jobs import wait
-from test_run import REF, SCRIPT, package_with_targets
+from test_run import FIXTURES, REF, SCRIPT, package_with_targets
 
 
 def test_report_and_archive(client, pkg, tmp_path):
@@ -277,8 +277,8 @@ def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg
     assert client.put(P + "/report", json={}).status_code == 201
     custom_html = (root / "report.html").read_text(encoding="utf-8")
     assert 'class="workflow-mode">Custom</span>' in custom_html
-    for name in ("Inputs", "Extraction", "Code", "Run", "Report"):
-        assert f'<th scope="row">{name}</th>' in custom_html
+    for name, expected in (("Inputs", "Not run"), ("Extraction", "Custom"), ("Code", "Custom"), ("Run", "Custom"), ("Report", "Custom")):
+        assert f'<th scope="row">{name}</th><td>{expected}</td>' in custom_html
 
     # Simulate a pure-AI baseline, then an edit to targets (extraction only) and verify both states + redacted ZIP HTML.
     package = Registry().get(pkg)
@@ -289,7 +289,10 @@ def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg
     monkeypatch.undo()
     package_provenance.capture_baseline(package, automation_id="2026-12-23T00:00:00+00:00")
     assert client.put(P + "/report", json={}).status_code == 200
-    assert 'class="workflow-mode">Pure AI</span>' in (root / "report.html").read_text(encoding="utf-8")
+    pure_html = (root / "report.html").read_text(encoding="utf-8")
+    assert 'class="workflow-mode">Pure AI</span>' in pure_html
+    for name in ("Extraction", "Code", "Run", "Report"):
+        assert f'<th scope="row">{name}</th><td>Pure AI</td>' in pure_html
 
     assert client.patch(P + "/targets/T001", json={"description": "edited t"},
                         headers={"Content-Type": "application/merge-patch+json"}).is_success
@@ -297,6 +300,9 @@ def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg
     edited_html = (root / "report.html").read_text(encoding="utf-8")
     assert 'class="workflow-mode">Edited AI</span>' in edited_html
     assert "Edited or rerun since the AI run: Extraction." in edited_html
+    assert '<th scope="row">Extraction</th><td>Edited AI</td>' in edited_html
+    for name in ("Code", "Run", "Report"):
+        assert f'<th scope="row">{name}</th><td>Pure AI</td>' in edited_html
 
     info = client.put(P + "/archive").json()
     with zipfile.ZipFile(root / info["path"]) as z:
@@ -306,3 +312,21 @@ def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg
         prov_section = re.search(r'<div class="workflow-provenance">.*?</div>', archived_html, re.S)[0]
         for secret in ("targets.json", "actions.json", "paper.tei.xml"):
             assert secret not in prov_section
+
+
+def test_original_code_report_shows_workflow_provenance(client, tmp_path):
+    r = client.post("/v1/packages", json={"path": str(tmp_path / "orig"), "identifier": "10.5555/orig", "track": "original_code"})
+    assert r.status_code == 201, r.text
+    oid = r.json()["id"]
+    OP = f"/v1/packages/{oid}"
+    assert client.post(OP + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")}).status_code == 201
+    assert client.post(OP + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"}).status_code == 201
+    assert client.post(OP + "/targets", json={"type": "number", "description": "t", "expected": 2.31, "decimals": 2, "refs": REF}).status_code == 201
+    assert client.post(OP + "/targets:freeze").is_success
+    r_oc = client.put(OP + "/original-code", json={"source_bundle": {"source_url": "https://example.org/r"}, "author_root": "inputs", "entrypoints": []})
+    assert r_oc.is_success, r_oc.text
+    r_rep = client.put(OP + "/report", json={})
+    assert r_rep.is_success, r_rep.text
+    orig_html = (Path(client.get(OP).json()["path"]) / "report.html").read_text(encoding="utf-8")
+    assert 'class="workflow-mode">Custom</span>' in orig_html
+    assert '<th scope="row">Report</th><td>Custom</td>' in orig_html

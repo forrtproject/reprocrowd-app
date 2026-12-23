@@ -78,6 +78,50 @@
     },
     "RedactedFileChange": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "private": {
+                "const": true
+              }
+            },
+            "required": [
+              "private"
+            ]
+          },
+          "then": {
+            "properties": {
+              "path": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "private": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "path": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ],
       "properties": {
         "path": {
           "anyOf": [

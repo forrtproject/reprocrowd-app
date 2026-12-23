@@ -205,6 +205,9 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
         data = dump_json(edits.model_dump(mode="json"))  # explicit null paths for private files
         edit_path = "evidence/edit-provenance.json"
         _check_file(check, edit_path, data.decode())
+        for existing in [r for r in target.resources if r.path == edit_path and r.name != "edit-provenance"]:
+            pkg.remove(target, existing.name, delete_file=False)
+            files.pop(existing.path, None)
         store("edit-provenance", edit_path, data, meta=export_meta, schema=add_schema("edit-provenance", into=into), into=into)
         html = render(paper, target, edits)
         body = html_doc.fromstring(html).find("body")

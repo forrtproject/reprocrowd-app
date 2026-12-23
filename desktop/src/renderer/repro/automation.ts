@@ -41,7 +41,8 @@ export function provenanceHtml(
     return `<tr><th scope="row">${esc(label)}</th><td><span class="badge ${stCls}">${esc(stLabel)}</span></td><td class="small muted">${esc(detail)}</td></tr>`;
   }).join("");
   const changed = diff ? [...diff.added, ...diff.modified, ...diff.deleted, ...diff.input_mismatches] : [];
-  const canRestore = prov.can_restore_baseline && !opts.disabled && !opts.busy;
+  const restorable = diff ? diff.can_restore_baseline : prov.can_restore_baseline;
+  const canRestore = restorable && !opts.disabled && !opts.busy;
   const restoreArea = edited
     ? `<div class="prov-restore">
         ${changed.length ? `<p class="small"><b>Changes since AI run:</b> ${changed.slice(0, 6).map((f) => `<code>${esc(f)}</code>`).join(", ")}${changed.length > 6 ? ` and ${changed.length - 6} more` : ""}</p>` : ""}
@@ -125,19 +126,16 @@ export class AutomationPanel {
   }
 
   private async loadProvenance() {
-    try {
-      this.provenance = await pkg.getProvenance();
-      this.provenanceDiff = this.provenance.baseline
-        ? await pkg.getProvenanceDiff().catch((e) => {
-          if (e instanceof ApiError && e.code === "baseline_missing") return null;
-          throw e;
-        })
-        : null;
-      if (this.provenance.can_restore_baseline || this.provenance.mode !== "edited_ai") this.restoreNotice = "";
-    } catch {
-      this.provenance = null;
-      this.provenanceDiff = null;
-    }
+    const prov = await pkg.getProvenance();
+    this.provenance = prov;
+    this.provenanceDiff = prov.baseline
+      ? await pkg.getProvenanceDiff().catch((e) => {
+        if (e instanceof ApiError && e.code === "baseline_missing") return null;
+        throw e;
+      })
+      : null;
+    const restorable = this.provenanceDiff ? this.provenanceDiff.can_restore_baseline : prov.can_restore_baseline;
+    if (restorable || prov.mode !== "edited_ai") this.restoreNotice = "";
   }
 
   private async restoreBaseline() {
@@ -147,9 +145,11 @@ export class AutomationPanel {
       this.restoreNotice = "Wait for the running workflow to finish before restoring the pure AI run.";
       return this.w.draw();
     }
-    if (!p.can_restore_baseline) {
-      this.restoreNotice = p.restore_blockers.length
-        ? `Cannot restore yet: ${p.restore_blockers.join("; ")}.`
+    const restorable = this.provenanceDiff ? this.provenanceDiff.can_restore_baseline : p.can_restore_baseline;
+    const blockers = this.provenanceDiff?.restore_blockers.length ? this.provenanceDiff.restore_blockers : p.restore_blockers;
+    if (!restorable) {
+      this.restoreNotice = blockers.length
+        ? `Cannot restore yet: ${blockers.join("; ")}.`
         : "No intact pure AI baseline is available to restore.";
       return this.w.draw();
     }
@@ -174,11 +174,22 @@ export class AutomationPanel {
   async poll() {
     if (this.busy) return;
     const before = this.state;
+    const beforeProv = JSON.stringify([this.provenance, this.provenanceDiff]);
     const currentStep = this.w.step;
     const state = await pkg.get<AutomationState | null>("/automation");
     if (this.busy || this.state !== before || this.w.step !== currentStep) return;
-    if (JSON.stringify(before) === JSON.stringify(state)) return;
+    if (JSON.stringify(before) === JSON.stringify(state)) {
+      if (!state || state.status !== "running") {
+        await this.loadProvenance().catch(() => {});
+        if (!this.busy && this.state === before && this.w.step === currentStep
+            && JSON.stringify([this.provenance, this.provenanceDiff]) !== beforeProv) {
+          this.w.draw();
+        }
+      }
+      return;
+    }
     this.state = state;
+    await this.loadProvenance().catch((e) => showError("Loading workflow provenance", e));
     void this.w.refreshStates(); // the route follows the workflow's stages and jobs
     if (!state || state.status === "running") return this.w.draw();
     const place = state.status === "completed" ? "report" : state.problem?.place;

@@ -2,7 +2,7 @@
 from datetime import datetime
 from typing import Annotated, Literal, get_args
 
-from pydantic import Field, field_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .common import Model
 from .history import HistoryActor, HistoryComponent, HistoryEvent
@@ -85,10 +85,27 @@ class BaselineDiff(Model):
 
 
 class RedactedFileChange(Model):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={
+        "allOf": [
+            {"if": {"properties": {"private": {"const": True}}, "required": ["private"]},
+             "then": {"properties": {"path": {"type": "null"}}, "required": ["path"]}},
+            {"if": {"properties": {"private": {"const": False}}},
+             "then": {"properties": {"path": {"type": "string", "minLength": 1}}, "required": ["path"]}},
+        ],
+    })
+
     path: str | None = None
     private: bool = False
     before_sha256: Sha256Digest | None = None
     after_sha256: Sha256Digest | None = None
+
+    @model_validator(mode="after")
+    def _redaction_matches_path(self):
+        if self.private and self.path is not None:
+            raise ValueError("private file changes must set path to null")
+        if not self.private and not self.path:
+            raise ValueError("non-private file changes must include path")
+        return self
 
 
 class RedactedHistoryEvent(Model):

@@ -1041,15 +1041,24 @@ console.log('Activity log, problem reports and banner texts passed.');
   };
   const blocked = provenanceHtml(base, { baseline_id: 'b1', captured_at: '2026-12-23T00:00:00Z', added: [], modified: ['targets.json'], deleted: [], input_mismatches: ['inputs/data.csv'], by_component: {}, events_since_baseline: [], can_restore_baseline: false, restore_blockers: ['inputs/data.csv changed'] }, { open: true, notice: 'Cannot restore yet: inputs/data.csv changed.' });
   assert.match(blocked, /warn-badge.*Edited AI/);
+  for (const [label, status] of [['Inputs', 'Pure AI'], ['Extraction', 'Edited AI'], ['Code', 'Pure AI'], ['Run', 'Pure AI'], ['Report', 'Not run']]) {
+    assert.match(blocked, new RegExp(`<th scope="row">${label}</th><td><span class="badge[^"]*">${status}</span></td>`));
+  }
   assert.match(blocked, /id="auto-restore-baseline" aria-disabled="true"/);
   assert.doesNotMatch(blocked, /id="auto-restore-baseline" disabled/);
   assert.match(blocked, /Cannot restore yet: inputs\/data\.csv changed\./);
   assert.match(blocked, /Changes since AI run:/);
+  // diff can_restore_baseline=false overrides stale provenance can_restore_baseline=true
+  const diffBlocked = provenanceHtml({ ...base, can_restore_baseline: true, restore_blockers: [] }, { baseline_id: 'b1', captured_at: '2026-12-23T00:00:00Z', added: [], modified: [], deleted: [], input_mismatches: [], by_component: {}, events_since_baseline: [], can_restore_baseline: false, restore_blockers: ['job running'] });
+  assert.match(diffBlocked, /id="auto-restore-baseline" aria-disabled="true"/);
   const busy = provenanceHtml({ ...base, can_restore_baseline: true, restore_blockers: [] }, null, { busy: true });
   assert.match(busy, /class="spinner"/);
   assert.match(busy, /aria-busy="true"/);
   const pure = provenanceHtml({ ...base, mode: 'pure_ai', reasons: [] }, null);
   assert.match(pure, /ok-badge.*Pure AI/);
   assert.doesNotMatch(pure, /auto-restore-baseline/);
+  const custom = provenanceHtml({ ...base, mode: 'custom', reasons: [] }, null);
+  assert.match(custom, /<span class="badge ">Custom<\/span>/);
+  assert.doesNotMatch(custom, /auto-restore-baseline/);
   console.log('Provenance UI rendering and restore gating passed.');
 }

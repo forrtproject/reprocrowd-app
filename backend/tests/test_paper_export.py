@@ -316,15 +316,26 @@ def test_archive_rejects_local_report_path(client, pkg):
 def test_redacted_edit_provenance(client, pkg):
     import jsonschema
 
-    from reprocrowd import history, package_provenance, publication_archive
+    from reprocrowd import history, package_provenance
     from reprocrowd.schemas.history import FileChange
     from reprocrowd.schemas.package_provenance import ExportedEditProvenance
 
     ready_published(client, pkg)
     package = Registry().get(pkg)
-    private = sorted(publication_archive._LOCAL) + [
+    manifest = package.load()
+    registered_private = [
+        r.path for r in manifest.resources
+        if r.reprocrowd.kind in {"input", "fulltext", "extraction", "figure"}
+    ]
+    assert {r.reprocrowd.kind for r in manifest.resources if r.path in registered_private} >= {"fulltext", "extraction"}
+    private = [
+        "targets.json", "actions.json", "metadata/openalex.json", "interpretation.json",
+        "evidence/run.log", "AGENT_PROMPT.md",
+        *registered_private,
         "fulltexts/private.pdf", "extractions/private.json", "targets/figures/private.png",
-        "inputs/private.csv", "figures/private.png", "deleted.py", ".reprocrowd/history/events.jsonl"]
+        "inputs/private.csv", "figures/private.png", "deleted.py", ".reprocrowd/history/events.jsonl",
+    ]
+    private = list(dict.fromkeys(private))
     digest = history.store_blob(package, b"private blob bytes")
     event = history.record_event(package, actor="person", action=QUOTE, component="extraction",
                                  detail=TEXT, job_id="targets.json", llm_call_id=QUOTE, automation_id=TEXT,
@@ -354,4 +365,8 @@ def test_redacted_edit_provenance(client, pkg):
         with pytest.raises(ValidationError):
             ExportedEditProvenance.model_validate(json.loads(raw) | {"components": {}})
         with pytest.raises(ValidationError):
-            type(changes[0])(before_sha256=TEXT)
+            type(changes[0])(path="analysis.py", private=False, before_sha256=TEXT)
+        with pytest.raises(ValidationError):
+            type(changes[0])(path="targets.json", private=True)
+        with pytest.raises(ValidationError):
+            type(changes[0])(path=None, private=False)

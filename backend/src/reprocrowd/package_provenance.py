@@ -541,6 +541,10 @@ def export_redacted(pkg: Package, m: Manifest) -> ExportedEditProvenance:
     public = {r.path for r in m.resources if r.reprocrowd.kind not in _PAPER_KINDS | {"input"}
               and r.path.casefold() not in private
               and r.path.casefold().split("/")[0] not in history._PRIVATE | {".reprocrowd", "targets"}}
+    # finish() writes the generated report resource right after calling export_redacted().
+    report_res = m.get("report") or pkg.load().get("report")
+    if report_res is not None and report_res.path.casefold() not in private:
+        public.add(report_res.path)
     state = get(pkg, persist=False)
     parts = {}
     for key, part in state.components.items():
