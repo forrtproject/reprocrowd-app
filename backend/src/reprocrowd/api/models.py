@@ -512,6 +512,13 @@ class RunPatch(Req):
     disabled_reason: str | None = Field(default=None, max_length=500, description="why the run is left out (optional; only with disabled: true)")
 
 
+class BundleWordingPatch(Req):
+    description: str = Field(default="", min_length=1)
+    kind: str | None = Field(default=None, min_length=1)
+    measure: str | None = Field(default=None, min_length=1)
+    method: str | None = Field(default=None, min_length=1)
+
+
 def _patch_model(name: str, fields: type[BaseModel]) -> type[BaseModel]:
     """All fields of the item optional, plus ``disabled``: a JSON merge patch body."""
     defs: dict[str, Any] = {k: (Optional[f.annotation], None) for k, f in fields.model_fields.items()}

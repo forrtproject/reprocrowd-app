@@ -1,4 +1,4 @@
-"""Claims' source anchors and the licensed PDF that can accompany them."""
+"""Source anchors, licensed PDFs, and checks for reuse of paper wording."""
 from __future__ import annotations
 
 import hashlib
@@ -9,11 +9,13 @@ import re
 import shutil
 import unicodedata
 from collections import defaultdict
+from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from pydantic import BaseModel
 from pypdf import PdfWriter
 from pypdf.annotations import Highlight, Text
 from pypdf.generic import ArrayObject, FloatObject, NameObject, TextStringObject
@@ -25,8 +27,10 @@ from .extractions import Passages, item_text
 from .package import Package, sha256_file
 from .pdfium import open_pdf
 from .schemas.common import now
+from .schemas.curation import Action, ActionLlmItem, Target, TargetBundle
 from .schemas.document import Table, ref_kind
-from .schemas.manifest import CheckResult, FulltextMeta, UrlOrigin
+from .schemas.exports import AnalysisPlan, PlanStep, ResultsSchema
+from .schemas.manifest import CheckResult, FulltextMeta, Resource, UrlOrigin
 from .schemas.paper import PaperEvidence, PaperPassage, PublishedPdf
 
 FILE = "evidence/paper.json"
@@ -244,3 +248,73 @@ class VerbatimCheck:
                     continue
                 raise conflict("verbatim_overlap", f"{path} repeats a passage of the paper. {next_action}",
                                {"file": path, "normalized_span": [start, end], "words": MIN_QUOTE_WORDS})
+
+
+class VerbatimFinding(BaseModel):
+    item: str
+    field: str
+    location: str
+    normalized_span: tuple[int, int]
+
+
+def workflow_text_findings(pkg: Package, *, targets: Iterable[Target] = (),
+                           actions: Iterable[Action | ActionLlmItem | PlanStep] = (),
+                           bundles: Iterable[TargetBundle] = (), inputs: Iterable[Resource] = (),
+                           left_out: Iterable[tuple[str, str]] = ()) -> list[VerbatimFinding]:
+    """Find unverified paper wording in editable fields, separate from source passages and recorded values."""
+    fields = []
+    for t in targets:
+        fields.extend(((t.id, "description", "Target", t.description), (t.id, "note", "Target", t.note)))
+    for a in actions:
+        aid = a.key if isinstance(a, ActionLlmItem) else a.id
+        fields.extend(((aid, "summary", "Action", a.summary), (aid, "note", "Action", getattr(a, "note", None))))
+    for b in bundles:
+        fields.extend((b.id, field, "Bundle", getattr(b, field)) for field in ("description", "kind", "measure", "method"))
+    fields.extend((r.path, "note", "Input", r.reprocrowd.note) for r in inputs)
+    fields.extend((tid, "description", "Left-out target", description) for tid, description in left_out)
+    windows = [(item, field, kind, list(_windows(text))) for item, field, kind, text in fields if text]
+    candidates = {words for _, _, _, spans in windows for words, _, _ in spans}
+    if not candidates:
+        return []
+    with pkg.locked():
+        check = VerbatimCheck(pkg)
+        matches = candidates & check.windows
+        if not matches:
+            return []
+        _, _, _, licensed = publication_pdf(pkg, [], {}, candidate_windows=matches)
+    unverified = matches - licensed
+    findings = []
+    for item, field, kind, spans in windows:
+        for words, start, end in spans:
+            if words in unverified:
+                findings.append(VerbatimFinding(item=item, field=field, location=f"{kind} {item} {field}", normalized_span=(start, end)))
+                break
+    return findings
+
+
+def require_workflow_text(pkg: Package, *, targets: Iterable[Target] = (),
+                          actions: Iterable[Action | ActionLlmItem | PlanStep] = (),
+                          bundles: Iterable[TargetBundle] = (), inputs: Iterable[Resource] = (),
+                          left_out: Iterable[tuple[str, str]] = ()) -> None:
+    findings = workflow_text_findings(pkg, targets=targets, actions=actions, bundles=bundles, inputs=inputs, left_out=left_out)
+    if findings:
+        first = findings[0]
+        raise conflict("verbatim_overlap", f"{first.location} repeats a passage of the paper. Edit the wording to continue.",
+                       {"file": first.location, "normalized_span": list(first.normalized_span), "words": MIN_QUOTE_WORDS})
+
+
+def require_frozen_workflow_text(pkg: Package, *, include_report_fields: bool = False) -> None:
+    with pkg.locked():
+        try:
+            schema = ResultsSchema.model_validate(pkg.read_json("results_schema.json"))
+        except (OSError, ValueError):
+            schema = None  # the consuming step handles a missing or invalid schema
+        try:
+            plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+        except (OSError, ValueError):
+            plan = None  # the consuming step handles a missing or invalid plan
+        require_workflow_text(pkg, targets=schema.results if schema else (), actions=plan.steps if plan else (),
+                              bundles=schema.bundles if schema and include_report_fields else (),
+                              inputs=(r for r in pkg.load().by_kind("input") if r.reprocrowd.used or include_report_fields),
+                              left_out=((t.id, t.description) for t in schema.selection.left_out)
+                              if schema and schema.selection and include_report_fields else ())

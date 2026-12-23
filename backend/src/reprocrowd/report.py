@@ -374,6 +374,7 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     jobs.ensure_idle(pkg)
     other = papers.snapshot(pkg)  # before this package's lock: it takes the other package's
     with pkg.locked():  # also against a concurrent change of interpretation.json (generate, delete)
+        paper_export.require_frozen_workflow_text(pkg, include_report_fields=True)
         if pkg.load().reprocrowd.track == "original_code":
             result = _write_original_code(pkg, st, other)
         else:

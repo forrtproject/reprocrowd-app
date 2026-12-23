@@ -153,6 +153,112 @@ def test_recreation_full_run_needs_consent_and_reaches_the_report(client, tmp_pa
     assert "automation" not in {r["name"] for r in m["resources"]}  # bookkeeping, not a resource
 
 
+def test_verbatim_target_pauses_before_actions_and_resumes_after_edit(client, tmp_path):
+    url = new_package(client, tmp_path)
+    excerpt = "Under the violet lamp a patient observer recorded each group before assigning the final condition."
+    tei = tmp_path / "overlap.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace("The effect was significant, t(38) = 2.31, p = .026.", excerpt))
+    assert client.post(url + "/fulltexts", json={"path": str(tei)}).is_success
+    post(client, url, action="start", mode="review_targets")
+    assert settle(client, url)["problem"]["code"] == "targets_review"
+    assert client.patch(url + "/targets/T001", json={"description": excerpt}).is_success
+    post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert (state["status"], state["problem"]["code"], state["problem"]["place"]) == ("paused", "verbatim_overlap", "targets")
+    assert state["problem"]["data"]["file"] == "Target T001 description"
+    assert runs(client, url, "actions") == [] and job_types(client, url) == []
+    assert client.patch(url + "/targets/T001", json={"description": "Difference between groups"}).is_success
+    post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed", state
+
+
+def test_generated_target_returns_verbatim_finding_and_remains_editable(client, tmp_path, monkeypatch):
+    from reprocrowd.recipes import extract
+
+    url = new_package(client, tmp_path)
+    excerpt = "Under the violet lamp a patient observer recorded each group before assigning the final condition."
+    tei = tmp_path / "overlap.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace("The effect was significant, t(38) = 2.31, p = .026.", excerpt))
+    assert client.post(url + "/fulltexts", json={"path": str(tei)}).is_success
+    generate = extract.extract
+
+    def returned_copy(*args, **kwargs):
+        answer = generate(*args, **kwargs)
+        next(c.item for c in answer.candidates if c.item is not None).description = excerpt
+        return answer
+
+    monkeypatch.setattr(extract, "extract", returned_copy)
+    with monkeypatch.context() as broken:
+        broken.setattr(automation.paper_export, "workflow_text_findings",
+                       Mock(side_effect=conflict("paper_scan_failed", "The source could not be scanned.")))
+        failed = client.post(url + "/targets/runs", json={"extraction": "ex-scenario-jats"})
+        assert failed.status_code == 409 and failed.json()["code"] == "paper_scan_failed"
+    assert runs(client, url, "targets") == []
+    response = client.post(url + "/targets/runs", json={"extraction": "ex-scenario-jats"})
+    assert response.status_code == 201, response.text
+    found, = response.json()["verbatim_findings"]
+    assert (found["item"], found["field"]) == ("T001", "description")
+    assert client.get(url + "/targets/verbatim").json() == [found]
+    blocked = client.post(url + "/actions/runs", json={"extraction": "ex-scenario-jats"})
+    assert blocked.status_code == 409 and blocked.json()["code"] == "verbatim_overlap", blocked.text
+    assert runs(client, url, "actions") == []
+    assert client.patch(url + "/targets/T001", json={"description": "Difference between groups"}).is_success
+    assert client.get(url + "/targets/verbatim").json() == []
+
+
+def test_concurrent_action_is_linked_after_resolving_verbatim_pause(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    excerpt = "Under the violet lamp a patient observer recorded each group before assigning the final condition."
+    tei = tmp_path / "overlap.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace("The effect was significant, t(38) = 2.31, p = .026.", excerpt))
+    assert client.post(url + "/fulltexts", json={"path": str(tei)}).is_success
+    read = passages.read
+
+    def returned_copy(cur, *args, **kwargs):
+        result = read(cur, *args, **kwargs)
+        if cur.spec.kind == "actions":
+            actions = result[0].items
+            actions[0].summary = excerpt
+            for action in actions:
+                action.produces = []
+        return result
+
+    monkeypatch.setattr(passages, "read", returned_copy)
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert (state["status"], state["problem"]["code"], state["problem"]["place"]) == ("paused", "verbatim_overlap", "actions")
+    assert job_types(client, url) == []
+    assert client.get(url + "/actions/verbatim").json()[0]["item"] == "A01"
+    assert client.patch(url + "/actions/A01", json={"summary": "Compare the groups"}).is_success
+    link_calls: list[tuple[bool, bool]] = []
+    real_link = automation.curation.link_actions_to_targets
+    scans: list[tuple[bool, bool]] = []
+    scan = automation.paper_export.workflow_text_findings
+
+    def record_link(*args, **kwargs):
+        before = len(scans)
+        link_calls.append((kwargs.get("preflight", True), before > 0 and scans[-1] == (True, True)))
+        result = real_link(*args, **kwargs)
+        assert len(scans) == before  # linking does not repeat the wording scan
+        return result
+
+    def record_scan(*args, **kwargs):
+        scans.append((bool(kwargs.get("targets")), bool(kwargs.get("actions"))))
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(automation.curation, "link_actions_to_targets", record_link)
+    monkeypatch.setattr(automation.paper_export, "workflow_text_findings", record_scan)
+    post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed", state
+    assert link_calls == [(False, True)]
+    assert not any(has_actions and not has_targets for has_targets, has_actions in scans)
+    run, = runs(client, url, "actions")
+    assert not run["request"].get("pending_link")
+    assert {tid for entry in run["entries"] for tid in entry["base"]["produces"]} == {"T001", "T002", "T003"}
+
+
 def test_review_mode_stops_before_actions_and_resumes_with_edited_targets(client, tmp_path):
     url = new_package(client, tmp_path)
     post(client, url, action="start", mode="review_targets")

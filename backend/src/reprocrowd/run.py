@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal, Mapping
 
-from . import attempts, blinding, childenv, correction, deps, files, jobs, evidence, lint, original_code, recreation, sandbox, staging
+from . import attempts, blinding, childenv, correction, deps, files, jobs, evidence, lint, original_code, paper_export, recreation, sandbox, staging
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -531,11 +531,17 @@ def no_value(problems: list[dict[str, list[str]]]) -> list[str]:
 def start(pkg: Package, runs: int = 1, allow_unconfined: bool = False, *, revision_jobs: list[str] | None = None) -> Job:
     if pkg.load().reprocrowd.track == "original_code":
         return start_original_code(pkg, runs=runs, allow_unconfined=allow_unconfined)
+    with pkg.locked():
+        return _start_recreation(pkg, runs, revision_jobs)
+
+
+def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) -> Job:
     tpl = current_template(pkg)
     if tpl is None:
         raise conflict("script_missing", "create the master script first (PUT …/script)")
     jobs.ensure_idle(pkg)
     targets = frozen_targets(pkg)
+    paper_export.require_frozen_workflow_text(pkg)
     layouts = {}
     if any(t.type == "table" for t in targets):
         blinded = blinding.BlindView(pkg).blind_targets()["results"]
@@ -1279,6 +1285,8 @@ def load_plan(pkg: Package) -> AnalysisPlan | None:
 
 def comparison(pkg: Package, st: CompareSettings, reveal: Literal["comparison_revealed", "report"] = "comparison_revealed") -> Comparison:
     targets = frozen_targets(pkg)
+    if reveal == "comparison_revealed":
+        paper_export.require_frozen_workflow_text(pkg)
     track_a = pkg.load().reprocrowd.track == "original_code"
     if not pkg.path(RESULTS).exists():
         raise conflict("results_missing", f"{RESULTS} doesn't exist; run the {'authors’ code' if track_a else 'master script'} first")
