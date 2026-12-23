@@ -1,6 +1,5 @@
 // Fast checks of model scoping and the local profile settings transaction. No Electron, processes or settings writes.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { build } from 'esbuild';
 import { parse } from 'smol-toml';
 
@@ -45,12 +44,47 @@ globalThis.window = { reprocrowd: {} };
   assert.equal('select_passages' in panel.request('resume', true), false);
   assert.doesNotMatch(panel.html(), /id="auto-passages" type="checkbox" checked/);
   assert.equal('targets_recipe' in panel.request('resume', true), false);  // the pass keeps its choice
-  const offered = [...panel.html().matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(offered.length, 2);
-  for (const name of offered) assert.ok(existsSync(`../backend/src/reprocrowd/recipes/published/${name}.json`), `${name} is a published recipe`);
-  panel.targetsRecipe = offered[0];
-  assert.equal(panel.request('start', true).targets_recipe, offered[0]);
+  const target = { task: 'targets', name: 'targets/example', description: 'One <result>', default: true };
+  const action = { task: 'actions', name: 'actions/steps', description: 'Preparation', default: true };
+  let registry = [target, { ...target, name: 'targets/second', default: false }, action];
+  window.reprocrowd.call = async (method, args) => {
+    if (method === 'service' && args[0] === '/v1/recipes') return { ok: registry };
+    if (method === 'service' && args[0] === '/v1/templates') return { ok: [] };
+    assert.equal(method, 'pkg');
+    const data = { '/automation': null, '/script': { template: null }, '/provenance': { mode: 'not_run', components: Object.fromEntries(['inputs', 'extraction', 'code', 'run', 'report'].map(k => [k, { status: 'not_run' }])) } };
+    assert.ok(args[1] in data);
+    return { ok: { data: data[args[1]] } };
+  };
+  await panel.load();
+  assert.match(panel.html(), /Automatic<\/option>/);
+  assert.match(panel.html(), /One &lt;result&gt;/);
+  assert.match(panel.html(), /value="targets\/second"/);
+  assert.match(panel.html(), /Preparation/);
+  panel.targetsRecipe = target.name;
+  panel.actionsRecipe = action.name;
+  assert.equal(panel.request('start', true).targets_recipe, target.name);
+  assert.equal(panel.request('start', true).actions_recipe, action.name);
+  assert.equal('actions_recipe' in panel.request('resume', true), false);
   assert.match(panel.html(), /<option value="targets\/[^"]+" selected>/);
+  const original = new AutomationPanel({ originalCode: true, app: panel.w.app });
+  await original.load();
+  assert.doesNotMatch(original.html(), /actions\/steps/);
+  assert.equal('actions_recipe' in original.request('start', true), false);
+  const { definition, recipePicker } = await load('src/renderer/repro/recipes.ts');
+  const manual = recipePicker(panel.recipes, 'actions', '');
+  assert.doesNotMatch(manual, /Automatic|targets\//);
+  assert.match(manual, /value="actions\/steps" selected/);
+  const files = definition({ ...action, prompt: '<script>', schema_text: 'a & b', adapter_source: 'def convert()' });
+  assert.match(files, /&lt;script&gt;/);
+  assert.match(files, /a &amp; b/);
+  assert.match(files, /def convert/);
+  registry = [{ ...target, name: 'targets/replacement' }, { ...action, name: 'actions/other' }];
+  await panel.load();
+  assert.match(panel.html(), /targets\/replacement/);
+  assert.doesNotMatch(panel.html(), /targets\/example|actions\/steps/);
+  assert.equal(panel.request('start', true).targets_recipe, null);
+  assert.equal(panel.request('start', true).actions_recipe, undefined);
+  delete window.reprocrowd.call;
   assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions|auto-template|auto-same-results|auto-step-settings/);
   assert.match(new AutomationPanel({ originalCode: true }).html(), /id="auto-main-claims"/);
   // the form of the analysis code: the workflow's default is preselected, and a script the package has is kept

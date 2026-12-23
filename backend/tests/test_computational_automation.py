@@ -160,7 +160,7 @@ def test_consent_covers_translation_dependency(client, tmp_path, monkeypatch):
     assert state["installed_packages"]["python"] == {"rcdemo": "3.0"}
     assert jobs[1]["result"]["installed"]["python"] == {"rcdemo": "3.0"}
     assert state["outcome"]["matched"] == 1
-    assert state["schema_version"] == "10"
+    assert state["schema_version"] == "11"
 
 
 def test_stopped_setup_needs_explicit_resume_and_renewed_consent(client, tmp_path):

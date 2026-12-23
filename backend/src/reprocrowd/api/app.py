@@ -30,7 +30,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..schemas.attempts import Attempt
 from ..schemas.evidence import ExecutionEvidence
 from ..schemas.history import HistoryComponent, HistoryList
-from .. import history, package_provenance
+from .. import history, package_provenance, recipes
 from ..schemas.package_provenance import BaselineDiff, PackageProvenance
 from ..schemas.exports import ResultsSchema
 from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtraction
@@ -393,6 +393,14 @@ def list_converters():
     from ..converters import CONVERTERS
 
     return [M.ConverterView(name=c.name, configured=c.configured(), available=c.available(), output=c.output, detail=c.detail()) for c in CONVERTERS.values()]
+
+
+@api.get("/recipes", tags=["service"], response_model=list[M.RecipeView], summary="Registered recipes and their full definitions")
+def list_recipes():
+    return [M.RecipeView(name=r.name, task=r.task, description=r.description, default=r is recipes.default(r.task),
+                         prompt=r.prompt, schema_name=r.schema, schema_text=r.schema_text,
+                         adapter_name=f"{r.adapter.__module__}.{r.adapter.__name__}", adapter_source=r.adapter_source,
+                         derived_from=r.derived_from, digest=r.digest()) for r in recipes.RECIPES.values()]
 
 
 @api.get("/templates", tags=["service"], response_model=list[M.TemplateView], summary="Master-script templates")
