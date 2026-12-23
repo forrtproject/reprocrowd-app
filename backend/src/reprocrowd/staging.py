@@ -512,10 +512,12 @@ def cleanup(stage: Stage) -> None:
 
 
 def sweep(older_than_s: float = 24 * 3600) -> None:
-    """At service start: remove staged workspaces a stopped or crashed service left behind: those whose service is gone,
+    """At service start: remove staged workspaces and backups (snapshot.py) a stopped or crashed service left behind: those whose service is gone,
     and any older than a day (a recycled process id, or no owner record)."""
+    from .snapshot import PREFIX as BACKUP_PREFIX  # snapshot imports this module
+
     now = time.time()
-    for p in Path(tempfile.gettempdir()).glob(f"{PREFIX}*"):
+    for p in (p for prefix in (PREFIX, BACKUP_PREFIX) for p in Path(tempfile.gettempdir()).glob(f"{prefix}*")):
         if p.name.endswith(".owner"):
             continue
         try:
