@@ -239,8 +239,78 @@
       "type": "array"
     },
     "components": {
-      "additionalProperties": {
-        "$ref": "#/$defs/ComponentProvenance"
+      "additionalProperties": false,
+      "properties": {
+        "inputs": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "inputs"
+                }
+              }
+            }
+          ]
+        },
+        "extraction": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "extraction"
+                }
+              }
+            }
+          ]
+        },
+        "code": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "code"
+                }
+              }
+            }
+          ]
+        },
+        "run": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "run"
+                }
+              }
+            }
+          ]
+        },
+        "report": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "report"
+                }
+              }
+            }
+          ]
+        }
       },
       "propertyNames": {
         "enum": [
@@ -251,6 +321,13 @@
           "report"
         ]
       },
+      "required": [
+        "inputs",
+        "extraction",
+        "code",
+        "run",
+        "report"
+      ],
       "title": "Components",
       "type": "object"
     },

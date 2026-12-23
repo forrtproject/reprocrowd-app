@@ -136,7 +136,8 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
     """Claim the package for one pass and start it in a thread. Atomic: a second submit while one runs, in this process or
     another, is refused."""
     recipes.get(req.targets_recipe, "targets")  # an unknown recipe is refused now, not after the pass has started
-    with _lock:
+    # Match cancel(): provenance initialization re-enters the package lock.
+    with pkg.locked(), _lock:
         if _stopping:
             raise ApiError(503, "automation_stopping", "The service is stopping. Start or resume the workflow after it restarts.")
         key = _key(pkg)
@@ -307,7 +308,7 @@ class _Pass:
                 pass  # cancelled, as the pass is
             except Exception:  # never leave a record that says running
                 log.exception("the main claims of %s were not kept", self.pkg.id)
-            with _lock:
+            with self.pkg.locked(), _lock:  # capture_baseline also needs the package lock
                 if self.state.status != "completed" and self.interrupted:
                     self.state.status = "interrupted"
                     self.state.problem = AutomationProblem(code="automation_interrupted", detail="The service stopped the automated workflow.",

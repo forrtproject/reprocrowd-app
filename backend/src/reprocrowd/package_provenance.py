@@ -146,6 +146,10 @@ def begin_auto(pkg: Package, *, full: bool, resumes: bool, automation_id: str | 
             record_person_change(pkg, sorted(products), "rerun_by_person")
 
 
+def _oversized(path: str) -> str:
+    return f"{path} exceeds the history blob size limit"
+
+
 @history._best_effort
 def capture_baseline(pkg: Package, *, automation_id: str | None = None) -> None:
     with pkg.locked(), locks.provenance_lock(pkg.root):
@@ -166,7 +170,7 @@ def capture_baseline(pkg: Package, *, automation_id: str | None = None) -> None:
                     raise OSError(f"{path} disappeared during baseline capture")
                 if not change.after_blob:
                     # Keep the content address for drift checks, never store the oversized blob.
-                    state.restore_blockers.append(f"{path} exceeds the history blob size limit")
+                    state.restore_blockers.append(_oversized(path))
                 digest = change.after_sha256
                 baseline.files.append(BaselineFile(path=path, component=component, sha256=digest, blob=digest))
                 changes.append(change)
@@ -220,7 +224,9 @@ def _inspect(pkg: Package, state: PackageProvenance) -> None:
     expected.update({Stage.key(p): (p, "inputs", h) for p, h in baseline.input_hashes.items()})
     current = {Stage.key(p): (p, c) for p, c in _paths(pkg).items()}
     registered = {Stage.key(r.path): r.hash for r in pkg.load().resources}
-    blockers = list(state.restore_blockers)
+    # Only files omitted at capture are permanent. Recheck all current obstacles.
+    oversized = {_oversized(f.path) for f in baseline.files}
+    blockers = [b for b in state.restore_blockers if b in oversized]
     for part in state.components.values():
         part.changed_files.clear()
     external = {}
@@ -270,7 +276,7 @@ def _inspect(pkg: Package, state: PackageProvenance) -> None:
             _save(pkg, state)
     for f in baseline.files:
         if f.blob != f.sha256 or history.read_blob(pkg, f.blob) is None:
-            if not any(b.startswith(f.path + " exceeds") for b in blockers):
+            if _oversized(f.path) not in blockers:
                 blockers.append(f"Missing or corrupt baseline blob: {f.path}")
     state.restore_blockers = blockers
     state.can_restore_baseline = state.mode == "edited_ai" and not blockers

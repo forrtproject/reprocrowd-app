@@ -170,7 +170,8 @@ KEEPS_PURE_AI = {
     ("POST", "/original-code:discover"), ("POST", "/targets:freeze"), ("DELETE", "/jobs/{job}"),
     ("POST", "/automation"), ("POST", "/automation:cancel"), ("DELETE", "/automation"),
     ("POST", "/jobs"), ("PUT", "/report"), ("POST", ":sync"),
-    ("PUT", "/verdict/review"), ("POST", "/figures/comparison"), ("PUT", "/figures/{target}"), ("PUT", "/figures"),
+    ("PUT", "/verdict/review"), ("PUT", "/figures/{target}/attestation"),
+    ("POST", "/figures/comparison"), ("PUT", "/figures/{target}"), ("PUT", "/figures"),
     ("PUT", "/interpretation"), ("DELETE", "/interpretation"), ("PUT", "/descriptive"), ("DELETE", "/descriptive"),
     ("PUT", "/archive"), ("POST", "/submissions"), ("POST", "/deposits"), ("POST", "/deposits/{dep}:refresh"),
     ("POST", "/deposits/{dep}:publish"), ("POST", "/deposits/{dep}:discard"), ("POST", "/pilots"),
@@ -184,10 +185,13 @@ def _record_person(request: Request) -> None:
     path = route.removeprefix(PACKAGE_ROUTE)
     if (request.method, path) in KEEPS_PURE_AI:
         return
-    pkg = Registry().get(request.path_params["pkg"])
+    pkg = request.state.package
     area = re.split("[/:]", path.lstrip("/"), maxsplit=1)[0]
     if area in {"fulltexts", "extractions", "inputs", "acquire"}:
-        package_provenance.record_person_change(pkg, "inputs", "inputs_changed")
+        if pkg.resources_changed:
+            package_provenance.record_person_change(pkg, "inputs", "inputs_changed")
+    elif area in {"targets", "actions", "attempts", "original-code", "script"} and request.method in {"PATCH", "PUT"} and not pkg.resources_changed:
+        return
     elif area in {"script", "original-code", "repairs"}:
         package_provenance.record_person_change(pkg, "code", "changed_by_person")
     elif area in {"attempts", "figures", "verdict"}:
@@ -233,6 +237,7 @@ def get_any_pkg(request: Request, pkg: Annotated[str, Path(description="package 
     """The package, whatever the versions of its files: for the few endpoints that say what they are (summary, manifest,
     validation) or only unregister it."""
     p = Registry().get(pkg)
+    request.state.package = p  # fresh handle for this request, including its committed edits
     if request.method not in SAFE and (match := request.headers.get("if-match")):
         if match.strip() != "*" and etag(p) not in [x.strip() for x in match.split(",")]:
             raise ApiError(412, "precondition_failed", "the package changed since you read it (ETag mismatch)", {"etag": etag(p)})

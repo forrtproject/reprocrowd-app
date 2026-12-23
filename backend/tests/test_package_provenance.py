@@ -1,12 +1,17 @@
 """Offline workflow attribution, including effects of requests that regenerate HTML."""
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
+import jsonschema
 import pytest
 import respx
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from reprocrowd import Workspace, cli, history, package_provenance as provenance
+from reprocrowd import Workspace, automation, cli, history, package_provenance as provenance
 from reprocrowd.package import Registry
+from reprocrowd.schemas.export import json_schema_text
 from test_api import mock_openalex
 from test_automation import client, new_package, post, settle
 from test_computational_automation import package
@@ -57,6 +62,8 @@ def test_recreation_consent_clients_and_edits(client, tmp_path, monkeypatch):
     assert pkg.path("comparison.json").read_bytes() == comparison
     assert client.post(url + ":sync").is_success
     assert handle.provenance().mode == "pure_ai"
+    assert client.patch(url + "/targets/T003", json={}).is_success
+    assert handle.provenance().mode == "pure_ai"
     response = client.patch(url + "/targets/T003", json={"disabled": True}, headers={"Content-Type": "application/merge-patch+json"})
     assert response.is_success
     edited = handle.provenance()
@@ -102,6 +109,57 @@ def baseline(client, tmp_path):
     return pkg
 
 
+def test_start_waiting_for_package_allows_cancel(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path, paper=False)
+    pkg = Registry().get("pkg")
+    waiting = Event()
+    locked = pkg.locked
+
+    def observe_lock():
+        waiting.set()
+        return locked()
+
+    monkeypatch.setattr(pkg, "locked", observe_lock)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with locked():
+            start = pool.submit(automation.submit, pkg, automation.AutomationRequest(action="start"))
+            assert waiting.wait(5)
+            # Fail without hanging if start already holds the lock cancel needs.
+            assert not automation._lock.locked()
+            assert automation.cancel(pkg) is None
+        assert start.result().status == "running"
+    assert settle(client, url)["status"] == "paused"
+
+
+def test_component_shape(baseline):
+    schema = json.loads(json_schema_text("package-provenance"))
+    state = provenance.get(baseline)
+    valid = state.model_dump(mode="json")
+    jsonschema.validate(valid, schema)
+    parts = valid["components"]
+    for invalid in ({}, {k: v for k, v in parts.items() if k != "code"},
+                    parts | {"extra": parts["run"]}, parts | {"code": parts["run"]}):
+        data = valid | {"components": invalid}
+        with pytest.raises(ValidationError):
+            provenance.PackageProvenance.model_validate(data)
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(data, schema)
+
+
+def test_noop_setup_writes(client, baseline):
+    url = "/v1/packages/pkg"
+    manifest = baseline.load()
+    fulltext = url + "/fulltexts/ft-scenario-jats"
+    assert client.patch(fulltext, json={}).is_success
+    assert provenance.get(baseline).mode == "pure_ai"
+    assert client.patch(url + "/inputs/" + manifest.by_kind("input")[0].name, json={}).is_success
+    extraction = manifest.by_kind("extraction")[0]
+    assert client.put(url + "/extractions/" + extraction.name, json={"method": "parse", "fulltext": "ft-scenario-jats"}).is_success
+    assert provenance.get(baseline).mode == "pure_ai"
+    assert client.patch(fulltext, json={"document_role": "supplement"}).is_success
+    assert provenance.get(baseline).components["inputs"].reasons == ["inputs_changed"]
+
+
 def test_manual_and_review(client, tmp_path):
     url = new_package(client, tmp_path)
     handle = Workspace().package("pkg")
@@ -135,6 +193,22 @@ def test_external_edit_and_guard(baseline):
     assert next(pkg.path("jobs/test/rejected").glob("*/provenance.json")).read_bytes() == b"forged"
 
 
+def test_restored_input_clears_persisted_drift(baseline):
+    pkg = baseline
+    path = next(iter(provenance.get(pkg).baseline.input_hashes))
+    original = pkg.path(path).read_bytes()
+    pkg.path(path).write_bytes(b"edited")
+    state = provenance.get(pkg)
+    assert state.restore_blockers == [f"Input changed: {path}"]
+    assert not state.can_restore_baseline
+    # A previously saved inspection can contain transient blockers.
+    provenance._save(pkg, state)
+    pkg.path(path).write_bytes(original)
+    restored = provenance.get(pkg)
+    assert restored.can_restore_baseline and not restored.restore_blockers
+    assert restored.components["inputs"].status == "edited_ai"
+
+
 def test_inputs_and_blobs(baseline):
     pkg = baseline
     base = provenance.get(pkg).baseline
@@ -147,7 +221,9 @@ def test_inputs_and_blobs(baseline):
     pkg.path(path).write_bytes(b"other")
     assert not provenance.get(pkg).can_restore_baseline
     pkg.path(path).write_bytes(data)
-    assert provenance.get(pkg).can_restore_baseline
+    restored = provenance.get(pkg)
+    assert restored.can_restore_baseline and not restored.restore_blockers
+    assert not restored.components["inputs"].changed_files
     blob = pkg.path(history._blob(base.files[0].blob))
     blob.write_bytes(b"bad")
     assert not provenance.get(pkg).can_restore_baseline

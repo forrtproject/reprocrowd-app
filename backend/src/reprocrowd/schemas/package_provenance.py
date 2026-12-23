@@ -1,8 +1,8 @@
 """Local attribution of a package and its individual workflow products."""
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from .common import Model
 
@@ -39,6 +39,14 @@ class ComponentProvenance(Model):
     event_ids: list[str] = Field(default_factory=list)
 
 
+def _component_schema(schema: dict) -> None:
+    value = schema.pop("additionalProperties")
+    names = list(get_args(ProvenanceComponent))
+    schema.update(required=names, additionalProperties=False, properties={
+        name: {"allOf": [value, {"properties": {"component": {"const": name}}}]} for name in names
+    })
+
+
 class PackageProvenance(Model):
     schema_version: Literal["1.0"] = "1.0"
     mode: ProvenanceMode
@@ -46,6 +54,15 @@ class PackageProvenance(Model):
     baseline: PureAiBaseline | None = None
     edited_at: datetime | None = None
     reasons: list[EditReason] = Field(default_factory=list)
-    components: dict[ProvenanceComponent, ComponentProvenance]
+    components: dict[ProvenanceComponent, ComponentProvenance] = Field(json_schema_extra=_component_schema)
     can_restore_baseline: bool = False
     restore_blockers: list[str] = Field(default_factory=list)
+
+    @field_validator("components")
+    @classmethod
+    def _complete_components(cls, parts: dict[ProvenanceComponent, ComponentProvenance]):
+        if parts.keys() != set(get_args(ProvenanceComponent)):
+            raise ValueError("every provenance component is required")
+        if any(part.component != name for name, part in parts.items()):
+            raise ValueError("component must match its key")
+        return parts

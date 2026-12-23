@@ -75,6 +75,7 @@ def dump_json(data: BaseModel | Any) -> bytes:
 class Package:
     def __init__(self, pid: str, root: Path):
         self.id, self.root = pid, root
+        self.resources_changed = False  # cumulative across edits made through this handle
 
     @property
     def _lock(self) -> FileLock:
@@ -150,6 +151,7 @@ class Package:
             before = {r.path: r.model_copy(deep=True) for r in m.resources}
             yield m
             self.save(Manifest.model_validate(m.model_dump()))  # re-validate before writing
+            self.resources_changed |= before != {r.path: r for r in m.resources}
             history.manifest_saved(self, before, m)
 
     @contextmanager

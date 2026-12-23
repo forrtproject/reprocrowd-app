@@ -9,7 +9,7 @@ import httpx
 import pytest
 import respx
 
-from reprocrowd import evidence, original_code_run, sandbox, verdict
+from reprocrowd import evidence, original_code_run, package_provenance, sandbox, verdict
 from reprocrowd.config import settings
 from reprocrowd.package import Registry, sha256_file
 from test_api import mock_openalex, problem
@@ -360,8 +360,10 @@ def test_figure_attestation_lifecycle(confined, pkg_a, tmp_path):
     assert confined.get(url + "/figures/attestations").json() == {"schema_version": "1.1", "figures": [], "review": None}
 
     snapshot = evidence.snapshot(pkg_a)
+    attribution = package_provenance.get(pkg_a).components["run"]
     r = attest(confined, url, note="same curves")
     assert r.status_code == 200, r.text
+    assert package_provenance.get(pkg_a).components["run"] == attribution
     assert evidence.snapshot(pkg_a) == snapshot and "attestations.json" not in snapshot
     ev = confined.get(url + "/evidence").json()
     assert ev["stale"] == [] and ev["added_since_run"] == [] and ev.get("verdict_summary") is None
