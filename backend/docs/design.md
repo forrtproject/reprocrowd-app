@@ -308,9 +308,11 @@ automatically. The built-in templates are workflows of steps: `targets` (R's tar
 `snakemake` (a Python Snakemake pipeline, `Snakefile`). Without a choice, the automated workflow uses `targets` where R
 is installed, otherwise `snakemake`.
 
-The script step resolves the plan (`analysis_plan.json` 1.2, a flat list like the actions): one load step per
-used data input, then the enabled actions in id order, then the results step. The plan says what each step does,
-reads and computes; which step uses which is wired in the workflow code by the coding agent (`needs = list(...)`
+The script step resolves the plan (`analysis_plan.json` 1.2, a flat list like the actions): load steps, then the
+enabled actions in id order, then the results step. There is one load step for each data input an action names (or for
+the only data input), and one more that groups all the other selected data inputs, so the agent can still choose a raw
+file the planner missed; the plan therefore doesn't always have one load step per data input. The plan says what
+each step does, reads and computes; which step uses which is wired in the workflow code by the coding agent (`needs = list(...)`
 in `_targets.R`, `input:` and `output:` in a `Snakefile`), and the scaffold makes the results step use every other
 step. There are no single-script templates (`analysis.py`, `analysis.R`) any more. It writes `results_schema.json` and
 `analysis_plan.json` and renders the template. Generated files are registered with their hash. A file whose
