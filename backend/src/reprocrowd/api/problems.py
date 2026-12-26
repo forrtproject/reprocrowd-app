@@ -197,7 +197,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "job_start_failed": (502, "The job's command could not be started"),
     "program_not_found": (409, "The program the template runs (Python, R, Snakemake) isn't installed or can't be found"),
     # automated workflow (statuses of a pass; the pause and failure codes are in its `problem`, documented here too)
-    "automation_running": (409, "The automated workflow is already running in this package"),
+    "automation_running": (409, "The automated workflow or an extraction is already running in this package"),
     "automation_paused": (409, "The automated workflow is paused or interrupted; resume it or discard it before starting again"),
     "automation_not_resumable": (409, "There is no paused, interrupted, failed or cancelled automated workflow to resume"),
     "automation_stopping": (503, "The service is stopping"),

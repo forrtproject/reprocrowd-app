@@ -6,7 +6,8 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, model_validator
 
-from .. import deps
+from .. import deps, extraction_stage
+from ..package import Track
 from ..activity import PackageActivity
 from ..versions import PackageVersion
 from ..schemas.badges import BadgeKind
@@ -100,7 +101,7 @@ class TemplateView(BaseModel):
 
 
 class PackageCreate(Req):
-    track: Literal["recreation", "original_code"] = "recreation"
+    track: Track | None = "recreation"
     path: str = Field(description="folder on the service's machine; created if missing, must be empty")
     identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…")
     fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away")
@@ -1026,6 +1027,17 @@ class SameResultsDecision(Req):
                                                                      "the others (without others: as another member). undo: forget what was decided between them")
     members: list[str] = Field(description="numbers by key: T001, T006[3,1] for a table cell (row and column counted from 0), T006[3,1]#1 for the second number in it")
     others: list[str] = Field(default_factory=list, description="numbers by key, for different and undo")
+
+
+# ---------- extraction ----------
+
+
+class ExtractionRunRequest(Req, extraction_stage.Options):
+    """What to extract from the paper, and with which model."""
+
+
+class ExtractionCancelled(BaseModel):
+    cancelled: bool = Field(description="false: no extraction was running here")
 
 
 # ---------- main claims ----------

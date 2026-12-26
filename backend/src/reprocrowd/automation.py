@@ -23,7 +23,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, same_results, scripts, step_settings
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, extraction_stage, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts, step_settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from . import history, package_provenance, paper_export
@@ -116,7 +116,7 @@ def _elsewhere(pkg: Package) -> bool:
 
 
 def _running_elsewhere(pkg: Package) -> ApiError:
-    return conflict("automation_running", "the automated workflow is running in this package in another process; wait for it, or cancel it there",
+    return conflict("automation_running", "the automated workflow or an extraction is already running in this package; wait for it, or cancel it where it was started",
                     {"automation": _dump(_load(pkg)), "elsewhere": True})
 
 
@@ -362,48 +362,31 @@ class _Pass:
                     pass  # it just ended
             time.sleep(0.2)
 
-    def extraction(self, kind: str) -> str:
-        names = [r.name for r in self.pkg.load().by_kind("extraction")]
-        if source := self.state.options.extraction:
-            if source not in names:
-                raise _pause("source_missing", f"There is no extraction {source!r}.", place="inputs", extractions=names)
-            return source
-        if len(names) == 1:
-            return names[0]
-        if not names:
-            fts = [r.name for r in self.pkg.load().by_kind("fulltext")]
-            hint = (f"Parse the paper first: rc extract parse {self.pkg.id} {fts[0]}" if fts else
-                    f"Add the paper's full text, then parse it: rc fulltext add {self.pkg.id} PAPER.pdf, then rc extract parse {self.pkg.id} FULLTEXT")
-            raise _pause("source_missing", f"The {kind} are extracted from the paper's parsed text, and this package has none yet.", place="inputs",
-                         hint=hint, fulltexts=fts)
-        raise _pause("source_ambiguous", f"The package has several extractions; choose the one to extract the {kind} from.", place="inputs",
-                     hint=f"Pass --extraction (one of {', '.join(names)}).", extractions=names)
+    @property
+    def asking(self) -> extraction_stage.Asking:
+        return extraction_stage.Asking(self.state.options.llm_profile, self.state.options.llm_model, self.cancelled)
+
+    def extraction(self, kind: Literal["targets", "actions"]) -> str:
+        try:
+            return extraction_stage.source(self.pkg, self.state.options.extraction, kind)
+        except extraction_stage.Stopped as e:
+            raise _pause(e.code, e.message, place="inputs", hint=e.hint, **e.details)
 
     def passages(self, source: str) -> passages.Chosen | None:
         """What the extractions read of the paper; None: all of it."""
         if not self.state.options.select_passages:
             return None
-        chosen = passages.select(self.pkg, source, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled)
+        chosen = extraction_stage.select_passages(self.pkg, source, self.asking)
         if chosen and chosen.warning and chosen.warning not in self.state.warnings:
             self.state.warnings.append(chosen.warning)
         self.check_cancel()
         return chosen
 
-    def _is_fresh(self, cur: Curation) -> bool:
-        f = cur.load()
-        return not f.manual and not f.llm_runs and not f.last_item and not f.last_run
-
     def _require_items(self, cur: Curation, kind: Literal["targets", "actions"], *, fresh: bool) -> list:
-        f = cur.load()
-        items = [i for i, _ in cur.effective()]
-        if not items:
-            rejected = sum(len(r.rejected) for r in f.llm_runs)
-            if not f.manual and not any(r.entries for r in f.llm_runs):
-                detail = f"The extraction found no usable {kind}" + (f" ({rejected} rejected as invalid)" if rejected else "") + "."
-            else:
-                detail = f"All {kind} are disabled or deleted; the automated workflow doesn't extract them again over your choices."
-            raise _pause(f"{kind}_empty", detail, place=kind, hint=f"Add or enable {kind} (rc {kind[:-1]} add / rc {kind[:-1]} edit), then resume.",
-                         rejected=rejected, fresh=fresh)
+        try:
+            items = extraction_stage.require_items(cur, fresh=fresh)
+        except extraction_stage.Stopped as e:
+            raise _pause(e.code, e.message, place=kind, hint=e.hint, **e.details)
         if kind == "targets" and self.state.track == "original_code":
             paper_export.require_workflow_text(self.pkg, targets=items, bundles=curation.active_bundles(self.pkg, items))
         return items
@@ -412,22 +395,12 @@ class _Pass:
         """Link the numbers that report the same result, so that the plan and the code compute it once. The workflow goes on without
         links if that fails. ``catch_up``: only if the targets as they are now were never searched, such as after a stop during the search or
         an edit in the review, and there is no script yet: new links would change the plan it was written for."""
-        if not self.state.options.link_same_results or (catch_up and scripts.current_template(self.pkg) is not None):
+        if not self.state.options.link_same_results:
             paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
             return
-        try:
-            if catch_up:
-                found = same_results.load(self.pkg)
-                if found.search is not None and not found.stale:
-                    paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
-                    return
-            same_results.find(self.pkg, profile=self.state.options.llm_profile, model=self.state.options.llm_model, cancel=self.cancelled,
-                              workflow_preflight=True)
-        except ApiError as e:
-            if e.code in ("llm_call_cancelled", "verbatim_overlap", "paper_scan_failed"):
-                raise
-            if e.code != "nothing_to_link":
-                self.state.warnings.append(f"The numbers that report the same result were not linked: {e.message}")
+        warning = extraction_stage.link_same_results(self.pkg, self.asking, catch_up=catch_up, workflow_preflight=True, targets=targets)
+        if warning:
+            self.state.warnings.append(warning)
         self.check_cancel()
 
     def start_main_claims(self) -> None:
@@ -436,18 +409,17 @@ class _Pass:
         if not self.state.options.find_main_claims or self.claims is not None:
             return
         try:
-            found = main_claims.load(self.pkg)
+            if not extraction_stage.needs_main_claims(self.pkg):
+                return
         except ApiError as e:
             self.state.warnings.append(f"The search for the paper's main claims failed: {e.message}")
             return
-        if found.search is not None and not found.stale:
-            return
         self.pkg.path("llm-calls").mkdir(exist_ok=True)  # a blinded agent's file mask covers only what is there when it starts
-        opts, context, claims = self.state.options, copy_context(), Future()
+        ask, context, claims = self.asking, copy_context(), Future()
 
         def search() -> None:
             try:
-                claims.set_result(context.run(main_claims.search, self.pkg, profile=opts.llm_profile, model=opts.llm_model, cancel=self.cancelled))
+                claims.set_result(context.run(extraction_stage.search_main_claims, self.pkg, ask))
             except BaseException as e:  # noqa: BLE001 - raised again where the pass waits for it
                 claims.set_exception(e)
 
@@ -489,7 +461,7 @@ class _Pass:
     def items(self, kind: Literal["targets", "actions"]) -> list:
         """Extract with an LLM only in a package that never had any: a retry, or a set someone emptied or disabled, is kept."""
         cur = Curation(self.pkg, kind)
-        fresh = self._is_fresh(cur)
+        fresh = extraction_stage.is_fresh(cur)
         recipe = self.state.options.targets_recipe if kind == "targets" else self.state.options.actions_recipe
         if fresh:
             source = self.extraction(kind)
@@ -498,14 +470,10 @@ class _Pass:
             if not reused:
                 with self.phase_lock:
                     self.check_cancel()
-                    result, sha256, warnings = passages.read(cur, source, self.passages(source), profile=self.state.options.llm_profile,
-                                                             model=self.state.options.llm_model, cancel=self.cancelled, recipe=recipe)
-                    cur._save_run(result, source, result.scope, sha256, self.cancelled)
-                    self.state.warnings.extend(warnings)
+                    self.state.warnings.extend(extraction_stage.extract(cur, source, self.passages(source), self.asking, recipe=recipe))
             self.check_cancel()
-        else:
-            if recipe and not any(curation.ran_recipe(r, recipe) for r in cur.load().llm_runs):
-                self.state.warnings.append(f"kept the existing {kind}; recipe {recipe} applies only to a package without {kind}")
+        elif warning := extraction_stage.kept_targets_warning(cur, recipe):
+            self.state.warnings.append(warning)
         if kind == "actions":
             # Hold the package lock across reading effective items, checking copied wording, and
             # completing any pending link so a concurrent edit cannot slip in between scan and link.
@@ -769,7 +737,7 @@ class _Pass:
         if not any(recreation.selected(self.pkg, r) and r.reprocrowd.role == "data" for r in m.by_kind("input")):
             raise _pause("inputs_missing", "Add the study's data (inputs used with role data) before the analysis can be recreated.", place="inputs",
                          hint=f"rc input add {self.pkg.id} DATA_FILE")
-        if self.state.mode == "full" and self._is_fresh(Curation(self.pkg, "targets")) and self._is_fresh(Curation(self.pkg, "actions")):
+        if self.state.mode == "full" and extraction_stage.is_fresh(Curation(self.pkg, "targets")) and extraction_stage.is_fresh(Curation(self.pkg, "actions")):
             self.targets_and_actions_concurrent()
         else:
             self.items("targets")
