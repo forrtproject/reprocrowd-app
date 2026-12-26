@@ -215,7 +215,7 @@ def test_workflow_allows_verified_pdf_excerpts_and_archives_credit_source(client
                 assert (entry["source_license"], entry["source"]) == ("cc-by", PDF_URL)
                 assert WORK["authorships"][0]["author"]["display_name"] in entry["note"]
             graph = {node["@id"]: node for node in json.loads(z.read("ro-crate-metadata.json"))["@graph"]}
-            assert f"sha256:{hashlib.sha256(z.read('licenses.json')).hexdigest()}" == graph["licenses.json"]["sha256"]
+            assert hashlib.sha256(z.read('licenses.json')).hexdigest() == graph["licenses.json"]["sha256"]
         if kind == "archive":
             with zipfile.ZipFile(root / result.json()["without_inputs"]["path"]) as z:
                 entries = {entry["path"]: entry for entry in json.loads(z.read("licenses.json"))["files"]}
