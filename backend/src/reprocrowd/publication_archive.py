@@ -8,6 +8,7 @@ import re
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import unquote
 
 from lxml import html as html_doc
 from pydantic_core import to_json
@@ -114,7 +115,9 @@ def _check_ro_crate(check: paper_export.VerbatimCheck, crate: dict) -> None:
             continue
         ntype = node.get("@type")
         is_paper = ntype == "ScholarlyArticle" or (isinstance(ntype, list) and "ScholarlyArticle" in ntype)
-        exempt = paper_id_exempt | ({"name"} if is_paper else set())
+        # a File's name repeats its (percent-encoded, exempt) @id as the plain archive path
+        is_path_name = isinstance(node.get("@id"), str) and node.get("name") == unquote(node["@id"])
+        exempt = paper_id_exempt | ({"name"} if is_paper or is_path_name else set())
         for field, value in _json_text(node, f"{ro_crate.FILE}[{node.get('@id', '?')}]", exempt, join_lines=False):
             check.check(field, value, archive_member=ro_crate.FILE)
 

@@ -1,9 +1,12 @@
 """Companion RO-Crate 1.1 metadata generation and offline validation for archives."""
 from __future__ import annotations
 
+import hashlib
+import re
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Any, Iterable, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import __version__, identifiers
 from .schemas.evidence import ExecutionEvidence
@@ -13,11 +16,21 @@ from .schemas.package_provenance import ExportedEditProvenance
 from .schemas.paper import PaperEvidence
 
 FILE = "ro-crate-metadata.json"
-CONTEXT = "https://w3id.org/ro/crate/1.1/context"
+# Crates exported before Process Run Crate 0.5 used the bare RO-Crate context; validate() still accepts them for import.
+LEGACY_CONTEXT = "https://w3id.org/ro/crate/1.1/context"
+CONTEXT = [LEGACY_CONTEXT, {"sha256": "https://w3id.org/ro/terms/workflow-run#sha256"}]
 CRATE_PROFILE = "https://w3id.org/ro/crate/1.1"
-PROCESS_RUN_PROFILE = "https://w3id.org/ro/wfrun/process/0.1"
+PROCESS_RUN_PROFILE = "https://w3id.org/ro/wfrun/process/0.5"
+REPOSITORY_URL = "https://github.com/forrtproject/reprocrowd-app"
 _SPDX_PREFIX = "https://spdx.org/licenses/"
-_LINK_FIELDS = ("hasPart", "about", "mentions", "isBasedOn", "instrument", "object", "result", "sdPublisher", "conformsTo")
+_LINK_FIELDS = ("hasPart", "about", "mentions", "isBasedOn", "instrument", "object", "result", "sdPublisher", "conformsTo",
+                "license", "additionalProperty")
+_SOFTWARE_TYPES = {"SoftwareApplication", "SoftwareSourceCode", "ComputationalWorkflow"}
+# Track B code a run executes: analysis scripts, notebooks and workflow files (not setup scripts or docs).
+_CODE_SUFFIXES = {".r", ".rmd", ".qmd", ".py", ".ipynb", ".do", ".jl", ".smk", ".sps", ".sas"}
+_CODE_NAMES = {"snakefile"}
+_NOT_RUN_NAMES = {"install.r", "requirements.txt", "readme.md", "agent_prompt.md"}
+_COMPARISON_RESULTS = ("comparison.json", "verdict.json", "report.html")
 _LOCAL_FORBIDDEN = {"targets.json", "actions.json", "metadata/openalex.json", "interpretation.json", "evidence/run.log", "AGENT_PROMPT.md"}
 _FORBIDDEN_DIRS = {".reprocrowd", "fulltext", "fulltexts", "extractions"}
 
@@ -71,6 +84,85 @@ def _is_forbidden_local(path: str) -> bool:
         return True
     first = norm.partition("/")[0].casefold()
     return first in _FORBIDDEN_DIRS
+
+
+def _context() -> list[Any]:
+    """A fresh copy of ``CONTEXT`` for each crate, so that changing one crate's context leaves the module constant alone."""
+    return [LEGACY_CONTEXT, dict(CONTEXT[1])]
+
+
+def _hex(digest: str | None) -> str | None:
+    """A plain hex SHA-256 digest, as the ``wfrun:sha256`` term expects."""
+    if not isinstance(digest, str) or not digest:
+        return None
+    return digest.removeprefix("sha256:")
+
+
+def _file_id(path: str) -> str:
+    return quote(path, safe="/")
+
+
+def _iso(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw).isoformat(timespec="seconds")
+    except ValueError:
+        return raw
+
+
+def _is_code_file(path: str) -> bool:
+    name = PurePosixPath(path).name.casefold()
+    if name in _NOT_RUN_NAMES:
+        return False
+    return name in _CODE_NAMES or PurePosixPath(name).suffix in _CODE_SUFFIXES
+
+
+def _one_or_many(refs: list[dict[str, str]]) -> dict[str, str] | list[dict[str, str]]:
+    return refs[0] if len(refs) == 1 else refs
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.casefold().removeprefix("reprocrowd:")).strip("-") or "x"
+
+
+def _prop_prefix(entity_id: str) -> str:
+    if entity_id == "./":
+        return "#root-prop-"
+    # Several Dataset nodes (one per package in a paper index) carry properties with the same names; the hash keeps their IDs apart.
+    return f"#{_slug(entity_id)[-40:]}-{hashlib.sha256(entity_id.encode('utf-8')).hexdigest()[:8]}-prop-"
+
+
+def _license_entity(url: str) -> dict[str, Any]:
+    name = url[len(_SPDX_PREFIX):] if url.startswith(_SPDX_PREFIX) else url
+    return {"@id": url, "@type": "CreativeWork", "name": name, "url": url}
+
+
+def _flatten(descriptor: dict[str, Any], root: dict[str, Any], entities: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the ``@graph`` flattened: licenses and property values become contextual entities referenced by ``@id``."""
+    contextual: dict[str, dict[str, Any]] = {}
+    for node in [root, *entities.values()]:
+        lic = node.get("license")
+        if isinstance(lic, str):
+            contextual.setdefault(lic, _license_entity(lic))
+            node["license"] = {"@id": lic}
+        props = node.get("additionalProperty")
+        if isinstance(props, list):
+            prefix = _prop_prefix(node["@id"])
+            refs: list[dict[str, str]] = []
+            for prop in props:
+                if not isinstance(prop, dict) or set(prop) == {"@id"}:
+                    refs.append(prop)
+                    continue
+                pid = base = prefix + _slug(str(prop.get("name", "value")))
+                n = 2
+                while pid in contextual or pid in entities:
+                    pid, n = f"{base}-{n}", n + 1
+                contextual[pid] = {"@id": pid, **{k: v for k, v in prop.items() if k != "@id"}}
+                refs.append({"@id": pid})
+            node["additionalProperty"] = _one_or_many(refs)
+    merged = {**contextual, **entities}
+    return [descriptor, root] + [merged[k] for k in sorted(merged)]
 
 
 def _entity_types(entity: dict[str, Any]) -> set[str]:
@@ -130,7 +222,10 @@ def build_for_archive(
     root_license: str | None = None,
     paper_title: str | None = None,
 ) -> dict[str, Any]:
-    """Build a deterministic RO-Crate 1.1 JSON-LD descriptor for a shareable ZIP.
+    """Build a deterministic, flattened RO-Crate 1.1 JSON-LD descriptor for a shareable ZIP.
+
+    With execution evidence the crate also conforms to Process Run Crate 0.5: ``#execution-run`` records the run (the code it
+    executed as ``instrument``, its inputs as ``object``, its outputs as ``result``) and ``#comparison`` the comparison and report.
 
     Note: ``datapackage.json`` itself is listed as a File entity without ``contentSize`` or
     ``sha256`` to avoid a cryptographic cycle (``datapackage.json`` records the size and
@@ -139,10 +234,6 @@ def build_for_archive(
     lic_by_path = {entry.path: entry for entry in licenses.files}
     paper_entity = _build_paper_entity(manifest, paper, paper_title=paper_title)
     paper_id = paper_entity["@id"]
-
-    conforms_to = [{"@id": CRATE_PROFILE}]
-    if execution is not None:
-        conforms_to.append({"@id": PROCESS_RUN_PROFILE})
 
     descriptor: dict[str, Any] = {
         "@id": FILE,
@@ -156,6 +247,7 @@ def build_for_archive(
         "@type": "SoftwareApplication",
         "name": "ReproCrowd",
         "version": __version__,
+        "url": REPOSITORY_URL,
     }
 
     entities: dict[str, dict[str, Any]] = {
@@ -184,19 +276,21 @@ def build_for_archive(
             continue
         resource_by_path[r.path] = r
         ent: dict[str, Any] = {
-            "@id": r.path,
+            "@id": _file_id(r.path),
             "@type": "File",
+            "name": r.path,
             "encodingFormat": r.mediatype,
-            "contentSize": r.bytes,
-            "sha256": r.hash,
+            "contentSize": str(r.bytes),
         }
+        if sha := _hex(r.hash):
+            ent["sha256"] = sha
         lic_entry = lic_by_path.get(r.path)
         if lic_entry is not None:
             if lic_entry.rights == "ours" and (spdx := _spdx_url(lic_entry.license)):
                 ent["license"] = spdx
             elif lic_entry.source_license and (src_spdx := _spdx_url(lic_entry.source_license)):
                 ent["license"] = src_spdx
-        entities[r.path] = ent
+        entities[ent["@id"]] = ent
         included_paths.append(r.path)
 
     included_paths.sort()
@@ -211,10 +305,11 @@ def build_for_archive(
                 "@id": eid,
                 "@type": "File",
                 "name": f.path,
-                "contentSize": f.bytes,
-                "sha256": f.hash,
+                "contentSize": str(f.bytes),
                 "description": "Omitted from this archive copy; see excluded-files.json.",
             }
+            if sha := _hex(f.hash):
+                ex_ent["sha256"] = sha
             if isinstance(f.origin, dict):
                 safe_url = _safe_http_url(f.origin.get("url"))
                 if safe_url:
@@ -242,7 +337,7 @@ def build_for_archive(
         if isinstance(src_doi, str) and src_doi.strip():
             up_ent["identifier"] = _doi_url(src_doi)
         if isinstance(up_hash, str) and up_hash.startswith("sha256:"):
-            up_ent["sha256"] = up_hash
+            up_ent["sha256"] = _hex(up_hash)
         entities[up_id] = up_ent
         is_based_on.append({"@id": up_id})
 
@@ -263,51 +358,78 @@ def build_for_archive(
                 "@id": rel_id,
                 "@type": "Dataset",
                 "name": "Earlier reproduction package",
-                "sha256": f"sha256:{rel_pkg.manifest_sha256}",
+                "sha256": _hex(rel_pkg.manifest_sha256),
             }
             is_based_on.append({"@id": rel_id})
 
     # Process Run Crate CreateAction when execution evidence exists.
-    mentions_id: str | None = None
+    mentions: list[dict[str, str]] = []
+    output_refs = [{"@id": _file_id(p)} for p in included_paths
+                   if p.startswith("outputs/") and (res := resource_by_path.get(p)) is not None and res.reprocrowd.kind in ("output", "figure")]
     if execution is not None:
-        mentions_id = "#execution-run"
         run = execution.run if isinstance(execution.run, dict) else {}
         exit_code = run.get("exit_code")
         run_status = run.get("status")
         succeeded = exit_code == 0 if isinstance(exit_code, int) and not isinstance(exit_code, bool) else run_status == "succeeded"
-        instruments = [{"@id": "#reprocrowd"}]
+        # Track A records the files it launched; author scripts live in inputs/ (kind "input"), so match by path, not kind.
+        # Blocked and skipped entrypoints never ran, so they stay inputs rather than instruments.
+        ran = {path for e in execution.entrypoints if e.status not in ("blocked", "skipped") for path in (e.path, e.staged_path)}
+        instruments: list[dict[str, str]] = []
         objects: list[dict[str, str]] = []
-        results: list[dict[str, str]] = []
 
         for path in included_paths:
             res = resource_by_path.get(path)
-            if res is not None and res.reprocrowd.kind in ("script", "code"):
-                instruments.append({"@id": path})
-            elif res is not None and res.reprocrowd.kind == "input":
-                objects.append({"@id": path})
-            elif path in ("results_schema.json", "analysis_plan.json"):
-                objects.append({"@id": path})
-            if path in ("outputs/results.json", "comparison.json", "verdict.json", "report.html"):
-                results.append({"@id": path})
+            if res is None:
+                continue
+            kind = res.reprocrowd.kind
+            executed = path in ran if ran else kind in ("script", "code") and _is_code_file(path)
+            if executed:
+                entities[_file_id(path)]["@type"] = ["File", "SoftwareSourceCode"]
+                instruments.append({"@id": _file_id(path)})
+            elif kind == "input" or path in ("results_schema.json", "analysis_plan.json"):
+                objects.append({"@id": _file_id(path)})
 
         objects.extend({"@id": eid} for eid in excluded_ids)
+        if not instruments:  # e.g. a -without-inputs copy, which leaves the executed code out
+            instruments.append({"@id": "#reprocrowd"})
 
         action: dict[str, Any] = {
-            "@id": mentions_id,
+            "@id": "#execution-run",
             "@type": "CreateAction",
             "name": f"ReproCrowd {manifest.reprocrowd.track or 'reproduction'} execution",
             "actionStatus": "http://schema.org/CompletedActionStatus" if succeeded else "http://schema.org/FailedActionStatus",
-            "instrument": instruments,
+            "instrument": _one_or_many(instruments),
         }
+        if isinstance(run.get("command"), str) and run["command"]:
+            action["description"] = f"Command: {run['command']}"
         if objects:
             action["object"] = objects
-        if results:
-            action["result"] = results
-        if isinstance(run.get("started_at"), str):
-            action["startTime"] = run["started_at"]
-        if isinstance(run.get("finished_at"), str):
-            action["endTime"] = run["finished_at"]
-        entities[mentions_id] = action
+        if output_refs:
+            action["result"] = output_refs
+        # evidence.collect() records when the run job was created; older evidence may say started_at.
+        if start_time := _iso(run.get("started_at") or run.get("created_at")):
+            action["startTime"] = start_time
+        if end_time := _iso(run.get("finished_at")):
+            action["endTime"] = end_time
+        entities["#execution-run"] = action
+        mentions.append({"@id": "#execution-run"})
+
+    comparison_results = [{"@id": _file_id(p)} for p in included_paths if p in _COMPARISON_RESULTS]
+    if comparison_results:
+        comparison: dict[str, Any] = {
+            "@id": "#comparison",
+            "@type": "CreateAction",
+            "name": "ReproCrowd comparison and report",
+            "description": "Compares the run's outputs with the targets and writes the report.",
+            "instrument": {"@id": "#reprocrowd"},
+        }
+        if output_refs:
+            comparison["object"] = output_refs
+        comparison["result"] = comparison_results
+        if published_at is not None:
+            comparison["endTime"] = published_at.isoformat()
+        entities["#comparison"] = comparison
+        mentions.append({"@id": "#comparison"})
 
     # Root Dataset entity (uses manifest.name, not manifest.title, so a paper title stays only on the exempt ScholarlyArticle node).
     if package_kind == "extraction":
@@ -325,17 +447,19 @@ def build_for_archive(
         "@type": "Dataset",
         "name": default_name,
         "description": default_desc,
-        "conformsTo": conforms_to[0] if len(conforms_to) == 1 else conforms_to,
-        "hasPart": [{"@id": p} for p in included_paths],
+        "hasPart": [{"@id": _file_id(p)} for p in included_paths],
         "about": {"@id": paper_id},
         "sdPublisher": {"@id": "#reprocrowd"},
     }
+    if execution is not None:
+        root["conformsTo"] = {"@id": PROCESS_RUN_PROFILE}
+        entities[PROCESS_RUN_PROFILE] = {"@id": PROCESS_RUN_PROFILE, "@type": "CreativeWork", "name": "Process Run Crate", "version": "0.5"}
     if published_at is not None:
         root["datePublished"] = published_at.isoformat()
     if spdx_root := _spdx_url(default_lic):
         root["license"] = spdx_root
-    if mentions_id is not None:
-        root["mentions"] = {"@id": mentions_id}
+    if mentions:
+        root["mentions"] = _one_or_many(mentions)
     if is_based_on:
         root["isBasedOn"] = is_based_on[0] if len(is_based_on) == 1 else is_based_on
     if edit_provenance is not None:
@@ -348,8 +472,7 @@ def build_for_archive(
         ]
 
     # Deterministic ordering: descriptor, root, then sorted entity IDs.
-    graph = [descriptor, root] + [entities[k] for k in sorted(entities)]
-    return {"@context": CONTEXT, "@graph": graph}
+    return {"@context": _context(), "@graph": _flatten(descriptor, root, entities)}
 
 
 def validate(
@@ -362,8 +485,10 @@ def validate(
     problems: list[str] = []
     if not isinstance(crate, dict):
         return ["RO-Crate descriptor is not a JSON object"]
-    if crate.get("@context") != CONTEXT:
-        problems.append(f"RO-Crate @context must be {CONTEXT!r}")
+    context = crate.get("@context")
+    if context not in (CONTEXT, LEGACY_CONTEXT):
+        problems.append(f"RO-Crate @context must be {CONTEXT!r} (or {LEGACY_CONTEXT!r} for older archives)")
+    current = context == CONTEXT
     graph = crate.get("@graph")
     if not isinstance(graph, list):
         return problems + ["RO-Crate @graph must be a list"]
@@ -397,7 +522,8 @@ def validate(
     if "Dataset" not in _entity_types(root):
         problems.append("root entity ./ must include @type Dataset")
 
-    has_part = _ref_ids(root.get("hasPart"))
+    has_part_ids = _ref_ids(root.get("hasPart"))
+    has_part = [unquote(ref) for ref in has_part_ids]
     has_part_set = set(has_part)
     if len(has_part) != len(has_part_set):
         problems.append("root hasPart lists duplicate entries")
@@ -406,7 +532,8 @@ def validate(
     for m in sorted(expected_members - has_part_set):
         problems.append(f"archive member missing from RO-Crate hasPart: {m}")
     for p in sorted(has_part_set):
-        if p not in by_id:
+        # current crates percent-encode file IDs; older ones used the raw path
+        if _file_id(p) not in by_id and p not in by_id:
             problems.append(f"root hasPart entry has no @graph entity: {p}")
         if _is_forbidden_local(p):
             problems.append(f"forbidden local path in RO-Crate hasPart: {p}")
@@ -422,6 +549,22 @@ def validate(
             for ref in _ref_ids(node[field]):
                 if ref not in by_id and not ref.startswith(("http://", "https://")):
                     problems.append(f"unresolved reference in {nid}.{field}: {ref}")
+        if current:
+            # a flattened graph nests no objects: every object value is a reference to another node
+            for key, value in node.items():
+                if key.startswith("@"):
+                    continue
+                for item in value if isinstance(value, list) else [value]:
+                    if isinstance(item, dict) and (set(item) != {"@id"} or not isinstance(item["@id"], str)):
+                        problems.append(f"nested object in {nid}.{key}: the @graph must be flattened")
+                        break
+            for ref in _ref_ids(node.get("conformsTo")):
+                if ref != CRATE_PROFILE and ref not in by_id:
+                    problems.append(f"profile {ref} in {nid}.conformsTo has no contextual entity in @graph")
+        if "CreateAction" in _entity_types(node):
+            for ref in _ref_ids(node.get("instrument")):
+                if ref in by_id and not _entity_types(by_id[ref]) & _SOFTWARE_TYPES:
+                    problems.append(f"{nid}.instrument {ref} is not software (SoftwareApplication, SoftwareSourceCode or ComputationalWorkflow)")
 
     return problems
 
@@ -447,6 +590,7 @@ def for_paper_index(index: Any) -> dict[str, Any]:
         "@type": "SoftwareApplication",
         "name": "ReproCrowd",
         "version": __version__,
+        "url": REPOSITORY_URL,
     }
 
     entities: dict[str, dict[str, Any]] = {
@@ -471,8 +615,8 @@ def for_paper_index(index: Any) -> dict[str, Any]:
             ent["identifier"] = _doi_url(p.doi)
         if safe_u := _safe_http_url(p.url):
             ent["url"] = safe_u
-        if p.archive_sha256:
-            ent["sha256"] = p.archive_sha256
+        if sha := _hex(p.archive_sha256):
+            ent["sha256"] = sha
         if p.published_at:
             ent["datePublished"] = p.published_at
         if p.verdict_status:
@@ -500,10 +644,8 @@ def for_paper_index(index: Any) -> dict[str, Any]:
         "@type": ["Dataset", "Collection"],
         "name": f"ReproCrowd paper index: {doi or 'paper'}",
         "description": "Synthesized per-paper index of published ReproCrowd extraction, computational, recreation, and descriptive packages.",
-        "conformsTo": {"@id": CRATE_PROFILE},
         "about": {"@id": paper_id},
         "hasPart": has_part,
         "sdPublisher": {"@id": "#reprocrowd"},
     }
-    graph = [descriptor, root] + [entities[k] for k in sorted(entities)]
-    return {"@context": CONTEXT, "@graph": graph}
+    return {"@context": _context(), "@graph": _flatten(descriptor, root, entities)}

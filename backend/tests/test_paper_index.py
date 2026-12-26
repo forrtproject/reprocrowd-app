@@ -105,7 +105,8 @@ def test_build_from_zips_local_and_zenodo_with_lineage_and_ro_crate(client, pkg,
 
         # Paper-level RO-Crate Collection export.
         crate = paper_index.to_ro_crate(idx)
-        assert crate["@context"] == "https://w3id.org/ro/crate/1.1/context"
+        assert crate["@context"] == ro_crate.CONTEXT
+        assert ro_crate.validate(crate, []) == []
         by_id = {n["@id"]: n for n in crate["@graph"]}
         assert by_id["./"]["@type"] == ["Dataset", "Collection"]
         assert by_id["./"]["about"] == {"@id": f"https://doi.org/{src_doi}"}
@@ -125,6 +126,40 @@ def test_build_from_zips_local_and_zenodo_with_lineage_and_ro_crate(client, pkg,
         assert r_rc.status_code == 200, r_rc.text
         assert "application/ld+json" in r_rc.headers["content-type"]
         assert r_rc.json()["@graph"][1]["@type"] == ["Dataset", "Collection"]
+
+
+def test_ro_crate_property_ids_stay_distinct_across_packages():
+    from reprocrowd.schemas.exports import Paper
+
+    packages = [
+        IndexedPackage(id="p1", package_kind="extraction", source="zenodo", doi="10.5072/zenodo.1001", verdict_status="reproduced",
+                       archive_sha256="sha256:" + "a" * 64),
+        IndexedPackage(id="p2", package_kind="recreation", source="zenodo", doi="10.5072/zenodo.1002", verdict_status="not_reproduced"),
+    ]
+    idx = PaperIndex(
+        paper=Paper(doi="10.1234/target", title="Target"),
+        generated_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        packages=packages,
+        summary=PaperIndexSummary(total_packages=2, by_kind={"extraction": 1, "original_code": 0, "recreation": 1, "descriptive": 0},
+                                  unique_target_sets=0),
+    )
+    crate = ro_crate.for_paper_index(idx)
+    assert ro_crate.validate(crate, []) == []
+    by_id = {n["@id"]: n for n in crate["@graph"]}
+    assert len(by_id) == len(crate["@graph"])  # no duplicate @id
+
+    def props(eid: str) -> dict[str, tuple[str, str]]:
+        refs = by_id[eid]["additionalProperty"]
+        return {by_id[r["@id"]]["name"]: (r["@id"], by_id[r["@id"]]["value"]) for r in refs}
+
+    first, second = props("https://doi.org/10.5072/zenodo.1001"), props("https://doi.org/10.5072/zenodo.1002")
+    assert set(first) == set(second) == {"reprocrowd:package_kind", "reprocrowd:source", "reprocrowd:verdict_status"}
+    for name in first:
+        assert first[name][0] != second[name][0]
+    assert first["reprocrowd:package_kind"][1] == "extraction" and second["reprocrowd:package_kind"][1] == "recreation"
+    assert first["reprocrowd:verdict_status"][1] == "reproduced" and second["reprocrowd:verdict_status"][1] == "not_reproduced"
+    assert by_id["https://doi.org/10.5072/zenodo.1001"]["sha256"] == "a" * 64
+    assert not any(n["@id"].startswith("#root-") for n in crate["@graph"])
 
 
 def test_deduplicates_by_doi_and_archive_sha256(client, pkg, tmp_path):
