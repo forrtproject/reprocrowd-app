@@ -1194,6 +1194,8 @@ def python_program(argv: list[str]) -> tuple[list[str], list[Path]] | None:
     extra: list[Path] = []
     if program.lower().endswith(".exe"):
         interpreter, extra = _windows_launcher(program)
+        if not interpreter:
+            interpreter = _shebang(program)
     else:
         interpreter = _shebang(program)
     if not interpreter or not _is_python(interpreter[0]):
