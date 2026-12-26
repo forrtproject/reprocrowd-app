@@ -102,7 +102,7 @@ def baseline(client, tmp_path):
     new_package(client, tmp_path)
     pkg = Registry().get("pkg")
     provenance.begin_auto(pkg, full=True, resumes=False)
-    pkg.path("analysis.py").write_bytes(b"print(1)")
+    pkg.path("Snakefile").write_bytes(b"print(1)")
     pkg.path("paper.PDF").write_bytes(b"private")
     provenance.capture_baseline(pkg)
     assert history.read_blob(pkg, history._digest(b"private")) is None
@@ -173,13 +173,13 @@ def test_manual_and_review(client, tmp_path):
 def test_external_edit_and_guard(baseline):
     pkg = baseline
     guard = history.Guard(pkg)
-    pkg.path("analysis.py").write_bytes(b"print(2)")
+    pkg.path("Snakefile").write_bytes(b"print(2)")
     state = provenance.get(pkg)
     assert state.reasons == ["changed_outside_app"] and state.can_restore_baseline
-    assert state.components["code"].changed_files == ["analysis.py"]
+    assert state.components["code"].changed_files == ["Snakefile"]
     assert state.components["code"].status == "edited_ai"
     assert state.components["extraction"].status == "pure_ai"
-    pkg.path("analysis.py").write_bytes(b"print(1)")
+    pkg.path("Snakefile").write_bytes(b"print(1)")
     for _ in range(2):
         provenance.record_person_change(pkg, ["run", "code"], "rerun_by_person", event_id="e")
     updated = provenance.get(pkg)
@@ -236,12 +236,12 @@ def test_oversize(client, tmp_path, monkeypatch):
     pkg = Registry().get("pkg")
     provenance.begin_auto(pkg, full=True, resumes=False)
     monkeypatch.setattr(history, "MAX_BLOB_BYTES", 1024)
-    pkg.path("analysis.py").write_bytes(b"x" * 1025)
+    pkg.path("Snakefile").write_bytes(b"x" * 1025)
     provenance.capture_baseline(pkg)
     provenance.begin_auto(pkg, full=False, resumes=False)
     state = provenance.get(pkg)
     assert state.reasons == ["review_requested"] and not state.can_restore_baseline
-    assert "analysis.py" in state.restore_blockers[0]
+    assert "Snakefile" in state.restore_blockers[0]
     assert not pkg.path(history._blob(history._digest(b"x" * 1025))).exists()
 
 
@@ -284,9 +284,13 @@ def test_paused_script_edit_survives_resume(client, tmp_path):
     assert settle(client, url)["problem"]["code"] == "execution_consent_required"
     pkg = Registry().get("pkg")
     paused = provenance.get(pkg)
-    pkg.path("analysis.py").write_text("print('edited')")
+    script = pkg.path("Snakefile")
+    edited_text = script.read_text(encoding="utf-8") + "# edited by hand\n"
+    script.write_text(edited_text, encoding="utf-8")
     post(client, url, action="resume", allow_execution=True)
-    assert settle(client, url)["status"] == "paused"
+    settled = settle(client, url)  # the workflow neither runs nor overwrites code edited by hand
+    assert (settled["status"], settled["problem"]["code"]) == ("paused", "script_modified")
+    assert script.read_text(encoding="utf-8") == edited_text
     edited = provenance.get(pkg)
     assert edited.baseline == paused.baseline
     assert edited.components["code"].reasons == ["changed_outside_app"]
