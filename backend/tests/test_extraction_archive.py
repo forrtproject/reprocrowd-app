@@ -175,7 +175,7 @@ def test_legacy_ro_crate_extraction_zip_stays_importable(client, pkg, tmp_path, 
     monkeypatch.setattr(publication_archive, "_build_licensed_crate", lambda *a, **kw: _as_legacy_crate(build(*a, **kw)))
     r = client.put(f"/v1/packages/{pkg}/extraction-archive")
     assert r.status_code == 200, r.text
-    monkeypatch.undo()
+    monkeypatch.setattr(publication_archive, "_build_licensed_crate", build)
     ext_zip = src.path(r.json()["path"])
     with zipfile.ZipFile(ext_zip) as z:
         crate = json.loads(z.read("ro-crate-metadata.json"))
