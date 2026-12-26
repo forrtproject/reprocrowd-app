@@ -97,3 +97,28 @@ def test_recipe_catalog_matches_the_active_definitions(client):
         assert item["schema_text"] == recipe.schema_text
         assert item["adapter_source"] == recipe.adapter_source
         assert item["digest"] == recipe.digest()
+
+
+def test_the_default_action_recipe_asks_for_a_flat_list_of_methods_units():
+    """Actions are methods units linked to passages, inputs and targets; which step uses which is the workflow code's."""
+    from reprocrowd.recipes.adapters import flat_compact_actions
+
+    recipe = recipes.default("actions")
+    assert recipe.schema == "action-flat-llm-output" and recipe.adapter is flat_compact_actions.convert
+    assert recipe.derived_from == "actions/starry-copper-plover" and not flat_compact_actions.WITH_TABLES
+    item = json.loads(recipe.schema_text)["$defs"]["ActionFlatLlmItem"]
+    assert set(item["properties"]) == {"kind", "summary", "refs", "inputs", "produces"}
+    assert "analysis workflow code" in recipe.prompt and "Do not give actions keys" in recipe.prompt
+    with pytest.raises(ValueError, match="expected an object with an 'actions' list"):
+        flat_compact_actions.convert({"targets": []})
+
+
+def test_an_older_action_recipes_key_and_depends_on_are_dropped():
+    """Every action recipe's items are read as flat methods units, so a published recipe that still asks for keys and
+    dependencies keeps working: what it says about the order of the steps is left out."""
+    from reprocrowd.recipes import extract
+
+    raw = {"key": "A2", "kind": "analysis", "summary": "Run the t-test", "refs": ["s1"], "depends_on": ["A1"], "produces": ["T001"]}
+    c = extract._candidate("actions", raw, "ex", {"s1": ("sentence", None)}, {"s1"})
+    assert c.errors == [] and c.raw == raw
+    assert c.item.model_dump() == {"kind": "analysis", "summary": "Run the t-test", "refs": ["s1"], "inputs": [], "produces": ["T001"]}

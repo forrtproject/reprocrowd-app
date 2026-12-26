@@ -44,7 +44,7 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path):
     assert client.post(url + "/targets", json=target("6", description="Red score", note="Synthetic score")).status_code == 201
     actions = curation.Curation(package, "actions")
     prompt = actions.render_prompt("ex-paper-tei", Scope(), instructions="", prompt=None)
-    assert "least processed" in prompt and "preceding transform" in prompt and "raw observations" in prompt
+    assert "least processed" in prompt and "what a transform action builds" in prompt and "raw observations" in prompt
     assert "red,9" not in prompt
     if both:
         assert prompt.index("Raw observations") < prompt.index("Processed scores")
