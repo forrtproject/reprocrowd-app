@@ -155,6 +155,35 @@ def test_targets_unparseable_gives_no_edges(src):
     assert extract_targets_dag(src, _ids("A01", "A02")) == {}
 
 
+@pytest.mark.parametrize("src", [
+    "list(tar_target(a01, 1), tar_target(a02, f(a01]))",     # ( closed by ]
+    "list(tar_target(a01, 1), tar_target(a02, {a01)})",      # { closed by )
+    "list(tar_target(a01, 1), tar_target(a02, a01)))",       # a stray ) after the calls
+    "x <- c(1]\nlist(tar_target(a01, 1), tar_target(a02, a01))",  # mismatched outside any tar_target()
+])
+def test_targets_mismatched_brackets_give_no_edges(src):
+    assert extract_targets_dag(src, _ids("A01", "A02")) == {}
+
+
+def test_targets_local_names_are_no_targets():
+    """A name a command binds itself (a formal, an assignment, a for variable) is local, as codetools counts it; an
+    argument's name isn't read, its value is."""
+    src = r"""
+list(
+  tar_target(a01, 1),
+  tar_target(a02, 2),
+  tar_target(a03, { f <- function(a01, k = 2) a01 + k; f(1) }),
+  tar_target(a04, { g <- \(a01) a01; g(3) }),
+  tar_target(a05, { for (a01 in 1:3) print(a01); a02 = 5; a02 }),
+  tar_target(a06, { 1 -> a01; a01 + 1 }),
+  tar_target(a07, run_step("A07", needs = list(A01 = a01), { f(a01 = 2, a02 = function(x, k = a02) x) })),
+  tar_target(a08, { x <- a01$fit; x[a02 = 1] })
+)
+"""
+    assert extract_targets_dag(src, _ids(*(f"A0{i}" for i in range(1, 9)))) == {
+        "A01": [], "A02": [], "A03": [], "A04": [], "A05": [], "A06": [], "A07": ["A01", "A02"], "A08": ["A01"]}
+
+
 def test_targets_bundled_example_gives_its_layers():
     plan = json.loads((EXAMPLE / "analysis_plan.json").read_text())
     dag = extract_targets_dag((EXAMPLE / "_targets.R").read_text(), {s["id"] for s in plan["steps"]})
@@ -285,6 +314,69 @@ rule a02:
     assert dag == {"A01": ["A02"], "A02": ["A01"]}
     assert provenance.step_depths([PlanStep(id=s, kind="analysis", summary=s) for s in ("A01", "A02")], dag) in (
         {"A01": 2, "A02": 1}, {"A01": 1, "A02": 2})
+
+
+def test_snakemake_unpack_and_collect():
+    src = '''
+rule a01:
+    output: "outputs/a.csv", "outputs/b.csv"
+
+rule a02:
+    input: unpack({"data": "outputs/a.csv"})
+    output: collect("outputs/{x}.txt", x=["c", "d"])
+
+rule a03:
+    input: "outputs/d.txt"
+'''
+    assert extract_snakemake_dag(src, _ids("A01", "A02", "A03")) == {"A01": [], "A02": ["A01"], "A03": ["A02"]}
+
+
+def test_snakemake_wildcard_outputs_make_every_file_that_fits():
+    src = '''
+SAMPLES = ["a", "b"]
+rule a01:
+    output: "results/{sample}.csv"
+
+rule a02:
+    input: expand("results/{sample}.csv", sample=SAMPLES)   # not literal: stays a wildcard that a01's output fits
+    output: "plots/all.png"
+
+rule a03:
+    input: "results/b.csv", "results/b_x.csv"   # files a01's output fits
+    output: "tables/{name,[a-z]+}.txt"
+
+rule a04:
+    input: "tables/{t}.txt", expand("tables/{t}.txt", zip, t=["one"]), "tables/B1.txt"   # B1 doesn't fit [a-z]+
+    output: "outputs/a04.txt"
+
+rule a05:
+    input: "inputs/{sample}.raw", expand("inputs/{sample}_{rep}.raw", sample=["a"], rep=REPS, allow_missing=True)
+    output: "outputs/a05.txt"
+'''
+    assert extract_snakemake_dag(src, _ids("A01", "A02", "A03", "A04", "A05")) == {
+        "A01": [], "A02": ["A01"], "A03": ["A01"], "A04": ["A03"], "A05": []}
+
+
+@pytest.mark.parametrize("src", [
+    # two rules could make results/b.csv: Snakemake would need a ruleorder
+    'rule a01:\n    output: "results/{s}.csv"\nrule a02:\n    output: "results/b.csv"\nrule a03:\n    input: "results/b.csv"\n',
+    # a02's output makes only some of the files a03 wants
+    'rule a01:\n    output: "x.txt"\nrule a02:\n    output: "results/{s}_x.csv"\nrule a03:\n    input: "results/{s}.csv"\n',
+    # a literal output that a wildcard input may or may not mean
+    'rule a02:\n    output: "results/b.csv"\nrule a03:\n    input: expand("results/{s}.csv", s=SAMPLES)\n',
+    # a wildcard constraint that isn't a regex
+    'rule a01:\n    output: "results/{s,[a-}.csv"\nrule a03:\n    input: "results/b.csv"\n',
+])
+def test_snakemake_unsettled_producers_give_unknown_wiring(src):
+    assert extract_snakemake_dag(src, _ids("A01", "A02", "A03")) == {}
+
+
+@pytest.mark.parametrize("directive", ["input", "output"])
+def test_snakemake_input_or_output_that_isnt_python_gives_unknown_wiring(directive):
+    bad = 'input: "outputs/a.csv" +* 2' if directive == "input" else 'output: "outputs/b.csv",, "c"'
+    src = f'rule a01:\n    output: "outputs/a.csv"\n\nrule a02:\n    {bad}\n'
+    assert extract_snakemake_dag(src, _ids("A01", "A02")) == {}
+    assert extract_snakemake_dag(src.replace(bad, 'input: "outputs/a.csv"'), _ids("A01", "A02")) == {"A01": [], "A02": ["A01"]}
 
 
 @pytest.mark.parametrize("src", ['rule a01:\n    input: "unclosed\n', "rule a01:\n    input: [\n", "rule a01:\n  input: 'x'\n bad: 1\n", ""])

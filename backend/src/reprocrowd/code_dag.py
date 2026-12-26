@@ -7,13 +7,19 @@ Python or Snakemake, and never imports anything from the package.
 - ``_targets.R``: every ``tar_target(<name>, <command>, ...)`` whose name is a step id in lower case (``a07`` is ``A07``). A
   step uses each other target its arguments name (``needs = list(A07 = a07)``, ``a07$fit``, ``pattern = map(a07)``), as
   targets itself finds them. Comments, strings, names after ``$``, ``@`` or ``::``, function names and argument names don't
-  count.
+  count, and neither does a name the argument binds itself (``a07 <- ...``, ``function(a07)``, ``for (a07 in ...)``): as
+  codetools does, which targets follows, the scan treats such a name as local throughout that argument.
 - ``Snakefile``: every ``rule <name>:`` whose name is a step id in lower case. A rule uses the rule that makes a file its
-  ``input:`` names (``touch()``, ``temp()`` and the like included), or the rule its ``rules.<name>.output`` names.
+  ``input:`` names (``touch()``, ``temp()``, ``unpack()`` and the like included), or the rule its ``rules.<name>.output``
+  names. An output with wildcards (``results/{sample}.csv``) makes every file that fits it; an input with wildcards (or from
+  an ``expand()`` whose values aren't literal) is made by the rule whose output fits every file it stands for. When that
+  can't be settled (two rules could make a file, or an output makes only some of a wildcard input's files), the wiring is
+  unknown.
 
 A target or rule that is not a step (an intermediate file, a helper target) passes on what it uses: a step that uses it uses
-those steps. Nothing uses the results step (``OUT``). Code that can't be read or scanned gives no edges, never an error: the
-report then says that the steps' wiring is unknown.
+those steps. Nothing uses the results step (``OUT``). Code that can't be read or scanned (an unclosed string, mismatched
+brackets, an ``input:`` or ``output:`` that isn't Python) gives no edges, never an error: the report then says that the
+steps' wiring is unknown.
 """
 from __future__ import annotations
 
@@ -25,6 +31,7 @@ import posixpath
 import re
 import tokenize
 from collections.abc import Iterable
+from functools import lru_cache
 
 from .package import Package
 from .schemas.exports import AnalysisPlan
@@ -36,7 +43,8 @@ RESULTS_STEP = "OUT"  # nothing depends on the results step
 
 
 class _Unreadable(ValueError):
-    """Source that R or Snakemake couldn't parse either (an unclosed string or bracket)."""
+    """Source that R or Snakemake couldn't parse either (an unclosed string or bracket, mismatched brackets), or a Snakefile
+    whose wiring can't be settled without running it (two rules that could make the same file)."""
 
 
 def extract(pkg: Package, plan: AnalysisPlan) -> dict[str, list[str]]:
@@ -149,17 +157,30 @@ def _r_tokens(source: str) -> list[tuple[str, str]]:
 
 
 def _closing(tokens: list[tuple[str, str]], start: int) -> int:
-    """Index of the bracket that closes the one at ``start``."""
-    depth = 0
+    """Index of the bracket that closes the one at ``start``; _Unreadable at a closing bracket of another type, or none."""
+    stack: list[str] = []
     for i in range(start, len(tokens)):
         kind, text = tokens[i]
-        if kind == "op" and text in ("(", "[", "{"):
-            depth += 1
-        elif kind == "op" and text in (")", "]", "}"):
-            depth -= 1
-            if depth == 0:
+        if kind != "op":
+            continue
+        if text in _CLOSE:
+            stack.append(_CLOSE[text])
+        elif text in (")", "]", "}"):
+            if not stack or stack.pop() != text:
+                raise _Unreadable(f"mismatched {text!r}")
+            if not stack:
                 return i
     raise _Unreadable("unclosed bracket")
+
+
+def _check_brackets(tokens: list[tuple[str, str]]) -> None:
+    """_Unreadable unless every bracket in the code is closed by one of its own type, in order, as R requires."""
+    i = 0
+    while i < len(tokens):
+        kind, text = tokens[i]
+        if kind == "op" and text in (")", "]", "}"):
+            raise _Unreadable(f"stray {text!r}")
+        i = _closing(tokens, i) + 1 if kind == "op" and text in _CLOSE else i + 1
 
 
 def _split_args(tokens: list[tuple[str, str]]) -> list[tuple[str | None, list[tuple[str, str]]]]:
@@ -187,19 +208,37 @@ def _split_args(tokens: list[tuple[str, str]]) -> list[tuple[str | None, list[tu
 
 
 def _r_names(tokens: list[tuple[str, str]]) -> set[str]:
-    """The names an R expression uses as values: not after ``$``, ``@`` or ``::``, not called, not an argument name."""
-    out = set()
+    """The names an R expression reads as values: not after ``$``, ``@`` or ``::``, not called, not an argument name, and not
+    a name it binds anywhere (an assignment target, a function's formal, a ``for`` variable), as codetools counts locals.
+    ``needs = list(A01 = a01)`` reads ``a01``; ``a01 <- 1``, ``a01 = 1``, ``function(a01)`` and ``for (a01 in x)`` don't."""
+    reads, local = set(), set()
+    stack: list[str] = []  # the open brackets, "f(" for the one around a function's formals
     for i, (kind, text) in enumerate(tokens):
+        before = tokens[i - 1] if i else None
+        if kind == "op":
+            if text in _CLOSE:
+                stack.append("f(" if text == "(" and before in (("id", "function"), ("op", "\\")) else text)
+            elif text in (")", "]", "}") and stack:
+                stack.pop()
+            continue
         if kind != "id":
             continue
-        before = tokens[i - 1] if i else None
         after = tokens[i + 1] if i + 1 < len(tokens) else None
+        inside = stack[-1] if stack else None
         if before in (("op", "$"), ("op", "@"), ("op", "::"), ("op", ":::")):
             continue
-        if after in (("op", "("), ("op", "=")):
-            continue
-        out.add(text)
-    return out
+        if inside == "f(" and before in (("op", "("), ("op", ",")):  # function(a01, b = 2): a formal
+            local.add(text)
+        elif after in (("op", "<-"), ("op", "<<-")) or before in (("op", "->"), ("op", "->>")):
+            local.add(text)
+        elif after == ("op", "="):  # an argument's name inside a call or index; an assignment anywhere else
+            if inside not in ("(", "["):
+                local.add(text)
+        elif before == ("op", "(") and i >= 2 and tokens[i - 2] == ("id", "for"):
+            local.add(text)
+        elif after != ("op", "("):  # a called name is a function's
+            reads.add(text)
+    return reads - local
 
 
 def extract_targets_dag(source: str, step_ids: set[str]) -> dict[str, list[str]]:
@@ -207,6 +246,7 @@ def extract_targets_dag(source: str, step_ids: set[str]) -> dict[str, list[str]]
     uses none. {} when the code can't be scanned (an unclosed string or bracket, which R couldn't parse either)."""
     try:
         tokens = _r_tokens(source)
+        _check_brackets(tokens)
         calls = []
         i = 0
         while i < len(tokens):
@@ -229,8 +269,10 @@ def extract_targets_dag(source: str, step_ids: set[str]) -> dict[str, list[str]]
         if len(name_tokens) != 1 or name_tokens[0][0] not in ("id", "str"):
             continue  # tar_target() without a plain name: not something this scan can follow
         target = name_tokens[0][1].strip("\"'")
-        body = [tok for k, (_, value) in enumerate(args) if k != at for tok in value]
-        uses.setdefault(target, set()).update(_r_names(body))
+        used = uses.setdefault(target, set())
+        for k, (_, value) in enumerate(args):  # each argument on its own: what one binds is no local of another
+            if k != at:
+                used.update(_r_names(value))
     uses = {target: {n for n in names if n in uses and n != target} for target, names in uses.items()}
     step_of = {t: canonical[t.lower()] for t in uses if t.lower() in canonical}
     return _resolve(uses, step_of)
@@ -238,8 +280,13 @@ def extract_targets_dag(source: str, step_ids: set[str]) -> dict[str, list[str]]
 
 # ---------- Snakefile ----------
 
+#: Snakemake's helpers whose first argument holds the file (for ``unpack``, the dict of files) that a rule names.
 _WRAPPERS = {"touch", "temp", "temporary", "protected", "directory", "ancient", "pipe", "ensure", "report", "local", "service",
-             "update", "before_update", "storage"}
+             "update", "before_update", "storage", "unpack"}
+#: ``collect`` is Snakemake's other name for ``expand``.
+_EXPANDS = {"expand", "collect"}
+#: A wildcard with an optional constraint, in Snakemake's syntax: ``{sample}``, ``{sample,[a-z]+}``, ``{n,\d{2}}``.
+_WILDCARD = re.compile(r"\{\s*(\w+)\s*(?:,\s*((?:[^{}]|\{\d+(?:,\d*)?\})*))?\s*\}")
 
 
 def _snake_blocks(source: str) -> list[tuple[str, dict[str, list[str]]]]:
@@ -342,15 +389,19 @@ def _snake_values(node: ast.expr, paths: list[str], rules: list[str]) -> None:
             if all(isinstance(a, ast.Constant) for a in node.args) and all(parts):
                 prefix, *exts = [p[0] for p in parts if p]
                 paths.extend(prefix + e for e in exts)
-        elif name == "expand" and node.args:
+        elif name in _EXPANDS and node.args:
             patterns = _strings(node.args[0])
-            values = {k.arg: _strings(k.value) for k in node.keywords if k.arg}
-            if patterns is not None and all(v is not None for v in values.values()):
-                keys = list(values)
-                try:
-                    paths.extend(p.format(**dict(zip(keys, c))) for c in itertools.product(*values.values()) for p in patterns)
-                except (KeyError, IndexError, ValueError):
-                    pass  # wildcards left for Snakemake to fill
+            if patterns is None:
+                return
+            values = {k.arg: _strings(k.value) for k in node.keywords if k.arg and k.arg != "allow_missing"}
+            known = {k: v for k, v in values.items() if v is not None}
+            zipped = len(node.args) > 1 and isinstance(node.args[1], ast.Name) and node.args[1].id == "zip"
+            combos = (list(zip(*known.values())) if zipped else list(itertools.product(*known.values()))) if known else [()]
+            for p in patterns:
+                try:  # a name without a literal value stays a wildcard, as {{sample}} does
+                    paths.extend(p.format_map(_KeepWildcards(zip(known, c))) for c in combos)
+                except (KeyError, IndexError, ValueError, TypeError, AttributeError):
+                    paths.append(p)  # one format can't fill (a constraint, a format spec): every wildcard stays
     elif isinstance(node, (ast.Attribute, ast.Subscript)):
         chain, cur = [], node
         while isinstance(cur, (ast.Attribute, ast.Subscript)):
@@ -362,15 +413,23 @@ def _snake_values(node: ast.expr, paths: list[str], rules: list[str]) -> None:
             rules.append(chain[0])
 
 
+class _KeepWildcards(dict):
+    """``str.format_map`` values that leave a name without a value as the wildcard it was."""
+
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
+
+
 def _directive(texts: list[str]) -> tuple[list[str], list[str]]:
-    """Paths and referenced rules of an ``input:`` or ``output:``; a value that isn't Python is left out."""
+    """Paths and referenced rules of an ``input:`` or ``output:``; _Unreadable for a value that isn't Python, which Snakemake
+    couldn't parse either. Values that aren't literal (a variable, an input function, an f-string) are left out."""
     paths: list[str] = []
     rules: list[str] = []
     for text in texts:
         try:
             call = ast.parse(f"f(\n{text}\n)", mode="eval").body
-        except SyntaxError:
-            continue
+        except SyntaxError as e:
+            raise _Unreadable("an input: or output: that isn't Python") from e
         assert isinstance(call, ast.Call)
         for a in call.args:
             _snake_values(a.value if isinstance(a, ast.Starred) else a, paths, rules)
@@ -385,24 +444,67 @@ def _norm(path: str) -> str:
     return p.removeprefix("./")
 
 
+def _wild(path: str) -> bool:
+    return _WILDCARD.search(path) is not None
+
+
+@lru_cache(maxsize=1024)
+def _matcher(path: str, strict: bool) -> re.Pattern[str]:
+    """A regex for the files a path with wildcards stands for: each wildcard is ``.+``, as in Snakemake, or with ``strict``
+    its constraint where it has one."""
+    parts, pos = [], 0
+    for m in _WILDCARD.finditer(path):
+        parts += [re.escape(path[pos:m.start()]), f"(?:{m.group(2)})" if strict and m.group(2) else ".+"]
+        pos = m.end()
+    parts.append(re.escape(path[pos:]))
+    try:
+        return re.compile("".join(parts), re.S)
+    except re.error as e:  # a constraint that isn't a regex: Snakemake couldn't use it either
+        raise _Unreadable(f"a wildcard constraint in {path!r}") from e
+
+
+def _producers(path: str, outputs: dict[str, set[str]]) -> set[str]:
+    """The rule that makes ``path``, by output (none: a file of the package). A path with wildcards stands for every file
+    that fits it, and is made by the rule whose output fits them all (``results/{s}.csv`` fits ``results/{sample}.csv`` and
+    ``results/{s}_x.csv``). _Unreadable when that can't be settled without running Snakemake: two rules could make it
+    (Snakemake would then need a ``ruleorder``, which this scan doesn't read), or an output fits only some of the files."""
+    found: set[str] = set()
+    if not _wild(path):
+        for out, rules in outputs.items():
+            if out == path or _wild(out) and _matcher(out, True).fullmatch(path):
+                found |= rules
+    else:
+        hole = "\0"  # stands in for a wildcard's value: no path has it
+        probe = _WILDCARD.sub(hole, path)
+        for out, rules in outputs.items():
+            if _wild(out) and _matcher(out, False).fullmatch(probe):  # out makes every file path stands for
+                found |= rules
+            elif _matcher(path, False).fullmatch(_WILDCARD.sub(hole, out)):  # out makes some of them
+                raise _Unreadable(f"the output {out!r} makes only some of {path!r}")
+    if len(found) > 1:
+        raise _Unreadable(f"{sorted(found)} could all make {path!r}")
+    return found
+
+
 def extract_snakemake_dag(source: str, step_ids: set[str]) -> dict[str, list[str]]:
     """By step id, the steps it uses, from the rules of a ``Snakefile``: every step found, with [] when it uses none. {} when
-    the code can't be scanned (an unclosed string or bracket, inconsistent indentation)."""
+    the code can't be scanned (an unclosed string or bracket, inconsistent indentation, an ``input:`` or ``output:`` that isn't
+    Python) or the rule that makes a file can't be settled (see ``_producers``)."""
     try:
         blocks = _snake_blocks(source)
-    except (tokenize.TokenError, SyntaxError, IndentationError):
+        producers: dict[str, set[str]] = {}
+        wanted: dict[str, tuple[list[str], list[str]]] = {}
+        for name, directives in blocks:
+            outputs, _ = _directive(directives.get("output", []))
+            for p in outputs:
+                producers.setdefault(_norm(p), set()).add(name)
+            inputs, refs = _directive(directives.get("input", []))
+            prev = wanted.get(name, ([], []))
+            wanted[name] = (prev[0] + inputs, prev[1] + refs)
+        uses = {name: {r for p in inputs for r in _producers(_norm(p), producers)} | {r for r in refs if r in wanted}
+                for name, (inputs, refs) in wanted.items()}
+    except (tokenize.TokenError, SyntaxError, IndentationError, _Unreadable):
         return {}
-    producers: dict[str, set[str]] = {}
-    wanted: dict[str, tuple[list[str], list[str]]] = {}
-    for name, directives in blocks:
-        outputs, _ = _directive(directives.get("output", []))
-        for p in outputs:
-            producers.setdefault(_norm(p), set()).add(name)
-        inputs, refs = _directive(directives.get("input", []))
-        prev = wanted.get(name, ([], []))
-        wanted[name] = (prev[0] + inputs, prev[1] + refs)
-    uses = {name: {r for p in inputs for r in producers.get(_norm(p), ())} | {r for r in refs if r in wanted}
-            for name, (inputs, refs) in wanted.items()}
     for name, used in uses.items():
         used.discard(name)
     canonical = _canonical(step_ids)
