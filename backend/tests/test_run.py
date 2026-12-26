@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from fake_snakemake import snakefile
 from conftest import FIXTURES
 from test_api import problem
 from test_jobs import wait
@@ -35,7 +36,7 @@ def package_with_targets(client, pkg) -> Path:
               {"type": "figure", "description": "RT plot"}):
         assert client.post(P + "/targets", json=t | {"refs": REF}).status_code == 201
     client.post(P + "/actions", json={"kind": "analysis", "summary": "everything", "refs": REF, "produces": ["T001", "T002", "T003", "T004"]})
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 201
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 201
     return Path(client.get(P).json()["path"])
 
 
@@ -43,19 +44,18 @@ def test_run_and_compare(client, pkg):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
     problem(client.get(P + "/comparison"), 409, "results_missing")
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     r = client.post(P + "/jobs", json={"type": "run"})
     from reprocrowd import run
-    # no shell (Windows has none): the Python found for the run, then the script
-    assert r.status_code == 202 and r.json()["argv"] == [*run.find_program("python3"), "analysis.py"], r.json()["argv"]
-    assert Path(r.json()["argv"][0]).name.startswith("py")
+    # no shell (Windows has none): the snakemake found for the run (here the offline stand-in), then its arguments
+    assert r.status_code == 202 and r.json()["argv"] == [*run.find_program("snakemake"), "--cores", "1"], r.json()["argv"]
     job = wait(client, pkg, r.json()["id"])
     assert job["status"] == "succeeded", job
     res = job["result"]
     assert res["type"] == "run" and res["results_file"] and res["output_errors"] == []
     assert res["output_warnings"] == ["T004: missing from the output"]
     log = [e["text"] for e in client.get(f"{P}/jobs/{job['id']}/events").json()]
-    assert log == ["computing", "a warning"]  # stderr is merged into the log
+    assert log[log.index("computing"):][:2] == ["computing", "a warning"]  # stderr is merged into the log
     files = {f["path"]: f["kind"] for f in client.get(P + "/files").json()}
     assert files["outputs/results.json"] == "output"
 
@@ -76,13 +76,13 @@ def test_run_and_compare(client, pkg):
     assert client.get(P + "/report").text.count('who-machine">Compared automatically</span>') == result["matched"]
 
     # a failing run leaves no stale results behind
-    (root / "analysis.py").write_text("raise SystemExit('boom')\n")
+    (root / "Snakefile").write_text(snakefile("raise SystemExit('boom')\n"))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
     assert job["status"] == "failed" and job["exit_code"] == 1 and not job["result"]["results_file"]
     assert "boom" in client.get(f"{P}/jobs/{job['id']}/stdout").text
     problem(client.get(P + "/comparison"), 409, "results_missing")
 
-    (root / "analysis.py").write_text("import json,os\nos.makedirs('outputs',exist_ok=True)\njson.dump({'results':[{'id':'T001','value':'n/a'}]},open('outputs/results.json','w'))\n")
+    (root / "Snakefile").write_text(snakefile("import json,os\nos.makedirs('outputs',exist_ok=True)\njson.dump({'results':[{'id':'T001','value':'n/a'}]},open('outputs/results.json','w'))\n"))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
     assert job["result"]["output_errors"] == ["results[0] (T001): number target needs a numeric value"]
 
@@ -117,7 +117,7 @@ def test_child_environments_are_allowlisted():
     assert not any(k.startswith("REPROCROWD_") for k in childenv.for_cli(["mycli"], ["REPROCROWD_*", "*"], env=env))
 
 
-def test_programs_are_found_where_windows_and_r_put_them(monkeypatch):
+def test_programs_are_found_where_windows_and_r_put_them(monkeypatch, real_snakemake):
     from reprocrowd import run
     from reprocrowd.errors import ApiError
     on_path: dict[str, str] = {}
@@ -154,9 +154,41 @@ def test_programs_are_found_where_windows_and_r_put_them(monkeypatch):
     assert "r-project.org" in e.value.message
     monkeypatch.setattr(run, "_r_installs", lambda: [r"C:\Program Files\R\R-4.5.1\bin\Rscript.exe"])
     assert run.run_argv("Rscript -e 'targets::tar_make()'") == [r"C:\Program Files\R\R-4.5.1\bin\Rscript.exe", "-e", "targets::tar_make()"]
-    # elsewhere, the program on the PATH as it is
+    # elsewhere, the program on the PATH as it is, or a clear error that says how to install it
+    with pytest.raises(ApiError) as e:
+        run.run_argv("snakemake --cores 1")
+    assert e.value.code == "program_not_found" and "snakemake.readthedocs.io" in e.value.message
     on_path["snakemake"] = "/usr/bin/snakemake"
     assert run.run_argv("snakemake --cores 1") == ["/usr/bin/snakemake", "--cores", "1"]
+
+
+def test_a_program_python_runs_brings_its_interpreter_and_script(tmp_path, monkeypatch):
+    """Snakemake as pip, pipx, uv or conda install it: a script whose first line names Python. An OS sandbox needs the
+    interpreter's own folders and the script itself, which may lie in the hidden home folder."""
+    import sys
+
+    from reprocrowd import run
+
+    venv_python = tmp_path / "venv" / "bin" / "python3"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("")
+    tool = tmp_path / "bin" / "snakemake"
+    tool.parent.mkdir()
+    tool.write_text(f"#!{venv_python}\nimport snakemake\n")
+    assert run.python_program([str(tool), "--cores", "1"]) == ([str(venv_python)], [tool])
+    # through env, along the run's PATH
+    monkeypatch.setattr(run.shutil, "which", lambda name, path=None: str(venv_python) if name == "python3" else str(tool) if name == str(tool) else None)
+    tool.write_text("#!/usr/bin/env -S python3 -u\n")
+    assert run.python_program([str(tool), "--cores", "1"]) == ([str(venv_python)], [tool])
+    tool.write_text("#!/bin/sh\nexec real-snakemake \"$@\"\n")  # not Python: nothing to add
+    assert run.python_program([str(tool)]) is None
+    # Python itself, and a script it starts by absolute path (the offline stand-in); a relative one is in the package
+    script = tmp_path / "fake.py"
+    script.write_text("")
+    assert run.python_program([sys.executable, str(script), "--cores", "1"]) == ([sys.executable], [script])
+    assert run.python_program(["python3", "analysis.py"]) == (["python3"], [])
+    assert run.python_program([r"C:\Windows\py.exe", "-3", "x.py"]) == ([r"C:\Windows\py.exe", "-3"], [])
+    assert run.python_program(["/usr/bin/Rscript", "-e", "targets::tar_make()"]) is None
 
 
 def _results_script(t001: str) -> str:
@@ -167,8 +199,8 @@ def test_an_error_instead_of_a_value_fails_the_run_after_run_1(client, pkg):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
     # the noma case: the script catches each step's exception, writes null with the reason, and exits 0
-    (root / "analysis.py").write_text(_results_script('{"id": "T001", "value": None, "step": "A01", '
-                                                      '"note": "not computed: step A01 failed (KeyError: \'d\')"}'))
+    (root / "Snakefile").write_text(snakefile(_results_script('{"id": "T001", "value": None, "step": "A01", '
+                                                      '"note": "not computed: step A01 failed (KeyError: \'d\')"}')))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert (job["status"], job["exit_code"]) == ("failed", 0), job
     assert job["error"] == "1 result has an error instead of a value (not marked DATA_UNAVAILABLE): T001"
@@ -184,7 +216,7 @@ def test_an_error_instead_of_a_value_fails_the_run_after_run_1(client, pkg):
 ], ids=["step-error", "data-unavailable"])
 def test_only_confirmed_absence_may_stand_in_for_a_value(client, pkg, t001, status):
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(_results_script(t001))
+    (root / "Snakefile").write_text(snakefile(_results_script(t001)))
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"])
     assert job["status"] == status, job
     # a target left out (T004) or a table in another layout (T003, no header row) is coverage, not an error
@@ -196,7 +228,7 @@ def test_two_run_determinism_check(client, pkg):
     P = f"/v1/packages/{pkg}"
 
     # 1. Identical deterministic script -> status == "identical", recorded in evidence & report
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     r = client.post(P + "/jobs", json={"type": "run", "runs": 2})
     assert r.status_code == 202
     job = wait(client, pkg, r.json()["id"])
@@ -212,11 +244,11 @@ def test_two_run_determinism_check(client, pkg):
     assert "Determinism check (2 runs):" in client.get(P + "/report").text
 
     # 2. Unseeded stochastic drift -> status == "different" with target diff
-    (root / "analysis.py").write_text("""import json, os
+    (root / "Snakefile").write_text(snakefile("""import json, os
 n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 json.dump({'results': [{'id': 'T001', 'value': 2.31 + n * 0.5, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "succeeded"
     det = job["result"]["determinism"]
@@ -225,62 +257,62 @@ json.dump({'results': [{'id': 'T001', 'value': 2.31 + n * 0.5, 'step': 'A01'}]},
     assert not det["differences"][0]["looks_like_clock"]
 
     # 3. Tiny numeric drift (< 5e-5) -> status == "numerically_close"
-    (root / "analysis.py").write_text("""import json, os
+    (root / "Snakefile").write_text(snakefile("""import json, os
 n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 json.dump({'results': [{'id': 'T001', 'value': 2.31 + n * 1e-6, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "succeeded"
     assert job["result"]["determinism"]["status"] == "numerically_close"
 
     # 4. Wall-clock timestamp output -> looks_like_clock == True and status == "different"
-    (root / "analysis.py").write_text("""import json, os, time
+    (root / "Snakefile").write_text(snakefile("""import json, os, time
 os.makedirs('outputs', exist_ok=True)
 time.sleep(0.02)
 json.dump({'results': [{'id': 'T001', 'value': time.time(), 'step': 'A01'}]}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "succeeded"
     det = job["result"]["determinism"]
     assert det["status"] == "different" and det["differences"][0]["looks_like_clock"]
 
     # 5. Run 2 fails -> job fails and determinism.status == "failed"
-    (root / "analysis.py").write_text("""import json, os
+    (root / "Snakefile").write_text(snakefile("""import json, os
 n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 if n >= 2:
     raise SystemExit('run2 boom')
 os.makedirs('outputs', exist_ok=True)
 json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "failed" and job["result"]["determinism"]["status"] == "failed"
 
     # 6. Run 1 fails -> run 2 does not start, determinism.status == "failed"
-    (root / "analysis.py").write_text("raise SystemExit('run1 boom')\n")
+    (root / "Snakefile").write_text(snakefile("raise SystemExit('run1 boom')\n"))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "failed" and job["result"]["determinism"]["status"] == "failed"
     assert "Determinism check: run 2 of 2" not in client.get(f"{P}/jobs/{job['id']}/stdout").text
 
     # 7. Metadata-only change (e.g. note) between runs must NOT report identical
-    (root / "analysis.py").write_text("""import json, os
+    (root / "Snakefile").write_text(snakefile("""import json, os
 n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01', 'note': f'run {n}'}]}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "succeeded" and job["result"]["determinism"]["status"] == "different"
     assert any("metadata" in d["detail"] for d in job["result"]["determinism"]["differences"])
 
     # 8. Pre-existing output file must not mask a conditional writer that skips writing on run 2
     (root / "outputs" / "fig.png").write_bytes(b"stale-before-run")
-    (root / "analysis.py").write_text("""import json, os, pathlib
+    (root / "Snakefile").write_text(snakefile("""import json, os, pathlib
 n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 if n == 1:
     pathlib.Path('outputs/fig.png').write_bytes(b'run1-only')
 json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "succeeded" and job["result"]["determinism"]["status"] == "different"
     assert any(d["path"] == "outputs/fig.png" and d["kind"] == "missing_in_run" for d in job["result"]["determinism"]["differences"])
@@ -314,7 +346,7 @@ def test_clean_room_isolation_and_runtime_caches(client, pkg):
     # the staged copy, and in outputs/, whence it reaches the package. A figure an earlier run made is gone before the run.
     (root / "outputs/figures").mkdir(parents=True, exist_ok=True)
     (root / "outputs/figures/old.png").write_bytes(b"from an earlier run")
-    (root / "analysis.py").write_text("""import json, os, pathlib
+    (root / "Snakefile").write_text(snakefile("""import json, os, pathlib
 os.makedirs("outputs", exist_ok=True)
 assert not pathlib.Path("outputs/figures/old.png").exists()
 pathlib.Path(".RData").write_text("stale workspace")
@@ -329,7 +361,7 @@ env_check = {
 }
 pathlib.Path("outputs/env.json").write_text(json.dumps(env_check))
 json.dump({"results": [{"id": "T001", "value": 2.31, "step": "A01"}]}, open("outputs/results.json", "w"))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
     assert job["status"] == "succeeded", job
     env_seen = json.loads((root / "outputs/env.json").read_text())
@@ -366,14 +398,14 @@ def test_runtime_failure_hints_live_and_classifier(client, pkg):
     # Live missing Python package -> structured missing_package hint naming the module
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text("import definitely_not_an_installed_pkg_xyz\n")
+    (root / "Snakefile").write_text(snakefile("import definitely_not_an_installed_pkg_xyz\n"))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
     assert job["status"] == "failed"
     hints = job["result"]["failure_hints"]
     assert any(h["kind"] == "missing_package" and "definitely_not_an_installed_pkg_xyz" in h["detail"] for h in hints), hints
 
     # Live missing file -> path hint
-    (root / "analysis.py").write_text('open("inputs/no_such_file.csv").read()\n')
+    (root / "Snakefile").write_text(snakefile('open("inputs/no_such_file.csv").read()\n'))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
     assert job["status"] == "failed"
     assert any(h["kind"] == "path" for h in job["result"]["failure_hints"])
@@ -400,7 +432,7 @@ def test_parallel_recreation_repeats_overlap_and_fast_fail(client, pkg):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
     # 1. Both repeats overlap in time and produce deterministic non-interleaved output.
-    (root / "analysis.py").write_text("""import json, os, time
+    (root / "Snakefile").write_text(snakefile("""import json, os, time
 t0 = time.monotonic()
 print(f"RUN_WINDOW {t0} start", flush=True)
 time.sleep(1.5)
@@ -408,7 +440,7 @@ t1 = time.monotonic()
 print(f"RUN_WINDOW {t1} end", flush=True)
 os.makedirs('outputs', exist_ok=True)
 json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "succeeded", job
     assert job["result"]["determinism"]["status"] == "identical"
@@ -421,11 +453,11 @@ json.dump({'results': [{'id': 'T001', 'value': 2.31, 'step': 'A01'}]}, open('out
     assert max(w1[0], w2[0]) < min(w1[1], w2[1]), (w1, w2)
 
     # 2. Fast-fail: repeat 1 sleeps 30s while repeat 2 fails immediately -> job finishes in well under 10s.
-    (root / "analysis.py").write_text("""import os, time
+    (root / "Snakefile").write_text(snakefile("""import os, time
 if 'reprocrowd-run-2-' in os.environ.get('HOME', ''):
     raise SystemExit('fast fail on run 2')
 time.sleep(30)
-""")
+"""))
     t0 = time.monotonic()
     r = client.post(P + "/jobs", json={"type": "run", "runs": 2})
     assert r.status_code == 202, r.text
@@ -442,7 +474,7 @@ def test_parallel_repeat2_log_cannot_be_hijacked_from_scratch_or_stage(client, p
     P = f"/v1/packages/{pkg}"
     secret = tmp_path / "host_secret.txt"
     secret.write_text("HOST_SECRET_SHOULD_NOT_APPEAR\n")
-    (root / "analysis.py").write_text(f"""import json, os
+    (root / "Snakefile").write_text(snakefile(f"""import json, os
 from pathlib import Path
 
 scratch = Path(os.environ['HOME']).parent
@@ -461,7 +493,7 @@ for folder in (scratch, Path.cwd()):
 print('repeat2_legit_stdout', flush=True)
 os.makedirs('outputs', exist_ok=True)
 json.dump({{'results': [{{'id': 'T001', 'value': 2.31, 'step': 'A01'}}]}}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert job["status"] == "succeeded", job
     assert job["result"]["determinism"]["status"] == "identical"
@@ -479,12 +511,12 @@ def test_parallel_repeat2_missing_results_not_satisfied_by_stale_pkg_results(cli
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
     payload = '{"results": [{"id": "T001", "value": 2.31, "step": "A01"}]}'
-    (root / "analysis.py").write_text(f"""import os
+    (root / "Snakefile").write_text(snakefile(f"""import os
 from pathlib import Path
 if 'reprocrowd-run-2-' not in os.environ.get('HOME', ''):
     Path('outputs').mkdir(exist_ok=True)
     Path('outputs/results.json').write_text({payload!r})
-""")
+"""))
     real_copy_back = staging.copy_back
 
     def inject_stale_before_copy(stage, target_pkg, *args, **kwargs):
@@ -503,10 +535,10 @@ if 'reprocrowd-run-2-' not in os.environ.get('HOME', ''):
     assert "do not match the selected run" in (job["error"] or "")
 
     # Even when both repeats succeed identically, an unexpected stale file left in pkg/outputs/ fails publication.
-    (root / "analysis.py").write_text(f"""from pathlib import Path
+    (root / "Snakefile").write_text(snakefile(f"""from pathlib import Path
 Path('outputs').mkdir(exist_ok=True)
 Path('outputs/results.json').write_text({payload!r})
-""")
+"""))
 
     def inject_extra_file(stage, target_pkg, *args, **kwargs):
         res = real_copy_back(stage, target_pkg, *args, **kwargs)

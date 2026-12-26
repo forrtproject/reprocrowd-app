@@ -5,6 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from fake_snakemake import snakefile
 from test_api import problem
 from test_jobs import wait
 from test_run import REF, package_with_targets
@@ -59,7 +60,7 @@ def test_the_first_attempt_gets_no_expected_values(client, pkg):
     assert all("expected" not in t and "printed" not in t and "refs" not in t for t in targets.values())
     assert targets["T003"]["table_layout"] == [["Group", "M"], ["A", None]]
     # The master script's source-text comments withhold the passage the targets cite.
-    assert "[withheld: reports T001" in (root / "analysis.py").read_text() or "[withheld" in sent
+    assert "[withheld: reports T001" in (root / "Snakefile").read_text() or "[withheld" in sent
 
     rec = attempts(client, pkg)
     assert rec["stage"] == "first"
@@ -105,7 +106,7 @@ def test_reveal_freezes_the_first_attempt_and_repeat_runs_stay_in_it(client, pkg
     rec = attempts(client, pkg)["record"]
     assert len(rec["attempts"]) == 1 and rec["attempts"][0]["runs"][-1]["repeat"]
     # Going back to a draft the first attempt ran before the freeze is a revision, not a repeat of the frozen attempt.
-    script = root / "analysis.py"
+    script = root / "Snakefile"
     frozen_code = script.read_text()
     script.write_text(frozen_code + "\n# draft\n")
     run(client, pkg)
@@ -121,7 +122,7 @@ def test_revisions_show_gains_losses_scope_and_rationale(client, pkg):
     root = first_attempt(client, pkg)
     run(client, pkg)
     client.get(P(pkg) + "/comparison")
-    script = root / "analysis.py"
+    script = root / "Snakefile"
     script.write_text(script.read_text().replace("2.3149", "2.5"))
     assert run(client, pkg)["status"] == "succeeded"
     s = attempts(client, pkg)["summary"]
@@ -140,7 +141,7 @@ def test_revisions_show_gains_losses_scope_and_rationale(client, pkg):
     # A changed target set is a scope change, shown with its own denominator.
     assert client.post(P(pkg) + "/targets", json={"type": "number", "description": "extra", "expected": 9.99, "decimals": 2,
                                                   "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]}).status_code == 201
-    assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "keep"}).is_success
+    assert client.put(P(pkg) + "/script", json={"template": "snakemake", "on_modified": "keep"}).is_success
     run(client, pkg)
     s = attempts(client, pkg)["summary"]
     assert s["scope_changed"] and s["added"] == ["T005"] and "scope changed: 1 target added" in s["headline"]
@@ -171,7 +172,7 @@ def test_revisions_show_gains_losses_scope_and_rationale(client, pkg):
         assert len(shared["attempts"]) == 4 and "First attempt and revisions" in z.read("report.html").decode()
         # The shared diffs show analysis code only: never the local agent prompt, notes or data the agent left.
         diffs = "".join(a["outcome"].get("script_diff") or "" for a in shared["attempts"] if a.get("outcome"))
-        assert "analysis.py" in diffs and "probe.json" not in diffs and "AGENT_PROMPT.md" not in diffs
+        assert "Snakefile" in diffs and "probe.json" not in diffs and "AGENT_PROMPT.md" not in diffs
     # The record changed after the report: the report must be regenerated first.
     client.put(P(pkg) + "/attempts/2/rationale", json={"rationale": "edited later"})
     problem(client.put(P(pkg) + "/archive"), 409, "report_stale")
@@ -179,7 +180,7 @@ def test_revisions_show_gains_losses_scope_and_rationale(client, pkg):
 
 def test_a_failed_first_attempt_is_preserved(client, pkg):
     root = first_attempt(client, pkg)
-    (root / "analysis.py").write_text("raise SystemExit('boom')\n")
+    (root / "Snakefile").write_text(snakefile("raise SystemExit('boom')\n"))
     assert run(client, pkg)["status"] == "failed"
     problem(client.get(P(pkg) + "/comparison"), 409, "results_missing")
     assert client.post(P(pkg) + "/attempts", json={"rationale": "fix the crash", "changes": [
@@ -238,7 +239,7 @@ def test_a_staged_first_attempt_holds_the_blinded_files_and_not_the_originals(cl
 
 def test_code_written_without_the_agent_is_not_recorded_as_blinded(client, pkg):
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text((Path(__file__).with_name("probe_analysis.py")).read_text())
+    (root / "Snakefile").write_text(snakefile((Path(__file__).with_name("probe_analysis.py")).read_text()))
     run(client, pkg)
     assert attempts(client, pkg)["record"]["recorded_from_start"]  # the run being recorded is not earlier history
     client.get(P(pkg) + "/comparison")
@@ -341,7 +342,7 @@ def test_reproCrowds_own_wording_and_schemas_are_not_searched(client, pkg):
     for t in ({"type": "number", "description": "year", "expected": 2020, "decimals": 0},
               {"type": "number", "description": "count", "expected": 7.0, "printed": "7.00", "decimals": 2}):
         assert client.post(P(pkg) + "/targets", json=t | {"refs": REF}).status_code == 201
-    assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
+    assert client.put(P(pkg) + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code in (200, 201)
     assert "2020" in (root / "schemas/results-output.schema.json").read_text()
     job = wait(client, pkg, client.post(P(pkg) + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
     assert job["status"] == "succeeded", job
@@ -365,7 +366,7 @@ def test_a_stale_or_edited_agent_prompt_is_searched(client, pkg, tmp_path):
     # A note added after the prompt was written: the saved copy no longer matches what the search covers.
     assert client.post(P(pkg) + "/inputs", json={"path": str(FIXTURES / "data.csv"), "note": "raw RTs"}).is_success
     assert searched()
-    assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
+    assert client.put(P(pkg) + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code in (200, 201)
     assert not searched()
     (root / "AGENT_PROMPT.md").write_text((root / "AGENT_PROMPT.md").read_text() + "\nAim for 512.4 ms.\n")
     assert searched()
@@ -373,7 +374,7 @@ def test_a_stale_or_edited_agent_prompt_is_searched(client, pkg, tmp_path):
     (tmp_path / "more.csv").write_text("rt\n1\n")
     r = client.post(P(pkg) + "/inputs", json={"path": str(tmp_path / "more.csv"), "note": "two\r\nlines"})
     assert r.is_success, r.json()
-    assert client.put(P(pkg) + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code in (200, 201)
+    assert client.put(P(pkg) + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code in (200, 201)
     assert not searched()
 
 

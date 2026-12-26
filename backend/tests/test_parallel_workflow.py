@@ -193,7 +193,7 @@ def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_firs
     assert state["status"] == "completed", state
     assert seen == {"claims before the agent": False, "runs before the claims are kept": ["succeeded"]}
     changed = next(j.result.changed_files for j in jobs.list_jobs(Package("pkg", root)) if j.type == "codegen")
-    assert "analysis.py" in changed and not any(f.startswith("llm-calls/") for f in changed), "the search was taken for the agent's work"
+    assert "Snakefile" in changed and not any(f.startswith("llm-calls/") for f in changed), "the search was taken for the agent's work"
     assert client.get(url + "/main-claims").json()["claims"] and '<section id="main-claims"' in (root / "report.html").read_text(encoding="utf-8")
 
 

@@ -378,6 +378,60 @@ def _has_explicit_non_none_seed(node: ast.Call, kw_names: tuple[str, ...]) -> bo
     return False
 
 
+# A Snakefile is Python with Snakemake's own statements: rules and their directives, and a few top-level keywords.
+# Blocks that may carry a name (rule NAME:, module NAME:, subworkflow NAME:, storage NAME:), and use rule statements,
+# which are one line (use rule * from other) or open a block (use rule a from other as b with:). No Python line starts so.
+_SMK_RULE = re.compile(r"^(?:(?:rule|checkpoint|module|subworkflow|storage)\b[^:]*:\s*(#.*)?$|use\s+rule\b)")
+_SMK_KEYWORD = re.compile(r"^(\w+)\s*:")
+_SMK_SKIPPED = frozenset({"localrules", "ruleorder", "wildcard_constraints", "envvars", "configfile", "container",
+                          "containerized", "singularity", "conda", "report", "include", "workdir", "module", "subworkflow",
+                          "pathvars", "storage", "resource_scopes", "inputflags", "outputflags", "pepfile", "pepschema",
+                          "scattergather"})
+_SMK_CODE = frozenset({"onstart", "onsuccess", "onerror"})  # top-level keywords followed by Python, as run: is
+_SMK_DIRECTIVE = re.compile(r"^(\s+)(\w+)\s*:")
+
+
+def is_snakefile(rel: str) -> bool:
+    return Path(rel).name == "Snakefile" or Path(rel).suffix.lower() == ".smk"
+
+
+def snakefile_python(text: str) -> str:
+    """The Python of a Snakefile, line for line, for ``ast``: the code outside rules, and each ``run:`` block (and
+    ``onsuccess:`` and the like) as an ``if True:`` block. Rule headers and their other directives become blank lines, so a
+    finding's line number is the Snakefile's."""
+    out: list[str] = []
+    state = "top"  # top | skip (a rule's directives, a keyword's value) | code (in a run: block, below run_indent)
+    run_indent = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if state != "top" and stripped and not indent and not stripped.startswith("#"):
+            state = "top"
+        if state == "top":
+            keyword = _SMK_KEYWORD.match(line)
+            if _SMK_RULE.match(line) or (keyword and keyword.group(1) in _SMK_SKIPPED):
+                state = "skip"
+                out.append("")
+            elif keyword and keyword.group(1) in _SMK_CODE:
+                state, run_indent = "code", 0
+                out.append("if True:")
+            else:
+                out.append(line)
+            continue
+        if state == "code":
+            if not stripped or stripped.startswith("#") or indent > run_indent:
+                out.append(line)
+                continue
+            state = "skip"
+        directive = _SMK_DIRECTIVE.match(line)
+        if directive and directive.group(2) == "run":
+            state, run_indent = "code", indent
+            out.append("if True:")
+        else:
+            out.append("")
+    return "\n".join(out) + "\n"
+
+
 def _check_python_file(rel: str, text: str, pkg_root: Path, non_utf8_inputs: list[str],
                        py_imports: set[str], findings: list[CodeFinding], *, tree: ast.AST | None = None) -> None:
     if tree is None:
@@ -758,7 +812,8 @@ def check_package(pkg: Package) -> CodeCheckReport:
         if not p.is_file():
             continue
         suffix = p.suffix.lower()
-        if suffix not in {".py", ".r"}:
+        snake = is_snakefile(r.path)
+        if suffix not in {".py", ".r"} and not snake:
             continue
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -767,7 +822,9 @@ def check_package(pkg: Package) -> CodeCheckReport:
         checked.append(r.path)
         if r.reprocrowd.kind == "script" and TODO_RE.search(text):
             has_pending_todos = True
-        if suffix == ".py":
+        if snake:
+            _check_python_file(r.path, snakefile_python(text), root, non_utf8, py_imports, findings)
+        elif suffix == ".py":
             _check_python_file(r.path, text, root, non_utf8, py_imports, findings)
         elif suffix == ".r":
             _check_r_file(r.path, text, root, non_utf8, r_libs, findings)

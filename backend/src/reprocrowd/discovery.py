@@ -633,12 +633,14 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], r
 
 
 def data_paths(pkg: Package, source: str, working_dir: str, patched: bytes | None = None) -> tuple[set[str], set[str]]:
-    """Literal reads and writes in the staged workspace, including files that don't exist until a step runs."""
+    """Literal reads and writes in the staged workspace, including files that don't exist until a step runs. A recreation's
+    Snakefile is read as the Python it holds."""
     reads, writes = set(), set()
     text = repairs.decode(patched)[0] if patched is not None else _read(pkg.path(source))
-    if not text or Path(source).suffix.lower() not in RUNNERS:
+    snake = lint.is_snakefile(source)
+    if not text or (Path(source).suffix.lower() not in RUNNERS and not snake):
         return reads, writes
-    for s in _scripts(source, text):
+    for s in [Script(source, "python", lint.snakefile_python(text))] if snake else _scripts(source, text):
         if s.language == "r":
             _scan_r(s)
         elif s.language == "python":

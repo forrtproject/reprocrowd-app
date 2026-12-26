@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from reprocrowd import cli
 from reprocrowd.config import LlmProfile, settings
+from fake_snakemake import snakefile
 from test_api import problem
 from test_jobs import wait
 from test_original_code_e2e import confined, one, pkg_a  # noqa: F401
@@ -39,7 +40,7 @@ def _sha(path: Path) -> str:
 def _track_b_with_report(client, pkg, partial_units: int = 5):
     root = package_with_targets(client, pkg)
     p = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     r = client.put(p + "/report", json={"partial_units": partial_units})
     assert r.status_code in (200, 201), r.text
@@ -291,7 +292,7 @@ def test_context_includes_table_cell_diffs_notes_and_rerun_staleness(client, pkg
         '{"id": "T001", "value": 2.9999, "step": "A01"}',
         '{"id": "T001", "value": 2.9999, "step": "A01", "note": "ML used instead of REML; differs from paper"}',
     )
-    (root / "analysis.py").write_text("# Note: using ML rather than REML for AIC comparison\n" + modified)
+    (root / "Snakefile").write_text(snakefile("# Note: using ML rather than REML for AIC comparison\n" + modified))
     assert wait(client, pkg, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(p + "/report", json={"partial_units": 5}).status_code == 201
 
@@ -324,7 +325,7 @@ def test_evidence_change_makes_it_stale_and_served_report_drops_it(client, pkg, 
     assert client.put(p + "/interpretation", json={}).status_code == 201
     assert client.get(p + "/interpretation").json()["stale"] is False  # writing interpretation.json doesn't change its own basis
     assert "Opt-in · LLM-assisted" in client.get(p + "/report").text
-    (root / "analysis.py").write_text((root / "analysis.py").read_text() + "\n# a comment the model would now see\n")
+    (root / "Snakefile").write_text((root / "Snakefile").read_text() + "\n# a comment the model would now see\n")
     got = client.get(p + "/interpretation").json()
     assert got["stale"] is True and "evidence it was based on changed" in got["stale_reason"]
     served = client.get(p + "/report").text
@@ -383,7 +384,7 @@ def test_publication_paths_refuse_an_assessment_that_is_not_current(client, pkg,
     r = client.post(p + "/inputs", json={"path": str(FIXTURES / "data.csv")})
     assert r.status_code == 201, r.text
     data = root / r.json()[0]["path"]
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(p + "/report", json={}).status_code == 201
     assert client.put(p + "/interpretation", json={}).status_code == 201

@@ -102,7 +102,7 @@ flowchart TD
   F["POST …/inputs · PATCH / DELETE …/inputs/{in}<br/>[rc input add / edit / rm]<br/>makes: inputs/…, role / note / used"]
   G["POST …/targets (manual) · POST …/targets/runs (LLM)<br/>PATCH …/targets/{id} · DELETE …/targets/{id}/edit (restore)<br/>[rc target …]<br/>needs: refs into an extraction, or unreferenced + note"]
   H["POST …/actions · …/actions/runs<br/>[rc action …]<br/>needs: refs, inputs, the targets they produce"]
-  I["PUT …/script {template, on_modified}<br/>[rc script create P --template r]<br/>needs: ≥1 enabled target and action<br/>makes: master script, results_schema.json, analysis_plan.json, README.md"]
+  I["PUT …/script {template, on_modified}<br/>[rc script create P --template targets]<br/>needs: ≥1 enabled target and action<br/>makes: master script, results_schema.json, analysis_plan.json, README.md"]
   V["GET …/validation<br/>[rc validate P]"]
   T["code-generation job, run, compare, report, interpret, archive, pilot/deposit"]
   A --> B --> C2
@@ -303,7 +303,9 @@ Targets and actions share one generic structure (`schemas/targets.schema.json`, 
 
 `templates/<id>/template.toml` (label, language, command, master, files) plus Jinja files that share
 `templates/_macros.j2` (header, step headers) and `templates/_README.md.j2`. Templates are discovered
-automatically. Built-in templates are `r`, `python`, `targets` (R targets), and `snakemake`.
+automatically. The built-in templates are workflows of steps: `targets` (R's targets pipeline, `_targets.R`) and
+`snakemake` (a Python Snakemake pipeline, `Snakefile`). Without a choice, the automated workflow uses `targets` where R
+is installed, otherwise `snakemake`.
 
 The script step resolves the plan: one load step per used data input, then the enabled actions in id order
 (moved after their dependencies), then the results step. It writes `results_schema.json` and
@@ -446,8 +448,10 @@ sequenceDiagram
 `POST …/jobs {type: "run"}` runs the master script with the template's command (from `template.toml`; callers
 can't supply one) as a job. The command is a program and its arguments, started without a shell, so Windows needs
 no bash. `python3` falls back to `python` or `py -3` (Windows), passing over the Microsoft Store's stand-in, and
-`Rscript` is also looked for where R's installers put it. If neither is found, the request fails with 409
-`program_not_found` and says where to get it. Output and errors are merged into one log, read as `log`
+`Rscript` is also looked for where R's installers put it. If the program isn't found, the request fails with 409
+`program_not_found` and says where to get it. A program that Python runs (`snakemake` as pip, pipx, uv or conda install
+it: a script whose first line names Python) gets its interpreter's folders and the script itself readable in the OS
+sandbox, as `python3` gets its own. Output and errors are merged into one log, read as `log`
 events (Python is run unbuffered so lines arrive live). Jobs get the service's environment minus
 ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 

@@ -43,6 +43,8 @@ FILE = "jobs/automation.json"
 #: Every bump so far only added values, so an older record reads as the current version. A bump that doesn't must change this.
 _CURRENT: str = AutomationState.model_fields["schema_version"].default
 _OLDER = tuple(str(n) for n in range(1, int(_CURRENT)))
+#: The monolithic script templates that recreations were written from before they became targets or Snakemake workflows.
+_REMOVED_TEMPLATES = frozenset({"python", "r"})
 MAX_ASSISTS = 3
 MAX_MAPPING_ROUNDS = 2
 
@@ -184,6 +186,12 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
     if track != "original_code":  # now, not at the script stage: by then the extractions have been paid for
         if state.options.template is None and req.action == "start" and scripts.current_template(pkg) is None:
             state.options.template = scripts.default_template()  # stored, so it holds and shows from here on
+        if req.action == "resume" and "template" not in overrides and previous.options.template in _REMOVED_TEMPLATES:
+            # Not translated to another template: that would choose the pass's language for its user.
+            raise ApiError(400, "unknown_template", f"This pass was started with the {previous.options.template} script template, "
+                                                    "which no longer exists: a recreation is now a targets or Snakemake workflow. "
+                                                    "Resume with the template targets or snakemake to write one, or discard the pass "
+                                                    "and start a new one.")
         if state.options.template is not None:
             scripts.require_template(state.options.template)
     resumes = req.action == "resume" and (
@@ -889,8 +897,8 @@ class _Pass:
         self.stage("script")
         tpl = scripts.current_template(self.pkg)
         if tpl is None:
-            # A pass stores its template when it starts; one from before that meant a Python script.
-            scripts.write(self.pkg, self.state.options.template or "python", "refuse")
+            # A pass stores its template when it starts; one from before that gets this computer's default.
+            scripts.write(self.pkg, self.state.options.template or scripts.default_template(), "refuse")
             return scripts.current_template(self.pkg)
         if (requested := self.state.options.template) and requested != tpl.id:
             self.state.warnings.append(f"kept the existing {tpl.id} script; template {requested} applies only to a new script")

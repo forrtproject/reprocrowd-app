@@ -4,6 +4,7 @@ import re
 
 import pytest
 
+from fake_snakemake import snakefile
 from test_api import problem
 from test_jobs import wait
 from test_run import REF, SCRIPT, package_with_targets
@@ -37,7 +38,7 @@ def test_figure_file_problems(tmp_path, setup, file, problem_text):
 def test_figure_missing_after_run(client, pkg):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT.replace('{"id": "T003"', '{"id": "T004", "file": "outputs/figures/T004.png"},\n    {"id": "T003"'))
+    (root / "Snakefile").write_text(snakefile(SCRIPT.replace('{"id": "T003"', '{"id": "T004", "file": "outputs/figures/T004.png"},\n    {"id": "T003"')))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
     assert "results[2] (T004): figure file not found: outputs/figures/T004.png" in job["result"]["output_warnings"]
     c = client.get(P + "/comparison").json()
@@ -58,22 +59,22 @@ def test_table_text_cells():
 def test_second_edit_to_stale_script(client, pkg):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     assert client.put(P + "/archive").status_code == 201
     assert json.loads((root / "evidence" / "execution.json").read_text())["stale_hashes"] == {}
 
-    (root / "analysis.py").write_text(SCRIPT + "# first edit\n")
+    (root / "Snakefile").write_text(snakefile(SCRIPT + "# first edit\n"))
     assert client.post(P + ":sync").status_code == 200  # an editor saved it
     problem(client.put(P + "/archive"), 409, "report_stale")
-    assert client.put(P + "/report", json={}).status_code == 200  # the report now records analysis.py as stale
+    assert client.put(P + "/report", json={}).status_code == 200  # the report now records the Snakefile as stale
     published = json.loads((root / "evidence" / "execution.json").read_text())
-    assert published["stale"] == ["analysis.py"] and published["stale_hashes"]["analysis.py"].startswith("sha256:")
+    assert published["stale"] == ["Snakefile"] and published["stale_hashes"]["Snakefile"].startswith("sha256:")
     r = client.put(P + "/archive")
     assert r.status_code == 200, r.text
 
-    (root / "analysis.py").write_text(SCRIPT + "# second edit\n")  # still stale, but not the file the report describes
+    (root / "Snakefile").write_text(snakefile(SCRIPT + "# second edit\n"))  # still stale, but not the file the report describes
     assert client.post(P + ":sync").status_code == 200
     problem(client.put(P + "/archive"), 409, "report_stale")
     assert client.put(P + "/report", json={}).status_code == 200
@@ -81,12 +82,12 @@ def test_second_edit_to_stale_script(client, pkg):
 
 
 def test_r_templates_write_unrounded_json(client, pkg):
-    template, master = "r", "analysis.R"
+    template, master = "targets", "_targets.R"
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
     assert client.put(P + "/script", json={"template": template}).status_code == 200
     script = (root / master).read_text()
-    assert "write_reprocrowd_results <- function(results, path = \"outputs/results.json\")" in script
+    assert "write_reprocrowd_results <- function(results, path = \"outputs/results.json\", steps = list())" in script
     assert 'jsonlite::write_json(list(results = I(norm)), path, auto_unbox = TRUE, digits = NA, null = "null", pretty = TRUE)' in script
     assert "dir.create(dirname(path), recursive = TRUE" in script
     markers = len(re.findall(r"TODO\(LLM\):", script))

@@ -14,6 +14,7 @@ from reprocrowd import recipes
 from reprocrowd.curation import Curation
 from reprocrowd.schemas.common import LlmCall
 from reprocrowd.schemas.curation import LlmEntry, LlmRun, Target
+from fake_snakemake import snakefile
 from test_api import problem
 from test_jobs import wait
 from test_original_code_e2e import cell, confined, py, report, verdict_of, writes  # noqa: F401
@@ -70,7 +71,7 @@ def recreation_from(client, pkg, source: Path, *, leave_out: str | None, reason:
     selected = [i for i in ids if i != leave_out]
     client.post(P + "/actions", json={"kind": "analysis", "summary": "everything", "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}],
                                       "produces": selected})
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 201
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 201
     targets = {t["item"]["id"]: t["item"] for t in client.get(P + "/targets").json()}
     out = []
     for i in selected:
@@ -80,8 +81,8 @@ def recreation_from(client, pkg, source: Path, *, leave_out: str | None, reason:
         out.append({"id": i, "table": [[row[0], *map(float, row[1:])] for row in t["expected"][1:]]} if t["type"] == "table"
                    else {"id": i, "value": float(t["printed"] or t["expected"]) if t["type"] == "number" else t["expected"]})
     root = Path(client.get(P).json()["path"])
-    (root / "analysis.py").write_text("import json, os\nos.makedirs('outputs', exist_ok=True)\n"
-                                      f"json.dump({{'results': {out!r}}}, open('outputs/results.json', 'w'))\n")
+    (root / "Snakefile").write_text(snakefile("import json, os\nos.makedirs('outputs', exist_ok=True)\n"
+                                      f"json.dump({{'results': {out!r}}}, open('outputs/results.json', 'w'))\n"))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     r = client.put(P + "/report", json={})
     assert r.status_code == 201, r.text

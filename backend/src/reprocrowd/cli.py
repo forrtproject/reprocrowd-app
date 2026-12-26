@@ -1312,7 +1312,7 @@ _REVISION_HELP = "Recreation only. Maximum informed revisions after the first re
 _RECIPE_HELP = ("Recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding. "
                 "Used only while the package has no targets. The other track's targets are then reused only if this recipe made them. "
                 "Without this option they are reused in any case, and the default recipe is used if there are none.")
-_TEMPLATE_HELP = "Recreation only. Template for a new master script (rc script templates; default targets where R is installed, otherwise python)."
+_TEMPLATE_HELP = "Recreation only. Template for a new master script (rc script templates; default targets where R is installed, otherwise snakemake)."
 _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
               "Recreation may correct the script once before comparison, then revise it after seeing the results. "
               "Computational may apply unreviewed AI repairs and translations and install their dependencies. "

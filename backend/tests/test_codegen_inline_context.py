@@ -24,10 +24,10 @@ def test_editing_only_track_b_inlines_blinded_context_without_leaking_values(cli
     # Compact blinded targets, data preview, and master script are inlined directly in the prompt!
     assert "are already included inline below" in sent
     # Never tell the agent to skip jobs/blind/analysis_plan.json (which is NOT inlined).
-    assert "do not spend turns reading jobs/blind/targets.json, jobs/data-preview-*.txt, or analysis.py separately." in sent
+    assert "do not spend turns reading jobs/blind/targets.json, jobs/data-preview-*.txt, or Snakefile separately." in sent
     assert "Read jobs/blind/analysis_plan.json, jobs/blind/paper.md, or raw study data files as needed." in sent
     assert "## Inline blinded targets (jobs/blind/targets.json)" in sent
-    assert "## Inline current analysis.py" in sent
+    assert "## Inline current Snakefile" in sent
     assert "## Inline data preview: jobs/data-preview-1.txt (inputs/plots.xlsx)" in sent
     assert "plot 24" in sent
     # Blinding is 100% preserved: reported values are withheld everywhere in the final prompt!
@@ -43,7 +43,7 @@ def test_inline_context_rejects_symlink_and_hardlink_master_script(client, tmp_p
     url = new_package(client, tmp_path)
     assert client.post(url + "/targets/runs", json={"extraction": "ex-scenario-jats"}).status_code == 201
     assert client.post(url + "/actions/runs", json={"extraction": "ex-scenario-jats"}).status_code == 201
-    assert client.put(url + "/script", json={"template": "python"}).status_code == 201
+    assert client.put(url + "/script", json={"template": "snakemake"}).status_code == 201
 
     pkg = Registry().get(url.rsplit("/", 1)[-1])
     tpl = current_template(pkg)

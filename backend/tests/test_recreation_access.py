@@ -11,6 +11,7 @@ import pytest
 from reprocrowd import sandbox
 from reprocrowd.config import AgentProfile, LlmProfile, settings
 from reprocrowd.schemas import SCHEMAS
+from fake_snakemake import snakefile
 from test_api import problem
 from test_jobs import ready_package, wait
 
@@ -39,7 +40,7 @@ def deposit(client, pkg, tmp_path):
     (root / "inputs/unregistered.R").write_text("original analysis")
     (root / ".git").mkdir()  # the project's own version history, which may hold author code; ReproCrowd never makes one
     (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
-    assert client.put(url + "/script", json={"template": "r"}).status_code == 200
+    assert client.put(url + "/script", json={"template": "targets"}).status_code == 200
     return root, url
 
 
@@ -94,7 +95,7 @@ for private in (".git/HEAD", ".reprocrowd/history/events.jsonl"):
 def test_agent_and_run_cannot_read_author_code(client, pkg, tmp_path, monkeypatch, context):
     allow_exec = True
     root, url = deposit(client, pkg, tmp_path)
-    for name in ("AGENT_PROMPT.md", "analysis_plan.json", "analysis.R"):
+    for name in ("AGENT_PROMPT.md", "analysis_plan.json", "_targets.R"):
         text = (root / name).read_text()
         assert "supplement/data.csv" in text
         assert all(word not in text for word in ("renamed.csv", "renamed.xlsx", "model.PY", "private.txt", "original method", "supplement.zip", "supplement/analysis.R"))
@@ -112,15 +113,15 @@ Path("probe.txt").write_text("done")
     assert (root / "inputs/private.txt").read_text() == "original analysis"
     assert (root / "probe.txt").read_text() == "done"  # staged: what the agent wrote came back
     assert staged_dirs() == []
-    assert client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}).is_success
+    assert client.put(url + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).is_success
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    (root / "analysis.py").write_text(PROBE + (not_the_project(root) if context == "staged" else "") + '''
+    (root / "Snakefile").write_text(snakefile(PROBE + (not_the_project(root) if context == "staged" else "") + '''
 import os
 import subprocess
 assert "PYTHONPATH" not in os.environ
 Path("outputs").mkdir(exist_ok=True)
 Path("outputs/results.json").write_text('{"results":[{"id":"T001","value":2.31}]}')
-''')
+'''))
     run = wait(client, pkg, client.post(url + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert run["status"] == "succeeded", (root / run["stdout"]).read_text()
     assert run["result"]["determinism"]["status"] == "identical"
@@ -170,7 +171,7 @@ def test_a_history_folder_stays_out_of_the_staged_copy(client, pkg, monkeypatch,
     deleted from inputs/ may still be in it, so it is never staged."""
     root = ready_package(client, pkg)
     url = f"/v1/packages/{pkg}"
-    assert client.put(url + "/script", json={"template": "r"}).is_success
+    assert client.put(url + "/script", json={"template": "targets"}).is_success
     (root / ".git/objects").mkdir(parents=True)
     (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
     (root / ".git/objects/removed.R").write_text("original analysis")
@@ -274,7 +275,7 @@ Path({str(started)!r}).write_text('1')
 end = time.monotonic() + 20
 while not Path({str(go)!r}).exists() and time.monotonic() < end:
     time.sleep(0.05)
-Path('analysis.R').write_text('x <- 1\\n')
+Path('_targets.R').write_text('x <- 1\\n')
 """)
     jid = client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"]
     end = time.monotonic() + 20
@@ -294,7 +295,7 @@ Path('analysis.R').write_text('x <- 1\\n')
     job = wait(client, pkg, jid)
     assert job["status"] == "succeeded", job
     assert (root / "targets.json").read_bytes() == targets and b"added while the agent worked" in targets
-    assert "targets.json" in job["result"]["changed_files"] and "analysis.R" in job["result"]["changed_files"]
+    assert "targets.json" in job["result"]["changed_files"] and "_targets.R" in job["result"]["changed_files"]
 
 
 def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
@@ -331,7 +332,7 @@ def test_linux_recreation_run_uses_private_network_and_runtime_mounts(tmp_path):
     data.parent.mkdir(parents=True)
     data.write_text("x\n2\n")
     access = Access("linux_bwrap", [data], [data.parent])
-    cmd = access.wrap(["python", "analysis.py"], scratch=tmp_path / "scratch")
+    cmd = access.wrap(["snakemake", "--cores", "1"], scratch=tmp_path / "scratch")
     assert "--unshare-net" in cmd and "--unshare-net" not in access.wrap(["opencode", "run"])
     assert "--bind / /" not in " ".join(cmd)
     assert ["--ro-bind", str(data), str(data)] == cmd[cmd.index(str(data)) - 1:cmd.index(str(data)) + 2]
@@ -434,7 +435,7 @@ def test_macos_editable_mcp_files_starts_inside_sandbox(client, pkg, tmp_path):
     if not sandbox.probe_sandbox().available:
         pytest.skip("requires macOS sandbox")
     root, _ = deposit(client, pkg, tmp_path)
-    (root / "analysis.py").write_text("# TODO(LLM): implement\n", encoding="utf-8")
+    (root / "Snakefile").write_text(snakefile("# TODO(LLM): implement\n"), encoding="utf-8")
     access = recreation.access(Registry().get(pkg))
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
@@ -442,7 +443,7 @@ def test_macos_editable_mcp_files_starts_inside_sandbox(client, pkg, tmp_path):
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": "inputs/private.txt"}}},
     ]
     proc = subprocess.run(
-        access.wrap([sys.executable, "-I", "-m", "reprocrowd.mcp_files", "--edit-master", "analysis.py"]),
+        access.wrap([sys.executable, "-I", "-m", "reprocrowd.mcp_files", "--edit-master", "Snakefile"]),
         input="\n".join(json.dumps(r) for r in requests) + "\n",
         cwd=root, capture_output=True, text=True, timeout=30,
     )

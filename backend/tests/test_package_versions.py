@@ -22,6 +22,7 @@ from reprocrowd.schemas import SCHEMAS, json_schema_text
 from reprocrowd.schemas.export import FROZEN
 from reprocrowd.schemas.manifest import RelatedPackage
 from reprocrowd.writer import HEADER
+from fake_snakemake import snakefile
 from test_jobs import wait
 from test_run import SCRIPT, package_with_targets
 
@@ -349,7 +350,7 @@ def test_registered_non_regular_manifest_is_refused_without_hanging(client, pkg,
 def _finished(client, pkg) -> None:
     """A run that succeeded, ready for its report and ZIP."""
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     job = client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"]
     assert wait(client, pkg, job)["status"] == "succeeded"
 
@@ -590,7 +591,7 @@ def test_every_write_records_the_backend_and_the_front_end_that_asked(client, pk
 
 def test_a_job_and_the_zip_name_who_made_them(client, pkg):
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     P = f"/v1/packages/{pkg}"
     job = client.post(P + "/jobs", json={"type": "run"}, headers={HEADER: "desktop/9.9.9"}).json()["id"]
     assert wait(client, pkg, job)["status"] == "succeeded"

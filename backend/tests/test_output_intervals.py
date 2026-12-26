@@ -9,6 +9,7 @@ from reprocrowd.compare import INTERVAL_NOTE, compare, declared_intervals
 from reprocrowd.schemas.comparison import CURRENT_POLICY, CompareSettings
 from reprocrowd.schemas.curation import Target
 
+from fake_snakemake import snakefile
 from test_jobs import wait
 from test_original_code_stage1 import pkg_a  # noqa: F401
 from test_run import package_with_targets
@@ -60,9 +61,9 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
     P = f"/v1/packages/{pkg}"
     t = client.post(P + "/targets", json={"type": "number", "description": "count", "expected": "1", "refs": REF})
     assert t.status_code == 201 and t.json()["id"] == "T005", t.text  # printed as 1: the issue's example
-    assert client.put(P + "/script", json={"template": "python"}).status_code in (200, 201)  # freezes T005 too
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code in (200, 201)  # freezes T005 too
     for extra in ("", ', "interval": ["0", "10"]'):
-        (root / "analysis.py").write_text(SCRIPT.format(extra=extra))
+        (root / "Snakefile").write_text(snakefile(SCRIPT.format(extra=extra)))
         job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
         assert any(INTERVAL_NOTE in e for e in job["result"]["output_errors"]) == bool(extra)
         cmp = _report(client, P)
@@ -120,14 +121,14 @@ def test_an_interval_in_either_recreation_run_is_rejected(client, pkg):
     bad_runs = (2,)
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(f"""import json, os
+    (root / "Snakefile").write_text(snakefile(f"""import json, os
 n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 row = {{'id': 'T001', 'value': 2.31, 'step': 'A01'}}
 if n in {bad_runs}:
     row['interval'] = ['2.3', '2.32']
 json.dump({{'results': [row]}}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     det = job["result"]["determinism"]
     assert det["status"] == "failed" and det["invalid_runs"] == list(bad_runs)

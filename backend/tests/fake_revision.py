@@ -4,15 +4,17 @@ import re
 import sys
 from pathlib import Path
 
+from fake_snakemake import snakefile
+
 mode = sys.argv[1]
 prompt = sys.stdin.read()
-master = Path("analysis.py")
+master = Path("Snakefile")
 script = Path(__file__).with_name("scenario_analysis.py").read_text()
 reversed_order = script.replace('means["A"] - means["B"]', 'means["B"] - means["A"]')
 alternate = script.replace('row["rt"]', 'row["other"]')
 if "# RC_REVISION:" not in prompt:
     assert "first, blinded attempt" in prompt
-    master.write_text(reversed_order if mode in ("local", "declared", "coincidence") else alternate)
+    master.write_text(snakefile(reversed_order if mode in ("local", "declared", "coincidence") else alternate))
 else:
     assert "Bash" not in str(sys.argv) and "Welch" in prompt and "back-solve" in prompt
     assert "Computed group means" in Path(re.search(r"previous run log (jobs/\S+)\.", prompt)[1]).read_text()
@@ -47,8 +49,7 @@ else:
         change["targets"] = ["T999"]
     elif mode == "uncited":
         change["refs"] = []
-    elif mode == "noop":
-        script = master.read_text()
+    script = master.read_text() if mode == "noop" else snakefile(script)  # noop: the Snakefile stays as it is
     missing = (mode == "missing" or (mode == "late" and len(history) > 1)
                or (mode == "retry" and "A revision needs one RC_REVISION" not in prompt))
     if not missing:

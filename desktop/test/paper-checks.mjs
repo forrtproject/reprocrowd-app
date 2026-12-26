@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { snakefile, withSnakemake } from "./snakemake.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "paper-checks-"));
@@ -29,7 +30,7 @@ argv = ["python3", ${JSON.stringify(path.resolve(root, "../backend/tests/fake_ll
 model = "fake-1"
 effort = "low"
 `);
-const env = { ...process.env, REPROCROWD_USER_DATA: temp, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATES: "off" };
+const env = { ...withSnakemake(process.env, temp), REPROCROWD_USER_DATA: temp, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATES: "off" };
 delete env.ELECTRON_RUN_AS_NODE;
 const errors = [];
 let app, win;
@@ -164,13 +165,12 @@ try {
   }, [method, sub, body]);
   const target = await prepare("POST", "/targets", { type: "number", description: "Mean improvement", expected: "3.00", unreferenced: true, note: "Synthetic result" });
   await prepare("POST", "/actions", { kind: "analysis", summary: "Mean improvement", produces: [target.id], unreferenced: true, note: "Synthetic method" });
-  await prepare("PUT", "/script", { template: "python" });
-  fs.writeFileSync(path.join(recreation, "analysis.py"), `import csv, json, statistics, os
+  await prepare("PUT", "/script", { template: "snakemake" });
+  fs.writeFileSync(path.join(recreation, "Snakefile"), snakefile(`import csv, json, statistics, os
 with open("inputs/scores.csv") as f:
     gain = statistics.mean(int(row["post"]) - int(row["pre"]) for row in csv.DictReader(f))
 os.makedirs("outputs", exist_ok=True)
-json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/results.json", "w"))
-`);
+json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/results.json", "w"))`));
   await win.click("[data-step='5']");
   await win.click("#rp-run:enabled");
   await win.getByText("results file ✓", { exact: false }).first().waitFor();

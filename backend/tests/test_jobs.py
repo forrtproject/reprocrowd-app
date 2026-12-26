@@ -13,7 +13,7 @@ from test_api import problem
 
 
 def ready_package(client, pkg) -> Path:
-    """A package with targets, actions and an R master script."""
+    """A package with targets, actions and R's targets pipeline."""
     P = f"/v1/packages/{pkg}"
     client.post(P + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")})
     client.post(P + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"})
@@ -21,7 +21,7 @@ def ready_package(client, pkg) -> Path:
     client.post(P + "/targets", json={"type": "number", "description": "t", "expected": 2.31, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
     client.post(P + "/actions", json={"kind": "analysis", "summary": "Run the t-test", "refs": [{"extraction": "ex-paper-tei", "id": "sec2.p1.s1"}],
                                       "inputs": ["in-data.csv"], "produces": ["T001"]})
-    assert client.put(P + "/script", json={"template": "r"}).status_code == 201
+    assert client.put(P + "/script", json={"template": "targets"}).status_code == 201
     return Path(client.get(P).json()["path"])
 
 
@@ -82,7 +82,7 @@ def test_codegen_job(client, pkg, benchmark_provenance):
     # the fake agent leaves the package-loading marker and the last step
     assert res["type"] == "codegen" and res["todo"]["remaining"] == 2
     assert [("packages" in t["text"], "OUT" in t["text"]) for t in res["todo"]["files"][0]["lines"]] == [(True, False), (False, True)]
-    assert set(res["changed_files"]) >= {"analysis.R", "R/helpers.R", "install.R"}
+    assert set(res["changed_files"]) >= {"_targets.R", "R/helpers.R", "install.R"}
     assert not (root / ".git").exists() and not (root / ".gitignore").exists()  # the app keeps no history in the package
     stdin = (root / "jobs" / job["id"] / "stdin.txt").read_text()
     assert "Use base R only." in stdin and "TODO(LLM):" in stdin
@@ -90,7 +90,7 @@ def test_codegen_job(client, pkg, benchmark_provenance):
     events = client.get(f"{P}/jobs/{job['id']}/events").json()
     kinds = [e["kind"] for e in events]
     assert kinds[0] == "start" and kinds[-1] == "result"
-    assert {"text": "Read analysis.R", "kind": "tool_use"}.items() <= next(e for e in events if e["kind"] == "tool_use").items()
+    assert {"text": "Read _targets.R", "kind": "tool_use"}.items() <= next(e for e in events if e["kind"] == "tool_use").items()
     assert any(e["kind"] == "tool_result" and e["is_error"] and "R not installed" in e["text"] for e in events)
     assert [e["seq"] for e in client.get(f"{P}/jobs/{job['id']}/events", params={"after": 5}).json()] == list(range(6, len(events) + 1))
 
@@ -104,14 +104,14 @@ def test_codegen_job(client, pkg, benchmark_provenance):
 
     # the manifest followed the agent: edited script refreshed, new files registered, package valid
     files = {f["path"]: f for f in client.get(f"{P}/files").json()}
-    assert files["R/helpers.R"]["kind"] == "code" and files["analysis.R"]["kind"] == "script"
+    assert files["R/helpers.R"]["kind"] == "code" and files["_targets.R"]["kind"] == "script"
     assert client.get(f"{P}/validation").json()["valid"]
     # the implemented script is protected from being regenerated; "keep" updates everything else
-    problem(client.put(f"{P}/script", json={"template": "r"}), 409, "script_modified")
+    problem(client.put(f"{P}/script", json={"template": "targets"}), 409, "script_modified")
     client.post(f"{P}/targets", json={"type": "number", "description": "new", "expected": 1, "unreferenced": True, "note": "n"})
-    r = client.put(f"{P}/script", json={"template": "r", "on_modified": "keep"}).json()
-    assert r["kept"] == ["analysis.R"] and "analysis.R" not in r["files"]
-    assert "x <- read.csv" in (root / "analysis.R").read_text()
+    r = client.put(f"{P}/script", json={"template": "targets", "on_modified": "keep"}).json()
+    assert r["kept"] == ["_targets.R"] and "_targets.R" not in r["files"]
+    assert "x <- read.csv" in (root / "_targets.R").read_text()
     assert [t["id"] for t in json.loads((root / "results_schema.json").read_text())["results"]] == ["T001", "T002"]
 
 
@@ -121,7 +121,7 @@ def test_codegen_live_stream_cancel_and_timeout(client, pkg):
     problem(client.delete(P + "/jobs/job-nope"), 404, "not_found")
     job = client.post(P + "/jobs", json={"type": "codegen", "profile": "slow"}).json()
     problem(client.post(P + "/jobs", json={"type": "codegen"}), 409, "job_running")
-    problem(client.put(P + "/script", json={"template": "python"}), 409, "job_running")
+    problem(client.put(P + "/script", json={"template": "snakemake"}), 409, "job_running")
     problem(client.post(f"/v1/packages/{pkg}:sync"), 409, "job_running")
     # live: the first events arrive while the agent still runs
     deadline = time.monotonic() + 10

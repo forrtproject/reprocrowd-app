@@ -2,6 +2,7 @@
 from reprocrowd import blinding, curation, discovery, original_code_agent, original_code_run, scripts
 from reprocrowd.extractions import Scope
 from reprocrowd.package import Registry
+from fake_snakemake import snakefile
 from test_api import add_fulltexts
 from test_automation import post, settle
 from test_computational_revisions import automate
@@ -48,7 +49,7 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path):
     if both:
         assert prompt.index("Raw observations") < prompt.index("Processed scores")
     assert client.post(url + "/actions/runs", json={"extraction": "ex-paper-tei"}).status_code == 201
-    assert client.put(url + "/script", json={"template": "python"}).status_code == 201
+    assert client.put(url + "/script", json={"template": "snakemake"}).status_code == 201
     source = "inputs/b.csv" if both else "inputs/a.csv"
     steps = blinding.BlindView(package).blind_plan()["steps"]
     assert steps[0]["inputs"] == [source]
@@ -64,14 +65,14 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path):
     assert "none of the file's values enter the calculation" in editor and "Declare any processed file" in editor
     assert "Do not compare the two datasets" in editor and "Do not run the analysis" in editor
     declaration = "raw | inputs/b.csv\n# DATA_SOURCE: unused | inputs/a.csv" if both else "processed | inputs/a.csv | raw_unavailable"
-    package.path("analysis.py").write_text(f"""# DATA_SOURCE: {declaration}
+    package.path("Snakefile").write_text(snakefile(f"""# DATA_SOURCE: {declaration}
 import csv, json
 from pathlib import Path
 rows = csv.DictReader(open("{source}"))
 x = next(int(r["x"]) for r in rows if r.get("code") == "1" or r.get("label") == "red")
 Path("outputs").mkdir(exist_ok=True)
 Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001", "value": x}}]}}))
-""")
+"""))
     assert run_job(client, package, url)["status"] == "succeeded"
     assert package.read_json("outputs/results.json")["results"][0]["value"] == (6 if both else 9)
     report(client, url)
@@ -79,8 +80,8 @@ Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001",
     assert ("Starts from the raw data." if both else "The raw observations were unavailable.") in html
     if both:
         # A missing or contradicted declaration cannot establish a raw-only start.
-        script = package.path("analysis.py")
-        mixed = script.read_text().replace('Path("outputs").mkdir', 'x += int(next(csv.DictReader(open("inputs/a.csv")))["x"])\nPath("outputs").mkdir')
+        script = package.path("Snakefile")
+        mixed = script.read_text().replace('Path("outputs").mkdir', 'x += int(next(csv.DictReader(open("inputs/a.csv")))["x"])\n        Path("outputs").mkdir')
         for code in (mixed.replace("# DATA_SOURCE: unused | inputs/a.csv", ""), mixed):
             script.write_text(code)
             assert run_job(client, package, url)["status"] == "succeeded"
