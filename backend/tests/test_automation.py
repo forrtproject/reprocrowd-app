@@ -1188,6 +1188,27 @@ def test_an_unknown_template_is_refused_before_any_model_call(client, tmp_path):
     assert client.get(url + "/automation").json() is None and not runs(client, url, "targets")
 
 
+@pytest.mark.parametrize("removed", ["python", "r"])
+def test_a_pass_started_with_a_removed_template_resumes_only_with_a_new_choice(client, tmp_path, removed):
+    """Passes saved before the monolithic templates were removed name one of them. Resuming such a pass is refused with
+    the reason rather than translated to whatever this computer defaults to; resuming with a template continues it."""
+    from reprocrowd.package import Registry
+
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", template="snakemake")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    pkg = Registry().get("pkg")
+    record = json.loads(pkg.path(automation.FILE).read_text())
+    record["options"]["template"] = removed
+    pkg.path(automation.FILE).write_text(json.dumps(record))
+    refused = post(client, url, expect=400, action="resume", allow_execution=True)
+    assert refused["code"] == "unknown_template" and f"started with the {removed} script template" in refused["detail"]
+    assert client.get(url + "/automation").json()["options"]["template"] == removed  # nothing changed
+    post(client, url, action="resume", allow_execution=True, template="snakemake")
+    resumed = settle(client, url)
+    assert resumed["status"] == "completed" and resumed["options"]["template"] == "snakemake", resumed
+
+
 @pytest.mark.parametrize("has_r, default", [(True, "targets"), (False, "snakemake")])
 def test_without_a_choice_the_template_follows_the_computer(client, tmp_path, monkeypatch, real_default_template, has_r, default):
     from reprocrowd import run
