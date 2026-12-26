@@ -1,6 +1,7 @@
 """Positive and negative fixtures for confidence-gated static code checks (reprocrowd.lint)."""
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from fake_snakemake import snakefile
@@ -285,6 +286,47 @@ resource_scopes:
 rows = Path("inputs/data.csv").read_text()
 x = random.random()
 '''
+
+
+def test_snakefile_rules_inside_python_blocks_keep_the_block(tmp_path):
+    """A rule, a keyword or a run: block inside an if or a loop is recognized at its indentation, and the Python block
+    around it stays valid (an if whose only statement is a rule gets a pass), so the Snakefile's checks still run."""
+    from reprocrowd import lint
+
+    text = '''import random
+DEBUG = True
+if DEBUG:
+    rule debug:
+        input: "inputs/data.csv"
+        output: "outputs/debug.txt"
+        shell: "head {input} > {output}"
+else:
+    rule a01:
+        input:
+            "inputs/data.csv",
+        output: "outputs/a01.txt"
+        run:
+            x = random.random()
+    localrules: a01
+for name in ["b", "c"]:
+    rule:
+        name: f"r_{name}"
+        output: f"outputs/{name}.txt"
+        shell: "touch {output}"
+    wildcard_constraints:
+        sample="[a-z]+"
+y = random.random()
+'''
+    python = lint.snakefile_python(text)
+    assert len(python.splitlines()) == len(text.splitlines())
+    tree = ast.parse(python)
+    assert sorted(n.lineno for n in ast.walk(tree) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("x", "y")) == [14, 23]
+    assert "rule" not in python and "shell" not in python and "localrules" not in python
+    assert python.splitlines()[2:5] == ["if DEBUG:", "    if True:", "        pass"]
+    assert python.splitlines()[13] == "            x = random.random()" and python.splitlines()[14] == "    pass"
+    findings: list = []
+    lint._check_python_file("Snakefile", python, tmp_path, [], set(), findings)
+    assert [f.line for f in findings if f.rule == "unseeded_stochastic"] == [14]  # the first draw
 
 
 def test_snakemake_statements_with_names_or_blocks_are_passed_over(client, pkg):

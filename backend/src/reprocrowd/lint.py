@@ -397,38 +397,63 @@ def is_snakefile(rel: str) -> bool:
 
 def snakefile_python(text: str) -> str:
     """The Python of a Snakefile, line for line, for ``ast``: the code outside rules, and each ``run:`` block (and
-    ``onsuccess:`` and the like) as an ``if True:`` block. Rule headers and their other directives become blank lines, so a
-    finding's line number is the Snakefile's."""
+    ``onsuccess:`` and the like) as an ``if True:`` block. A rule, or a keyword with a value, may sit at any indentation (in an
+    ``if`` or a loop): with a block its header becomes ``if True:`` and its first directive ``pass``, on one line it becomes
+    ``pass``, so the Python block around it stays valid. Its other directives become blank lines, so a finding's line number
+    is the Snakefile's."""
+    lines = text.splitlines()
     out: list[str] = []
     state = "top"  # top | skip (a rule's directives, a keyword's value) | code (in a run: block, below run_indent)
+    base = 0  # the indentation of the rule or keyword whose block this is
+    level: int | None = None  # the indentation of its directives, once one is seen
     run_indent = 0
-    for line in text.splitlines():
+
+    def significant(line: str) -> bool:
         stripped = line.strip()
-        indent = len(line) - len(line.lstrip())
-        if state != "top" and stripped and not indent and not stripped.startswith("#"):
+        return bool(stripped) and not stripped.startswith("#")
+
+    def indent_of(line: str) -> int:
+        return len(line) - len(line.lstrip())
+
+    def has_block(i: int) -> bool:
+        nxt = next((x for x in lines[i + 1:] if significant(x)), None)
+        return nxt is not None and indent_of(nxt) > indent_of(lines[i])
+
+    for i, line in enumerate(lines):
+        indent = indent_of(line)
+        lead = line[:indent]
+        if state != "top" and significant(line) and indent <= base:
             state = "top"
         if state == "top":
-            keyword = _SMK_KEYWORD.match(line)
-            if _SMK_RULE.match(line) or (keyword and keyword.group(1) in _SMK_SKIPPED):
-                state = "skip"
-                out.append("")
+            head = line[indent:]
+            keyword = _SMK_KEYWORD.match(head)
+            if _SMK_RULE.match(head) or (keyword and keyword.group(1) in _SMK_SKIPPED):
+                if has_block(i):
+                    state, base, level = "skip", indent, None
+                    out.append(lead + "if True:")
+                else:
+                    out.append(lead + "pass")
             elif keyword and keyword.group(1) in _SMK_CODE:
-                state, run_indent = "code", 0
-                out.append("if True:")
+                state, base, run_indent = "code", indent, indent
+                out.append(lead + "if True:")
             else:
                 out.append(line)
             continue
         if state == "code":
-            if not stripped or stripped.startswith("#") or indent > run_indent:
+            if not significant(line) or indent > run_indent:
                 out.append(line)
                 continue
             state = "skip"
+        if not significant(line) or (level is not None and indent != level):  # a directive's value on its own lines
+            out.append("")
+            continue
+        first, level = level is None, indent
         directive = _SMK_DIRECTIVE.match(line)
         if directive and directive.group(2) == "run":
             state, run_indent = "code", indent
-            out.append("if True:")
+            out.append(lead + "if True:")
         else:
-            out.append("")
+            out.append(lead + "pass" if first else "")
     return "\n".join(out) + "\n"
 
 
