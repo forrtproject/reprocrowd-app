@@ -372,7 +372,7 @@ rule a03:
     output: "tables/{name,[a-z]+}.txt"
 
 rule a04:
-    input: "tables/{t}.txt", expand("tables/{t}.txt", zip, t=["one"]), "tables/B1.txt"   # B1 doesn't fit [a-z]+
+    input: "tables/{t,[a-z]+}.txt", expand("tables/{t}.txt", zip, t=["one"]), "tables/B1.txt"   # B1 doesn't fit [a-z]+
     output: "outputs/a04.txt"
 
 rule a05:
@@ -392,9 +392,36 @@ rule a05:
     'rule a02:\n    output: "results/b.csv"\nrule a03:\n    input: expand("results/{s}.csv", s=SAMPLES)\n',
     # a wildcard constraint that isn't a regex
     'rule a01:\n    output: "results/{s,[a-}.csv"\nrule a03:\n    input: "results/b.csv"\n',
+    # disjoint constraints: a01 makes no file a03 wants, which this scan doesn't try to prove
+    'rule a01:\n    output: "results/{x,[0-9]+}.csv"\nrule a03:\n    input: "results/{x,[a-z]+}.csv"\n',
+    # a constrained output may not make every file an unconstrained input stands for
+    'rule a01:\n    output: "results/{x,[0-9]+}.csv"\nrule a03:\n    input: "results/{x}.csv"\n',
+    # constraints from wildcard_constraints:, in the rule or for the whole workflow
+    'rule a01:\n    output: "results/{x}.csv"\n    wildcard_constraints:\n        x="[0-9]+"\nrule a03:\n    input: "results/b.csv"\n',
+    'wildcard_constraints:\n    x="[0-9]+"\n\nrule a01:\n    output: "results/{x}.csv"\nrule a03:\n    input: "results/{y}.csv"\n',
 ])
 def test_snakemake_unsettled_producers_give_unknown_wiring(src):
     assert extract_snakemake_dag(src, _ids("A01", "A02", "A03")) == {}
+
+
+def test_snakemake_wildcard_constraints_cover_only_when_settled():
+    """Identical constraints in the same places, or none on the output, settle that the output makes every file a wildcard
+    input stands for; a literal output outside an input's constraint makes none of its files."""
+    src = '''
+rule a01:
+    output: "results/{x,[0-9]+}.csv"
+rule a02:
+    input: "results/{y,[0-9]+}.csv"
+    output: "plots/{y}.png"
+rule a03:
+    input: "plots/{z,[0-9]+}.png", "results/7.csv"
+rule a04:
+    output: "tables/b1.txt"
+rule a05:
+    input: "tables/{t,[0-9]+}.txt"
+'''
+    assert extract_snakemake_dag(src, _ids("A01", "A02", "A03", "A04", "A05")) == {
+        "A01": [], "A02": ["A01"], "A03": ["A01", "A02"], "A04": [], "A05": []}
 
 
 @pytest.mark.parametrize("directive", ["input", "output"])

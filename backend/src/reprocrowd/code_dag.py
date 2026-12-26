@@ -14,8 +14,8 @@ Python or Snakemake, and never imports anything from the package.
   ``input:`` names (``touch()``, ``temp()``, ``unpack()`` and the like included), or the rule its ``rules.<name>.output``
   names. An output with wildcards (``results/{sample}.csv``) makes every file that fits it; an input with wildcards (or from
   an ``expand()`` whose values aren't literal) is made by the rule whose output fits every file it stands for. When that
-  can't be settled (two rules could make a file, or an output makes only some of a wildcard input's files), the wiring is
-  unknown.
+  can't be settled (two rules could make a file, an output makes only some of a wildcard input's files, or wildcard
+  constraints, ``{s,[0-9]+}`` or ``wildcard_constraints:``, may keep an output from making a file), the wiring is unknown.
 
 A target or rule that is not a step (an intermediate file, a helper target) passes on what it uses: a step that uses it uses
 those steps. Nothing uses the results step (``OUT``). Code that can't be read or scanned (an unclosed string, mismatched
@@ -555,27 +555,50 @@ def _matcher(path: str, strict: bool) -> re.Pattern[str]:
         raise _Unreadable(f"a wildcard constraint in {path!r}") from e
 
 
-def _producers(path: str, outputs: dict[str, set[str]]) -> set[str]:
+def _constrained(path: str) -> bool:
+    return any(m.group(2) for m in _WILDCARD.finditer(path))
+
+
+def _shape(path: str) -> str:
+    """A path with each wildcard reduced to its constraint: two paths of one shape stand for the same files."""
+    return _WILDCARD.sub(lambda m: "{" + (m.group(2) or "").strip() + "}", path)
+
+
+def _producers(path: str, outputs: dict[str, set[str]], constrained: Iterable[str] = ()) -> set[str]:
     """The rule that makes ``path``, by output (none: a file of the package). A path with wildcards stands for every file
     that fits it, and is made by the rule whose output fits them all (``results/{s}.csv`` fits ``results/{sample}.csv`` and
     ``results/{s}_x.csv``). _Unreadable when that can't be settled without running Snakemake: two rules could make it
-    (Snakemake would then need a ``ruleorder``, which this scan doesn't read), or an output fits only some of the files."""
+    (Snakemake would then need a ``ruleorder``, which this scan doesn't read), an output fits only some of the files, or
+    wildcard constraints may keep an output from fitting them all: one written into it (``{s,[0-9]+}``) unless the path
+    has the same ones in the same places, or one of ``constrained``, the rules a ``wildcard_constraints:`` applies to."""
     found: set[str] = set()
+    elsewhere = set(constrained)
     if not _wild(path):
         for out, rules in outputs.items():
-            if out == path or _wild(out) and _matcher(out, True).fullmatch(path):
+            if out == path:
+                found |= rules
+            elif _wild(out) and _matcher(out, True).fullmatch(path):
+                if rules & elsewhere:
+                    raise _Unreadable(f"wildcard_constraints may keep {out!r} from making {path!r}")
                 found |= rules
     else:
         hole = "\0"  # stands in for a wildcard's value: no path has it
         probe = _WILDCARD.sub(hole, path)
         for out, rules in outputs.items():
-            if _wild(out) and _matcher(out, False).fullmatch(probe):  # out makes every file path stands for
+            if _wild(out) and _matcher(out, False).fullmatch(probe):  # out fits every file path stands for, constraints aside
+                if rules & elsewhere or (_constrained(out) and _shape(out) != _shape(path)):
+                    raise _Unreadable(f"the wildcard constraints of {out!r} may keep it from making all of {path!r}")
                 found |= rules
-            elif _matcher(path, False).fullmatch(_WILDCARD.sub(hole, out)):  # out makes some of them
+            elif (_matcher(path, False).fullmatch(_WILDCARD.sub(hole, out)) if _wild(out)
+                  else _matcher(path, True).fullmatch(out)):  # out makes some of them
                 raise _Unreadable(f"the output {out!r} makes only some of {path!r}")
     if len(found) > 1:
         raise _Unreadable(f"{sorted(found)} could all make {path!r}")
     return found
+
+
+#: A ``wildcard_constraints:`` at the start of a line, in a rule or for the whole workflow.
+_CONSTRAINTS = re.compile(r"^[ \t]*wildcard_constraints[ \t]*:", re.M)
 
 
 def extract_snakemake_dag(source: str, step_ids: set[str]) -> dict[str, list[str]]:
@@ -593,7 +616,11 @@ def extract_snakemake_dag(source: str, step_ids: set[str]) -> dict[str, list[str
             inputs, refs = _directive(directives.get("input", []))
             prev = wanted.get(name, ([], []))
             wanted[name] = (prev[0] + inputs, prev[1] + refs)
-        uses = {name: {r for p in inputs for r in _producers(_norm(p), producers)} | {r for r in refs if r in wanted}
+        # The rules whose wildcards a wildcard_constraints: narrows: its own, or every rule when one is outside the rules
+        constrained = {name for name, directives in blocks if "wildcard_constraints" in directives}
+        if len(_CONSTRAINTS.findall(source)) > sum("wildcard_constraints" in d for _, d in blocks):
+            constrained = {name for name, _ in blocks}
+        uses = {name: {r for p in inputs for r in _producers(_norm(p), producers, constrained)} | {r for r in refs if r in wanted}
                 for name, (inputs, refs) in wanted.items()}
     except (tokenize.TokenError, SyntaxError, IndentationError, _Unreadable):
         return {}

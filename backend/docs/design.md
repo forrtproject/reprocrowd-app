@@ -505,7 +505,8 @@ flowchart TD
   rule's `input:` names, or that its `rules.<name>.output` names. The scan never runs the code. In `_targets.R` it
   skips comments, strings, `$`/`@` accessors, function and argument names, and names a command binds itself (in the
   function scope that binds them, so a helper's locals don't hide a read outside it); in a
-  `Snakefile` it reads the quoted paths of `input:` and `output:` (a wildcard output makes every file that fits it)
+  `Snakefile` it reads the quoted paths of `input:` and `output:` (a wildcard output makes every file that fits it,
+  unless wildcard constraints leave that unsettled)
   and skips the rest. Original code's come from its entrypoints' `depends_on`. Without edges that the scan can
   establish (no file that names the steps, code it can't read, or a file two rules could make) the steps share one
   layer, and the report says that their wiring is unknown. A file that names only some of the plan's steps gives
