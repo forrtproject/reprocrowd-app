@@ -21,7 +21,7 @@ from typing import Mapping, Protocol
 
 from pydantic import ValidationError
 
-from . import childenv, jobs, lint, original_code, repairs, sandbox
+from . import childenv, code_dag, jobs, lint, original_code, repairs, sandbox
 from .inputs import guess_role
 from .original_code import bundle_fingerprint, used_inputs
 from .package import Package
@@ -634,12 +634,21 @@ def _scan(pkg: Package, scripts: list[Script], hazards: list[DiscoveryHazard], r
 
 def data_paths(pkg: Package, source: str, working_dir: str, patched: bytes | None = None) -> tuple[set[str], set[str]]:
     """Literal reads and writes in the staged workspace, including files that don't exist until a step runs. A recreation's
-    Snakefile is read as the Python it holds."""
+    Snakefile is read as the Python it holds (its ``run:`` blocks and the code around the rules) and its rules' literal
+    ``input:`` paths as reads and ``output:`` paths as writes, so a ``shell:`` or ``script:`` rule's files count too. The
+    scripts a ``script:`` runs and the commands of a ``shell:`` aren't followed: what they read beyond the rule's
+    ``input:`` is not seen here."""
     reads, writes = set(), set()
     text = repairs.decode(patched)[0] if patched is not None else _read(pkg.path(source))
     snake = lint.is_snakefile(source)
     if not text or (Path(source).suffix.lower() not in RUNNERS and not snake):
         return reads, writes
+
+    def add(kind: str, path: str, base: str) -> None:
+        dest = posixpath.normpath(posixpath.join(base, path))
+        if dest != ".." and not dest.startswith("../"):
+            (writes if kind == "output" else reads).add(dest)
+
     for s in [Script(source, "python", lint.snakefile_python(text))] if snake else _scripts(source, text):
         if s.language == "r":
             _scan_r(s)
@@ -655,10 +664,13 @@ def data_paths(pkg: Package, source: str, working_dir: str, patched: bytes | Non
                 path += ref.default_suffix
             if (ref.cwd is None and not ref.from_root) or re.match(r"^(?:[/~]|[A-Za-z]:)", path):
                 continue  # the effective working directory isn't known
-            base = "." if ref.from_root else posixpath.join(working_dir, ref.cwd)
-            dest = posixpath.normpath(posixpath.join(base, path))
-            if dest != ".." and not dest.startswith("../"):
-                (writes if ref.kind == "output" else reads).add(dest)
+            add(ref.kind, path, "." if ref.from_root else posixpath.join(working_dir, ref.cwd))
+    if snake:  # Snakemake resolves a rule's paths against its working directory
+        inputs, outputs = code_dag.snakefile_io(text)
+        for kind, paths in (("data", inputs), ("output", outputs)):
+            for path in paths:
+                if not _URL.match(path) and not re.match(r"^(?:[/~]|[A-Za-z]:)", path):
+                    add(kind, path, working_dir)
     return reads, writes
 
 

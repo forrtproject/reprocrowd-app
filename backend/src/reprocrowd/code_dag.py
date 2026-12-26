@@ -601,6 +601,27 @@ def _producers(path: str, outputs: dict[str, set[str]], constrained: Iterable[st
 _CONSTRAINTS = re.compile(r"^[ \t]*wildcard_constraints[ \t]*:", re.M)
 
 
+def snakefile_io(source: str) -> tuple[set[str], set[str]]:
+    """(reads, writes): the literal paths that the rules' ``input:`` and ``output:`` name, normalized, without paths with
+    wildcards, which stand for files rather than name one. Whatever a rule does with them (``run:``, ``shell:``,
+    ``script:``) this doesn't read, and an ``input:`` or ``output:`` that isn't Python is left out; nothing when the
+    Snakefile can't be tokenized."""
+    try:
+        blocks = _snake_blocks(source)
+    except (tokenize.TokenError, SyntaxError, IndentationError):
+        return set(), set()
+    reads: set[str] = set()
+    writes: set[str] = set()
+    for _, directives in blocks:
+        for key, into in (("input", reads), ("output", writes)):
+            try:
+                paths, _ = _directive(directives.get(key, []))
+            except _Unreadable:
+                continue
+            into.update(_norm(p) for p in paths if not _wild(p))
+    return reads, writes
+
+
 def extract_snakemake_dag(source: str, step_ids: set[str]) -> dict[str, list[str]]:
     """By step id, the steps it uses, from the rules of a ``Snakefile``: every step found, with [] when it uses none. {} when
     the code can't be scanned (an unclosed string or bracket, inconsistent indentation, an ``input:`` or ``output:`` that isn't

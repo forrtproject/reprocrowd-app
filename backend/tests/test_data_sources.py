@@ -280,3 +280,40 @@ def test_ambiguous_path_bindings_leave_supplied_data_available(client, pkg_a, tm
     spec = pkg_a.read_json("original_code.json")
     assert not spec["entrypoints"][0]["depends_on"]
     assert not spec["quarantine_preexisting"]
+
+
+SHELL_SNAKEFILE = '''# DATA_SOURCE: raw | inputs/raw.csv
+# DATA_SOURCE: unused | inputs/data.csv
+rule all:
+    input: "outputs/results.json"
+
+rule l01:
+    input: "inputs/data.csv", raw="inputs/raw.csv"
+    output: "outputs/clean.csv"
+    shell: "Rscript scripts/clean.R {input} {output}"
+
+rule a01:
+    input: "outputs/clean.csv", expand("inputs/{name}.csv", name=NAMES)
+    output: "outputs/results.json"
+    script: "scripts/fit.py"
+'''
+
+
+def test_snakefile_rules_input_and_output_paths_count_as_reads_and_writes(client, pkg, tmp_path):
+    """A shell: or script: rule does its work outside the Snakefile's Python, so its literal input: paths are reads and its
+    output: paths writes (paths with wildcards name no one file). A file declared unused that a rule names in input: is
+    used, so the starting data can't be established."""
+    from reprocrowd import data_sources
+
+    package = Registry().get(pkg)
+    reads, writes = discovery.data_paths(package, "Snakefile", ".", SHELL_SNAKEFILE.encode())
+    assert reads == {"inputs/data.csv", "inputs/raw.csv", "outputs/clean.csv", "outputs/results.json"}
+    assert writes == {"outputs/clean.csv", "outputs/results.json"}
+    url = f"/v1/packages/{pkg}"
+    for name in ("data.csv", "raw.csv"):
+        (tmp_path / name).write_text(RAW)
+        assert client.post(url + "/inputs", json={"path": str(tmp_path / name)}).status_code == 201
+    package.path("Snakefile").write_text(SHELL_SNAKEFILE)
+    assert "unknown" in data_sources._declarations(package, "Snakefile")[0]
+    package.path("Snakefile").write_text(SHELL_SNAKEFILE.replace('"inputs/data.csv", raw=', "raw="))
+    assert data_sources._declarations(package, "Snakefile")[0] == {"raw"}
