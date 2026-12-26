@@ -372,7 +372,8 @@ def build_for_archive(
         run_status = run.get("status")
         succeeded = exit_code == 0 if isinstance(exit_code, int) and not isinstance(exit_code, bool) else run_status == "succeeded"
         # Track A records the files it launched; author scripts live in inputs/ (kind "input"), so match by path, not kind.
-        ran = {e.path for e in execution.entrypoints} | {e.staged_path for e in execution.entrypoints}
+        # Blocked and skipped entrypoints never ran, so they stay inputs rather than instruments.
+        ran = {path for e in execution.entrypoints if e.status not in ("blocked", "skipped") for path in (e.path, e.staged_path)}
         instruments: list[dict[str, str]] = []
         objects: list[dict[str, str]] = []
 

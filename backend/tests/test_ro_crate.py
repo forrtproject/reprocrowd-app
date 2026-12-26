@@ -312,13 +312,17 @@ def test_track_a_author_script_in_inputs_is_the_instrument():
 
     base = _sample_manifest()
     manifest = base.model_copy(update={
-        "resources": [*base.resources, _code_resource("inputs/analysis.R", kind="input"), _code_resource("inputs/helper.R", kind="input")],
+        "resources": [*base.resources, *(_code_resource(f"inputs/{n}.R", kind="input") for n in ("analysis", "helper", "blocked", "skipped"))],
         "reprocrowd": base.reprocrowd.model_copy(update={"track": "original_code"}),
     })
     execution = ExecutionEvidence(
         track="original_code",
         run={"exit_code": 0, "created_at": "2026-06-01T12:00:00+00:00"},
-        entrypoints=[EntrypointRunRecord(id="e1", path="inputs/analysis.R", staged_path="analysis.R", runner="Rscript", status="succeeded")],
+        entrypoints=[
+            EntrypointRunRecord(id="e1", path="inputs/analysis.R", staged_path="analysis.R", runner="Rscript", status="succeeded"),
+            EntrypointRunRecord(id="e2", path="inputs/blocked.R", staged_path="blocked.R", runner="Rscript", status="blocked"),
+            EntrypointRunRecord(id="e3", path="inputs/skipped.R", staged_path="skipped.R", runner="Rscript", status="skipped"),
+        ],
     )
     crate = ro_crate.build_for_archive(manifest, licenses=_sample_licenses(base), paper=_sample_paper(), execution=execution)
     members = ["datapackage.json", *(r.path for r in manifest.resources)]
@@ -330,8 +334,10 @@ def test_track_a_author_script_in_inputs_is_the_instrument():
     assert {"@id": "inputs/analysis.R"} not in action["object"]
     assert {"@id": "inputs/scores.csv"} in action["object"]
     # an input that was not launched stays an input
-    assert {"@id": "inputs/helper.R"} in action["object"]
-    assert by_id["inputs/helper.R"]["@type"] == "File"
+    # so do entrypoints that were blocked or skipped and never ran
+    for path in ("inputs/helper.R", "inputs/blocked.R", "inputs/skipped.R"):
+        assert {"@id": path} in action["object"]
+        assert by_id[path]["@type"] == "File"
 
 
 def test_track_b_instruments_are_code_files_and_fall_back_to_reprocrowd():
