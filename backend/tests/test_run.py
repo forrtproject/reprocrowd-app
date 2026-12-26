@@ -159,6 +159,35 @@ def test_programs_are_found_where_windows_and_r_put_them(monkeypatch):
     assert run.run_argv("snakemake --cores 1") == ["/usr/bin/snakemake", "--cores", "1"]
 
 
+def test_a_program_python_runs_brings_its_interpreter_and_script(tmp_path, monkeypatch):
+    """Snakemake as pip, pipx, uv or conda install it: a script whose first line names Python. An OS sandbox needs the
+    interpreter's own folders and the script itself, which may lie in the hidden home folder."""
+    import sys
+
+    from reprocrowd import run
+
+    venv_python = tmp_path / "venv" / "bin" / "python3"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("")
+    tool = tmp_path / "bin" / "snakemake"
+    tool.parent.mkdir()
+    tool.write_text(f"#!{venv_python}\nimport snakemake\n")
+    assert run.python_program([str(tool), "--cores", "1"]) == ([str(venv_python)], [tool])
+    # through env, along the run's PATH
+    monkeypatch.setattr(run.shutil, "which", lambda name, path=None: str(venv_python) if name == "python3" else str(tool) if name == str(tool) else None)
+    tool.write_text("#!/usr/bin/env -S python3 -u\n")
+    assert run.python_program([str(tool), "--cores", "1"]) == ([str(venv_python)], [tool])
+    tool.write_text("#!/bin/sh\nexec real-snakemake \"$@\"\n")  # not Python: nothing to add
+    assert run.python_program([str(tool)]) is None
+    # Python itself, and a script it starts by absolute path (the offline stand-in); a relative one is in the package
+    script = tmp_path / "fake.py"
+    script.write_text("")
+    assert run.python_program([sys.executable, str(script), "--cores", "1"]) == ([sys.executable], [script])
+    assert run.python_program(["python3", "analysis.py"]) == (["python3"], [])
+    assert run.python_program([r"C:\Windows\py.exe", "-3", "x.py"]) == ([r"C:\Windows\py.exe", "-3"], [])
+    assert run.python_program(["/usr/bin/Rscript", "-e", "targets::tar_make()"]) is None
+
+
 def _results_script(t001: str) -> str:
     return SCRIPT.replace('{"id": "T001", "value": 2.3149, "step": "A01"}', t001)
 
