@@ -317,3 +317,47 @@ def test_snakefile_rules_input_and_output_paths_count_as_reads_and_writes(client
     assert "unknown" in data_sources._declarations(package, "Snakefile")[0]
     package.path("Snakefile").write_text(SHELL_SNAKEFILE.replace('"inputs/data.csv", raw=', "raw="))
     assert data_sources._declarations(package, "Snakefile")[0] == {"raw"}
+
+
+def test_snakefile_also_supplied_file_left_unread_keeps_a_raw_start(client, pkg, tmp_path):
+    """The "Also supplied" step names its files in a comment, not in input:, so the generated Snakefile doesn't read a file
+    the agent declares unused. Reading it, by input: or in run:, leaves the starting data unknown."""
+    from reprocrowd import data_sources
+    from fake_snakemake import implement
+
+    package = Registry().get(pkg)
+    url = f"/v1/packages/{pkg}"
+    for file, text in [("b.csv", RAW), ("a.csv", SWAPPED)]:
+        (tmp_path / file).write_text(text)
+        assert client.post(url + "/inputs", json={"path": str(tmp_path / file)}).status_code == 201
+    assert client.post(url + "/targets", json=target("6", description="Red score", note="Synthetic score")).status_code == 201
+    action = {"kind": "analysis", "summary": "Score red", "unreferenced": True, "note": "Scoring", "inputs": ["in-b.csv"]}
+    assert client.post(url + "/actions", json=action).status_code == 201
+    assert client.put(url + "/script", json={"template": "snakemake"}).status_code == 201
+    out = """import csv, json
+x = next(int(r["x"]) for r in csv.DictReader(open("inputs/b.csv")) if r["code"] == "1")
+open("outputs/results.json", "w").write(json.dumps({"results": [{"id": "T001", "value": x, "step": "A01"}]}))
+"""
+    generated = implement(package.path("Snakefile").read_text(encoding="utf-8"), {"OUT": out})
+    l02 = generated.index("\nrule l02:\n")
+    assert "# Inputs: inputs/a.csv" in generated[:l02]
+    assert "    input: []\n" in generated[l02:].split("\n\n", 1)[0] and "inputs/a.csv" not in generated[l02:]
+    code = "# DATA_SOURCE: raw | inputs/b.csv\n# DATA_SOURCE: unused | inputs/a.csv\n" + generated
+    script = package.path("Snakefile")
+    script.write_text(code)
+    assert "inputs/a.csv" not in discovery.data_paths(package, "Snakefile", ".")[0]
+
+    def starting_data():
+        assert run_job(client, package, url)["status"] == "succeeded"
+        assert package.read_json("outputs/results.json")["results"][0]["value"] == 6
+        report(client, url)
+        return package.path("report.html").read_text(encoding="utf-8")
+
+    assert "Starts from the raw data." in starting_data()
+    l02_body = code[code.index("\nrule l02:\n"):]
+    for used in (l02_body.replace("    input: []\n", '    input: "inputs/a.csv"\n', 1),
+                 l02_body.replace("        pass\n", '        open("inputs/a.csv").read()\n', 1)):
+        script.write_text(code.replace(l02_body, used))
+        assert "inputs/a.csv" in discovery.data_paths(package, "Snakefile", ".")[0]
+        html = starting_data()
+        assert data_sources._UNKNOWN in html and "Starts from the raw data." not in html

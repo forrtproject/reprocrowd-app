@@ -94,6 +94,12 @@ def _env() -> Environment:
 def resolve_plan(pkg: Package) -> AnalysisPlan:
     """Data needed by the actions → enabled actions in creation (id) order → the results step, as a flat list. Which step uses
     which is the workflow code's (_targets.R needs, Snakefile input/output), not the plan's."""
+    return _resolve_plan(pkg)[0]
+
+
+def _resolve_plan(pkg: Package) -> tuple[AnalysisPlan, set[str]]:
+    """The plan, and the ids of its optional load steps: the "Also supplied" step that lists data no action names. The
+    templates name those files in the step's comment only, never as a dependency: the agent adds the ones it loads."""
     m = pkg.load()
     for r in m.by_kind("input"):
         if r.reprocrowd.used and not recreation.author_code(r) and not pkg.path(r.path).is_file():
@@ -112,8 +118,10 @@ def resolve_plan(pkg: Package) -> AnalysisPlan:
         loads.append(PlanStep(id=load_of[r.name], kind="load", summary=summary, inputs=[r.path]))
     # The planner can pick a processed copy before the agent sees the observations.
     other = [r.path for r in data if r.name not in load_of]
+    optional = set()
     if other:
-        loads.append(PlanStep(id=f"L{len(loads) + 1:02d}", kind="load", inputs=other,
+        optional.add(step := f"L{len(loads) + 1:02d}")
+        loads.append(PlanStep(id=step, kind="load", inputs=other,
                               summary="Also supplied. No action names these files. " + choice))
     path_of = {r.name: r.path for r in used_inputs}
     targets = {t.id for t, _ in Curation(pkg, "targets").effective()}
@@ -124,7 +132,7 @@ def resolve_plan(pkg: Package) -> AnalysisPlan:
                    summary="Collect all reproduced results and write outputs/results.json (format: schemas/results-output.schema.json); "
                            "save figures to outputs/figures/<target id>.png",
                    produces=sorted(targets))
-    return AnalysisPlan(steps=[*loads, *mid, out])
+    return AnalysisPlan(steps=[*loads, *mid, out]), optional
 
 
 OnModified = Literal["refuse", "keep", "overwrite"]
@@ -144,7 +152,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         if not targets or not Curation(pkg, "actions").effective():
             raise invalid("nothing_to_script", "at least one enabled target and one enabled action are needed")
         m = pkg.load()
-        plan = resolve_plan(pkg)
+        plan, optional_loads = _resolve_plan(pkg)
         paper = paper_of(m)
         selection, bundles = target_selection(pkg), active_bundles(pkg, targets)  # before any file is written
         paper_export.require_workflow_text(pkg, targets=targets, actions=plan.steps, bundles=bundles,
@@ -187,7 +195,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                                                            for s in plan.steps]})
         else:
             env.globals["passage_text"] = Passages(pkg).text
-        ctx = {"paper": shown_paper, "plan": shown_plan, "tpl": tpl, "marker": TODO_MARK}
+        ctx = {"paper": shown_paper, "plan": shown_plan, "tpl": tpl, "marker": TODO_MARK, "optional_loads": optional_loads}
         with pkg.edit() as m:
             created = not m.by_kind("script")
             for r in m.by_kind("script"):  # files of a previously chosen template

@@ -15,6 +15,9 @@ rule {{ s.id | lower }}:
     # input:, and replace a .done marker with the file a step writes where another uses it. Nothing else in the package
     # says which step uses which.
     input: [{% for d in plan.steps if d.kind != "results" %}{{ out(d) }}{{ ", " if not loop.last }}{% endfor %}]
+{% elif s.id in optional_loads %}
+    # Unreferenced inputs are listed in the comment above; add only the ones you actually load to input:.
+    input: []
 {% else %}
     input: {{ s.inputs | map("tojson") | join(", ") if s.inputs else "[]" }}
 {% endif %}
