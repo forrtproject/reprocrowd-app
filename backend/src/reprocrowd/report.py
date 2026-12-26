@@ -758,6 +758,10 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     target_refs = {t.id: [(ref.extraction, ref.id) for ref in t.refs] for t in targets}
     # Which step uses which: the recreation's workflow code (dag_file, read by code_dag), the original code's depends_on.
     dag_source = "original_code" if context.get("verdict") is not None else "code" if dag_file else "none"
+    # The graph reads the workflow file on disk: say so when that isn't the run's (refresh_html refuses once the file changes
+    # after the report, so the report recorded in execution.json is the one that discloses it)
+    changed = {*(execution.stale or ()), *(execution.added_since_run or ())}
+    workflow_changed = [f for f in (code_dag.TARGETS, code_dag.SNAKEFILE) if f in changed] if dag_source != "original_code" else []
     graph = provenance.build(m, passages, plan, rows, outputs, target_refs, include_text=paper is None, step_edges=step_edges)
     traces = {t.id: provenance.trace(graph, t.id) for t in targets}
     used_by: dict[str, list[str]] = {}
@@ -825,7 +829,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, units_text=units_text, furthest_off=furthest_off, rounding_rule=rounding_rule(st), partial_rule=partial_rule(st), n_match=matched_count(cmp.summary) if cmp else 0, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
         plan=plan, open_settings=_step_settings(pkg, plan), svg=provenance.svg(graph), lineage=graph.lineage(), dag_source=dag_source,
-        dag_file=dag_file,
+        dag_file=dag_file, workflow_changed=workflow_changed,
         data_start=data_sources.statement(pkg, execution, spec, tpl.master if tpl else None, {t.id for t in targets}),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         assistants=assistants, has_benchmark=has_benchmark,

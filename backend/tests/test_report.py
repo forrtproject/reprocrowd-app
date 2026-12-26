@@ -3,6 +3,7 @@ import re
 import zipfile
 from pathlib import Path
 
+import pytest
 import respx
 from frictionless import validate
 from lxml import html as lxml_html
@@ -250,19 +251,38 @@ def test_provenance_edges_come_from_the_workflow_code(client, pkg, monkeypatch):
     assert 'href="#passage-ex-paper-tei-sec2.p1.s2"' in trace and "Clean the trials" in trace and "everything" in trace
     provenance_text = html.split('<section id="provenance"')[1].split("</section>")[0]
     assert "read from the workflow code (<code>Snakefile</code>)" in provenance_text
+    assert "changed since the run" not in provenance_text
     plan_section = html.split('<section id="plan"')[1].split("</section>")[0]
     assert "<code>analysis_plan.json</code>" in plan_section and "<code>Snakefile</code>" in plan_section
     a02 = plan_section.split('id="step-A02"')[1].split('<div class="ep"')[0]
     assert 'href="#passage-ex-paper-tei-sec2.p1.s2"' in a02 and "Which trials are too slow?" in a02
 
-    # Code that names none of the plan's steps (or can't be read): no edges, and the report says the wiring is unknown
+    # The workflow file edited after the run: refresh_html refuses until the report is made again, and that report says that
+    # the graph shows the file on disk, not the run's
     from reprocrowd import code_dag, report
+    from reprocrowd.errors import ApiError
 
+    snakefile = (root / "Snakefile").read_text()
+    (root / "Snakefile").write_text(snakefile + "\n# edited after the run\n")
+    with pytest.raises(ApiError) as refused:
+        report.refresh_html(Registry().get(pkg))
+    assert refused.value.code == "report_stale"
+    assert client.put(P + "/report", json={}).is_success
+    html = (root / "report.html").read_text()
+    provenance_text = html.split('<section id="provenance"')[1].split("</section>")[0]
+    assert 'data-from="s:A01" data-to="s:A02"' in html
+    assert "<code>Snakefile</code> changed since the run (edited, added or removed)" in provenance_text
+    assert "may not be the code the run used" in provenance_text
+    (root / "Snakefile").write_text(snakefile)
+    assert client.put(P + "/report", json={}).is_success
+    assert "changed since the run" not in (root / "report.html").read_text()
+
+    # Code that names none of the plan's steps (or can't be read or settled): no edges, and the report says the wiring is unknown
     monkeypatch.setattr(code_dag, "extract_snakemake_dag", lambda source, step_ids: {})
     html = report.render_html(Registry().get(pkg))
     assert 'data-from="s:A01" data-to="s:A02"' not in html
-    assert "couldn't be read from the workflow code" in html.split('<section id="provenance"')[1]
-    assert "which the app couldn't read here" in html.split('<section id="plan"')[1].split("</section>")[0]
+    assert "The app couldn't establish which step uses which from the workflow code" in html.split('<section id="provenance"')[1]
+    assert "but the app couldn't establish it from there" in html.split('<section id="plan"')[1].split("</section>")[0]
 
 
 @respx.mock
@@ -407,5 +427,8 @@ def test_original_code_report_shows_workflow_provenance(client, tmp_path):
     assert 'class="workflow-mode">Custom</span>' in orig_html
     for name, expected in (("Inputs", "Not run"), ("Extraction", "Custom"), ("Code", "Custom"), ("Run", "Custom"), ("Report", "Custom")):
         assert f'<th scope="row">{name}</th><td>{expected}</td>' in orig_html
-    # the original code's step edges are its scripts' dependencies, never read from a workflow file
-    assert "dependencies of the scripts in <code>original_code.json</code>" in orig_html.split('<section id="provenance"')[1]
+    # the original code's step edges are its scripts' depends_on, never read from a workflow file nor reported unknown
+    orig_provenance = orig_html.split('<section id="provenance"')[1].split("</section>")[0]
+    assert "comes from each script's <code>depends_on</code> in <code>original_code.json</code>" in orig_provenance
+    assert "couldn't establish" not in orig_provenance and "workflow code" not in orig_provenance
+    assert "changed since the run" not in orig_provenance
