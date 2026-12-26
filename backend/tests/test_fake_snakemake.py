@@ -71,3 +71,39 @@ rule all:
     (tmp_path / "kept/earlier.txt").write_text("earlier")
     failed = snakemake(tmp_path, failing.replace("{folder}", "kept"))
     assert failed.returncode == 1 and (tmp_path / "kept/earlier.txt").read_text() == "earlier"
+
+
+def test_names_that_match_list_methods_are_the_named_files(tmp_path):
+    (tmp_path / "in.txt").write_text("data\n")
+    done = snakemake(tmp_path, '''from pathlib import Path
+
+rule all:
+    input: pop="in.txt"
+    output: copy="out/copy.txt", count="out/count.txt", index="out/index.txt", sort="out/sort.txt", clear="out/clear.txt", get="out/get.txt", keys="out/keys.txt"
+    run:
+        assert input.pop == "in.txt", input.pop
+        assert "{output.copy}".format(output=output) == "out/copy.txt"
+        for name in ("copy", "count", "index", "sort", "clear", "get", "keys"):
+            Path(getattr(output, name)).write_text(Path(input.pop).read_text())
+''')
+    assert done.returncode == 0, done.stderr
+    for name in ("copy", "count", "index", "sort", "clear", "get", "keys"):
+        assert (tmp_path / f"out/{name}.txt").read_text() == "data\n"
+
+
+def test_files_names_shadow_list_methods_and_leave_the_list_alone():
+    named = fake_snakemake._files((), {"copy": "a.txt", "count": "b.txt", "index": "c.txt", "pop": "d.txt", "sort": "e.txt",
+                                       "clear": "f.txt", "get": "g.txt", "keys": "h.txt"})
+    assert (named.copy, named.count, named.index, named.pop, named.sort, named.clear) == ("a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt")
+    assert (named.get, named.keys) == ("g.txt", "h.txt")
+    assert "{output.copy} {output.keys}".format(output=named) == "a.txt h.txt"
+    assert named["get"] == "g.txt" and str(named) == "a.txt b.txt c.txt d.txt e.txt f.txt g.txt h.txt"
+    assert len(named) == 8 and named[0] == "a.txt" and list(named)[-1] == "h.txt"
+    plain = fake_snakemake._files(("x.txt", "y.txt"), {"data": "z.txt"})
+    assert plain.data == "z.txt" and plain.get("data") == "z.txt" and list(plain.keys()) == ["data"]
+    assert len(plain) == 3 and plain[0] == "x.txt" and list(plain) == ["x.txt", "y.txt", "z.txt"]
+    assert plain.copy() == ["x.txt", "y.txt", "z.txt"] and plain.count("x.txt") == 1 and plain.index("y.txt") == 1
+    with pytest.raises(AttributeError):
+        plain.missing
+    with pytest.raises(AttributeError):
+        fake_snakemake.Files().missing

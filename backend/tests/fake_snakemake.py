@@ -74,17 +74,21 @@ def expand(pattern, **values):
 
 
 class Files(list):
-    """``input``/``output``/``params``/``log`` of a rule: a list that also names its items and joins them with spaces."""
+    """``input``/``output``/``params``/``log`` of a rule: a list that also names its items and joins them with spaces.
+
+    A name shadows a list method of the same name (``output.copy``, ``input.index``, ``output.get``), as in Snakemake.
+    The methods here therefore read ``_names`` directly, which no name can shadow."""
 
     def __init__(self, items=(), names=None):
         super().__init__(items)
         self._names = dict(names or {})
 
-    def __getattr__(self, name):
-        try:
-            return self.__dict__["_names"][name]
-        except KeyError:
-            raise AttributeError(name) from None
+    def __getattribute__(self, name):
+        if name != "_names" and not (name.startswith("__") and name.endswith("__")):
+            names = object.__getattribute__(self, "__dict__").get("_names")
+            if names is not None and name in names:
+                return names[name]
+        return object.__getattribute__(self, name)
 
     def __getitem__(self, key):
         return self._names[key] if isinstance(key, str) else super().__getitem__(key)
