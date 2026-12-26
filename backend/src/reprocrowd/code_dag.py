@@ -19,7 +19,8 @@ Python or Snakemake, and never imports anything from the package.
 A target or rule that is not a step (an intermediate file, a helper target) passes on what it uses: a step that uses it uses
 those steps. Nothing uses the results step (``OUT``). Code that can't be read or scanned (an unclosed string, mismatched
 brackets, an ``input:`` or ``output:`` that isn't Python) gives no edges, never an error: the report then says that the
-steps' wiring is unknown.
+steps' wiring is unknown. Code that names only some of the plan's steps gives edges for those alone; ``unmatched`` lists the
+others, and the report names them.
 """
 from __future__ import annotations
 
@@ -86,6 +87,12 @@ def read(pkg: Package, plan: AnalysisPlan) -> tuple[dict[str, list[str]], str | 
         if edges:
             return edges, name
     return {}, None
+
+
+def unmatched(plan: AnalysisPlan, edges: dict[str, list[str]]) -> list[str]:
+    """The plan's steps, in plan order, that the workflow code ``read`` has no target or rule for: neither which steps they use
+    nor which use them is known (``edges`` has a key for every step the code names, with [] when it uses none)."""
+    return [s.id for s in plan.steps if s.id not in edges]
 
 
 def _canonical(step_ids: Iterable[str]) -> dict[str, str]:

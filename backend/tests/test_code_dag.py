@@ -412,6 +412,18 @@ def test_extract_reads_targets_then_snakefile(tmp_path):
     assert code_dag.extract(pkg, PLAN) == {"A02": [], "A01": ["A02"]}
 
 
+def test_unmatched_lists_the_steps_the_code_has_no_target_or_rule_for(tmp_path):
+    """A workflow file that names only some of the plan's steps gives edges for those alone: ``unmatched`` names the others,
+    in plan order, so the report doesn't claim that all the wiring was read from the code."""
+    plan = AnalysisPlan(steps=[PlanStep(id=s, kind="analysis", summary=s) for s in ("L01", "A01", "A02", "A03", "OUT")])
+    (tmp_path / "Snakefile").write_text('rule a01:\n    output: "a"\nrule a03:\n    input: "a"\n')
+    edges, source = code_dag.read(_Pkg(tmp_path), plan)
+    assert (edges, source) == ({"A01": [], "A03": ["A01"]}, "Snakefile")
+    assert code_dag.unmatched(plan, edges) == ["L01", "A02", "OUT"]
+    full = {s.id: [] for s in plan.steps}
+    assert code_dag.unmatched(plan, full) == []
+
+
 def test_extract_survives_legacy_unreadable_and_unparseable_files(tmp_path):
     pkg = _Pkg(tmp_path)
     (tmp_path / "analysis.py").write_text("# A02 uses A01\n")

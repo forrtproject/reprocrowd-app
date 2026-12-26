@@ -507,7 +507,8 @@ flowchart TD
   `Snakefile` it reads the quoted paths of `input:` and `output:` (a wildcard output makes every file that fits it)
   and skips the rest. Original code's come from its entrypoints' `depends_on`. Without edges that the scan can
   establish (no file that names the steps, code it can't read, or a file two rules could make) the steps share one
-  layer, and the report says that their wiring is unknown.
+  layer, and the report says that their wiring is unknown. A file that names only some of the plan's steps gives
+  edges for those; `code_dag.unmatched` lists the others, and the report names them.
   A step's layer is one below the deepest step it uses (memoized DFS that cuts a cycle where it closes), whatever
   the order of the plan.
 - **Diagram**: top-down, fixed width (layers wrap into rows; no sideways scrolling), nodes ordered by their
