@@ -159,7 +159,7 @@ def sync(pkg: Package, *, restored: dict[str, bytes | None] | None = None) -> di
             # packages made by older versions may lack the copy results.json is checked against, or hold one without a newer field
             pkg.ensure_schema(m, "results-output")
         new = untracked(pkg, m) if restored is None else [
-            p for p, data in pending.values() if data is not None and Stage.key(p) not in local_keys
+            p for p, data in pending.values() if data is not None and Stage.key(p) not in local_keys and not _skipped(p)
         ]
         for rel in new:
             kind = "output" if rel.startswith("outputs/") else "code"

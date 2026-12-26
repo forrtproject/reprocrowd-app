@@ -434,7 +434,8 @@ def take_snapshot(pkg: Package, *, force: bool = False) -> ExtractionSnapshot:
         last = max(_numbers(pkg), default=0)
         if last and not force:
             previous = get_snapshot(pkg, last)
-            if previous.sha256 == result.sha256 and previous.has_person_edits == edited:
+            if (previous.sha256 == result.sha256 and previous.has_person_edits == edited
+                    and previous.passages_selection == selection):
                 return previous
         snap = ExtractionSnapshot(
             number=last + 1, taken_at=now(), sha256=result.sha256, source_package=pkg.id, has_person_edits=edited,
@@ -452,6 +453,31 @@ def take_snapshot(pkg: Package, *, force: bool = False) -> ExtractionSnapshot:
                 raise conflict("snapshot_exists", f"Snapshot {snap.number} already exists") from e
         history.record_event(pkg, action="snapshot_taken", component="extraction", detail=str(snap.number))
         return snap
+
+
+def _verify_snapshot_hash(snap: ExtractionSnapshot, tf: TargetsFile) -> None:
+    """Recompute the snapshot's effective-content SHA-256 in a scratch package before writing anything to dst_pkg."""
+    from .package import init_package
+
+    with tempfile.TemporaryDirectory(prefix="reprocrowd-snap-verify-") as tmpdir:
+        scratch_root = Path(tmpdir) / "pkg"
+        init_package(scratch_root, "verify", None, track=None)
+        scratch = Package("verify", scratch_root)
+        for doc in snap.documents:
+            if (not re.fullmatch(RESOURCE_NAME, doc.name) or doc.method != doc.document.source.method
+                    or doc.fulltexts != doc.document.source.fulltexts
+                    or "sha256:" + hashlib.sha256(dump_json(doc.document)).hexdigest() != doc.sha256):
+                raise conflict("package_invalid", f"Invalid snapshot document {doc.name}")
+            document = doc.document.model_copy(deep=True)
+            meta = ExtractionMeta(added_at=now(), method=doc.method, fulltexts=list(doc.fulltexts), llm_call=document.source.llm_call)
+            extractions._store(scratch, doc.name, document, meta, replace=False)
+        Curation(scratch, "targets")._save(tf)
+        for rel, value in ((same_results.FILE, snap.same_results), (main_claims.FILE, snap.main_claims)):
+            if value is not None:
+                atomic_write(scratch.path(rel), dump_json(value))
+        computed = load(scratch)
+        if computed.sha256 != snap.sha256:
+            raise conflict("package_invalid", "The snapshot's content does not match its recorded sha256")
 
 
 def _apply_documents(pkg: Package, snap: ExtractionSnapshot, src: Package | None, overwrite: bool) -> None:
@@ -534,6 +560,7 @@ def apply_snapshot(dst_pkg: Package, snap: ExtractionSnapshot, *, src_pkg: Packa
         if (sorted((t for t, _ in cur._effective_of(tf, False)), key=lambda t: t.id) != snap.targets
                 or _person_edits(tf, snap.same_results, snap.main_claims) != snap.has_person_edits):
             raise conflict("package_invalid", "The snapshot disagrees with its curation records")
+        _verify_snapshot_hash(snap, tf)
         tf.llm_runs = [run.model_copy(update={"request": {**run.request, "copied_from_snapshot": {
             "source_package": snap.source_package, "number": snap.number, "sha256": snap.sha256}}}) for run in tf.llm_runs]
         _apply_documents(dst_pkg, snap, src_pkg, overwrite)

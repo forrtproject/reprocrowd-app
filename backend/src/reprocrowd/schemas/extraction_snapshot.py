@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
@@ -14,6 +14,7 @@ from .main_claims import MainClaimsFile
 from .same_results import SameResultsFile
 
 _HASH = r"^sha256:[0-9a-f]{64}$"
+Sha256Hash = Annotated[str, Field(pattern=_HASH)]
 
 
 class ExtractionCall(Model):
@@ -64,7 +65,7 @@ class ExtractionSnapshotSummary(Model):
     has_person_edits: bool
     target_count: int
     bundle_count: int
-    document_hashes: dict[str, str]
+    document_hashes: dict[str, Sha256Hash]
     has_same_results: bool
     has_main_claims: bool
 
@@ -76,5 +77,5 @@ class ExtractionSnapshotRef(Model):
     snapshot_sha256: str = Field(pattern=_HASH)
     taken_at: datetime
     applied_at: datetime
-    document_hashes: dict[str, str]
+    document_hashes: dict[str, Sha256Hash]
     has_person_edits: bool = False

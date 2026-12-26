@@ -977,25 +977,30 @@ def post_same_results_decision(pkg: Pkg, body: M.SameResultsDecision):
     return same_results.decide(pkg, body.action, body.members, body.others)
 
 
-@api.post("/packages/{pkg}/extraction/snapshots", tags=["targets"], response_model=extraction_stage.ExtractionSnapshot)
+@api.post("/packages/{pkg}/extraction/snapshots", tags=["targets"], response_model=extraction_stage.ExtractionSnapshot,
+          responses=errors("targets_empty", "extraction_replaced", "snapshot_exists", "job_running", "package_read_only", "package_invalid"))
 def take_snapshot(pkg: Pkg, force: bool = False):
     """Freeze the current extraction, reusing an unchanged snapshot unless forced."""
     return extraction_stage.take_snapshot(pkg, force=force)
 
 
-@api.get("/packages/{pkg}/extraction/snapshots", tags=["targets"], response_model=list[extraction_stage.ExtractionSnapshotSummary])
+@api.get("/packages/{pkg}/extraction/snapshots", tags=["targets"], response_model=list[extraction_stage.ExtractionSnapshotSummary],
+         responses=errors("package_invalid"))
 def list_snapshots(pkg: Pkg):
     """List local extraction snapshots in number order."""
     return extraction_stage.list_snapshots(pkg)
 
 
-@api.get("/packages/{pkg}/extraction/snapshots/{number}", tags=["targets"], response_model=extraction_stage.ExtractionSnapshot)
-def get_snapshot(pkg: Pkg, number: int = Path(ge=1)):
+@api.get("/packages/{pkg}/extraction/snapshots/{number}", tags=["targets"], response_model=extraction_stage.ExtractionSnapshot,
+         responses=errors("invalid_number", "not_found", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def get_snapshot(pkg: Pkg, number: int):
     """Read one immutable extraction."""
     return extraction_stage.get_snapshot(pkg, number)
 
 
-@api.post("/packages/{pkg}/extraction/snapshots:apply", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef)
+@api.post("/packages/{pkg}/extraction/snapshots:apply", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef,
+          responses=errors("invalid_number", "not_found", "targets_exist", "extraction_changed", "name_taken", "job_running",
+                           "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
 def apply_snapshot(pkg: Pkg, body: M.ApplySnapshotRequest):
     """Copy a registered package's snapshot into this package."""
     src = Registry().get(body.source_package)
@@ -1003,7 +1008,8 @@ def apply_snapshot(pkg: Pkg, body: M.ApplySnapshotRequest):
     return extraction_stage.apply_snapshot(pkg, extraction_stage.get_snapshot(src, body.number), src_pkg=src, overwrite=body.overwrite)
 
 
-@api.get("/packages/{pkg}/extraction/snapshot-ref", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef | None)
+@api.get("/packages/{pkg}/extraction/snapshot-ref", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef | None,
+         responses=errors("package_invalid", "package_version_unsupported", "package_version_newer"))
 def snapshot_ref(pkg: Pkg):
     """Which snapshot was last applied, if any."""
     return extraction_stage.snapshot_ref(pkg)
