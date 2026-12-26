@@ -379,10 +379,14 @@ def _has_explicit_non_none_seed(node: ast.Call, kw_names: tuple[str, ...]) -> bo
 
 
 # A Snakefile is Python with Snakemake's own statements: rules and their directives, and a few top-level keywords.
-_SMK_RULE = re.compile(r"^(rule|checkpoint)\b[^:]*:\s*(#.*)?$")
+# Blocks that may carry a name (rule NAME:, module NAME:, subworkflow NAME:, storage NAME:), and use rule statements,
+# which are one line (use rule * from other) or open a block (use rule a from other as b with:). No Python line starts so.
+_SMK_RULE = re.compile(r"^(?:(?:rule|checkpoint|module|subworkflow|storage)\b[^:]*:\s*(#.*)?$|use\s+rule\b)")
 _SMK_KEYWORD = re.compile(r"^(\w+)\s*:")
-_SMK_SKIPPED = frozenset({"localrules", "ruleorder", "wildcard_constraints", "envvars", "configfile", "container", "conda",
-                          "report", "include", "workdir", "module", "use", "pepfile", "pepschema", "scattergather"})
+_SMK_SKIPPED = frozenset({"localrules", "ruleorder", "wildcard_constraints", "envvars", "configfile", "container",
+                          "containerized", "singularity", "conda", "report", "include", "workdir", "module", "subworkflow",
+                          "pathvars", "storage", "resource_scopes", "inputflags", "outputflags", "pepfile", "pepschema",
+                          "scattergather"})
 _SMK_CODE = frozenset({"onstart", "onsuccess", "onerror"})  # top-level keywords followed by Python, as run: is
 _SMK_DIRECTIVE = re.compile(r"^(\s+)(\w+)\s*:")
 

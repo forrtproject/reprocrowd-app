@@ -254,3 +254,54 @@ onsuccess:
     assert "Snakefile" in cc["checked_files"] and cc["detected_libraries"]["python"] == ["pandas", "scipy"]
     unseeded, = [f for f in cc["findings"] if f["rule"] == "unseeded_stochastic"]
     assert (unseeded["file"], unseeded["line"]) == ("Snakefile", 15)
+
+
+SNAKEMAKE_STATEMENTS = '''import random
+from pathlib import Path
+
+subworkflow other:
+    workdir: "other"
+    snakefile: "other/Snakefile"
+
+pathvars:
+    results="outputs"
+
+module shared:
+    snakefile: "shared/Snakefile"
+    config: config
+
+storage http:
+    provider="http"
+
+use rule * from shared as shared_*
+
+use rule fit from shared as refit with:
+    input: "inputs/other.csv"
+    output: "outputs/refit.json"
+
+resource_scopes:
+    gpus="global"
+
+rows = Path("inputs/data.csv").read_text()
+x = random.random()
+'''
+
+
+def test_snakemake_statements_with_names_or_blocks_are_passed_over(client, pkg):
+    """subworkflow, module and storage blocks with their names, pathvars and other top-level keywords, and use rule
+    statements on one line or with a block are Snakemake's, not Python: the code around them is still read."""
+    from reprocrowd import discovery, lint
+    from reprocrowd.package import Registry
+
+    python = lint.snakefile_python(SNAKEMAKE_STATEMENTS)
+    assert len(python.splitlines()) == len(SNAKEMAKE_STATEMENTS.splitlines())
+    compile(python, "Snakefile", "exec")
+    for word in ("subworkflow", "pathvars", "module", "storage", "use rule", "resource_scopes"):
+        assert word not in python
+    assert discovery.data_paths(Registry().get(pkg), "Snakefile", ".", SNAKEMAKE_STATEMENTS.encode())[0] == {"inputs/data.csv"}
+    root = package_with_targets(client, pkg)
+    (root / "Snakefile").write_text(SNAKEMAKE_STATEMENTS)
+    assert client.post(f"/v1/packages/{pkg}:sync").status_code == 200
+    cc = client.get(f"/v1/packages/{pkg}/code-checks").json()
+    unseeded, = [f for f in cc["findings"] if f["rule"] == "unseeded_stochastic"]
+    assert (unseeded["file"], unseeded["line"]) == ("Snakefile", 28)
