@@ -466,8 +466,9 @@ def test_archive_endpoint_emits_valid_ro_crate(client, pkg):
         by_id = {n["@id"]: n for n in crate["@graph"]}
         action = by_id["#execution-run"]
         assert action["startTime"]
-        assert action["instrument"] == {"@id": "analysis.py"}
-        assert by_id["analysis.py"]["@type"] == ["File", "SoftwareSourceCode"]
+        # The recreation's executed code is its workflow file (the fixture's Snakefile runs the analysis inline).
+        assert action["instrument"] == {"@id": "Snakefile"}
+        assert by_id["Snakefile"]["@type"] == ["File", "SoftwareSourceCode"]
         assert by_id["./"]["mentions"] == [{"@id": "#execution-run"}, {"@id": "#comparison"}]
         assert {"@id": "comparison.json"} in by_id["#comparison"]["result"]
         lic_files = {f["path"]: f for f in json.loads(z.read("licenses.json"))["files"]}
