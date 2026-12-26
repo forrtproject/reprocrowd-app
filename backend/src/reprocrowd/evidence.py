@@ -1,8 +1,9 @@
 """Live and archived evidence of what the local process actually ran."""
 import json
+from pathlib import Path
 from typing import Any
 
-from . import jobs, recreation
+from . import files, jobs, recreation
 from .curation import canonical_sha256, load_frozen
 from .errors import ApiError
 from .package import Package, sha256_file, atomic_write
@@ -74,7 +75,35 @@ def _earlier_launch_digests(pkg: Package) -> set[str]:
     return out
 
 
+#: Documentation a recreation run never reads: Markdown and reStructuredText notes, and the usual read-me, licence and notice
+#: files. Only outside inputs/: a text file registered as an input is data, whatever its name.
+_DOC_SUFFIXES = {".md", ".markdown", ".rst"}
+_DOC_NAMES = {"readme", "readme.txt", "agent_prompt.md", "license", "license.txt", "copying", "copying.txt", "notice", "notice.txt"}
+#: What the app writes at the top of a recreation package, never analysis code: an unregistered copy (before a sync) adds no file
+#: to what the run launched from. results_schema.json and analysis_plan.json are in the snapshot by name.
+_NON_ANALYSIS_TOP = {
+    "report.html", "comparison.json", "verdict.json", "interpretation.json", "descriptive.json", "inputs.json", "licenses.json",
+    "attempts.json", "other_track.json", "targets.json", "actions.json", "provisional.json", "attestations.json", "original_code.json",
+    "repairs.json", "REPRODUCTION-NOTES.txt",
+}
+_NON_ANALYSIS_PREFIXES = ("inputs/", "outputs/", "evidence/", "extractions/", "fulltext/", "fulltexts/", "metadata/", "figures/", "schemas/")
+
+
+def is_documentation(rel: str) -> bool:
+    """A non-executable documentation file. Never asked of a resource of kind input: a text file used as data is an input."""
+    p = Path(rel)
+    return p.suffix.lower() in _DOC_SUFFIXES or p.name.lower() in _DOC_NAMES
+
+
+def _analysis_file(rel: str) -> bool:
+    """A recreation's file outside inputs/ that a run may execute or read: code, scripts, settings such as requirements.txt."""
+    return not rel.startswith(_NON_ANALYSIS_PREFIXES) and rel not in _NON_ANALYSIS_TOP and not is_documentation(rel)
+
+
 def snapshot(pkg: Package) -> dict[str, str]:
+    """What a run is launched from, by role and use: the code, the inputs it uses, and the plan and targets. Documentation is left
+    out, so editing it requires no new run (only a new report and archive). A recreation's files on disk count before a sync
+    registers them, so a new helper script added after the run is seen as added."""
     m = pkg.load()
     if m.reprocrowd.track == "original_code":
         from .original_code import load_spec, ported_paths, used_inputs
@@ -87,10 +116,21 @@ def snapshot(pkg: Package) -> dict[str, str]:
             pass  # an unreadable original_code.json has another hash than the run's, and the verdict reports it
         return {p: h for p in sorted(paths) if (h := launch_digest(pkg, p)) is not None}
     paths = {"results_schema.json", "analysis_plan.json"}
-    paths |= {r.path for r in m.resources if (r.reprocrowd.kind in ("script", "code") and not r.path.startswith("inputs/") or
-              r.reprocrowd.kind == "input" and recreation.selected(pkg, r)) and
-              not r.path.startswith(("outputs/", "evidence/"))}
+    for r in m.resources:
+        if r.reprocrowd.kind == "input" and recreation.selected(pkg, r):
+            paths.add(r.path)
+        elif r.reprocrowd.kind in ("script", "code") and _analysis_file(r.path):
+            paths.add(r.path)
+    paths.update(rel for rel in files.untracked(pkg, m) if _analysis_file(rel))
     return {p: h for p in sorted(paths) if (h := launch_digest(pkg, p)) is not None}
+
+
+def launched_from(track: str, recorded: dict[str, str]) -> dict[str, str]:
+    """A run's recorded snapshot as ``snapshot`` would take it now. Recreation runs from before documentation was left out
+    (#116) also recorded README.md, AGENT_PROMPT.md and other notes outside inputs/; their edits never made a run stale."""
+    if track == "original_code":
+        return dict(recorded)
+    return {p: h for p, h in recorded.items() if p.startswith("inputs/") or not is_documentation(p)}
 
 
 def latest_run(pkg: Package):
@@ -147,9 +187,10 @@ def collect(pkg: Package) -> ExecutionEvidence:
             # older runs hold an earlier hash of original_code.json, and runs from before the selection was left out the bytes'
             # hash of results_schema.json: still current while it gives the same
             earlier = _earlier_launch_digests(pkg) if not result.snapshot.get("original_code.json", "").startswith("launch2-") else set()
-            ev.stale = [p for p, h in result.snapshot.items() if current.get(p) != h and not (p == "original_code.json" and h in earlier)
+            recorded = launched_from(ev.track, result.snapshot)
+            ev.stale = [p for p, h in recorded.items() if current.get(p) != h and not (p == "original_code.json" and h in earlier)
                         and not (p == "results_schema.json" and digest(pkg, p) == h)]
-            ev.added_since_run = sorted(set(current) - set(result.snapshot))
+            ev.added_since_run = sorted(set(current) - set(recorded))
             ev.stale_hashes = {p: current.get(p) for p in sorted(set(ev.stale) | set(ev.added_since_run))}
             ev.stale_reason = None
             if ev.track == "original_code":  # a run that could compute nothing wrote no results, and there must be none

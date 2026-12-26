@@ -260,8 +260,11 @@ def current_template(pkg: Package) -> Template | None:
 
 def as_rendered(pkg: Package, code: dict[str, str]) -> bool:
     """Whether the template's files in the analysis code (``attempts.scripts`` of a snapshot) are all as rendered. Other files
-    (a person's notes or helpers from before code generation) are what the agent works with, and part of its recorded output."""
-    generated = {r.path: r.reprocrowd.generated_hash for r in pkg.load().by_kind("script")}
+    (a person's notes or helpers from before code generation) are what the agent works with, and part of its recorded output.
+    The template's documentation (README.md, AGENT_PROMPT.md) is no analysis code: a snapshot leaves it out, and editing it is no edit."""
+    from .evidence import is_documentation
+
+    generated = {r.path: r.reprocrowd.generated_hash for r in pkg.load().by_kind("script") if not is_documentation(r.path)}
     return bool(generated) and all(code.get(path) == digest for path, digest in generated.items())
 
 

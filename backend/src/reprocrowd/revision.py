@@ -147,7 +147,7 @@ def _check_literals(values: list[blinding.Value], added: str, matched_undeclared
 def apply(pkg: Package, stage: staging.Stage, tpl: scripts.Template, job: Job, record: Blinding, previous: Job,
           comparison: Comparison | None) -> str | None:
     """Under the package lock. The comment works even with the editing-only Codex master-script writer."""
-    if evidence.snapshot(pkg) != previous.result.snapshot or attempts.stage(pkg) != "revision":
+    if evidence.snapshot(pkg) != evidence.launched_from("recreation", previous.result.snapshot) or attempts.stage(pkg) != "revision":
         raise conflict("script_stale", "The analysis changed during the revision.")
     master = stage.root / tpl.master
     deps = "install.R" if tpl.language == "R" else "requirements.txt"
