@@ -288,15 +288,16 @@ Targets and actions share one generic structure (`schemas/targets.schema.json`, 
   full prompt, the raw output, start time, duration and exit code.
 - **Target** fields: `type` (number / categorical / table / figure), `description`, `expected`
   (checked against the type), `comparator`, `decimals`, `unit`.
-- **Action** fields: `kind` (transform / analysis), `summary`, `inputs` (input resource names),
-  `depends_on` (actions, no cycles), `produces` (target ids).
+- **Action** fields: `kind` (transform / analysis), `summary`, `inputs` (input resource names), `produces`
+  (target ids), plus `refs` and `note`. Actions (`actions.json` 1.4) are a flat list of methods units: which
+  action uses which, and in what order they run, is the workflow code's (see below), never the action's.
 - LLM prompts list the document with ids in brackets and embed the JSON Schema of the expected output
   (`target-llm-output`, `action-llm-output`), generated from the same models. Custom prompts are templates
   with `$document`, `$schema`, `$instructions` (actions also `$inputs`, `$targets`). Placeholders missing
   from a custom prompt are appended, so the model always gets its material.
 
 > **Implemented in:** `schemas/curation.py` (models), `curation.py` (`Curation`: add, patch, drop_overlay,
-> delete, generate, patch_run; `Context` semantic checks; `find_cycle`), `prompts/targets.md`,
+> delete, generate, patch_run; `Context` semantic checks), `prompts/targets.md`,
 > `prompts/actions.md`.
 
 ## Master-script templates
@@ -307,8 +308,11 @@ automatically. The built-in templates are workflows of steps: `targets` (R's tar
 `snakemake` (a Python Snakemake pipeline, `Snakefile`). Without a choice, the automated workflow uses `targets` where R
 is installed, otherwise `snakemake`.
 
-The script step resolves the plan: one load step per used data input, then the enabled actions in id order
-(moved after their dependencies), then the results step. It writes `results_schema.json` and
+The script step resolves the plan (`analysis_plan.json` 1.2, a flat list like the actions): one load step per
+used data input, then the enabled actions in id order, then the results step. The plan says what each step does,
+reads and computes; which step uses which is wired in the workflow code by the coding agent (`needs = list(...)`
+in `_targets.R`, `input:` and `output:` in a `Snakefile`), and the scaffold makes the results step use every other
+step. There are no single-script templates (`analysis.py`, `analysis.R`) any more. It writes `results_schema.json` and
 `analysis_plan.json` and renders the template. Generated files are registered with their hash. A file whose
 current hash differs from the recorded one was edited; `on_modified` decides: `refuse` (409, default), `keep`
 (regenerate everything else) or `overwrite`. Switching templates removes the previous template's unedited
@@ -490,12 +494,22 @@ flowchart TD
   F --> X["extractions"]
   C --> X
   X --> Q["passages: referenced sentences, figures, tables"]
-  Q -.-> S["steps, one layer per dependency depth"]
+  Q -.-> S["steps, one layer per dependency depth (edges from the workflow code)"]
   P --> S
   S --> T["targets (final nodes, coloured by status)"]
   Q -.-> T
 ```
 
+- **Step edges**: never from the plan. A recreation's are read from its workflow code (`code_dag.py`): in
+  `_targets.R`, the other targets a `tar_target()` call names; in a `Snakefile`, the rules that make the files a
+  rule's `input:` names, or that its `rules.<name>.output` names. The scan never runs the code. In `_targets.R` it
+  skips comments, strings, `$`/`@` accessors, function and argument names, and names a command binds itself; in a
+  `Snakefile` it reads the quoted paths of `input:` and `output:` (a wildcard output makes every file that fits it)
+  and skips the rest. Original code's come from its entrypoints' `depends_on`. Without edges that the scan can
+  establish (no file that names the steps, code it can't read, or a file two rules could make) the steps share one
+  layer, and the report says that their wiring is unknown.
+  A step's layer is one below the deepest step it uses (memoized DFS that cuts a cycle where it closes), whatever
+  the order of the plan.
 - **Diagram**: top-down, fixed width (layers wrap into rows; no sideways scrolling), nodes ordered by their
   parents' positions; nodes that lead to no target are left out. Clicking a node highlights its whole lineage
   (ancestors and descendants) and dims the rest.
@@ -514,7 +528,7 @@ include an annotated PDF and licensed quotes. See the [archive contract](../../d
 The working manifest records the ZIP size and hash. `GET …/archive` downloads it.
 
 > **Implemented in:** `report.py` (`write_report`, `write_archive`), `provenance.py` (`build`, `trace`, `svg`,
-> `Graph.lineage`), `templates/_report.html.j2`, `schemas/manifest.py` (`ArchiveInfo`), CLI `rc report`,
+> `Graph.lineage`, `step_depths`), `code_dag.py` (`extract`, `extract_targets_dag`, `extract_snakemake_dag`), `templates/_report.html.j2`, `schemas/manifest.py` (`ArchiveInfo`), CLI `rc report`,
 > `rc archive`. Checked visually on the scratch package (25 targets, 15 actions).
 
 ## Original figures
