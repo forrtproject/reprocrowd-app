@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import reprocrowd
-from reprocrowd import ApiError, JobHandle, PackageHandle, Settings, Workspace, automation, library
+from reprocrowd import ApiError, JobHandle, PackageHandle, Settings, Workspace, library, lifecycle
 from reprocrowd.config import AgentProfile, LlmProfile
 
 HERE = Path(__file__).parent
@@ -34,7 +34,7 @@ def _no_user_file(tmp_path, monkeypatch):
     cfg.write_text("not toml")
     monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))
     reprocrowd.config.file_settings.cache_clear()
-    automation.start_accepting()  # a service stopped by an earlier test in this process accepts no more workflows
+    lifecycle.start_accepting()  # a service stopped by an earlier test in this process accepts no more workflows or extractions
     yield
     reprocrowd.config.file_settings.cache_clear()
 

@@ -16,7 +16,7 @@ Codegen and run job requests record `code_context` (`macos_sandbox_exec`, `linux
 
 ### Standalone paper extraction
 
-Create a package without a track with `rc package create PATH --no-track`, `Workspace.create(path, track=None)` or an explicit `"track": null` in `POST /v1/packages`. The manifest keeps the track unspecified. Extraction also works in either track. A full automated workflow still treats an unspecified track as a recreation.
+Create a package without a track with `rc package create PATH --no-track`, `Workspace.create(path, track=None)` or an explicit `"track": null` in `POST /v1/packages`. The manifest keeps the track unspecified. Extraction also works in either track. A full automated workflow keeps `track: null` and follows the recreation path, except that informed revisions run only when `track` is `"recreation"`.
 
 After adding and parsing the paper, run `rc extraction run PKG` (`PackageHandle.extract()`, `POST /v1/packages/{pkg}/extraction`). The request waits for passage selection, targets, same-result links and main claims, in order. It needs no data or author code and creates no plan, frozen targets or automation record. The automated workflows use the same extraction steps in their own order.
 

@@ -49,7 +49,7 @@ class Asking:
 def source(pkg: Package, name: str | None = None, kind: Kind = "targets") -> str:
     """The parsed text to read: ``name``, or the only one."""
     names = [r.name for r in pkg.load().by_kind("extraction")]
-    if name:
+    if name is not None:
         if name not in names:
             raise Stopped("source_missing", f"There is no extraction {name!r}.", extractions=names)
         return name

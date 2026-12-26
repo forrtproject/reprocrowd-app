@@ -30,6 +30,7 @@ from .schemas.manifest import CONTROL_CHARS, Manifest, OtherMeta, PackageMeta, R
 MANIFEST = "datapackage.json"
 CONTROL = re.compile(f"[{CONTROL_CHARS}]")
 _saved: dict[str, bytes] = {}  # package folder → its manifest as this service last wrote it
+_UNSET: Any = object()
 
 
 def slug(s: str, max_len: int = 48) -> str:
@@ -319,12 +320,14 @@ class Registry:
             raise not_found("package", pid)
         return Package(pid, Path(p))
 
-    def create(self, root: Path, identifier: Identifier | None, adopt: bool = False, track: Track | None = "recreation",
+    def create(self, root: Path, identifier: Identifier | None, adopt: bool = False, track: Track | None = _UNSET,
                pid: str | None = None, starts_over: Package | None = None) -> Package:
         """``track``: for a new package (default recreation). An adopted package keeps its stored track, whatever it is; asking
         for a different one is refused rather than certifying the package for a workflow it was not made with. ``pid``: the
         id to register it under (default: the folder's name), with -2, -3 … if taken. ``starts_over``: an earlier reproduction
         of the same paper, which the new package names in ``related``; nothing is copied from it and it isn't changed."""
+        if track is _UNSET:
+            track = None if adopt else "recreation"
         root = root.expanduser().resolve()
         related = []
         if starts_over is not None:

@@ -216,3 +216,19 @@ def test_busy_slot_and_shutdown_prevent_calls(client, paper):  # noqa: F811
     finally:
         extraction_stage.start_accepting()
     assert extraction_stage.run(pkg, extraction_stage.Options()).result == extraction_stage.load(pkg)
+
+
+def test_registry_create_adopt_preserves_original_code_track(client, tmp_path):  # noqa: F811
+    folder = tmp_path / "adopt-orig"
+    reg = Registry()
+    created = reg.create(folder, None, track="original_code")
+    assert created.load().reprocrowd.track == "original_code"
+    reg.remove(created.id)
+    adopted = reg.create(folder, None, adopt=True)
+    assert adopted.load().reprocrowd.track == "original_code"
+
+
+def test_source_rejects_explicit_empty_extraction_name(client, paper):  # noqa: F811
+    with pytest.raises(extraction_stage.Stopped) as exc:
+        extraction_stage.source(package(paper), "")
+    assert exc.value.code == "source_missing"
