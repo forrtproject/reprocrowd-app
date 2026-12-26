@@ -386,3 +386,23 @@ def test_track_a_publication_paths_refuse(confined, tmp_path):
     ):
         refused(confined.request(method, url + path, json=payload), "inputs/proj/data.dta")
     assert not z["publish"].called and z["create"].call_count == 1
+
+
+def test_tracked_code_under_app_folder_still_counts(client, pkg):
+    """Directory exclusions apply only to unregistered files; tracked code under figures/, metadata/, schemas/ or fulltext/ counts."""
+    P = f"/v1/packages/{pkg}"
+    root = package_with_targets(client, pkg)
+    plot = root / "figures" / "plot.py"
+    plot.parent.mkdir(parents=True, exist_ok=True)
+    plot.write_text("SCALE = 1\n")
+    assert client.post(P + ":sync").status_code == 200
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
+    run_b(client, pkg)
+    assert client.put(P + "/report", json={}).status_code == 201
+    assert client.put(P + "/archive").status_code == 201
+    plot.write_text("SCALE = 2\n")
+    assert client.put(P + "/report", json={}).status_code == 200
+    refused(client.put(P + "/archive"), "figures/plot.py")
+    run_b(client, pkg)
+    assert client.put(P + "/report", json={}).status_code == 200
+    assert client.put(P + "/archive").status_code == 200

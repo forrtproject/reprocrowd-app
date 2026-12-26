@@ -119,7 +119,7 @@ def snapshot(pkg: Package) -> dict[str, str]:
     for r in m.resources:
         if r.reprocrowd.kind == "input" and recreation.selected(pkg, r):
             paths.add(r.path)
-        elif r.reprocrowd.kind in ("script", "code") and _analysis_file(r.path):
+        elif r.reprocrowd.kind in ("script", "code") and not r.path.startswith(("inputs/", "outputs/", "evidence/")) and not is_documentation(r.path):
             paths.add(r.path)
     paths.update(rel for rel in files.untracked(pkg, m) if _analysis_file(rel))
     return {p: h for p in sorted(paths) if (h := launch_digest(pkg, p)) is not None}
