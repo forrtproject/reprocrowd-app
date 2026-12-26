@@ -461,7 +461,7 @@ def test_staleness_damaged_file_revision_race_and_zenodo_gate(pkg_a, tmp_path, m
     assert g["stale"] is True and g["in_report"] is False and "author scripts" in (g["stale_reason"] or "")
     assert "Descriptive reproducibility · withdrawn" in client.get(p + "/report").text
     assert "Descriptive reproducibility · withdrawn" in client.get(p + "/files/report.html").text
-    problem(client.put(p + "/archive", json={}), 409, "report_stale")
+    problem(client.put(p + "/archive", json={}), 409, "run_stale")  # the edited script didn't run
 
     # Restore script -> current again
     script_path.write_bytes(orig_bytes)

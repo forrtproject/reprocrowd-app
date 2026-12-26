@@ -26,7 +26,7 @@ from typing import Any
 
 import httpx
 
-from . import __version__, jobs, licensing, openalex, paper_export, paper_sharing, publication_archive, verdict, versions
+from . import __version__, evidence, jobs, licensing, openalex, paper_export, paper_sharing, publication_archive, verdict, versions
 from .config import settings
 from .errors import ApiError, conflict, not_found
 from .package import Package
@@ -118,6 +118,7 @@ class Prepared:
         if not runs or runs[-1].status != "succeeded":
             what = "authors' code (a blocked package stays local)" if m.reprocrowd.track == "original_code" else "master script"
             raise conflict("run_not_succeeded", f"the last run of the {what} must have succeeded (POST …/jobs {{type: run}})")
+        evidence.require_fresh_run(pkg)  # before the report checks: a regenerated report doesn't establish what ran
         self.cmp, self.verdict = recorded(pkg)  # original code: a verdict, and no comparison if the package is blocked
         from . import descriptive as descriptive_mod, interpretation as interpretation_mod
 

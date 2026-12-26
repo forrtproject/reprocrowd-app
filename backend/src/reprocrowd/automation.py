@@ -887,7 +887,7 @@ class _Pass:
         if any(attempts.is_correction(j) or j.blinding.status == "not_blinded" for j in agents):
             return None
         snapshot = job.result.snapshot
-        if not snapshot or agents[-1].scripts_after != attempts.scripts(snapshot) or evidence.snapshot(self.pkg) != snapshot:
+        if not snapshot or agents[-1].scripts_after != attempts.scripts(snapshot) or evidence.snapshot(self.pkg) != evidence.launched_from("recreation", snapshot):
             return None
         if evidence.digest(self.pkg, run.RESULTS) != job.result.results_sha256:
             return None

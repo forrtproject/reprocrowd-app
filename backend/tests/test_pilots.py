@@ -18,6 +18,7 @@ import respx
 
 from fake_snakemake import snakefile
 from test_api import mock_openalex, problem
+from test_jobs import wait
 from test_submit import SCRIPT
 from test_zenodo import ready_published
 
@@ -520,10 +521,11 @@ def test_leaving_out_the_inputs_brings_a_run_under_the_size_limit(client, pkg, g
     from reprocrowd import pilots
     P = f"/v1/packages/{pkg}"
     ready_published(client, pkg)
-    big = tmp_path / "raw.dat"  # an eligible Track B input, so the report becomes stale
+    big = tmp_path / "raw.dat"  # an eligible Track B input, so the run becomes stale
     big.write_bytes(os.urandom(256 * 1024))  # incompressible: the ZIP grows by its size
     assert client.post(P + "/inputs", json={"path": str(big)}).status_code == 201
-    problem(client.post(P + "/pilots:preview", json={}), 409, "report_stale")  # added after the report
+    problem(client.post(P + "/pilots:preview", json={}), 409, "run_stale")  # added after the run
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 200
     assert client.put(P + "/archive").status_code == 200
     size = lambda pv: sum(a["bytes"] or 0 for a in pv["assets"])

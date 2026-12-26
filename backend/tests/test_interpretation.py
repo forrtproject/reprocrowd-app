@@ -395,10 +395,12 @@ def test_publication_paths_refuse_an_assessment_that_is_not_current(client, pkg,
     assert got["stale"] is True and "deterministic report is out of date" in got["stale_reason"]
     for html in (client.get(p + "/report").text, client.get(p + "/files/report.html").text):
         assert "Opt-in · LLM-assisted" not in html
-    problem(client.get(p + "/archive"), 409, "report_stale")
+    problem(client.get(p + "/archive"), 409, "run_stale")  # an input the run read changed: only a new run helps
 
     assert client.delete(p + "/interpretation").status_code == 204
-    problem(client.get(p + "/archive"), 409, "report_stale")
+    problem(client.get(p + "/archive"), 409, "run_stale")
+    data.write_text(data.read_text()[:-1])  # back to the bytes the run read: the removal took the archive's assessment with it
+    problem(client.get(p + "/archive"), 409, "archive_stale")
 
 
 def test_generation_is_committed_with_its_report_or_not_at_all(client, pkg, monkeypatch):

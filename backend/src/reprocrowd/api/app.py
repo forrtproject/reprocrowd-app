@@ -1720,10 +1720,12 @@ def delete_descriptive(pkg: Pkg):
 
 
 @api.put("/packages/{pkg}/archive", tags=["report"], response_model=ArchiveInfo, summary="Create or replace the ZIP of the package",
-         description="Builds the shareable Frictionless ZIP from a validated working package and current report. Includes paper "
+         description="Builds the shareable Frictionless ZIP from a validated working package and current report. Refuses analysis code or "
+                     "inputs changed, added or removed since the latest run (`run_stale`, even after the report is regenerated): run the "
+                     "analysis again first; the earlier ZIP is left as it was. Includes paper "
                      "passage hashes and, when the exact PDF source licence permits it, an annotated PDF. An original-code ZIP holds "
                      "`repairs/patch.json`: the approved repairs as a patch, replayed before the ZIP is written.",
-         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "extraction_replaced",
+         responses={201: {"model": ArchiveInfo, "description": "created"}, **errors("package_invalid", "report_missing", "report_stale", "run_stale", "extraction_replaced",
                      "descriptive_invalid", "job_running", "verbatim_overlap", "paper_scan_failed", "repair_patch_unavailable", "archive_inventory_mismatch",
                      "ro_crate_invalid", "results_missing")})
 def put_archive(pkg: Pkg, response: Response):
@@ -1736,8 +1738,9 @@ def put_archive(pkg: Pkg, response: Response):
 
 @api.get("/packages/{pkg}/archive", tags=["report"], response_class=FileResponse, summary="Download the ZIP",
          description="Downloads the current shareable archive. The service refuses a stale report or opt-in assessment (`report_stale`) and "
-                     "a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`).",
-         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "interpretation_invalid", "descriptive_invalid"))
+                     "a ZIP that differs from the current working package or predates the paper access policy (`archive_stale`), "
+                     "and analysis code or inputs changed since the latest run (`run_stale`).",
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "run_stale", "interpretation_invalid", "descriptive_invalid"))
 def get_archive(pkg: Pkg):
     with pkg.locked():  # checked and opened together: a new archive (written aside, then renamed) doesn't change what this sends
         path = report.require_archive_matches(pkg)
@@ -1813,7 +1816,7 @@ def import_extraction(
 
 
 @api.get("/packages/{pkg}/archive/status", tags=["report"], response_model=ArchiveInfo, summary="Check the ZIP before revealing it on disk",
-         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "interpretation_invalid", "descriptive_invalid"))
+         responses=errors("archive_missing", "archive_stale", "extraction_replaced", "report_stale", "run_stale", "interpretation_invalid", "descriptive_invalid"))
 def check_archive(pkg: Pkg):
     with pkg.locked():
         report.require_archive_matches(pkg)
@@ -1836,10 +1839,10 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
 
 @api.post("/packages/{pkg}/submissions", tags=["database"], status_code=201, response_model=Submission, summary="Submit the archive to the package database",
           description="Uploads the archive with bibliographic metadata looked up in OpenAlex by DOI now. Needs a DOI, a last "
-                      "run that succeeded and an up-to-date archive, whose inputs may be redistributed. With `database_token` (the user's token for the database) "
+                      "run that succeeded with the current analysis code and inputs (`run_stale` otherwise) and an up-to-date archive, whose inputs may be redistributed. With `database_token` (the user's token for the database) "
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
-          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "archive_missing", "archive_stale", "extraction_replaced", "report_stale", "openalex_record_missing",
+          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "report_stale", "openalex_record_missing",
                            "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
@@ -1861,7 +1864,7 @@ def get_submission(pkg: Pkg, sub: str):
 
 # ---------- Zenodo ----------
 
-DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "archive_missing", "archive_stale", "extraction_replaced", "report_stale", "openalex_record_missing", "job_running",
+DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "report_stale", "openalex_record_missing", "job_running",
                          "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "repair_patch_unusable")
 
 
@@ -1953,12 +1956,13 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
 
 
 @api.post("/packages/{pkg}/deposits/{dep}:publish", tags=["zenodo"], response_model=ZenodoDeposit, summary="Publish a draft deposit",
-          description="Registers the DOI for a draft of the current shareable ZIP. Rechecks the source licence of an included annotated PDF. "
+          description="Registers the DOI for a draft of the current shareable ZIP. Refuses analysis code or inputs changed since the latest run "
+                      "(`run_stale`). Rechecks the source licence of an included annotated PDF. "
                       "The responsible submitter (`submitter`, else the draft's first creator) needs an ORCID iD with a valid check digit; "
                       "they become the record's first creator and are named in its description as having supplied the iD themselves.",
           responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "extraction_replaced", "report_stale",
                            "paper_sharing_undeclared", "paper_sharing_stale", "paper_sharing_changed",
-                           "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "doi_changed", "interpretation_invalid",
+                           "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "run_stale", "doi_changed", "interpretation_invalid",
                            "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid", "submitter_orcid_missing", "orcid_invalid",
                            "zenodo_rejected", "zenodo_unreachable", "zenodo_error"))
 def publish_deposit(pkg: Pkg, dep: str, body: M.DepositPublish = Body(default_factory=M.DepositPublish)):
@@ -2026,7 +2030,7 @@ def preview_pilot(pkg: Pkg, body: M.PilotOptions = Body(default_factory=M.PilotO
                       "then. Idempotent per run key (archive hash "
                       "and left-out groups): a retry resumes a `partial` record and creates nothing twice, so it always answers 200 with "
                       "the run's record. Same preconditions as a "
-                      "Zenodo deposit; a stale report is refused (`report_stale`). A pilot is unreviewed, not a certificate.",
+                      "Zenodo deposit; a stale report is refused (`report_stale`), and code or inputs changed since the latest run (`run_stale`). A pilot is unreviewed, not a certificate.",
           responses=errors(*PILOT_PRECONDITIONS, "doi_changed", *GITHUB_ERRORS, "pilot_release_mismatch", "pilot_other_login"))
 def submit_pilot(pkg: Pkg, body: M.PilotCreate = Body(default_factory=M.PilotCreate)):
     return pilots.submit(pkg, token=_gh(body), repo=body.repo, exclude=body.exclude, note=body.note, synthetic=body.synthetic)

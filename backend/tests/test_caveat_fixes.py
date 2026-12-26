@@ -10,6 +10,7 @@ from test_jobs import wait
 from test_run import REF, SCRIPT, package_with_targets
 
 from reprocrowd.compare import check_output, compare, compare_target
+from reprocrowd.errors import ApiError
 from reprocrowd.schemas.comparison import CompareSettings
 from reprocrowd.schemas.curation import Target
 from reprocrowd.schemas.exports import OutputResult
@@ -67,18 +68,24 @@ def test_second_edit_to_stale_script(client, pkg):
 
     (root / "Snakefile").write_text(snakefile(SCRIPT + "# first edit\n"))
     assert client.post(P + ":sync").status_code == 200  # an editor saved it
-    problem(client.put(P + "/archive"), 409, "report_stale")
+    problem(client.put(P + "/archive"), 409, "run_stale")
     assert client.put(P + "/report", json={}).status_code == 200  # the report now records the Snakefile as stale
     published = json.loads((root / "evidence" / "execution.json").read_text())
     assert published["stale"] == ["Snakefile"] and published["stale_hashes"]["Snakefile"].startswith("sha256:")
-    r = client.put(P + "/archive")
-    assert r.status_code == 200, r.text
+    problem(client.put(P + "/archive"), 409, "run_stale")  # a regenerated report doesn't say what ran
 
     (root / "Snakefile").write_text(snakefile(SCRIPT + "# second edit\n"))  # still stale, but not the file the report describes
     assert client.post(P + ":sync").status_code == 200
-    problem(client.put(P + "/archive"), 409, "report_stale")
+    from reprocrowd import report
+    from reprocrowd.package import Registry
+    with pytest.raises(ApiError) as stale:
+        report.recorded(Registry().get(pkg))
+    assert stale.value.code == "report_stale"
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    problem(client.put(P + "/archive"), 409, "report_stale")  # the run is current; the report isn't yet
     assert client.put(P + "/report", json={}).status_code == 200
     assert client.put(P + "/archive").status_code == 200
+    assert json.loads((root / "evidence" / "execution.json").read_text())["stale"] == []
 
 
 def test_r_templates_write_unrounded_json(client, pkg):

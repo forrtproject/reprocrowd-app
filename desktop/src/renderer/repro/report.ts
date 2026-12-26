@@ -45,6 +45,15 @@ export async function reportPreview(html: string, promptHint: string): Promise<s
   return `<!doctype html>${doc.documentElement.outerHTML}`;
 }
 
+/** The first refusal with this code among the deposit and pilot previews. */
+export function refusal(code: string, ...previews: unknown[]): ApiError | undefined {
+  return previews.find((p): p is ApiError => p instanceof ApiError && p.code === code);
+}
+
+/** Refusals the Working report and Package archive cards explain, so the deposit and pilot cards don't repeat their raw text. */
+const EXPLAINED_ABOVE = new Set(["report_stale", "run_stale"]);
+export const explainedAbove = (e: unknown) => e instanceof ApiError && EXPLAINED_ABOVE.has(e.code ?? "");
+
 const DEPOSIT_STATUS: Record<ZenodoDeposit["status"], string> = { draft: "Draft", published: "Published", discarded: "Discarded", gone: "Deleted on Zenodo" };
 const GROUP_LABEL: Record<string, string> = { inputs: "All registered inputs, including unused files and author code" };
 const OVERALL_LABEL: Record<OverallAssessment, string> = {
@@ -195,11 +204,13 @@ export class ReportStep implements Step {
     const local = this.sharing.required;
     const runCheck = this.lastRun ? `Last run: ${this.lastRun.status}${this.lastRun.status === "succeeded" ? "" : " (step 6)"}` :
       original ? "The authors' scripts ran successfully (step 6)" : "The master script ran successfully (step 6)";
+    // Analysis code or inputs changed after the last run: no regenerated report can say what ran, so only a new run helps.
+    const runStale = refusal("run_stale", this.preview, this.pilotPreview);
     const checks: [boolean, string, string?][] = [
       local
         ? this.sharing.check("zenodo")
         : [!!doi, doi ? `DOI ${doi}` : "The paper has a DOI (the record links to it, and OpenAlex provides its metadata)"],
-      [this.lastRun?.status === "succeeded", runCheck],
+      [this.lastRun?.status === "succeeded" && !runStale, runStale ? "The last run used the current analysis code and inputs (run it again in step 6)" : runCheck],
       [!!this.report, "Report created"],
       [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "ZIP created"],
       [!!a?.creator.name, a?.creator.name ? `Responsible submitter ${a.creator.name}${a.creator.orcid ? ` (ORCID iD ${a.creator.orcid}, entered by you)` : " (no ORCID iD: enough for a draft; publishing needs one)"}` : "Your name for the record (Settings)", "you"],
@@ -209,7 +220,7 @@ export class ReportStep implements Step {
     const stale = this.preview instanceof ApiError && this.preview.code === "archive_stale";
     // The package or its results changed after the report was made: the deposit and the pilot refuse it until both the
     // report and then the ZIP are made again.
-    const reportStale = [this.preview, this.pilotPreview].find((p): p is ApiError => p instanceof ApiError && p.code === "report_stale");
+    const reportStale = refusal("report_stale", this.preview, this.pilotPreview);
     // ...or one of the opt-in assessments is: regenerating the report doesn't help when the assessment itself is stale
     const interpStale = !!reportStale && (!!this.interpretation?.stale || !!this.interpretationError);
     const descStale = !!reportStale && (!!this.descriptive?.stale || !!this.descriptiveError);
@@ -234,7 +245,7 @@ export class ReportStep implements Step {
           <h3>Working report</h3>
           <p class="hint">${original ? "Builds report.html with the Computational verdict, provenance, blockers and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, partial up to ±${c.partial_units} in the last digit${c.partial_units > 1 ? ", ±1 if only one significant digit is printed" : ""}), target provenance, plan, and file hashes.`}</p>
           <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
-          ${interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : descStale ? `<p class="warn-inline">The descriptive reproducibility check is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
+          ${runStale ? `<p class="warn-inline">The analysis code or inputs changed since the last run (${esc(runStale.message.split(";")[0])}). Run the analysis again (step 6), then regenerate the report and recreate the ZIP, before depositing or submitting a pilot.</p>` : interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : descStale ? `<p class="warn-inline">The descriptive reproducibility check is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
           ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
             ${judge ? `<strong>${esc(judge)}</strong>` : ""}
             ${verdict?.confined === false ? " · No OS sandbox" : ""}
@@ -252,13 +263,13 @@ export class ReportStep implements Step {
           <p class="hint">The shareable ZIP includes hashes for cited passages. When OpenAlex confirms an eligible licence for an available PDF, the ZIP adds the annotated PDF and machine-readable quotes verified against it.</p>
           ${errs.length ? `<details class="warn" open><summary>The package doesn't validate (${errs.length} problem${errs.length > 1 ? "s" : ""}); the ZIP needs a valid package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : this.validation ? `<p class="ok">✓ The package validates (manifest, file hashes, schemas, references).</p>` : ""}
           ${warns.length ? `<details class="warn-soft"><summary>${warns.length} advisory warning${warns.length === 1 ? "" : "s"} (do not block archiving)</summary><ul>${warns.slice(0, 40).map((w) => `<li><code>${esc(w.stage)}</code> ${esc(w.resource ?? "")} ${esc(w.message)}</li>`).join("")}</ul></details>` : ""}
-          <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive?.paper_access && !stale && !reportStale ? `<button id="rp-zip-show">Show file</button>` : ""}</div>
+          <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive?.paper_access && !stale && !reportStale && !runStale ? `<button id="rp-zip-show">Show file</button>` : ""}</div>
           ${archive?.paper_access === "open" ? `<p class="small"><strong>Open-access package</strong> · Annotated PDF · ${archive.annotated_passages ?? 0} located passages</p>`
             : archive?.paper_access === "closed" ? `<p class="small"><strong>Closed-access package</strong> · ${archive.pdf_status === "pdf_unavailable" ? "Licensed PDF unavailable" : "Passage hashes only"}</p>`
             : archive ? `<p class="warn-inline small">Recreate this ZIP to apply the paper access policy before sharing.</p>` : ""}
           ${archive ? `<p class="small"><code>${esc(archive.path)}</code> · ${sizeText(archive.bytes)} · ${archive.files} files · SHA-256 <code title="${esc(archive.sha256)}">${esc(archive.sha256.slice(0, 12))}…</code></p>` : `<p class="hint">A Frictionless zipped data package: <code>datapackage.json</code> and every file it lists.</p>`}
           ${original ? this.licenseHint() : ""}
-          ${interpStale ? `<p class="warn-inline small">The interpretive assessment is out of date: regenerate or remove it, then recreate the ZIP.</p>` : descStale ? `<p class="warn-inline small">The descriptive reproducibility check is out of date: regenerate or remove it, then recreate the ZIP.</p>` : reportStale ? `<p class="warn-inline small">The report is out of date: regenerate it first, then recreate the ZIP.</p>` : stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
+          ${runStale ? `<p class="warn-inline small">The analysis code or inputs changed since the last run: run it again, regenerate the report, then recreate the ZIP.</p>` : interpStale ? `<p class="warn-inline small">The interpretive assessment is out of date: regenerate or remove it, then recreate the ZIP.</p>` : descStale ? `<p class="warn-inline small">The descriptive reproducibility check is out of date: regenerate or remove it, then recreate the ZIP.</p>` : reportStale ? `<p class="warn-inline small">The report is out of date: regenerate it first, then recreate the ZIP.</p>` : stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
         </section>
         ${this.sharing.html()}
         <section class="card submit-card">
@@ -274,7 +285,7 @@ export class ReportStep implements Step {
           <label>Note for the record (optional) <textarea id="rp-note" rows="2" placeholder="e.g. what didn't reproduce and why">${esc(this.note)}</textarea></label>
           <div class="actions"><button id="rp-deposit" class="primary big" ${ready ? "" : "disabled"}>${this.w.running.has("deposit") ? "Uploading…" : `Upload to ${server} as a draft`}</button><button id="rp-metadata">Show metadata</button></div>
           ${already ? `<p class="hint">This ZIP is already on ${server} (${already.status === "draft" ? "as a draft" : "published"}). A changed package (new run or report, then a new ZIP) or another choice of files makes a new deposit.</p>` : ""}
-          ` : this.preview instanceof Error && !stale && !reportStale && !(local && !this.sharing.status?.current) ? `<p class="hint">${esc(this.preview.message)}</p>` : ""}
+          ` : this.preview instanceof Error && !stale && !explainedAbove(this.preview) && !(local && !this.sharing.status?.current) ? `<p class="hint">${esc(this.preview.message)}</p>` : ""}
           ${this.deposits.length ? `<h4>Deposits of this package</h4><ul class="deposits">${this.deposits.map((d) => this.depositRow(d)).join("")}</ul>` : ""}
           ${others.length ? `<h4>Other ReproCrowd records for this paper</h4><ul class="small">${others.map((r) => `<li><a href="#" data-open="${esc(r.url)}">${esc(r.creators.join("; ") || "unknown")}, ${esc(r.published ?? "")}</a>${r.doi ? ` · <code>${esc(r.doi)}</code>` : ""}</li>`).join("")}</ul>` : this.records instanceof Error ? `<p class="warn-soft small">Couldn't search ${server} for other records of this paper.</p>` : ""}
         </section>
@@ -659,7 +670,7 @@ export class ReportStep implements Step {
       <h3>Pilot on GitHub <span class="badge sandbox" title="public, unreviewed; not a certificate">Unreviewed</span></h3>
       <p class="hint">${this.w.originalCode ? `One public issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and an immutable release with SHA-256 hashes for each run (ZIP, verdict, report, evidence, licences, and comparison if available; the exclusions above apply).` : `One public issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and an immutable release with SHA-256 hashes for each run (the exclusions above apply). A numeric match is not a scientific certificate.`}</p>
       <ul class="checklist">${checks.map(([ok, l, fix]) => `<li class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(l)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
-      ${this.pilotPending ? `<p class="hint">Checking the files for this choice…</p>` : pv ? `<p class="small">${esc(pv.summary)}. Licences: metadata ${esc(pv.licenses.metadata)}, report and outputs ${esc(pv.licenses.outputs)}, new code ${esc(pv.licenses.code)}; third-party material keeps its own (<code>licenses.json</code>).</p>` : this.pilotPreview instanceof Error && !(this.pilotPreview instanceof ApiError && this.pilotPreview.code === "report_stale") ? `<p class="hint">${esc(this.pilotPreview.message)}</p>` : ""}
+      ${this.pilotPending ? `<p class="hint">Checking the files for this choice…</p>` : pv ? `<p class="small">${esc(pv.summary)}. Licences: metadata ${esc(pv.licenses.metadata)}, report and outputs ${esc(pv.licenses.outputs)}, new code ${esc(pv.licenses.code)}; third-party material keeps its own (<code>licenses.json</code>).</p>` : this.pilotPreview instanceof Error && !explainedAbove(this.pilotPreview) ? `<p class="hint">${esc(this.pilotPreview.message)}</p>` : ""}
       ${this.pilotsError ? `<p class="warn-inline small">Couldn't read this package's pilot records: ${esc(this.pilotsError.message)}</p>` : ""}
       <div class="actions"><button id="rp-pilot" class="primary" ${ready ? "" : "disabled"}>${label}</button></div>
       ${same?.status === "published" ? `<p class="hint">This ZIP is pilot run v${same.version}. A new run (then report and ZIP) becomes the next version on the same issue.</p>` : ""}

@@ -936,6 +936,9 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         m = pkg.load()
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
+        # Before anything is written, and outside the refusal below that withdraws the earlier ZIP: this refusal says nothing
+        # about that ZIP, which keeps its record (its own checks run when it is downloaded or sent).
+        evidence.require_fresh_run(pkg)
         code_checks: lint.CodeCheckReport | None = None
         val: ValidationReport | None = None
         if m.reprocrowd.track == "original_code":
@@ -1014,6 +1017,7 @@ def require_archive_matches(pkg: Package) -> Path:
     """The current shareable archive, checked before opening for download."""
     with pkg.locked():
         path = archive_path(pkg)
+        evidence.require_fresh_run(pkg)  # the ZIP's code and inputs must still be what the run launched from
         cmp, v = recorded(pkg)
         interpretation.require_publishable(pkg, cmp=cmp, v=v, recorded_checked=True)
         descriptive.require_current(pkg)
