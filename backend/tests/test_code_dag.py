@@ -184,6 +184,32 @@ list(
         "A01": [], "A02": [], "A03": [], "A04": [], "A05": [], "A06": [], "A07": ["A01", "A02"], "A08": ["A01"]}
 
 
+def test_targets_locals_are_scoped_to_their_function():
+    """A name a helper function binds (a formal, an assignment) is local to that function and the ones inside it, so it
+    doesn't hide a read of the same name outside it; a name the argument binds is local in the functions inside it too."""
+    src = r"""
+list(
+  tar_target(a01, 1),
+  tar_target(a02, 2),
+  tar_target(a03, { helper <- function(x) { a01 <- x * 2; a01 }; helper(a01) }),
+  tar_target(a04, {
+    g <- function(a02) a02
+    a02 + g(1)
+  }),
+  tar_target(a05, { f <- function() { a01 <- 1; h <- function() a01; h() }; f() }),
+  tar_target(a06, sapply(1:3, function(a01)
+    a01 + 1)),
+  tar_target(a07, { a01 <- 5; k <- function() a01 + a02; k() }),
+  tar_target(a08, { m <- function(a01) a01 %>%
+    a01; m(1) }),
+  tar_target(a09, { n <- function(a01) a01
+    a01 })
+)
+"""
+    assert extract_targets_dag(src, _ids(*(f"A0{i}" for i in range(1, 10)))) == {
+        "A01": [], "A02": [], "A03": ["A01"], "A04": ["A02"], "A05": [], "A06": [], "A07": ["A02"], "A08": [], "A09": ["A01"]}
+
+
 def test_targets_bundled_example_gives_its_layers():
     plan = json.loads((EXAMPLE / "analysis_plan.json").read_text())
     dag = extract_targets_dag((EXAMPLE / "_targets.R").read_text(), {s["id"] for s in plan["steps"]})

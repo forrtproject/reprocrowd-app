@@ -8,7 +8,8 @@ Python or Snakemake, and never imports anything from the package.
   step uses each other target its arguments name (``needs = list(A07 = a07)``, ``a07$fit``, ``pattern = map(a07)``), as
   targets itself finds them. Comments, strings, names after ``$``, ``@`` or ``::``, function names and argument names don't
   count, and neither does a name the argument binds itself (``a07 <- ...``, ``function(a07)``, ``for (a07 in ...)``): as
-  codetools does, which targets follows, the scan treats such a name as local throughout that argument.
+  codetools does, which targets follows, the scan treats such a name as local throughout the function scope that binds it
+  (the argument, or a ``function`` in it) and the functions inside that scope, but not outside it.
 - ``Snakefile``: every ``rule <name>:`` whose name is a step id in lower case. A rule uses the rule that makes a file its
   ``input:`` names (``touch()``, ``temp()``, ``unpack()`` and the like included), or the rule its ``rules.<name>.output``
   names. An output with wildcards (``results/{sample}.csv``) makes every file that fits it; an input with wildcards (or from
@@ -139,9 +140,21 @@ _R_TOKEN = re.compile(r"""
 _CLOSE = {"(": ")", "[": "]", "{": "}"}
 
 
+class _Tok(tuple):
+    """An R token, (kind, text), that also knows whether a line break comes before it (``nl``): where a function's body
+    without braces ends. It compares equal to the plain (kind, text) tuple."""
+    nl: bool
+
+    def __new__(cls, kind: str, text: str, nl: bool = False) -> _Tok:
+        tok = super().__new__(cls, (kind, text))
+        tok.nl = nl
+        return tok
+
+
 def _r_tokens(source: str) -> list[tuple[str, str]]:
     """(kind, text) of R code without blanks and comments: id (backticked names without their backticks), str, num, op."""
-    out, pos = [], 0
+    out: list[tuple[str, str]] = []
+    pos, nl = 0, False
     while pos < len(source):
         m = _R_TOKEN.match(source, pos)
         if m is None:  # an unclosed string or backtick, or a stray character
@@ -151,14 +164,18 @@ def _r_tokens(source: str) -> list[tuple[str, str]]:
             stop = source.find(end, m.end())
             if stop < 0:
                 raise _Unreadable("unclosed raw string")
-            out.append(("str", source[m.start():stop + len(end)]))
-            pos = stop + len(end)
+            out.append(_Tok("str", source[m.start():stop + len(end)], nl))
+            pos, nl = stop + len(end), False
             continue
         kind, text = m.lastgroup, m.group()
         if kind == "bt":
-            out.append(("id", text[1:-1]))
-        elif kind not in ("ws", "comment"):
-            out.append((kind, text))
+            out.append(_Tok("id", text[1:-1], nl))
+        elif kind == "ws":
+            nl = nl or "\n" in text
+        elif kind != "comment":  # a comment runs to the line break, which the blank after it holds
+            out.append(_Tok(kind, text, nl))
+        if kind not in ("ws", "comment"):
+            nl = False
         pos = m.end()
     return out
 
@@ -214,11 +231,69 @@ def _split_args(tokens: list[tuple[str, str]]) -> list[tuple[str | None, list[tu
     return out
 
 
+#: Operators after which an R expression goes on to the next line (``%...%`` ones too).
+_R_BINARY = {"+", "-", "*", "/", "^", "~", "!", "&", "|", "&&", "||", "|>", "<", ">", "==", "!=", "<=", ">=", "=", "<-", "<<-",
+             "->", "->>", "$", "@", ":", "::", ":::", "?", "\\"}
+
+
+def _continues(tok: tuple[str, str]) -> bool:
+    """Whether an expression that has reached ``tok`` at the end of a line goes on to the next one."""
+    return tok[0] == "op" and (tok[1] in _R_BINARY or tok[1].startswith("%"))
+
+
+def _body_end(tokens: list[tuple[str, str]], body: int, line_ends: bool) -> int:
+    """Index of the last token of a function body that starts at ``body``: its closing brace, or for a body without braces
+    the token before a , ; or closing bracket around it, or before a line break that completes it (where line breaks end
+    expressions: not inside ( or [)."""
+    if tokens[body] == ("op", "{"):
+        return _closing(tokens, body)
+    depth = 0
+    for j in range(body, len(tokens)):
+        kind, text = tokens[j]
+        if depth == 0 and j > body and ((kind == "op" and text in (",", ";", ")", "]", "}"))
+                                        or (line_ends and getattr(tokens[j], "nl", False) and not _continues(tokens[j - 1]))):
+            return j - 1
+        if kind == "op" and text in _CLOSE:
+            depth += 1
+        elif kind == "op" and text in (")", "]", "}"):
+            depth -= 1
+    return len(tokens) - 1
+
+
+def _r_scopes(tokens: list[tuple[str, str]]) -> tuple[list[int], list[int]]:
+    """(parent, scope): by token, the R function scope it is in, 0 for the expression itself and then one per
+    ``function(...)``/``\\(...)``, from its formals to the end of its body; ``parent[k]`` is the scope around scope k.
+    ``tokens`` are a call's argument, so outside any bracket of their own they are inside the call's parentheses."""
+    scope, parent = [0] * len(tokens), [0]
+    opened: list[str] = ["("]  # the brackets open before each token, starting with the call's
+    for i, tok in enumerate(tokens):
+        if tok in (("id", "function"), ("op", "\\")) and i + 1 < len(tokens) and tokens[i + 1] == ("op", "("):
+            try:
+                body = _closing(tokens, i + 1) + 1
+                stop = _body_end(tokens, body, opened[-1] == "{") if body < len(tokens) else len(tokens) - 1
+            except _Unreadable:  # brackets that don't close: leave the tokens in the scope around them
+                stop = i
+            k = len(parent)
+            parent.append(scope[i])
+            for j in range(i + 1, stop + 1):
+                if scope[j] == scope[i]:  # not already in a function inside this one
+                    scope[j] = k
+        if tok[0] == "op" and tok[1] in _CLOSE:
+            opened.append(tok[1])
+        elif tok[0] == "op" and tok[1] in (")", "]", "}") and len(opened) > 1:
+            opened.pop()
+    return parent, scope
+
+
 def _r_names(tokens: list[tuple[str, str]]) -> set[str]:
     """The names an R expression reads as values: not after ``$``, ``@`` or ``::``, not called, not an argument name, and not
-    a name it binds anywhere (an assignment target, a function's formal, a ``for`` variable), as codetools counts locals.
-    ``needs = list(A01 = a01)`` reads ``a01``; ``a01 <- 1``, ``a01 = 1``, ``function(a01)`` and ``for (a01 in x)`` don't."""
-    reads, local = set(), set()
+    a name bound in its own function scope or one around it (an assignment target, a function's formal, a ``for``
+    variable), as codetools counts locals. ``needs = list(A01 = a01)`` reads ``a01``; ``a01 <- 1``, ``a01 = 1``,
+    ``function(a01) a01`` and ``for (a01 in x)`` don't, and a helper ``function() { a01 <- 1 }`` doesn't hide a read of
+    ``a01`` outside it."""
+    parent, scope = _r_scopes(tokens)
+    reads: list[tuple[str, int]] = []
+    local: dict[int, set[str]] = {}
     stack: list[str] = []  # the open brackets, "f(" for the one around a function's formals
     for i, (kind, text) in enumerate(tokens):
         before = tokens[i - 1] if i else None
@@ -232,20 +307,30 @@ def _r_names(tokens: list[tuple[str, str]]) -> set[str]:
             continue
         after = tokens[i + 1] if i + 1 < len(tokens) else None
         inside = stack[-1] if stack else None
+        binds = local.setdefault(scope[i], set())
         if before in (("op", "$"), ("op", "@"), ("op", "::"), ("op", ":::")):
             continue
         if inside == "f(" and before in (("op", "("), ("op", ",")):  # function(a01, b = 2): a formal
-            local.add(text)
+            binds.add(text)
         elif after in (("op", "<-"), ("op", "<<-")) or before in (("op", "->"), ("op", "->>")):
-            local.add(text)
+            binds.add(text)
         elif after == ("op", "="):  # an argument's name inside a call or index; an assignment anywhere else
             if inside not in ("(", "["):
-                local.add(text)
+                binds.add(text)
         elif before == ("op", "(") and i >= 2 and tokens[i - 2] == ("id", "for"):
-            local.add(text)
+            binds.add(text)
         elif after != ("op", "("):  # a called name is a function's
-            reads.add(text)
-    return reads - local
+            reads.append((text, scope[i]))
+
+    def bound(name: str, k: int) -> bool:
+        while True:
+            if name in local.get(k, ()):
+                return True
+            if k == 0:
+                return False
+            k = parent[k]
+
+    return {name for name, k in reads if not bound(name, k)}
 
 
 def extract_targets_dag(source: str, step_ids: set[str]) -> dict[str, list[str]]:

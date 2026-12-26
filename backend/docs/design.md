@@ -503,7 +503,8 @@ flowchart TD
 - **Step edges**: never from the plan. A recreation's are read from its workflow code (`code_dag.py`): in
   `_targets.R`, the other targets a `tar_target()` call names; in a `Snakefile`, the rules that make the files a
   rule's `input:` names, or that its `rules.<name>.output` names. The scan never runs the code. In `_targets.R` it
-  skips comments, strings, `$`/`@` accessors, function and argument names, and names a command binds itself; in a
+  skips comments, strings, `$`/`@` accessors, function and argument names, and names a command binds itself (in the
+  function scope that binds them, so a helper's locals don't hide a read outside it); in a
   `Snakefile` it reads the quoted paths of `input:` and `output:` (a wildcard output makes every file that fits it)
   and skips the rest. Original code's come from its entrypoints' `depends_on`. Without edges that the scan can
   establish (no file that names the steps, code it can't read, or a file two rules could make) the steps share one
