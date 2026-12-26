@@ -27,6 +27,7 @@ Descriptions are display text outside the published digest. A wording edit alone
 ## Changes that reach further than they look
 
 - **A new kind of model call:** record it under an existing `LlmCall.task` with a recipe of its own, as `passages.py` does. A new task raises the call record's schema version, which makes existing packages read-only at best.
+- **The workflow templates' wiring** (`needs = list(...)` and `tar_target()` in `templates/targets/`, `input:`/`output:` and rule names in `templates/snakemake/`) is what `code_dag.py` reads for the report's provenance graph. Change both together, with `test_code_dag.py`, and check the result on the bundled example's `_targets.R`.
 - **Files in a package's `jobs/`:** a `.json` directly in it is read as a job record (only `automation.json` is exempt). Put other state in a subfolder.
 - **The automation state's version** (`schemas/automation.py`) is also in `test_computational_automation.py`, `test_package_versions.py` (which needs a newer one) and `AutomationState` in `desktop/src/renderer/types.ts`.
 - **The comparison policy or its result statuses** reach the schema and its old-version reader, verdict, report, revision and interpretation code, the desktop app, `docs/contracts.md` and these:
