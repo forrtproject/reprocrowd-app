@@ -332,7 +332,7 @@ def test_linux_recreation_run_uses_private_network_and_runtime_mounts(tmp_path):
     data.parent.mkdir(parents=True)
     data.write_text("x\n2\n")
     access = Access("linux_bwrap", [data], [data.parent])
-    cmd = access.wrap(["python", "analysis.py"], scratch=tmp_path / "scratch")
+    cmd = access.wrap(["snakemake", "--cores", "1"], scratch=tmp_path / "scratch")
     assert "--unshare-net" in cmd and "--unshare-net" not in access.wrap(["opencode", "run"])
     assert "--bind / /" not in " ".join(cmd)
     assert ["--ro-bind", str(data), str(data)] == cmd[cmd.index(str(data)) - 1:cmd.index(str(data)) + 2]
@@ -435,7 +435,7 @@ def test_macos_editable_mcp_files_starts_inside_sandbox(client, pkg, tmp_path):
     if not sandbox.probe_sandbox().available:
         pytest.skip("requires macOS sandbox")
     root, _ = deposit(client, pkg, tmp_path)
-    (root / "Snakefile").write_text(snakefile("# TODO(LLM): implement\n", encoding="utf-8"))
+    (root / "Snakefile").write_text(snakefile("# TODO(LLM): implement\n"), encoding="utf-8")
     access = recreation.access(Registry().get(pkg))
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
@@ -443,7 +443,7 @@ def test_macos_editable_mcp_files_starts_inside_sandbox(client, pkg, tmp_path):
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": "inputs/private.txt"}}},
     ]
     proc = subprocess.run(
-        access.wrap([sys.executable, "-I", "-m", "reprocrowd.mcp_files", "--edit-master", "analysis.py"]),
+        access.wrap([sys.executable, "-I", "-m", "reprocrowd.mcp_files", "--edit-master", "Snakefile"]),
         input="\n".join(json.dumps(r) for r in requests) + "\n",
         cwd=root, capture_output=True, text=True, timeout=30,
     )
