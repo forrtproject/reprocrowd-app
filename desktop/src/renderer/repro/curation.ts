@@ -114,7 +114,7 @@ export class CurationStep implements Step {
   // ---------- table ----------
 
   private head(): string[] {
-    return this.kind === "targets" ? ["Type", "Description / source text", "Expected", "Cmp", "dp", "Unit", "Refs"] : ["Kind", "Summary / source text", "Inputs", "Depends on", "Produces", "Refs"];
+    return this.kind === "targets" ? ["Type", "Description / source text", "Expected", "Cmp", "dp", "Unit", "Refs"] : ["Kind", "Summary / source text", "Inputs", "Produces", "Refs"];
   }
 
   private cells(v: Item, dis: boolean): string[] {
@@ -144,7 +144,6 @@ export class CurationStep implements Step {
       `<select data-f="kind" ${d}>${["analysis", "transform"].map((k) => `<option ${a.kind === k ? "selected" : ""}>${k}</option>`).join("")}</select>`,
       `<textarea data-f="summary" rows="2" ${d}>${esc(a.summary)}</textarea>${source}`,
       `<input data-f="inputs" value="${esc(a.inputs.join(", "))}" list="rp-input-names" ${d} title="input resource names, comma-separated" />`,
-      `<input data-f="depends_on" value="${esc(a.depends_on.join(", "))}" size="8" ${d} title="action ids, comma-separated" />`,
       `<input data-f="produces" value="${esc(a.produces.join(", "))}" size="10" ${d} title="target ids, comma-separated" />`,
       refs,
     ];
@@ -186,7 +185,7 @@ export class CurationStep implements Step {
       if (field === "options") return parseOptions(raw);
       return raw;
     }
-    return ["inputs", "depends_on", "produces"].includes(field) ? list(raw) : raw;
+    return ["inputs", "produces"].includes(field) ? list(raw) : raw;
   }
 
   /** The patch for one edited field. A categorical target's answer changes in its options too, so a reworded answer
@@ -622,7 +621,7 @@ export class CurationStep implements Step {
       detail = `<div class="al-desc">${esc(t.description)}</div><div class="small">Expected ${exp}</div>${alsoHtml(this.same, t.id)}`;
     } else {
       const a = v as Action;
-      const links = [a.inputs.length && `inputs ${a.inputs.join(", ")}`, a.depends_on.length && `after ${a.depends_on.join(", ")}`, a.produces.length && `produces ${a.produces.join(", ")}`].filter(Boolean).join(" · ");
+      const links = [a.inputs.length && `inputs ${a.inputs.join(", ")}`, a.produces.length && `produces ${a.produces.join(", ")}`].filter(Boolean).join(" · ");
       detail = `<div class="al-desc">${esc(a.summary)}</div>${links ? `<div class="small">${esc(links)}</div>` : ""}`;
     }
     return `<div class="al-card-head">${use}<b>${esc(v.id)}</b><span class="badge al-kind">${esc(this.kindOf(v))}</span>${this.kind === "targets" ? roleBadge(v as Target) : ""}${r.entry?.edit ? `<span class="badge edited" title="Changed from the LLM's extraction">edited</span>` : ""}<span class="spacer"></span>${actions}</div>
@@ -924,7 +923,6 @@ export class CurationStep implements Step {
          <label>Description <textarea name="description" rows="2" placeholder="self-contained: variable, model/test, subgroup" required></textarea></label>`
       : `<div class="form-row"><label>Kind <select name="kind"><option>analysis</option><option>transform</option></select></label>
            <label>Inputs <input name="inputs" list="rp-input-names" placeholder="input names, comma-separated" /></label>
-           <label>Depends on <input name="depends_on" placeholder="A01, A02" /></label>
            <label>Produces <input name="produces" placeholder="${esc(this.targets.slice(0, 3).map((t) => t.id).join(", ") || "T001")}" /></label></div>
          <label>Summary <textarea name="summary" rows="2" placeholder="imperative, specific enough to code" required></textarea></label>`;
     const dlg = modal("dlg-wide", `<form method="dialog"><h3>Add ${NOUN[this.kind]}</h3>
@@ -973,7 +971,7 @@ export class CurationStep implements Step {
           unit: v("unit") || undefined,
           options,
         });
-      } else Object.assign(body, { kind: v("kind"), summary: v("summary"), inputs: list(v("inputs")), depends_on: list(v("depends_on")), produces: list(v("produces")) });
+      } else Object.assign(body, { kind: v("kind"), summary: v("summary"), inputs: list(v("inputs")), produces: list(v("produces")) });
       try {
         await pkg.post(`/${this.kind}`, body);
         // Once added, the marks have served their purpose; cleared before the redraw, which shows them.
@@ -1022,7 +1020,7 @@ export class CurationStep implements Step {
     const dlg = modal("dlg-wide", `<form method="dialog"><h3>Generate ${NOUN[this.kind]}s with an LLM</h3>
       <div class="grid2"><section class="picker"></section>
       <section>
-        <p class="hint">${isT ? "The LLM reads the marked part of the text source (nothing marked: the whole document) and returns one target per reported result, with references to the sentences, tables and figures it comes from." : "The LLM turns the marked methods text (nothing marked: the whole document) into ordered analysis steps, linked to the input files of step 1 and the targets of step 2."}</p>
+        <p class="hint">${isT ? "The LLM reads the marked part of the text source (nothing marked: the whole document) and returns one target per reported result, with references to the sentences, tables and figures it comes from." : "The LLM turns the marked methods text (nothing marked: the whole document) into analysis steps, each linked to its passages, the input files of step 1 and the targets of step 2. Which step uses which is left to the analysis code."}</p>
         ${recipePicker(this.recipes, this.kind, "")}
         <label>LLM profile <select name="profile">${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defaultProfile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "no model")}${p.effort ? `, effort ${esc(p.effort)}` : ", no effort"}</option>`).join("")}</select></label>
         <label class="model-row" hidden>Model <select name="model"></select></label>

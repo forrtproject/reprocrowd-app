@@ -47,6 +47,9 @@ if mode in ("targets-ok", "targets-fix"):
     if not broken:
         text = text.replace("stop('no such column')", "aggregate(rt ~ group, l01, mean)")
     text = re.sub(r"# TODO\(LLM\): implement A02\n\n    NULL", "list(a = a01$rt[1], d = a01$rt[1] - a01$rt[2], groups = a01$group, m = a01$rt)", text)
+    # The plan is a flat list: the agent wires the steps in the pipeline (`needs`), as its prompt asks.
+    text = text.replace('run_step("A01", needs = list()', 'run_step("A01", needs = list(L01 = l01)')
+    text = text.replace('run_step("A02", needs = list()', 'run_step("A02", needs = list(A01 = a01)')
     text = re.sub(r"# TODO\(LLM\): implement OUT.*\n    results <- list\(\)", """results <- list(
       list(id = "T001", value = a02$a, step = "A02"), list(id = "T002", value = sum(a02$d), step = "a02"),
       list(id = "T003", table = if (length(a02$m)) c(list(list("Group", "M")), Map(list, a02$groups, a02$m, USE.NAMES = FALSE)), step = "A02"))""", text)

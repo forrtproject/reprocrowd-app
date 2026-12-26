@@ -179,6 +179,9 @@ effort = "low"
             actions = request("actions", "POST", p + "/actions/runs", body)
             assert len(actions["entries"]) == 2 if llm == "fixture" else actions["entries"], actions
             request("script", "PUT", p + "/script", {"template": "snakemake"})
+            plan = json.loads((Path(package["path"]) / "analysis_plan.json").read_text(encoding="utf-8"))
+            # A flat list of methods units: which step uses which is the workflow code's (the Snakefile).
+            assert plan["schema_version"] == "1.2" and not any("depends_on" in s for s in plan["steps"]), plan
             codegen = {"type": "codegen", "allow_exec": False, **({"profile": agent} if agent != "fixture" else {})}
             if agent != "fixture":
                 # The permission path: a profile without an enforceable no-analysis mode must refuse it before launch.

@@ -116,7 +116,7 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 {% for path in s.inputs if path not in s.summary %}<div class="sub"><code>{{ path }}</code></div>{% endfor %}</li>{% endfor %}
 </ul></details></div>{% endif %}
 {% for s in plan.steps if not (bulk and s.id in load_ids) %}<div class="ep" id="step-{{ s.id }}"><h4>{{ s.id }} · {{ s.summary }}</h4>
-<p>{{ s.kind }}{% if s.depends_on %} · depends on {{ s.depends_on|join(", ") }}{% endif %}{% if s.produces %} · produces {{ rm.trunc((s.produces|id_ranges)|join(", "), 160) }}{% endif %}{% if s.refs %} · source {% for ref in s.refs %}{{ rm.passage_link(ref) }}{{ ", " if not loop.last }}{% endfor %}{% endif %}</p>
+<p>{{ s.kind }}{% if s.produces %} · produces {{ rm.trunc((s.produces|id_ranges)|join(", "), 160) }}{% endif %}{% if s.refs %} · source {% for ref in s.refs %}{{ rm.passage_link(ref) }}{{ ", " if not loop.last }}{% endfor %}{% endif %}</p>
 {% if s.inputs %}<p>Inputs: <code>{{ s.inputs|join(", ") }}</code></p>{% endif %}
 {% if s.note %}<p>Note: {{ s.note }}</p>{% endif %}
 {% set here = open_settings.settings|rejectattr("label", "equalto", "unambiguous")|selectattr("actions.0", "equalto", s.id)|list if open_settings else [] %}

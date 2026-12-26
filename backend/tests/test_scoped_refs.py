@@ -52,10 +52,11 @@ def test_scoped_actions_keep_only_citations_of_the_supplied_text(client, tmp_pat
     run(client, url, "targets")
     a = run(client, url, "actions", {"items": ["sec2.p1.s2"]})
     assert cited(a) == [["sec2.p1.s2"]]
-    by_key = {r["item"]["key"]: r["errors"] for r in a["rejected"]}
-    assert by_key["A2"] == [f"refs: 'sec2.p1.s1' is in ex-scenario-jats {OUTSIDE}"]
+    by_summary = {r["item"]["summary"]: r["errors"] for r in a["rejected"]}
+    assert by_summary["Compute group means and A minus B"] == [f"refs: 'sec2.p1.s1' is in ex-scenario-jats {OUTSIDE}"]
     # Every problem is listed: those the text shows (recipes.extract) and those the package does (Curation).
-    assert by_key["A3"] == [f"refs: 'sec2.p1.s1' is in ex-scenario-jats {OUTSIDE}", "depends_on: A9 are not keys of earlier actions"]
+    assert by_summary["Read a file nobody supplied"] == [f"refs: 'sec2.p1.s1' is in ex-scenario-jats {OUTSIDE}",
+                                                         "inputs: no available input 'in-nowhere'"]
 
     A = a["entries"][0]["base"]["id"]
     manual = {"kind": "analysis", "summary": "By hand", "refs": [{"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}]}

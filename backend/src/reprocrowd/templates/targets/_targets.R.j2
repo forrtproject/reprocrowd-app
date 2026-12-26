@@ -52,7 +52,7 @@ list(
     write_reprocrowd_results(results, steps = list({% for d in plan.steps if d.kind != "results" %}{{ d.id }} = {{ d.id | lower }}{{ ", " if not loop.last }}{% endfor %}))
   }, format = "file"){{ "," if not loop.last }}
 {% else %}
-  tar_target({{ s.id | lower }}, run_step("{{ s.id }}", needs = list({% for d in s.depends_on %}{{ d }} = {{ d | lower }}{{ ", " if not loop.last }}{% endfor %}), {
+  tar_target({{ s.id | lower }}, run_step("{{ s.id }}", needs = list(), {
     # {{ marker }}: implement {{ s.id }}
 
     NULL

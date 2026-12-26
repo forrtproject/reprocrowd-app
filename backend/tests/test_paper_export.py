@@ -242,7 +242,8 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
     assert client.post(path + "/attempts", json={"rationale": "hand-written revision"}).status_code == 201
     assert client.put(path + "/script", json={"template": "snakemake"}).is_success  # an informed revision quotes the passage
     generated = (root / "Snakefile").read_text()
-    header = generated[generated.index("# Source text:"):].split("# Depends on:")[0]
+    rest = generated[generated.index("# Source text:"):].splitlines(keepends=True)
+    header = "".join(rest[:next(i for i, line in enumerate(rest) if not line.startswith("#"))])
     (root / "Snakefile").write_text(snakefile(header + SCRIPT + f"\nprint({QUOTE!r})\n"))
     run = client.post(path + "/jobs", json={"type": "run"})
     assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"

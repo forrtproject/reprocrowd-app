@@ -44,7 +44,7 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path):
     assert client.post(url + "/targets", json=target("6", description="Red score", note="Synthetic score")).status_code == 201
     actions = curation.Curation(package, "actions")
     prompt = actions.render_prompt("ex-paper-tei", Scope(), instructions="", prompt=None)
-    assert "least processed" in prompt and "preceding transform" in prompt and "raw observations" in prompt
+    assert "least processed" in prompt and "what a transform action builds" in prompt and "raw observations" in prompt
     assert "red,9" not in prompt
     if both:
         assert prompt.index("Raw observations") < prompt.index("Processed scores")
@@ -54,8 +54,8 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path):
     steps = blinding.BlindView(package).blind_plan()["steps"]
     assert steps[0]["inputs"] == [source]
     transform, analysis = steps[-3:-1]
-    assert transform["inputs"] == [source] and transform["depends_on"] == ["L01"]
-    assert not analysis["inputs"] and analysis["depends_on"] == ["A01"]
+    assert transform["inputs"] == [source] and not analysis["inputs"]
+    assert not any("depends_on" in s for s in steps)  # which step uses which is the workflow code's
     if both:
         assert "least processed" in steps[0]["summary"]
         assert steps[1]["inputs"] == ["inputs/a.csv"] and "Also supplied" in steps[1]["summary"]
@@ -102,18 +102,19 @@ def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
                   "note": "Scoring", "inputs": [f"in-{name}"]}
         assert client.post(url + "/actions", json=action).status_code == 201
     steps = scripts.resolve_plan(package).steps
-    assert [s.depends_on for s in steps if s.kind == "transform"] == [["L01"], ["L02"]]
+    assert [(s.id, s.inputs) for s in steps if s.kind != "results"] == [
+        ("L01", ["inputs/left.csv"]), ("L02", ["inputs/right.csv"]), ("A01", ["inputs/left.csv"]), ("A02", ["inputs/right.csv"])]
     assert client.patch(url + "/actions/A01", json={"inputs": []}).status_code == 200
     first, other, unnamed = scripts.resolve_plan(package).steps[:3]
     assert first.inputs == ["inputs/right.csv"] and other.inputs == ["inputs/left.csv"]
-    assert unnamed.depends_on == [first.id]
+    assert unnamed.id == "A01" and not unnamed.inputs
     assert "least processed" in other.summary
     assert client.patch(url + "/actions/A02", json={"inputs": []}).status_code == 200
     steps = scripts.resolve_plan(package).steps
     loads = [s for s in steps if s.kind == "load"]
     assert len(loads) == 1 and "least processed" in loads[0].summary
     assert loads[0].inputs == ["inputs/left.csv", "inputs/right.csv"]
-    assert steps[1].depends_on == [loads[0].id]
+    assert [s.id for s in steps] == [loads[0].id, "A01", "A02", "OUT"]
 
 
 def test_preparation_supersedes_shipped_file_in_both_repeats(confined, pkg_a, tmp_path):

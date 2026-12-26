@@ -140,11 +140,12 @@ def test_published_recipes_remain_single_call_and_include_tables(ws, tmp_path, m
     pkg = ready(ws, tmp_path / "pkg")
     extraction, = pkg.extractions()
     cur = curation.Curation(pkg._pkg, "actions")
-    for pub_name in ("actions/mossy-lantern", "actions/foggy-linen-hare"):
+    for pub_name in ("actions/mossy-lantern", "actions/foggy-linen-hare"):  # starry-copper-plover and the default omit them
         pub_prompt = cur.render_prompt(extraction.name, Scope(), instructions="", prompt=None, recipe=pub_name)
         assert "A\t512.40" in pub_prompt and "B\t498.10" in pub_prompt
     default_act = recipes.default("actions")
-    assert default_act.derived_from == "actions/foggy-linen-hare"
+    assert default_act.derived_from == "actions/starry-copper-plover"
+    assert recipes.RECIPES[default_act.derived_from].derived_from == "actions/foggy-linen-hare"
     assert default_act.prompt.index("$document") < default_act.prompt.index("Guidelines:") < default_act.prompt.index("$schema")
     new_prompt = cur.render_prompt(extraction.name, Scope(), instructions="", prompt=None)
     assert "[tab1]" in new_prompt and "Group means." in new_prompt

@@ -189,12 +189,13 @@ def bundle_errors(bundles: Sequence[TargetBundle], targets: Iterable[Target] = (
 
 
 class ActionFields(Referenced):
-    """One step of the analysis described in the paper (action without id)."""
+    """One methods unit of the analysis described in the paper (action without id): what it does, the passages it implements,
+    the inputs it reads and the targets it computes. The order of the steps and what each one uses from another are the
+    workflow code's (_targets.R, Snakefile), not the action's."""
 
     kind: Literal["transform", "analysis"]
     summary: str = Field(min_length=1, description="imperative description, specific enough to code")
     inputs: list[str] = Field(default_factory=list, description="input resource names (in-…) used directly")
-    depends_on: list[str] = Field(default_factory=list, description="ids of actions that must run first")
     produces: list[str] = Field(default_factory=list, description="ids of targets this action computes")
 
 
@@ -245,7 +246,7 @@ class TargetsFile(Model):
 class ActionsFile(Model):
     """actions.json"""
 
-    schema_version: Literal["1.3"] = "1.3"
+    schema_version: Literal["1.4"] = "1.4"
     kind: Literal["actions"] = "actions"
     manual: list[Action] = Field(default_factory=list)
     llm_runs: list[LlmRun[Action]] = Field(default_factory=list)
@@ -383,6 +384,25 @@ class ActionLlmOutput(_LlmItem):
     """Output format of the action-extraction prompt."""
 
     actions: list[ActionLlmItem]
+
+
+# Also the shape every action recipe's items are read as (recipes.extract.ITEMS): extra keys are ignored, so the key and depends_on
+# of an older recipe's answer are dropped. Its docstring and descriptions are part of the prompt.
+class ActionFlatLlmItem(_LlmItem):
+    """One methods unit: what it does, the passages it implements, what it reads and which targets it computes. The order of the
+    steps and what each one uses from another are left to the analysis workflow code."""
+
+    kind: Literal["transform", "analysis"]
+    summary: str
+    refs: list[str] = Field(min_length=1)
+    inputs: list[str] = Field(default_factory=list, description="input names (in-…) used directly")
+    produces: list[str] = Field(default_factory=list, description="target ids computed by this action")
+
+
+class ActionFlatLlmOutput(_LlmItem):
+    """Output format of the flat action-extraction prompt."""
+
+    actions: list[ActionFlatLlmItem]
 
 
 class LeftOutPassage(_LlmItem):

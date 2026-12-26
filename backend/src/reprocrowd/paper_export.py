@@ -20,14 +20,14 @@ from pypdf import PdfWriter
 from pypdf.annotations import Highlight, Text
 from pypdf.generic import ArrayObject, FloatObject, NameObject, TextStringObject
 
-from . import formats, metadata, openalex
+from . import formats, metadata, openalex, versions
 from .config import settings
 from .errors import ApiError, conflict
 from .extractions import Passages, item_text
 from .package import Package, sha256_file
 from .pdfium import open_pdf
 from .schemas.common import now
-from .schemas.curation import Action, ActionLlmItem, Target, TargetBundle
+from .schemas.curation import Action, ActionFlatLlmItem, Target, TargetBundle
 from .schemas.document import Table, ref_kind
 from .schemas.exports import AnalysisPlan, PlanStep, ResultsSchema
 from .schemas.manifest import CheckResult, FulltextMeta, Resource, UrlOrigin
@@ -258,15 +258,15 @@ class VerbatimFinding(BaseModel):
 
 
 def workflow_text_findings(pkg: Package, *, targets: Iterable[Target] = (),
-                           actions: Iterable[Action | ActionLlmItem | PlanStep] = (),
+                           actions: Iterable[Action | ActionFlatLlmItem | PlanStep] = (),
                            bundles: Iterable[TargetBundle] = (), inputs: Iterable[Resource] = (),
                            left_out: Iterable[tuple[str, str]] = ()) -> list[VerbatimFinding]:
     """Find unverified paper wording in editable fields, separate from source passages and recorded values."""
     fields = []
     for t in targets:
         fields.extend(((t.id, "description", "Target", t.description), (t.id, "note", "Target", t.note)))
-    for a in actions:
-        aid = a.key if isinstance(a, ActionLlmItem) else a.id
+    for n, a in enumerate(actions, 1):
+        aid = f"A{n}" if isinstance(a, ActionFlatLlmItem) else a.id  # a model's item has no id yet: A1, A2, … in the answer's order
         fields.extend(((aid, "summary", "Action", a.summary), (aid, "note", "Action", getattr(a, "note", None))))
     for b in bundles:
         fields.extend((b.id, field, "Bundle", getattr(b, field)) for field in ("description", "kind", "measure", "method"))
@@ -293,7 +293,7 @@ def workflow_text_findings(pkg: Package, *, targets: Iterable[Target] = (),
 
 
 def require_workflow_text(pkg: Package, *, targets: Iterable[Target] = (),
-                          actions: Iterable[Action | ActionLlmItem | PlanStep] = (),
+                          actions: Iterable[Action | ActionFlatLlmItem | PlanStep] = (),
                           bundles: Iterable[TargetBundle] = (), inputs: Iterable[Resource] = (),
                           left_out: Iterable[tuple[str, str]] = ()) -> None:
     findings = workflow_text_findings(pkg, targets=targets, actions=actions, bundles=bundles, inputs=inputs, left_out=left_out)
@@ -310,7 +310,7 @@ def require_frozen_workflow_text(pkg: Package, *, include_report_fields: bool = 
         except (OSError, ValueError):
             schema = None  # the consuming step handles a missing or invalid schema
         try:
-            plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+            plan = versions.read("analysis-plan", pkg.read_json("analysis_plan.json"))
         except (OSError, ValueError):
             plan = None  # the consuming step handles a missing or invalid plan
         require_workflow_text(pkg, targets=schema.results if schema else (), actions=plan.steps if plan else (),
