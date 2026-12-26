@@ -53,3 +53,56 @@ def test_current_template_ignores_stale_shared_file_metadata(client, pkg):
     assert p.load().by_kind("script")[0].reprocrowd.template == "targets"
     assert current_template(p).id == "snakemake"
     assert client.get(P + "/script").json()["command"] == "snakemake --cores 1"
+
+
+def _rule(text: str, name: str) -> tuple[str, str]:
+    """The comment header above ``rule <name>:`` and the rule's body, from a generated Snakefile."""
+    before, found, after = text.partition(f"\nrule {name}:\n")
+    assert found, f"no rule {name}"
+    return before.rsplit("\n\n", 1)[-1], after.split("\n\n", 1)[0]
+
+
+def _also_supplied(client, pkg, tmp_path) -> Package:
+    """Two data inputs: an action names raw.csv (L01); no action names other.csv, which the "Also supplied" step L02 lists."""
+    P = _scriptable(client, pkg)
+    for name in ("raw.csv", "other.csv"):
+        (tmp_path / name).write_text("code,x\n1,6\n")
+        assert client.post(P + "/inputs", json={"path": str(tmp_path / name)}).status_code == 201
+    assert client.patch(P + "/actions/A01", json={"inputs": ["in-raw.csv"]}).status_code == 200
+    return Package(pkg, Path(client.get(P).json()["path"]))
+
+
+def _check_also_supplied(text: str):
+    header, body = _rule(text, "l02")
+    assert "# Inputs: inputs/other.csv" in header  # documented for the agent, as in _targets.R
+    assert "    input: []\n" in body and "inputs/other.csv" not in body  # but no dependency: a rule's input: is a read
+    assert '    input: "inputs/raw.csv"\n' in _rule(text, "l01")[1]
+    assert '    input: "inputs/raw.csv"\n' in _rule(text, "a01")[1]
+
+
+def test_snakefile_lists_also_supplied_inputs_without_reading_them(client, pkg, tmp_path, monkeypatch):
+    from reprocrowd import attempts, scripts
+
+    p = _also_supplied(client, pkg, tmp_path)
+    monkeypatch.setattr(attempts, "stage", lambda pkg: "revision")  # not blinded: the step summaries as planned
+    scripts.write(p, "snakemake")
+    text = p.path("Snakefile").read_text(encoding="utf-8")
+    assert "Also supplied" in _rule(text, "l02")[0]
+    _check_also_supplied(text)
+    assert [(s.id, s.inputs) for s in scripts.resolve_plan(p).steps if s.kind == "load"] == [
+        ("L01", ["inputs/raw.csv"]), ("L02", ["inputs/other.csv"])]
+    scripts.write(p, "targets", on_modified="overwrite")
+    assert "# Inputs: inputs/other.csv" in p.path("_targets.R").read_text(encoding="utf-8")
+
+
+def test_snakefile_also_supplied_step_found_by_id_when_blinded(client, pkg, tmp_path, monkeypatch):
+    """The first attempt's summaries are redacted: the template tells the optional step by its id, not by its prose."""
+    from reprocrowd import attempts, blinding, scripts
+
+    p = _also_supplied(client, pkg, tmp_path)
+    assert attempts.stage(p) == "first"
+    monkeypatch.setattr(blinding.Redactor, "__call__", lambda self, text: "Withheld." if text else text)
+    scripts.write(p, "snakemake")
+    text = p.path("Snakefile").read_text(encoding="utf-8")
+    assert "Also supplied" not in text
+    _check_also_supplied(text)
