@@ -205,3 +205,48 @@ def test_pruned_walks_skip_excluded_directories(client, pkg):
     readable = {q.relative_to(root).as_posix() for q in readable_paths}
     assert "analysis.py" in readable
     assert not any(rel.startswith((".git/", ".reprocrowd/", "jobs/", "llm-calls/", "archive/")) for rel in readable)
+
+
+# ---------- Snakefiles ----------
+
+def test_a_snakefile_is_checked_as_the_python_it_holds(client, pkg):
+    """Code outside rules and in run: blocks is Python; rules and their other directives aren't, and are passed over without
+    moving any line."""
+    from reprocrowd import lint
+
+    text = '''import pandas as pd
+DATA = "inputs/data.csv"
+
+rule all:
+    input: "outputs/results.json"
+
+rule a01:
+    input:
+        DATA,
+        extra="inputs/other.csv",
+    output: touch("outputs/.steps/A01.done")
+    params: k=3
+    run:
+        import random
+        x = random.sample([1, 2, 3], 2)
+
+rule out:
+    input: "outputs/.steps/A01.done"
+    output: "outputs/results.json"
+    script: "scripts/out.py"
+
+localrules: all
+onsuccess:
+    import scipy
+'''
+    python = lint.snakefile_python(text)
+    assert len(python.splitlines()) == len(text.splitlines())
+    assert python.splitlines()[13] == "        import random" and "rule" not in python and "touch(" not in python
+    root = package_with_targets(client, pkg)
+    (root / "Snakefile").write_text(text)
+    (root / "requirements.txt").write_text("pandas\n")
+    assert client.post(f"/v1/packages/{pkg}:sync").status_code == 200
+    cc = client.get(f"/v1/packages/{pkg}/code-checks").json()
+    assert "Snakefile" in cc["checked_files"] and cc["detected_libraries"]["python"] == ["pandas", "scipy"]
+    unseeded, = [f for f in cc["findings"] if f["rule"] == "unseeded_stochastic"]
+    assert (unseeded["file"], unseeded["line"]) == ("Snakefile", 15)
