@@ -25,7 +25,7 @@ import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, Mapping
 
 from . import attempts, blinding, childenv, correction, deps, files, jobs, evidence, lint, original_code, paper_export, recreation, sandbox, staging, versions
@@ -1140,10 +1140,47 @@ def _shebang(path: str) -> list[str]:
     return words[:1] if words and Path(words[0]).is_absolute() else []
 
 
+#: How much of the end of a Windows ``.exe`` to read for a console-script launcher's ``#!`` line: pip's launcher (distlib's)
+#: puts it right before the zip that holds the entry point's ``__main__.py``, a few hundred bytes in all.
+_LAUNCHER_TAIL = 64 * 1024
+_LAUNCHER_SHEBANG = re.compile(rb"#!([^\r\n]{1,1024})\r?\n(?=PK\x03\x04)")
+
+
+def _windows_launcher(program: str) -> tuple[list[str], list[Path]]:
+    """The Python behind a Windows console-script launcher (``snakemake.exe``) and the files of it the program reads, or
+    ([], []), found without running anything: the ``#!`` line pip and pipx (distlib) write into the launcher before its zip,
+    or the ``<name>-script.py`` conda puts beside it, or else the ``python.exe`` of the environment whose ``Scripts`` folder
+    it is in (a virtual environment's, uv's included, or a per-machine install's). uv's own launchers outside an environment
+    (``uv tool``'s in ``~/.local/bin``) record their Python differently and aren't recognized."""
+    path = Path(program)
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - _LAUNCHER_TAIL))
+            tail = f.read(_LAUNCHER_TAIL)
+    except OSError:
+        return [], []
+    shebangs = _LAUNCHER_SHEBANG.findall(tail)
+    if shebangs:
+        line = shebangs[-1].decode("utf-8", errors="replace").strip()
+        exe = line[1:line.index('"', 1)] if line.startswith('"') and '"' in line[1:] else line.split()[0] if line.split() else ""
+        if (PureWindowsPath(exe).is_absolute() or Path(exe).is_absolute()) and _is_python(exe):
+            return [exe], []
+        return [], []  # a launcher for a program Python doesn't run, or a relative interpreter: nothing known
+    script = path.with_name(path.stem + "-script.py")  # conda's: the launcher runs the script beside it
+    if script.is_file() and (interpreter := _shebang(str(script))) and _is_python(interpreter[0]):
+        return interpreter, [script]
+    if path.parent.name.lower() == "scripts":
+        for candidate in (path.parent / "python.exe", path.parent.parent / "python.exe"):
+            if candidate.is_file():
+                return [str(candidate)], []
+    return [], []
+
+
 def python_program(argv: list[str]) -> tuple[list[str], list[Path]] | None:
     """For a program Python runs: the interpreter's command line and the script files outside the package it starts, which an
-    OS sandbox must make readable. That is Python itself (``python3 /abs/tool.py``), or a script whose first line names Python,
-    as pip, pipx, uv and conda install Snakemake. None for any other program."""
+    OS sandbox must make readable. That is Python itself (``python3 /abs/tool.py``), a script whose first line names Python,
+    as pip, pipx, uv and conda install Snakemake, or on Windows the ``.exe`` launcher they install instead (see
+    ``_windows_launcher``). None for any other program. Nothing is run to find out."""
     if not argv:
         return None
     if _is_python(argv[0]):
@@ -1152,9 +1189,16 @@ def python_program(argv: list[str]) -> tuple[list[str], list[Path]] | None:
         script = [Path(rest[0])] if rest and Path(rest[0]).is_absolute() and Path(rest[0]).is_file() else []
         return interpreter, script
     program = shutil.which(argv[0]) or (argv[0] if Path(argv[0]).is_file() else None)
-    if program is None or not (interpreter := _shebang(program)) or not _is_python(interpreter[0]):
+    if program is None:
         return None
-    return interpreter, list(dict.fromkeys([Path(program), Path(program).resolve()]))
+    extra: list[Path] = []
+    if program.lower().endswith(".exe"):
+        interpreter, extra = _windows_launcher(program)
+    else:
+        interpreter = _shebang(program)
+    if not interpreter or not _is_python(interpreter[0]):
+        return None
+    return interpreter, list(dict.fromkeys([Path(program), Path(program).resolve(), *extra]))
 
 
 def _store_stub(path: str) -> bool:

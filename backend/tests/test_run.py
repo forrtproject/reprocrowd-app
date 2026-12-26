@@ -191,6 +191,46 @@ def test_a_program_python_runs_brings_its_interpreter_and_script(tmp_path, monke
     assert run.python_program(["/usr/bin/Rscript", "-e", "targets::tar_make()"]) is None
 
 
+def test_a_windows_console_script_launcher_brings_its_interpreter(tmp_path):
+    """On Windows pip, pipx, uv and conda install Snakemake as an .exe launcher, which has no text first line. Its Python is
+    read from the launcher without running it: pip's (distlib's) #! line before the zip at its end, conda's -script.py
+    beside it, or the python.exe of the environment whose Scripts folder holds it."""
+    import zipfile
+    from io import BytesIO
+
+    from reprocrowd import run
+
+    def launcher(path, shebang: bytes | None) -> Path:
+        """A synthetic launcher: an executable stub (with a #! that isn't the launcher's in it), then for pip's the #! line
+        and the zip with __main__.py; a generic launcher (conda's, a venv's) has neither."""
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("__main__.py", "from snakemake.cli import main\nmain()\n")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stub = b"MZ\x90\x00" + b"\x00" * 1024 + b"#!C:\\decoy\\python.exe\n" + b"\x00" * 1024
+        path.write_bytes(stub + (shebang + b"\r\n" + archive.getvalue() if shebang is not None else b""))
+        return path
+
+    tool = launcher(tmp_path / "pip" / "snakemake.exe", rb"#!C:\Users\me\AppData\Local\Programs\Python\Python313\python.exe")
+    assert run.python_program([str(tool), "--cores", "1"]) == ([r"C:\Users\me\AppData\Local\Programs\Python\Python313\python.exe"], [tool])
+    quoted = launcher(tmp_path / "spaces" / "snakemake.exe", rb'#!"C:\Program Files\Python313\python.exe"')
+    assert run.python_program([str(quoted)]) == ([r"C:\Program Files\Python313\python.exe"], [quoted])
+    # a launcher whose #! names another program, or a relative one: not known to be Python
+    assert run.python_program([str(launcher(tmp_path / "other" / "tool.exe", rb"#!C:\tools\node.exe"))]) is None
+    assert run.python_program([str(launcher(tmp_path / "rel" / "tool.exe", b"#!python.exe"))]) is None
+    # conda: a generic launcher and the script beside it
+    conda = launcher(tmp_path / "conda" / "Scripts" / "snakemake.exe", None)
+    (conda.parent / "snakemake-script.py").write_text(f"#!{tmp_path / 'conda' / 'python.exe'}\nimport snakemake\n")
+    assert run.python_program([str(conda)]) == ([str(tmp_path / "conda" / "python.exe")], [conda, conda.parent / "snakemake-script.py"])
+    # a virtual environment's launcher with nothing readable in it: the python.exe of its Scripts folder
+    venv = launcher(tmp_path / "venv" / "Scripts" / "snakemake.exe", None)
+    assert run.python_program([str(venv)]) is None
+    (venv.parent / "python.exe").write_bytes(b"MZ")
+    assert run.python_program([str(venv)]) == ([str(venv.parent / "python.exe")], [venv])
+    # an .exe outside a Scripts folder with no #! line: nothing known, and nothing run to find out
+    assert run.python_program([str(launcher(tmp_path / "bin" / "snakemake.exe", None))]) is None
+
+
 def _results_script(t001: str) -> str:
     return SCRIPT.replace('{"id": "T001", "value": 2.3149, "step": "A01"}', t001)
 

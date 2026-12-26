@@ -454,8 +454,9 @@ can't supply one) as a job. The command is a program and its arguments, started 
 no bash. `python3` falls back to `python` or `py -3` (Windows), passing over the Microsoft Store's stand-in, and
 `Rscript` is also looked for where R's installers put it. If the program isn't found, the request fails with 409
 `program_not_found` and says where to get it. A program that Python runs (`snakemake` as pip, pipx, uv or conda install
-it: a script whose first line names Python) gets its interpreter's folders and the script itself readable in the OS
-sandbox, as `python3` gets its own. Output and errors are merged into one log, read as `log`
+it: a script whose first line names Python, or on Windows the `.exe` launcher they install, whose Python is read from the
+`#!` line pip writes into it, conda's `-script.py` beside it or its environment's `python.exe`, never by running it) gets
+its interpreter's folders and the script itself readable in the OS sandbox, as `python3` gets its own, and its user site. Output and errors are merged into one log, read as `log`
 events (Python is run unbuffered so lines arrive live). Jobs get the service's environment minus
 ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 
