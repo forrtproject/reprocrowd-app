@@ -470,6 +470,21 @@ def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss(nam
     assert lost <= {".schema_version", ".reprocrowd.version", *dropped}
 
 
+def test_a_recreation_from_before_the_flat_plan_opens_read_only_naming_each_files_version(client, pkg):
+    """actions.json up to 1.3 and analysis_plan.json 1.1 named the steps each one ran after; such a package opens read-only, shown
+    without that wiring, and the message gives each file its own version."""
+    root = package_with_targets(client, pkg)
+    assert (root / "analysis_plan.json").is_file()  # the package's plan, from its script
+    shutil.copyfile(VERSIONS / "actions-1.3" / "actions.json", root / "actions.json")
+    shutil.copyfile(VERSIONS / "analysis-plan-1.1" / "analysis_plan.json", root / "analysis_plan.json")
+    v = versions.check(root)
+    assert v.access == "read_only" and {(f.path, f.version) for f in v.files} == {("actions.json", "1.3"), ("analysis_plan.json", "1.1")}
+    assert v.message.startswith("actions.json (version 1.3) and analysis_plan.json (version 1.1) are at older versions "
+                                "(this backend writes 1.4 and 1.2).")
+    actions = client.get(f"/v1/packages/{pkg}/actions").json()
+    assert actions and not any("depends_on" in a["item"] for a in actions)
+
+
 def test_a_codegen_job_that_ran_without_git_shows_its_changed_files_as_unknown(client, pkg):
     """Up to job 1.3, a code-generation job that found no git compared nothing: it stored an empty changed_files with its
     git_note. Shown without the note, that list would read as "nothing changed", in the job and in the execution evidence."""
