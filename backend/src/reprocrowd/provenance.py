@@ -6,9 +6,13 @@ Layers, top to bottom (empty ones are left out):
     converted     full texts converted from one of those PDFs
     extractions   full texts in the document schema
     passages      the sentences, figures and tables that steps and targets reference (text in the tooltip)
-    steps …       the plan's steps, one layer per dependency depth where the edges between steps are known (original code:
-                  its entrypoints' depends_on); otherwise one layer
+    steps …       the plan's steps, one layer per dependency depth where the edges between steps are known; otherwise one layer
     targets       coloured by comparison status (original code: by verdict); always final nodes (nothing depends on a target)
+
+Where each part comes from: the steps' descriptions, inputs, passages (refs) and targets (produces) from the plan
+(``analysis_plan.json``; original code: its entrypoints and mappings in ``original_code.json``). The edges between steps
+never come from the plan: a recreation's from its workflow code (``code_dag.extract()`` reads ``_targets.R`` or
+``Snakefile``), the original code's from its entrypoints' depends_on (``original_code_plan()``).
 
 Every edge points from what was used to what used it, so a target's ancestors are exactly the text, files
 and procedures behind it (``trace``). Nodes that lead to no target are left out. The diagram has a fixed width: a layer with more nodes than fit wraps
@@ -139,8 +143,9 @@ def step_depths(steps: list[PlanStep], edges: dict[str, list[str]] | None) -> di
 def build(m: Manifest, lookup: Passages, plan: AnalysisPlan, cmp: Comparison | list[TargetNode], outputs: dict[str, str | None],
           target_refs: dict[str, list[tuple[str, str]]], *, include_text: bool = True,
           step_edges: dict[str, list[str]] | None = None) -> Graph:
-    """``step_edges``: by step id, the steps it uses (original code: its entrypoints' depends_on). None: not known, as for a
-    recreation, whose plan is a flat list and whose wiring is in the workflow code."""
+    """``step_edges``: by step id, the steps it uses: a recreation's from its workflow code (``code_dag.extract()``), the
+    original code's from its entrypoints' depends_on (``original_code_plan()``). None or {}: not known; the steps are then one
+    layer. The steps' layers never assume that ``plan.steps`` is in dependency order, and a cycle is cut (``step_depths``)."""
     nodes: dict[str, Node] = {}
 
     def add(layer: list[Node], n: Node) -> Node:

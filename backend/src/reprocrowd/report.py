@@ -25,7 +25,7 @@ from . import vetted_models
 from .run import RESULTS, comparison, frozen_targets
 from .schemas import schema_path
 from .schemas.common import ModelBenchmark, now
-from . import data_sources, provenance
+from . import code_dag, data_sources, provenance
 from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
@@ -431,13 +431,14 @@ def _write_recreation(pkg: Package, st: CompareSettings, other: OtherTrack | Non
     raw_out = raw_out if isinstance(raw_out, dict) else {}
     outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
     codegen = _codegen(pkg, execution)
+    edges, dag_file = code_dag.read(pkg, plan)  # which step uses which: the workflow code's, never the plan's
     numeric = [r for r in cmp.rows if r.type != "figure"]
     interp, interp_stale = _interpretation_context(pkg, cmp, None)
     with history.actor_context(job_id=(execution.run or {}).get("id")), pkg.edit() as m:
         pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
         _put_other_track(pkg, m, other)
-    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
-                   numeric=len(numeric), verdict=None, original=None,
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, step_edges=edges, dag_file=dag_file, rows=cmp, outputs=outputs, tpl=tpl,
+                   codegen=codegen, numeric=len(numeric), verdict=None, original=None,
                    interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, other=other)
     with history.actor_context(job_id=(execution.run or {}).get("id")), pkg.edit() as m:
         _put_report(pkg, m, html)
@@ -589,9 +590,10 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
             raw_out = raw_out if isinstance(raw_out, dict) else {}
             outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
             codegen = _codegen(pkg, execution)
+            edges, dag_file = code_dag.read(pkg, plan)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
-                           numeric=len(numeric), verdict=None, original=None,
+            html = _render(pkg, targets, cmp, st, execution, plan=plan, step_edges=edges, dag_file=dag_file, rows=cmp, outputs=outputs, tpl=tpl,
+                           codegen=codegen, numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None,
                            other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported, edits=edits,
                            validation=_validation, code_checks=_code_checks)
@@ -714,7 +716,8 @@ def _step_settings(pkg: Package, plan: AnalysisPlan) -> step_settings.StepSettin
 
 
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
-            step_edges: dict[str, list[str]] | None = None, paper: PaperEvidence | None = None, exported: Manifest | None = None,
+            step_edges: dict[str, list[str]] | None = None, dag_file: str | None = None, paper: PaperEvidence | None = None,
+            exported: Manifest | None = None,
             validation: ValidationReport | None = None, code_checks: lint.CodeCheckReport | None = None, **context: Any) -> str:
     m = pkg.load()
     if cmp is not None and cmp.table_cells is None:  # recorded before the comparison counted table cells
@@ -753,7 +756,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             docs[r.name] = None
     passages = Passages(pkg, docs)
     target_refs = {t.id: [(ref.extraction, ref.id) for ref in t.refs] for t in targets}
-    # A recreation's plan is a flat list: which step uses which is in its workflow code, not read here yet.
+    # Which step uses which: the recreation's workflow code (dag_file, read by code_dag), the original code's depends_on.
+    dag_source = "original_code" if context.get("verdict") is not None else "code" if dag_file else "none"
     graph = provenance.build(m, passages, plan, rows, outputs, target_refs, include_text=paper is None, step_edges=step_edges)
     traces = {t.id: provenance.trace(graph, t.id) for t in targets}
     used_by: dict[str, list[str]] = {}
@@ -820,7 +824,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, units_text=units_text, furthest_off=furthest_off, rounding_rule=rounding_rule(st), partial_rule=partial_rule(st), n_match=matched_count(cmp.summary) if cmp else 0, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
-        plan=plan, open_settings=_step_settings(pkg, plan), svg=provenance.svg(graph), lineage=graph.lineage(),
+        plan=plan, open_settings=_step_settings(pkg, plan), svg=provenance.svg(graph), lineage=graph.lineage(), dag_source=dag_source,
+        dag_file=dag_file,
         data_start=data_sources.statement(pkg, execution, spec, tpl.master if tpl else None, {t.id for t in targets}),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         assistants=assistants, has_benchmark=has_benchmark,
