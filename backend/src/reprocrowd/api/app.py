@@ -36,7 +36,7 @@ from ..schemas.exports import ResultsSchema
 from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtraction
 from ..schemas.paper_index import PaperIndex
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import attempts, attestations, automation, evidence, extraction_archive, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
+from .. import attempts, attestations, automation, evidence, extraction_archive, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_export, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
@@ -83,7 +83,7 @@ async def lifespan(_app: FastAPI):
     from .. import staging
 
     await run_in_threadpool(staging.sweep)  # staged Track B workspaces a stopped service left behind
-    automation.start_accepting()
+    lifecycle.start_accepting()
     try:
         yield
     finally:
@@ -178,6 +178,7 @@ KEEPS_PURE_AI = {
     ("PUT", "/interpretation"), ("DELETE", "/interpretation"), ("PUT", "/descriptive"), ("DELETE", "/descriptive"),
     ("PUT", "/archive"), ("POST", "/submissions"), ("POST", "/deposits"), ("POST", "/deposits/{dep}:refresh"),
     ("POST", "/deposits/{dep}:publish"), ("POST", "/deposits/{dep}:discard"), ("POST", "/pilots"),
+    ("POST", "/extraction"), ("POST", "/extraction:cancel"),
     ("PUT", "/extraction-archive"), ("POST", "/extraction-deposits:preview"), ("POST", "/extraction-deposits"),
 }
 
@@ -415,11 +416,11 @@ def list_templates():
 
 @api.post("/packages", tags=["packages"], status_code=201, response_model=M.PackageSummary, summary="Create a package",
           description="Creates the folder with a minimal `datapackage.json`, schema copies and empty targets/actions, "
-                      "and registers it. `track`: `recreation` (Track B, the default) or `original_code` (Track A). `starts_over` names an earlier "
+                      "and registers it. `track`: `recreation` (Track B, the default), `original_code` (Track A) or null for paper-only extraction. `starts_over` names an earlier "
                       "reproduction of the same paper, such as one at a version that can't be changed any more. With `fetch_metadata`, OpenAlex is queried with the identifier.",
           responses=errors("track_mismatch", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "not_found", "package_missing", "not_a_file", "openalex_not_found", "openalex_failed"))
 def create_package(body: M.PackageCreate, response: Response):
-    pkg = Workspace().create_package(body.path, body.identifier, adopt=body.adopt, track=body.track if "track" in body.model_fields_set else None,
+    pkg = Workspace().create_package(body.path, body.identifier, adopt=body.adopt, track=body.track if "track" in body.model_fields_set or not body.adopt else None,
                                      starts_over=body.starts_over, fetch_metadata=body.fetch_metadata)
     created(response, f"/v1/packages/{pkg.id}")
     return Registry().get(pkg.id).summary()
@@ -973,6 +974,30 @@ def post_same_results(pkg: Pkg, body: M.SameResultsFind = Body(default_factory=M
           responses=errors("not_found", "links_contradict", "package_invalid"))
 def post_same_results_decision(pkg: Pkg, body: M.SameResultsDecision):
     return same_results.decide(pkg, body.action, body.members, body.others)
+
+
+@api.get("/packages/{pkg}/extraction", tags=["targets"], response_model=extraction_stage.PaperExtraction, summary="Everything extracted from the paper",
+         description="The targets, the numbers that report the same result, the main claims and what the model was shown, as they hold now, with a "
+                     "hash of the content. Needs no track. Calls no model.", responses=errors("package_invalid"))
+def get_paper_extraction(pkg: Pkg):
+    return extraction_stage.load(pkg)
+
+
+@api.post("/packages/{pkg}/extraction", tags=["targets"], response_model=extraction_stage.ExtractionRun, summary="Extract everything the paper alone determines",
+          description="Selects the passages to read, extracts the targets, links the numbers that report the same result and finds the main claims. It needs the "
+                      "paper's parsed text, but no track, data or code. Answers when it is done. Each part is saved when it is "
+                      "finished, and one that still fits is kept, so the same request resumes a run that stopped.",
+          responses=errors("source_missing", "source_ambiguous", "targets_empty", "verbatim_overlap", "paper_scan_failed", "unknown_recipe", "automation_running", "automation_stopping", "job_running", "extraction_changed",
+                           "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout",
+                           "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_paper_extraction(pkg: Pkg, body: M.ExtractionRunRequest = Body(default_factory=M.ExtractionRunRequest)):
+    return extraction_stage.run(pkg, body)
+
+
+@api.post("/packages/{pkg}/extraction:cancel", tags=["targets"], response_model=M.ExtractionCancelled, summary="Stop a running extraction",
+          description="Stops the current model call. The parts that are finished stay. Only for an extraction that this service runs.")
+def cancel_paper_extraction(pkg: Pkg):
+    return M.ExtractionCancelled(cancelled=extraction_stage.cancel(pkg))
 
 
 @api.get("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="The paper's main claims and the estimates behind them",

@@ -197,11 +197,14 @@ app.add_typer(package, name="package")
 def package_create(path: str, id: Optional[str] = typer.Option(None, "--id", help="DOI, OpenAlex W…, pmid:…, pmcid:…"),
                    fetch: bool = typer.Option(False, help="query OpenAlex now"), adopt: bool = typer.Option(False, help="register an existing package"),
                    track: Optional[str] = typer.Option(None, help="recreation (default) or original_code; an adopted package keeps its own"),
+                   no_track: bool = typer.Option(False, "--no-track", help="neither track: to extract from the paper alone (rc extraction run)"),
                    starts_over: Optional[str] = typer.Option(None, "--starts-over", help="an earlier reproduction of the same paper (package id), recorded as related")):
     if track not in (None, "recreation", "original_code"):
         raise typer.BadParameter("track must be recreation or original_code")
+    if no_track and (track or adopt):
+        raise typer.BadParameter("--no-track can't be combined with --track or --adopt")
     body = {"path": abspath(path), "identifier": id, "fetch_metadata": fetch, "adopt": adopt}
-    out(call("POST", "/packages", body | ({"track": track} if track else {}) | ({"starts_over": starts_over} if starts_over is not None else {})))
+    out(call("POST", "/packages", body | ({"track": track} if track or no_track else {}) | ({"starts_over": starts_over} if starts_over is not None else {})))
 
 
 @package.command("list")
@@ -2332,8 +2335,34 @@ def sync(pkg: str):
     out(call("POST", f"/packages/{pkg}:sync"))
 
 
-extraction_cli = typer.Typer(help="Export, inspect, and import standalone Extraction packages.", no_args_is_help=True)
+extraction_cli = typer.Typer(help="Run, show or cancel paper-only extraction. Export, inspect, import or deposit Extraction packages.", no_args_is_help=True)
 app.add_typer(extraction_cli, name="extraction")
+
+
+@extraction_cli.command("run")
+def extraction_run(pkg: str, extraction: Optional[str] = typer.Option(None, help="the parsed text to read, when there are several"),
+                   targets_recipe: Optional[str] = typer.Option(None, help="the recipe that extracts the targets"),
+                   select_passages: bool = typer.Option(True, help="ask a model first which passages to read"),
+                   link_same_results: bool = typer.Option(True, help="link the numbers that report the same result"),
+                   find_main_claims: bool = typer.Option(True, help="find the paper's main claims"),
+                   profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                   model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Extract what is missing. Run it again to go on after a stop: finished parts are kept."""
+    out(call("POST", f"/packages/{pkg}/extraction", {
+        "extraction": extraction, "targets_recipe": targets_recipe, "select_passages": select_passages, "link_same_results": link_same_results,
+        "find_main_claims": find_main_claims, "llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+
+
+@extraction_cli.command("show")
+def extraction_show(pkg: str):
+    """What was extracted, as it holds now, with a hash of its content. Calls no model."""
+    out(call("GET", f"/packages/{pkg}/extraction"))
+
+
+@extraction_cli.command("cancel")
+def extraction_cancel(pkg: str):
+    """Stop a running extraction. Finished parts stay."""
+    out(call("POST", f"/packages/{pkg}/extraction:cancel"))
 
 
 @extraction_cli.command("export")

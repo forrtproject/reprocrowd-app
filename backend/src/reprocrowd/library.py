@@ -34,7 +34,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 
 from pydantic import BaseModel, ValidationError
 
-from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extractions, figure_check, fulltexts, inputs,
+from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extraction_stage, extractions, figure_check, fulltexts, inputs,
                interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, paper_index, papers, recipes, report, run, same_results, scripts,
                step_settings, usage,
                validation, verdict, versions)
@@ -62,6 +62,7 @@ from .schemas.manifest import DocumentRole, Manifest, Resource, Role
 from .schemas.original_code import DiscoveryReport, OriginalCodeSpec, PackageVerdict, VerdictReview
 
 PathLike = str | os.PathLike[str]
+_UNSET: Any = object()  # Omitted track means recreation on creation and no constraint on adoption.
 P = ParamSpec("P")
 T = TypeVar("T")
 M = TypeVar("M", bound=BaseModel)
@@ -83,12 +84,14 @@ class Workspace:
         self.settings = settings if settings is not None else config.settings()
         lifecycle.stop_at_exit()
 
-    def create_package(self, path: PathLike, identifier: str | None = None, *, track: Track | None = None, adopt: bool = False,
+    def create_package(self, path: PathLike, identifier: str | None = None, *, track: Track | None = _UNSET, adopt: bool = False,
                        starts_over: str | None = None, fetch_metadata: bool = False) -> PackageHandle:
         """A new package in ``path`` (a new or empty folder), registered here. ``identifier``: the paper's DOI, OpenAlex id, pmid:…
         or pmcid:…; with ``fetch_metadata``, OpenAlex is asked about it. ``track``: ``recreation`` (the default) or
-        ``original_code``. ``adopt``: register a folder that already holds a package. ``starts_over``: the id of an earlier
+        ``original_code``, or None for paper-only extraction. ``adopt``: register a folder that already holds a package. ``starts_over``: the id of an earlier
         reproduction of the same paper, which the new package then names."""
+        if track is _UNSET:
+            track = None if adopt else "recreation"
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
@@ -102,6 +105,8 @@ class Workspace:
                 metadata.fetch(pkg, None, overwrite=False)
         return PackageHandle(self, pkg)
 
+    create = create_package
+
     def open_package(self, path: PathLike) -> PackageHandle:
         """The package in a folder, registered here if it isn't yet."""
         root = Path(path).expanduser().resolve()
@@ -112,7 +117,7 @@ class Workspace:
                     return PackageHandle(self, pkg)
             if not (root / MANIFEST).exists():
                 raise not_found("package", str(root))
-            return PackageHandle(self, registry.create(root, None, adopt=True))
+            return PackageHandle(self, registry.create(root, None, adopt=True, track=None))
 
     def package(self, id: str) -> PackageHandle:
         """The registered package with this id."""
@@ -513,6 +518,26 @@ class PackageHandle:
         """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model. ``recipe``: a
         registered recipe (``recipes.RECIPES``), default the default; one that groups targets adds its bundles too."""
         return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe)
+
+    @_changes
+    def extract(self, *, extraction: str | None = None, targets_recipe: str | None = None, select_passages: bool = True, link_same_results: bool = True,
+                find_main_claims: bool = True, profile: str | None = None, model: str | None = None, cancel: threading.Event | None = None) -> extraction_stage.ExtractionRun:
+        """Extract what the paper alone determines: the targets, the numbers that report the same result, and the main claims. Needs the
+        paper's parsed text, but no track, data or code. Calls a model, and returns when it is done. What is there already and still
+        fits is kept, so calling it again resumes a run that stopped. ``cancel`` stops it, as does ``cancel_extraction`` from another thread."""
+        return extraction_stage.run(self._pkg, extraction_stage.Options(
+            extraction=extraction, targets_recipe=targets_recipe, select_passages=select_passages, link_same_results=link_same_results,
+            find_main_claims=find_main_claims, llm_profile=profile, llm_model=model), cancel)
+
+    @_reads
+    def extraction(self) -> extraction_stage.PaperExtraction:
+        """Everything extracted from the paper, as it holds now, with a hash of its content."""
+        return extraction_stage.load(self._pkg)
+
+    @_reads
+    def cancel_extraction(self) -> bool:
+        """Stop a running ``extract`` in this process. False: none is running."""
+        return extraction_stage.cancel(self._pkg)
 
     @_rerun_extraction
     def find_same_results(self, *, profile: str | None = None, model: str | None = None) -> same_results.SameResults:

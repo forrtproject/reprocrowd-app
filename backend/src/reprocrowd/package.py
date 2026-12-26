@@ -319,7 +319,7 @@ class Registry:
             raise not_found("package", pid)
         return Package(pid, Path(p))
 
-    def create(self, root: Path, identifier: Identifier | None, adopt: bool = False, track: Track | None = None,
+    def create(self, root: Path, identifier: Identifier | None, adopt: bool = False, track: Track | None = "recreation",
                pid: str | None = None, starts_over: Package | None = None) -> Package:
         """``track``: for a new package (default recreation). An adopted package keeps its stored track, whatever it is; asking
         for a different one is refused rather than certifying the package for a workflow it was not made with. ``pid``: the
@@ -355,7 +355,7 @@ class Registry:
             elif root.exists() and any(root.iterdir()):
                 raise conflict("folder_not_empty", f"{root} exists and is not empty")
             else:
-                init_package(root, root.name, identifier, track=track or "recreation", related=related)
+                init_package(root, root.name, identifier, track=track, related=related)
             pid = slug(pid or root.name)
             base, i = pid, 2
             while pid in data:
