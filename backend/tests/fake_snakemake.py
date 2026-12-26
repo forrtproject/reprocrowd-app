@@ -7,13 +7,16 @@ language:
 - Python code outside rules (imports, helpers, constants), run first in the namespace the rules share.
 - ``rule NAME:`` (and ``checkpoint``) with ``input:``, ``output:``, ``params:`` and ``log:`` on one line or several:
   quoted paths, lists, named values, ``[]``, ``touch()``, ``directory()``, ``temp()``, ``protected()``, ``expand()``.
-- ``run:`` blocks (any Python), ``script:`` with a Python file, and ``shell:``. ``input``, ``output``, ``params`` and
-  ``log`` index (``input[0]``), iterate, join into a string (``str(input)``) and name (``input.data``), as Snakemake's do.
+- ``run:`` blocks (any Python, and ``shell()``), ``script:`` with a Python file, and ``shell:``. ``input``, ``output``,
+  ``params`` and ``log`` index (``input[0]``), iterate, join into a string (``str(input)``) and name (``input.data``), as
+  Snakemake's do. ``shell:`` and ``shell()`` fill in ``{input}`` and the like with ``str.format`` and run the command with
+  the system shell; Snakemake's bash strict mode and its ``{input:q}`` quoting are not reproduced.
 - The default target is the first rule (by convention ``all``), or the rules or files named on the command line. A rule
   runs after the rules that make its inputs; a cycle or an input nothing makes is an error, as in Snakemake.
 
-Every needed rule runs (as ``--forceall``): staged runs start without outputs anyway. A failed rule's outputs are removed
-and the run stops with exit status 1, as in Snakemake. Wildcards, ``include:`` and the like exit with an error that names
+Every needed rule runs (as ``--forceall``): staged runs start without outputs anyway. A rule must make each of its outputs,
+a ``directory()`` one included (only its parent is created beforehand). A failed rule's outputs are removed, with the
+directories it created, and the run stops with exit status 1, as in Snakemake. Wildcards, ``include:`` and the like exit with an error that names
 what is missing here, rather than running something else.
 """
 from __future__ import annotations
@@ -22,6 +25,7 @@ import itertools
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -266,6 +270,24 @@ def order(by_name: dict[str, dict], targets: list[str]) -> list[dict]:
     return done
 
 
+def _shell(command: str, rule: str) -> None:
+    print(command, file=sys.stderr)
+    if (code := subprocess.run(command, shell=True).returncode) != 0:
+        raise Failure(f"rule {rule}: the command exited with status {code}")
+
+
+def shell(command: str) -> None:
+    """Snakemake's ``shell()`` in a ``run:`` block: the command with the names it can see (``input``, ``output``, the
+    Snakefile's own) filled in, run by the system shell. A nonzero exit status fails the rule."""
+    caller = sys._getframe(1)
+    names = {**caller.f_globals, **caller.f_locals}
+    _shell(command.format(**names), names.get("rule", "?"))
+
+
+def _is_directory(f) -> bool:
+    return "directory" in getattr(f, "flags", ())
+
+
 def execute(rule: dict, ns: dict, snakefile: Path) -> None:
     name = rule["name"]
     print(f"\nrule {name}:", file=sys.stderr)
@@ -273,8 +295,8 @@ def execute(rule: dict, ns: dict, snakefile: Path) -> None:
         if rule[key]:
             print(f"    {key}: {', '.join(map(str, rule[key]))}", file=sys.stderr)
     for f in [*rule["output"], *rule["log"]]:
-        target = Path(f) if "directory" in getattr(f, "flags", ()) else Path(f).parent
-        target.mkdir(parents=True, exist_ok=True)
+        Path(f).parent.mkdir(parents=True, exist_ok=True)  # a directory() output is the rule's to make
+    rule["new_directories"] = [f for f in rule["output"] if _is_directory(f) and not Path(f).exists()]
     values = {"input": rule["input"], "output": rule["output"], "params": rule["params"], "log": rule["log"],
               "wildcards": Files(), "threads": 1, "resources": SimpleNamespace(), "rule": name}
     try:
@@ -290,10 +312,7 @@ def execute(rule: dict, ns: dict, snakefile: Path) -> None:
                 raise Failure(f"rule {name}: script: {script.name} is not a Python file; this offline stand-in runs only Python scripts")
             runpy.run_path(str(script), init_globals={"snakemake": SimpleNamespace(**values)}, run_name="__main__")
         elif "shell" in rule:
-            command = str(_single(rule["shell"], ns, f"shell of rule {name}")).format(**values)
-            print(command, file=sys.stderr)
-            if (code := subprocess.run(command, shell=True).returncode) != 0:
-                raise Failure(f"rule {name}: the command exited with status {code}")
+            _shell(str(_single(rule["shell"], ns, f"shell of rule {name}")).format(**values), name)
     except SystemExit as e:
         if e.code not in (None, 0):
             _remove_outputs(rule)
@@ -308,7 +327,7 @@ def execute(rule: dict, ns: dict, snakefile: Path) -> None:
     for f in rule["output"]:
         if "touch" in getattr(f, "flags", ()):
             Path(f).touch()
-    missing = [f for f in rule["output"] if not Path(f).exists()]
+    missing = [f for f in rule["output"] if not (Path(f).is_dir() if _is_directory(f) else Path(f).exists())]
     if missing:
         _remove_outputs(rule)
         raise Failure(f"rule {name} did not make its output: {', '.join(missing)}")
@@ -321,6 +340,9 @@ def _remove_outputs(rule: dict) -> None:
         if p.is_file() or p.is_symlink():
             print(f"Removing output files of failed job {rule['name']}: {f}", file=sys.stderr)
             p.unlink()
+        elif p.is_dir() and f in rule.get("new_directories", ()):  # never one that was there before the rule ran
+            print(f"Removing output files of failed job {rule['name']}: {f}", file=sys.stderr)
+            shutil.rmtree(p)
 
 
 def argv() -> list[str]:
@@ -391,7 +413,7 @@ def main(argv: list[str]) -> int:
         if not rules:
             raise Failure("the Snakefile has no rules")
         ns = {"__name__": "snakefile", "__file__": str(snakefile.resolve()), "touch": touch, "directory": directory,
-              "temp": temp, "protected": protected, "ancient": ancient, "expand": expand, "workflow": SimpleNamespace(basedir=str(snakefile.resolve().parent))}
+              "temp": temp, "protected": protected, "ancient": ancient, "expand": expand, "shell": shell, "workflow": SimpleNamespace(basedir=str(snakefile.resolve().parent))}
         exec(compile(preamble, str(snakefile), "exec"), ns)
         plan = order(resolve(rules, ns), targets or [rules[0]["name"]])
         print(f"Job stats: {len(plan)} rules", file=sys.stderr)
