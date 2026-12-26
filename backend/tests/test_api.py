@@ -377,7 +377,9 @@ def test_actions_script_validation(client, pkg):
     assert 'rule a02:\n    input: []\n' in a02 and "Depends on" not in script
     assert 'rule a01:\n    input: "inputs/data.csv"\n' in script
     out_rule = script[script.index("rule out:"):]
-    assert "# Wire the steps: list here the output: of every rule" in out_rule and "    input: []\n" in out_rule
+    # The results rule needs every step, so Snakemake schedules them all before it; the agent wires the rest.
+    assert "# Wire the steps: this rule needs every step" in out_rule
+    assert '    input: ["outputs/.steps/L01.done", "outputs/.steps/A01.done", "outputs/.steps/A02.done", "outputs/.steps/A03.done"]\n' in out_rule
     a03 = script[script.index("# ==== A03"):script.index("# ==== OUT")]
     assert "Source text" not in a03 and f"# Note:\n#   {note}\n" in a03
     plan = json.loads((root / "analysis_plan.json").read_text())
