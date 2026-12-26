@@ -63,7 +63,7 @@ def test_a_reproduction_from_paper_to_report(ws, tmp_path):
         with pytest.raises(ApiError) as refused:
             pkg.write_script(removed)
         assert refused.value.code == "unknown_template"
-    script = pkg.write_script("snakemake")
+    script = pkg.write_script()  # omitted template picks the default (snakemake in tests)
     assert pkg.path / "Snakefile" in script and all(f.is_file() for f in script)
 
     coding = pkg.generate_code()
