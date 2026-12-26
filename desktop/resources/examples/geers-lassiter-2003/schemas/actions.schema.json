@@ -53,14 +53,6 @@
           "title": "Inputs",
           "type": "array"
         },
-        "depends_on": {
-          "description": "ids of actions that must run first",
-          "items": {
-            "type": "string"
-          },
-          "title": "Depends On",
-          "type": "array"
-        },
         "produces": {
           "description": "ids of targets this action computes",
           "items": {
@@ -430,7 +422,7 @@
         },
         "request": {
           "additionalProperties": true,
-          "description": "what was asked: extraction, scope, …",
+          "description": "what was asked: extraction, scope and shown (what the prompt showed of the document: passages, the ids that could be cited; sha256 and characters of that text; table_cells, false when tables had their caption only; selected_by, whole_document, request, or in the automated workflow selection (a model chose, see the selection key: its call and what it left out why), fallback (that failed, so everything was shown) or follow_up (what had been left out but prints numbers); chunk, its number and of how many, when the text was read in chunks)",
           "title": "Request",
           "type": "object"
         },
@@ -819,7 +811,7 @@
       "description": "Whether the model behind a record was on the project's vetted-model list, and which list version decided it. The\nreported model is the one checked when the CLI output identifies one; otherwise the requested model is.",
       "properties": {
         "list_version": {
-          "description": "version of the vetted-model list checked against (docs/contracts.md lists every version)",
+          "description": "version of the vetted-model list checked against (vetted-models.json in the reprocrowd package has every version)",
           "title": "List Version",
           "type": "string"
         },
@@ -969,8 +961,8 @@
   "description": "actions.json",
   "properties": {
     "schema_version": {
-      "const": "1.3",
-      "default": "1.3",
+      "const": "1.4",
+      "default": "1.4",
       "title": "Schema Version",
       "type": "string"
     },

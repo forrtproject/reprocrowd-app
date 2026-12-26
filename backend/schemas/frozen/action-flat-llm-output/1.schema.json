@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/action-flat-llm-output.schema.json",
+  "title": "ActionFlatLlmOutput (output of the flat action-extraction prompt; prompt format 1)",
+  "$defs": {
+    "ActionFlatLlmItem": {
+      "description": "One methods unit: what it does, the passages it implements, what it reads and which targets it computes. The order of the\nsteps and what each one uses from another are left to the analysis workflow code.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "transform",
+            "analysis"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "refs": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Refs",
+          "type": "array"
+        },
+        "inputs": {
+          "description": "input names (in-…) used directly",
+          "items": {
+            "type": "string"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "produces": {
+          "description": "target ids computed by this action",
+          "items": {
+            "type": "string"
+          },
+          "title": "Produces",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "summary",
+        "refs"
+      ],
+      "title": "ActionFlatLlmItem",
+      "type": "object"
+    }
+  },
+  "description": "Output format of the flat action-extraction prompt.",
+  "properties": {
+    "actions": {
+      "items": {
+        "$ref": "#/$defs/ActionFlatLlmItem"
+      },
+      "title": "Actions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "actions"
+  ],
+  "type": "object"
+}

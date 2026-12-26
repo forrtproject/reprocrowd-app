@@ -89,13 +89,17 @@ globalThis.window = { reprocrowd: {} };
   assert.match(new AutomationPanel({ originalCode: true }).html(), /id="auto-main-claims"/);
   // the form of the analysis code: the workflow's default is preselected, and a script the package has is kept
   const template = (id, label, usable, automatic) => ({ id, label, command: `${id}-program run`, usable, automatic });
-  panel.templates = [template('python', 'Python script', true, false), template('snakemake', 'Snakemake', false, false), template('targets', 'R targets pipeline', true, true)];
+  panel.templates = [template('snakemake', 'Python Snakemake pipeline', false, false), template('targets', 'R targets pipeline', true, true)];
   assert.match(panel.html(), /id="auto-template"[^>]*><option value="targets" selected >R targets pipeline<\/option>/);
-  assert.match(panel.html(), /value="snakemake"  disabled>Snakemake \(snakemake-program not found\)/);
+  assert.match(panel.html(), /value="snakemake"  disabled>Python Snakemake pipeline \(snakemake-program not found\)/);
   assert.equal(panel.request('start', true).template, undefined);
-  panel.template = 'python';
-  assert.match(panel.html(), /value="python" selected/);
-  assert.equal(panel.request('start', true).template, 'python');
+  // without R, Snakemake is the default; targets stays listed first, as unavailable
+  panel.templates = [template('snakemake', 'Python Snakemake pipeline', true, true), template('targets', 'R targets pipeline', false, false)];
+  assert.match(panel.html(), /<option value="targets"  disabled>R targets pipeline \(targets-program not found\)<\/option><option value="snakemake" selected >/);
+  panel.templates = [template('snakemake', 'Python Snakemake pipeline', true, false), template('targets', 'R targets pipeline', true, true)];
+  panel.template = 'snakemake';
+  assert.match(panel.html(), /value="snakemake" selected/);
+  assert.equal(panel.request('start', true).template, 'snakemake');
   panel.scriptTemplate = 'targets';
   assert.match(panel.html(), /id="auto-template" disabled.*value="targets" selected.*already has an analysis script/s);
   assert.equal(panel.request('start', true).template, undefined);

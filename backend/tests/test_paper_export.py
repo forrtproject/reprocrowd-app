@@ -15,6 +15,7 @@ from reprocrowd.package import Registry
 from reprocrowd.schemas import json_schema_text, schema_path
 from reprocrowd.schemas.manifest import ArchiveInfo
 from reprocrowd.schemas.paper import PaperEvidence, PaperPassage
+from fake_snakemake import snakefile
 from test_api import FIXTURES, WORK, problem
 from test_jobs import wait
 from test_run import REF, SCRIPT, package_with_targets
@@ -174,22 +175,22 @@ def test_workflow_allows_verified_pdf_excerpts_and_archives_credit_source(client
         assert result.is_success, result.text
     assert client.patch(p + "/targets/T001", json={"description": description}).is_success
     before = (root / "results_schema.json").read_bytes()
-    script = client.put(p + "/script", json={"template": "python"})
+    script = client.put(p + "/script", json={"template": "snakemake"})
     if source_status != "verified":
         assert problem(script, 409, "verbatim_overlap")["file"] == "Target T001 description"
         assert (root / "results_schema.json").read_bytes() == before
         assert problem(client.post(p + "/targets:freeze"), 409, "verbatim_overlap")["file"] == "Target T001 description"
         assert client.patch(p + "/targets/T001", json={"description": "Difference between groups"}).is_success
-        assert client.put(p + "/script", json={"template": "python"}).is_success
+        assert client.put(p + "/script", json={"template": "snakemake"}).is_success
         if source_status == "unlicensed":
             before_plan = (root / "analysis_plan.json").read_bytes()
             assert client.patch(p + "/actions/A01", json={"summary": description}).is_success
-            result = client.put(p + "/script", json={"template": "python"})
+            result = client.put(p + "/script", json={"template": "snakemake"})
             assert problem(result, 409, "verbatim_overlap")["file"] == "Action A01 summary"
             assert (root / "analysis_plan.json").read_bytes() == before_plan
         return
     assert script.is_success, script.text
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     run = client.post(p + "/jobs", json={"type": "run"})
     assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
     # The crate's root dataset name includes the manifest name.
@@ -236,19 +237,20 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
     assert client.patch(path + "/targets/T001", json={"refs": ref}).is_success
     assert client.patch(path + "/targets/T003", json={"refs": [{"extraction": REF[0]["extraction"], "id": "tab1"}]}).is_success
     assert client.patch(path + "/actions/A01", json={"refs": ref}).is_success
-    assert client.put(path + "/script", json={"template": "python"}).is_success
-    assert "[withheld: reports T001]" in (root / "analysis.py").read_text()  # the blinded first attempt's scaffold
+    assert client.put(path + "/script", json={"template": "snakemake"}).is_success
+    assert "[withheld: reports T001]" in (root / "Snakefile").read_text()  # the blinded first attempt's scaffold
     assert client.post(path + "/attempts", json={"rationale": "hand-written revision"}).status_code == 201
-    assert client.put(path + "/script", json={"template": "python"}).is_success  # an informed revision quotes the passage
-    generated = (root / "analysis.py").read_text()
-    header = generated[generated.index("# Source text:"):].split("# Depends on:")[0]
-    (root / "analysis.py").write_text(header + SCRIPT + f"\nprint({QUOTE!r})\n")
+    assert client.put(path + "/script", json={"template": "snakemake"}).is_success  # an informed revision quotes the passage
+    generated = (root / "Snakefile").read_text()
+    rest = generated[generated.index("# Source text:"):].splitlines(keepends=True)
+    header = "".join(rest[:next(i for i, line in enumerate(rest) if not line.startswith("#"))])
+    (root / "Snakefile").write_text(snakefile(header + SCRIPT + f"\nprint({QUOTE!r})\n"))
     run = client.post(path + "/jobs", json={"type": "run"})
     assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
     assert client.put(path + "/report", json={}).is_success
     error = problem(client.put(path + "/archive"), 409, "verbatim_overlap")
-    assert error["file"] == "analysis.py"
-    (root / "analysis.py").write_text(header + SCRIPT)
+    assert error["file"] == "Snakefile"
+    (root / "Snakefile").write_text(snakefile(header + SCRIPT))
     run = client.post(path + "/jobs", json={"type": "run"})
     assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
     assert client.put(path + "/report", json={}).is_success
@@ -287,7 +289,7 @@ def test_cited_text_hashes_and_gate_at_archive_build(client, pkg, tmp_path):
         assert table["sha256"] == hashlib.sha256(json.dumps(canonical, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         assert all(QUOTE.encode() not in z.read(member) for member in z.namelist())
         assert QUOTE.encode() in (root / "report.html").read_bytes()
-        assert "Under the violet lamp" in (root / "analysis.py").read_text()
+        assert "Under the violet lamp" in (root / "Snakefile").read_text()
     pk = Registry().get(pkg)
     with pk.edit() as m:
         m.reprocrowd.archive = ArchiveInfo.model_validate(m.reprocrowd.archive.model_dump(
@@ -300,8 +302,8 @@ def test_saved_script_and_report_stop_before_reusing_unverified_target_text(clie
     p = f"/v1/packages/{pkg}"
     root = package_with_targets(client, pkg)
     assert client.patch(p + "/targets/T001", json={"description": QUOTE}).is_success
-    assert client.put(p + "/script", json={"template": "python"}).is_success
-    (root / "analysis.py").write_text(SCRIPT)
+    assert client.put(p + "/script", json={"template": "snakemake"}).is_success
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     run = client.post(p + "/jobs", json={"type": "run"})
     assert wait(client, pkg, run.json()["id"])["status"] == "succeeded"
     assert client.put(p + "/report", json={}).is_success
@@ -335,10 +337,10 @@ def test_bundle_verbatim_finding_has_an_editable_field(client, pkg, tmp_path):
     assert client.patch(p + "/targets/T001", json={"bundle": "B001"}).is_success
     finding, = client.get(p + "/targets/verbatim").json()
     assert (finding["item"], finding["field"]) == ("B001", "method")
-    assert problem(client.put(p + "/script", json={"template": "python"}), 409, "verbatim_overlap")["file"] == "Bundle B001 method"
+    assert problem(client.put(p + "/script", json={"template": "snakemake"}), 409, "verbatim_overlap")["file"] == "Bundle B001 method"
     assert client.patch(p + "/target-bundles/B001", json={"method": "Independent groups test"}).is_success
     assert client.get(p + "/targets/verbatim").json() == []
-    assert client.put(p + "/script", json={"template": "python"}).is_success
+    assert client.put(p + "/script", json={"template": "snakemake"}).is_success
 
 
 @pytest.mark.parametrize("outcome", ["interrupted", "success"])
@@ -463,7 +465,7 @@ def test_redacted_edit_provenance(client, pkg):
     event = history.record_event(package, actor="person", action=QUOTE, component="extraction",
                                  detail=TEXT, job_id="targets.json", llm_call_id=QUOTE, automation_id=TEXT,
                                  files=[FileChange(path=p, after_blob=digest, after_sha256=digest)
-                                        for p in [*private, "analysis.py"]], update_tracked=False)
+                                        for p in [*private, "Snakefile"]], update_tracked=False)
     state = package_provenance.get(package)
     state.mode = "edited_ai"
     part = state.components["extraction"]
@@ -484,11 +486,11 @@ def test_redacted_edit_provenance(client, pkg):
         assert result.components["extraction"].changed_files == []
         changes = result.events[event.seq - 1].files
         assert all(f.private and f.path is None and f.after_sha256 == digest for f in changes[:-1])
-        assert changes[-1].path == "analysis.py" and not changes[-1].private
+        assert changes[-1].path == "Snakefile" and not changes[-1].private
         with pytest.raises(ValidationError):
             ExportedEditProvenance.model_validate(json.loads(raw) | {"components": {}})
         with pytest.raises(ValidationError):
-            type(changes[0])(path="analysis.py", private=False, before_sha256=TEXT)
+            type(changes[0])(path="Snakefile", private=False, before_sha256=TEXT)
         with pytest.raises(ValidationError):
             type(changes[0])(path="targets.json", private=True)
         with pytest.raises(ValidationError):

@@ -1,7 +1,8 @@
 // Offline check of a packaged build, for each operating system (CI runs it on Windows, macOS and Linux):
 //   1. the app starts and its bundled backend answers (the library loads)
 //   2. a reproduction is created from a local Markdown paper, which the backend parses (the only registered project)
-//   3. targets and a plan are added and a small Python analysis runs as a job (bash + python3, as for users)
+//   3. targets and a plan are added and a small Snakemake pipeline runs as a job (snakemake is the offline stand-in from
+//      backend/tests, which python3 runs: test/snakemake.mjs)
 //   4. every workflow step renders; the report and the ZIP are built
 //   5. a bundled example opens (the packaged resources are found and the backend adopts the copy); beside it, and with the
 //      ZIP in archive/, the analysis runs again: confined by the OS sandbox, or (Windows) in a staged copy outside every project
@@ -16,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { snakefile, withSnakemake } from "./snakemake.mjs";
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(APP, "dist");
@@ -65,7 +67,7 @@ const { ELECTRON_RUN_AS_NODE, ...env } = process.env;
 const app = await electron.launch({
   executablePath: exe,
   args: [],
-  env: { ...env, REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATES: "off" },
+  env: { ...withSnakemake(env, userData), REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATES: "off" },
   timeout: 120_000,
 });
 const errors = [];
@@ -113,20 +115,19 @@ try {
   const doc = (await P(`/extractions/${local}`)).data;
   assert.deepEqual(doc.sections.map((s) => s.title), ["Methods", "Results"]);
 
-  step("targets, a plan and a Python analysis that runs as a job");
+  step("targets, a plan and a Snakemake pipeline that runs as a job");
   const sents = doc.sections.flatMap((sec) => sec.paragraphs.flatMap((pa) => pa.sentences.map((x) => x.id)));
   const targets = [{ type: "number", description: "t", expected: "2.31" }, { type: "categorical", description: "significant?", expected: "yes" },
                    { type: "table", description: "descriptives", expected: [["Group", "M"], ["A", "512.4"]] }];
   for (const [i, t] of targets.entries()) await P("/targets", "POST", { ...t, refs: [{ extraction: local, id: sents[Math.min(i + 1, sents.length - 1)] }] });
   await P("/actions", "POST", { kind: "analysis", summary: "everything", refs: [{ extraction: local, id: sents[1] }], produces: ["T001", "T002", "T003"] });
-  await P("/script", "PUT", { template: "python" });
+  await P("/script", "PUT", { template: "snakemake" });
   const folder = (await call("info")).folder;
-  fs.writeFileSync(path.join(folder, "analysis.py"), `import json, os
+  fs.writeFileSync(path.join(folder, "Snakefile"), snakefile(`import json, os
 os.makedirs("outputs", exist_ok=True)
 json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": "Yes"}, {"id": "T003", "table": [["A", 512.38]]}]}, open("outputs/results.json", "w"))
 open("outputs/summary.txt", "w").write("an extra output, kept between runs")
-print("analysis ran")
-`);
+print("analysis ran")`));
   const job = (await P("/jobs", "POST", { type: "run" })).data;
   let j;
   for (let i = 0; i < 240; i++) {

@@ -12,7 +12,7 @@ from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.printed_results import Reading, Slot, _find, shifted, table_slots, value_cells
 from reprocrowd.recipes import extract
-from reprocrowd.schemas.curation import ActionLlmItem, Target
+from reprocrowd.schemas.curation import ActionFlatLlmItem, Target
 from reprocrowd.schemas.document import Document
 from reprocrowd.schemas.manifest import ExtractionMeta
 from reprocrowd.schemas.common import now
@@ -181,7 +181,7 @@ def test_one_step_produces_all_targets_of_a_result(pkg, monkeypatch):
     assert "- T003 (number): Mean change above 3 years (same result as T001: the same step produces both)" in listing and listing.count("same result") == 1
 
     call = _make_call(pkg.root, "actions", "p", "{}", recipe=recipes.default("actions").use())
-    steps = [ActionLlmItem(key=k, kind="analysis", summary=k, refs=["sec2.p1.s2"], produces=[]) for k in ("A1", "A2")]
+    steps = [ActionFlatLlmItem(kind="analysis", summary=k, refs=["sec2.p1.s2"], produces=[]) for k in ("A1", "A2")]
     result = extract.Extracted(recipes.default("actions"), call, {}, [extract.Candidate(s.model_dump(), s) for s in steps])
     asked = []
 

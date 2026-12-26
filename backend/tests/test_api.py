@@ -338,20 +338,22 @@ def test_actions_script_validation(client, pkg):
     P = f"/v1/packages/{pkg}"
     ref = [{"extraction": "ex-paper-tei", "id": "sec2.p1.s1"}]
     client.post(P + "/targets", json={"type": "number", "description": "t", "expected": 2.31, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
-    problem(client.put(P + "/script", json={"template": "r"}), 422, "nothing_to_script")
+    problem(client.put(P + "/script", json={"template": "targets"}), 422, "nothing_to_script")
 
     run = client.post(P + "/actions/runs", json={"extraction": "ex-paper-tei"}).json()
     assert [e["base"]["id"] for e in run["entries"]] == ["A01", "A02"]
     assert run["entries"][0]["base"]["inputs"] == ["in-data.csv"]
-    assert run["entries"][1]["base"]["depends_on"] == ["A01"] and run["entries"][1]["base"]["produces"] == ["T001"]
-    assert "A9" in run["rejected"][0]["errors"][0]
+    assert run["entries"][1]["base"]["produces"] == ["T001"] and "depends_on" not in run["entries"][1]["base"]
+    assert run["rejected"][0]["errors"] == ["inputs: no available input 'in-nowhere'"]
 
     problem(client.post(P + "/actions", json={"kind": "analysis", "summary": "x", "refs": ref, "inputs": ["in-nope"]}), 422, "invalid_reference")
     problem(client.post(P + "/actions", json={"kind": "analysis", "summary": "x", "refs": ref, "produces": ["T999"]}), 422, "invalid_reference")
-    r = client.post(P + "/actions", json={"kind": "analysis", "summary": "Robustness check", "refs": ref, "depends_on": ["A02"]})
+    # Actions are a flat list: which step uses which is the workflow code's.
+    problem(client.post(P + "/actions", json={"kind": "analysis", "summary": "x", "refs": ref, "depends_on": ["A02"]}), 422, "request_invalid")
+    r = client.post(P + "/actions", json={"kind": "analysis", "summary": "Robustness check", "refs": ref})
     assert r.json()["id"] == "A03"
-    e = problem(client.patch(P + "/actions/A01", json={"depends_on": ["A03"]}), 422, "invalid_reference")
-    assert "cycle" in e["errors"][0]
+    e = problem(client.patch(P + "/actions/A01", json={"depends_on": ["A03"]}), 422, "request_invalid")
+    assert "depends_on" in json.dumps(e)
     problem(client.delete(P + "/targets/T001"), 409, "in_use")
     problem(client.delete(P + "/inputs/in-data.csv"), 409, "in_use")
 
@@ -361,33 +363,38 @@ def test_actions_script_validation(client, pkg):
 
     # script
     templates = {t["id"] for t in client.get("/v1/templates").json()}
-    assert templates == {"r", "python", "targets", "snakemake"}
-    r = client.put(P + "/script", json={"template": "r"})
+    assert templates == {"targets", "snakemake"}
+    r = client.put(P + "/script", json={"template": "snakemake"})
     assert r.status_code == 201, r.text
     root = Path(client.get(P).json()["path"])
-    script = (root / "analysis.R").read_text()
+    script = (root / "Snakefile").read_text()
     assert "# ==== L01 [load]: Load inputs/data.csv ====" in script and "# ==== A02 [analysis]: Run the t-test ====" in script
     assert "TODO(LLM): implement OUT" in script
     a02 = script[script.index("# ==== A02"):script.index("# ==== A03")]
     doc = client.get(P + "/extractions/ex-paper-tei").json()
     text = next(x["text"] for sec in doc["sections"] for par in sec["paragraphs"] for x in par["sentences"] if x["id"] == "sec2.p1.s1")
     assert "# Source text:\n" in a02 and f"[sec2.p1.s1] {text}" in a02.replace("\n#   ", " ")
+    assert 'rule a02:\n    input: []\n' in a02 and "Depends on" not in script
+    assert 'rule a01:\n    input: "inputs/data.csv"\n' in script
+    out_rule = script[script.index("rule out:"):]
+    # The results rule needs every step, so Snakemake schedules them all before it; the agent wires the rest.
+    assert "# Wire the steps: this rule needs every step" in out_rule
+    assert '    input: ["outputs/.steps/L01.done", "outputs/.steps/A01.done", "outputs/.steps/A02.done", "outputs/.steps/A03.done"]\n' in out_rule
     a03 = script[script.index("# ==== A03"):script.index("# ==== OUT")]
     assert "Source text" not in a03 and f"# Note:\n#   {note}\n" in a03
     plan = json.loads((root / "analysis_plan.json").read_text())
     assert plan["steps"][3]["note"] == note and "note" not in plan["steps"][2]
     assert [s["id"] for s in plan["steps"]] == ["L01", "A01", "A02", "A03", "OUT"]
-    assert plan["steps"][1]["depends_on"] == ["L01"] and plan["steps"][-1]["depends_on"] == ["A03"]
-    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 200
-    assert not (root / "analysis.R").exists()
-    snake = (root / "Snakefile").read_text()
-    assert 'rule a02:\n    input: "outputs/.steps/A01.done"' in snake
-    for t in ("targets", "python"):
-        assert client.put(P + "/script", json={"template": t}).status_code == 200
-    (root / "analysis.py").write_text("print('implemented')\n")
-    e = problem(client.put(P + "/script", json={"template": "python"}), 409, "script_modified")
-    assert e["files"] == ["analysis.py"]
-    assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code == 200
+    assert plan["schema_version"] == "1.2" and not any("depends_on" in s for s in plan["steps"])
+    assert client.put(P + "/script", json={"template": "targets"}).status_code == 200
+    assert not (root / "Snakefile").exists()
+    pipeline = (root / "_targets.R").read_text()
+    assert "  # ==== A02 [analysis]: Run the t-test ====" in pipeline and 'run_step("A02", needs = list(), {' in pipeline
+    assert "steps = list(L01 = l01, A01 = a01, A02 = a02, A03 = a03)" in pipeline
+    (root / "_targets.R").write_text("# implemented\n")
+    e = problem(client.put(P + "/script", json={"template": "snakemake"}), 409, "script_modified")
+    assert e["files"] == ["_targets.R"]
+    assert client.put(P + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code == 200
 
     report = client.get(P + "/validation").json()
     assert report["valid"], report
@@ -514,6 +521,28 @@ def test_acquire_preview_and_selection(client, pkg, monkeypatch):
     assert data.called and not big.called
 
 
+def test_an_older_action_recipe_saves_flat_actions(client, pkg, monkeypatch):
+    """A published recipe that asks for keys and depends_on still works: the actions are saved as flat methods units, and what
+    the answer said about their order is left to the workflow code."""
+    import sys
+
+    from reprocrowd.config import LlmProfile, settings
+
+    setup_paper(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    client.post(P + "/targets", json={"type": "number", "description": "t", "expected": 2.31, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
+    answer = {"actions": [{"key": "A1", "kind": "transform", "summary": "Clean the data", "refs": ["sec2.p1.s2"], "inputs": ["in-data.csv"]},
+                          {"key": "A2", "kind": "analysis", "summary": "Run the t-test", "refs": ["sec2.p1.s1"], "depends_on": ["A9"], "produces": ["T001"]}]}
+    script = f"import sys; sys.stdin.read(); print({json.dumps(answer)!r})"
+    monkeypatch.setitem(settings().llm_profiles, "legacy", LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low"))
+    run = client.post(P + "/actions/runs", json={"extraction": "ex-paper-tei", "profile": "legacy", "recipe": "actions/starry-copper-plover"})
+    assert run.status_code == 201, run.text
+    run = run.json()
+    assert run["call"]["recipe"]["name"] == "actions/starry-copper-plover" and run["rejected"] == []
+    assert [(e["base"]["id"], e["base"]["produces"]) for e in run["entries"]] == [("A01", []), ("A02", ["T001"])]
+    assert not any({"key", "depends_on"} & set(e["base"]) for e in run["entries"])
+
+
 def test_script_headers_keep_package_text_in_comments():
     """Issue #91: titles, summaries, notes, source text and paths are package data; whatever line breaks they hold
     (\\r ends a line in Python and R too), every line of the header stays a comment."""
@@ -523,7 +552,7 @@ def test_script_headers_keep_package_text_in_comments():
 
     evil = 'x\rimport os; os.system("touch pwned")\n\u2028print(1)\x0bq\x85r\x0cs\x1ct\x1du\x1ev\u2029w\r\nz\x00'
     step = SimpleNamespace(id="A01", kind="analysis", summary=evil, refs=[SimpleNamespace(id="s1")], note=evil,
-                           inputs=[f"inputs/{evil}.csv"], depends_on=["L01"], produces=["T001"])
+                           inputs=[f"inputs/{evil}.csv"], produces=["T001"])
     paper = SimpleNamespace(title=evil, identifiers={"doi": evil})
     env = _env()
     env.globals["passage_text"] = lambda r: evil

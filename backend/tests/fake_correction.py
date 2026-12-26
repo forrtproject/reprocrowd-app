@@ -4,6 +4,8 @@ import json
 import re
 import sys
 
+from fake_snakemake import snakefile
+
 mode = sys.argv[1]
 prompt = sys.stdin.read()
 script = Path(__file__).with_name("scenario_analysis.py").read_text()
@@ -58,12 +60,12 @@ path.write_text(json.dumps({"results": [{"id": f"T{i:03}", "value": v} for i, v 
     if mode == "bound":
         assert "Replace table bounds or approximations with measured values: T003" in contents[1]
     if mode == "editor_failed":
-        Path("analysis.py").write_text("raise RuntimeError('partial edit')")
+        Path("Snakefile").write_text(snakefile("raise RuntimeError('partial edit')"))
         raise SystemExit(1)
     if mode == "persistent":
         script = "raise SystemExit(4)"
     if mode == "unchanged":
-        script = Path("analysis.py").read_text()
+        script = None  # the Snakefile stays as it is
 elif mode == "mixed":
     script += """
 detail = f"{scores} {count} {word} <{sum(rates):.5f}"
@@ -93,5 +95,6 @@ else:
     note = "DATA_UNAVAILABLE: plot survey not shared" if mode == "absent" else "plot code unclear"
     script = script.replace('"value": means["A"],', f'"value": None, "note": "{note}",')
     script += '\nprint("Read the plots", means["A"])\n'
-Path("analysis.py").write_text(script)
+if script is not None:
+    Path("Snakefile").write_text(snakefile(script))
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Saved script."}))

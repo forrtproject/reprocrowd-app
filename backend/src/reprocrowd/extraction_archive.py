@@ -21,6 +21,7 @@ from . import (
     paper_export,
     publication_archive,
     ro_crate,
+    versions,
     writer,
     zip_inventory,
 )
@@ -101,7 +102,7 @@ def export(pkg: Package, *, include_plan: bool = True) -> ExtractionArchiveInfo:
 
         plan_file = pkg.path("analysis_plan.json")
         has_plan = bool(include_plan and plan_file.is_file())
-        plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json")) if has_plan else AnalysisPlan(steps=[])
+        plan = versions.read("analysis-plan", pkg.read_json("analysis_plan.json")) if has_plan else AnalysisPlan(steps=[])
 
         passages = Passages(pkg)
         fallback = _load_fallback_passages(pkg)
@@ -311,7 +312,7 @@ def _read_and_validate_zip(zip_path: Path) -> tuple[dict[str, Any], ResultsSchem
         meta = ExtractionPackageMeta.model_validate_json(meta_bytes)
         rs = ResultsSchema.model_validate_json(rs_bytes)
         paper_ev = PaperEvidence.model_validate_json(paper_bytes)
-        plan = AnalysisPlan.model_validate_json(plan_bytes) if plan_bytes is not None else None
+        plan = versions.read("analysis-plan", json.loads(plan_bytes)) if plan_bytes is not None else None
     except ValueError as exc:
         raise invalid("extraction_archive_invalid", f"extraction archive schema validation failed: {exc}") from exc
 

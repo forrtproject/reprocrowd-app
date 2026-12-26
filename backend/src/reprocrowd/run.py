@@ -25,10 +25,10 @@ import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, Mapping
 
-from . import attempts, blinding, childenv, correction, deps, files, jobs, evidence, lint, original_code, paper_export, recreation, sandbox, staging
+from . import attempts, blinding, childenv, correction, deps, files, jobs, evidence, lint, original_code, paper_export, recreation, sandbox, staging, versions
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -133,6 +133,7 @@ def _preserve_user_libs(argv: list[str], base_env: dict[str, str]) -> dict[str, 
     if not argv:
         return preserved
     exe_name = Path(argv[0].replace("\\", "/")).name.lower()
+    py = python_program(argv)
     if "rscript" in exe_name:
         try:
             r = sandbox.run([argv[0], "--vanilla", "-e", "cat(.libPaths(), sep='\\n')"],
@@ -141,11 +142,10 @@ def _preserve_user_libs(argv: list[str], base_env: dict[str, str]) -> dict[str, 
                 preserved["R_LIBS"] = os.pathsep.join(line.strip() for line in r.stdout.splitlines() if line.strip())
         except (OSError, subprocess.SubprocessError):
             pass
-    elif exe_name.startswith("py"):
+    elif py is not None:
         if "PYTHONUSERBASE" not in base_env:
             try:
-                cmd = [argv[0], argv[1]] if len(argv) > 1 and argv[1] == "-3" else [argv[0]]
-                r = sandbox.run([*cmd, "-c", "import site; print(site.getuserbase())"],
+                r = sandbox.run([*py[0], "-c", "import site; print(site.getuserbase())"],
                                 capture_output=True, text=True, timeout=15, env=base_env)
                 if r.returncode == 0 and r.stdout.strip():
                     preserved["PYTHONUSERBASE"] = r.stdout.strip()
@@ -231,9 +231,9 @@ def _runtime_caches(root: Path) -> list[str]:
 
 
 def _result_caches(pkg: Package) -> list[Path]:
-    """Where R's targets keeps the results of steps already run. A run never starts from them, or it would report (and the
-    repeat would confirm) results its own code didn't compute."""
-    return [pkg.root / "_targets"]
+    """Where R's targets and Snakemake keep the results and state of steps already run. A run never starts from them, or it
+    would report (and the repeat would confirm) results its own code didn't compute."""
+    return [pkg.root / "_targets", pkg.root / ".snakemake"]
 
 
 def classify_failure(log_text: str, network_denied_by: str | None = None, declared: Mapping[str, set[str]] | None = None) -> list[FailureHint]:
@@ -580,13 +580,14 @@ def _start_recreation(pkg: Package, runs: int, revision_jobs: list[str] | None) 
         clean_env, isolation = _prepare_clean_env(argv, scratch)
         libs = deps.isolated_libs(pkg)  # what an install job put in the package's own libraries: readable, never writable
         clean_env = deps.run_env(clean_env, libs)
-        if Path(argv[0]).name.lower().startswith("python"):
-            clean_env["PATH"] = interpreter_first(jobs.job_env(base=childenv.for_script()).get("PATH"), argv[0])
+        py = python_program(argv)
+        if py is not None:
+            clean_env["PATH"] = interpreter_first(jobs.job_env(base=childenv.for_script()).get("PATH"), py[0][0])
         if boundary.backend in ("macos_sandbox_exec", "linux_bwrap"):
             libraries = tuple(Path(p) for key in ("R_LIBS", "PYTHONUSERBASE")
                               for p in clean_env.get(key, "").split(os.pathsep) if p)
-            if Path(argv[0]).name.lower().startswith("python"):
-                libraries += tuple(python_runtime(argv[:1])[1])  # the interpreter's own standard library
+            if py is not None:  # the interpreter's own standard library and packages, and the program's script
+                libraries += (*python_runtime(py[0][:1])[1], *py[1])
             # Mount only libs, keeping history private. With just libs/r read-only, the run could rename its writable
             # parent away and leave a libs/r of its own for later runs. A mount point itself can't be renamed.
             exec_argv = _staged_boundary(boundary, pkg).wrap(
@@ -791,9 +792,9 @@ def _start_parallel_runs(
     base_env = jobs.job_env(base=base_script)
     preserved = _preserve_user_libs(argv, base_env)
     libs = deps.isolated_libs(pkg)
-    is_python = Path(argv[0]).name.lower().startswith("python")
-    py_path = interpreter_first(base_env.get("PATH"), argv[0]) if is_python else None
-    py_libs = tuple(python_runtime(argv[:1])[1]) if is_python else ()
+    py = python_program(argv)
+    py_path = interpreter_first(base_env.get("PATH"), py[0][0]) if py is not None else None
+    py_libs = (*python_runtime(py[0][:1])[1], *py[1]) if py is not None else ()
     readonly = (pkg.root / deps.FOLDER / "libs",) if libs else ()
 
     stage1: staging.Stage | None = None
@@ -1113,7 +1114,93 @@ ALTERNATIVES: dict[str, list[list[str]]] = {"python3": [["python3"], ["python"],
 INSTALL_HINTS = {
     "python3": "Python isn't installed, or ReproCrowd can't find it. Install it from https://www.python.org/downloads/ (on a Mac, `xcode-select --install` also provides one), then run again.",
     "Rscript": "R isn't installed, or ReproCrowd can't find it. Install it from https://cloud.r-project.org/, then run again.",
+    "snakemake": "Snakemake isn't installed, or ReproCrowd can't find it. Install it with pip, uv, or conda (https://snakemake.readthedocs.io/), then run again.",
 }
+
+
+def _is_python(program: str) -> bool:
+    name = Path(program.replace("\\", "/")).name.lower().removesuffix(".exe")
+    return name.startswith("python") or name == "py"
+
+
+def _shebang(path: str) -> list[str]:
+    """The interpreter a script's first line names (``#!/usr/bin/env python3`` resolved along the PATH), or []."""
+    try:
+        with open(path, "rb") as f:
+            line = f.readline(512)
+    except OSError:
+        return []
+    if not line.startswith(b"#!"):
+        return []
+    words = line[2:].decode("utf-8", errors="replace").split()
+    if words and Path(words[0]).name == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]  # env -S, env VAR=value
+        found = shutil.which(words[0], path=jobs.job_env(base=childenv.for_script()).get("PATH")) if words else None
+        words = [found] if found else []
+    return words[:1] if words and Path(words[0]).is_absolute() else []
+
+
+#: How much of the end of a Windows ``.exe`` to read for a console-script launcher's ``#!`` line: pip's launcher (distlib's)
+#: puts it right before the zip that holds the entry point's ``__main__.py``, a few hundred bytes in all.
+_LAUNCHER_TAIL = 64 * 1024
+_LAUNCHER_SHEBANG = re.compile(rb"#!([^\r\n]{1,1024})\r?\n(?=PK\x03\x04)")
+
+
+def _windows_launcher(program: str) -> tuple[list[str], list[Path]]:
+    """The Python behind a Windows console-script launcher (``snakemake.exe``) and the files of it the program reads, or
+    ([], []), found without running anything: the ``#!`` line pip and pipx (distlib) write into the launcher before its zip,
+    or the ``<name>-script.py`` conda puts beside it, or else the ``python.exe`` of the environment whose ``Scripts`` folder
+    it is in (a virtual environment's, uv's included, or a per-machine install's). uv's own launchers outside an environment
+    (``uv tool``'s in ``~/.local/bin``) record their Python differently and aren't recognized."""
+    path = Path(program)
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - _LAUNCHER_TAIL))
+            tail = f.read(_LAUNCHER_TAIL)
+    except OSError:
+        return [], []
+    shebangs = _LAUNCHER_SHEBANG.findall(tail)
+    if shebangs:
+        line = shebangs[-1].decode("utf-8", errors="replace").strip()
+        exe = line[1:line.index('"', 1)] if line.startswith('"') and '"' in line[1:] else line.split()[0] if line.split() else ""
+        if (PureWindowsPath(exe).is_absolute() or Path(exe).is_absolute()) and _is_python(exe):
+            return [exe], []
+        return [], []  # a launcher for a program Python doesn't run, or a relative interpreter: nothing known
+    script = path.with_name(path.stem + "-script.py")  # conda's: the launcher runs the script beside it
+    if script.is_file() and (interpreter := _shebang(str(script))) and _is_python(interpreter[0]):
+        return interpreter, [script]
+    if path.parent.name.lower() == "scripts":
+        for candidate in (path.parent / "python.exe", path.parent.parent / "python.exe"):
+            if candidate.is_file():
+                return [str(candidate)], []
+    return [], []
+
+
+def python_program(argv: list[str]) -> tuple[list[str], list[Path]] | None:
+    """For a program Python runs: the interpreter's command line and the script files outside the package it starts, which an
+    OS sandbox must make readable. That is Python itself (``python3 /abs/tool.py``), a script whose first line names Python,
+    as pip, pipx, uv and conda install Snakemake, or on Windows the ``.exe`` launcher they install instead (see
+    ``_windows_launcher``). None for any other program. Nothing is run to find out."""
+    if not argv:
+        return None
+    if _is_python(argv[0]):
+        interpreter = argv[:2] if len(argv) > 1 and argv[1] == "-3" else argv[:1]
+        rest = argv[len(interpreter):]
+        script = [Path(rest[0])] if rest and Path(rest[0]).is_absolute() and Path(rest[0]).is_file() else []
+        return interpreter, script
+    program = shutil.which(argv[0]) or (argv[0] if Path(argv[0]).is_file() else None)
+    if program is None:
+        return None
+    extra: list[Path] = []
+    if program.lower().endswith(".exe"):
+        interpreter, extra = _windows_launcher(program)
+        if not interpreter:
+            interpreter = _shebang(program)
+    else:
+        interpreter = _shebang(program)
+    if not interpreter or not _is_python(interpreter[0]):
+        return None
+    return interpreter, list(dict.fromkeys([Path(program), Path(program).resolve(), *extra]))
 
 
 def _store_stub(path: str) -> bool:
@@ -1278,7 +1365,7 @@ def check_results(pkg: Package, targets: list[Target]) -> tuple[list[str], list[
 def load_plan(pkg: Package) -> AnalysisPlan | None:
     """The frozen plan, or None if it is missing or invalid: it only adds step warnings."""
     try:
-        return AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+        return versions.read("analysis-plan", pkg.read_json("analysis_plan.json"))
     except (OSError, ValueError):
         return None
 

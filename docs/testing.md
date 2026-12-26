@@ -48,9 +48,9 @@ uv run --project backend python backend/tests/scenario.py --live --llm codex --a
 
 ## Environment caveats to note
 
-- CI's backend job has no R, so tests that need it are skipped there. Skip a new one the same way (`shutil.which("Rscript")`), test what you can without R, and run the R tests locally when you change R code.
+- CI's backend job has no R and no real Snakemake, so tests that need R are skipped there. Skip a new one the same way (`shutil.which("Rscript")`), test what you can without R, and run the R tests locally when you change R code.
 - After a stored package file's schema version goes up, packages kept from earlier `npm run test:scenario` runs can't be changed any more, or don't open. Run it again, also after rebasing onto such a change.
-- The backend suite includes `test_scenario.py`. Its mutation check calls `python3 analysis.py`, so both the full suite and `npm run test:scenario` need `python3` on PATH. On Windows, a `py` launcher alone is insufficient.
+- Offline checks run Snakefiles with `backend/tests/fake_snakemake.py`, a stand-in for Snakemake that needs only the Python standard library: `conftest.py` and `scenario.py` make `snakemake` that script, and the desktop checks install it as a `snakemake` command (`desktop/test/snakemake.mjs`). It covers what the template and the tests write, not all of Snakemake: run the real one when you change the Snakemake template. Reading the steps' wiring for the provenance graph (`code_dag.py`, `test_code_dag.py`) only scans `_targets.R` and `Snakefile` text, so it needs neither R nor Snakemake.
 - `desktop/test/docling-version.mjs` skips on Windows (its fake `docling` binaries are POSIX shell scripts).
 - Descendant-process cancellation in `npm run test:providers` is checked on POSIX and skipped elsewhere.
 - Some changes (native packaging, installers, OS-specific subprocess/sandbox behavior, live CLI providers) can only be verified on the target OS or real environment — state this explicitly rather than assuming it passed.

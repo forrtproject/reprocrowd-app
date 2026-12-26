@@ -115,10 +115,10 @@ def test_an_agent_that_writes_into_inputs_changes_nothing(client, pkg, monkeypat
     package = _package(client, pkg)
     root = package.root.resolve()
     unconfined(monkeypatch)
-    _agent(monkeypatch, "from pathlib import Path\nPath('inputs/data.csv').write_text('tampered')\nPath('analysis.R').write_text('new code')\n")
+    _agent(monkeypatch, "from pathlib import Path\nPath('inputs/data.csv').write_text('tampered')\nPath('_targets.R').write_text('new code')\n")
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert job["status"] == "failed" and "inputs/data.csv" in job["error"]
-    assert (root / "inputs/data.csv").read_text() != "tampered" and (root / "analysis.R").read_text() != "new code"
+    assert (root / "inputs/data.csv").read_text() != "tampered" and (root / "_targets.R").read_text() != "new code"
     assert staged_dirs() == []
 
 
@@ -126,14 +126,14 @@ def test_a_cancelled_staged_job_copies_nothing_and_cleans_up(client, pkg, monkey
     package = _package(client, pkg)
     root = package.root.resolve()
     unconfined(monkeypatch)
-    _agent(monkeypatch, "import time\nfrom pathlib import Path\nPath('analysis.R').write_text('half done')\nPath('started').write_text('1')\ntime.sleep(60)\n")
+    _agent(monkeypatch, "import time\nfrom pathlib import Path\nPath('_targets.R').write_text('half done')\nPath('started').write_text('1')\ntime.sleep(60)\n")
     jid = client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"]
     end = time.monotonic() + 30
     while not any((d / "started").exists() for d in staged_dirs()) and time.monotonic() < end:
         time.sleep(0.1)
     assert client.delete(f"/v1/packages/{pkg}/jobs/{jid}").status_code == 202
     job = wait(client, pkg, jid)
-    assert job["status"] == "cancelled" and (root / "analysis.R").read_text() != "half done"
+    assert job["status"] == "cancelled" and (root / "_targets.R").read_text() != "half done"
     assert staged_dirs() == []
 
 

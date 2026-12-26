@@ -88,10 +88,10 @@ def test_multi_analysis_action_linking_uses_llm_with_deterministic_fallback(ws, 
 
     # Fake an actions extraction with TWO valid analysis actions, including a guessed invalid target ID "T999".
     from reprocrowd.schemas.common import LlmCall, now
-    from reprocrowd.schemas.curation import ActionLlmItem
+    from reprocrowd.schemas.curation import ActionFlatLlmItem
 
-    a1 = ActionLlmItem(key="A1", kind="analysis", summary="Compute Mean A from data", refs=["sec3.p1.s1"], produces=["T999"])
-    a2 = ActionLlmItem(key="A2", kind="analysis", summary="Compute group means table and A minus B", refs=["sec3.p1.s2"], produces=[])
+    a1 = ActionFlatLlmItem(kind="analysis", summary="Compute Mean A from data", refs=["sec3.p1.s1"], produces=["T999"])
+    a2 = ActionFlatLlmItem(kind="analysis", summary="Compute group means table and A minus B", refs=["sec3.p1.s2"], produces=[])
     dummy_call = LlmCall(id="actions-1", task="actions", profile="fake", argv=["fake"], model="m", effort="low",
                          recipe=recipes.default("actions").use(), prompt="p", output="{}", started_at=now(), duration_ms=1, exit_code=0)
     raw_res = extract.Extracted(
@@ -193,7 +193,7 @@ def test_main_claims_are_searched_beside_the_next_steps_and_saved_after_the_firs
     assert state["status"] == "completed", state
     assert seen == {"claims before the agent": False, "runs before the claims are kept": ["succeeded"]}
     changed = next(j.result.changed_files for j in jobs.list_jobs(Package("pkg", root)) if j.type == "codegen")
-    assert "analysis.py" in changed and not any(f.startswith("llm-calls/") for f in changed), "the search was taken for the agent's work"
+    assert "Snakefile" in changed and not any(f.startswith("llm-calls/") for f in changed), "the search was taken for the agent's work"
     assert client.get(url + "/main-claims").json()["claims"] and '<section id="main-claims"' in (root / "report.html").read_text(encoding="utf-8")
 
 

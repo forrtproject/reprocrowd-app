@@ -50,25 +50,25 @@ def test_stdio_round_trip(tmp_path):
 
 
 def test_edit_master_is_opt_in_and_confined(tmp_path):
-    def write(path, master="analysis.R"):
+    def write(path, master="_targets.R"):
         args = {"name": "write_script", "arguments": {"path": path, "content": "print(1)\n"}}
         return handle(tmp_path, {"method": "tools/call", "id": 1, "params": args}, master)["result"].get("isError", False)
 
     for path in ("original_code.json", "repairs.json", "ports/model.py", "ports/model.R", "ports/helper.r", "ports/script.PY", "ports/mixed.Py"):
         assert not write(path, "original_code.json")
-    for path in ("inputs/source.py", "outputs/results.json", "ports/../source.py", "analysis.R", "ports/model.exe"):
+    for path in ("inputs/source.py", "outputs/results.json", "ports/../source.py", "_targets.R", "ports/model.exe"):
         assert write(path, "original_code.json")
-    assert write("analysis.R", "")
-    assert not write("analysis.R") and not write("install.R")
-    for name in ("analysis.R", "install.R"):
+    assert write("_targets.R", "") and write("Snakefile", "analysis.R")  # no master, or not a workflow's
+    assert not write("_targets.R") and not write("install.R")
+    for name in ("_targets.R", "install.R"):
         assert (tmp_path / name).read_text() == "print(1)\n"
-    for path in ("analysis.py", "../analysis.R", "inputs/analysis.R", ".git/config", "outputs/results.json"):
+    for path in ("Snakefile", "requirements.txt", "../_targets.R", "inputs/_targets.R", ".git/config", "outputs/results.json"):
         assert write(path)
     outside = tmp_path / "other"
     outside.write_text("original")
-    (tmp_path / "analysis.R").unlink()
-    (tmp_path / "analysis.R").symlink_to(outside)
-    assert write("analysis.R") and outside.read_text() == "original"
+    (tmp_path / "_targets.R").unlink()
+    (tmp_path / "_targets.R").symlink_to(outside)
+    assert write("_targets.R") and outside.read_text() == "original"
 
 
 def test_pdf_reader_refuses_oversized_inputs(tmp_path):
@@ -82,47 +82,47 @@ def test_pdf_reader_refuses_oversized_inputs(tmp_path):
         read(pdf, 1, 1)
 
 def test_patch_script_edits_in_place_and_enforces_scope(tmp_path):
-    tools = handle(tmp_path, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, "analysis.py")["result"]["tools"]
+    tools = handle(tmp_path, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, "Snakefile")["result"]["tools"]
     assert {"write_script", "patch_script"} <= {t["name"] for t in tools}
 
-    def patch(path, old_text, new_text, master="analysis.py"):
+    def patch(path, old_text, new_text, master="Snakefile"):
         args = {"name": "patch_script", "arguments": {"path": path, "old_text": old_text, "new_text": new_text}}
         r = handle(tmp_path, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": args}, master)["result"]
         return r["content"][0]["text"], r.get("isError", False)
 
     # Missing file is refused
-    text, err = patch("analysis.py", "a", "b")
+    text, err = patch("Snakefile", "a", "b")
     assert err and "does not exist" in text
 
-    (tmp_path / "analysis.py").write_text("x = 1\ny = 2\nz = 1\n", encoding="utf-8")
+    (tmp_path / "Snakefile").write_text("x = 1\ny = 2\nz = 1\n", encoding="utf-8")
     (tmp_path / "requirements.txt").write_text("numpy\n", encoding="utf-8")
     # Exact single match succeeds
-    text, err = patch("analysis.py", "y = 2", "y = 42")
-    assert not err and text == "Patched analysis.py"
-    assert (tmp_path / "analysis.py").read_text(encoding="utf-8") == "x = 1\ny = 42\nz = 1\n"
+    text, err = patch("Snakefile", "y = 2", "y = 42")
+    assert not err and text == "Patched Snakefile"
+    assert (tmp_path / "Snakefile").read_text(encoding="utf-8") == "x = 1\ny = 42\nz = 1\n"
     # Dependency file is editable too
     text, err = patch("requirements.txt", "numpy", "numpy\npandas")
     assert not err and (tmp_path / "requirements.txt").read_text(encoding="utf-8") == "numpy\npandas\n"
     # Missing snippet and ambiguous multi-match are refused without modifying the file
-    text, err = patch("analysis.py", "missing", "nope")
+    text, err = patch("Snakefile", "missing", "nope")
     assert err and "not found" in text
-    text, err = patch("analysis.py", "= 1", "= 9")
+    text, err = patch("Snakefile", "= 1", "= 9")
     assert err and "matched 2 places" in text
-    assert (tmp_path / "analysis.py").read_text(encoding="utf-8") == "x = 1\ny = 42\nz = 1\n"
+    assert (tmp_path / "Snakefile").read_text(encoding="utf-8") == "x = 1\ny = 42\nz = 1\n"
     # Path outside scope is refused
     (tmp_path / "inputs").mkdir()
     (tmp_path / "inputs" / "data.csv").write_text("a,b\n1,2\n", encoding="utf-8")
     text, err = patch("inputs/data.csv", "1,2", "3,4")
     assert err and "editable" in text
     # Disabled when master is empty
-    text, err = patch("analysis.py", "y = 42", "y = 0", master="")
+    text, err = patch("Snakefile", "y = 42", "y = 0", master="")
     assert err
     # Symlink refusal
     outside = tmp_path / "outside.py"
     outside.write_text("secret = 1\n", encoding="utf-8")
-    (tmp_path / "analysis.py").unlink()
-    (tmp_path / "analysis.py").symlink_to(outside)
-    text, err = patch("analysis.py", "secret = 1", "secret = 2")
+    (tmp_path / "Snakefile").unlink()
+    (tmp_path / "Snakefile").symlink_to(outside)
+    text, err = patch("Snakefile", "secret = 1", "secret = 2")
     assert err and outside.read_text(encoding="utf-8") == "secret = 1\n"
 
 

@@ -378,6 +378,85 @@ def _has_explicit_non_none_seed(node: ast.Call, kw_names: tuple[str, ...]) -> bo
     return False
 
 
+# A Snakefile is Python with Snakemake's own statements: rules and their directives, and a few top-level keywords.
+# Blocks that may carry a name (rule NAME:, module NAME:, subworkflow NAME:, storage NAME:), and use rule statements,
+# which are one line (use rule * from other) or open a block (use rule a from other as b with:). No Python line starts so.
+_SMK_RULE = re.compile(r"^(?:(?:rule|checkpoint|module|subworkflow|storage)\b[^:]*:\s*(#.*)?$|use\s+rule\b)")
+_SMK_KEYWORD = re.compile(r"^(\w+)\s*:")
+_SMK_SKIPPED = frozenset({"localrules", "ruleorder", "wildcard_constraints", "envvars", "configfile", "container",
+                          "containerized", "singularity", "conda", "report", "include", "workdir", "module", "subworkflow",
+                          "pathvars", "storage", "resource_scopes", "inputflags", "outputflags", "pepfile", "pepschema",
+                          "scattergather"})
+_SMK_CODE = frozenset({"onstart", "onsuccess", "onerror"})  # top-level keywords followed by Python, as run: is
+_SMK_DIRECTIVE = re.compile(r"^(\s+)(\w+)\s*:")
+
+
+def is_snakefile(rel: str) -> bool:
+    return Path(rel).name == "Snakefile" or Path(rel).suffix.lower() == ".smk"
+
+
+def snakefile_python(text: str) -> str:
+    """The Python of a Snakefile, line for line, for ``ast``: the code outside rules, and each ``run:`` block (and
+    ``onsuccess:`` and the like) as an ``if True:`` block. A rule, or a keyword with a value, may sit at any indentation (in an
+    ``if`` or a loop): with a block its header becomes ``if True:`` and its first directive ``pass``, on one line it becomes
+    ``pass``, so the Python block around it stays valid. Its other directives become blank lines, so a finding's line number
+    is the Snakefile's."""
+    lines = text.splitlines()
+    out: list[str] = []
+    state = "top"  # top | skip (a rule's directives, a keyword's value) | code (in a run: block, below run_indent)
+    base = 0  # the indentation of the rule or keyword whose block this is
+    level: int | None = None  # the indentation of its directives, once one is seen
+    run_indent = 0
+
+    def significant(line: str) -> bool:
+        stripped = line.strip()
+        return bool(stripped) and not stripped.startswith("#")
+
+    def indent_of(line: str) -> int:
+        return len(line) - len(line.lstrip())
+
+    def has_block(i: int) -> bool:
+        nxt = next((x for x in lines[i + 1:] if significant(x)), None)
+        return nxt is not None and indent_of(nxt) > indent_of(lines[i])
+
+    for i, line in enumerate(lines):
+        indent = indent_of(line)
+        lead = line[:indent]
+        if state != "top" and significant(line) and indent <= base:
+            state = "top"
+        if state == "top":
+            head = line[indent:]
+            keyword = _SMK_KEYWORD.match(head)
+            if _SMK_RULE.match(head) or (keyword and keyword.group(1) in _SMK_SKIPPED):
+                if has_block(i):
+                    state, base, level = "skip", indent, None
+                    out.append(lead + "if True:")
+                else:
+                    out.append(lead + "pass")
+            elif keyword and keyword.group(1) in _SMK_CODE:
+                state, base, run_indent = "code", indent, indent
+                out.append(lead + "if True:")
+            else:
+                out.append(line)
+            continue
+        if state == "code":
+            if not significant(line) or indent > run_indent:
+                out.append(line)
+                continue
+            state = "skip"
+        if not significant(line) or (level is not None and indent != level):  # a directive's value on its own lines
+            out.append("")
+            continue
+        first, level = level is None, indent
+        directive = _SMK_DIRECTIVE.match(line)
+        if directive and directive.group(2) == "run":
+            state, run_indent = "code", indent
+            out.append(lead + "if True:")
+        else:
+            out.append(lead + "pass" if first else "")
+    return "\n".join(out) + "\n"
+
+
 def _check_python_file(rel: str, text: str, pkg_root: Path, non_utf8_inputs: list[str],
                        py_imports: set[str], findings: list[CodeFinding], *, tree: ast.AST | None = None) -> None:
     if tree is None:
@@ -758,7 +837,8 @@ def check_package(pkg: Package) -> CodeCheckReport:
         if not p.is_file():
             continue
         suffix = p.suffix.lower()
-        if suffix not in {".py", ".r"}:
+        snake = is_snakefile(r.path)
+        if suffix not in {".py", ".r"} and not snake:
             continue
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -767,7 +847,9 @@ def check_package(pkg: Package) -> CodeCheckReport:
         checked.append(r.path)
         if r.reprocrowd.kind == "script" and TODO_RE.search(text):
             has_pending_todos = True
-        if suffix == ".py":
+        if snake:
+            _check_python_file(r.path, snakefile_python(text), root, non_utf8, py_imports, findings)
+        elif suffix == ".py":
             _check_python_file(r.path, text, root, non_utf8, py_imports, findings)
         elif suffix == ".r":
             _check_r_file(r.path, text, root, non_utf8, r_libs, findings)

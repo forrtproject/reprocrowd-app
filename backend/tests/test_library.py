@@ -59,8 +59,12 @@ def test_a_reproduction_from_paper_to_report(ws, tmp_path):
     assert pkg.document(extraction.name).sections
     assert pkg.extract_targets(extraction.name).entries and pkg.extract_actions(extraction.name).entries
     assert [t.id for t in pkg.targets()] and [a.id for a in pkg.actions()]
-    script = pkg.write_script("python")
-    assert pkg.path / "analysis.py" in script and all(f.is_file() for f in script)
+    for removed in ("", "python", "r"):  # only None picks the default
+        with pytest.raises(ApiError) as refused:
+            pkg.write_script(removed)
+        assert refused.value.code == "unknown_template"
+    script = pkg.write_script()  # omitted template picks the default (snakemake in tests)
+    assert pkg.path / "Snakefile" in script and all(f.is_file() for f in script)
 
     coding = pkg.generate_code()
     assert isinstance(coding, JobHandle) and coding.wait(60).status == "succeeded"
@@ -138,7 +142,7 @@ def test_a_package_of_a_newer_version_is_left_alone(ws, tmp_path):
     manifest.write_text(json.dumps(raw), encoding="utf-8")
     before = manifest.read_bytes()
     assert pkg.version().access == "newer"
-    for use in (pkg.manifest, pkg.targets, lambda: pkg.write_script("python"), pkg.run, pkg.automate):
+    for use in (pkg.manifest, pkg.targets, lambda: pkg.write_script("snakemake"), pkg.run, pkg.automate):
         with pytest.raises(ApiError) as e:
             use()
         assert e.value.code == "package_version_newer"
@@ -151,7 +155,7 @@ def test_waiting_and_cancelling(ws, tmp_path):
         update={"argv": [sys.executable, str(HERE / "fake_agent.py"), "slow", *MODEL, "--tools", "{tools}"]})
     pkg = ready(Workspace(cfg), tmp_path / "pkg")
     pkg.extract_targets("ex-scenario-jats"), pkg.extract_actions("ex-scenario-jats")
-    pkg.write_script("python")
+    pkg.write_script("snakemake")
     job = pkg.generate_code(profile="slow")
     said = next(e for e in job.events() if e.text == "I will implement the steps.")  # while the job runs
     assert next(job.events(after=said.seq)).seq == said.seq + 1

@@ -2,9 +2,9 @@
 
 This Track B example recreates 44 numerical results from Röseler and colleagues’ replication of Geers and Lassiter (2003). A fresh Codex context (GPT-6.3 Astra) used the revised manuscript, questionnaire, variable definitions, raw responses and target names. It saw the published values in the paper. The project contains no original analysis scripts, prepared datasets or earlier results as inputs.
 
-Run `Rscript analysis.R` from this folder with R, effectsize and jsonlite installed. We tested R 4.6.1 and effectsize 1.0.3. Results are in `outputs/results.json`. The report compares all 44 at printed precision. The identifiers retain their original numbers so that the selection is traceable.
+Run `Rscript -e 'targets::tar_make()'` from this folder with R, targets, effectsize and jsonlite installed. We tested R 4.6.1, targets 1.12.0 and effectsize 1.0.3. Results are in `outputs/results.json`. The report compares all 44 at printed precision. The identifiers retain their original numbers so that the selection is traceable.
 
-The recorded run is an informed revision. The first version of `analysis.R` read the target names from `analysis_plan.json`, which the app hides from every analysis run, so it could not be run again. The script now lists them itself. No analysis decision changed and the estimates are the same. The comparison with the paper had already been shown, so the report counts this run as a revision and the first attempt as not recorded.
+The recorded run is an informed revision. The analysis was first written as one script, `analysis.R`. Its first version read the target names from `analysis_plan.json`, which the app hides from every analysis run, so it could not be run again, and a later version listed them itself. The analysis plan is now a flat list of steps, and the code alone says which step uses which, so the script was moved step by step into the `_targets.R` pipeline. It also declares the raw survey export as its starting data. No analysis decision changed and the estimates are the same. The comparison with the paper had already been shown, so the report counts these runs as revisions and the first attempt as not recorded.
 
 ## Findings
 

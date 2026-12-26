@@ -9,6 +9,7 @@ import pytest
 from reprocrowd import deps, recreation, sandbox
 from reprocrowd.package import Registry
 from reprocrowd.run import classify_failure
+from fake_snakemake import snakefile
 from test_jobs import wait
 from test_run import package_with_targets
 from test_track_a_deps import Installer, python_library
@@ -27,7 +28,7 @@ def fake(monkeypatch):
 
 def scripts(client, pkg, analysis="import sklearn\nimport json\n", requirements="rcdemo==1.0\n", install_r='install.packages(c("effectsize", "jsonlite"))\n'):
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(analysis)
+    (root / "Snakefile").write_text(snakefile(analysis))
     (root / "requirements.txt").write_text(requirements)
     (root / "install.R").write_text(install_r)  # read for its names, never run
     client.post(f"/v1/packages/{pkg}:sync")
@@ -60,7 +61,7 @@ def test_the_install_job_takes_a_recreation(client, pkg, fake):
 def test_a_run_reads_the_package_library_and_records_it(client, pkg):
     root = package_with_targets(client, pkg)
     lib = python_library(Registry().get(pkg))
-    (root / "analysis.py").write_text(
+    (root / "Snakefile").write_text(snakefile(
         "import pathlib, rcdemo\n"
         "print('VALUE', rcdemo.VALUE)\n"
         "try:\n"
@@ -75,7 +76,7 @@ def test_a_run_reads_the_package_library_and_records_it(client, pkg):
         f"    os.rename({str(lib.parent.with_name('old'))!r}, {str(lib.parent)!r})  # no OS sandbox: put it back\n"
         "    print('RENAMED')\n"
         "except OSError:\n"
-        "    print('KEPT')\n")
+        "    print('KEPT')\n"))
     client.post(f"/v1/packages/{pkg}:sync")
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"])
     log = (root / job["stdout"]).read_text()

@@ -32,7 +32,7 @@ from typing import Literal
 from ..errors import ApiError
 from ..schemas import json_schema
 from ..schemas.common import RecipeUse
-from .adapters import Adapter, compact_actions, compact_nested_targets, compact_targets, flat_actions, flat_targets, main_claims, nested_targets, passage_selection, same_results, step_settings
+from .adapters import Adapter, compact_actions, compact_nested_targets, compact_targets, flat_actions, flat_compact_actions, flat_targets, main_claims, nested_targets, passage_selection, same_results, step_settings
 
 Task = Literal["targets", "actions", "passages", "same-results", "main-claims", "step-settings"]
 
@@ -130,9 +130,14 @@ _ALL = (
         "Plans how to rebuild the analysis from the least processed data available, including exclusions, joins and "
         "scoring. The model sees table captions and skips grids of numeric cells.",
         _prompt("actions-compact"), "action-llm-output", compact_actions.convert, derived_from="actions/foggy-linen-hare"),
+    Recipe("actions", "snowy-lilac-cove",
+        "Plans how to rebuild the analysis from the least processed data available, as steps linked to their passages, "
+        "input files and results, leaving their order to the analysis code. The model sees table captions and skips grids of numeric cells.",
+        _prompt("actions-flat-compact"), "action-flat-llm-output", flat_compact_actions.convert,
+           derived_from="actions/starry-copper-plover"),
 )
 RECIPES: dict[str, Recipe] = {r.name: r for r in _ALL}
-DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/starry-copper-plover",
+DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/snowy-lilac-cove",
                               "passages": "passages/inland-amber-ember", "same-results": "same-results/autumn-linen-cavern",
                               "main-claims": "main-claims/wooded-velvet-meadow",
                               "step-settings": "step-settings/inland-jade-dune"}

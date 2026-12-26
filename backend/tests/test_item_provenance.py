@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 
 from reprocrowd import __version__
+from fake_snakemake import snakefile
 from test_jobs import wait
 from test_run import FIXTURES
 
@@ -25,7 +26,7 @@ def curated_package(client, pkg) -> tuple[Path, dict]:
     assert client.patch(f"{P}/targets/{second[0]}", json={"disabled": True}).status_code == 200  # left out: not frozen, so no origin
     produced = [first[0], first[1], manual]
     assert client.post(P + "/actions", json={"kind": "analysis", "summary": "by hand", "refs": REF, "produces": produced}).status_code == 201
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 201
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 201
     ids = {"first": first, "second": second, "manual": manual, "runs": runs}
     return Path(client.get(P).json()["path"]), ids
 
@@ -61,7 +62,7 @@ def test_the_shareable_zip_carries_origins_but_no_prompt(client, pkg):
     targets = [o["id"] for o in json.loads((root / "results_schema.json").read_text())["origins"]]
     types = {r["id"]: r["type"] for r in json.loads((root / "results_schema.json").read_text())["results"]}
     out = [{"id": t, "table": [["A", 2.31]]} if types[t] == "table" else {"id": t, "value": 2.31} for t in targets if types[t] != "figure"]
-    (root / "analysis.py").write_text(f"import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({{'results': {out!r}}}, open('outputs/results.json', 'w'))\n")
+    (root / "Snakefile").write_text(snakefile(f"import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({{'results': {out!r}}}, open('outputs/results.json', 'w'))\n"))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     archived = client.put(P + "/archive")

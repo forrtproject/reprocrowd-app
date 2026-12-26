@@ -25,7 +25,7 @@ from .automation import AutomationState
 from .history import HistoryEvent
 from .package_provenance import ExportedEditProvenance, PackageProvenance
 from .common import LlmCallRecord
-from .curation import ActionLlmOutput, ActionsFile, PassageSelectionLlmOutput, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
+from .curation import ActionFlatLlmOutput, ActionLlmOutput, ActionsFile, PassageSelectionLlmOutput, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
 from .extraction_package import ExtractionPackageMeta, UpstreamExtraction
@@ -92,6 +92,7 @@ SCHEMAS: dict[str, Schema] = {
     "target-nested-compact-llm-output": Schema(TargetNestedCompactLlmOutput, "output of the nested target-extraction prompt that leaves table rows out", "prompt", "1"),
     "passage-selection-llm-output": Schema(PassageSelectionLlmOutput, "output of the prompt that selects what each extraction reads", "prompt", "1"),
     "action-llm-output": Schema(ActionLlmOutput, "output of the action-extraction prompt", "prompt", "1"),
+    "action-flat-llm-output": Schema(ActionFlatLlmOutput, "output of the flat action-extraction prompt", "prompt", "1"),
     "results-schema": Schema(ResultsSchema, "results_schema.json"),
     "analysis-plan": Schema(AnalysisPlan, "analysis_plan.json"),
     "extraction-package": Schema(ExtractionPackageMeta, "extraction-package.json (metadata in a standalone extraction archive)"),

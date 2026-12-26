@@ -2,6 +2,7 @@
 from reprocrowd import blinding, curation, discovery, original_code_agent, original_code_run, scripts
 from reprocrowd.extractions import Scope
 from reprocrowd.package import Registry
+from fake_snakemake import snakefile
 from test_api import add_fulltexts
 from test_automation import post, settle
 from test_computational_revisions import automate
@@ -43,18 +44,18 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path):
     assert client.post(url + "/targets", json=target("6", description="Red score", note="Synthetic score")).status_code == 201
     actions = curation.Curation(package, "actions")
     prompt = actions.render_prompt("ex-paper-tei", Scope(), instructions="", prompt=None)
-    assert "least processed" in prompt and "preceding transform" in prompt and "raw observations" in prompt
+    assert "least processed" in prompt and "what a transform action builds" in prompt and "raw observations" in prompt
     assert "red,9" not in prompt
     if both:
         assert prompt.index("Raw observations") < prompt.index("Processed scores")
     assert client.post(url + "/actions/runs", json={"extraction": "ex-paper-tei"}).status_code == 201
-    assert client.put(url + "/script", json={"template": "python"}).status_code == 201
+    assert client.put(url + "/script", json={"template": "snakemake"}).status_code == 201
     source = "inputs/b.csv" if both else "inputs/a.csv"
     steps = blinding.BlindView(package).blind_plan()["steps"]
     assert steps[0]["inputs"] == [source]
     transform, analysis = steps[-3:-1]
-    assert transform["inputs"] == [source] and transform["depends_on"] == ["L01"]
-    assert not analysis["inputs"] and analysis["depends_on"] == ["A01"]
+    assert transform["inputs"] == [source] and not analysis["inputs"]
+    assert not any("depends_on" in s for s in steps)  # which step uses which is the workflow code's
     if both:
         assert "least processed" in steps[0]["summary"]
         assert steps[1]["inputs"] == ["inputs/a.csv"] and "Also supplied" in steps[1]["summary"]
@@ -64,14 +65,14 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path):
     assert "none of the file's values enter the calculation" in editor and "Declare any processed file" in editor
     assert "Do not compare the two datasets" in editor and "Do not run the analysis" in editor
     declaration = "raw | inputs/b.csv\n# DATA_SOURCE: unused | inputs/a.csv" if both else "processed | inputs/a.csv | raw_unavailable"
-    package.path("analysis.py").write_text(f"""# DATA_SOURCE: {declaration}
+    package.path("Snakefile").write_text(snakefile(f"""# DATA_SOURCE: {declaration}
 import csv, json
 from pathlib import Path
 rows = csv.DictReader(open("{source}"))
 x = next(int(r["x"]) for r in rows if r.get("code") == "1" or r.get("label") == "red")
 Path("outputs").mkdir(exist_ok=True)
 Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001", "value": x}}]}}))
-""")
+"""))
     assert run_job(client, package, url)["status"] == "succeeded"
     assert package.read_json("outputs/results.json")["results"][0]["value"] == (6 if both else 9)
     report(client, url)
@@ -79,8 +80,8 @@ Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001",
     assert ("Starts from the raw data." if both else "The raw observations were unavailable.") in html
     if both:
         # A missing or contradicted declaration cannot establish a raw-only start.
-        script = package.path("analysis.py")
-        mixed = script.read_text().replace('Path("outputs").mkdir', 'x += int(next(csv.DictReader(open("inputs/a.csv")))["x"])\nPath("outputs").mkdir')
+        script = package.path("Snakefile")
+        mixed = script.read_text().replace('Path("outputs").mkdir', 'x += int(next(csv.DictReader(open("inputs/a.csv")))["x"])\n        Path("outputs").mkdir')
         for code in (mixed.replace("# DATA_SOURCE: unused | inputs/a.csv", ""), mixed):
             script.write_text(code)
             assert run_job(client, package, url)["status"] == "succeeded"
@@ -101,18 +102,19 @@ def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
                   "note": "Scoring", "inputs": [f"in-{name}"]}
         assert client.post(url + "/actions", json=action).status_code == 201
     steps = scripts.resolve_plan(package).steps
-    assert [s.depends_on for s in steps if s.kind == "transform"] == [["L01"], ["L02"]]
+    assert [(s.id, s.inputs) for s in steps if s.kind != "results"] == [
+        ("L01", ["inputs/left.csv"]), ("L02", ["inputs/right.csv"]), ("A01", ["inputs/left.csv"]), ("A02", ["inputs/right.csv"])]
     assert client.patch(url + "/actions/A01", json={"inputs": []}).status_code == 200
     first, other, unnamed = scripts.resolve_plan(package).steps[:3]
     assert first.inputs == ["inputs/right.csv"] and other.inputs == ["inputs/left.csv"]
-    assert unnamed.depends_on == [first.id]
+    assert unnamed.id == "A01" and not unnamed.inputs
     assert "least processed" in other.summary
     assert client.patch(url + "/actions/A02", json={"inputs": []}).status_code == 200
     steps = scripts.resolve_plan(package).steps
     loads = [s for s in steps if s.kind == "load"]
     assert len(loads) == 1 and "least processed" in loads[0].summary
     assert loads[0].inputs == ["inputs/left.csv", "inputs/right.csv"]
-    assert steps[1].depends_on == [loads[0].id]
+    assert [s.id for s in steps] == [loads[0].id, "A01", "A02", "OUT"]
 
 
 def test_preparation_supersedes_shipped_file_in_both_repeats(confined, pkg_a, tmp_path):
@@ -278,3 +280,40 @@ def test_ambiguous_path_bindings_leave_supplied_data_available(client, pkg_a, tm
     spec = pkg_a.read_json("original_code.json")
     assert not spec["entrypoints"][0]["depends_on"]
     assert not spec["quarantine_preexisting"]
+
+
+SHELL_SNAKEFILE = '''# DATA_SOURCE: raw | inputs/raw.csv
+# DATA_SOURCE: unused | inputs/data.csv
+rule all:
+    input: "outputs/results.json"
+
+rule l01:
+    input: "inputs/data.csv", raw="inputs/raw.csv"
+    output: "outputs/clean.csv"
+    shell: "Rscript scripts/clean.R {input} {output}"
+
+rule a01:
+    input: "outputs/clean.csv", expand("inputs/{name}.csv", name=NAMES)
+    output: "outputs/results.json"
+    script: "scripts/fit.py"
+'''
+
+
+def test_snakefile_rules_input_and_output_paths_count_as_reads_and_writes(client, pkg, tmp_path):
+    """A shell: or script: rule does its work outside the Snakefile's Python, so its literal input: paths are reads and its
+    output: paths writes (paths with wildcards name no one file). A file declared unused that a rule names in input: is
+    used, so the starting data can't be established."""
+    from reprocrowd import data_sources
+
+    package = Registry().get(pkg)
+    reads, writes = discovery.data_paths(package, "Snakefile", ".", SHELL_SNAKEFILE.encode())
+    assert reads == {"inputs/data.csv", "inputs/raw.csv", "outputs/clean.csv", "outputs/results.json"}
+    assert writes == {"outputs/clean.csv", "outputs/results.json"}
+    url = f"/v1/packages/{pkg}"
+    for name in ("data.csv", "raw.csv"):
+        (tmp_path / name).write_text(RAW)
+        assert client.post(url + "/inputs", json={"path": str(tmp_path / name)}).status_code == 201
+    package.path("Snakefile").write_text(SHELL_SNAKEFILE)
+    assert "unknown" in data_sources._declarations(package, "Snakefile")[0]
+    package.path("Snakefile").write_text(SHELL_SNAKEFILE.replace('"inputs/data.csv", raw=', "raw="))
+    assert data_sources._declarations(package, "Snakefile")[0] == {"raw"}

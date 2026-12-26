@@ -10,7 +10,14 @@ rule all:
 
 {{ m.step_header(s) | trim }}
 rule {{ s.id | lower }}:
-    input: {% set ins = s.inputs | map("tojson") | list %}{% for d in s.depends_on %}{% set _ = ins.append(out(steps_by_id[d])) %}{% endfor %}{{ ins | join(", ") if ins else "[]" }}
+{% if s.kind == "results" %}
+    # Wire the steps: this rule needs every step, so all of them run. Give each rule the outputs of the rules it uses as its
+    # input:, and replace a .done marker with the file a step writes where another uses it. Nothing else in the package
+    # says which step uses which.
+    input: [{% for d in plan.steps if d.kind != "results" %}{{ out(d) }}{{ ", " if not loop.last }}{% endfor %}]
+{% else %}
+    input: {{ s.inputs | map("tojson") | join(", ") if s.inputs else "[]" }}
+{% endif %}
     output: {{ 'touch(' ~ out(s) ~ ')' if s.kind != "results" else out(s) }}
     run:
         # {{ marker }}: implement {{ s.id }}

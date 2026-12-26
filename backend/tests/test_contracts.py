@@ -9,6 +9,7 @@ import zipfile
 import pytest
 import respx
 
+from fake_snakemake import snakefile
 from conftest import FIXTURES
 from test_api import mock_openalex, problem
 from test_jobs import wait, ready_package
@@ -56,7 +57,7 @@ def test_code_context_and_noexec(client, pkg, tmp_path):
     added = client.post(p + "/inputs", json={"path": str(code), "role": "code"})
     assert added.status_code == 201, added.text
     # Even after regenerating the plan, code paths never enter the supplied context.
-    assert client.put(p + "/script", json={"template": "r"}).status_code == 200
+    assert client.put(p + "/script", json={"template": "targets"}).status_code == 200
     body = {"type": "codegen", "allow_exec": False}
     preview = client.post(p + "/jobs:preview", json=body).json()
     assert "authors.py" not in preview["prompt"] and "reuse their logic" not in preview["prompt"]
@@ -88,14 +89,14 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
     p = f"/v1/packages/{pkg}"
     # Writes beside outputs/: a scratch file, and a change to the script itself. Both stay in the staged copy, with or without
     # the OS sandbox around it, so the package and the run's evidence look the same on every system.
-    (root / "analysis.py").write_text(SCRIPT.replace("2.3149", "2.34") + "open('Rplots.pdf','w').write('fixture')\n"
-                                      "open('analysis.py','a').write('# changed by the run\\n')\n")
-    script = (root / "analysis.py").read_bytes()
+    (root / "Snakefile").write_text(snakefile(SCRIPT.replace("2.3149", "2.34") + "open('Rplots.pdf','w').write('fixture')\n"
+                                      "open('Snakefile','a').write('# changed by the run\\n')\n"))
+    script = (root / "Snakefile").read_bytes()
     job = run(client, pkg)
     assert job["status"] == "succeeded"
     ev = client.get(p + "/evidence").json()
     assert ev["stale"] == [] and ev["added_since_run"] == [] and ev["results_match_run"]
-    assert not (root / "Rplots.pdf").exists() and (root / "analysis.py").read_bytes() == script
+    assert not (root / "Rplots.pdf").exists() and (root / "Snakefile").read_bytes() == script
     assert "Rplots.pdf" not in {r["path"] for r in client.get(p + "/manifest").json()["resources"]}
     assert ev["targets"][0]["step_evidence"] == "declared_matches_plan"
     result = client.put(p + "/report", json={"partial_units": 5})
@@ -120,8 +121,8 @@ def test_recorded_comparison_and_archived_evidence(client, pkg):
         log = (root / job["stdout"]).read_bytes()
         assert (root / "evidence/run.log").read_bytes() == log
         assert archived["log_sha256"] == "sha256:" + hashlib.sha256(log).hexdigest()
-    (root / "analysis.py").write_text(SCRIPT.replace("2.3149", "2.5"))
-    assert "analysis.py" in client.get(p + "/evidence").json()["stale"]
+    (root / "Snakefile").write_text(snakefile(SCRIPT.replace("2.3149", "2.5")))
+    assert "Snakefile" in client.get(p + "/evidence").json()["stale"]
     run(client, pkg)
     problem(client.put(p + "/archive"), 409, "report_stale")
     problem(client.post(p + "/deposits:preview", json={"creators": ME}), 409, "report_stale")
@@ -228,7 +229,7 @@ def test_cli_settings_restriction(client, pkg, monkeypatch):
 
 def test_timeout_evidence_is_process_status(client, pkg):
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text("import time; time.sleep(60)\n")
+    (root / "Snakefile").write_text(snakefile("import time; time.sleep(60)\n"))
     settings().run_timeout_s = 1
     job = run(client, pkg)
     assert job["status"] == "timeout"
@@ -332,7 +333,7 @@ def test_clients_learn_the_api_version(client, monkeypatch, capsys):
 def test_evidence_survives_bad_inputs_and_rejects_edited_logs(client, pkg):
     root = package_with_targets(client, pkg)
     p = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     job = run(client, pkg)
     assert client.get(p + "/evidence").json()["log_path"] == job["stdout"]
     # A log changed after the run is no longer offered as that run's log.

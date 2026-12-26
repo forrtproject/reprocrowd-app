@@ -153,12 +153,12 @@ export interface TargetBundle {
   /** The LLM run that created it, which may have been deleted since; null: made by hand. */
   run?: string | null;
 }
+/** One methods unit of the analysis. Actions are a flat list: which step uses which is the workflow code's. */
 export interface Action extends Referenced {
   id: string;
   kind: "transform" | "analysis";
   summary: string;
   inputs: string[];
-  depends_on: string[];
   produces: string[];
 }
 export type Item = Target | Action;

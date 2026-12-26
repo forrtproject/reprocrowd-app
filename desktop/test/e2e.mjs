@@ -12,6 +12,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { snakefile, withSnakemake } from "./snakemake.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.resolve(HERE, "..");
@@ -120,7 +121,7 @@ fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ packages
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "ELECTRON_RUN_AS_NODE"));
 // APP_EXECUTABLE: check a packaged build instead (e.g. dist/linux-unpacked/reprocrowd-app).
 const exe = process.env.APP_EXECUTABLE;
-const app = await electron.launch({ ...(exe ? { executablePath: path.resolve(exe), args: [] } : { args: [APP] }), env: { ...env, REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATE_SERVER: ZURL } });
+const app = await electron.launch({ ...(exe ? { executablePath: path.resolve(exe), args: [] } : { args: [APP] }), env: { ...withSnakemake(env, userData), REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATE_SERVER: ZURL } });
 let win = await app.firstWindow();
 const errors = [];
 const watch = (w) => {
@@ -227,11 +228,10 @@ try {
   for (const [i, t] of targets.entries()) await P("/targets", "POST", { ...t, refs: [{ extraction: jats, id: picks[i] }] });
   await P("/targets", "POST", { type: "number", description: "a result without a passage", expected: 1, unreferenced: true, note: "from the supplement", refs: [] });
   await P("/actions", "POST", { kind: "analysis", summary: "everything", refs: [{ extraction: jats, id: picks[1] }], produces: ["T001", "T002", "T003"] });
-  await P("/script", "PUT", { template: "python" });
-  fs.writeFileSync(path.join(folder, "analysis.py"), `import json, os
+  await P("/script", "PUT", { template: "snakemake" });
+  fs.writeFileSync(path.join(folder, "Snakefile"), snakefile(`import json, os
 os.makedirs("outputs", exist_ok=True)
-json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": "Yes"}, {"id": "T003", "table": [["A", 512.38]]}, {"id": "T004", "value": 1}]}, open("outputs/results.json", "w"))
-`);
+json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": "Yes"}, {"id": "T003", "table": [["A", 512.38]]}, {"id": "T004", "value": 1}]}, open("outputs/results.json", "w"))`));
   const job = (await P("/jobs", "POST", { type: "run" })).data;
   for (let i = 0; i < 120; i++) {
     const j = (await P(`/jobs/${job.id}`)).data;

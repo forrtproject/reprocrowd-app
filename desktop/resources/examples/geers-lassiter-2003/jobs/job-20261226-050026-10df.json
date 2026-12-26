@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.4",
+  "id": "job-20261226-050026-10df",
+  "type": "install_deps",
+  "status": "succeeded",
+  "argv": [],
+  "request": {
+    "r": [
+      "effectsize"
+    ],
+    "python": [],
+    "scope": "isolated",
+    "from_discovery": false
+  },
+  "created_at": "2026-12-26T03:00:26.757686Z",
+  "finished_at": "2026-12-26T03:00:35Z",
+  "duration_ms": 8821,
+  "exit_code": 0,
+  "stdout": "jobs/job-20261226-050026-10df/stdout.log",
+  "stderr": "jobs/job-20261226-050026-10df/stderr.log",
+  "events_format": "text",
+  "result": {
+    "type": "install_deps",
+    "scope": "isolated",
+    "r_lib_path": "/tmp/pr3-geers/pkg/.reprocrowd/libs/r",
+    "installed": {
+      "r": {
+        "effectsize": "1.0.3"
+      },
+      "python": {}
+    },
+    "already_installed": {
+      "r": [],
+      "python": []
+    },
+    "unavailable": [],
+    "r_github": {}
+  },
+  "owner": {
+    "pid": 1543265,
+    "host": "laptop"
+  }
+}

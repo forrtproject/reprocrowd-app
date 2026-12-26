@@ -19,10 +19,12 @@ in their last 1.0 shape: their 1.0 has no reader, so a package with such a file 
 The pre-#36 shape of ``targets.json`` and ``actions.json`` says ``1.0`` like the shape that followed it; it is recognised by its ``quote``
 field and has no reader (#266).
 
-One reader leaves something out: job records up to 1.3 named the git commits ReproCrowd made in the package
+Some readers leave something out. Job records up to 1.3 named the git commits ReproCrowd made in the package
 (``commit_before``, ``commit_after``, ``git_note``). ReproCrowd no longer keeps a git history, so the job 1.4 model has no
 such fields; the stored file keeps them. A code-generation job that ran without git (``git_note``) compared nothing, so its
-``changed_files`` is shown as unknown (null) rather than as the empty list it stored.
+``changed_files`` is shown as unknown (null) rather than as the empty list it stored. ``actions.json`` up to 1.3 and
+``analysis_plan.json`` 1.1 named the steps each action or step ran after (``depends_on``). Which step uses which is now the
+workflow code's (``_targets.R``, ``Snakefile``), so these are shown without it; the stored file keeps it.
 """
 from __future__ import annotations
 
@@ -78,6 +80,41 @@ def _read_job(*, legacy: bool) -> Reader:
     return reader
 
 
+def _without_depends_on(item: Any) -> Any:
+    return {k: v for k, v in item.items() if k != "depends_on"} if isinstance(item, dict) else item
+
+
+def _read_actions(*, legacy: bool) -> Reader:
+    """Up to 1.3, an action named the actions that ran before it (depends_on). The wiring of the steps is now the workflow code's,
+    so it is left out of what is shown; the stored file keeps it. Rejected items are the model's raw output and stay as they were."""
+    read = _read_vetting("actions", legacy=legacy)
+
+    def reader(data: Any) -> BaseModel:
+        if not isinstance(data, dict):
+            return read(data)
+        out = dict(data)
+        if isinstance(manual := data.get("manual"), list):
+            out["manual"] = [_without_depends_on(i) for i in manual]
+        if isinstance(runs := data.get("llm_runs"), list):
+            out["llm_runs"] = [{**run, "entries": [{**e, **{k: _without_depends_on(e[k]) for k in ("base", "edit") if e.get(k) is not None}}
+                                                   if isinstance(e, dict) else e for e in run["entries"]]}
+                               if isinstance(run, dict) and isinstance(run.get("entries"), list) else run for run in runs]
+        return read(out)
+    return reader
+
+
+def _read_analysis_plan_1_1(data: Any) -> BaseModel:
+    """1.1 listed the steps each step depended on (depends_on); the wiring of the steps is now the workflow code's, so it is
+    left out of what is shown. The stored file keeps it."""
+    model = SCHEMAS["analysis-plan"].model
+    if not isinstance(data, dict):
+        return model.model_validate(data, context={"stored": True})
+    steps = data.get("steps")
+    shown = {**data, "schema_version": SCHEMAS["analysis-plan"].version,
+             **({"steps": [_without_depends_on(s) for s in steps]} if isinstance(steps, list) else {})}
+    return model.model_validate(shown, context={"stored": True})
+
+
 # schema name → older version → reader that shows a file of that version as the current model, in memory only
 READERS: dict[str, dict[str, Reader]] = {
     "datapackage": {"1.0": _datapackage_1_0},
@@ -91,7 +128,9 @@ READERS: dict[str, dict[str, Reader]] = {
     "verdict": {v: RootModel[dict[str, Any]].model_validate for v in ("1.0", "2.0", "2.1")},
     "other-track": {"1": RootModel[dict[str, Any]].model_validate},
     **{name: {"1.1": _read_vetting(name, legacy=True), "1.2": _read_vetting(name, legacy=False)}
-       for name in ("llm-call", "targets", "actions")},
+       for name in ("llm-call", "targets")},
+    "actions": {v: _read_actions(legacy=v == "1.1") for v in ("1.1", "1.2", "1.3")},
+    "analysis-plan": {"1.1": _read_analysis_plan_1_1},
     "interpretation": {v: _read_vetting("interpretation", legacy=v == "1.0") for v in ("1.0", "1.1")},
     # Up to 1.3, results named the git commits ReproCrowd made in the package (commit_before, commit_after) and why it couldn't
     # (git_note). ReproCrowd no longer keeps a git history, so these are left out of what is shown.
@@ -142,7 +181,15 @@ class PackageVersion(BaseModel):
         names = names if len(worst) != 2 else " and ".join(g.path for g in worst)
         are = "are" if len(worst) > 1 else "is"
         by = f" It was last written by {self.written_by.name} {self.written_by.version}." if self.written_by else ""
-        if f.version == PRE_SENTENCE_IDS:
+        if len({g.version for g in worst}) > 1 and all(g.version not in (None, PRE_SENTENCE_IDS) for g in worst):
+            # files at different versions: each is named with its own
+            listed = [f"{g.path} (version {g.version})" for g in worst[:3]]
+            names = (" and ".join(listed) if len(listed) == 2 else ", ".join(listed)) + (f" and {len(worst) - 3} more files" if len(worst) > 3 else "")
+            currents = " and ".join(dict.fromkeys(g.current for g in worst))
+            what = {"newer": f"{names} are at versions newer than this backend reads.",
+                    "read_only": f"{names} are at older versions (this backend writes {currents}).",
+                    }.get(self.access, f"{names} are at older versions this backend can't read.")
+        elif f.version == PRE_SENTENCE_IDS:
             what = f"{names} {are} in the format of ReproCrowd 0.1.1 and earlier, from before sentence ids, which this backend can't read."
         elif f.version is None:
             what = f"{names} {'have versions' if len(worst) > 1 else 'has a version'} this backend can't read."

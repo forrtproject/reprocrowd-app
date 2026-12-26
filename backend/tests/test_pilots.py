@@ -16,6 +16,7 @@ import httpx
 import pytest
 import respx
 
+from fake_snakemake import snakefile
 from test_api import mock_openalex, problem
 from test_submit import SCRIPT
 from test_zenodo import ready_published
@@ -325,7 +326,7 @@ def body(**kw):
 def rerun(client, pkg, root, value):
     from test_jobs import wait
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT.replace("2.3149", value))
+    (root / "Snakefile").write_text(snakefile(SCRIPT.replace("2.3149", value)))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
 
 
@@ -713,7 +714,7 @@ def test_records_state_the_archived_licences_not_the_current_setting(client, pkg
     assert client.post(P + "/pilots:preview", json={}).json()["licenses"]["code"] == "MIT"
     rec = client.post(P + "/pilots", json=body()).json()
     archived = {f["path"]: f for f in json.loads(gh.blob(FORK, rec["tag"], "licenses.json"))["files"]}
-    assert json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))["licenses"]["code"] == archived["analysis.py"]["license"] == "MIT"
+    assert json.loads(gh.blob(FORK, rec["tag"], "pilot.json"))["licenses"]["code"] == archived["Snakefile"]["license"] == "MIT"
     assert "New analysis code: MIT" in gh.comments[1][0]["body"]
     assert client.put(P + "/archive").status_code == 200  # a new archive under the new setting records CC-BY-4.0
     rec2 = client.post(P + "/pilots", json=body()).json()

@@ -6,7 +6,7 @@
 2. frictionless  file integrity (bytes, sha256) and the Data Package descriptor
 3. jsonschema  every resource with a jsonSchema, against the schema copy in the package
 4. model       the same JSON files against the Pydantic models (cross-field rules JSON Schema can't express)
-5. semantic    references resolve, inputs/targets/bundles exist, no cycles, untracked files
+5. semantic    references resolve, inputs/targets/bundles exist, no bundle cycles, untracked files
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import jsonschema
 from frictionless import validate as fl_validate
 from pydantic import BaseModel, ValidationError
 
-from .curation import CURATIONS, Context, Curation, action_cycle
+from .curation import CURATIONS, Context, Curation
 from .errors import ApiError, pydantic_errors
 from .files import untracked
 from . import lint, versions
@@ -133,17 +133,14 @@ def validate_package(pkg: Package, *, code_checks: lint.CodeCheckReport | None =
     for kind in CURATIONS:
         cur = Curation(pkg, kind)
         everything = cur.effective(include_disabled=True)
-        actions = [a for a, _ in everything] if kind == "actions" else None
         bundles = cur.load().bundles if kind == "targets" else []
         for msg in bundle_errors(bundles) + [f"{b.id}: {e}" for b in bundles for e in ctx.ref_errors(b.refs)]:
             err("semantic", msg, kind)
         for item, origin in everything:
-            for msg in ctx.item_errors(cur.spec, item, actions, bundles):
+            for msg in ctx.item_errors(cur.spec, item, bundles):
                 (warn if origin.get("disabled") else err)("semantic", f"{item.id}: {msg}", kind)
         if kind == "actions":
             enabled = [a for a, o in everything if not o.get("disabled")]
-            if cycle := action_cycle(enabled):
-                err("semantic", f"dependency cycle {' → '.join(cycle)}", kind)
             enabled_targets = {t.id for t, _ in Curation(pkg, "targets").effective()}
             used_inputs = {r.name for r in m.by_kind("input") if r.reprocrowd.used}
             for a in enabled:

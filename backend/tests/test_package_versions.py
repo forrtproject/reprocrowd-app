@@ -22,6 +22,7 @@ from reprocrowd.schemas import SCHEMAS, json_schema_text
 from reprocrowd.schemas.export import FROZEN
 from reprocrowd.schemas.manifest import RelatedPackage
 from reprocrowd.writer import HEADER
+from fake_snakemake import snakefile
 from test_jobs import wait
 from test_run import SCRIPT, package_with_targets
 
@@ -349,7 +350,7 @@ def test_registered_non_regular_manifest_is_refused_without_hanging(client, pkg,
 def _finished(client, pkg) -> None:
     """A run that succeeded, ready for its report and ZIP."""
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     job = client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"]
     assert wait(client, pkg, job)["status"] == "succeeded"
 
@@ -458,9 +459,30 @@ def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss(nam
     stored = json.loads(((path / "datapackage.json") if name == "datapackage" else next(path.glob("*.json"))).read_bytes())
     Draft202012Validator(json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())).validate(stored)
     shown = versions.read(name, stored).model_dump(mode="json", exclude_none=True)
-    # The one loss: a job's result named the package's git commits up to 1.3, and ReproCrowd no longer keeps a git history.
+    # The losses: a job's result named the package's git commits up to 1.3, and ReproCrowd no longer keeps a git history; actions
+    # up to 1.3 and plan steps in 1.1 named the steps they ran after, and which step uses which is now the workflow code's.
     dropped = {".result.commit_before", ".result.commit_after", ".result.git_note"} if name == "job" else set()
-    assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version", *dropped}
+    lost = set(_lost(stored, shown))
+    if name in ("actions", "analysis-plan"):
+        wiring = {x for x in lost if x.endswith(".depends_on") and ".rejected" not in x}
+        assert wiring, f"the sample of {name} {version} names no step another one ran after"
+        lost -= wiring
+    assert lost <= {".schema_version", ".reprocrowd.version", *dropped}
+
+
+def test_a_recreation_from_before_the_flat_plan_opens_read_only_naming_each_files_version(client, pkg):
+    """actions.json up to 1.3 and analysis_plan.json 1.1 named the steps each one ran after; such a package opens read-only, shown
+    without that wiring, and the message gives each file its own version."""
+    root = package_with_targets(client, pkg)
+    assert (root / "analysis_plan.json").is_file()  # the package's plan, from its script
+    shutil.copyfile(VERSIONS / "actions-1.3" / "actions.json", root / "actions.json")
+    shutil.copyfile(VERSIONS / "analysis-plan-1.1" / "analysis_plan.json", root / "analysis_plan.json")
+    v = versions.check(root)
+    assert v.access == "read_only" and {(f.path, f.version) for f in v.files} == {("actions.json", "1.3"), ("analysis_plan.json", "1.1")}
+    assert v.message.startswith("actions.json (version 1.3) and analysis_plan.json (version 1.1) are at older versions "
+                                "(this backend writes 1.4 and 1.2).")
+    actions = client.get(f"/v1/packages/{pkg}/actions").json()
+    assert actions and not any("depends_on" in a["item"] for a in actions)
 
 
 def test_a_codegen_job_that_ran_without_git_shows_its_changed_files_as_unknown(client, pkg):
@@ -510,7 +532,7 @@ def test_the_bump_without_readers_leaves_its_old_files_unsupported(client, tmp_p
     assert v["access"] == "unsupported"
     assert {(f["path"], f["version"], f["state"]) for f in v["files"]} == {
         ("datapackage.json", "1.0", "readable"), ("targets.json", "1.0", "unsupported"), ("actions.json", "1.0", "unsupported")}
-    assert "at version 1.0, an older version this backend can't read (it reads 1.1, 1.2, 1.3)" in v["message"] and "start a new reproduction" in v["message"]
+    assert "at version 1.0, an older version this backend can't read (it reads 1.1, 1.2, 1.3, 1.4)" in v["message"] and "start a new reproduction" in v["message"]
     assert _snapshot(root) == before
 
 
@@ -590,7 +612,7 @@ def test_every_write_records_the_backend_and_the_front_end_that_asked(client, pk
 
 def test_a_job_and_the_zip_name_who_made_them(client, pkg):
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     P = f"/v1/packages/{pkg}"
     job = client.post(P + "/jobs", json={"type": "run"}, headers={HEADER: "desktop/9.9.9"}).json()["id"]
     assert wait(client, pkg, job)["status"] == "succeeded"
@@ -722,7 +744,13 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
             assert shown["coverage"].pop("omitted_citations") == 0
             assert shown["coverage"].pop("dropped") == []
             assert shown["coverage"].pop("dropped_questions") == shown["coverage"].pop("repaired_citations") == 0
-        assert shown == {k: v for k, v in data.items() if k != "schema_version"}
+        expected = {k: v for k, v in data.items() if k != "schema_version"}
+        if name == "actions":  # which step uses which is now the workflow code's: shown without depends_on
+            expected = json.loads(json.dumps(expected))
+            for item in [*expected["manual"], *(e[k] for r in expected["llm_runs"] for e in r["entries"] for k in ("base", "edit") if e.get(k))]:
+                item.pop("depends_on", None)
+            assert expected != {k: v for k, v in data.items() if k != "schema_version"}, "the sample names no step another one ran after"
+        assert shown == expected
         if legacy:
             # A newer snapshot in an old file must fail even for local-only jobs
             # and call logs that have no manifest resource to validate separately.

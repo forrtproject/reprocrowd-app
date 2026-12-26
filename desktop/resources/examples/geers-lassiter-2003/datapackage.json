@@ -86,8 +86,8 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/schema+json",
-      "bytes": 25543,
-      "hash": "sha256:803965f7d63b48636250b181b5bd4fb0b0032e43ca53224016e55d98786c1129",
+      "bytes": 25851,
+      "hash": "sha256:e2ef75b8d4c3143b9e705c3205220e829b795d6f116e1855e2ef132460dc040a",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
@@ -127,19 +127,6 @@
       "mediatype": "application/schema+json",
       "bytes": 24834,
       "hash": "sha256:dd0f380dcca29b46b4a7554ca81163b3720910c8c501e0342daffba20e9f10d7",
-      "reprocrowd": {
-        "kind": "schema",
-        "added_at": "2026-12-12T14:18:54Z"
-      }
-    },
-    {
-      "name": "schema-analysis-plan",
-      "path": "schemas/analysis-plan.schema.json",
-      "type": "json",
-      "format": "json",
-      "mediatype": "application/schema+json",
-      "bytes": 8566,
-      "hash": "sha256:c23fbeebbc734a4fc883ec17045e2cdd9a2d4de203bcc4ccaf00f500b92e5074",
       "reprocrowd": {
         "kind": "schema",
         "added_at": "2026-12-12T14:18:54Z"
@@ -424,57 +411,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 4430,
-      "hash": "sha256:6841867cd78f580fb342e95369ee80aca0282b688c649eee2df741859b902703",
+      "bytes": 4241,
+      "hash": "sha256:a3334e486cf10c61a77d5f1389fc01bc18ceb99ab82c2bc47bab00a1163e04b9",
       "jsonSchema": "schemas/actions.schema.json",
       "reprocrowd": {
         "kind": "curation",
         "added_at": "2026-12-12T14:18:54Z"
-      }
-    },
-    {
-      "name": "script-analysis.r",
-      "path": "analysis.R",
-      "type": "file",
-      "format": "r",
-      "mediatype": "text/plain",
-      "bytes": 3960,
-      "hash": "sha256:6a9258031eb539712e3adde47ad9e3c45cf8f018420fe7d62020af8ab2d2d34a",
-      "reprocrowd": {
-        "kind": "script",
-        "added_at": "2026-12-12T14:18:54Z",
-        "template": "r",
-        "generated_hash": "sha256:515d87d9cfdaab3e6710ee0d7c23f4fa3ae612787f2f6b69cb0eff5cfc7c036d"
-      }
-    },
-    {
-      "name": "script-readme.md",
-      "path": "README.md",
-      "type": "file",
-      "format": "md",
-      "mediatype": "text/plain",
-      "bytes": 3841,
-      "hash": "sha256:89c00f4d43b7aa67fb4664737f831086b72665cf16b76084b1ca1edff7e0f036",
-      "reprocrowd": {
-        "kind": "script",
-        "added_at": "2026-12-12T14:18:54Z",
-        "template": "r",
-        "generated_hash": "sha256:5605dd76445da8ddb92e002b1b2e8336a2ae9aa74686a6a1237c0cb0158155e1"
-      }
-    },
-    {
-      "name": "script-agent-prompt.md",
-      "path": "AGENT_PROMPT.md",
-      "type": "file",
-      "format": "md",
-      "mediatype": "text/plain",
-      "bytes": 3078,
-      "hash": "sha256:28f6af516195786e7cf4796ddda1d3d8942ecbf77abb48bd9095b43eba502e77",
-      "reprocrowd": {
-        "kind": "script",
-        "added_at": "2026-12-12T14:18:54Z",
-        "template": "r",
-        "generated_hash": "sha256:28f6af516195786e7cf4796ddda1d3d8942ecbf77abb48bd9095b43eba502e77"
       }
     },
     {
@@ -492,71 +434,16 @@
       }
     },
     {
-      "name": "analysis-plan",
-      "path": "analysis_plan.json",
-      "type": "json",
-      "format": "json",
-      "mediatype": "application/json",
-      "bytes": 5712,
-      "hash": "sha256:584bd6a766161a0c2c15b722a6f4bbea7258d9defd683618063d3b906c800970",
-      "jsonSchema": "schemas/analysis-plan.schema.json",
-      "reprocrowd": {
-        "kind": "export",
-        "added_at": "2026-12-12T14:18:54Z"
-      }
-    },
-    {
       "name": "code-install.r",
       "path": "install.R",
       "type": "file",
       "format": "r",
       "mediatype": "application/octet-stream",
-      "bytes": 46,
-      "hash": "sha256:67db99e6071cecbc802ab5a1be6566002788d720a0fb8420a6e75453a5733635",
+      "bytes": 57,
+      "hash": "sha256:a22fb7e50bd0b3eaef3a91acfa151fc0f53c36d61634cf6d509a432b065ae886",
       "reprocrowd": {
         "kind": "code",
         "added_at": "2026-12-12T14:18:54Z"
-      }
-    },
-    {
-      "name": "out-results.json",
-      "path": "outputs/results.json",
-      "type": "json",
-      "format": "json",
-      "mediatype": "application/json",
-      "bytes": 3799,
-      "hash": "sha256:947f70af12a54a4d3a8bb6b4dd620e83e92c2ba40a6366a2dfa9cdc44b468111",
-      "jsonSchema": "schemas/results-output.schema.json",
-      "reprocrowd": {
-        "kind": "output",
-        "added_at": "2026-12-20T17:21:50Z"
-      }
-    },
-    {
-      "name": "attempts",
-      "path": "attempts.json",
-      "type": "json",
-      "format": "json",
-      "mediatype": "application/json",
-      "bytes": 4787,
-      "hash": "sha256:35b7314f42a91fca5cf381a1794833767a2c34e531b41cb5ca502a508e70d7e2",
-      "jsonSchema": "schemas/attempts.schema.json",
-      "reprocrowd": {
-        "kind": "export",
-        "added_at": "2026-12-20T17:21:50Z"
-      }
-    },
-    {
-      "name": "schema-attempts",
-      "path": "schemas/attempts.schema.json",
-      "type": "json",
-      "format": "json",
-      "mediatype": "application/schema+json",
-      "bytes": 18198,
-      "hash": "sha256:5bf1b39603943e424dcae7894bdbdf3f4a00c5ed513af08821a05cd320c5f484",
-      "reprocrowd": {
-        "kind": "schema",
-        "added_at": "2026-12-20T23:16:05Z"
       }
     },
     {
@@ -573,16 +460,129 @@
       }
     },
     {
+      "name": "script-targets.r",
+      "path": "_targets.R",
+      "type": "file",
+      "format": "r",
+      "mediatype": "text/plain",
+      "bytes": 13032,
+      "hash": "sha256:6aafd76535617d045933bd2577bef85b5a58eed4e8b4b0fec2d575dd20157784",
+      "reprocrowd": {
+        "kind": "script",
+        "added_at": "2026-12-26T03:00:26Z",
+        "template": "targets",
+        "generated_hash": "sha256:aadf7135701293529a7d4028a389259ad5f0d4212c32d8d800209a5110b6982c"
+      }
+    },
+    {
+      "name": "script-readme.md",
+      "path": "README.md",
+      "type": "file",
+      "format": "md",
+      "mediatype": "text/plain",
+      "bytes": 4155,
+      "hash": "sha256:6db9b26cfe8b1b91bddfb4e393642b8b60366d89642a291c68bdff5e445abcaa",
+      "reprocrowd": {
+        "kind": "script",
+        "added_at": "2026-12-26T03:00:26Z",
+        "template": "targets",
+        "generated_hash": "sha256:b6c33b6e574dd888ef5d3d80270dd4bd973cf1db981c6f6138dc15851d41353d"
+      }
+    },
+    {
+      "name": "script-agent-prompt.md",
+      "path": "AGENT_PROMPT.md",
+      "type": "file",
+      "format": "md",
+      "mediatype": "text/plain",
+      "bytes": 6451,
+      "hash": "sha256:ca69787010e21bfcc8f4d5c21bfc04a56b0d8bb92ad96b770a3472b28cb7d824",
+      "reprocrowd": {
+        "kind": "script",
+        "added_at": "2026-12-26T03:00:26Z",
+        "template": "targets",
+        "generated_hash": "sha256:ca69787010e21bfcc8f4d5c21bfc04a56b0d8bb92ad96b770a3472b28cb7d824"
+      }
+    },
+    {
+      "name": "schema-analysis-plan",
+      "path": "schemas/analysis-plan.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 8469,
+      "hash": "sha256:553ae10d7dfec16fd8431d88bfd72c888c908a509cdfe0bf10b9d7803192974c",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-26T03:00:26Z"
+      }
+    },
+    {
+      "name": "analysis-plan",
+      "path": "analysis_plan.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/json",
+      "bytes": 5726,
+      "hash": "sha256:de48c9071d0471217625b21b9fc231f266bbf9b6753ef2c5bbaeebe7f0d3cdbf",
+      "jsonSchema": "schemas/analysis-plan.schema.json",
+      "reprocrowd": {
+        "kind": "export",
+        "added_at": "2026-12-26T03:00:26Z"
+      }
+    },
+    {
+      "name": "schema-attempts",
+      "path": "schemas/attempts.schema.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/schema+json",
+      "bytes": 18365,
+      "hash": "sha256:0b50c302c8ddff11589716c79bf06f3fb184b51dd338f3cf03b92a4dbad5b13f",
+      "reprocrowd": {
+        "kind": "schema",
+        "added_at": "2026-12-26T03:00:26Z"
+      }
+    },
+    {
+      "name": "out-results.json",
+      "path": "outputs/results.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/json",
+      "bytes": 3799,
+      "hash": "sha256:947f70af12a54a4d3a8bb6b4dd620e83e92c2ba40a6366a2dfa9cdc44b468111",
+      "jsonSchema": "schemas/results-output.schema.json",
+      "reprocrowd": {
+        "kind": "output",
+        "added_at": "2026-12-26T03:00:39Z"
+      }
+    },
+    {
+      "name": "attempts",
+      "path": "attempts.json",
+      "type": "json",
+      "format": "json",
+      "mediatype": "application/json",
+      "bytes": 25296,
+      "hash": "sha256:2ab9f4b4d783a0e9b961ed6e269c774a35e67e5b6ccc132a8b67fb62b0539ad6",
+      "jsonSchema": "schemas/attempts.schema.json",
+      "reprocrowd": {
+        "kind": "export",
+        "added_at": "2026-12-26T03:00:39Z"
+      }
+    },
+    {
       "name": "evidence-log",
       "path": "evidence/run.log",
       "type": "file",
       "format": "log",
       "mediatype": "text/plain",
-      "bytes": 39,
-      "hash": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
+      "bytes": 1033,
+      "hash": "sha256:b5579e3615453f074b9df6c363dcd959e0d0ee36a84a6e38c29465822038103a",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-22T05:43:44Z"
+        "added_at": "2026-12-26T03:00:40Z"
       }
     },
     {
@@ -591,25 +591,12 @@
       "type": "json",
       "format": "json",
       "mediatype": "application/json",
-      "bytes": 11932,
-      "hash": "sha256:7670ddd43c77d95f78f1cf2a12116f071945c1ab0533f8d377874c6720e7be62",
+      "bytes": 11952,
+      "hash": "sha256:5b6739c83ea30f6f96757e8ae24fab811e0242f19899f319fc2f204442c56989",
       "jsonSchema": "schemas/execution-evidence.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-22T05:43:44Z"
-      }
-    },
-    {
-      "name": "report",
-      "path": "report.html",
-      "type": "file",
-      "format": "html",
-      "mediatype": "text/html",
-      "bytes": 168390,
-      "hash": "sha256:373671e983135ee7c6d26700aab67ab79b8f3a4fe66acdfdeaa588ddef1f384c",
-      "reprocrowd": {
-        "kind": "report",
-        "added_at": "2026-12-22T05:43:45Z"
+        "added_at": "2026-12-26T03:00:40Z"
       }
     },
     {
@@ -619,11 +606,24 @@
       "format": "json",
       "mediatype": "application/json",
       "bytes": 22341,
-      "hash": "sha256:143ec37f51fa4fe2def4fe66e187e40c23cf2acff189f8649352d1c87f88524e",
+      "hash": "sha256:210c19b24c275896e6638cecb064cb45b8e8583292efb02c97556e694458fe93",
       "jsonSchema": "schemas/comparison.schema.json",
       "reprocrowd": {
         "kind": "report",
-        "added_at": "2026-12-22T05:43:45Z"
+        "added_at": "2026-12-26T03:00:40Z"
+      }
+    },
+    {
+      "name": "report",
+      "path": "report.html",
+      "type": "file",
+      "format": "html",
+      "mediatype": "text/html",
+      "bytes": 205406,
+      "hash": "sha256:0dc9e26e76658005bae5a294edfe991158c75de587c6265ad237f55f678fcb2b",
+      "reprocrowd": {
+        "kind": "report",
+        "added_at": "2026-12-26T03:46:33Z"
       }
     }
   ],

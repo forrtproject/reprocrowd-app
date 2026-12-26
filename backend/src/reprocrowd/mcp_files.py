@@ -44,7 +44,7 @@ TOOLS = [
 
 
 COMPUTATIONAL = "original_code.json"
-MASTER_FILES = {"analysis.R", "_targets.R", "analysis.py", "Snakefile"}
+MASTER_FILES = {"_targets.R", "Snakefile"}
 WRITE_TOOL = {
     "name": "write_script", "description": "Save a complete analysis script or dependency file. Replaces the file without executing it.",
     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
