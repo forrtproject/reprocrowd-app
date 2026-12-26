@@ -273,7 +273,11 @@ SNAKE_IDS = _ids("L01", "A01", "A02", "A03", "OUT")
 
 
 def test_snakemake_paths_wrappers_named_inputs_and_rule_references():
+    # a03's input function can't be read without running it: a03 is left out (unmatched names it), and out still uses it
     assert extract_snakemake_dag(SNAKEFILE, SNAKE_IDS) == {
+        "L01": [], "A01": ["L01"], "A02": ["A01"], "OUT": ["A02", "A03", "L01"]}
+    readable = SNAKEFILE.replace('lambda wildcards: f"outputs/{wildcards}.csv", ', "")
+    assert extract_snakemake_dag(readable, SNAKE_IDS) == {
         "L01": [], "A01": ["L01"], "A02": ["A01"], "A03": ["A02", "L01"], "OUT": ["A02", "A03", "L01"]}
 
 
@@ -325,7 +329,7 @@ rule a03:
     assert extract_snakemake_dag(src, _ids("A01", "A02", "A03")) == {"A01": [], "A02": ["A01"], "A03": ["A01", "A02"]}
 
 
-def test_snakemake_dynamic_values_are_skipped_and_cycles_are_kept():
+def test_snakemake_dynamic_values_leave_the_step_out_and_cycles_are_kept():
     src = '''
 OUT_DIR = "outputs"
 rule a01:
@@ -336,10 +340,49 @@ rule a02:
     input: "outputs/a.csv"
     output: "outputs/b.csv"
 '''
-    dag = extract_snakemake_dag(src, _ids("A01", "A02"))
+    assert extract_snakemake_dag(src, _ids("A01", "A02")) == {"A02": ["A01"]}  # what a01's input function names is unknown
+    dag = extract_snakemake_dag(src.replace(", unpack(lambda w: {})", ""), _ids("A01", "A02"))
     assert dag == {"A01": ["A02"], "A02": ["A01"]}
     assert provenance.step_depths([PlanStep(id=s, kind="analysis", summary=s) for s in ("A01", "A02")], dag) in (
         {"A01": 2, "A02": 1}, {"A01": 1, "A02": 2})
+
+
+def test_snakemake_string_constants_are_read_and_unreadable_values_named():
+    """Paths built from the Snakefile's own string constants (as a coding agent writes ``INTER + "/x.json"``) are read
+    without running it. A step whose input: can't be worked out, or that uses a file no rule is known to make while some
+    rule's output: can't be worked out, is left out of the edges, so the report names it instead of showing it unwired."""
+    src = '''
+INTER = "outputs/intermediate"
+MEANS = INTER + "/group_means.json"
+rule l01:
+    input: "inputs/data.csv"
+    output: INTER + "/data_loaded.json"
+rule a01:
+    input: f"{INTER}/data_loaded.json"
+    output: MEANS
+rule a02:
+    input: MEANS
+    output: directory(INTER + "/figs")
+rule out:
+    input: means=MEANS, figs=INTER + "/figs"
+    output: "outputs/results.json"
+'''
+    ids = _ids("L01", "A01", "A02", "OUT")
+    assert extract_snakemake_dag(src, ids) == {"L01": [], "A01": ["L01"], "A02": ["A01"], "OUT": ["A01", "A02"]}
+    # a name assigned twice, or that comes from the config, isn't a constant
+    twice = src.replace('MEANS = INTER + "/group_means.json"\n', 'MEANS = INTER + "/group_means.json"\nMEANS = "elsewhere.json"\n')
+    # MEANS unknown: a01's output may be any file, so l01 (whose input no rule is known to make) and the rules that read
+    # MEANS are left out; a01 still uses what l01 makes
+    assert extract_snakemake_dag(twice, ids) == {"A01": ["L01"]}
+    config = src.replace('    output: INTER + "/data_loaded.json"', '    output: config["loaded"]')
+    plan = AnalysisPlan(steps=[PlanStep(id=s, kind="analysis", summary=s) for s in ("L01", "A01", "A02", "OUT")])
+    edges = extract_snakemake_dag(config, ids)
+    assert edges == {"A02": ["A01"], "OUT": ["A01", "A02"]}  # inputs no rule is known to make may be what l01 makes
+    assert code_dag.unmatched(plan, edges) == ["L01", "A01"]
+    assert code_dag.snakefile_io(src) == ({"inputs/data.csv", "outputs/intermediate/data_loaded.json", "outputs/intermediate/group_means.json",
+                                           "outputs/intermediate/figs"},
+                                          {"outputs/intermediate/data_loaded.json", "outputs/intermediate/group_means.json",
+                                           "outputs/intermediate/figs", "outputs/results.json"})
 
 
 def test_snakemake_unpack_and_collect():

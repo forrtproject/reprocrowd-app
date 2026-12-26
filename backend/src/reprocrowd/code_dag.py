@@ -12,7 +12,9 @@ Python or Snakemake, and never imports anything from the package.
   (the argument, or a ``function`` in it) and the functions inside that scope, but not outside it.
 - ``Snakefile``: every ``rule <name>:`` whose name is a step id in lower case. A rule uses the rule that makes a file its
   ``input:`` names (``touch()``, ``temp()``, ``unpack()`` and the like included), or the rule its ``rules.<name>.output``
-  names. An output with wildcards (``results/{sample}.csv``) makes every file that fits it; an input with wildcards (or from
+  names. A path may be a literal, a string constant of the Snakefile (``INTER = "outputs/x"``), ``+`` of them or an f-string
+  of them; a step with an ``input:`` value it can't work out without running the code (an input function, ``config[...]``)
+  is left out of the edges, and so is one using a file that a rule with such an ``output:`` may make. An output with wildcards (``results/{sample}.csv``) makes every file that fits it; an input with wildcards (or from
   an ``expand()`` whose values aren't literal) is made by the rule whose output fits every file it stands for. When that
   can't be settled (two rules could make a file, an output makes only some of a wildcard input's files, or wildcard
   constraints, ``{s,[0-9]+}`` or ``wildcard_constraints:``, may keep an output from making a file), the wiring is unknown.
@@ -91,8 +93,9 @@ def read(pkg: Package, plan: AnalysisPlan) -> tuple[dict[str, list[str]], str | 
 
 
 def unmatched(plan: AnalysisPlan, edges: dict[str, list[str]]) -> list[str]:
-    """The plan's steps, in plan order, that the workflow code ``read`` has no target or rule for: neither which steps they use
-    nor which use them is known (``edges`` has a key for every step the code names, with [] when it uses none)."""
+    """The plan's steps, in plan order, whose wiring the workflow code ``read`` doesn't settle: it has no target or rule for
+    them, or (in a ``Snakefile``) names files they use in a way the scan can't read without running it (``edges`` has a key
+    for every other step, with [] when it uses none)."""
     return [s.id for s in plan.steps if s.id not in edges]
 
 
@@ -104,12 +107,18 @@ def _canonical(step_ids: Iterable[str]) -> dict[str, str]:
     return {k: v[0] for k, v in by.items() if len(v) == 1}
 
 
-def _resolve(uses: dict[str, set[str]], step_of: dict[str, str]) -> dict[str, list[str]]:
+def _resolve(uses: dict[str, set[str]], step_of: dict[str, str], unsettled: Iterable[str] = ()) -> dict[str, list[str]]:
     """``uses``: by node (a target or rule name), the nodes it uses. By step id, the steps it uses, through nodes that are no
-    step. Cycles end where they close; a step never uses itself or the results step."""
+    step. Cycles end where they close; a step never uses itself or the results step. ``unsettled``: nodes whose uses aren't
+    all known; a step that is one, or reaches one through nodes that are no step, is left out (``unmatched`` names it), though
+    other steps may still use it."""
     out: dict[str, set[str]] = {}
+    partial = set(unsettled)
+    left_out: set[str] = set()
     for node, sid in step_of.items():
         deps = out.setdefault(sid, set())
+        if node in partial:
+            left_out.add(sid)
         seen, stack = {node}, list(uses.get(node, ()))
         while stack:
             n = stack.pop()
@@ -119,10 +128,12 @@ def _resolve(uses: dict[str, set[str]], step_of: dict[str, str]) -> dict[str, li
             if n in step_of:
                 deps.add(step_of[n])
             else:
+                if n in partial:
+                    left_out.add(sid)
                 stack.extend(uses.get(n, ()))
         deps.discard(sid)
         deps.discard(RESULTS_STEP)
-    return {sid: sorted(deps) for sid, deps in out.items()}
+    return {sid: sorted(deps) for sid, deps in out.items() if sid not in left_out}
 
 
 # ---------- _targets.R ----------
@@ -462,29 +473,82 @@ def _strings(node: ast.expr) -> list[str] | None:
     return None
 
 
-def _snake_values(node: ast.expr, paths: list[str], rules: list[str]) -> None:
-    """The literal paths and the ``rules.<name>.output`` references in a directive's value; anything else is left out."""
+def _constants(source: str) -> dict[str, str]:
+    """The Snakefile's string constants: names assigned once, at its top level, a string the scan can work out (``INTER =
+    "outputs/intermediate"``, ``OUT = INTER + "/x"``). A name assigned anywhere else too isn't one."""
+    from .lint import snakefile_python
+
+    try:
+        tree = ast.parse(snakefile_python(source))
+    except (SyntaxError, ValueError, RecursionError):
+        return {}
+    stores: dict[str, int] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            stores[n.id] = stores.get(n.id, 0) + 1
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            for name in n.names:
+                stores[name] = stores.get(name, 0) + 2
+    consts: dict[str, str] = {}
+    for stmt in tree.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                and stores.get(stmt.targets[0].id) == 1 and (value := _fold(stmt.value, consts)) is not None):
+            consts[stmt.targets[0].id] = value
+    return consts
+
+
+def _fold(node: ast.expr, consts: dict[str, str]) -> str | None:
+    """The string an expression is without running anything: a literal, a constant, ``+`` of them, or an f-string of them."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        paths.append(node.value)
-    elif isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        for e in node.elts:
-            _snake_values(e, paths, rules)
-    elif isinstance(node, ast.Dict):
-        for e in node.values:
-            _snake_values(e, paths, rules)
-    elif isinstance(node, ast.Call):
+        return node.value
+    if isinstance(node, ast.Name):
+        return consts.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _fold(node.left, consts), _fold(node.right, consts)
+        return left + right if left is not None and right is not None else None
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for v in node.values:
+            if isinstance(v, ast.FormattedValue):
+                if v.conversion != -1 or v.format_spec is not None:
+                    return None
+                v = v.value
+            part = _fold(v, consts)
+            if part is None:
+                return None
+            parts.append(part)
+        return "".join(parts)
+    return None
+
+
+def _snake_values(node: ast.expr, paths: list[str], rules: list[str], consts: dict[str, str]) -> bool:
+    """The paths and the ``rules.<name>.output`` references in a directive's value: whether all of it could be read. A value
+    the scan can't work out without running the code (a variable, an input function, ``config[...]``) is left out."""
+    if (text := _fold(node, consts)) is not None:
+        paths.append(text)
+        return True
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return all([_snake_values(e, paths, rules, consts) for e in node.elts])
+    if isinstance(node, ast.Dict):
+        return all([_snake_values(e, paths, rules, consts) for e in node.values])
+    if isinstance(node, ast.Call):
         name = _call_name(node.func)
         if name in _WRAPPERS and node.args:
-            _snake_values(node.args[0], paths, rules)
-        elif name == "multiext" and node.args:
-            parts = [_strings(a) for a in node.args]
-            if all(isinstance(a, ast.Constant) for a in node.args) and all(parts):
-                prefix, *exts = [p[0] for p in parts if p]
-                paths.extend(prefix + e for e in exts)
-        elif name in _EXPANDS and node.args:
-            patterns = _strings(node.args[0])
-            if patterns is None:
-                return
+            return _snake_values(node.args[0], paths, rules, consts)
+        if name == "multiext" and node.args:
+            parts = [_fold(a, consts) for a in node.args]
+            if any(p is None for p in parts):
+                return False
+            prefix, *exts = parts
+            paths.extend(prefix + e for e in exts)  # type: ignore[operator]
+            return True
+        if name in _EXPANDS and node.args:
+            first = node.args[0]
+            patterns = ([p] if (p := _fold(first, consts)) is not None else
+                        [q for e in first.elts if (q := _fold(e, consts)) is not None]
+                        if isinstance(first, (ast.List, ast.Tuple)) else None)
+            if patterns is None or isinstance(first, (ast.List, ast.Tuple)) and len(patterns) != len(first.elts):
+                return False
             values = {k.arg: _strings(k.value) for k in node.keywords if k.arg and k.arg != "allow_missing"}
             known = {k: v for k, v in values.items() if v is not None}
             zipped = len(node.args) > 1 and isinstance(node.args[1], ast.Name) and node.args[1].id == "zip"
@@ -494,7 +558,9 @@ def _snake_values(node: ast.expr, paths: list[str], rules: list[str]) -> None:
                     paths.extend(p.format_map(_KeepWildcards(zip(known, c))) for c in combos)
                 except (KeyError, IndexError, ValueError, TypeError, AttributeError):
                     paths.append(p)  # one format can't fill (a constraint, a format spec): every wildcard stays
-    elif isinstance(node, (ast.Attribute, ast.Subscript)):
+            return True
+        return False
+    if isinstance(node, (ast.Attribute, ast.Subscript)):
         chain, cur = [], node
         while isinstance(cur, (ast.Attribute, ast.Subscript)):
             if isinstance(cur, ast.Attribute):
@@ -503,6 +569,8 @@ def _snake_values(node: ast.expr, paths: list[str], rules: list[str]) -> None:
         chain.reverse()
         if isinstance(cur, ast.Name) and cur.id == "rules" and len(chain) >= 2 and chain[1] == "output":
             rules.append(chain[0])
+            return True
+    return False
 
 
 class _KeepWildcards(dict):
@@ -512,23 +580,24 @@ class _KeepWildcards(dict):
         return "{" + key + "}"
 
 
-def _directive(texts: list[str]) -> tuple[list[str], list[str]]:
-    """Paths and referenced rules of an ``input:`` or ``output:``; _Unreadable for a value that isn't Python, which Snakemake
-    couldn't parse either. Values that aren't literal (a variable, an input function, an f-string) are left out."""
+def _directive(texts: list[str], consts: dict[str, str] | None = None) -> tuple[list[str], list[str], bool]:
+    """Paths and referenced rules of an ``input:`` or ``output:``, and whether all of it could be read; _Unreadable for a
+    value that isn't Python, which Snakemake couldn't parse either. Values the scan can't work out (a variable that is no
+    string constant, an input function, ``config[...]``) are left out, and make it incomplete."""
     paths: list[str] = []
     rules: list[str] = []
+    complete = True
     for text in texts:
         try:
             call = ast.parse(f"f(\n{text}\n)", mode="eval").body
         except SyntaxError as e:
             raise _Unreadable("an input: or output: that isn't Python") from e
         assert isinstance(call, ast.Call)
-        for a in call.args:
-            _snake_values(a.value if isinstance(a, ast.Starred) else a, paths, rules)
-        for k in call.keywords:
-            if k.arg is not None:
-                _snake_values(k.value, paths, rules)
-    return paths, rules
+        values = [a.value if isinstance(a, ast.Starred) else a for a in call.args]
+        values += [k.value for k in call.keywords if k.arg is not None]
+        complete &= all([_snake_values(v, paths, rules, consts or {}) for v in values])
+        complete &= all(k.arg is not None for k in call.keywords)  # **spread: names unknown
+    return paths, rules, complete
 
 
 def _norm(path: str) -> str:
@@ -612,10 +681,11 @@ def snakefile_io(source: str) -> tuple[set[str], set[str]]:
         return set(), set()
     reads: set[str] = set()
     writes: set[str] = set()
+    consts = _constants(source)
     for _, directives in blocks:
         for key, into in (("input", reads), ("output", writes)):
             try:
-                paths, _ = _directive(directives.get(key, []))
+                paths, _, _ = _directive(directives.get(key, []), consts)
             except _Unreadable:
                 continue
             into.update(_norm(p) for p in paths if not _wild(p))
@@ -623,30 +693,46 @@ def snakefile_io(source: str) -> tuple[set[str], set[str]]:
 
 
 def extract_snakemake_dag(source: str, step_ids: set[str]) -> dict[str, list[str]]:
-    """By step id, the steps it uses, from the rules of a ``Snakefile``: every step found, with [] when it uses none. {} when
+    """By step id, the steps it uses, from the rules of a ``Snakefile``: every step found, with [] when it uses none, except
+    those whose ``input:`` the scan can't read in full (a value that is neither a literal, a string constant of the
+    Snakefile, ``+`` of them nor an f-string of them) or that use a file the rule with such an ``output:`` may make. {} when
     the code can't be scanned (an unclosed string or bracket, inconsistent indentation, an ``input:`` or ``output:`` that isn't
     Python) or the rule that makes a file can't be settled (see ``_producers``)."""
     try:
         blocks = _snake_blocks(source)
+        consts = _constants(source)
         producers: dict[str, set[str]] = {}
         wanted: dict[str, tuple[list[str], list[str]]] = {}
+        unread_inputs: set[str] = set()  # rules with an input: the scan can't read in full
+        unread_outputs = False  # some rule's output: can't be read in full: it may make any file no rule is known to make
         for name, directives in blocks:
-            outputs, _ = _directive(directives.get("output", []))
+            outputs, _, complete = _directive(directives.get("output", []), consts)
+            unread_outputs |= not complete
             for p in outputs:
                 producers.setdefault(_norm(p), set()).add(name)
-            inputs, refs = _directive(directives.get("input", []))
+            inputs, refs, complete = _directive(directives.get("input", []), consts)
+            if not complete:
+                unread_inputs.add(name)
             prev = wanted.get(name, ([], []))
             wanted[name] = (prev[0] + inputs, prev[1] + refs)
         # The rules whose wildcards a wildcard_constraints: narrows: its own, or every rule when one is outside the rules
         constrained = {name for name, directives in blocks if "wildcard_constraints" in directives}
         if len(_CONSTRAINTS.findall(source)) > sum("wildcard_constraints" in d for _, d in blocks):
             constrained = {name for name, _ in blocks}
-        uses = {name: {r for p in inputs for r in _producers(_norm(p), producers, constrained)} | {r for r in refs if r in wanted}
-                for name, (inputs, refs) in wanted.items()}
+        uses: dict[str, set[str]] = {}
+        unsettled = set(unread_inputs)
+        for name, (inputs, refs) in wanted.items():
+            used = {r for r in refs if r in wanted}
+            for p in inputs:
+                made_by = _producers(_norm(p), producers, constrained)
+                if not made_by and unread_outputs:
+                    unsettled.add(name)  # a file of the package, or one the rule with the unread output: makes
+                used |= made_by
+            uses[name] = used
     except (tokenize.TokenError, SyntaxError, IndentationError, _Unreadable):
         return {}
     for name, used in uses.items():
         used.discard(name)
     canonical = _canonical(step_ids)
     step_of = {n: canonical[n.lower()] for n in uses if n.lower() in canonical}
-    return _resolve(uses, step_of)
+    return _resolve(uses, step_of, unsettled)

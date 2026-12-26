@@ -284,15 +284,16 @@ def test_provenance_edges_come_from_the_workflow_code(client, pkg, monkeypatch):
     assert "The app couldn't establish which step uses which from the workflow code" in html.split('<section id="provenance"')[1]
     assert "but the app couldn't establish it from there" in html.split('<section id="plan"')[1].split("</section>")[0]
 
-    # Code that names only some of the plan's steps: the report names the ones it has no rule for, rather than claiming that
-    # all the wiring was read from the code
+    # Code that settles the wiring of only some of the plan's steps (no rule for one, or files it names in a way the scan
+    # can't read): the report names the others, rather than claiming that all the wiring was read from the code
     monkeypatch.setattr(code_dag, "extract_snakemake_dag", lambda source, step_ids: {"A02": [], "OUT": ["A02"]})
     html = report.render_html(Registry().get(pkg))
     provenance_text = html.split('<section id="provenance"')[1].split("</section>")[0]
     assert "read from the workflow code (<code>Snakefile</code>)" in provenance_text
-    assert "<code>Snakefile</code> has no rule for step A01</span>" in provenance_text
-    assert "can't show which steps it uses or which use it" in provenance_text
-    assert "except for A01, which it has no rule for." in html.split('<section id="plan"')[1].split("</section>")[0]
+    assert "The app can't tell from <code>Snakefile</code> which steps A01 uses</span>" in provenance_text
+    assert "it has no rule for it, or names files it uses in a way the app can't read" in provenance_text
+    assert "That doesn't mean it is independent of them." in provenance_text
+    assert "except for A01, whose wiring the app can't tell from it." in html.split('<section id="plan"')[1].split("</section>")[0]
 
 
 @respx.mock
