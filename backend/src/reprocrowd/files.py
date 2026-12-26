@@ -20,7 +20,7 @@ from .schemas.manifest import Manifest, OtherMeta, Resource, unsafe_parts
 
 REFRESHABLE = {"script", "code", "output"}
 # Top-level folders that are bookkeeping, and folder names that are tool caches.
-SKIP_TOP = {"jobs", "llm-calls", "archive"}
+SKIP_TOP = {"jobs", "llm-calls", "archive", "snapshots"}
 SKIP_ANY = {"__pycache__", "_targets", "node_modules"}
 
 
@@ -44,7 +44,7 @@ def _local_only(pkg: Package) -> set[str]:
     """Files kept on this machine: never registered, so never archived. repairs.json quotes the authors' code; what is
     disclosed instead is REPRODUCTION-NOTES.txt. Elsewhere than in original-code packages the name has no meaning.
     same_results.json, main_claims.json and step_settings.json only help while working on the package."""
-    return {"same_results.json", "main_claims.json", "step_settings.json"} | ({"repairs.json"} if pkg.load().reprocrowd.track == "original_code" else set())
+    return {"same_results.json", "main_claims.json", "step_settings.json", "extraction_snapshot.json"} | ({"repairs.json"} if pkg.load().reprocrowd.track == "original_code" else set())
 
 
 def disk_files(pkg: Package) -> list[Path]:

@@ -9,21 +9,31 @@ automation slot meanwhile, so neither runs during the other. There is no record 
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import re
+import tempfile
 import threading
+from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Event
 from typing import Any, Literal
 
 from pydantic import Field
 
-from . import curation, jobs, locks, main_claims, paper_export, passages, recipes, same_results, scripts
+from . import curation, extractions, history, jobs, locks, main_claims, package_provenance, paper_export, papers, passages, recipes, same_results, scripts, versions
 from .curation import Curation
-from .errors import ApiError, conflict
-from .package import Package
-from .schemas.common import Model
-from .schemas.curation import Target, TargetBundle
+from .errors import ApiError, conflict, invalid, not_found
+from .package import Package, atomic_write, dump_json, sha256_file
+from .schemas.common import Model, now
+from .schemas.curation import Target, TargetBundle, TargetsFile
 from .schemas.exports import ItemOrigin
-from .schemas.main_claims import MainClaimsRun
+from .schemas.extraction_snapshot import ExtractionCall, ExtractionSnapshot, ExtractionSnapshotRef, ExtractionSnapshotSummary, SnapshotDocument
+from .schemas.main_claims import MainClaimsFile, MainClaimsRun
+from .schemas.manifest import ExtractionMeta, RESOURCE_NAME
+from .schemas.same_results import SameResultsFile
 
 Kind = Literal["targets", "actions"]
 STOP_WAIT_S = 10
@@ -176,16 +186,6 @@ class SourceText(Model):
     cited: bool = Field(description="a target, bundle or claim cites a passage of it")
 
 
-class ExtractionCall(Model):
-    """A run that extracted targets."""
-
-    run: str
-    call: str
-    recipe: str | None
-    model: str
-    shown: dict[str, Any] | None = Field(description="what its prompt showed of the text; null: not recorded")
-
-
 class PaperExtraction(Model):
     """What was extracted from the paper, as it holds now: for a person, a track or a benchmark."""
 
@@ -318,3 +318,241 @@ def load(pkg: Package) -> PaperExtraction:
     }
     return PaperExtraction(sha256=curation.canonical_sha256(content), texts=texts, targets=targets, bundles=bundles, origins=origins, calls=calls,
                            same_results=links, main_claims=claims)
+
+
+# ---------- immutable local snapshots ----------
+
+SNAPSHOT_DIR = "snapshots"
+SNAPSHOT_REF_FILE = "extraction_snapshot.json"
+
+
+def _local_path(pkg: Package, rel: str) -> Path:
+    path = pkg.path(rel)
+    if papers._link_free_dir(pkg.root, str(Path(rel).parent)) is None or (
+        os.path.lexists(path) and papers._link_free_regular(pkg, rel) is None
+    ):
+        raise conflict("package_invalid", f"{rel} must be a regular file without links")
+    return path
+
+
+def _read_local(pkg: Package, rel: str, schema: str | None = None):
+    path = _local_path(pkg, rel)
+    if not path.exists():
+        return None
+    raw = papers._read_regular_bytes(path)
+    try:
+        if raw is None or not isinstance(data := json.loads(raw), dict):
+            raise ValueError
+        return versions.read(schema, data) if schema else data
+    except ValueError as e:
+        raise conflict("package_invalid", f"Cannot read {rel}") from e
+
+
+def _numbers(pkg: Package) -> list[int]:
+    folder = papers._link_free_dir(pkg.root, SNAPSHOT_DIR)
+    if folder is None:
+        raise conflict("package_invalid", "snapshots must be a directory without links")
+    return sorted(int(p.stem) for p in folder.glob("*.json") if re.fullmatch(r"[1-9][0-9]*", p.stem))
+
+
+def get_snapshot(pkg: Package, number: int) -> ExtractionSnapshot:
+    if type(number) is not int or number < 1:
+        raise invalid("invalid_number", "Snapshot numbers start at 1")
+    with pkg.locked():
+        snap = _read_local(pkg, f"{SNAPSHOT_DIR}/{number}.json", "extraction-snapshot")
+        if snap is None:
+            raise not_found("snapshot", str(number))
+        if snap.number != number:
+            raise conflict("package_invalid", "The snapshot number does not match its filename")
+        return snap
+
+
+def snapshot_ref(pkg: Package) -> ExtractionSnapshotRef | None:
+    with pkg.locked():
+        return _read_local(pkg, SNAPSHOT_REF_FILE, "extraction-snapshot-ref")
+
+
+def list_snapshots(pkg: Package) -> list[ExtractionSnapshotSummary]:
+    with pkg.locked():
+        summaries = []
+        for number in _numbers(pkg):
+            snap = get_snapshot(pkg, number)
+            summaries.append(ExtractionSnapshotSummary(
+                number=number, taken_at=snap.taken_at, sha256=snap.sha256, source_package=snap.source_package,
+                has_person_edits=snap.has_person_edits, target_count=len(snap.targets), bundle_count=len(snap.bundles),
+                document_hashes={d.name: d.sha256 for d in snap.documents},
+                has_same_results=snap.same_results is not None, has_main_claims=snap.main_claims is not None))
+        return summaries
+
+
+def _person_edits(tf: TargetsFile, links: SameResultsFile | None, claims: MainClaimsFile | None) -> bool:
+    return bool(tf.manual or any(r.disabled or any(e.disabled or e.edit for e in r.entries) for r in tf.llm_runs)
+                or links and (links.same or links.different) or claims and (claims.person or claims.removed))
+
+
+def _documents(pkg: Package, tf: TargetsFile, claims: MainClaimsFile | None) -> list[SnapshotDocument]:
+    # Keep citations that disabling a run or editing its base temporarily hides.
+    items = [t for t, _ in Curation(pkg, "targets")._effective_of(tf, include_disabled=True)]
+    items.extend(e.base for run in tf.llm_runs for e in run.entries)
+    cited = {ref.extraction for item in [*items, *tf.bundles] for ref in item.refs}
+    if claims:
+        all_claims = [*claims.person, *claims.removed, *(claims.run.claims if claims.run else [])]
+        all_claims.extend(c.replaces for c in claims.person if c.replaces)
+        cited.update(p.extraction for c in all_claims for p in [*c.quotes, *c.not_extracted])
+    manifest = pkg.load()
+    docs = []
+    for name in sorted(cited):
+        r = manifest.get(name)
+        if not r or r.reprocrowd.kind != "extraction":
+            raise conflict("extraction_changed", f"Missing cited extraction {name}")
+        raw = papers._read_regular_bytes(_local_path(pkg, r.path))
+        if raw is None or "sha256:" + hashlib.sha256(raw).hexdigest() != r.hash:
+            raise conflict("extraction_changed", f"{name} differs from its manifest")
+        try:
+            document = versions.read("document", json.loads(raw))
+        except ValueError as e:
+            raise conflict("package_invalid", f"Cannot read cited extraction {name}") from e
+        docs.append(SnapshotDocument(name=name, sha256=r.hash, method=r.reprocrowd.method,
+                                     fulltexts=r.reprocrowd.fulltexts, document=document))
+    return docs
+
+
+def take_snapshot(pkg: Package, *, force: bool = False) -> ExtractionSnapshot:
+    with pkg.locked():
+        versions.ensure_writable(pkg.root)
+        jobs.ensure_idle(pkg)
+        extractions.refuse_replaced_extractions(pkg)
+        result = load(pkg)
+        if not result.targets:
+            raise Stopped("targets_empty", "Enable or add a target before taking a snapshot.")
+        tf = Curation(pkg, "targets").load()
+        links = _read_local(pkg, same_results.FILE, "same-results")
+        claims = _read_local(pkg, main_claims.FILE, "main-claims")
+        selection = _read_local(pkg, passages.FILE)
+        docs = _documents(pkg, tf, claims)
+        edited = _person_edits(tf, links, claims)
+        last = max(_numbers(pkg), default=0)
+        if last and not force:
+            previous = get_snapshot(pkg, last)
+            if previous.sha256 == result.sha256 and previous.has_person_edits == edited:
+                return previous
+        snap = ExtractionSnapshot(
+            number=last + 1, taken_at=now(), sha256=result.sha256, source_package=pkg.id, has_person_edits=edited,
+            documents=docs, targets=result.targets, bundles=tf.bundles, llm_runs=tf.llm_runs, manual=tf.manual,
+            origins=result.origins, calls=result.calls, same_results=links, main_claims=claims, passages_selection=selection,
+            last_item=tf.last_item, last_run=tf.last_run, last_bundle=tf.last_bundle)
+        path = _local_path(pkg, f"{SNAPSHOT_DIR}/{snap.number}.json")
+        path.parent.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as tmp:
+            tmp.write(dump_json(snap.model_dump(mode="json")))
+            tmp.close()
+            try:
+                os.link(tmp.name, path)  # publish complete bytes without replacing even a dangling link
+            except FileExistsError as e:
+                raise conflict("snapshot_exists", f"Snapshot {snap.number} already exists") from e
+        history.record_event(pkg, action="snapshot_taken", component="extraction", detail=str(snap.number))
+        return snap
+
+
+def _apply_documents(pkg: Package, snap: ExtractionSnapshot, src: Package | None, overwrite: bool) -> None:
+    manifest = pkg.load()
+    pending = []
+    needed = set()
+    source = src.load() if src else None
+    for doc in snap.documents:
+        if (not re.fullmatch(RESOURCE_NAME, doc.name) or doc.method != doc.document.source.method
+                or doc.fulltexts != doc.document.source.fulltexts
+                or "sha256:" + hashlib.sha256(dump_json(doc.document)).hexdigest() != doc.sha256):
+            raise conflict("package_invalid", f"Invalid snapshot document {doc.name}")
+        existing = manifest.get(doc.name)
+        if existing:
+            if existing.reprocrowd.kind != "extraction":
+                raise conflict("name_taken", f"{doc.name} is not an extraction")
+            if not existing.path.startswith("extractions/"):
+                raise conflict("package_invalid", f"Unexpected extraction path {existing.path}")
+            path = _local_path(pkg, existing.path)
+            if path.is_file() and existing.hash == doc.sha256 == "sha256:" + sha256_file(path):
+                continue
+            if not overwrite:
+                raise conflict("extraction_changed", f"{doc.name} differs from the snapshot")
+        else:
+            _local_path(pkg, f"extractions/{doc.name}.json")
+        original = source.get(doc.name) if source else None
+        copy = bool(original and original.reprocrowd.kind == "extraction" and original.hash == doc.sha256
+                    and original.reprocrowd.fulltexts == doc.fulltexts)
+        if copy:
+            path = _local_path(src, original.path)
+            copy = path.is_file() and "sha256:" + sha256_file(path) == doc.sha256
+        if copy:
+            needed.update(doc.fulltexts)
+        pending.append((doc, existing, copy))
+
+    copied = {}
+    if needed:
+        copied, _ = papers.copy_verified_text(src, pkg, fulltext_names=sorted(needed), copy_extractions=False)
+    for doc, existing, copy in pending:
+        # Without the original package the embedded document stands alone. Never
+        # attribute it to a destination full text on the basis of its name alone.
+        names = [copied[n].name for n in doc.fulltexts] if copy else []
+        document = doc.document.model_copy(deep=True)
+        document.source.fulltexts = names
+        meta = ExtractionMeta(added_at=now(), method=doc.method, fulltexts=names, llm_call=document.source.llm_call)
+        if existing:
+            # Explicit overwrite replaces the citing curation too. Register the
+            # new text after any frozen products so replaced_after_freezing sees it.
+            with pkg.edit() as m:
+                pkg.write_json(m, doc.name, existing.path, document, schema="document", meta=meta)
+        else:
+            extractions._store(pkg, doc.name, document, meta, replace=overwrite)
+
+
+def apply_snapshot(dst_pkg: Package, snap: ExtractionSnapshot, *, src_pkg: Package | None = None,
+                   overwrite: bool = False) -> ExtractionSnapshotRef:
+    packages = [dst_pkg, src_pkg] if src_pkg else [dst_pkg]
+    with ExitStack() as stack:
+        for pkg in sorted(packages, key=lambda p: str(p.root.resolve())):
+            stack.enter_context(pkg.locked())
+        versions.ensure_writable(dst_pkg.root)
+        jobs.ensure_idle(dst_pkg)
+        if src_pkg:
+            versions.ensure_readable(src_pkg.root)
+        cur = Curation(dst_pkg, "targets")
+        for rel in (cur.rel, "results_schema.json", same_results.FILE, main_claims.FILE, passages.FILE, SNAPSHOT_REF_FILE):
+            _local_path(dst_pkg, rel)
+        before = cur.load()
+        if not overwrite:
+            frozen = curation.load_frozen(dst_pkg)
+            if (before.manual or before.llm_runs or before.last_item or before.last_run or before.bundles or frozen and frozen.results
+                    or _person_edits(before, same_results._load(dst_pkg), main_claims._load(dst_pkg))):
+                edited = [e.base.id for r in before.llm_runs for e in r.entries if r.disabled or e.disabled or e.edit]
+                raise conflict("targets_exist", "Applying would replace existing targets or decisions. Review them before overwriting.",
+                               {"manual": [t.id for t in before.manual], "edited": edited})
+
+        tf = TargetsFile(manual=snap.manual, bundles=snap.bundles, llm_runs=snap.llm_runs,
+                         last_item=max(before.last_item, snap.last_item), last_run=max(before.last_run, snap.last_run),
+                         last_bundle=max(before.last_bundle, snap.last_bundle))
+        if (sorted((t for t, _ in cur._effective_of(tf, False)), key=lambda t: t.id) != snap.targets
+                or _person_edits(tf, snap.same_results, snap.main_claims) != snap.has_person_edits):
+            raise conflict("package_invalid", "The snapshot disagrees with its curation records")
+        tf.llm_runs = [run.model_copy(update={"request": {**run.request, "copied_from_snapshot": {
+            "source_package": snap.source_package, "number": snap.number, "sha256": snap.sha256}}}) for run in tf.llm_runs]
+        _apply_documents(dst_pkg, snap, src_pkg, overwrite)
+        cur._save(tf)
+        for rel, value in ((same_results.FILE, snap.same_results), (main_claims.FILE, snap.main_claims),
+                           (passages.FILE, snap.passages_selection)):
+            path = dst_pkg.path(rel)
+            if value is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic_write(path, dump_json(value))
+            if rel != passages.FILE:
+                history.local_saved(dst_pkg, rel)
+        ref = ExtractionSnapshotRef(source_package=snap.source_package, snapshot_number=snap.number, snapshot_sha256=snap.sha256,
+                                    taken_at=snap.taken_at, applied_at=now(), document_hashes={d.name: d.sha256 for d in snap.documents},
+                                    has_person_edits=snap.has_person_edits)
+        atomic_write(dst_pkg.path(SNAPSHOT_REF_FILE), dump_json(ref))
+        ev = history.record_event(dst_pkg, action="extraction_snapshot_applied", component="extraction",
+                                  detail=f"{snap.source_package} snapshot {snap.number}")
+        if snap.has_person_edits:
+            package_provenance.record_person_change(dst_pkg, "extraction", "copied_edits", event_id=ev.id)
+        return ref

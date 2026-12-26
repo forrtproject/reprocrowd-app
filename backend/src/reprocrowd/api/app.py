@@ -178,6 +178,7 @@ KEEPS_PURE_AI = {
     ("PUT", "/interpretation"), ("DELETE", "/interpretation"), ("PUT", "/descriptive"), ("DELETE", "/descriptive"),
     ("PUT", "/archive"), ("POST", "/submissions"), ("POST", "/deposits"), ("POST", "/deposits/{dep}:refresh"),
     ("POST", "/deposits/{dep}:publish"), ("POST", "/deposits/{dep}:discard"), ("POST", "/pilots"),
+    ("POST", "/extraction/snapshots"), ("POST", "/extraction/snapshots:apply"),
     ("POST", "/extraction"), ("POST", "/extraction:cancel"),
     ("PUT", "/extraction-archive"), ("POST", "/extraction-deposits:preview"), ("POST", "/extraction-deposits"),
 }
@@ -974,6 +975,38 @@ def post_same_results(pkg: Pkg, body: M.SameResultsFind = Body(default_factory=M
           responses=errors("not_found", "links_contradict", "package_invalid"))
 def post_same_results_decision(pkg: Pkg, body: M.SameResultsDecision):
     return same_results.decide(pkg, body.action, body.members, body.others)
+
+
+@api.post("/packages/{pkg}/extraction/snapshots", tags=["targets"], response_model=extraction_stage.ExtractionSnapshot)
+def take_snapshot(pkg: Pkg, force: bool = False):
+    """Freeze the current extraction, reusing an unchanged snapshot unless forced."""
+    return extraction_stage.take_snapshot(pkg, force=force)
+
+
+@api.get("/packages/{pkg}/extraction/snapshots", tags=["targets"], response_model=list[extraction_stage.ExtractionSnapshotSummary])
+def list_snapshots(pkg: Pkg):
+    """List local extraction snapshots in number order."""
+    return extraction_stage.list_snapshots(pkg)
+
+
+@api.get("/packages/{pkg}/extraction/snapshots/{number}", tags=["targets"], response_model=extraction_stage.ExtractionSnapshot)
+def get_snapshot(pkg: Pkg, number: int = Path(ge=1)):
+    """Read one immutable extraction."""
+    return extraction_stage.get_snapshot(pkg, number)
+
+
+@api.post("/packages/{pkg}/extraction/snapshots:apply", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef)
+def apply_snapshot(pkg: Pkg, body: M.ApplySnapshotRequest):
+    """Copy a registered package's snapshot into this package."""
+    src = Registry().get(body.source_package)
+    versions.ensure_readable(src.root)
+    return extraction_stage.apply_snapshot(pkg, extraction_stage.get_snapshot(src, body.number), src_pkg=src, overwrite=body.overwrite)
+
+
+@api.get("/packages/{pkg}/extraction/snapshot-ref", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef | None)
+def snapshot_ref(pkg: Pkg):
+    """Which snapshot was last applied, if any."""
+    return extraction_stage.snapshot_ref(pkg)
 
 
 @api.get("/packages/{pkg}/extraction", tags=["targets"], response_model=extraction_stage.PaperExtraction, summary="Everything extracted from the paper",

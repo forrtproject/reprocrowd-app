@@ -564,13 +564,19 @@ def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = No
                       copy_extractions: bool = True) -> tuple[list, list]:
     """Copy already-checked/converted fulltexts and parsed extractions from this paper's other track so Docling/GROBID
     conversion, JATS download, and document parsing run once per paper instead of twice."""
+    src_pkg = _sibling(dst_pkg)
+    if src_pkg is None:
+        raise not_found("sibling", dst_pkg.id)
+    texts, docs = copy_verified_text(src_pkg, dst_pkg, fulltext_names=fulltext_names, copy_extractions=copy_extractions)
+    return list(texts.values()), docs
+
+
+def copy_verified_text(src_pkg: Package, dst_pkg: Package, *, fulltext_names: list[str] | None, copy_extractions: bool) -> tuple[dict, list]:
+    """Copy verified text and conversion ancestors, keyed by original name."""
     from . import extractions
     from .schemas.document import Document
     from .schemas.manifest import ConvertedOrigin, ExtractionMeta, unsafe_parts
 
-    src_pkg = _sibling(dst_pkg)
-    if src_pkg is None:
-        raise not_found("sibling", dst_pkg.id)
     versions.ensure_writable(dst_pkg.root)
     first, second = sorted((src_pkg, dst_pkg), key=lambda p: str(p.root.resolve()))
     with first.locked(), second.locked():
@@ -640,7 +646,7 @@ def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = No
                 verified_extractions.append((ex, doc))
 
         name_map: dict[str, str] = {}
-        copied_fts = []
+        copied_fts = {}
         created_files: list[Path] = []
         try:
             with dst_pkg.edit() as dst_m:
@@ -651,7 +657,7 @@ def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = No
                         if dup_path is None or f"sha256:{sha256_file(dup_path)}" != dup.hash:
                             raise conflict("package_invalid", f"{dup.path} in {dst_pkg.id} is missing or changed")
                         name_map[r.name] = dup.name
-                        copied_fts.append(dup)
+                        copied_fts[r.name] = dup
                         continue
                     fulltext_dir = _link_free_dir(dst_pkg.root, "fulltext")
                     if fulltext_dir is None:
@@ -678,7 +684,7 @@ def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = No
                         raise conflict("package_invalid", f"{rel} in {dst_pkg.id} changed after copying")
                     copied = dst_pkg.put(dst_m, described)
                     name_map[r.name] = copied.name
-                    copied_fts.append(copied)
+                    copied_fts[r.name] = copied
         except BaseException:
             for p in created_files:
                 p.unlink(missing_ok=True)
