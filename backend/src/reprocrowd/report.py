@@ -426,7 +426,7 @@ def _write_recreation(pkg: Package, st: CompareSettings, other: OtherTrack | Non
     attempts.refilter(pkg)
     execution = evidence.write(pkg)
     targets = frozen_targets(pkg)
-    plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+    plan = versions.read("analysis-plan", pkg.read_json("analysis_plan.json"))
     raw_out = pkg.read_json(RESULTS)
     raw_out = raw_out if isinstance(raw_out, dict) else {}
     outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
@@ -513,9 +513,9 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
     execution = evidence.write(pkg, verdict.summary(v), ev=ev)
     if _evidence_issue(val):
         val = validate_package(pkg, code_checks=code_checks)
-    plan = AnalysisPlan(steps=[])
+    plan, edges = AnalysisPlan(steps=[]), {}
     if spec:
-        plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
+        plan, edges = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
     rows, original = _original_context(pkg, targets, spec, v)
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
@@ -529,7 +529,7 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
             if m.get("comparison"):
                 pkg.remove(m, "comparison")
             pkg.path(COMPARISON).unlink(missing_ok=True)
-    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, step_edges=edges, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                    verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                    descriptive_stale=desc_stale, other=other, validation=val, code_checks=code_checks)
     with history.actor_context(job_id=(execution.run or {}).get("id")), pkg.edit() as m:
@@ -575,16 +575,16 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
                 spec = original_code.load_spec(pkg)
             except ValueError as e:
                 raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
-            plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
+            plan, edges = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else (AnalysisPlan(steps=[]), {})
             rows, original = _original_context(pkg, targets, spec, v)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
+            html = _render(pkg, targets, cmp, st, execution, plan=plan, step_edges=edges, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                            verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                            descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported, edits=edits,
                            validation=_validation, code_checks=_code_checks)
         else:
             tpl = current_template(pkg)
-            plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+            plan = versions.read("analysis-plan", pkg.read_json("analysis_plan.json"))
             raw_out = pkg.read_json(RESULTS)
             raw_out = raw_out if isinstance(raw_out, dict) else {}
             outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
@@ -714,7 +714,7 @@ def _step_settings(pkg: Package, plan: AnalysisPlan) -> step_settings.StepSettin
 
 
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
-            paper: PaperEvidence | None = None, exported: Manifest | None = None,
+            step_edges: dict[str, list[str]] | None = None, paper: PaperEvidence | None = None, exported: Manifest | None = None,
             validation: ValidationReport | None = None, code_checks: lint.CodeCheckReport | None = None, **context: Any) -> str:
     m = pkg.load()
     if cmp is not None and cmp.table_cells is None:  # recorded before the comparison counted table cells
@@ -753,7 +753,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             docs[r.name] = None
     passages = Passages(pkg, docs)
     target_refs = {t.id: [(ref.extraction, ref.id) for ref in t.refs] for t in targets}
-    graph = provenance.build(m, passages, plan, rows, outputs, target_refs, include_text=paper is None)
+    # A recreation's plan is a flat list: which step uses which is in its workflow code, not read here yet.
+    graph = provenance.build(m, passages, plan, rows, outputs, target_refs, include_text=paper is None, step_edges=step_edges)
     traces = {t.id: provenance.trace(graph, t.id) for t in targets}
     used_by: dict[str, list[str]] = {}
     for tid, tr in traces.items():
@@ -976,9 +977,9 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             val = validate_package(pkg, code_checks=code_checks)
         if v is not None:
             spec = original_code.load_spec(pkg)
-            plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
+            plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))[0] if spec else AnalysisPlan(steps=[])
         else:
-            plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+            plan = versions.read("analysis-plan", pkg.read_json("analysis_plan.json"))
         try:
             return publication_archive.build(
                 pkg, m, targets, plan,

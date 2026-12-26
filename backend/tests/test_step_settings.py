@@ -50,7 +50,7 @@ def pkg(ws, tmp_path):  # noqa: F811
     Curation(p, "targets").add({"type": "number", "expected": "417.3", "description": "Mean reading time (417.3 ms)", "refs": ref("sec3.p1.s1")})
     actions = Curation(p, "actions")
     actions.add({"kind": "transform", "summary": "Drop slow trials", "refs": ref("sec2.p1.s1")})
-    actions.add({"kind": "analysis", "summary": "Compare the groups; the mean is 417.3", "refs": ref("sec2.p1.s2"), "depends_on": ["A01"], "produces": ["T001"]})
+    actions.add({"kind": "analysis", "summary": "Compare the groups; the mean is 417.3", "refs": ref("sec2.p1.s2"), "produces": ["T001"]})
     return p
 
 

@@ -132,14 +132,14 @@ class PlanStep(Model):
     refs: list[Ref] = Field(default_factory=list)
     note: str | None = Field(default=None, description="the action's note: anything beyond the referenced text, or where an unreferenced action comes from")
     inputs: list[str] = Field(default_factory=list, description="package-relative paths of input files")
-    depends_on: list[str] = Field(default_factory=list)
     produces: list[str] = Field(default_factory=list, description="target ids")
 
 
 class AnalysisPlan(Model):
-    """analysis_plan.json: load steps, enabled actions and the results step."""
+    """analysis_plan.json: load steps, enabled actions and the results step, as a flat list. Which step uses which is the
+    workflow code's (_targets.R, Snakefile)."""
 
-    schema_version: Literal["1.1"] = "1.1"
+    schema_version: Literal["1.2"] = "1.2"
     steps: list[PlanStep]
     producer: Producer | None = Field(default=None, description="the tool that wrote the plan; null: not recorded")
     origins: list[ItemOrigin] | None = Field(default=None, description="where each action step came from (load steps and the results "

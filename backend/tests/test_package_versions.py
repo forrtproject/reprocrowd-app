@@ -459,9 +459,15 @@ def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss(nam
     stored = json.loads(((path / "datapackage.json") if name == "datapackage" else next(path.glob("*.json"))).read_bytes())
     Draft202012Validator(json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())).validate(stored)
     shown = versions.read(name, stored).model_dump(mode="json", exclude_none=True)
-    # The one loss: a job's result named the package's git commits up to 1.3, and ReproCrowd no longer keeps a git history.
+    # The losses: a job's result named the package's git commits up to 1.3, and ReproCrowd no longer keeps a git history; actions
+    # up to 1.3 and plan steps in 1.1 named the steps they ran after, and which step uses which is now the workflow code's.
     dropped = {".result.commit_before", ".result.commit_after", ".result.git_note"} if name == "job" else set()
-    assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version", *dropped}
+    lost = set(_lost(stored, shown))
+    if name in ("actions", "analysis-plan"):
+        wiring = {x for x in lost if x.endswith(".depends_on") and ".rejected" not in x}
+        assert wiring, f"the sample of {name} {version} names no step another one ran after"
+        lost -= wiring
+    assert lost <= {".schema_version", ".reprocrowd.version", *dropped}
 
 
 def test_a_codegen_job_that_ran_without_git_shows_its_changed_files_as_unknown(client, pkg):
@@ -511,7 +517,7 @@ def test_the_bump_without_readers_leaves_its_old_files_unsupported(client, tmp_p
     assert v["access"] == "unsupported"
     assert {(f["path"], f["version"], f["state"]) for f in v["files"]} == {
         ("datapackage.json", "1.0", "readable"), ("targets.json", "1.0", "unsupported"), ("actions.json", "1.0", "unsupported")}
-    assert "at version 1.0, an older version this backend can't read (it reads 1.1, 1.2, 1.3)" in v["message"] and "start a new reproduction" in v["message"]
+    assert "at version 1.0, an older version this backend can't read (it reads 1.1, 1.2, 1.3, 1.4)" in v["message"] and "start a new reproduction" in v["message"]
     assert _snapshot(root) == before
 
 
@@ -723,7 +729,13 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
             assert shown["coverage"].pop("omitted_citations") == 0
             assert shown["coverage"].pop("dropped") == []
             assert shown["coverage"].pop("dropped_questions") == shown["coverage"].pop("repaired_citations") == 0
-        assert shown == {k: v for k, v in data.items() if k != "schema_version"}
+        expected = {k: v for k, v in data.items() if k != "schema_version"}
+        if name == "actions":  # which step uses which is now the workflow code's: shown without depends_on
+            expected = json.loads(json.dumps(expected))
+            for item in [*expected["manual"], *(e[k] for r in expected["llm_runs"] for e in r["entries"] for k in ("base", "edit") if e.get(k))]:
+                item.pop("depends_on", None)
+            assert expected != {k: v for k, v in data.items() if k != "schema_version"}, "the sample names no step another one ran after"
+        assert shown == expected
         if legacy:
             # A newer snapshot in an old file must fail even for local-only jobs
             # and call logs that have no manifest resource to validate separately.

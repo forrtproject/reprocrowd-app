@@ -164,7 +164,7 @@ def test_provenance_graph(client, pkg):
     client.post(P + "/fulltexts", json={"path": str(Path(__file__).parent / "fixtures" / "paper.pdf")})  # used by no target
     client.post(P + "/actions", json={"kind": "transform", "summary": "Load and clean", "refs": [{"extraction": "ex-paper-tei", "id": "sec2.p1.s2"}],
                                       "inputs": ["in-data.csv"]})
-    client.patch(P + "/actions/A01", json={"depends_on": ["A02"]})
+    client.patch(P + "/actions/A02", json={"produces": ["T002"]})  # T002 names no step in the results: the plan's producer
     assert client.put(P + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code == 200
     (root / "Snakefile").write_text(snakefile(SCRIPT))
     wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
@@ -173,21 +173,48 @@ def test_provenance_graph(client, pkg):
     svg = html[html.index('<div class="dagwrap">'):html.index("</svg>", html.index('<div class="dagwrap">'))]
     assert 'width="1040"' in svg  # fixed width: no sideways scrolling
     layers = re.findall(r'class="layer"[^>]*>([^<]+)<', svg)
-    # OUT (collect results) is pruned too: each target is attributed to the action that computes it
-    assert layers == ["sources", "full texts", "extractions", "passages", "steps 1", "steps 2", "steps 3", "targets"]
+    # OUT (collect results) is pruned too: each target is attributed to the action that computes it. A recreation's plan is a
+    # flat list (which step uses which is in its workflow code), so its steps are one layer.
+    assert layers == ["sources", "full texts", "extractions", "passages", "steps", "targets"]
     # targets are final nodes: no edge leaves a target
     # pruned: the unused PDF full text leads to no target
     assert "paper.pdf" not in svg and "paper.tei.xml" in svg
     assert 'data-from="t:' not in svg and all(f'data-node="t:T00{i}"' in svg for i in range(1, 5))
-    # the trace of T001 reaches its text, the procedure, the data file and the sources
+    # the trace of T002 reaches its text, the procedure, the data file and the sources
     # each passage is printed once, in the appendix; the trace links to it
-    trace = html.split('<tr id="target-T001">')[1].split("</details>")[0]
-    assert 'href="#passage-ex-paper-tei-sec2.p1.s2"' in trace and "Load and clean" in trace and "everything" in trace
+    trace = html.split('<tr id="target-T002">')[1].split("</details>")[0]
+    assert 'href="#passage-ex-paper-tei-sec2.p1.s2"' in trace and "Load and clean" in trace and "everything" not in trace
     passages = html.split('<section id="passages"')[1].split("</section>")[0]
-    assert "The effect was significant" in passages and "Used by T001" in passages
+    assert "The effect was significant" in passages and "Used by T002" in passages
     assert "inputs/data.csv" in trace and "fulltext/paper.tei.xml" in trace and "doi:10.1371/journal.pbio.1002106" in trace
     lineage = json.loads(html.split('id="lineage">')[1].split("</script>")[0])
-    assert "in:inputs/data.csv" in lineage["t:T001"] and "paper" in lineage["t:T001"]
+    assert "in:inputs/data.csv" in lineage["t:T002"] and "paper" in lineage["t:T002"]
+    assert "s:A01" in lineage["t:T001"] and "s:A02" not in lineage["t:T001"]  # no edge between the steps
+
+
+def test_provenance_layers_follow_known_step_edges(client, pkg):
+    """Where the edges between steps are known (original code: its entrypoints' depends_on), each step is one layer below the
+    deepest step it uses, and its trace reaches them; without edges, all steps are one layer."""
+    from reprocrowd import provenance
+    from reprocrowd.extractions import Passages
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.exports import AnalysisPlan, PlanStep
+
+    package_with_targets(client, pkg)
+    package = Registry().get(pkg)
+    plan = AnalysisPlan(steps=[PlanStep(id=i, kind="analysis", summary=i, produces=p) for i, p in
+                               (("E01", []), ("E02", []), ("E03", ["T001"]), ("E04", ["T002"]))])
+    rows = [provenance.TargetNode(t, t, "match", "match") for t in ("T001", "T002")]
+    edges = {"E02": ["E01"], "E03": ["E02", "E01", "E09"], "E04": ["E04"]}  # an unknown step and a self-edge don't count
+    g = provenance.build(package.load(), Passages(package), plan, rows, {}, {}, step_edges=edges)
+    assert [name for name, _ in g.layers if name.startswith("steps")] == ["steps 1", "steps 2", "steps 3"]
+    assert [d["id"] for d in provenance.trace(g, "T001")["step"]] == ["E01", "E02", "E03"]
+    assert [d["id"] for d in provenance.trace(g, "T002")["step"]] == ["E04"]
+    flat = provenance.build(package.load(), Passages(package), plan, rows, {}, {})
+    assert [name for name, _ in flat.layers if name.startswith("steps")] == ["steps"]
+    assert [d["id"] for d in provenance.trace(flat, "T001")["step"]] == ["E03"]
+    assert provenance.step_depths(plan.steps, {"E01": ["E02"], "E02": ["E01"]}) in ({"E01": 2, "E02": 1, "E03": 1, "E04": 1},
+                                                                                    {"E01": 1, "E02": 2, "E03": 1, "E04": 1})
 
 
 @respx.mock

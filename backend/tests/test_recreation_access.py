@@ -139,16 +139,15 @@ assert 'original method' not in sys.stdin.read()
 """
     action = {"kind": "analysis", "summary": "Estimate", "refs": ["sec2.p1.s1"]}
     answer = {"actions": [
-        action | {"key": "hidden", "inputs": ["private.txt"]},
-        action | {"key": "accepted", "inputs": ["supplement/data.csv"]},
-        action | {"key": "dependent", "depends_on": ["hidden"]},
+        action | {"summary": "hidden", "inputs": ["private.txt"]},
+        action | {"summary": "accepted", "inputs": ["supplement/data.csv"]},
     ]}
     script += f"print({json.dumps(answer)!r})"
     monkeypatch.setitem(settings().llm_profiles, "probe", LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low"))
     r = client.post(url + "/actions/runs", json={"profile": "probe", "extraction": "ex-paper-tei"})
     assert r.is_success, r.text
     assert len(r.json()["entries"]) == 1
-    assert [entry["item"]["key"] for entry in r.json()["rejected"]] == ["hidden", "dependent"]
+    assert [entry["item"]["summary"] for entry in r.json()["rejected"]] == ["hidden"]
     if context == "staged":
         call = json.loads(next((root / "llm-calls").glob("*/call.json")).read_text())
         assert call["workspace"] == "staged" and staged_dirs() == []

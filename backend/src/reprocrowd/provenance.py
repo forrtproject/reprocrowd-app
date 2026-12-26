@@ -6,7 +6,8 @@ Layers, top to bottom (empty ones are left out):
     converted     full texts converted from one of those PDFs
     extractions   full texts in the document schema
     passages      the sentences, figures and tables that steps and targets reference (text in the tooltip)
-    steps …       the plan's steps, one layer per dependency depth
+    steps …       the plan's steps, one layer per dependency depth where the edges between steps are known (original code:
+                  its entrypoints' depends_on); otherwise one layer
     targets       coloured by comparison status (original code: by verdict); always final nodes (nothing depends on a target)
 
 Every edge points from what was used to what used it, so a target's ancestors are exactly the text, files
@@ -93,15 +94,15 @@ class TargetNode:
     label: str
 
 
-def original_code_plan(spec: OriginalCodeSpec, staged: dict[str, str]) -> AnalysisPlan:
-    """The enabled entrypoints as steps of the graph. Only the script itself (a translation: and its original) is an input:
-    which staged data files a script reads isn't recorded."""
+def original_code_plan(spec: OriginalCodeSpec, staged: dict[str, str]) -> tuple[AnalysisPlan, dict[str, list[str]]]:
+    """The enabled entrypoints as steps of the graph, and the steps each one runs after (its enabled depends_on). Only the script
+    itself (a translation: and its original) is an input: which staged data files a script reads isn't recorded."""
     from .original_code import execution_order, resolve_script
 
     ordered = execution_order(spec)
     enabled = {e.id for e in ordered}
     mapped = {x.target_id: x.entrypoint for x in spec.mappings}
-    steps = []
+    steps, edges = [], {}
     for e in ordered:
         summary = f"{e.path} ({e.runner}{', translated from ' + e.ported_from if e.ported_from else ''})"
         disabled = [d for d in e.depends_on if d not in enabled]
@@ -109,13 +110,37 @@ def original_code_plan(spec: OriginalCodeSpec, staged: dict[str, str]) -> Analys
             summary = f"Needs {', '.join(disabled)} (disabled) — {summary}"
         produces = [t for t, step in mapped.items() if step == e.id] + [t for t in e.produces_targets if t not in mapped]
         steps.append(PlanStep(id=e.id, kind="analysis", summary=summary,
-                              inputs=[p for p in (e.ported_from, resolve_script(staged, e)) if p],
-                              depends_on=[d for d in e.depends_on if d in enabled], produces=list(dict.fromkeys(produces))))
-    return AnalysisPlan(steps=steps)
+                              inputs=[p for p in (e.ported_from, resolve_script(staged, e)) if p], produces=list(dict.fromkeys(produces))))
+        edges[e.id] = [d for d in e.depends_on if d in enabled]
+    return AnalysisPlan(steps=steps), edges
+
+
+def step_depths(steps: list[PlanStep], edges: dict[str, list[str]] | None) -> dict[str, int]:
+    """Each step's layer: 1 plus the deepest step it runs after (``edges``: by step id; edges to steps that aren't in ``steps``
+    don't count). All 1 without edges. A cycle, which no source of edges should give, is cut where it closes."""
+    ids = {s.id for s in steps}
+    edges = {k: [d for d in v if d in ids and d != k] for k, v in (edges or {}).items() if k in ids}
+    depth: dict[str, int] = {}
+    for start in (s for s in steps if s.id not in depth):
+        stack, on_path = [(start.id, iter(edges.get(start.id, ())))], {start.id}
+        while stack:
+            sid, deps = stack[-1]
+            nxt = next((d for d in deps if d not in depth and d not in on_path), None)
+            if nxt is not None:
+                stack.append((nxt, iter(edges.get(nxt, ()))))
+                on_path.add(nxt)
+                continue
+            stack.pop()
+            on_path.discard(sid)
+            depth[sid] = max([depth.get(d, 0) for d in edges.get(sid, ())] + [0]) + 1
+    return depth
 
 
 def build(m: Manifest, lookup: Passages, plan: AnalysisPlan, cmp: Comparison | list[TargetNode], outputs: dict[str, str | None],
-          target_refs: dict[str, list[tuple[str, str]]], *, include_text: bool = True) -> Graph:
+          target_refs: dict[str, list[tuple[str, str]]], *, include_text: bool = True,
+          step_edges: dict[str, list[str]] | None = None) -> Graph:
+    """``step_edges``: by step id, the steps it uses (original code: its entrypoints' depends_on). None: not known, as for a
+    recreation, whose plan is a flat list and whose wiring is in the workflow code."""
     nodes: dict[str, Node] = {}
 
     def add(layer: list[Node], n: Node) -> Node:
@@ -156,13 +181,12 @@ def build(m: Manifest, lookup: Passages, plan: AnalysisPlan, cmp: Comparison | l
                                ["ex:" + extraction], data={"extraction": extraction, "id": item, "text": text}))
         return n.id
 
-    depth: dict[str, int] = {}
-    for s in plan.steps:
-        depth[s.id] = max([depth.get(d, 0) for d in s.depends_on] + [0]) + 1
+    depth = step_depths(plan.steps, step_edges)
+    known = set(depth)
     step_layers: dict[int, list[Node]] = {}
     for s in plan.steps:
         n = Node("s:" + s.id, "step", f"{s.id} {s.summary}", f"{s.id} [{s.kind}] {s.summary}", COLORS["step"],
-                 ["in:" + f for f in s.inputs] + ["s:" + d for d in s.depends_on],
+                 ["in:" + f for f in s.inputs] + ["s:" + d for d in (step_edges or {}).get(s.id, ()) if d in known and d != s.id],
                  data={"id": s.id, "kind": s.kind, "summary": s.summary, "depth": depth[s.id]})
         for ref in s.refs:
             pid = passage(ref.extraction, ref.id)

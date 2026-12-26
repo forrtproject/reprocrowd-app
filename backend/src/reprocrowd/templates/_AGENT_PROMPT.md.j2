@@ -12,14 +12,14 @@ The {{ inlined_desc[0] }}{% if inlined_desc|length == 2 %} and {{ inlined_desc[1
 
 Read first:
 - {{ tpl.master }}: the {{ tpl.label }}, with one step for each step of the analysis plan. Each step has its summary and the text of the paper it implements; passages that report results are withheld.
-- {{ blind_files.plan }}: the same steps as structured data (ids, inputs, dependencies, target ids each step produces).
+- {{ blind_files.plan }}: the same steps as structured data: a flat list of methods units (ids, the passages each implements, inputs, target ids each step produces), with no dependencies between them.
 - {{ blind_files.targets }}: the reproduction targets, in "results" (ids, descriptions, units, types). Expected values are withheld. A table target gives its layout in "table_layout": the header row and text labels, null where a value goes. A categorical target lists its "options" in alphabetical order.
 - {{ blind_files.paper }}: the article's text, without the sections and passages that report results. Values that remain in it are replaced by [withheld].
 - schemas/results-output.schema.json: the required format of outputs/results.json.
 {% else %}
 Read first:
 - {{ tpl.master }}: the {{ tpl.label }}, with one step for each step of the analysis plan. Each step has its summary and the text of the paper it implements.
-- analysis_plan.json: the same steps as structured data (ids, inputs, dependencies, target ids each step produces).
+- analysis_plan.json: the same steps as structured data: a flat list of methods units (ids, the passages each implements, inputs, target ids each step produces), with no dependencies between them.
 - results_schema.json: the reproduction targets, in "results" (ids, descriptions, expected values). Their "refs" point at the passages of the paper that report them: an extraction (extractions/<name>.json, the paper's text) and a sentence, figure or table id in it.
 - schemas/results-output.schema.json: the required format of outputs/results.json.
 {% endif %}
@@ -33,6 +33,8 @@ Read first:
 {% for r in inputs.other %}  - {{ r.path }}{% if r.reprocrowd.note %}: {{ r.reprocrowd.note }}{% endif %}
 
 {% endfor %}{% endif %}
+
+The plan doesn't say which step uses which, or in what order they run. {{ tpl.master }} alone does: {% if tpl.language == "R" %}each step lists the steps whose values it uses in `needs = list(...)`{% else %}each rule names the files of the steps it uses in its `input:` and writes its own in `output:`{% endif %}. Wire the steps there as the analysis requires, and nowhere else.
 
 Rebuild the analysis from the article and selected study inputs alone. Do not seek or use author scripts, including external copies.
 The app restricts access to study inputs for Track B jobs. Use only the files listed above.

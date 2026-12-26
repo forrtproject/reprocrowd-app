@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal, Mapping
 
-from . import attempts, blinding, childenv, correction, deps, files, jobs, evidence, lint, original_code, paper_export, recreation, sandbox, staging
+from . import attempts, blinding, childenv, correction, deps, files, jobs, evidence, lint, original_code, paper_export, recreation, sandbox, staging, versions
 from .compare import check_output, compare
 from .config import settings
 from .errors import conflict
@@ -1319,7 +1319,7 @@ def check_results(pkg: Package, targets: list[Target]) -> tuple[list[str], list[
 def load_plan(pkg: Package) -> AnalysisPlan | None:
     """The frozen plan, or None if it is missing or invalid: it only adds step warnings."""
     try:
-        return AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+        return versions.read("analysis-plan", pkg.read_json("analysis_plan.json"))
     except (OSError, ValueError):
         return None
 
