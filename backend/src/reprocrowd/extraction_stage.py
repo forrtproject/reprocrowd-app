@@ -390,15 +390,20 @@ def _person_edits(tf: TargetsFile, links: SameResultsFile | None, claims: MainCl
                 or links and (links.same or links.different) or claims and (claims.person or claims.removed))
 
 
-def _documents(pkg: Package, tf: TargetsFile, claims: MainClaimsFile | None) -> list[SnapshotDocument]:
+def _cited_extractions(cur: Curation, tf: TargetsFile, claims: MainClaimsFile | None) -> set[str]:
     # Keep citations that disabling a run or editing its base temporarily hides.
-    items = [t for t, _ in Curation(pkg, "targets")._effective_of(tf, include_disabled=True)]
+    items = [t for t, _ in cur._effective_of(tf, include_disabled=True)]
     items.extend(e.base for run in tf.llm_runs for e in run.entries)
     cited = {ref.extraction for item in [*items, *tf.bundles] for ref in item.refs}
     if claims:
         all_claims = [*claims.person, *claims.removed, *(claims.run.claims if claims.run else [])]
         all_claims.extend(c.replaces for c in claims.person if c.replaces)
         cited.update(p.extraction for c in all_claims for p in [*c.quotes, *c.not_extracted])
+    return cited
+
+
+def _documents(pkg: Package, tf: TargetsFile, claims: MainClaimsFile | None) -> list[SnapshotDocument]:
+    cited = _cited_extractions(Curation(pkg, "targets"), tf, claims)
     manifest = pkg.load()
     docs = []
     for name in sorted(cited):
@@ -463,6 +468,9 @@ def _verify_snapshot_hash(snap: ExtractionSnapshot, tf: TargetsFile) -> None:
         scratch_root = Path(tmpdir) / "pkg"
         init_package(scratch_root, "verify", None, track=None)
         scratch = Package("verify", scratch_root)
+        missing = _cited_extractions(Curation(scratch, "targets"), tf, snap.main_claims) - {d.name for d in snap.documents}
+        if missing:
+            raise conflict("package_invalid", f"Snapshot omits cited extractions: {', '.join(sorted(missing))}")
         for doc in snap.documents:
             if (not re.fullmatch(RESOURCE_NAME, doc.name) or doc.method != doc.document.source.method
                     or doc.fulltexts != doc.document.source.fulltexts
