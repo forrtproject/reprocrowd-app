@@ -226,8 +226,9 @@ def test_a_windows_console_script_launcher_brings_its_interpreter(tmp_path):
     # a POSIX text-shebang script that happens to end in .exe still falls back to _shebang
     text_exe = tmp_path / "posix" / "tool.exe"
     text_exe.parent.mkdir(parents=True)
-    text_exe.write_text("#!/usr/bin/python3\nprint('hi')\n")
-    assert run.python_program([str(text_exe)]) == (["/usr/bin/python3"], [text_exe])
+    text_py = str(Path(tmp_path.anchor) / "python3")  # platform-neutral absolute path
+    text_exe.write_text(f"#!{text_py}\nprint('hi')\n")
+    assert run.python_program([str(text_exe)]) == ([text_py], [text_exe])
     # a virtual environment's launcher with nothing readable in it: the python.exe of its Scripts folder
     venv = launcher(tmp_path / "venv" / "Scripts" / "snakemake.exe", None)
     assert run.python_program([str(venv)]) is None
