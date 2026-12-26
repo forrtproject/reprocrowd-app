@@ -1068,6 +1068,44 @@ for (const sandbox of [true, false]) {
   assert.doesNotMatch(body.innerHTML, /Other creator/);
   assert.match(body.innerHTML, /This ZIP is already/);
 }
+// Code or inputs changed since the last run (#116): the report and archive cards say to run again; the deposit and pilot cards
+// don't repeat the refusal, and the ZIP isn't offered for showing.
+{
+  // one bundle, so the test's ApiError is the class report.ts checks for
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join, resolve } = await import('node:path');
+  const entry = join(mkdtempSync(join(tmpdir(), 'rc-run-stale-')), 'entry.ts');
+  writeFileSync(entry, `export { refusal, explainedAbove, ReportStep } from ${JSON.stringify(resolve('src/renderer/repro/report.ts'))};\nexport { ApiError } from ${JSON.stringify(resolve('src/renderer/api.ts'))};\n`);
+  const { refusal, explainedAbove, ReportStep, ApiError } = await load(entry);
+  const problem = (code) => ({ code, status: 409, type: `/v1/problems/${code}`, title: code });
+  const runStale = new ApiError('analysis code or inputs changed since the last run (Snakefile); run the analysis again, then refresh the report and archive', problem('run_stale'));
+  const reportStale = new ApiError('results or targets changed; regenerate the report and archive', problem('report_stale'));
+  assert.equal(refusal('run_stale', undefined, runStale), runStale);
+  assert.equal(refusal('run_stale', reportStale, new Error('x')), undefined);
+  assert.ok(explainedAbove(runStale) && explainedAbove(reportStale));
+  assert.ok(!explainedAbove(new ApiError('stale', problem('archive_stale'))) && !explainedAbove(new Error('run_stale')));
+  for (const pilot of [false, true]) {
+    const step = new ReportStep({ running: new Set(), app: { state: { compare: {} }, summary: () => ({}) } });
+    step.manifest = { reprocrowd: { archive: { sha256: 'abc', bytes: 1, created_at: '2026-01-01', paper_access: 'none' }, identifiers: { doi: '10.1234/test' } } };
+    step.account = { sandbox: true, hasToken: true, creator: { name: 'Creator' } };
+    step.report = 'Ready';
+    step.lastRun = { status: 'succeeded' };
+    step.deposits = [];
+    step.records = [];
+    if (pilot) step.pilotPreview = runStale; else step.preview = runStale;
+    if (pilot) step.preview = { contents: { groups: {}, files: [] } };
+    const body = { querySelector: () => ({ addEventListener() {} }), querySelectorAll: () => [] };
+    step.draw(body);
+    assert.match(body.innerHTML, /The analysis code or inputs changed since the last run \(analysis code or inputs changed since the last run \(Snakefile\)\)\. Run the analysis again \(step 6\)/);
+    assert.match(body.innerHTML, /run it again, regenerate the report, then recreate the ZIP/);
+    assert.match(body.innerHTML, /✗ The last run used the current analysis code and inputs/);
+    assert.doesNotMatch(body.innerHTML, /id="rp-zip-show"/);
+    assert.doesNotMatch(body.innerHTML, /<p class="hint">analysis code or inputs changed/);  // no raw repeat in the deposit or pilot card
+    assert.doesNotMatch(body.innerHTML, /The report is out of date/);
+  }
+}
+
 // ORCID iDs: the renderer checks the check digit as the backend does (#184)
 {
   const { orcidProblem, orcidCanonical } = await load('src/renderer/util.ts');
