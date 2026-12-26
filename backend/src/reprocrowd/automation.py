@@ -889,8 +889,8 @@ class _Pass:
         self.stage("script")
         tpl = scripts.current_template(self.pkg)
         if tpl is None:
-            # A pass stores its template when it starts; one from before that meant a Python script.
-            scripts.write(self.pkg, self.state.options.template or "python", "refuse")
+            # A pass stores its template when it starts; one from before that gets this computer's default.
+            scripts.write(self.pkg, self.state.options.template or scripts.default_template(), "refuse")
             return scripts.current_template(self.pkg)
         if (requested := self.state.options.template) and requested != tpl.id:
             self.state.warnings.append(f"kept the existing {tpl.id} script; template {requested} applies only to a new script")

@@ -155,7 +155,7 @@ def smoke(name: str, *, profiles_from: Path | None, model: str, effort: str, is_
                 ref = [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]
                 assert client.post(p + "/targets", json={"type": "number", "description": "fixture", "expected": "2.31", "refs": ref}).status_code == 201
                 assert client.post(p + "/actions", json={"kind": "analysis", "summary": "fixture", "refs": ref, "produces": ["T001"]}).status_code == 201
-                assert client.put(p + "/script", json={"template": "python"}).status_code == 201
+                assert client.put(p + "/script", json={"template": "snakemake"}).status_code == 201
 
                 no_exec = client.post(p + "/jobs:preview", json={"type": "codegen", "profile": name, "allow_exec": False})
                 allow_exec = no_exec.status_code == 409

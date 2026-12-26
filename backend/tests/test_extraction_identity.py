@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from reprocrowd import llm
+from fake_snakemake import snakefile
 from test_api import problem
 from test_run import FIXTURES, package_with_targets
 
@@ -67,7 +68,7 @@ def test_an_extraction_replaced_after_freezing_blocks_the_archive(client, pkg, t
 
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     assert client.put(P + "/archive").status_code == 201

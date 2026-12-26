@@ -3,16 +3,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from fake_snakemake import snakefile
 from test_run import package_with_targets
 
 
-def _setup_py(client, pkg, code: str, *, extra_files: dict[str, bytes | str] | None = None, template: str = "python") -> Path:
+def _setup_py(client, pkg, code: str, *, extra_files: dict[str, bytes | str] | None = None, template: str = "snakemake") -> Path:
+    """A package whose workflow is ``code``: the run: block of a Snakefile, or R's _targets.R."""
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    if template != "python":
+    if template != "snakemake":
         assert client.put(P + "/script", json={"template": template, "on_modified": "overwrite"}).status_code == 200
-    script = "analysis.py" if template == "python" else "analysis.R"
-    (root / script).write_text(code, encoding="utf-8")
+    if template == "snakemake":
+        (root / "Snakefile").write_text(snakefile(code), encoding="utf-8")
+    else:
+        (root / "_targets.R").write_text(code, encoding="utf-8")
     for rel, content in (extra_files or {}).items():
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -56,7 +60,7 @@ def test_undeclared_dependency_r_positive_and_negative(client, pkg):
         client, pkg,
         "library(stats)\nlibrary(dplyr)\nlibrary(httpuv)\njsonlite::write_json(list(), 'outputs/results.json')\n# library(fake_in_comment)\n",
         extra_files={"install.R": 'install.packages(c("jsonlite", "httpuv"))\n'},
-        template="r",
+        template="targets",
     )
     cc = client.get(f"/v1/packages/{pkg}/code-checks").json()
     assert cc["detected_libraries"]["r"] == ["dplyr", "httpuv", "jsonlite"]  # stats is base R; comment ignored
@@ -80,7 +84,7 @@ def test_runtime_install_positive_and_negative(client, pkg):
 
     # Negative: subprocess running non-install command or comment mentioning pip install
     root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "analysis.py").write_text("# pip install scipy\nimport subprocess\nsubprocess.run(['echo', 'ok'])\n")
+    (root / "Snakefile").write_text(snakefile("# pip install scipy\nimport subprocess\nsubprocess.run(['echo', 'ok'])\n"))
     assert not [f for f in _rules(client, pkg) if f["rule"] == "runtime_install"]
 
 
@@ -90,14 +94,14 @@ def test_external_path_r_ignores_regex_and_comments(client, pkg):
     _setup_py(
         client, pkg,
         'setwd("/home/alice/proj")\nx <- read.csv(\n  "~/data.csv"\n)\ny <- read.csv(\n  "https://example.org/x.csv"\n)\n',
-        template="r",
+        template="targets",
     )
     rules = _rules(client, pkg)
     assert len([f for f in rules if f["rule"] == "external_path"]) == 2
     assert len([f for f in rules if f["rule"] == "network_read"]) == 1
 
     root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "analysis.R").write_text('# setwd("/home/alice/proj")\nx <- read.csv("inputs/data.csv")\ny <- gsub("/Users/", "", "a")\nmessage("rnorm(10)")\n')
+    (root / "_targets.R").write_text('# setwd("/home/alice/proj")\nx <- read.csv("inputs/data.csv")\ny <- gsub("/Users/", "", "a")\nmessage("rnorm(10)")\n')
     assert not _rules(client, pkg)
 
 
@@ -110,15 +114,15 @@ def test_unseeded_stochastic_python_positive_and_negative(client, pkg):
 
     # Seed AFTER draw still fires
     root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "analysis.py").write_text("import random\nx = random.sample([1, 2, 3], 2)\nrandom.seed(42)\n")
+    (root / "Snakefile").write_text(snakefile("import random\nx = random.sample([1, 2, 3], 2)\nrandom.seed(42)\n"))
     assert any(f["rule"] == "unseeded_stochastic" for f in _rules(client, pkg))
 
     # random.seed() / random.seed(None) does not count as explicit seed
-    (root / "analysis.py").write_text("import random\nrandom.seed(None)\nx = random.sample([1, 2, 3], 2)\n")
+    (root / "Snakefile").write_text(snakefile("import random\nrandom.seed(None)\nx = random.sample([1, 2, 3], 2)\n"))
     assert any(f["rule"] == "unseeded_stochastic" for f in _rules(client, pkg))
 
     # Explicit seed BEFORE draw clears it
-    (root / "analysis.py").write_text("import random\nrandom.seed(42)\nx = random.sample([1, 2, 3], 2)\n")
+    (root / "Snakefile").write_text(snakefile("import random\nrandom.seed(42)\nx = random.sample([1, 2, 3], 2)\n"))
     assert not [f for f in _rules(client, pkg) if f["rule"] == "unseeded_stochastic"]
 
 
@@ -127,18 +131,18 @@ def test_r_stochastic_and_parallel_rng_positive_and_negative(client, pkg):
     _setup_py(
         client, pkg,
         'library(parallel)\nx <- rnorm(10)\nres <- mclapply(1:4, function(i) mean(rnorm(5)))\nRNGkind("L\'Ecuyer-CMRG")\nset.seed(123)\n',
-        template="r",
+        template="targets",
     )
     rules = {f["rule"] for f in _rules(client, pkg)}
     assert {"unseeded_stochastic", "parallel_rng_hazard"} <= rules
 
     # set.seed(NULL) does not count as a reproducible seed
     root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "analysis.R").write_text("set.seed(NULL)\nx <- rnorm(10)\n")
+    (root / "_targets.R").write_text("set.seed(NULL)\nx <- rnorm(10)\n")
     assert any(f["rule"] == "unseeded_stochastic" for f in _rules(client, pkg))
 
     # Placed BEFORE draws/mclapply clears both
-    (root / "analysis.R").write_text('library(parallel)\nRNGkind("L\'Ecuyer-CMRG")\nset.seed(123)\nres <- mclapply(1:4, function(i) mean(rnorm(5)))\n')
+    (root / "_targets.R").write_text('library(parallel)\nRNGkind("L\'Ecuyer-CMRG")\nset.seed(123)\nres <- mclapply(1:4, function(i) mean(rnorm(5)))\n')
     rules = {f["rule"] for f in _rules(client, pkg)}
     assert not ({"unseeded_stochastic", "parallel_rng_hazard"} & rules)
 
@@ -152,11 +156,11 @@ def test_non_utf8_input_encoding_positive_and_negative(client, pkg, tmp_path):
     P = f"/v1/packages/{pkg}"
     assert client.post(P + "/inputs", json={"path": str(latin_csv)}).status_code == 201
     # Unrelated call with encoding= must NOT exempt the read of latin.csv
-    (root / "analysis.py").write_text('open("outputs/out.txt", "w", encoding="utf-8").write("hi")\nopen("inputs/latin.csv").read()\n')
+    (root / "Snakefile").write_text(snakefile('open("outputs/out.txt", "w", encoding="utf-8").write("hi")\nopen("inputs/latin.csv").read()\n'))
     assert any(f["rule"] == "non_utf8_input_encoding" for f in _rules(client, pkg))
 
     # Negative: explicit encoding= on the matching read clears the warning
-    (root / "analysis.py").write_text('open("inputs/latin.csv", encoding="latin-1").read()\n')
+    (root / "Snakefile").write_text(snakefile('open("inputs/latin.csv", encoding="latin-1").read()\n'))
     assert not [f for f in _rules(client, pkg) if f["rule"] == "non_utf8_input_encoding"]
 
 
@@ -172,7 +176,7 @@ def test_case_collision_and_author_code_ignored(client, pkg, tmp_path):
     assert not _rules(client, pkg)
 
     # Validation surfaces code warnings under stage="code" without failing valid=True
-    (root / "analysis.py").write_text('open("/Users/alice/bad.csv")\n')
+    (root / "Snakefile").write_text(snakefile('open("/Users/alice/bad.csv")\n'))
     assert client.post(f"{P}:sync").status_code == 200
     val = client.get(P + "/validation").json()
     assert val["valid"]

@@ -48,7 +48,7 @@ def assert_restored(pkg, base):
 
 def test_recreation(client, tmp_path):
     url = new_package(client, tmp_path)
-    post(client, url, action="start", template="python", allow_execution=True)
+    post(client, url, action="start", template="snakemake", allow_execution=True)
     assert settle(client, url)["status"] == "completed"
     pkg = Registry().get("pkg")
     handle = Workspace().package("pkg")
@@ -56,7 +56,7 @@ def test_recreation(client, tmp_path):
     response = client.patch(url + "/targets/T003", json={"disabled": True},
                             headers={"Content-Type": "application/merge-patch+json"})
     assert response.is_success
-    pkg.path("analysis.py").write_bytes(b"edited")
+    pkg.path("Snakefile").write_bytes(b"edited")
     pkg.path("extra.py").write_bytes(b"added")
     pkg.path("report.html").unlink()
     assert handle.provenance().mode == "edited_ai"
@@ -64,8 +64,8 @@ def test_recreation(client, tmp_path):
     assert diff.baseline_id == base.id and diff.captured_at == base.captured_at
     assert diff.can_restore_baseline and not diff.restore_blockers
     assert diff.added == ["extra.py"] and diff.deleted == ["report.html"]
-    assert diff.modified == ["analysis.py", "targets.json"]
-    assert diff.by_component == {"code": ["analysis.py", "extra.py"], "extraction": ["targets.json"],
+    assert diff.modified == ["Snakefile", "targets.json"]
+    assert diff.by_component == {"code": ["Snakefile", "extra.py"], "extraction": ["targets.json"],
                                  "report": ["report.html"]}
     assert diff.events_since_baseline == handle.history(since_seq=base.event_seq).events
     assert {"targets_edited", "changed_outside_app"} <= {e.action for e in diff.events_since_baseline}

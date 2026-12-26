@@ -34,14 +34,14 @@ def test_informed_recovery(client, tmp_path, mode, first_count):
     first, revision = client.get(url + "/attempts").json()["record"]["attempts"]
     assert first["frozen"] and first["outcome"]["matched"] == first_count
     assert revision["outcome"]["matched"] == 3 and revision["rationale"]
-    assert revision["agent_jobs"][0]["scripts_after"]["analysis.py"] == jobs[3]["result"]["snapshot"]["analysis.py"]
+    assert revision["agent_jobs"][0]["scripts_after"]["Snakefile"] == jobs[3]["result"]["snapshot"]["Snakefile"]
     change, = revision["changes"]
     if mode == "shared":
         assert change["basis"] == "ambiguity" and change["refs"][0]["id"] == "sec2.p1.s1"
         assert len(change["targets"]) == 3
     else:
         assert change["basis"] == "correction" and change["targets"] == ["T002"]
-    assert "RC_REVISION" not in (tmp_path / "pkg/analysis.py").read_text()
+    assert "RC_REVISION" not in (tmp_path / "pkg/Snakefile").read_text()
     html = (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
     assert state["outcome"]["headline"] in html and "No rationale recorded" not in html
 
@@ -80,7 +80,7 @@ def test_refused_edit_preserves_first_report_and_code(client, tmp_path, monkeypa
     first, = client.get(url + "/attempts").json()["record"]["attempts"]
     assert first["outcome"]["matched"] == state["outcome"]["matched"]
     assert first["outcome"]["statuses"] == {r["target"]: r["status"] for r in json.loads(comparison.read_bytes())["rows"]}
-    assert ('means["B"] - means["A"]' if mode == "declared" else 'row["other"]') in (root / "analysis.py").read_text()
+    assert ('means["B"] - means["A"]' if mode == "declared" else 'row["other"]') in (root / "Snakefile").read_text()
 
 
 def test_refusal_after_applied_revision_keeps_latest_report(client, tmp_path):
@@ -164,7 +164,7 @@ def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, edit):
     assert state["status"] == "interrupted", state
     editor = state["jobs"]["revision"]
     if edit:
-        master = tmp_path / "pkg/analysis.py"
+        master = tmp_path / "pkg/Snakefile"
         edited = master.read_text() + "\n# TODO(LLM): implement remaining steps\n"
         master.write_text(edited)
         if edit == "todo":

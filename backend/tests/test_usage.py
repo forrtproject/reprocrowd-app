@@ -30,7 +30,7 @@ def test_codegen_invocation_counts_once(client, pkg, monkeypatch):
 
     ready_package(client, pkg)
     url = f"/v1/packages/{pkg}"
-    assert client.put(url + "/script", json={"template": "r"}).is_success
+    assert client.put(url + "/script", json={"template": "targets"}).is_success
     turn = dict(type="turn.completed", usage=dict(input_tokens=50, cached_input_tokens=15, output_tokens=7))
     command = [sys.executable, "-c", "print(" + repr(json.dumps(turn)) + ")"]
     monkeypatch.setitem(settings().agent_profiles, "fixture", AgentProfile(argv=[*command, "--model", "{model}", "--effort", "{effort}"], model="example", effort="low", events="codex-json"))

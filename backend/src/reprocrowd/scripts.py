@@ -1,4 +1,4 @@
-"""Master-script templates: resolve the analysis plan and render a template into the package.
+"""Workflow templates (R targets, Snakemake): resolve the analysis plan and render a template into the package.
 
 A template is a folder in templates/ with a template.toml (label, language, command, master, files) and
 Jinja files; templates/_macros.j2 holds the shared step headers, templates/_README.md.j2 the README. To add
@@ -64,8 +64,8 @@ def usable(tpl: Template) -> bool:
 
 
 def default_template() -> str:
-    """What the automated workflow writes when nobody chose: a pipeline in R where R is installed, otherwise Python."""
-    return "targets" if usable(templates()["targets"]) else "python"
+    """What the automated workflow writes when nobody chose: R's targets pipeline where R is installed, otherwise Snakemake."""
+    return "targets" if usable(templates()["targets"]) else "snakemake"
 
 
 _BREAKS = re.compile(r"\r\n?|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")

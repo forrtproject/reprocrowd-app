@@ -24,7 +24,7 @@ def test_recreation_consent_clients_and_edits(client, tmp_path, monkeypatch):
     fresh = handle.provenance()
     assert fresh.mode == "custom" and fresh.components["inputs"].status == "custom"
     assert fresh.components["extraction"].status == "not_run"
-    post(client, url, action="start", template="python")
+    post(client, url, action="start", template="snakemake")
     assert settle(client, url)["problem"]["code"] == "execution_consent_required"
     paused = handle.provenance()
     assert paused.mode == "pure_ai" and paused.baseline and paused.components["run"].status == "pure_ai"  # attempts.json
@@ -39,7 +39,7 @@ def test_recreation_consent_clients_and_edits(client, tmp_path, monkeypatch):
     assert base.id != paused.baseline.id and base.automation_id == paused.baseline.automation_id
     event = handle.history(since_seq=base.event_seq - 1).events[0]
     assert (event.action, event.actor, event.automation_id) == ("baseline_captured", "automation", base.automation_id)
-    assert {"analysis.py", "targets.json", "comparison.json", "outputs/results.json", "report.html"} <= {f.path for f in base.files}
+    assert {"Snakefile", "targets.json", "comparison.json", "outputs/results.json", "report.html"} <= {f.path for f in base.files}
     for f in base.files:
         assert history.read_blob(pkg, f.blob) == pkg.path(f.path).read_bytes()
     assert base.input_hashes and all(history.read_blob(pkg, h) is None for h in base.input_hashes.values())
@@ -248,7 +248,7 @@ def test_oversize(client, tmp_path, monkeypatch):
 @pytest.mark.parametrize("kind", ["codegen", "run"])
 def test_manual_job(client, tmp_path, kind):
     url = new_package(client, tmp_path)
-    post(client, url, action="start", template="python", allow_execution=True)
+    post(client, url, action="start", template="snakemake", allow_execution=True)
     assert settle(client, url)["status"] == "completed"
     handle = Workspace().package("pkg")
     if kind == "run":
@@ -280,7 +280,7 @@ def test_new_input_and_library_edit(baseline, tmp_path):
 
 def test_paused_script_edit_survives_resume(client, tmp_path):
     url = new_package(client, tmp_path)
-    post(client, url, action="start", template="python")
+    post(client, url, action="start", template="snakemake")
     assert settle(client, url)["problem"]["code"] == "execution_consent_required"
     pkg = Registry().get("pkg")
     paused = provenance.get(pkg)
@@ -325,7 +325,7 @@ def test_case_and_private_files(client, tmp_path, monkeypatch):
 
 def test_report_settings_and_failed_requests(client, tmp_path):
     url = new_package(client, tmp_path)
-    post(client, url, action="start", template="python", allow_execution=True)
+    post(client, url, action="start", template="snakemake", allow_execution=True)
     assert settle(client, url)["status"] == "completed"
     handle = Workspace().package("pkg")
     assert not client.post(url + "/targets", json={}).is_success

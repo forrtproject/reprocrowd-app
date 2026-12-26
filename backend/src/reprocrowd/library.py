@@ -624,10 +624,11 @@ class PackageHandle:
     # ---------- the analysis ----------
 
     @_edit_code
-    def write_script(self, template: str = "python", *, on_modified: scripts.OnModified = "refuse") -> list[Path]:
-        """Write the master script and its files from a template, and freeze the targets. ``on_modified``: what to do with files
-        edited since they were written (refuse, keep, overwrite). Returns the files written."""
-        return [self._pkg.path(f) for f in scripts.write(self._pkg, template, on_modified)["files"]]
+    def write_script(self, template: str | None = None, *, on_modified: scripts.OnModified = "refuse") -> list[Path]:
+        """Write the workflow and its files from a template (default: targets where R is installed, otherwise snakemake), and
+        freeze the targets. ``on_modified``: what to do with files edited since they were written (refuse, keep, overwrite).
+        Returns the files written."""
+        return [self._pkg.path(f) for f in scripts.write(self._pkg, template or scripts.default_template(), on_modified)["files"]]
 
     @_reads
     def original_code(self) -> OriginalCodeSpec:

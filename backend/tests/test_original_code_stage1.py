@@ -59,7 +59,7 @@ def codes(report):
 
 def test_track_guards(client, pkg, pkg_a, tmp_path):
     P, B = f"/v1/packages/{pkg_a.id}", f"/v1/packages/{pkg}"
-    problem(client.put(P + "/script", json={"template": "r"}), 409, "track_mismatch")
+    problem(client.put(P + "/script", json={"template": "targets"}), 409, "track_mismatch")
     for url in ("/jobs", "/jobs:preview"):
         problem(client.post(P + url, json={"type": "codegen", "allow_exec": True}), 409, "track_exec_disallowed")
         problem(client.post(P + url, json={"type": "codegen", "allow_exec": False}), 409, "script_missing")  # only execution is refused

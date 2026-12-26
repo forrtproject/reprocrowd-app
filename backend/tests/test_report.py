@@ -7,6 +7,7 @@ import respx
 from frictionless import validate
 from lxml import html as lxml_html
 
+from fake_snakemake import snakefile
 from test_api import problem
 from test_jobs import wait
 from test_run import FIXTURES, REF, SCRIPT, package_with_targets
@@ -16,9 +17,9 @@ def test_report_and_archive(client, pkg, tmp_path):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
     client.post(P + "/targets", json={"type": "categorical", "description": "<script>alert(1)</script>", "expected": "x", "refs": REF})
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 200  # the target reaches results_schema.json
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 200  # the target reaches results_schema.json
     problem(client.put(P + "/report", json={}), 409, "results_missing")
-    (root / "analysis.py").write_text(SCRIPT.replace('"Yes"', '"  YeS  "'))
+    (root / "Snakefile").write_text(snakefile(SCRIPT.replace('"Yes"', '"  YeS  "')))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     problem(client.put(P + "/archive"), 409, "report_missing")
 
@@ -71,14 +72,14 @@ def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     from reprocrowd.package import Registry
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     html = (root / "report.html").read_text()
     assert "<li>Inputs and scripts: none</li><li>Files added: none</li>" in html
     legend = html.split('<p class="legend">')[1].split("</p>")[0]
     assert all(f">{s}</span>" in legend for s in ("match", "partial", "deviation", "missing", "figure", "unparsable"))
-    assert "Re-run with <code>" in html and "<dt>Pipeline</dt><dd>Monolithic Python script · <code>" in html
+    assert "Re-run with <code>" in html and "<dt>Pipeline</dt><dd>Python Snakemake pipeline · <code>" in html
 
     (root / "helper.py").write_text("x = 1\n")
     assert client.post(f"{P}:sync").status_code == 200  # registered as code: not in the run's snapshot
@@ -102,8 +103,8 @@ def test_linked_results_with_contradicting_values_are_reported(client, pkg):
     P = f"/v1/packages/{pkg}"
     for value in ("48.2", "8.2", "48.20"):
         assert client.post(P + "/targets", json={"type": "number", "description": "<b>Share</b>", "expected": value, "refs": REF}).status_code == 201
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
-    (root / "analysis.py").write_text(SCRIPT)
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 200
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     compared = (root / "comparison.json").read_bytes()
@@ -126,8 +127,8 @@ def test_linked_results_with_contradicting_values_are_reported(client, pkg):
 def test_main_claims_show_how_their_numbers_compared(client, pkg):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
-    (root / "analysis.py").write_text(SCRIPT)
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 200
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     assert "Main claims" not in client.get(P + "/report").text
@@ -164,8 +165,8 @@ def test_provenance_graph(client, pkg):
     client.post(P + "/actions", json={"kind": "transform", "summary": "Load and clean", "refs": [{"extraction": "ex-paper-tei", "id": "sec2.p1.s2"}],
                                       "inputs": ["in-data.csv"]})
     client.patch(P + "/actions/A01", json={"depends_on": ["A02"]})
-    assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code == 200
-    (root / "analysis.py").write_text(SCRIPT)
+    assert client.put(P + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code == 200
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
     client.put(P + "/report", json={})
     html = (root / "report.html").read_text()
@@ -247,10 +248,10 @@ def test_results_that_did_not_match_come_with_the_furthest_off_first(client, pkg
     # T001 prints 2.31, T002 yes, T003 512.4; T004 is a figure the script doesn't write
     for expected in ("0.00", "5.00", "100"):  # T005 to T007
         assert client.post(P + "/targets", json={"type": "number", "description": "n", "expected": expected, "unreferenced": True, "note": "n"}).status_code == 201
-    assert client.put(P + "/script", json={"template": "python"}).status_code in (200, 201)  # freezes these too
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code in (200, 201)  # freezes these too
     results = [{"id": "T001", "value": 2.33}, {"id": "T002", "value": "no"}, {"id": "T003", "table": [["A", 512.9]]},
                {"id": "T005", "value": 0.03}, {"id": "T006", "value": 5.5}, {"id": "T007", "value": 104}]
-    (root / "analysis.py").write_text(f"import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({{'results': {results!r}}}, open('outputs/results.json', 'w'))\n")
+    (root / "Snakefile").write_text(snakefile(f"import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({{'results': {results!r}}}, open('outputs/results.json', 'w'))\n"))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     html = (root / "report.html").read_text(encoding="utf-8")
@@ -272,7 +273,7 @@ def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg
 
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     custom_html = (root / "report.html").read_text(encoding="utf-8")

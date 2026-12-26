@@ -12,6 +12,7 @@ from reprocrowd.errors import ApiError
 from reprocrowd.schemas.common import now
 from reprocrowd.schemas.document import Document
 from reprocrowd.schemas.manifest import ExtractionMeta
+from fake_snakemake import snakefile
 from test_api import problem
 from test_fast_targets import _make_call
 from test_library import _no_user_file, settings, ws  # noqa: F401
@@ -63,7 +64,7 @@ def answers(monkeypatch, items, prompts=None):
 
 
 def script(pkg, text):
-    pkg.path("analysis.py").write_text(text, encoding="utf-8")
+    pkg.path("Snakefile").write_text(text, encoding="utf-8")  # comments and code outside rules: never run here
     files.sync(pkg)
 
 
@@ -230,7 +231,7 @@ def test_the_report_lists_what_the_paper_leaves_open(client, tmp_path, monkeypat
     answers(monkeypatch, [{**TRIM, "steps": [step], "targets": []}, {**TEST, "steps": [step], "question": "Which <b>test</b>?"},
                           {**SEX, "steps": [step], "value": "1 is fast"}])
     client.post(P + "/step-settings", json={})
-    (root / "analysis.py").write_text(f"# ==== {step} [analysis]: x ====\n# ASSUMPTION [S001]: left out from 3 s\n# ASSUMPTION: blanks are zero\n# ASSUMPTION [S003]: 1 is slow\n" + SCRIPT)
+    (root / "Snakefile").write_text(snakefile(f"# ==== {step} [analysis]: x ====\n# ASSUMPTION [S001]: left out from 3 s\n# ASSUMPTION: blanks are zero\n# ASSUMPTION [S003]: 1 is slow\n" + SCRIPT))
     assert wait(client, made, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     html = client.get(P + "/report").text

@@ -13,7 +13,8 @@ Every run keeps its folder (package, report, archive, result.json, projection.js
 is the regression contract and must equal the previous offline run's. A live projection records what the provider
 did (targets and their printed tokens, statuses, checks); differences between live runs are informational. Scholarly
 HTTP is mocked in every mode. The live model reads the synthetic paper and must write an analysis that computes from
-inputs/data.csv: a mutation check reruns the generated script on a changed CSV and compares with stdlib means.
+inputs/data.csv: a mutation check reruns the generated Snakefile on a changed CSV and compares with stdlib means. Offline runs
+use the stand-in fake_snakemake.py for Snakemake; live runs use an installed snakemake, or the stand-in if there is none.
 """
 from __future__ import annotations
 import argparse
@@ -33,6 +34,7 @@ import httpx
 import respx
 from fastapi.testclient import TestClient
 
+import fake_snakemake
 import live
 
 HERE = Path(__file__).parent
@@ -42,15 +44,15 @@ PAPER_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC4359000/fullTex
 MUTATED_CSV = "group,rt\nA,510.0\nA,520.0\nB,500.0\nB,496.0\n"  # means 515.0 and 498.0, difference 17.0
 
 
-def mutation_check(root: Path, command: str) -> dict:
-    """Rerun the generated script on a CSV with several rows per group. Values copied from the paper (512.40, 14.30)
+def mutation_check(root: Path, argv: list[str]) -> dict:
+    """Rerun the generated workflow on a CSV with several rows per group. Values copied from the paper (512.40, 14.30)
     cannot pass; values computed from the data become 515.0 / 498.0 / 17.0."""
     with tempfile.TemporaryDirectory(prefix="scratch-reprocrowd-mutation-") as tmp:
         work = Path(tmp) / "pkg"
         shutil.copytree(root, work, ignore=shutil.ignore_patterns(".git", "outputs", "jobs", "llm-calls", "report*", "evidence"))
         (work / "inputs" / "data.csv").write_text(MUTATED_CSV)
         from reprocrowd.jobs import job_env  # the user's interpreters, as a run job sees them (not this virtualenv)
-        proc = subprocess.run(command, shell=True, cwd=work, capture_output=True, text=True, timeout=120, env=job_env())
+        proc = subprocess.run(argv, cwd=work, capture_output=True, text=True, timeout=120, env=job_env())
         expected = {515.0, 498.0, 17.0, -17.0}
         try:
             results = json.loads((work / "outputs" / "results.json").read_text())["results"]
@@ -117,10 +119,16 @@ effort = "low"
     killed: list[str] = []
     metered = False
     from reprocrowd.config import file_settings, settings
+    from reprocrowd import run as run_module
+    find = run_module.find_program
+    snakemake = (find("snakemake") if is_live else None) or fake_snakemake.argv()
+    if is_live:
+        result["snakemake"] = "offline stand-in" if snakemake == fake_snakemake.argv() else "installed"
     started_at = datetime.now(timezone.utc)
     started = time.monotonic()
     try:
         os.environ["REPROCROWD_CONFIG"] = str(config.resolve())
+        run_module.find_program = lambda name: snakemake if name == "snakemake" else find(name)
         file_settings.cache_clear()
         from reprocrowd.api.app import app
         # Live provider setup inside try, so a refusal (API-key billing, spend cap) still restores the environment.
@@ -170,7 +178,7 @@ effort = "low"
             request("review-target", "PATCH", p + "/targets/T001", {"note": "Reviewed synthetic fixture target; no scientific judgment implied."})
             actions = request("actions", "POST", p + "/actions/runs", body)
             assert len(actions["entries"]) == 2 if llm == "fixture" else actions["entries"], actions
-            request("script", "PUT", p + "/script", {"template": "python"})
+            request("script", "PUT", p + "/script", {"template": "snakemake"})
             codegen = {"type": "codegen", "allow_exec": False, **({"profile": agent} if agent != "fixture" else {})}
             if agent != "fixture":
                 # The permission path: a profile without an enforceable no-analysis mode must refuse it before launch.
@@ -226,7 +234,7 @@ effort = "low"
             preview = request("deposit-preview", "POST", p + "/deposits:preview", {"creators": [{"name": "Fixture Author"}]})
             validation = request("validation", "GET", p + "/validation")
             root = Path(package["path"])
-            mutation = mutation_check(root, "python3 analysis.py")
+            mutation = mutation_check(root, [*snakemake, "--cores", "1"])
             assert validation["valid"], validation
             assert evidence["stale"] == [] and evidence["results_match_run"]
             if not is_live:
@@ -234,7 +242,7 @@ effort = "low"
                 assert report["matched"] == 3 and report["partial"] == 0
                 # Shared artifacts, independent of where/when a run happens. Mutable diagnostic
                 # records are tested by their selected meaning rather than by byte equality.
-                stable_files = ["inputs/data.csv", "analysis.py", "analysis_plan.json", "results_schema.json", "outputs/results.json"]
+                stable_files = ["inputs/data.csv", "Snakefile", "analysis_plan.json", "results_schema.json", "outputs/results.json"]
                 hashes = {name: hashlib.sha256(_stable_bytes(root, name)).hexdigest() for name in stable_files}
                 projection = {"schema_version": "1", "track": package["track"], "stages": [{"stage": s["stage"], "status": s["status"], **({"outcome": s["outcome"]} if "outcome" in s else {})} for s in stages],
                               "hashes": hashes, "policy": comparison["policy"], "rounding_mode": comparison["rounding_mode"],
@@ -270,6 +278,7 @@ effort = "low"
         result.update(error=f"{type(error).__name__}: {error}", duration_ms=round((time.monotonic() - started) * 1000), assertions={"completed": False})
         raise
     finally:
+        run_module.find_program = find
         if is_live:
             result["usage"] = usage(folder / "package", providers)
             if metered:

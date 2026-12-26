@@ -338,7 +338,7 @@ def test_actions_script_validation(client, pkg):
     P = f"/v1/packages/{pkg}"
     ref = [{"extraction": "ex-paper-tei", "id": "sec2.p1.s1"}]
     client.post(P + "/targets", json={"type": "number", "description": "t", "expected": 2.31, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
-    problem(client.put(P + "/script", json={"template": "r"}), 422, "nothing_to_script")
+    problem(client.put(P + "/script", json={"template": "targets"}), 422, "nothing_to_script")
 
     run = client.post(P + "/actions/runs", json={"extraction": "ex-paper-tei"}).json()
     assert [e["base"]["id"] for e in run["entries"]] == ["A01", "A02"]
@@ -361,33 +361,32 @@ def test_actions_script_validation(client, pkg):
 
     # script
     templates = {t["id"] for t in client.get("/v1/templates").json()}
-    assert templates == {"r", "python", "targets", "snakemake"}
-    r = client.put(P + "/script", json={"template": "r"})
+    assert templates == {"targets", "snakemake"}
+    r = client.put(P + "/script", json={"template": "snakemake"})
     assert r.status_code == 201, r.text
     root = Path(client.get(P).json()["path"])
-    script = (root / "analysis.R").read_text()
+    script = (root / "Snakefile").read_text()
     assert "# ==== L01 [load]: Load inputs/data.csv ====" in script and "# ==== A02 [analysis]: Run the t-test ====" in script
     assert "TODO(LLM): implement OUT" in script
     a02 = script[script.index("# ==== A02"):script.index("# ==== A03")]
     doc = client.get(P + "/extractions/ex-paper-tei").json()
     text = next(x["text"] for sec in doc["sections"] for par in sec["paragraphs"] for x in par["sentences"] if x["id"] == "sec2.p1.s1")
     assert "# Source text:\n" in a02 and f"[sec2.p1.s1] {text}" in a02.replace("\n#   ", " ")
+    assert 'rule a02:\n    input: "outputs/.steps/A01.done"' in a02
     a03 = script[script.index("# ==== A03"):script.index("# ==== OUT")]
     assert "Source text" not in a03 and f"# Note:\n#   {note}\n" in a03
     plan = json.loads((root / "analysis_plan.json").read_text())
     assert plan["steps"][3]["note"] == note and "note" not in plan["steps"][2]
     assert [s["id"] for s in plan["steps"]] == ["L01", "A01", "A02", "A03", "OUT"]
     assert plan["steps"][1]["depends_on"] == ["L01"] and plan["steps"][-1]["depends_on"] == ["A03"]
-    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 200
-    assert not (root / "analysis.R").exists()
-    snake = (root / "Snakefile").read_text()
-    assert 'rule a02:\n    input: "outputs/.steps/A01.done"' in snake
-    for t in ("targets", "python"):
-        assert client.put(P + "/script", json={"template": t}).status_code == 200
-    (root / "analysis.py").write_text("print('implemented')\n")
-    e = problem(client.put(P + "/script", json={"template": "python"}), 409, "script_modified")
-    assert e["files"] == ["analysis.py"]
-    assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code == 200
+    assert client.put(P + "/script", json={"template": "targets"}).status_code == 200
+    assert not (root / "Snakefile").exists()
+    pipeline = (root / "_targets.R").read_text()
+    assert "  # ==== A02 [analysis]: Run the t-test ====" in pipeline and 'run_step("A02", needs = list(A01 = a01)' in pipeline
+    (root / "_targets.R").write_text("# implemented\n")
+    e = problem(client.put(P + "/script", json={"template": "snakemake"}), 409, "script_modified")
+    assert e["files"] == ["_targets.R"]
+    assert client.put(P + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code == 200
 
     report = client.get(P + "/validation").json()
     assert report["valid"], report
