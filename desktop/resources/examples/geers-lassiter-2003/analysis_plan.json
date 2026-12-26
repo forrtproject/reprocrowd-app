@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "steps": [
     {
       "id": "L01",
@@ -9,7 +9,6 @@
       "inputs": [
         "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [],
       "produces": []
     },
     {
@@ -29,9 +28,6 @@
       "inputs": [
         "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [
-        "L01"
-      ],
       "produces": [
         "T028",
         "T029"
@@ -49,9 +45,6 @@
       ],
       "inputs": [
         "inputs/gl2003-replication-raw-2023-03-28.csv"
-      ],
-      "depends_on": [
-        "L01"
       ],
       "produces": [
         "T058",
@@ -82,9 +75,6 @@
       ],
       "inputs": [
         "inputs/gl2003-replication-raw-2023-03-28.csv"
-      ],
-      "depends_on": [
-        "L01"
       ],
       "produces": [
         "T074",
@@ -122,9 +112,6 @@
       "inputs": [
         "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [
-        "L01"
-      ],
       "produces": [
         "T099",
         "T100",
@@ -153,9 +140,6 @@
       "inputs": [
         "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [
-        "L01"
-      ],
       "produces": [
         "T115",
         "T116"
@@ -173,9 +157,6 @@
       ],
       "inputs": [
         "inputs/gl2003-replication-raw-2023-03-28.csv"
-      ],
-      "depends_on": [
-        "L01"
       ],
       "produces": [
         "T117",
@@ -199,10 +180,6 @@
       "inputs": [
         "inputs/gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [
-        "A03",
-        "L01"
-      ],
       "produces": [
         "T119",
         "T130",
@@ -216,14 +193,6 @@
       "summary": "Collect all reproduced results and write outputs/results.json (format: schemas/results-output.schema.json); save figures to outputs/figures/<target id>.png",
       "refs": [],
       "inputs": [],
-      "depends_on": [
-        "A01",
-        "A02",
-        "A04",
-        "A05",
-        "A06",
-        "A07"
-      ],
       "produces": [
         "T028",
         "T029",
@@ -270,6 +239,40 @@
         "T131",
         "T132"
       ]
+    }
+  ],
+  "producer": {
+    "name": "ReproCrowd",
+    "version": "0.2.0"
+  },
+  "origins": [
+    {
+      "id": "A01",
+      "source": "manual"
+    },
+    {
+      "id": "A02",
+      "source": "manual"
+    },
+    {
+      "id": "A03",
+      "source": "manual"
+    },
+    {
+      "id": "A04",
+      "source": "manual"
+    },
+    {
+      "id": "A05",
+      "source": "manual"
+    },
+    {
+      "id": "A06",
+      "source": "manual"
+    },
+    {
+      "id": "A07",
+      "source": "manual"
     }
   ]
 }
