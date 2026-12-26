@@ -59,6 +59,10 @@ def test_a_reproduction_from_paper_to_report(ws, tmp_path):
     assert pkg.document(extraction.name).sections
     assert pkg.extract_targets(extraction.name).entries and pkg.extract_actions(extraction.name).entries
     assert [t.id for t in pkg.targets()] and [a.id for a in pkg.actions()]
+    for removed in ("", "python", "r"):  # only None picks the default
+        with pytest.raises(ApiError) as refused:
+            pkg.write_script(removed)
+        assert refused.value.code == "unknown_template"
     script = pkg.write_script("snakemake")
     assert pkg.path / "Snakefile" in script and all(f.is_file() for f in script)
 

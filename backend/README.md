@@ -52,7 +52,7 @@ rc target generate phacking ex-europepmc-jats --section sec6
 rc target add phacking -f type=number -f description="Mean RT" -f expected=512.4 --ref ex-europepmc-jats:sec3.p1.s2
 rc target edit phacking T004 --set 'description="…"'      # LLM version kept; `rc target restore` undoes
 rc action generate phacking ex-europepmc-jats --section sec5
-rc script create phacking --template r
+rc script create phacking --template targets     # or snakemake; the default is targets where R is installed
 rc codegen phacking                              # coding agent implements the TODO(LLM): markers, live progress
 rc script status phacking                        # markers left
 rc check phacking                                # run static code and portability checks
@@ -190,7 +190,7 @@ text = pkg.parse_fulltext(paper.name)
 pkg.add_input("data.csv")
 pkg.extract_targets(text.name)          # calls the configured model, like the next one
 pkg.extract_actions(text.name)
-pkg.write_script("python")
+pkg.write_script("snakemake")           # or "targets"; the default is targets where R is installed
 pkg.generate_code().wait()              # a job: .wait(), .events(), .cancel()
 job = pkg.run(runs=2)
 for event in job.events():

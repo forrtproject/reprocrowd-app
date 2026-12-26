@@ -628,7 +628,8 @@ class PackageHandle:
         """Write the workflow and its files from a template (default: targets where R is installed, otherwise snakemake), and
         freeze the targets. ``on_modified``: what to do with files edited since they were written (refuse, keep, overwrite).
         Returns the files written."""
-        return [self._pkg.path(f) for f in scripts.write(self._pkg, template or scripts.default_template(), on_modified)["files"]]
+        template = scripts.default_template() if template is None else template
+        return [self._pkg.path(f) for f in scripts.write(self._pkg, template, on_modified)["files"]]
 
     @_reads
     def original_code(self) -> OriginalCodeSpec:
