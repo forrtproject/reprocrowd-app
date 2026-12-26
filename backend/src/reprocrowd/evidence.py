@@ -5,7 +5,7 @@ from typing import Any
 
 from . import files, jobs, recreation
 from .curation import canonical_sha256, load_frozen
-from .errors import ApiError
+from .errors import ApiError, conflict
 from .package import Package, sha256_file, atomic_write
 from .schemas.common import now
 from .schemas.evidence import ExecutionEvidence, TargetEvidence
@@ -131,6 +131,21 @@ def launched_from(track: str, recorded: dict[str, str]) -> dict[str, str]:
     if track == "original_code":
         return dict(recorded)
     return {p: h for p, h in recorded.items() if p.startswith("inputs/") or not is_documentation(p)}
+
+
+def require_fresh_run(pkg: Package, *, live: ExecutionEvidence | None = None) -> ExecutionEvidence:
+    """Refuse archiving or publishing when analysis code or inputs changed, were added or were removed since the latest run: a
+    regenerated report can't establish what ran. No run, or one without a launch snapshot (older), has nothing to compare with."""
+    ev = live if live is not None else collect(pkg)
+    if ev.stale is None:
+        return ev
+    changed = sorted(set(ev.stale) | set(ev.added_since_run))
+    if changed:
+        shown = ", ".join(changed[:20]) + (", …" if len(changed) > 20 else "")
+        raise conflict("run_stale", f"analysis code or inputs changed since the last run ({shown}); run the analysis again, then "
+                                    "refresh the report and archive",
+                       {"files": changed, "changed": list(ev.stale), "added": list(ev.added_since_run)})
+    return ev
 
 
 def latest_run(pkg: Package):

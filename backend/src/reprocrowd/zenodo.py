@@ -32,7 +32,7 @@ from typing import Any, Iterable
 
 import httpx
 
-from . import __version__, identifiers, licensing, paper_export, paper_sharing, publication_archive, repairs, verdict as verdict_rules
+from . import __version__, evidence, identifiers, licensing, paper_export, paper_sharing, publication_archive, repairs, verdict as verdict_rules
 from .config import settings
 from .database import Prepared, verify_archive_contents
 from .errors import ApiError, conflict, invalid, not_found
@@ -857,6 +857,7 @@ def publish_deposit(pkg: Package, dep_id: str, token: str | None, given: ZenodoC
         return d
     if d.status != "draft":
         raise conflict("deposit_not_draft", f"the deposit is {d.status}; only drafts can be published")
+    evidence.require_fresh_run(pkg)  # before the draft's ZIP is compared and OpenAlex asked; Prepared checks it again under the lock
     url = _server_of(d)
     recorded_archive = pkg.load().reprocrowd.archive
     if not recorded_archive or not recorded_archive.paper_access or recorded_archive.sha256 != d.archive_sha256:

@@ -92,9 +92,9 @@ def test_submit(client, pkg):
     with Registry().get(pkg).edit() as m:
         m.get("ft-paper-jats").reprocrowd.origin = UrlOrigin(url="https://www.ebi.ac.uk/europepmc/jats", candidate="c1", label="Europe PMC")
     problem(client.post(P + "/submissions", json={}), 409, "archive_stale")
-    # a new used input also no longer matches the report's recorded execution evidence
+    # a new used input wasn't part of the run: only a new run (then report and ZIP) can be submitted
     client.post(P + "/inputs", json={"path": str(root / "results_schema.json")})
-    problem(client.post(P + "/submissions", json={}), 409, "report_stale")
+    problem(client.post(P + "/submissions", json={}), 409, "run_stale")
 
 
 @respx.mock

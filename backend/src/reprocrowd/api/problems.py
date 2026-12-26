@@ -9,6 +9,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     # requests
     "target_contradiction": (422, "Printed number, value, comparator or precision contradict each other"),
     "report_stale": (409, "Results or targets changed; regenerate the report and archive"),
+    "run_stale": (409, "Analysis code or inputs changed since the last run; run the analysis again, then refresh the report and archive"),
     "interpretation_invalid": (409, "interpretation.json can't be read; regenerate or remove it"),
     "doi_changed": (409, "The package's DOI changed while it was being submitted; try again"),
     "interpretation_prompt_unavailable": (409, "The prompt saved with this interpretive assessment is missing or no longer matches it"),
