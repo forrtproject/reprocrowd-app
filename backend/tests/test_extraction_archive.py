@@ -136,6 +136,61 @@ def test_export_inspect_import_and_zenodo_lineage(client, pkg, tmp_path):
         assert r_sym.json()["code"] == "extraction_archive_invalid"
 
 
+def _as_legacy_crate(crate: dict) -> dict:
+    """The crate in the shape exported before Process Run Crate 0.5: bare RO-Crate context, license strings, property values
+    nested in their parent, prefixed digests, integer sizes and raw file paths as @ids."""
+    from urllib.parse import unquote
+
+    by_id = {n["@id"]: n for n in crate["@graph"]}
+    contextual = {n["@id"] for n in crate["@graph"] if n.get("@type") in ("PropertyValue", "CreativeWork") and n["@id"] != ro_crate.FILE}
+    graph = []
+    for node in crate["@graph"]:
+        if node["@id"] in contextual:
+            continue
+        node = {k: v for k, v in node.items() if not (k == "name" and node.get("@type") == "File")}
+        node["@id"] = unquote(node["@id"])
+        if isinstance(node.get("license"), dict):
+            node["license"] = node["license"]["@id"]
+        if "additionalProperty" in node:
+            refs = node["additionalProperty"] if isinstance(node["additionalProperty"], list) else [node["additionalProperty"]]
+            node["additionalProperty"] = [{k: v for k, v in by_id[r["@id"]].items() if k != "@id"} for r in refs]
+        if "hasPart" in node:
+            node["hasPart"] = [{"@id": unquote(r["@id"])} for r in node["hasPart"]]
+        if "sha256" in node:
+            node["sha256"] = "sha256:" + node["sha256"]
+        if "contentSize" in node:
+            node["contentSize"] = int(node["contentSize"])
+        graph.append(node)
+    return {"@context": ro_crate.LEGACY_CONTEXT, "@graph": graph}
+
+
+def test_legacy_ro_crate_extraction_zip_stays_importable(client, pkg, tmp_path, monkeypatch):
+    from test_zenodo import ready
+
+    from reprocrowd import publication_archive
+
+    ready(client, pkg)
+    src = Registry().get(pkg)
+    build = publication_archive._build_licensed_crate
+    monkeypatch.setattr(publication_archive, "_build_licensed_crate", lambda *a, **kw: _as_legacy_crate(build(*a, **kw)))
+    r = client.put(f"/v1/packages/{pkg}/extraction-archive")
+    assert r.status_code == 200, r.text
+    monkeypatch.undo()
+    ext_zip = src.path(r.json()["path"])
+    with zipfile.ZipFile(ext_zip) as z:
+        crate = json.loads(z.read("ro-crate-metadata.json"))
+    assert crate["@context"] == ro_crate.LEGACY_CONTEXT
+    assert isinstance(next(n for n in crate["@graph"] if n["@id"] == "./")["additionalProperty"], list)
+
+    assert extraction_archive.inspect(ext_zip)["ro_crate_valid"] is True
+    doi = src.load().reprocrowd.identifier.value
+    dst_dir = tmp_path / "legacy-downstream"
+    dst_dir.mkdir()
+    Registry().create(dst_dir, Identifier(scheme="doi", value=doi), track="recreation", pid="legacy-downstream")
+    r_imp = client.post("/v1/packages/legacy-downstream/extraction:import", json={"zip_path": str(ext_zip)})
+    assert r_imp.status_code == 200, r_imp.text
+
+
 def test_downstream_zenodo_and_ro_crate_lineage(client, pkg):
     from datetime import datetime, timezone
     from types import SimpleNamespace

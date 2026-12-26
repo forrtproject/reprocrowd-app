@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import zipfile
 from datetime import datetime, timezone
 
@@ -296,6 +297,152 @@ def test_spdx_aliases_and_root_name_without_paper_title():
     assert ro_crate._spdx_url("cc0") == "https://spdx.org/licenses/CC0-1.0"
 
 
+def _code_resource(path: str, *, kind: str, ts=datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)) -> Resource:
+    meta = (
+        {"kind": "input", "added_at": ts, "role": "code", "origin": LocalOrigin(path=path.rsplit("/", 1)[-1])}
+        if kind == "input"
+        else {"kind": "script", "added_at": ts, "template": "r", "generated_hash": "sha256:" + "f" * 64}
+    )
+    return Resource(name=re.sub(r"[^a-z0-9]+", "-", path.casefold()), path=path, type="file", format=path.rsplit(".", 1)[-1],
+                    mediatype="text/plain", bytes=10, hash="sha256:" + "f" * 64, reprocrowd=meta)
+
+
+def test_track_a_author_script_in_inputs_is_the_instrument():
+    from reprocrowd.schemas.jobs import EntrypointRunRecord
+
+    base = _sample_manifest()
+    manifest = base.model_copy(update={
+        "resources": [*base.resources, _code_resource("inputs/analysis.R", kind="input"), _code_resource("inputs/helper.R", kind="input")],
+        "reprocrowd": base.reprocrowd.model_copy(update={"track": "original_code"}),
+    })
+    execution = ExecutionEvidence(
+        track="original_code",
+        run={"exit_code": 0, "created_at": "2026-06-01T12:00:00+00:00"},
+        entrypoints=[EntrypointRunRecord(id="e1", path="inputs/analysis.R", staged_path="analysis.R", runner="Rscript", status="succeeded")],
+    )
+    crate = ro_crate.build_for_archive(manifest, licenses=_sample_licenses(base), paper=_sample_paper(), execution=execution)
+    members = ["datapackage.json", *(r.path for r in manifest.resources)]
+    assert ro_crate.validate(crate, members) == []
+    by_id = {n["@id"]: n for n in crate["@graph"]}
+    action = by_id["#execution-run"]
+    assert action["instrument"] == {"@id": "inputs/analysis.R"}
+    assert by_id["inputs/analysis.R"]["@type"] == ["File", "SoftwareSourceCode"]
+    assert {"@id": "inputs/analysis.R"} not in action["object"]
+    assert {"@id": "inputs/scores.csv"} in action["object"]
+    # an input that was not launched stays an input
+    assert {"@id": "inputs/helper.R"} in action["object"]
+    assert by_id["inputs/helper.R"]["@type"] == "File"
+
+
+def test_track_b_instruments_are_code_files_and_fall_back_to_reprocrowd():
+    base = _sample_manifest()
+    manifest = base.model_copy(update={"resources": [
+        *base.resources, _code_resource("analysis.R", kind="script"), _code_resource("install.R", kind="script"),
+        _code_resource("Snakefile", kind="script"),
+    ]})
+    execution = ExecutionEvidence(track="recreation", run={"exit_code": 0})
+    crate = ro_crate.build_for_archive(manifest, licenses=_sample_licenses(base), paper=_sample_paper(), execution=execution)
+    assert ro_crate.validate(crate, ["datapackage.json", *(r.path for r in manifest.resources)]) == []
+    by_id = {n["@id"]: n for n in crate["@graph"]}
+    assert by_id["#execution-run"]["instrument"] == [{"@id": "Snakefile"}, {"@id": "analysis.R"}]
+    assert by_id["install.R"]["@type"] == "File"
+    assert by_id["analysis.R"]["@type"] == ["File", "SoftwareSourceCode"]
+
+    # A copy without the executed code names ReproCrowd as the instrument.
+    crate = ro_crate.build_for_archive(base, licenses=_sample_licenses(base), paper=_sample_paper(), execution=execution)
+    assert {n["@id"]: n for n in crate["@graph"]}["#execution-run"]["instrument"] == {"@id": "#reprocrowd"}
+
+
+def test_file_ids_are_percent_encoded():
+    base = _sample_manifest(with_input=False)
+    spaced = _code_resource("inputs/my data.R", kind="input")
+    manifest = base.model_copy(update={"resources": [*base.resources, spaced]})
+    crate = ro_crate.build_for_archive(manifest, licenses=_sample_licenses(base), paper=_sample_paper())
+    members = ["datapackage.json", *(r.path for r in manifest.resources)]
+    assert ro_crate.validate(crate, members) == []
+    by_id = {n["@id"]: n for n in crate["@graph"]}
+    assert by_id["inputs/my%20data.R"]["name"] == "inputs/my data.R"
+    assert {"@id": "inputs/my%20data.R"} in by_id["./"]["hasPart"]
+
+
+def _valid_crate() -> tuple[dict, list[str]]:
+    manifest = _sample_manifest()
+    crate = ro_crate.build_for_archive(manifest, licenses=_sample_licenses(manifest), paper=_sample_paper(),
+                                       execution=ExecutionEvidence(track="recreation", run={"exit_code": 0}),
+                                       edit_provenance=_sample_provenance())
+    members = ["datapackage.json", *(r.path for r in manifest.resources)]
+    assert ro_crate.validate(crate, members) == []
+    return crate, members
+
+
+def test_validate_rejects_unflattened_non_software_instrument_and_missing_profile():
+    crate, members = _valid_crate()
+    by_id = {n["@id"]: n for n in crate["@graph"]}
+    by_id["./"]["additionalProperty"] = [{"@type": "PropertyValue", "name": "reprocrowd:provenance_mode", "value": "pure_ai"}]
+    assert any("nested object in ./.additionalProperty" in p for p in ro_crate.validate(crate, members))
+
+    crate, members = _valid_crate()
+    by_id = {n["@id"]: n for n in crate["@graph"]}
+    by_id["#execution-run"]["instrument"] = {"@id": "results_schema.json"}
+    assert any("#execution-run.instrument results_schema.json is not software" in p for p in ro_crate.validate(crate, members))
+
+    crate, members = _valid_crate()
+    crate["@graph"] = [n for n in crate["@graph"] if n["@id"] != ro_crate.PROCESS_RUN_PROFILE]
+    assert any("has no contextual entity" in p for p in ro_crate.validate(crate, members))
+
+
+# What build_for_archive wrote for an extraction archive before Process Run Crate 0.5 (bare context, nested property values,
+# license strings, prefixed digests, integer sizes); validate() must keep accepting it so those ZIPs stay importable.
+_LEGACY_EXTRACTION_CRATE = {
+    "@context": "https://w3id.org/ro/crate/1.1/context",
+    "@graph": [
+        {"@id": "ro-crate-metadata.json", "@type": "CreativeWork", "conformsTo": {"@id": "https://w3id.org/ro/crate/1.1"},
+         "about": {"@id": "./"}},
+        {
+            "@id": "./",
+            "@type": "Dataset",
+            "name": "ReproCrowd extraction package: example-pkg",
+            "conformsTo": {"@id": "https://w3id.org/ro/crate/1.1"},
+            "hasPart": [{"@id": "datapackage.json"}, {"@id": "licenses.json"}, {"@id": "results_schema.json"}],
+            "about": {"@id": "https://doi.org/10.1234/example.2026"},
+            "sdPublisher": {"@id": "#reprocrowd"},
+            "license": "https://spdx.org/licenses/CC0-1.0",
+            "additionalProperty": [{"@type": "PropertyValue", "name": "reprocrowd:provenance_mode", "value": "pure_ai"}],
+        },
+        {"@id": "#reprocrowd", "@type": "SoftwareApplication", "name": "ReproCrowd", "version": "0.2.0"},
+        {"@id": "datapackage.json", "@type": "File", "encodingFormat": "application/json",
+         "license": "https://spdx.org/licenses/CC0-1.0"},
+        {"@id": "https://doi.org/10.1234/example.2026", "@type": "ScholarlyArticle", "identifier": "https://doi.org/10.1234/example.2026"},
+        {"@id": "licenses.json", "@type": "File", "encodingFormat": "application/json", "contentSize": 200,
+         "sha256": "sha256:" + "d" * 64, "license": "https://spdx.org/licenses/CC0-1.0"},
+        {"@id": "results_schema.json", "@type": "File", "encodingFormat": "application/json", "contentSize": 120,
+         "sha256": "sha256:" + "a" * 64, "license": "https://spdx.org/licenses/CC0-1.0"},
+    ],
+}
+
+
+def test_validate_accepts_legacy_extraction_crate():
+    members = ["datapackage.json", "licenses.json", "results_schema.json", "ro-crate-metadata.json"]
+    assert ro_crate.validate(_LEGACY_EXTRACTION_CRATE, members) == []
+
+
+def test_start_time_comes_from_collected_evidence(client, pkg):
+    from test_zenodo import ready
+
+    from reprocrowd import evidence
+    from reprocrowd.package import Registry
+
+    ready(client, pkg)
+    p = Registry().get(pkg)
+    ev = evidence.collect(p)
+    assert "started_at" not in ev.run and ev.run["created_at"]
+    manifest = p.load()
+    licenses = LicenseMap(policy="reprocrowd-licensing/1", rules={}, paper_license=None, files=[])
+    crate = ro_crate.build_for_archive(manifest, licenses=licenses, paper=_sample_paper(), execution=ev)
+    action = {n["@id"]: n for n in crate["@graph"]}["#execution-run"]
+    assert action["startTime"] == datetime.fromisoformat(ev.run["created_at"]).isoformat(timespec="seconds")
+
+
 def test_archive_endpoint_emits_valid_ro_crate(client, pkg):
     from test_zenodo import ready
 
@@ -310,6 +457,13 @@ def test_archive_endpoint_emits_valid_ro_crate(client, pkg):
         assert "ro-crate-metadata.json" in z.namelist()
         crate = json.loads(z.read("ro-crate-metadata.json"))
         assert ro_crate.validate(crate, z.namelist()) == []
+        by_id = {n["@id"]: n for n in crate["@graph"]}
+        action = by_id["#execution-run"]
+        assert action["startTime"]
+        assert action["instrument"] == {"@id": "analysis.py"}
+        assert by_id["analysis.py"]["@type"] == ["File", "SoftwareSourceCode"]
+        assert by_id["./"]["mentions"] == [{"@id": "#execution-run"}, {"@id": "#comparison"}]
+        assert {"@id": "comparison.json"} in by_id["#comparison"]["result"]
         lic_files = {f["path"]: f for f in json.loads(z.read("licenses.json"))["files"]}
         assert lic_files["ro-crate-metadata.json"]["license"] == "CC0-1.0"
         assert lic_files["ro-crate-metadata.json"]["rights"] == "ours"
