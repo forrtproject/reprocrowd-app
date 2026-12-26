@@ -162,6 +162,8 @@ def test_targets_bundled_example_gives_its_layers():
     assert dag["A05"] == dag["A07"] == ["A01", "A03"]
     depths = provenance.step_depths(versions_plan(plan).steps, dag)
     assert depths == {"L01": 1, "A01": 2, "A02": 3, "A03": 3, "A04": 3, "A06": 3, "A05": 4, "A07": 4, "OUT": 5}
+    shown = (EXAMPLE / "report.html").read_text(encoding="utf-8")  # the bundled report shows that graph (OUT is pruned)
+    assert 'data-from="s:A03" data-to="s:A07"' in shown and ">steps 4<" in shown and ">steps 5<" not in shown
 
 
 def versions_plan(raw: dict) -> AnalysisPlan:
