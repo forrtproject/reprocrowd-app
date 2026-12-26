@@ -34,7 +34,7 @@ Read first:
 
 {% endfor %}{% endif %}
 
-The plan doesn't say which step uses which, or in what order they run. {{ tpl.master }} alone does: {% if tpl.language == "R" %}each step lists the steps whose values it uses in `needs = list(...)`{% else %}each rule names the files of the steps it uses in its `input:` and writes its own in `output:`{% endif %}. Wire the steps there as the analysis requires, and nowhere else.
+The plan doesn't say which step uses which, or in what order they run. {{ tpl.master }} alone does: {% if tpl.language == "R" %}each analysis step lists the steps whose values it uses in `needs = list(...)`, and the results step passes the values it collects in `steps = list(...)`{% else %}each rule names the files of the steps it uses in its `input:` and writes its own in `output:`{% endif %}. Wire the steps there as the analysis requires, and nowhere else.
 
 Rebuild the analysis from the article and selected study inputs alone. Do not seek or use author scripts, including external copies.
 The app restricts access to study inputs for Track B jobs. Use only the files listed above.
