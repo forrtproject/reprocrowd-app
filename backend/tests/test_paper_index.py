@@ -105,7 +105,8 @@ def test_build_from_zips_local_and_zenodo_with_lineage_and_ro_crate(client, pkg,
 
         # Paper-level RO-Crate Collection export.
         crate = paper_index.to_ro_crate(idx)
-        assert crate["@context"] == "https://w3id.org/ro/crate/1.1/context"
+        assert crate["@context"] == ro_crate.CONTEXT
+        assert ro_crate.validate(crate, []) == []
         by_id = {n["@id"]: n for n in crate["@graph"]}
         assert by_id["./"]["@type"] == ["Dataset", "Collection"]
         assert by_id["./"]["about"] == {"@id": f"https://doi.org/{src_doi}"}

@@ -136,7 +136,10 @@ def test_build_for_archive_reproduction_and_process_run():
 
     members = ["datapackage.json", *(r.path for r in manifest.resources), "ro-crate-metadata.json"]
     assert ro_crate.validate(crate, members) == []
-    assert crate["@context"] == "https://w3id.org/ro/crate/1.1/context"
+    assert crate["@context"] == [
+        "https://w3id.org/ro/crate/1.1/context",
+        {"sha256": "https://w3id.org/ro/terms/workflow-run#sha256"},
+    ]
 
     by_id = {n["@id"]: n for n in crate["@graph"]}
     assert by_id["ro-crate-metadata.json"]["@type"] == "CreativeWork"
@@ -145,12 +148,28 @@ def test_build_for_archive_reproduction_and_process_run():
     root = by_id["./"]
     assert root["@type"] == "Dataset"
     assert root["about"] == {"@id": "https://doi.org/10.1234/example.2026"}
-    assert root["mentions"] == {"@id": "#execution-run"}
-    assert {"@id": "https://w3id.org/ro/crate/1.1"} in root["conformsTo"]
-    assert {"@id": "https://w3id.org/ro/wfrun/process/0.1"} in root["conformsTo"]
-    assert root["additionalProperty"] == [
-        {"@type": "PropertyValue", "name": "reprocrowd:provenance_mode", "value": "pure_ai"}
-    ]
+    assert root["mentions"] == [{"@id": "#execution-run"}, {"@id": "#comparison"}]
+    assert root["conformsTo"] == {"@id": "https://w3id.org/ro/wfrun/process/0.5"}
+    assert by_id["ro-crate-metadata.json"]["conformsTo"] == {"@id": "https://w3id.org/ro/crate/1.1"}
+    assert by_id["https://w3id.org/ro/wfrun/process/0.5"] == {
+        "@id": "https://w3id.org/ro/wfrun/process/0.5", "@type": "CreativeWork", "name": "Process Run Crate", "version": "0.5",
+    }
+    # flattened: property values and licenses are contextual entities
+    assert root["additionalProperty"] == {"@id": "#root-prop-provenance-mode"}
+    assert by_id["#root-prop-provenance-mode"] == {
+        "@id": "#root-prop-provenance-mode", "@type": "PropertyValue", "name": "reprocrowd:provenance_mode", "value": "pure_ai",
+    }
+    assert root["license"] == {"@id": "https://spdx.org/licenses/CC-BY-4.0"}
+    assert by_id["https://spdx.org/licenses/CC-BY-4.0"] == {
+        "@id": "https://spdx.org/licenses/CC-BY-4.0", "@type": "CreativeWork", "name": "CC-BY-4.0",
+        "url": "https://spdx.org/licenses/CC-BY-4.0",
+    }
+    assert by_id["#reprocrowd"]["url"] == "https://github.com/forrtproject/reprocrowd-app"
+
+    scores = by_id["inputs/scores.csv"]
+    assert scores["contentSize"] == "42"
+    assert scores["sha256"] == "e" * 64
+    assert scores["name"] == "inputs/scores.csv"
 
     # datapackage.json avoids a size/hash cycle
     assert "contentSize" not in by_id["datapackage.json"]
@@ -159,10 +178,20 @@ def test_build_for_archive_reproduction_and_process_run():
     action = by_id["#execution-run"]
     assert action["@type"] == "CreateAction"
     assert action["actionStatus"] == "http://schema.org/CompletedActionStatus"
+    assert action["startTime"] == "2026-06-01T12:00:00+00:00"
+    assert action["endTime"] == "2026-06-01T12:01:00+00:00"
+    assert action["instrument"] == {"@id": "#reprocrowd"}  # no executed code in this sample
     assert {"@id": "inputs/scores.csv"} in action["object"]
     assert {"@id": "results_schema.json"} in action["object"]
-    assert {"@id": "outputs/results.json"} in action["result"]
-    assert {"@id": "report.html"} in action["result"]
+    assert action["result"] == [{"@id": "outputs/results.json"}]
+
+    comparison = by_id["#comparison"]
+    assert comparison["@type"] == "CreateAction"
+    assert comparison["name"] == "ReproCrowd comparison and report"
+    assert comparison["instrument"] == {"@id": "#reprocrowd"}
+    assert comparison["object"] == [{"@id": "outputs/results.json"}]
+    assert comparison["result"] == [{"@id": "report.html"}]
+    assert comparison["endTime"] == "2026-06-01T12:05:00+00:00"
 
 
 def test_build_for_archive_without_inputs_records_external_entities():
@@ -199,7 +228,8 @@ def test_build_for_archive_without_inputs_records_external_entities():
     assert "#excluded-1" not in has_part
     ext = by_id["#excluded-1"]
     assert ext["name"] == "inputs/scores.csv"
-    assert ext["sha256"] == "sha256:" + "e" * 64
+    assert ext["sha256"] == "e" * 64
+    assert ext["contentSize"] == "42"
     assert "url" not in ext
     assert "/Users/secret" not in json.dumps(crate)
     assert {"@id": "#excluded-1"} in by_id["#execution-run"]["object"]
@@ -256,7 +286,10 @@ def test_spdx_aliases_and_root_name_without_paper_title():
     crate = ro_crate.build_for_archive(manifest, licenses=licenses, paper=paper)
     by_id = {n["@id"]: n for n in crate["@graph"]}
     assert by_id["https://doi.org/10.1234/example.2026"]["name"] == long_title
-    assert by_id["https://doi.org/10.1234/example.2026"]["license"] == "https://spdx.org/licenses/CC-BY-4.0"
+    assert by_id["https://doi.org/10.1234/example.2026"]["license"] == {"@id": "https://spdx.org/licenses/CC-BY-4.0"}
+    assert by_id["https://spdx.org/licenses/CC-BY-4.0"]["@type"] == "CreativeWork"
+    assert "conformsTo" not in by_id["./"]  # no execution evidence: plain RO-Crate, not a Process Run Crate
+    assert "https://w3id.org/ro/wfrun/process/0.5" not in by_id
     assert long_title not in by_id["./"]["name"]
     assert by_id["./"]["name"] == "ReproCrowd recreation archive: example-pkg"
     assert ro_crate._spdx_url("public-domain") == "https://spdx.org/licenses/PDM-1.0"
