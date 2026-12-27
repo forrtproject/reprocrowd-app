@@ -62,7 +62,7 @@ def configure_track_a(client, pid, tmp_path):
 # ---------- layout and creation ----------
 
 
-def test_create_makes_two_linked_packages(client, tmp_path):
+def test_create_makes_two_linked_tracks(client, tmp_path):
     paper = make_paper(client, tmp_path)
     root = tmp_path / "smith-2020"
     assert paper["path"] == str(root.resolve()) and paper["identifier"] == {"scheme": "doi", "value": DOI}
@@ -186,7 +186,7 @@ def test_track_b_never_sees_the_other_folder_of_its_paper_registered_or_not(clie
     a, b = paper["packages"]["original_code"], paper["packages"]["recreation"]
     assert client.delete(f"/v1/packages/{a['id']}").status_code == 204  # unregistered: its files stay next to Track B
     pkg_b = Registry().get(b["id"])
-    assert recreation._paper_siblings(pkg_b.root.resolve()) == [Path(a["path"])]
+    assert recreation._paper_siblings(pkg_b.root.resolve()) == [Path(a["path"]), Path(paper["extraction_folder"])]
     monkeypatch.setattr(sandbox, "probe_sandbox", lambda: sandbox.SandboxCapability("windows", "none", False, False, "test"))
     staged = recreation.access(pkg_b)  # a staged copy holds the recreation folder alone, never its paper's other folder
     assert staged.backend == "staged"
@@ -449,7 +449,8 @@ def test_linked_paper_requires_allowed_target(client, tmp_path, monkeypatch):
     root = Path(make_paper(client, tmp_path)["path"])
     target = (root / "paper.json").rename(tmp_path / "linked.json")
     (root / "paper.json").symlink_to(target)
-    assert papers.summary(root).packages["original_code"]
+    assert papers.read(root) is None
+    assert client.get("/v1/papers", params={"path": str(root)}).json()["code"] == "paper_invalid"
     monkeypatch.setattr(type(settings()), "path_allowed", lambda self, path: path.resolve() != target.resolve())
     assert papers.read(root) is None
     assert client.get("/v1/papers", params={"path": str(root)}).status_code == 403
@@ -706,7 +707,7 @@ def test_python_paper_routing_and_legacy_links(client, tmp_path):
     assert (root / "paper.json").read_bytes() == original
     ws.create_package(tmp_path / "another", DOI)
     entries = client.get("/v1/packages").json()
-    assert [p["paper_path"] for p in entries].count(str(root.resolve())) == 2
+    assert [p["paper_path"] for p in entries].count(str(root.resolve())) == 3
     assert next(p for p in entries if p["id"] == "another")["paper_path"] is None
     ws.add_paper_fulltext(root, FIXTURES / "scenario.jats.xml")
     code = tmp_path / "script.py"
@@ -771,6 +772,8 @@ def test_a_report_written_before_the_other_track_has_one_links_nothing(client, t
 def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(client, tmp_path, rc):
     paper = make_paper(client, tmp_path)
     root = paper["path"]
+    # Supply the shared prerequisite so the two independent checks can start.
+    assert rc("paper", "fulltext", root, str(FIXTURES / "scenario.jats.xml")).exit_code == 0
     r = rc("paper", "run", root, "--only", "recreation", "--descriptive")
     assert r.exit_code == 1
     [out] = json.loads(r.stdout)

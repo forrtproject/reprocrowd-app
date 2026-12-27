@@ -17,6 +17,11 @@ import { RunStep } from "./run";
 import { OriginalCodeStep, ScriptStep } from "./script";
 import { STATE_ICON, STATE_LABEL, StepState, stepStates } from "./step-states";
 
+/** Whether a package window shows the focused 2-step Extraction stage view. */
+export function isExtractionView(track: PackageSummary["track"], hashParams: URLSearchParams): boolean {
+  return hashParams.get("stage") === "extraction" || (!!hashParams.get("paper") && track === null);
+}
+
 export interface AppContext {
   readonly state: UiState;
   save(): void;
@@ -46,6 +51,7 @@ export interface Step {
 export class Wizard {
   readonly steps: Step[];
   readonly running = new Set<string>();
+  extractionOnly = false;
   private body: HTMLElement;
   private pollTimer?: number;
   private seq = 0;
@@ -85,10 +91,17 @@ export class Wizard {
   }
 
   /** Show the saved step (once the tab has restored its state). */
-  async start(assessment = false) {
+  async start(assessment = false, extractionOnly = false) {
+    this.extractionOnly = extractionOnly;
     if (assessment) {
       this.steps.splice(0, this.steps.length, new ReportStep(this, true));
       $("#route").hidden = $("#rp-back").hidden = $("#rp-next").hidden = true;
+    } else if (extractionOnly) {
+      const inputs = new InputsStep(this);
+      inputs.title = "Paper & Text";
+      const targets = new CurationStep(this, "targets");
+      targets.title = "Extraction";
+      this.steps.splice(0, this.steps.length, inputs, targets);
     } else if (this.originalCode) {
       const setup = new OriginalCodeStep(this);
       this.steps[3] = setup;
@@ -159,7 +172,19 @@ export class Wizard {
       if (seq !== this.statesSeq) return;
       automating = auto?.status === "running";
       const resources = (manifest.resources ?? []).map((r) => ({ path: r.path, kind: r.reprocrowd?.kind ?? "" }));
-      const next = stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions });
+      const autoState: StepState | undefined = auto?.status === "running"
+        ? "running"
+        : auto?.status === "failed"
+          ? "failed"
+          : auto?.status === "paused" || auto?.status === "cancelled" || auto?.status === "interrupted"
+            ? "stopped"
+            : undefined;
+      const next = this.extractionOnly
+        ? [
+          resources.some((r) => r.kind === "extraction") ? "done" : "todo",
+          autoState ?? (targets === undefined ? undefined : targets > 0 ? "done" : "todo"),
+        ] as (StepState | undefined)[]
+        : stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions });
       if (next.join() !== this.states.join()) {
         this.states = next;
         this.drawNav();

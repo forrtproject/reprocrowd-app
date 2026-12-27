@@ -34,7 +34,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 
 from pydantic import BaseModel, ValidationError
 
-from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extractions, figure_check, fulltexts, inputs,
+from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extraction_stage, extractions, figure_check, fulltexts, inputs,
                interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, paper_index, papers, recipes, report, run, same_results, scripts,
                step_settings, usage,
                validation, verdict, versions)
@@ -62,6 +62,7 @@ from .schemas.manifest import DocumentRole, Manifest, Resource, Role
 from .schemas.original_code import DiscoveryReport, OriginalCodeSpec, PackageVerdict, VerdictReview
 
 PathLike = str | os.PathLike[str]
+_UNSET: Any = object()  # Omitted track means recreation on creation and no constraint on adoption.
 P = ParamSpec("P")
 T = TypeVar("T")
 M = TypeVar("M", bound=BaseModel)
@@ -83,12 +84,14 @@ class Workspace:
         self.settings = settings if settings is not None else config.settings()
         lifecycle.stop_at_exit()
 
-    def create_package(self, path: PathLike, identifier: str | None = None, *, track: Track | None = None, adopt: bool = False,
+    def create_package(self, path: PathLike, identifier: str | None = None, *, track: Track | None = _UNSET, adopt: bool = False,
                        starts_over: str | None = None, fetch_metadata: bool = False) -> PackageHandle:
         """A new package in ``path`` (a new or empty folder), registered here. ``identifier``: the paper's DOI, OpenAlex id, pmid:…
         or pmcid:…; with ``fetch_metadata``, OpenAlex is asked about it. ``track``: ``recreation`` (the default) or
-        ``original_code``. ``adopt``: register a folder that already holds a package. ``starts_over``: the id of an earlier
+        ``original_code``, or None for paper-only extraction. ``adopt``: register a folder that already holds a package. ``starts_over``: the id of an earlier
         reproduction of the same paper, which the new package then names."""
+        if track is _UNSET:
+            track = None if adopt else "recreation"
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
@@ -102,6 +105,8 @@ class Workspace:
                 metadata.fetch(pkg, None, overwrite=False)
         return PackageHandle(self, pkg)
 
+    create = create_package
+
     def open_package(self, path: PathLike) -> PackageHandle:
         """The package in a folder, registered here if it isn't yet."""
         root = Path(path).expanduser().resolve()
@@ -112,7 +117,7 @@ class Workspace:
                     return PackageHandle(self, pkg)
             if not (root / MANIFEST).exists():
                 raise not_found("package", str(root))
-            return PackageHandle(self, registry.create(root, None, adopt=True))
+            return PackageHandle(self, registry.create(root, None, adopt=True, track=None))
 
     def package(self, id: str) -> PackageHandle:
         """The registered package with this id."""
@@ -131,7 +136,7 @@ class Workspace:
 
     def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False,
                      checks: list[BadgeKind] | None = None, starts_over: str | None = None) -> PaperSummary:
-        """A reproduction folder with a package for each track."""
+        """A reproduction folder with a trackless extraction package and a package for each track."""
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
@@ -168,14 +173,59 @@ class Workspace:
         with config.using(self.settings):
             return papers.select(Path(path), checks)
 
+    def _paper_source(self, path: PathLike) -> PackageHandle:
+        with config.using(self.settings):
+            return PackageHandle(self, papers.require_extraction(Path(path)))
+
+    def extract_paper(self, path: PathLike, *, extraction: str | None = None, targets_recipe: str | None = None,
+                      select_passages: bool = True, link_same_results: bool = True, find_main_claims: bool = True,
+                      profile: str | None = None, model: str | None = None,
+                      cancel: threading.Event | None = None) -> extraction_stage.ExtractionRun:
+        """Run or resume extraction in the paper's trackless package. Calls a model."""
+        return self._paper_source(path).extract(
+            extraction=extraction, targets_recipe=targets_recipe, select_passages=select_passages,
+            link_same_results=link_same_results, find_main_claims=find_main_claims, profile=profile, model=model, cancel=cancel)
+
+    def paper_extraction(self, path: PathLike) -> extraction_stage.PaperExtraction:
+        return self._paper_source(path).extraction()
+
+    def cancel_paper_extraction(self, path: PathLike) -> bool:
+        return self._paper_source(path).cancel_extraction()
+
+    def take_paper_snapshot(self, path: PathLike, *, force: bool = False) -> extraction_stage.ExtractionSnapshot:
+        return self._paper_source(path).take_snapshot(force=force)
+
     def add_paper_fulltext(self, path: PathLike, file: PathLike, *, parse: bool = True) -> dict[Track, Resource]:
-        """Register the article once per workspace and return the extractions (or unparsed full texts)."""
+        """Parse once in the paper package and return the verified copies by track (full texts if unparsed)."""
         paper = self.paper(path)
         with config.using(self.settings):
             file = inputs.paper_source(Path(paper.path), os.fspath(file))
             for record in paper.packages.values():
                 if record:
                     versions.ensure_writable(Path(record.path))
+            if not any(paper.packages.values()) and not paper.extraction_folder:
+                raise not_found("package", paper.path)
+            if paper.extraction_folder:
+                source = self._paper_source(path)
+                ft = source.add_fulltext(file, role="article")
+                parsed = parse and ft.format != "pdf"
+                if parsed:
+                    source.parse_fulltext(ft.name)
+                added = {}
+                for track, record in paper.packages.items():
+                    if record:
+                        dst = Registry().get(record.id)
+                        try:
+                            texts, docs = papers.copy_text_from(source._pkg, dst, fulltext_names=[ft.name], copy_extractions=parsed)
+                        except ApiError as e:
+                            done = {k: v.name for k, v in added.items()}
+                            raise ApiError(e.status, e.code, f"Could not copy {ft.name} to {dst.id}. {e.message}",
+                                           {"completed": done, "failed_track": track, "fulltext": ft.name, "cause": e.details}) from e
+                        package_provenance.record_person_change(dst, "inputs", "inputs_changed")
+                        added[track] = docs[-1] if parsed else texts[-1]
+                return added
+
+        # Version 1 has no shared package.
         added = {}
         check_cache: dict = {}
         parse_cache: dict = {}
@@ -226,9 +276,10 @@ class Workspace:
             raise not_found("package", "no registered original_code package" if authors else paper.path)
         return added
 
-    def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False,
-                  mode: Mode = "full", **options: str | None) -> dict[BadgeKind, dict]:
+    def run_paper(self, path: PathLike, *, checks: list[BadgeKind | Literal["extraction"]] | None = None, allow_execution: bool = False,
+                  mode: Literal["full", "review_targets"] = "full", **options: Any) -> dict[str, dict]:
         """Run explicit checks, or selected execution workflows. Only explicit 'descriptive' authorises its model call.
+        Fresh tracks share a first snapshot. Request "extraction" explicitly to save one independently.
         For this request only, ``allow_execution`` permits installation of required R and Python packages outside
         the sandbox, including those introduced by repairs or translations, and execution of the analysis.
         Wait for each pass and return each outcome independently, including pauses. Options are those of automate()."""
@@ -239,7 +290,11 @@ class Workspace:
             raise invalid("request_invalid", "No checks chosen yet. Choose them with select_checks() or pass checks.")
         if checks is None and paper.selected == ["descriptive"]:
             raise invalid("request_invalid", "Opt in with checks=['descriptive'] to run the model assessment.")
-        requested = papers.selection(checks if checks is not None else [k for k in paper.selected or () if k != "descriptive"])
+        explicit = checks is not None and "extraction" in checks
+        requested = papers.selection([k for k in checks if k != "extraction"] if checks is not None else
+                                     [k for k in paper.selected or () if k != "descriptive"], allow_none=explicit)
+        needs_snapshot = paper.extraction and paper.extraction.latest_snapshot is None and any(
+            k != "descriptive" and papers.CHECKS[k] in paper.fresh_tracks for k in requested)
 
         stop = threading.Event()
 
@@ -254,26 +309,39 @@ class Workspace:
                 stop.wait(0.1)
             return state
 
-        def run_check(kind: BadgeKind) -> dict:
-            record = paper.packages[papers.CHECKS[kind]]
-            if not record:
+        def run_check(kind: str) -> dict:
+            extracting = kind == "extraction"
+            record = None if extracting else paper.packages[papers.CHECKS[kind]]
+            if extracting:
+                pid = paper.extraction.package_id if paper.extraction else None
+            else:
+                pid = record.id if record else None
+            if pid is None:
                 return {"status": "missing"}
-            pkg = self.package(record.id)
             try:
+                pkg = self.package(pid)
                 if kind == "descriptive":
                     if record.descriptive:
                         return {"status": "current"}
                     pkg.describe(profile=options.get("llm_profile"), model=options.get("llm_model"))
                     return {"status": "completed"}
                 state = pkg.automation()
+                if state and state.status != "completed" and (
+                    (extracting and state.mode != "extraction") or (not extracting and state.mode == "extraction")
+                ):
+                    detail = ("Another workflow occupies the extraction package." if extracting
+                              else "An extraction workflow occupies this track package.")
+                    return {"status": "error", "problem": {"code": "automation_paused", "detail": detail}}
                 if state and state.status == "running":
                     pass
                 elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
-                    pkg.automate("resume", allow_execution=allow_execution, **options)
-                elif record.current:
+                    pkg.automate("resume", allow_execution=allow_execution and not extracting, **options)
+                elif extracting and paper.extraction and paper.extraction.latest_snapshot is not None and not paper.extraction.has_unsnapshotted_changes:
+                    return {"status": "current", "snapshot": paper.extraction.latest_snapshot}
+                elif record and record.current:
                     return {"status": "current", "report": record.report}
                 else:
-                    pkg.automate(mode=mode, allow_execution=allow_execution, **options)
+                    pkg.automate(mode="extraction" if extracting else mode, allow_execution=allow_execution and not extracting, **options)
                 state = wait_package(pkg)
                 return state.model_dump(mode="json") if state else {"status": "discarded"}
             except ApiError as e:
@@ -281,7 +349,13 @@ class Workspace:
 
         track_a = [k for k in requested if papers.CHECKS[k] == "original_code"]
         track_b = [k for k in requested if papers.CHECKS[k] == "recreation"]
-        outcomes: dict[BadgeKind, dict] = {}
+        outcomes = {}
+        if explicit or needs_snapshot:
+            extraction = run_check("extraction")
+            if extraction["status"] not in ("completed", "current"):
+                return {"extraction": extraction}
+            if explicit:
+                outcomes["extraction"] = extraction
         if track_a and track_b:
             def run_lane(lane: list[BadgeKind]) -> list[tuple[BadgeKind, dict]]:
                 lane_out: list[tuple[BadgeKind, dict]] = []
@@ -312,7 +386,8 @@ class Workspace:
         else:
             for kind in requested:
                 outcomes[kind] = run_check(kind)
-        return {kind: outcomes[kind] for kind in requested}
+        order = ["extraction", *requested] if explicit else requested
+        return {k: outcomes[k] for k in order}
 
     def extract(self, document: Document | PathLike, out: PathLike, *, recipe: str | None = None, name: str | None = None,
                 sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "", prompt: str | None = None,
@@ -513,6 +588,58 @@ class PackageHandle:
         """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model. ``recipe``: a
         registered recipe (``recipes.RECIPES``), default the default; one that groups targets adds its bundles too."""
         return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe)
+
+    @_changes
+    def extract(self, *, extraction: str | None = None, targets_recipe: str | None = None, select_passages: bool = True, link_same_results: bool = True,
+                find_main_claims: bool = True, profile: str | None = None, model: str | None = None, cancel: threading.Event | None = None) -> extraction_stage.ExtractionRun:
+        """Extract what the paper alone determines: the targets, the numbers that report the same result, and the main claims. Needs the
+        paper's parsed text, but no track, data or code. Calls a model, and returns when it is done. What is there already and still
+        fits is kept, so calling it again resumes a run that stopped. ``cancel`` stops it, as does ``cancel_extraction`` from another thread."""
+        return extraction_stage.run(self._pkg, extraction_stage.Options(
+            extraction=extraction, targets_recipe=targets_recipe, select_passages=select_passages, link_same_results=link_same_results,
+            find_main_claims=find_main_claims, llm_profile=profile, llm_model=model), cancel)
+
+    @_reads
+    def extraction(self) -> extraction_stage.PaperExtraction:
+        """Everything extracted from the paper, as it holds now, with a hash of its content."""
+        return extraction_stage.load(self._pkg)
+
+    @_changes
+    def take_snapshot(self, *, force: bool = False) -> extraction_stage.ExtractionSnapshot:
+        return extraction_stage.take_snapshot(self._pkg, force=force)
+
+    @_reads
+    def snapshots(self) -> list[extraction_stage.ExtractionSnapshotSummary]:
+        return extraction_stage.list_snapshots(self._pkg)
+
+    @_reads
+    def snapshot(self, number: int) -> extraction_stage.ExtractionSnapshot:
+        return extraction_stage.get_snapshot(self._pkg, number)
+
+    @_reads
+    def snapshot_ref(self) -> extraction_stage.ExtractionSnapshotRef | None:
+        return extraction_stage.snapshot_ref(self._pkg)
+
+    @_reads
+    def evaluate_extraction(self, reference_path: PathLike, *, snapshot: int | None = None):
+        """Score the live extraction or an immutable snapshot deterministically against an external reference JSON."""
+        from . import extraction_eval
+
+        return extraction_eval.evaluate_package(self._pkg, os.fspath(reference_path), snapshot=snapshot)
+
+    @_reads
+    def upstream_extraction(self) -> papers.UpstreamSnapshotStatus:
+        return papers.extraction_update_status(self._pkg)
+
+    @_changes
+    def apply_snapshot(self, source_package: str, number: int, *, overwrite: bool = False) -> extraction_stage.ExtractionSnapshotRef:
+        src = self.workspace.package(source_package)
+        return extraction_stage.apply_snapshot(self._pkg, src.snapshot(number), src_pkg=src._pkg, overwrite=overwrite)
+
+    @_reads
+    def cancel_extraction(self) -> bool:
+        """Stop a running ``extract`` in this process. False: none is running."""
+        return extraction_stage.cancel(self._pkg)
 
     @_rerun_extraction
     def find_same_results(self, *, profile: str | None = None, model: str | None = None) -> same_results.SameResults:

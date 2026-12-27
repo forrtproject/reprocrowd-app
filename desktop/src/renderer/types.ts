@@ -1002,11 +1002,13 @@ export interface GithubPilot {
 }
 
 // The automated workflow (GET/POST/DELETE …/automation; backend/src/reprocrowd/automation.py).
-export type AutomationMode = "full" | "review_targets";
+export type AutomationMode = "full" | "review_targets" | "extraction";
+export type AutomationStage = "prerequisites" | "passages" | "targets" | "same_results" | "main_claims" | "snapshot" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "figures" | "done";
 export type AutomationStatus = "running" | "paused" | "completed" | "failed" | "cancelled" | "interrupted";
 export type AutomationPlace = "inputs" | "targets" | "actions" | "script" | "codegen" | "original_code" | "run" | "report" | "settings";
 export interface AutomationProblem { code: string; detail: string; data: Record<string, unknown>; place: AutomationPlace | null; hint: string | null }
 export interface AutomationOutcome {
+  extraction_snapshot: number | null; extraction_sha256: string | null; target_count: number | null;
   report: string | null; run_job: string | null; run_status: string | null; matched: number | null; reproduced: string | null;
   judged_by: Judgement | null; headline: string | null;
   package_status: string | null; claim_counts: Record<string, number> | null; figures_pending: string[];
@@ -1029,12 +1031,12 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "11";
+  schema_version: "12";
   revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;
-  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "figures" | "done";
+  stage: AutomationStage;
   track: PackageTrack | null;
   options: AutomationOptions;
   job: string | null;
@@ -1053,9 +1055,104 @@ export interface AutomationRequest extends AutomationOptions {
   allow_execution?: boolean;
 }
 
+export interface ExtractionStatus {
+  package_id: string;
+  path: string;
+  status: "not_started" | "running" | "completed" | "failed" | "paused" | "cancelled" | "interrupted";
+  stage?: string | null;
+  detail: string;
+  target_count: number;
+  bundle_count: number;
+  same_result_groups: number;
+  main_claims_count: number;
+  latest_snapshot?: number | null;
+  latest_snapshot_sha256?: string | null;
+  has_unsnapshotted_changes: boolean;
+}
+export interface ExtractionSnapshot {
+  schema_version: "1.0";
+  number: number;
+  taken_at: string;
+  sha256: string;
+  source_package: string;
+  has_person_edits: boolean;
+  documents: { name: string; sha256: string; method: "parse" | "reconcile"; fulltexts: string[]; document: Document }[];
+  targets: Target[];
+  bundles: TargetBundle[];
+  llm_runs: LlmRun<Target>[];
+  manual: Target[];
+  origins: unknown[];
+  calls: ExtractionCallSummary[];
+  same_results?: Record<string, unknown> | null;
+  main_claims?: Record<string, unknown> | null;
+  passages_selection?: Record<string, unknown> | null;
+  last_item: number;
+  last_run: number;
+  last_bundle: number;
+}
+export interface ExtractionSnapshotSummary {
+  number: number;
+  taken_at: string;
+  sha256: string;
+  source_package: string;
+  has_person_edits: boolean;
+  target_count: number;
+  bundle_count: number;
+  document_hashes: Record<string, string>;
+  has_same_results: boolean;
+  has_main_claims: boolean;
+}
+export interface ExtractionSnapshotRef {
+  schema_version: "1.0";
+  source_package: string;
+  snapshot_number: number;
+  snapshot_sha256: string;
+  taken_at: string;
+  applied_at: string;
+  document_hashes: Record<string, string>;
+  has_person_edits: boolean;
+}
+export interface UpstreamSnapshotStatus {
+  applied: ExtractionSnapshotRef | null;
+  paper_extraction_package: string | null;
+  latest_snapshot: ExtractionSnapshotSummary | null;
+  newer_available: boolean;
+}
+export interface ExtractionArchiveInfo {
+  path: string;
+  bytes: number;
+  sha256: string;
+  manifest_sha256: string;
+  created_at: string;
+  files: number;
+  target_count: number;
+  target_set_sha256: string;
+  has_analysis_plan: boolean;
+  plan_step_count: number;
+  paper_access: "open" | "closed";
+  pdf_status: "annotated" | "no_licensed_pdf" | "pdf_unavailable";
+  annotated_passages: number;
+}
+export interface SourceText { extraction: string; sha256: string; cited: boolean }
+export interface ExtractionCallSummary { run: string; call: string; recipe: string | null; model: string; shown?: Record<string, unknown> | null }
+export interface PaperExtraction {
+  sha256: string;
+  texts: SourceText[];
+  targets: Target[];
+  bundles: TargetBundle[];
+  origins: unknown[];
+  calls: ExtractionCallSummary[];
+  same_results: SameResults;
+  main_claims: MainClaims;
+}
+export interface ExtractionRun { result: PaperExtraction; warnings: string[] }
+
 export type Check = "computational" | "descriptive" | "recreation";
 export interface NewPaper { folder: string; path?: string; doi?: string; startsOver?: string }
 export interface Paper {
+  fresh_tracks?: PackageTrack[];
+  extraction_folder?: string | null;
+  extraction?: ExtractionStatus | null;
   title?: string | null;
   folders: Partial<Record<PackageTrack, string>>;
   scripts: number;

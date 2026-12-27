@@ -18,7 +18,7 @@ from unittest.mock import Mock, call
 import pytest
 from fastapi.testclient import TestClient
 
-from reprocrowd import attempts, automation, deps, evidence, figure_check, figures, jobs, llm, passages, recipes
+from reprocrowd import attempts, automation, deps, evidence, figure_check, figures, jobs, llm, passages, recipes, same_results
 from reprocrowd.errors import ApiError, conflict
 from reprocrowd.package import Registry
 from reprocrowd.schemas.jobs import UnavailableDependency
@@ -1262,7 +1262,7 @@ def test_a_pass_selects_what_each_extraction_reads(client, tmp_path, monkeypatch
     assert client.get(url + "/validation").json()["valid"]
 
 
-_SEARCHES = {"link_same_results": automation.same_results, "find_step_settings": automation.step_settings,
+_SEARCHES = {"link_same_results": same_results, "find_step_settings": automation.step_settings,
              "find_main_claims": automation.main_claims}
 
 
@@ -1288,7 +1288,7 @@ def test_optional_searches_run_unless_switched_off(client, tmp_path, monkeypatch
 
 @pytest.mark.parametrize("mode", ["full", "review_targets"])
 def test_a_pass_stopped_while_linking_same_results_links_them_when_resumed(client, tmp_path, monkeypatch, mode):
-    real, calls = automation.same_results.find, []
+    real, calls = same_results.find, []
 
     def find(*args, cancel, **kw):
         calls.append(1)
@@ -1297,7 +1297,7 @@ def test_a_pass_stopped_while_linking_same_results_links_them_when_resumed(clien
             raise conflict("llm_call_cancelled", "The LLM call was cancelled.")
         return real(*args, cancel=cancel, **kw)
 
-    monkeypatch.setattr(automation.same_results, "find", find)
+    monkeypatch.setattr(same_results, "find", find)
     url = new_package(client, tmp_path)
     post(client, url, action="start", mode=mode, allow_execution=True)
     assert settle(client, url)["status"] == "cancelled"
@@ -1313,8 +1313,8 @@ def test_a_pass_stopped_while_linking_same_results_links_them_when_resumed(clien
 
 @pytest.mark.parametrize(("link", "edit", "searches"), [(True, False, 1), (True, True, 2), (False, True, 0)])
 def test_targets_edited_in_the_review_are_searched_for_same_results_again(client, tmp_path, monkeypatch, link, edit, searches):
-    find = Mock(side_effect=automation.same_results.find)
-    monkeypatch.setattr(automation.same_results, "find", find)
+    find = Mock(side_effect=same_results.find)
+    monkeypatch.setattr(same_results, "find", find)
     url = new_package(client, tmp_path)
     post(client, url, action="start", mode="review_targets", link_same_results=link)
     assert settle(client, url)["problem"]["code"] == "targets_review"
@@ -1350,7 +1350,7 @@ def test_version_9_resumes_with_all_searches_on(client, tmp_path):
     assert all(client.get(url + "/automation").json()["options"][name] for name in _SEARCHES)
     post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
-    assert state["status"] == "completed" and state["schema_version"] == "11"
+    assert state["status"] == "completed" and state["schema_version"] == "12"
     assert all(state["options"][name] for name in _SEARCHES)
 
 

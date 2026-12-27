@@ -36,8 +36,8 @@
   "description": "``paper.json`` in a reproduction folder.",
   "properties": {
     "schema_version": {
-      "const": "1",
-      "default": "1",
+      "const": "2",
+      "default": "2",
       "title": "Schema Version",
       "type": "string"
     },
@@ -59,6 +59,11 @@
     },
     "packages": {
       "additionalProperties": {
+        "minLength": 1,
+        "not": {
+          "pattern": "^(?:\\.{1,2}|(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:\\..*)?)$"
+        },
+        "pattern": "^([^<>:\"/\\\\|?*\\x00-\\x1f. ]|[^<>:\"/\\\\|?*\\x00-\\x1f][^<>:\"/\\\\|?*\\x00-\\x1f]*[^<>:\"/\\\\|?*\\x00-\\x1f. ])$",
         "type": "string"
       },
       "description": "track → the sub-folder (one path component) that holds its package",
@@ -71,6 +76,24 @@
       },
       "title": "Packages",
       "type": "object"
+    },
+    "extraction": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "not": {
+            "pattern": "^(?:\\.{1,2}|(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:\\..*)?)$"
+          },
+          "pattern": "^([^<>:\"/\\\\|?*\\x00-\\x1f. ]|[^<>:\"/\\\\|?*\\x00-\\x1f][^<>:\"/\\\\|?*\\x00-\\x1f]*[^<>:\"/\\\\|?*\\x00-\\x1f. ])$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "sub-folder (one path component) holding the paper's extraction package; null in version 1 folders",
+      "title": "Extraction"
     }
   },
   "required": [

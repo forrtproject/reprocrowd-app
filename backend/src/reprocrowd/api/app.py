@@ -36,7 +36,7 @@ from ..schemas.exports import ResultsSchema
 from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtraction
 from ..schemas.paper_index import PaperIndex
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import attempts, attestations, automation, evidence, extraction_archive, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
+from .. import attempts, attestations, automation, evidence, extraction_archive, extraction_eval, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_export, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
@@ -83,7 +83,7 @@ async def lifespan(_app: FastAPI):
     from .. import staging
 
     await run_in_threadpool(staging.sweep)  # staged Track B workspaces a stopped service left behind
-    automation.start_accepting()
+    lifecycle.start_accepting()
     try:
         yield
     finally:
@@ -178,6 +178,8 @@ KEEPS_PURE_AI = {
     ("PUT", "/interpretation"), ("DELETE", "/interpretation"), ("PUT", "/descriptive"), ("DELETE", "/descriptive"),
     ("PUT", "/archive"), ("POST", "/submissions"), ("POST", "/deposits"), ("POST", "/deposits/{dep}:refresh"),
     ("POST", "/deposits/{dep}:publish"), ("POST", "/deposits/{dep}:discard"), ("POST", "/pilots"),
+    ("POST", "/extraction/snapshots"), ("POST", "/extraction/snapshots:apply"),
+    ("POST", "/extraction"), ("POST", "/extraction:cancel"), ("POST", "/extraction:evaluate"),
     ("PUT", "/extraction-archive"), ("POST", "/extraction-deposits:preview"), ("POST", "/extraction-deposits"),
 }
 
@@ -415,20 +417,20 @@ def list_templates():
 
 @api.post("/packages", tags=["packages"], status_code=201, response_model=M.PackageSummary, summary="Create a package",
           description="Creates the folder with a minimal `datapackage.json`, schema copies and empty targets/actions, "
-                      "and registers it. `track`: `recreation` (Track B, the default) or `original_code` (Track A). `starts_over` names an earlier "
+                      "and registers it. `track`: `recreation` (Track B, the default), `original_code` (Track A) or null for paper-only extraction. `starts_over` names an earlier "
                       "reproduction of the same paper, such as one at a version that can't be changed any more. With `fetch_metadata`, OpenAlex is queried with the identifier.",
           responses=errors("track_mismatch", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "not_found", "package_missing", "not_a_file", "openalex_not_found", "openalex_failed"))
 def create_package(body: M.PackageCreate, response: Response):
-    pkg = Workspace().create_package(body.path, body.identifier, adopt=body.adopt, track=body.track if "track" in body.model_fields_set else None,
+    pkg = Workspace().create_package(body.path, body.identifier, adopt=body.adopt, track=body.track if "track" in body.model_fields_set or not body.adopt else None,
                                      starts_over=body.starts_over, fetch_metadata=body.fetch_metadata)
     created(response, f"/v1/packages/{pkg.id}")
     return Registry().get(pkg.id).summary()
 
 
 @api.post("/papers", tags=["papers"], status_code=201, response_model=papers.PaperSummary, summary="Create a reproduction folder with both tracks",
-          description="Creates `<path>/paper.json` and two registered packages, `<path>/original_code` (Track A, id `<slug>-original-code`) and "
+          description="Creates `<path>/paper.json` and three registered packages, `<path>/extraction` (trackless), `<path>/original_code` (Track A, id `<slug>-original-code`) and "
                       "`<path>/recreation` (Track B, id `<slug>-recreation`), `<slug>` being the folder's name as a package id (at most 34 characters), for the same paper. Each stays an ordinary package; `paper.json` "
-                      "links them (see `GET …/other-track`). With `fetch_metadata`, OpenAlex is queried for both.",
+                      "links them (see `GET …/other-track`). With `fetch_metadata`, OpenAlex is queried for all three.",
           responses=errors("paper_exists", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "no_identifier",
                            "openalex_not_found", "openalex_failed"))
 def create_paper(body: M.PaperCreate, response: Response):
@@ -457,6 +459,37 @@ def paper_input(path: Annotated[str, Query(min_length=1)], body: M.InputCreate):
                      "(null when the folder holds no registered package of that track).", responses=errors("not_found", "paper_invalid", "path_not_allowed"))
 def get_paper(path: Annotated[str, Query(min_length=1, description="reproduction folder on the service's machine")]):
     return papers.summary(FsPath(path))
+
+
+@api.post("/papers/extraction", tags=["papers"], response_model=extraction_stage.ExtractionRun,
+          responses=errors("not_found", "path_not_allowed", "paper_invalid", "source_missing", "source_ambiguous", "targets_empty",
+                           "verbatim_overlap", "paper_scan_failed", "unknown_recipe", "automation_running", "automation_stopping",
+                           "job_running", "extraction_changed", "unknown_profile", "model_missing", "model_not_passed", "effort_missing",
+                           "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid",
+                           "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def extract_paper(path: Annotated[str, Query(min_length=1)], body: M.ExtractionRunRequest = Body(default_factory=M.ExtractionRunRequest)):
+    return Workspace().extract_paper(path, extraction=body.extraction, targets_recipe=body.targets_recipe,
+                                     select_passages=body.select_passages, link_same_results=body.link_same_results,
+                                     find_main_claims=body.find_main_claims, profile=body.llm_profile, model=body.llm_model)
+
+
+@api.get("/papers/extraction", tags=["papers"], response_model=extraction_stage.PaperExtraction,
+         responses=errors("not_found", "path_not_allowed", "paper_invalid", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def paper_extraction(path: Annotated[str, Query(min_length=1)]):
+    return Workspace().paper_extraction(path)
+
+
+@api.post("/papers/extraction:cancel", tags=["papers"], response_model=M.ExtractionCancelled,
+          responses=errors("not_found", "path_not_allowed", "paper_invalid", "package_version_unsupported", "package_version_newer"))
+def cancel_folder_extraction(path: Annotated[str, Query(min_length=1)]):
+    return M.ExtractionCancelled(cancelled=Workspace().cancel_paper_extraction(path))
+
+
+@api.post("/papers/extraction/snapshots", tags=["papers"], response_model=extraction_stage.ExtractionSnapshot,
+          responses=errors("not_found", "path_not_allowed", "paper_invalid", "targets_empty", "extraction_replaced", "snapshot_exists",
+                           "job_running", "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def take_paper_snapshot(path: Annotated[str, Query(min_length=1)], force: bool = False):
+    return Workspace().take_paper_snapshot(path, force=force)
 
 
 @api.get("/papers/index", tags=["papers"], response_model=PaperIndex | dict[str, Any],
@@ -670,7 +703,7 @@ async def add_fulltext(pkg: Pkg, request: Request, response: Response):
 
 
 @api.post("/packages/{pkg}/fulltexts:copy-sibling", tags=["fulltexts"], status_code=201, response_model=M.SiblingTextCopy,
-          summary="Copy checked/converted full texts and parsed extractions from this paper's other track",
+          summary="Copy checked/converted full texts and parsed extractions from the paper extraction package or the other track",
           responses=errors("not_found", "package_invalid", "package_read_only", "job_running"))
 def copy_sibling_fulltexts(pkg: Pkg, body: M.SiblingTextCopyRequest = Body(default_factory=M.SiblingTextCopyRequest)):
     fts, exs = papers.copy_sibling_text(pkg, fulltext_names=body.fulltexts, copy_extractions=body.extractions)
@@ -973,6 +1006,85 @@ def post_same_results(pkg: Pkg, body: M.SameResultsFind = Body(default_factory=M
           responses=errors("not_found", "links_contradict", "package_invalid"))
 def post_same_results_decision(pkg: Pkg, body: M.SameResultsDecision):
     return same_results.decide(pkg, body.action, body.members, body.others)
+
+
+@api.post("/packages/{pkg}/extraction/snapshots", tags=["targets"], response_model=extraction_stage.ExtractionSnapshot,
+          responses=errors("targets_empty", "extraction_replaced", "snapshot_exists", "job_running", "package_read_only", "package_invalid"))
+def take_snapshot(pkg: Pkg, force: bool = False):
+    """Freeze the current extraction, reusing an unchanged snapshot unless forced."""
+    return extraction_stage.take_snapshot(pkg, force=force)
+
+
+@api.get("/packages/{pkg}/extraction/snapshots", tags=["targets"], response_model=list[extraction_stage.ExtractionSnapshotSummary],
+         responses=errors("package_invalid"))
+def list_snapshots(pkg: Pkg):
+    """List local extraction snapshots in number order."""
+    return extraction_stage.list_snapshots(pkg)
+
+
+@api.get("/packages/{pkg}/extraction/snapshots/{number}", tags=["targets"], response_model=extraction_stage.ExtractionSnapshot,
+         responses=errors("invalid_number", "not_found", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def get_snapshot(pkg: Pkg, number: int):
+    """Read one immutable extraction."""
+    return extraction_stage.get_snapshot(pkg, number)
+
+
+@api.post("/packages/{pkg}/extraction/snapshots:apply", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef,
+          responses=errors("invalid_number", "not_found", "targets_exist", "extraction_changed", "in_use", "name_taken", "job_running",
+                           "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def apply_snapshot(pkg: Pkg, body: M.ApplySnapshotRequest):
+    """Copy a registered package's snapshot into this package."""
+    src = Registry().get(body.source_package)
+    versions.ensure_readable(src.root)
+    return extraction_stage.apply_snapshot(pkg, extraction_stage.get_snapshot(src, body.number), src_pkg=src, overwrite=body.overwrite)
+
+
+@api.get("/packages/{pkg}/extraction/upstream", tags=["targets"], response_model=papers.UpstreamSnapshotStatus,
+         responses=errors("package_invalid", "package_version_unsupported", "package_version_newer"))
+def upstream_extraction(pkg: Pkg):
+    """Compare this package's applied snapshot with the latest one from its paper."""
+    return papers.extraction_update_status(pkg)
+
+
+@api.get("/packages/{pkg}/extraction/snapshot-ref", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef | None,
+         responses=errors("package_invalid", "package_version_unsupported", "package_version_newer"))
+def snapshot_ref(pkg: Pkg):
+    """Which snapshot was last applied, if any."""
+    return extraction_stage.snapshot_ref(pkg)
+
+
+@api.post("/packages/{pkg}/extraction:evaluate", tags=["targets"], response_model=extraction_eval.ExtractionEvaluation,
+          summary="Evaluate an extraction stage against an external reference JSON",
+          responses=errors("reference_invalid", "path_not_allowed", "invalid_number", "not_found",
+                           "package_invalid", "package_version_unsupported", "package_version_newer"))
+def evaluate_extraction(pkg: AnyPkg, body: M.EvaluateExtractionRequest):
+    """Score the live extraction or an immutable snapshot deterministically against an external reference."""
+    versions.ensure_readable(pkg.root)
+    return extraction_eval.evaluate_package(pkg, body.reference_path, snapshot=body.snapshot)
+
+
+@api.get("/packages/{pkg}/extraction", tags=["targets"], response_model=extraction_stage.PaperExtraction, summary="Everything extracted from the paper",
+         description="The targets, the numbers that report the same result, the main claims and what the model was shown, as they hold now, with a "
+                     "hash of the content. Needs no track. Calls no model.", responses=errors("package_invalid"))
+def get_paper_extraction(pkg: Pkg):
+    return extraction_stage.load(pkg)
+
+
+@api.post("/packages/{pkg}/extraction", tags=["targets"], response_model=extraction_stage.ExtractionRun, summary="Extract everything the paper alone determines",
+          description="Selects the passages to read, extracts the targets, links the numbers that report the same result and finds the main claims. It needs the "
+                      "paper's parsed text, but no track, data or code. Answers when it is done. Each part is saved when it is "
+                      "finished, and one that still fits is kept, so the same request resumes a run that stopped.",
+          responses=errors("source_missing", "source_ambiguous", "targets_empty", "verbatim_overlap", "paper_scan_failed", "unknown_recipe", "automation_running", "automation_stopping", "job_running", "extraction_changed",
+                           "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout",
+                           "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+def post_paper_extraction(pkg: Pkg, body: M.ExtractionRunRequest = Body(default_factory=M.ExtractionRunRequest)):
+    return extraction_stage.run(pkg, body)
+
+
+@api.post("/packages/{pkg}/extraction:cancel", tags=["targets"], response_model=M.ExtractionCancelled, summary="Stop a running extraction",
+          description="Stops the current model call. The parts that are finished stay. Only for an extraction that this service runs.")
+def cancel_paper_extraction(pkg: Pkg):
+    return M.ExtractionCancelled(cancelled=extraction_stage.cancel(pkg))
 
 
 @api.get("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="The paper's main claims and the estimates behind them",
@@ -1387,7 +1499,7 @@ def get_automation(pkg: Pkg):
                       "after the first report (default 2, 0 to disable), for Computational the setup assistant, automatic repairs "
                       "and translations, and bounded retries with run logs. Runs use the OS sandbox when available and staged copies otherwise. "
                       "`allow_execution` includes installing dependencies outside the sandbox, including after setup. The workflow ends with the report. Targets and actions are extracted only in a package that never had any. `mode: "
-                      "review_targets` stops after the targets for review. Nothing is run without `allow_execution: true` in this request (never "
+                      "review_targets` stops after the targets for review. `mode: extraction` saves a snapshot without running an analysis. Nothing is run without `allow_execution: true` in this request (never "
                       "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
           responses=errors("automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running", "unknown_template"))
 def post_automation(pkg: Pkg, body: automation.AutomationRequest):

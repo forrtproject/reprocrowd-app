@@ -6,16 +6,22 @@ import atexit
 import os
 import threading
 
-from . import automation, converters, jobs
+from . import automation, converters, extraction_stage, jobs
 
 _lock = threading.Lock()
 _registered: int | None = None  # the process that stops its work at exit
+
+
+def start_accepting() -> None:
+    automation.start_accepting()
+    extraction_stage.start_accepting()
 
 
 def stop_all() -> None:
     """End this process's running work, recorded as interrupted. Passes first: one would start its next job otherwise."""
     try:
         automation.stop_all()
+        extraction_stage.stop_all()
     finally:
         try:
             converters.stop_all()

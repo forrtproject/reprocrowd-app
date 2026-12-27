@@ -388,7 +388,7 @@ def search(pkg: Package, *, profile: str | None = None, model: str | None = None
         targets = _targets(pkg)
         if not (docs := _documents(pkg, targets)):
             raise conflict("no_cited_targets", "Extract or add targets first: claims are linked to them.")
-        paper_export.require_workflow_text(pkg, targets=targets)
+        paper_export.require_target_text(pkg, targets)
         material = Material(docs, targets)
     # Recorded as a call for targets, whose recipe says what it was: a task of its own would make every existing package read-only.
     call = llm.run(pkg, "targets", material.prompt(recipe.prompt), profile_name=profile, instructions="", recipe=recipe.use(), schema=recipe.schema,

@@ -52,6 +52,12 @@ _FACT_FIELDS = {
 }
 
 
+def _local_path(rel: str) -> bool:
+    return Path(rel).as_posix().partition("/")[0].casefold() in {
+        ".reprocrowd", "snapshots", "extraction_snapshot.json", "same_results.json", "main_claims.json", "step_settings.json",
+    }
+
+
 def _basis(m: Manifest) -> str:
     meta = m.reprocrowd
     value = [m.name, m.title, meta.track, meta.identifier, meta.identifiers, sorted(m.resources, key=lambda r: r.name)]
@@ -203,13 +209,11 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
     blobs: dict[str, bytes] = {}
     exported_at = now()
     export_meta = OtherMeta(kind="export", added_at=exported_at)
-    private_hashes = {r.hash for r in m.resources if r.bytes and (r.reprocrowd.kind in _PAPER_KINDS or r.path in _LOCAL)}
-
-    def local_path(rel: str) -> bool:
-        return Path(rel).as_posix().partition("/")[0].casefold() == ".reprocrowd"
+    private_hashes = {r.hash for r in m.resources if r.bytes and (
+        r.reprocrowd.kind in _PAPER_KINDS or r.path in _LOCAL or _local_path(r.path))}
 
     def store(name, rel, data, *, meta=export_meta, format="json", media="application/json", schema=None, into=None):
-        if local_path(rel):
+        if _local_path(rel):
             raise conflict("package_invalid", f"Cannot archive local package state at {rel}")
         target, files = into or (exported, blobs)
         files[rel] = data
@@ -219,7 +223,7 @@ def build(pkg: Package, m: Manifest, targets, plan, render, *, patch: RepairPatc
 
     for r in m.resources:
         rel, kind = r.path, r.reprocrowd.kind
-        if local_path(rel):  # even a hand-edited manifest cannot export local state
+        if _local_path(rel):  # even a hand-edited manifest cannot export local state
             continue
         if kind in _PAPER_KINDS or rel in _LOCAL | {"report.html", licensing.FILE, ro_crate.FILE}:
             continue
@@ -398,6 +402,8 @@ def manifest(pkg: Package, path: Path, *, without_inputs: bool = False) -> Manif
             exported = versions.parse_manifest(raw)
             if set(sizes) != {MANIFEST, *(r.path for r in exported.resources)}:
                 raise ValueError("the ZIP holds files outside its file list or is missing entries")
+            if any(_local_path(rel) for rel in sizes):
+                raise ValueError("the ZIP contains local-only files")
             if any(sizes[r.path] != r.bytes for r in exported.resources):
                 raise ValueError("a member has a different size than the ZIP's file list records")
             if not {licensing.FILE, paper_export.FILE} <= set(sizes):

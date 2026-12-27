@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field, RootModel, computed_field
 from .errors import conflict
 from .schemas import SCHEMAS, schema_path
 from .schemas.manifest import Manifest, unsafe_parts
+from .schemas.paper_folder import PaperFile
 from .schemas.tolerance_comparison import ToleranceComparison
 
 MANIFEST = "datapackage.json"
@@ -115,8 +116,16 @@ def _read_analysis_plan_1_1(data: Any) -> BaseModel:
     return model.model_validate(shown, context={"stored": True})
 
 
+def _read_paper_1(data: Any) -> PaperFile:
+    """Version 1 linked only the tracks. Leave their manifests and paper.json untouched."""
+    if isinstance(data, dict) and "extraction" in data:
+        raise ValueError("paper.json version 1 cannot contain 'extraction'")
+    return PaperFile.model_validate({**data, "schema_version": "2", "extraction": None})
+
+
 # schema name → older version → reader that shows a file of that version as the current model, in memory only
 READERS: dict[str, dict[str, Reader]] = {
+    "paper": {"1": _read_paper_1},
     "datapackage": {"1.0": _datapackage_1_0},
     # Up to 1.3, a number was judged by its relative error. Shown as recorded, never judged again under the current policy.
     "comparison": {v: ToleranceComparison.model_validate for v in ("1.0", "1.1", "1.2", "1.3")},
@@ -397,6 +406,11 @@ def _stored_files(root: Path, manifest: Any) -> list[tuple[str, str]]:
     out.setdefault("same_results.json", "same-results")
     out.setdefault("main_claims.json", "main-claims")
     out.setdefault("step_settings.json", "step-settings")
+    out.setdefault("extraction_snapshot.json", "extraction-snapshot-ref")
+    snapshots = root / "snapshots"
+    if _plain_directory(snapshots):
+        for f in snapshots.glob("*.json"):
+            out.setdefault(f"snapshots/{f.name}", "extraction-snapshot")
     jobs = root / "jobs"
     if _plain_directory(jobs):
         for f in jobs.glob("*.json"):

@@ -825,6 +825,8 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     snapshots.extend(j.vetting for j in [context.get("codegen"), *assistants] if j)
     snapshots.extend(a.provenance.vetting for a in (interp, desc) if a)
     has_benchmark = any(isinstance(s, ModelBenchmark) and s.benchmark for s in snapshots)
+    from . import extraction_stage
+
     repeated, inconsistent = same_results.for_report(pkg, targets)
     return template_env().get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
@@ -845,6 +847,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         corrected=any(attempts.is_correction(j) for j in first_jobs),
         revision_refusals=refusals, attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
         blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT,
+        extraction_snapshot=extraction_stage.snapshot_ref(pkg),
         repeated=repeated, inconsistent=inconsistent, reporting_mark=_reporting_mark(repeated, inconsistent),
         main_claims=claims, **context)
 
@@ -960,6 +963,12 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             if shown and (current is None or current.provenance.llm_call_id != shown):
                 raise conflict("report_stale", f"report.html shows a {label} that isn't the current {filename}; regenerate the report before archiving")
         targets = frozen_targets(pkg)
+        from . import extraction_stage
+
+        ref = extraction_stage.snapshot_ref(pkg)
+        shown_snapshot = re.search(r"<!--rc:extraction (.*?)-->", html_on_disk)
+        if (shown_snapshot[1] if shown_snapshot else None) != (f"{ref.snapshot_number} {ref.snapshot_sha256}" if ref else None):
+            raise conflict("report_stale", "The applied extraction snapshot changed. Regenerate the report before archiving.")
         shown_mark = re.search(r"<!--rc:reporting (.*?)-->", html_on_disk)
         if (shown_mark[1] if shown_mark else "") != str(escape(_reporting_mark(*same_results.for_report(pkg, targets)))):
             raise conflict("report_stale", "the linked results whose printed values contradict each other have changed since the report was "
