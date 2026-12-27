@@ -411,6 +411,7 @@ export function makeApi(wc: WebContents) {
       return ((await request("POST", "/v1/packages", { json: { path: dest, adopt: true } })).data as any).id as string;
     },
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),
+    packageMetadata: async (id: string) => get<Record<string, any>>(`/v1/packages/${enc(id)}/metadata`),
     lookupDoi,
     /** Works in OpenAlex that may be a paper without a known DOI: only the title and year are sent (the author only ranks). */
     searchWorks: async (opts: { title: string; year?: number; author?: string }) =>
