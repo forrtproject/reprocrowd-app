@@ -472,7 +472,7 @@
     },
     "InstallDepsResult": {
       "additionalProperties": false,
-      "description": "What an install job did. Packages that don't exist or don't install are listed, and don't make the job fail: it fails only\nif the installer itself couldn't do its work (no network, no pip, a Python that refuses user installs).",
+      "description": "What an install job did. Packages that don't exist or don't install are listed. The job succeeds if every package was\nalready installed. It fails if packages were missing and it installed none of them (exit code 0), or if the installer itself\ncouldn't do its work (no network, no pip, a Python that refuses user installs).",
       "properties": {
         "type": {
           "const": "install_deps",

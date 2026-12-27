@@ -789,7 +789,7 @@ def test_a_package_that_cant_be_installed_is_a_warning_and_the_run_goes_on(clien
     s = settle(client, url)
     assert s["status"] == "completed", s
     assert len(s["warnings"]) == 1 and s["warnings"][0].startswith("could not install rcdemo (")
-    assert [t for t, _ in job_types(client, url)] == ["codegen", "install_deps", "run"]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("install_deps", "failed"), ("run", "succeeded")]
 
 
 def test_a_package_without_its_runtime_is_a_warning_even_with_nothing_to_install(client, tmp_path, monkeypatch):
