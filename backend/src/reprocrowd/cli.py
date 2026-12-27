@@ -2453,6 +2453,23 @@ def extraction_cancel(pkg: str):
     out(call("POST", f"/packages/{pkg}/extraction:cancel"))
 
 
+@extraction_cli.command("evaluate")
+def extraction_evaluate(
+    pkg: str,
+    reference: Path = typer.Option(..., "--reference", help="path to an external extraction reference JSON"),
+    snapshot: Optional[int] = typer.Option(None, "--snapshot", help="snapshot number to evaluate instead of live extraction"),
+):
+    """Score the live extraction or a snapshot deterministically against an external reference JSON."""
+    given = reference.expanduser()
+    if given.is_symlink():
+        typer.echo("error reference_invalid: reference file must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    body: dict[str, Any] = {"reference_path": str(given.resolve())}
+    if snapshot is not None:
+        body["snapshot"] = snapshot
+    out(call("POST", f"/packages/{pkg}/extraction:evaluate", body))
+
+
 @extraction_cli.command("export")
 def extraction_export(
     pkg: str,
