@@ -79,6 +79,7 @@ def test_last_activity_automation_and_provenance_are_read_only(client, pkg):
     base = p.load().reprocrowd.created_at
     a0 = listed(client, pkg)
     assert datetime.fromisoformat(a0["last_activity_at"].replace("Z", "+00:00")) == base
+    assert a0["last_job"] is None and a0["extraction_status"] is None
     assert a0["automation_status"] is None and a0["provenance_mode"] is None
 
     # Non-run job advances last_activity_at
@@ -86,7 +87,10 @@ def test_last_activity_automation_and_provenance_are_read_only(client, pkg):
     p.path("jobs/job-cg").mkdir(parents=True)
     jobs.save(p, Job(id="job-cg", type="codegen", status="succeeded", argv=["x"], created_at=t_job, finished_at=t_job,
                      stdout="jobs/job-cg/stdout.log", stderr="jobs/job-cg/stderr.log", events_format="text"))
-    assert datetime.fromisoformat(listed(client, pkg)["last_activity_at"].replace("Z", "+00:00")) == t_job
+    a1 = listed(client, pkg)
+    assert a1["last_job"]["status"] == "succeeded" and a1["last_run"] is None
+    assert a1["last_job"]["at"] == a1["last_activity_at"]
+    assert datetime.fromisoformat(a1["last_activity_at"].replace("Z", "+00:00")) == t_job
 
     # automation.json updates status and last_activity_at
     t_auto = base + timedelta(hours=2)
@@ -125,3 +129,30 @@ def test_last_activity_automation_and_provenance_are_read_only(client, pkg):
     (hist / "provenance.json").write_text(json.dumps({"mode": "invalid_mode"}))
     a5 = listed(client, pkg)
     assert a5["automation_status"] is None and a5["provenance_mode"] is None
+
+
+def test_standalone_extraction_activity(client, pkg, monkeypatch):
+    from reprocrowd import extraction_stage
+
+    p = Registry().get(pkg)
+    assert not listed(client, pkg)["has_target_history"]
+    for status in ("running", "failed", "cancelled"):
+        monkeypatch.setitem(extraction_stage._progress, p.root, (status, "targets", ""))
+        assert listed(client, pkg)["extraction_status"] == status
+    monkeypatch.delitem(extraction_stage._progress, p.root)
+    target = {"type": "number", "description": "Mean", "expected": "3.00", "unreferenced": True, "note": "Test"}
+    assert client.post(f"/v1/packages/{pkg}/targets", json=target).status_code == 201
+    assert listed(client, pkg)["has_target_history"]
+
+
+def test_abandoned_automation_is_interrupted_in_list(client, pkg):
+    from reprocrowd.schemas.automation import AutomationState
+
+    p = Registry().get(pkg)
+    p.path("jobs").mkdir(exist_ok=True)
+    now = datetime.now(timezone.utc)
+    state = AutomationState(mode="full", stage="targets", status="running", started_at=now, updated_at=now)
+    record = p.path("jobs/automation.json")
+    record.write_text(state.model_dump_json())
+    assert listed(client, pkg)["automation_status"] == "interrupted"
+    assert json.loads(record.read_text())["status"] == "running"

@@ -1,6 +1,5 @@
-"""Where a package stands, for the list of saved reproductions: its last run, the recorded comparison and verdict, the
-report and the latest Zenodo deposit. Only what is on disk is reported; a fact that isn't recorded stays None, and a
-file that can't be read counts as not recorded rather than failing the listing."""
+"""Package list activity from recorded work and in-service extraction progress.
+Unreadable files leave the corresponding facts unknown without breaking the list."""
 from __future__ import annotations
 
 import json
@@ -83,9 +82,9 @@ def _latest_history_event_at(pkg: Package) -> datetime | None:
     return latest
 
 
-class LastRun(BaseModel):
+class JobActivity(BaseModel):
     status: JobStatus
-    at: datetime = Field(description="when the run ended, or when it started if it is still running or recorded no end")
+    at: datetime = Field(description="when the job ended, or when it started if it is still running or recorded no end")
 
 
 class ComparedCounts(BaseModel):
@@ -101,7 +100,10 @@ class LatestDeposit(BaseModel):
 class PackageActivity(BaseModel):
     created_at: datetime
     last_activity_at: datetime = Field(description="latest recorded activity across creation, resources, jobs, automation, deposits, and local history; reading never changes it")
-    last_run: LastRun | None = Field(default=None, description="the latest readable run job; None if there is none (see runs_unreadable)")
+    last_run: JobActivity | None = Field(default=None, description="the latest readable run job; None if there is none (see runs_unreadable)")
+    last_job: JobActivity | None = Field(default=None, description="latest job of any type, including setup, code generation and dependency installs")
+    extraction_status: AutomationStatus | None = Field(default=None, description="standalone extraction progress or stop status in this service")
+    has_target_history: bool = Field(default=False, description="targets have been entered or extraction runs saved, even if later removed")
     runs_unreadable: bool = Field(default=False, description="some job records couldn't be read, so a later run may be missing from last_run")
     compared: ComparedCounts | None = Field(default=None, description="from the recorded comparison.json; None without one")
     verdict: PackageStatus | None = Field(default=None, description="original-code packages: package_status of the recorded verdict.json, as of the last report")
@@ -110,7 +112,7 @@ class PackageActivity(BaseModel):
                                        "written with it; report.html alone is rewritten when opt-in sections change); None without a report")
     deposit: LatestDeposit | None = Field(default=None, description="the most significant live Zenodo deposit: published on zenodo.org, else a zenodo.org draft, "
                                           "else the latest on the sandbox (published or draft)")
-    automation_status: AutomationStatus | None = Field(default=None, description="status recorded in jobs/automation.json, read-only; None when absent or unreadable")
+    automation_status: AutomationStatus | None = Field(default=None, description="automation status, treating an abandoned pass as interrupted; None when absent or unreadable")
     provenance_mode: ProvenanceMode | None = Field(default=None, description="mode recorded in .reprocrowd/history/provenance.json, read-only; None when absent or unreadable")
 
 
@@ -131,7 +133,8 @@ def activity(pkg: Package) -> PackageActivity:
     for r in m.resources:
         bump(getattr(r.reprocrowd, "added_at", None))
     out = PackageActivity(created_at=m.reprocrowd.created_at, last_activity_at=latest)
-    runs = []
+    latest_job = None
+    latest_run = None
     for f in sorted(pkg.path("jobs").glob("job-*.json")) if pkg.path("jobs").is_dir() else []:
         try:
             job = jobs.load(pkg, f.stem)
@@ -140,13 +143,27 @@ def activity(pkg: Package) -> PackageActivity:
             out.runs_unreadable = True
             continue
         bump(job.finished_at or job.created_at)
-        if job.type == "run":
-            runs.append(job)
-    if runs:
-        run = max(runs, key=lambda j: j.created_at)
-        out.last_run = LastRun(status=run.status, at=run.finished_at or run.created_at)
+        if latest_job is None or job.created_at > latest_job.created_at:
+            latest_job = job
+        if job.type == "run" and (latest_run is None or job.created_at > latest_run.created_at):
+            latest_run = job
+    if latest_job:
+        out.last_job = JobActivity(status=latest_job.status, at=latest_job.finished_at or latest_job.created_at)
+    if latest_run:
+        out.last_run = JobActivity(status=latest_run.status, at=latest_run.finished_at or latest_run.created_at)
+    # Paper extraction runs outside jobs and may leave no automation record.
+    from . import extraction_stage
+    if progress := extraction_stage.progress(pkg):
+        out.extraction_status = progress[0]
+    if targets := _read_regular_json(pkg, "targets.json"):
+        # As in extraction_stage.is_fresh, an emptied collection still has history.
+        out.has_target_history = any(targets.get(key) for key in ("manual", "llm_runs", "last_item", "last_run"))
     if (auto := _read_regular_json(pkg, "jobs/automation.json")) is not None:
         st = auto.get("status")
+        if st == "running":
+            from . import automation
+            state = automation.status(pkg)
+            st = state.status if state else None
         if isinstance(st, str) and st in _AUTOMATION_STATUSES:
             out.automation_status = st  # type: ignore[assignment]
         bump(_parse_dt(auto.get("updated_at")))
