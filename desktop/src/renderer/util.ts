@@ -2,6 +2,7 @@
 import { ApiError, isBackendDown, RESTRICTION_LABELS, type PilotRecord } from "./api";
 import type { ModelVetting, PackageTrack, PromptPreview } from "./types";
 import { reportProblem } from "./errors";
+import { modal, panel } from "./panel";
 
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)!;
 export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -92,20 +93,17 @@ export const orcidCanonical = (raw: string) => {
 
 export const list = (s: string) => s.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
 
-export function modal(cls: string, html: string): HTMLDialogElement {
-  const dlg = document.createElement("dialog");
-  dlg.className = `dlg ${cls}`;
-  dlg.innerHTML = html;
-  document.body.append(dlg);
-  dlg.addEventListener("close", () => dlg.remove());
-  dlg.showModal();
-  return dlg;
-}
+export { modal, panel };
+
+/** Help on a control: a "?" whose text shows while it is pointed at or focused. `id`: what the control's
+ * aria-describedby names. */
+export const tip = (text: string, id = "") =>
+  `<span class="tip" tabindex="0" role="note" aria-label="${esc(text)}">?<span class="tip-text"${id ? ` id="${id}"` : ""} aria-hidden="true">${esc(text)}</span></span>`;
 
 /** OK/Cancel; or with `buttons`, any set of choices (value → label); resolves with the value, "" when dismissed. */
 export function choose(title: string, messageHtml: string, buttons: [string, string, string?][]): Promise<string> {
   return new Promise((resolve) => {
-    const dlg = modal("dlg-confirm", `<h3>${esc(title)}</h3><div>${messageHtml}</div>
+    const dlg = panel("dlg-confirm", `<h3>${esc(title)}</h3><div>${messageHtml}</div>
       <menu>${buttons.map(([v, label, cls]) => `<button value="${esc(v)}" class="${cls ?? ""}">${esc(label)}</button>`).join("")}</menu>`);
     dlg.querySelectorAll<HTMLButtonElement>("menu button").forEach((b) => b.addEventListener("click", () => dlg.close(b.value)));
     dlg.addEventListener("close", () => resolve(dlg.returnValue));
@@ -121,7 +119,7 @@ export const isBackendFailure = (e: unknown) => {
   return !!p && p.status >= 500 && (p.code === "internal_error" || p.code === "backend_error");
 };
 
-/** An error in a pop-up: the backend's problem code and extra details when there are any. When the backend itself
+/** An error where the person is working (below the control they pressed in the workflow, a pop-up elsewhere): the backend's problem code and extra details when there are any. When the backend itself
  * can't be reached, the tab's banner already says so, and no pop-up is added. */
 export function showError(label: string, e: unknown) {
   if (isBackendDown(e)) return;
@@ -150,9 +148,9 @@ export function showError(label: string, e: unknown) {
         ${html ? "" : folded.join("")}</details>`
     : "";
   // Title and Close stay in place; only the body scrolls.
-  modal("dlg-error", `<h3>${esc(label)} failed</h3>
+  panel("dlg-error", `<h3>${esc(label)} failed</h3>
     <div class="err-body">${html ?? `<p>${esc(msg)}</p>${shown.join("")}`}${tech}</div>
-    <form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
+    <form method="dialog"><menu><button class="primary">Close</button></menu></form>`, { notice: true });
 }
 
 /** Show the prompt a call would send. The backend renders it, from the same request the call itself would make. */
@@ -163,7 +161,7 @@ export async function showPrompt(title: string, preview: () => Promise<PromptPre
   } catch (e) {
     return showError("Showing the prompt", e);
   }
-  modal("dlg-wide", `<h3>${esc(title)}</h3>
+  panel("dlg-wide", `<h3>${esc(title)}</h3>
     <p class="hint">This is what would be sent now. Nothing has been run.</p>
     <div class="kv">
       <span>Profile</span><span>${esc(p.profile)} · model ${esc(p.model || "none")} · effort ${esc(p.effort || "none")}${p.output_schema ? ` · structured output (${esc(p.output_schema)})` : ""}</span>
