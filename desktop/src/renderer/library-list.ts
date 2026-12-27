@@ -138,9 +138,21 @@ export function groupActivityTime(members: LibraryEntry[]): number {
   return latest;
 }
 
+/** A report written at or after a failed/timed-out job supersedes that failure (e.g. a Track A verdict after authors' code failed). */
+function jobSupersededByReport(a: PackageActivity): boolean {
+  const job = a.last_job ?? a.last_run;
+  if (!job || (job.status !== "failed" && job.status !== "timeout") || !a.report_at) return false;
+  return time(a.report_at) >= time(job.at);
+}
+
+function unfinishedVerdict(a: PackageActivity): boolean {
+  return a.verdict === "blocked" || a.verdict === "stale_or_invalid";
+}
+
 /** Include standalone extraction and setup/codegen jobs as well as analysis runs. */
 function processStatuses(a: PackageActivity) {
-  return [a.extraction_status, a.automation_status, (a.last_job ?? a.last_run)?.status];
+  const jobStatus = jobSupersededByReport(a) ? undefined : (a.last_job ?? a.last_run)?.status;
+  return [a.extraction_status, a.automation_status, jobStatus];
 }
 
 function groupInterrupted(members: LibraryEntry[]): boolean {
@@ -149,7 +161,8 @@ function groupInterrupted(members: LibraryEntry[]): boolean {
 }
 
 export function groupNeedsAttention(members: LibraryEntry[]): boolean {
-  return groupInterrupted(members) || members.some(({ activity }) => activity && processStatuses(activity).includes("paused"));
+  return groupInterrupted(members) || members.some(({ activity }) =>
+    activity && (processStatuses(activity).includes("paused") || unfinishedVerdict(activity)));
 }
 
 export type GroupStatus = "Running" | "Interrupted" | "Incomplete" | "Done" | "Not run";
@@ -168,6 +181,7 @@ export function groupStatus(members: LibraryEntry[]): GroupStatus {
     if (!a) continue;
     const job = a.last_job ?? a.last_run;
     if (job && a.report_at && time(job.at) > time(a.report_at)) return "Incomplete";
+    if (unfinishedVerdict(a)) return "Incomplete";
     if (a.report_at || a.deposit?.status === "published" || (a.automation_status === "completed" && !(paper_path && track === null))) {
       done = true;
     } else if (job || a.compared || a.verdict) {
