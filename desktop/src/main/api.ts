@@ -608,7 +608,7 @@ export function makeApi(wc: WebContents) {
     /** What the start page's setup note needs. It loads at every start, so it must not use the keychain (see hasSecret). */
     getSetup: async () => {
       const { sandbox, creator } = loadSettings().zenodo;
-      return { sandbox, hasName: !!creator.name, hasToken: hasSecret(zenodoKey(serverOf(sandbox))) };
+      return { sandbox, hasName: !!creator.name.trim(), name: creator.name.trim(), hasToken: hasSecret(zenodoKey(serverOf(sandbox))) };
     },
     getConfig: async () => {
       const s = loadSettings();
