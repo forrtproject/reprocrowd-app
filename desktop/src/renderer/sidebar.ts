@@ -9,10 +9,13 @@ import {
   groupLibraryEntries,
   groupNeedsAttention,
   groupProvenanceMode,
+  groupStatus,
+  type GroupStatus,
   pkgName,
   sortGroupsByActivity,
 } from "./library-list";
 import { llmDialog, loadLlmSummary, type LlmSummary } from "./llm";
+import { newReproDialog } from "./new-repro";
 import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
 import type { ProvenanceMode } from "./types";
 import { esc, showError } from "./util";
@@ -39,7 +42,6 @@ export interface SidebarPaperScope {
 
 export interface SidebarCallbacks {
   onHome: () => void;
-  onNew: () => void;
   onOpenPaper: (folder: string) => void;
   onOpenPackage: (id: string) => void;
   onOpenFolder: () => void;
@@ -57,9 +59,7 @@ export interface PaperGroup {
   activityMs: number;
   needsAttention: boolean;
   provenance: ProvenanceMode | null;
-  running: boolean;
-  failed: boolean;
-  done: boolean;
+  status: GroupStatus;
   missing: boolean;
   example: boolean;
 }
@@ -105,22 +105,15 @@ export function buildPaperGroups(all: LibraryEntry[]): PaperGroup[] {
       ? primary.title || primary.paper_path.split(/[\\/]/).pop() || primary.id
       : pkgName(primary);
     const missing = members.every((m) => m.missing);
-    const running = members.some((m) => m.activity?.automation_status === "running" || m.activity?.last_run?.status === "running");
-    const needsAttention = groupNeedsAttention(members);
-    const failed = !running && members.some((m) => m.activity?.automation_status === "failed" || m.activity?.last_run?.status === "failed");
-    const done = !running && !needsAttention && !failed && members.some((m) =>
-      m.activity?.deposit?.status === "published" || m.activity?.automation_status === "completed" || !!m.activity?.report_at);
     groups.push({
       key,
       primary,
       members,
       title,
       activityMs: groupActivityTime(members),
-      needsAttention,
+      needsAttention: groupNeedsAttention(members),
       provenance: groupProvenanceMode(members),
-      running,
-      failed,
-      done,
+      status: groupStatus(members),
       missing,
       example: members.some((m) => !!m.example),
     });
@@ -130,11 +123,13 @@ export function buildPaperGroups(all: LibraryEntry[]): PaperGroup[] {
 
 function statusPill(g: PaperGroup): string {
   if (g.missing) return `<span class="tag bad">Missing</span>`;
-  if (g.running) return `<span class="tag run"><span class="spin" aria-hidden="true"></span> Running</span>`;
-  if (g.failed) return `<span class="tag bad">Failed</span>`;
-  if (g.needsAttention) return `<span class="tag need">Needs you</span>`;
-  if (g.done) return `<span class="tag done">Done</span>`;
-  return `<span class="tag">Not run</span>`;
+  switch (g.status) {
+    case "Running": return `<span class="tag run"><span class="spin" aria-hidden="true"></span> Running</span>`;
+    case "Interrupted": return `<span class="tag bad">Interrupted</span>`;
+    case "Incomplete": return `<span class="tag need">Incomplete</span>`;
+    case "Done": return `<span class="tag done">Done</span>`;
+    case "Not run": return `<span class="tag">Not run</span>`;
+  }
 }
 
 function provPill(g: PaperGroup): string {
@@ -148,12 +143,13 @@ export class Sidebar {
   private groups: PaperGroup[] = [];
   private scope: SidebarPaperScope | null = null;
   private filterText = "";
-  private activeNew = false;
   private llm: LlmSummary = { level: "checking", label: "Checking AI…", detail: "Looking for coding CLIs" };
   private setup = { sandbox: true, hasName: false, hasToken: false, name: "" };
   private menuOpen = false;
   private theme: "system" | "light" | "dark" = "system";
   private lastListHtml = "";
+  private refreshTimer?: number;
+  private refreshId = 0;
 
   constructor(
     private el: HTMLElement,
@@ -161,7 +157,7 @@ export class Sidebar {
     private cb: SidebarCallbacks,
   ) {
     this.el.innerHTML = `
-      <button type="button" id="new">+ New reproduction</button>
+      <button type="button" id="new" aria-haspopup="dialog">+ New reproduction</button>
       <button type="button" id="back" hidden></button>
       <button type="button" id="paper-back" hidden></button>
       <div id="pk-search-wrap" hidden><input type="search" id="pk-search" placeholder="Filter papers…" aria-label="Filter papers" /></div>
@@ -170,7 +166,7 @@ export class Sidebar {
 
     this.el.querySelector("#new")!.addEventListener("click", () => {
       this.closeDrawer();
-      this.cb.onNew();
+      newReproDialog({ onCreated: this.cb.onOpenPaper });
     });
     this.el.querySelector("#back")!.addEventListener("click", () => {
       this.closeDrawer();
@@ -192,14 +188,17 @@ export class Sidebar {
       this.closeMenu();
     });
     window.addEventListener(BACKEND_CONFIG_SAVED, () => void this.refreshAccount());
+    window.addEventListener("focus", () => {
+      if (!this.scope) void this.refreshPackages();
+    });
     void this.refreshAccount();
     void this.refreshPackages();
   }
 
   /** Switch to Home state (paper list) or Paper-scoped state (stage outline only). */
-  setScope(scope: SidebarPaperScope | null, opts: { activeNew?: boolean } = {}) {
+  setScope(scope: SidebarPaperScope | null) {
     this.scope = scope;
-    this.activeNew = !!opts.activeNew;
+    if (scope) window.clearTimeout(this.refreshTimer);
     this.render();
   }
 
@@ -224,13 +223,20 @@ export class Sidebar {
   }
 
   async refreshPackages() {
-    try {
-      const all = await host.listPackages();
-      this.groups = buildPaperGroups(all);
-    } catch {
-      /* backend offline banner handles this */
+    window.clearTimeout(this.refreshTimer);
+    const id = ++this.refreshId;
+    const all = await host.listPackages().catch(() => null); // keep the last list while offline
+    if (id !== this.refreshId) return;
+    if (all) this.groups = buildPaperGroups(all);
+    if (this.scope) {
+      this.render();
+      return;
     }
-    this.render(true);
+    this.el.querySelector<HTMLElement>("#pk-search-wrap")!.hidden = this.groups.length <= 5;
+    this.renderList(false);
+    if (this.groups.some((g) => g.status === "Running")) {
+      this.refreshTimer = window.setTimeout(() => void this.refreshPackages(), 3000);
+    }
   }
 
   async refreshAccount() {
@@ -255,7 +261,7 @@ export class Sidebar {
     this.renderAccount();
   }
 
-  private render(forceList = false) {
+  private render() {
     const one = !!this.scope;
     this.el.classList.toggle("paper", one);
     this.el.setAttribute("aria-label", one ? "Stages" : "Paper list");
@@ -266,7 +272,6 @@ export class Sidebar {
     const searchWrap = this.el.querySelector<HTMLElement>("#pk-search-wrap")!;
 
     newBtn.hidden = one;
-    newBtn.classList.toggle("is-active", this.activeNew && !one);
     backBtn.hidden = !one;
     if (one) {
       const otherNeeds = countOtherNeedsAttention(this.groups, this.scope?.groupKey ?? null);
@@ -283,7 +288,7 @@ export class Sidebar {
     } else {
       paperBackBtn.hidden = true;
       searchWrap.hidden = this.groups.length <= 5;
-      this.renderList(forceList);
+      this.renderList(true);
     }
     this.renderAccount();
   }
@@ -295,10 +300,13 @@ export class Sidebar {
       !force &&
       pk.dataset.view === "list" &&
       ((window.matchMedia?.("(hover:hover)").matches && pk.matches(":hover")) || pk.contains(document.activeElement));
-    if (hoverHold) return;
 
     const q = this.filterText.trim().toLowerCase();
-    const list = q ? this.groups.filter((g) => g.title.toLowerCase().includes(q) || g.key.toLowerCase().includes(q)) : this.groups;
+    const list = q ? this.groups.filter((g) => g.title.toLowerCase().includes(q) || g.key.toLowerCase().includes(q)) : [...this.groups];
+    if (hoverHold) {
+      const order = new Map([...pk.querySelectorAll<HTMLElement>("[data-group]")].map((el, i) => [el.dataset.group, i]));
+      list.sort((a, b) => (order.get(a.key) ?? Infinity) - (order.get(b.key) ?? Infinity));
+    }
     const html = list.length
       ? list
           .map((g) => {
@@ -317,11 +325,15 @@ export class Sidebar {
 
     if (pk.dataset.view === "list" && this.lastListHtml === html) return;
     const y = pk.scrollTop;
-    const focused = (document.activeElement as HTMLElement | null)?.dataset?.openGroup;
+    const focused = (document.activeElement as HTMLElement | null)?.dataset;
+    const focusKey = focused?.openGroup ?? focused?.groupMenu;
     pk.dataset.view = "list";
     pk.innerHTML = this.lastListHtml = html;
     pk.scrollTop = y;
-    if (focused) pk.querySelector<HTMLButtonElement>(`[data-open-group="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    if (focusKey) {
+      const attr = focused?.openGroup ? "data-open-group" : "data-group-menu";
+      pk.querySelector<HTMLButtonElement>(`[${attr}="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+    }
 
     pk.querySelectorAll<HTMLButtonElement>("[data-open-group]").forEach((b) => {
       b.addEventListener("click", () => {

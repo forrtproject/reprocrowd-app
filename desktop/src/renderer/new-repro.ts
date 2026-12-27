@@ -1,40 +1,8 @@
-// In-canvas New reproduction page (#new): unified DOI + local file form with OpenAlex lookup, JATS check,
-// pilot/Zenodo notices, auto DOI detection, Docling panel, aria-disabled createGate(), Cancel, startOver,
-// and upfront-only Step by step vs. Full AI run mode choice.
+// New reproduction dialog for DOI and local file sources.
 import { ApiError, host, JATS_ONLY, type DoclingStatus, type JatsAvailability, type PilotRecord, type Work, type ZenodoRecord } from "./api";
 import type { EarlierReproduction } from "./library";
 import { withProgress } from "./progress";
-import type { AppShell } from "./shell";
-import { choose, esc, pilotLabel, showError } from "./util";
-
-export type RunIntent = "step" | "auto";
-const RUN_INTENT_PREFIX = "reprocrowd.runIntent.";
-
-/** Persist the upfront run mode choice for a newly created paper folder so the paper/workflow honours it on open. */
-export function setRunIntent(folder: string, mode: RunIntent): void {
-  try {
-    localStorage.setItem(RUN_INTENT_PREFIX + folder, mode);
-  } catch {
-    /* ignore storage errors */
-  }
-}
-
-export function getRunIntent(folder: string): RunIntent | null {
-  try {
-    const v = localStorage.getItem(RUN_INTENT_PREFIX + folder);
-    return v === "auto" || v === "step" ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-export function clearRunIntent(folder: string): void {
-  try {
-    localStorage.removeItem(RUN_INTENT_PREFIX + folder);
-  } catch {
-    /* ignore */
-  }
-}
+import { choose, esc, modal, pilotLabel, showError } from "./util";
 
 const busyLine = (text: string, cls = "muted") =>
   `<span class="${cls} busy-line"><span class="spinner" aria-hidden="true"></span> ${text}</span>`;
@@ -88,7 +56,7 @@ function mountDoclingPanel(p: HTMLElement, signal: AbortSignal) {
             aria-valuenow="${pct}" aria-valuetext="${esc(`Step ${st.stepNo} of ${st.steps}: ${st.step ?? ""}`)}">${segs}</div>
           <p class="progress-label"><span class="spinner"></span><span class="progress-name">${esc(st.step ?? "")}…</span>
             <span class="muted">step ${st.stepNo} of ${st.steps} · ${clock(st.elapsed)}</span></p></div>
-        <p class="hint">You can carry on or leave this page; PDFs use Docling as soon as it’s ready.
+        <p class="hint">You can carry on or close this dialog. PDFs use Docling as soon as it’s ready.
           <button type="button" class="ghost" data-dl="cancel">Cancel</button></p>`;
     } else {
       p.className = "nf-pdf box";
@@ -127,30 +95,17 @@ export interface NewReproOptions {
   earlier?: EarlierReproduction;
   initialMode?: "doi" | "file";
   initialDoi?: string;
-  onCancel: () => void;
   onCreated: (folder: string) => void;
 }
 
-export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => void {
+export function newReproDialog(opts: NewReproOptions): void {
   const earlier = opts.earlier;
   const ac = new AbortController();
   let mode: "doi" | "file" = opts.initialMode ?? (earlier && !earlier.doi ? "file" : "doi");
-  let runIntent: RunIntent = "step";
-
-  document.title = earlier ? "Start a new reproduction — ReproCrowd" : "New reproduction — ReproCrowd";
-  shell.mobileTitle.textContent = earlier ? "Start over" : "New reproduction";
-  shell.mobileStatus.textContent = "";
-  shell.sidebar.setScope(null, { activeNew: true });
-
-  shell.thread.innerHTML = `
-    <div class="rc-new">
-      <div class="new-head">
-        <h1>${earlier ? "Start a new reproduction of this paper" : "New reproduction"}</h1>
-        <p class="m">Start from a paper’s DOI (OpenAlex metadata and JATS XML) or a local PDF, DOCX, or Markdown file. Choose once how you want the workflow to run.</p>
-      </div>
+  const dialog = modal("rc-new", `
+      <h3 id="nr-title">${earlier ? "Start a new reproduction of this paper" : "New reproduction"}</h3>
       ${earlier ? startOverHint(earlier) : ""}
       <form id="nr-form" class="nr-form" novalidate>
-        <div class="sep">Paper source</div>
         <div class="nr-tabs" role="tablist" aria-label="Paper source">
           <button type="button" role="tab" data-nr-tab="doi" aria-selected="${mode === "doi"}">From DOI</button>
           <button type="button" role="tab" data-nr-tab="file" aria-selected="${mode === "file"}">From local file</button>
@@ -190,7 +145,6 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
         <div id="nr-jats" hidden></div>
         <div id="nr-records" hidden></div>
 
-        <div class="sep">Folder</div>
         <label class="nr-field">Reproduction folder
           <span class="row">
             <input name="folder" spellcheck="false" />
@@ -199,36 +153,17 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
         </label>
         <p class="hint">A new or empty folder that will hold this reproduction, its extracted snapshot, and its evidence.</p>
 
-        <div class="sep">Run mode</div>
-        <fieldset class="nr-mode-group">
-          <legend class="sr-only">How should this reproduction run?</legend>
-          <label class="nr-mode-card" data-mode-card="step">
-            <input type="radio" name="runMode" value="step" checked />
-            <span class="nr-mode-body">
-              <b>Step by step</b>
-              <span class="sm m">Inspect and review each stage yourself before moving on. You can adjust targets, plans, and scripts as you go.</span>
-            </span>
-          </label>
-          <label class="nr-mode-card" data-mode-card="auto">
-            <input type="radio" name="runMode" value="auto" />
-            <span class="nr-mode-body">
-              <b>Full AI</b>
-              <span class="sm m">Run the workflow end-to-end once you select checks and approve execution. You can interrupt at any time; editing results afterwards voids the Pure AI badge.</span>
-            </span>
-          </label>
-        </fieldset>
-        <p class="hint">Chosen upfront for this reproduction. There is no mode toggle in the sidebar once it starts.</p>
-
         <div class="nd-progress" hidden></div>
         <p class="nd-error warn-inline" role="alert" hidden></p>
         <div class="nr-actions">
           <button type="button" id="nr-cancel">Cancel</button>
           <button type="submit" id="nr-create" class="primary">Create</button>
         </div>
-      </form>
-    </div>`;
+      </form>`);
+  dialog.setAttribute("aria-labelledby", "nr-title");
+  dialog.addEventListener("close", () => ac.abort());
 
-  const form = shell.thread.querySelector<HTMLFormElement>("#nr-form")!;
+  const form = dialog.querySelector<HTMLFormElement>("#nr-form")!;
   const q = <T extends HTMLElement = HTMLInputElement>(s: string) => form.querySelector<T>(s)!;
   const doiPane = q<HTMLElement>("#nr-doi-pane");
   const filePane = q<HTMLElement>("#nr-file-pane");
@@ -280,21 +215,6 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
     }
     if (!folderIn.value.trim()) return "Choose a folder for the reproduction.";
     return "";
-  });
-
-  const syncModeCards = () => {
-    form.querySelectorAll<HTMLElement>("[data-mode-card]").forEach((card) => {
-      card.classList.toggle("selected", card.dataset.modeCard === runIntent);
-    });
-  };
-  syncModeCards();
-  form.querySelectorAll<HTMLInputElement>('input[name="runMode"]').forEach((r) => {
-    r.addEventListener("change", () => {
-      if (r.checked) {
-        runIntent = r.value === "auto" ? "auto" : "step";
-        syncModeCards();
-      }
-    });
   });
 
   const suggestFolder = async (seed?: string) => {
@@ -574,7 +494,11 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
       void host.cancelText().catch(() => {});
       return;
     }
-    opts.onCancel();
+    dialog.close();
+  });
+  dialog.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    cancelBtn.click();
   });
 
   form.addEventListener("submit", async (e) => {
@@ -592,14 +516,14 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
       const result = await withProgress(progressBox, mode === "doi"
         ? host.createPaper({ doi: work!.doi, folder: folderIn.value.trim(), startsOver: earlier?.id })
         : host.createPaper({ path: fileIn.value.trim(), folder: folderIn.value.trim(), doi: (work?.doi ?? fileDoiIn.value.trim()) || undefined, startsOver: earlier?.id }));
-      setRunIntent(result.folder, runIntent);
+      dialog.close();
       if (result.notes?.length) {
         await choose("The paper’s text", result.notes.map((n) => `<p>${esc(n)}</p>`).join(""), [["ok", "Open the paper", "primary"]]);
       }
       opts.onCreated(result.folder);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "cancelled") {
-        opts.onCancel();
+        dialog.close();
         return;
       }
       gate.fail((e2 as Error).message);
@@ -616,6 +540,4 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
   if (!earlier) {
     (mode === "doi" ? doiIn : fileIn).focus();
   }
-
-  return () => ac.abort();
 }

@@ -1415,6 +1415,35 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(groups.length, 2);
   assert.equal(groups[0].key, '/p/new');
   assert.equal(groups[0].needsAttention, true);
+  assert.equal(groups[0].status, "Incomplete");
+  assert.equal(groups[1].status, "Not run");
+
+  const status = (...activities) => buildPaperGroups(activities.map((activity, i) => ({
+    id: String(i), path: "/p/" + i, paper_path: "/p", track: i ? "recreation" : "original_code",
+    missing: false, activity: { ...base, ...activity },
+  })))[0].status;
+  const report = { report_at: "2026-12-25T00:00:00Z" };
+  const job = (status) => ({ status, at: "2026-12-26T00:00:00Z" });
+  for (const field of ["extraction_status", "automation_status"]) {
+    assert.equal(status({ [field]: "running" }, report), "Running");
+    assert.equal(status({ [field]: "paused" }), "Incomplete");
+    for (const stopped of ["failed", "cancelled", "interrupted"]) {
+      assert.equal(status({ [field]: stopped }, report), "Interrupted");
+    }
+  }
+  for (const field of ["last_job", "last_run"]) {
+    assert.equal(status({ [field]: job("running") }, { automation_status: "failed" }), "Running");
+    assert.equal(status({ [field]: job("succeeded") }), "Incomplete");
+    assert.equal(status({ ...report, [field]: job("succeeded") }), "Incomplete");
+    for (const stopped of ["failed", "timeout", "cancelled", "interrupted"]) {
+      assert.equal(status({ [field]: job(stopped) }), "Interrupted");
+    }
+  }
+  assert.equal(status({ compared: { matched: 1, total: 2 } }), "Incomplete");
+  assert.equal(status({ has_target_history: true }), "Incomplete");
+  assert.equal(status({ has_target_history: true }, report), "Done");
+  assert.equal(status({ automation_status: "completed" }), "Done");
+  assert.equal(status({ deposit: { status: "published" } }), "Done");
   assert.equal(groups[0].provenance, 'pure_ai');
   console.log('Pure AI guard and sidebar pure contracts passed.');
 }
@@ -1439,7 +1468,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   const sidebarSrc = readFileSync('src/renderer/sidebar.ts', 'utf8');
   assert.match(sidebarSrc, /if\s*\(!g\s*\|\|\s*g\.missing\)\s*return;/);
   assert.match(sidebarSrc, /\.then\(\(\)\s*=>\s*\{\s*this\.theme\s*=\s*next;/);
-  assert.match(sidebarSrc, /if\s*\(g\.failed\)\s*return\s*`<span class="tag bad">Failed<\/span>`/);
 
   const llmSrc = readFileSync('src/renderer/llm.ts', 'utf8');
   assert.match(llmSrc, /AI needs attention/);
@@ -1452,8 +1480,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(mainSrc, /mountShell\(/);
 
   const nrSrc = readFileSync('src/renderer/new-repro.ts', 'utf8');
-  assert.match(nrSrc, /name="runMode"/);
-  assert.match(nrSrc, /setRunIntent\(/);
+  assert.doesNotMatch(nrSrc, /name="runMode"/);
   assert.match(nrSrc, /aria-disabled/);
   console.log('Home News, shell mounting, and PR 438 fix contracts passed.');
 }
@@ -1483,8 +1510,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(phSrc, /sidebar\.setScope\(/);
   assert.match(phSrc, /bindPaperHeader\(/);
   assert.match(phSrc, /host\.packageMetadata\(/);
-  assert.match(phSrc, /getRunIntent\(/);
-  assert.match(phSrc, /runIntent === "auto".*mode: "auto"/s, 'Opening a workflow honors the upfront Full AI run intent');
   assert.match(phSrc, /status === "in_progress"/);
   assert.match(phSrc, /status === "cancelled"/);
   const sidebarForToggle = readFileSync('src/renderer/sidebar.ts', 'utf8');
@@ -1527,9 +1552,8 @@ console.log('Activity log, problem reports and banner texts passed.');
 {
   const { readFileSync } = await import('node:fs');
   const autoSrc = readFileSync('src/renderer/repro/automation.ts', 'utf8');
-  assert.match(autoSrc, /getRunIntent\(/);
   assert.match(autoSrc, /Interrupt \/ Stop/);
-  assert.match(autoSrc, /auto-intent-banner/);
+  assert.doesNotMatch(autoSrc, /auto-intent-banner/);
 
   // Every Pure AI-voiding step module must gate mutations via confirmPureAiEdit.
   for (const rel of [
@@ -1565,5 +1589,5 @@ console.log('Activity log, problem reports and banner texts passed.');
 
   // Tabular numerals applied to comparison numeric columns.
   assert.match(runSrc, /<td class="num">/);
-  console.log('Upfront Full AI, Pure AI guard wiring, and evidence polish contracts passed.');
+  console.log('Pure AI guard wiring, and evidence polish contracts passed.');
 }

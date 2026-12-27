@@ -29,6 +29,10 @@ default_profile = "offline"
 argv = ["python3", ${JSON.stringify(path.resolve(root, "../backend/tests/fake_llm.py"))}, "ok", "--model", "{model}", "--effort", "{effort}"]
 model = "fake-1"
 effort = "low"
+[llm.profiles.slow]
+argv = ["python3", ${JSON.stringify(path.resolve(root, "../backend/tests/fake_llm.py"))}, "sleep", "--model", "{model}", "--effort", "{effort}"]
+model = "fake-1"
+effort = "low"
 `);
 const env = { ...withSnakemake(process.env, temp), REPROCROWD_USER_DATA: temp, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATES: "off" };
 delete env.ELECTRON_RUN_AS_NODE;
@@ -136,6 +140,7 @@ try {
   await launch();
   await win.waitForSelector(".pk[data-group]");
   assert.equal(await win.locator(".pk[data-group]").count(), 1);
+  await win.locator(".pk-tags").getByText("Incomplete", { exact: true }).waitFor();
   await shot("home-sidebar");
   await win.click(".pk-more");
   await win.click('[data-gm="remove"]');
@@ -246,7 +251,8 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await go("#paper-back");
   await win.waitForSelector("#choose-checks");
   await go("#back");
-  await create(path.join(packagesRoot, "Independent analysis"), ["computational", "descriptive", "recreation"]);
+  const second = path.join(packagesRoot, "Independent analysis");
+  await create(second, ["computational", "descriptive", "recreation"]);
   await add("data", data);
   await status("descriptive", "blocked");
   await status("recreation", "ready");
@@ -257,7 +263,21 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await shot("review-inputs");
   await go("#paper-back");
   await win.waitForSelector("#choose-checks");
+  // Standalone extraction keeps running after leaving the paper. Stop it
+  // from the service and verify Home picks up the transition without a reload.
+  await win.evaluate((folder) => {
+    void window.reprocrowd.call("runPaperExtraction", [folder, { llm_profile: "slow" }]);
+  }, second);
+  await win.waitForFunction(async (folder) =>
+    (await window.reprocrowd.call("paper", [folder])).ok?.extraction?.status === "running", second);
   await go("#back");
+  const card = win.locator(".pk").filter({ hasText: "Independent analysis" });
+  await card.getByText("Running", { exact: true }).waitFor({ timeout: 10000 });
+  await shot("extraction-running");
+  const cancelled = await win.evaluate((folder) => window.reprocrowd.call("cancelPaperExtraction", [folder]), second);
+  assert.ok(cancelled.ok.cancelled);
+  await card.getByText("Interrupted", { exact: true }).waitFor({ timeout: 10000 });
+  await shot("extraction-interrupted");
   await win.click("#settings-btn");
   await go("#examples-btn");
   await win.waitForSelector("#route button");

@@ -192,7 +192,7 @@ try {
   const cancelledFolder = await win.inputValue("#nr-form [name=folder]");
   await win.click("#nr-create");
   await win.click("#nr-cancel");
-  await win.waitForSelector("#home-news-heading", { timeout: 120_000 });
+  await win.waitForSelector("#nr-form", { state: "detached", timeout: 120_000 });
   assert.equal((await call("listPackages")).length, 0, "no package after cancelling");
   assert.ok(!fs.existsSync(cancelledFolder), "the cancelled package's folder is removed");
   assert.equal(await win.evaluate(() => location.hash), "", "still on home");

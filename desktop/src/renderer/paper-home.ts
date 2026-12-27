@@ -3,7 +3,6 @@
 // The paper-scoped sidebar shows ONLY "← Home" + section outline (no repeated title, no mode toggle).
 import { ApiError, host } from "./api";
 import { groupProvenanceMode, libraryGroupKey } from "./library-list";
-import { getRunIntent } from "./new-repro";
 import { bindPaperHeader, extractMetaFields, paperHeaderHtml, type PaperHeaderInfo } from "./paper-header";
 import { mountShell } from "./shell";
 import { startUpdateBanner, syncSandboxRibbon } from "./shell-chrome";
@@ -157,10 +156,6 @@ export async function start(folder: string) {
 
   const shell = mountShell({
     onHome: goHome,
-    onNew: () => {
-      location.hash = "new";
-      location.reload();
-    },
     onOpenPaper: openPaper,
     onOpenPackage: openPackageHash,
     onOpenFolder: async () => {
@@ -215,7 +210,6 @@ export async function start(folder: string) {
   let gateNotice = "";
   let disposeHeader: (() => void) | null = null;
   let sectionOrder: string[] = [];
-  const runIntent = getRunIntent(folder);
 
   const stopPoll = () => {
     if (pollTimer !== undefined) {
@@ -318,10 +312,6 @@ export async function start(folder: string) {
       </div>`;
     };
 
-    const autoIntentNotice = runIntent === "auto"
-      ? `<p class="notice small" id="run-intent-notice"><b>Full AI mode selected</b> when this reproduction was created. Add materials, select checks below, and open a workflow to approve and start the automated run.</p>`
-      : "";
-
     shell.thread.innerHTML = `<div class="paper-home dossier">
       ${paperHeaderHtml(headerInfo)}
       <div class="sep" id="section-materials">Paper &amp; Materials</div>
@@ -334,7 +324,6 @@ export async function start(folder: string) {
       <div class="sep" id="section-extraction">Extraction</div>
       ${extractionSectionHtml(paper, { running: extRunning, gateNotice })}
       <div class="sep" id="section-checks">Checks <button type="button" id="choose-checks" class="ghost small-btn sep-action">Change checks</button></div>
-      ${autoIntentNotice}
       <section class="check-list">${checks.map((c) => checkCard(paper, c)).join("")}</section>
       <p class="hint">Choose individual results inside each workflow. See “What was not checked” in each report for omissions. Interpretation is a separate, optional assessment.</p>
     </div>`;
@@ -350,7 +339,6 @@ export async function start(folder: string) {
         pkg: pkg.id,
         check: key,
         ...(report ? { report: "1" } : inputs ? { inputs: "1" } : {}),
-        ...(runIntent === "auto" && !report && !inputs ? { mode: "auto" } : {}),
       });
       location.hash = q.toString();
       location.reload();

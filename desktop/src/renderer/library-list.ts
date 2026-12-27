@@ -138,15 +138,45 @@ export function groupActivityTime(members: LibraryEntry[]): number {
   return latest;
 }
 
-/** True when any member of the group has a paused, failed, timed-out, cancelled, or interrupted workflow/run needing attention. */
+/** Include standalone extraction and setup/codegen jobs as well as analysis runs. */
+function processStatuses(a: PackageActivity) {
+  return [a.extraction_status, a.automation_status, (a.last_job ?? a.last_run)?.status];
+}
+
+function groupInterrupted(members: LibraryEntry[]): boolean {
+  return members.some(({ activity }) => activity && processStatuses(activity).some((s) =>
+    s === "failed" || s === "timeout" || s === "cancelled" || s === "interrupted"));
+}
+
 export function groupNeedsAttention(members: LibraryEntry[]): boolean {
-  return members.some((m) => {
-    const a = m.activity;
-    if (!a) return false;
-    if (a.automation_status === "paused" || a.automation_status === "failed" || a.automation_status === "cancelled" || a.automation_status === "interrupted") return true;
-    const run = a.last_run?.status;
-    return run === "failed" || run === "timeout" || run === "cancelled" || run === "interrupted";
-  });
+  return groupInterrupted(members) || members.some(({ activity }) => activity && processStatuses(activity).includes("paused"));
+}
+
+export type GroupStatus = "Running" | "Interrupted" | "Incomplete" | "Done" | "Not run";
+
+export function groupStatus(members: LibraryEntry[]): GroupStatus {
+  const active = members.flatMap((m) => m.activity ? [m.activity] : []);
+  if (active.some((a) => processStatuses(a).includes("running"))) return "Running";
+  if (groupInterrupted(members)) return "Interrupted";
+  if (active.some((a) => processStatuses(a).includes("paused"))) return "Incomplete";
+
+  // A finished extraction alone is only the first stage of a paper. A new job
+  // also supersedes an older report until this track has a fresh result.
+  let done = false;
+  let started = false;
+  for (const { activity: a, track, paper_path, resources } of members) {
+    if (!a) continue;
+    const job = a.last_job ?? a.last_run;
+    if (job && a.report_at && time(job.at) > time(a.report_at)) return "Incomplete";
+    if (a.report_at || a.deposit?.status === "published" || (a.automation_status === "completed" && !(paper_path && track === null))) {
+      done = true;
+    } else if (job || a.compared || a.verdict) {
+      return "Incomplete";
+    } else if (a.has_target_history || a.extraction_status || a.automation_status || resources?.report || resources?.script || resources?.output) {
+      started = true;
+    }
+  }
+  return done ? "Done" : started ? "Incomplete" : "Not run";
 }
 
 /**
