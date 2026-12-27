@@ -213,8 +213,13 @@ export class Wizard {
   }
 
   scrollToStage(step: number, behavior: ScrollBehavior = "smooth") {
+    const effective: ScrollBehavior = behavior === "smooth" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : behavior;
+    if (step === 0 && this.app.scrollContainer) {
+      this.app.scrollContainer.scrollTo({ top: 0, behavior: effective });
+      return;
+    }
     const el = this.stagesRoot.querySelector<HTMLElement>(`#stage-${step}`);
-    if (el) el.scrollIntoView({ behavior, block: "start" });
+    if (el) el.scrollIntoView({ behavior: effective, block: "start" });
   }
 
   /** Load and draw the current step (updating inactive stage receipts cleanly). */

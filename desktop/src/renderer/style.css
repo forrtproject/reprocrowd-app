@@ -1210,6 +1210,9 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
   gap: 16px;
   padding: 8px 0 0;
   background: transparent;
+  backdrop-filter: none;
+  position: static;
+  z-index: auto;
   border: 0;
   box-shadow: none;
 }
@@ -1325,6 +1328,9 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
   display: block;
   padding: 4px 0 14px;
   background: transparent;
+  backdrop-filter: none;
+  position: static;
+  z-index: auto;
   border: 0;
   border-bottom: 1px solid var(--line-quiet);
   box-shadow: none;

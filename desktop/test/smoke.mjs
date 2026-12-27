@@ -76,9 +76,25 @@ win.on("pageerror", (e) => errors.push(e.message));
 // The report preview is a sandboxed frame without scripts: its own scripts being blocked is expected.
 win.on("console", (m) => m.type() === "error" && !/Failed to load resource|about:srcdoc|inline event handler/.test(m.text()) && errors.push(m.text()));
 await win.setViewportSize({ width: 1440, height: 900 });
+await win.emulateMedia({ reducedMotion: "reduce" });
 
 const tag = [process.platform, process.env.SMOKE_LABEL].filter(Boolean).join("-");
-const shot = (name) => win.screenshot({ path: path.join(OUT, `smoke-${tag}-${name}.png`), animations: "disabled", timeout: 60_000 });
+const waitFrames = (n = 2) => win.evaluate((count) => new Promise((resolve) => {
+  const step = (left) => left <= 0 ? resolve() : requestAnimationFrame(() => step(left - 1));
+  step(count);
+}), n).catch(() => {});
+const shot = async (name) => {
+  const out = path.join(OUT, `smoke-${tag}-${name}.png`);
+  await waitFrames(2);
+  try {
+    await win.screenshot({ path: out, animations: "disabled", timeout: 25_000 });
+  } catch (e) {
+    if (!/Timeout/i.test(String(e))) throw e;
+    console.log(`  retrying screenshot ${name} after timeout`);
+    await waitFrames(1);
+    await win.screenshot({ path: out, animations: "disabled", timeout: 25_000 });
+  }
+};
 const call = (method, ...args) =>
   win.evaluate(async ([m, a]) => {
     const r = await window.reprocrowd.call(m, a);
@@ -99,9 +115,16 @@ try {
   let ready;
   const deadline = t0 + 180_000;
   while (Date.now() < deadline) {
-    ready = await call("checkBackend").catch(() => undefined);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    let timer;
+    ready = await Promise.race([
+      call("checkBackend").catch(() => undefined),
+      new Promise((r) => { timer = setTimeout(() => r(undefined), remaining); }),
+    ]).finally(() => clearTimeout(timer));
     if (ready?.ok) break;
-    await sleep(250);
+    if (Date.now() >= deadline) break;
+    await sleep(Math.min(250, Math.max(0, deadline - Date.now())));
   }
   assert.equal(ready?.ok, true, `backend did not answer: ${JSON.stringify(ready)}`);
   console.log(`  home loaded after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
@@ -153,7 +176,8 @@ print("analysis ran")`));
   for (let k = 0; k < steps; k++) {
     await win.locator("#route button").nth(k).click();
     await win.waitForFunction((n) => document.querySelectorAll("#route button")[n]?.classList.contains("on"), k);
-    await win.waitForTimeout(500);
+    await win.waitForFunction(() => !document.querySelector("#rp-body > p.muted.pad .spinner"), { timeout: 30_000 });
+    await win.waitForTimeout(300);
     await shot(`2-step-${k + 1}`);
   }
 

@@ -47,9 +47,16 @@ async function launch() {
   const deadline = Date.now() + 90_000;
   let ready;
   while (Date.now() < deadline) {
-    ready = await win.evaluate(async () => (await window.reprocrowd.call("checkBackend", [])).ok).catch(() => undefined);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    let timer;
+    ready = await Promise.race([
+      win.evaluate(async () => (await window.reprocrowd.call("checkBackend", [])).ok).catch(() => undefined),
+      new Promise((r) => { timer = setTimeout(() => r(undefined), remaining); }),
+    ]).finally(() => clearTimeout(timer));
     if (ready?.ok) break;
-    await new Promise((r) => setTimeout(r, 250));
+    if (Date.now() >= deadline) break;
+    await new Promise((r) => setTimeout(r, Math.min(250, Math.max(0, deadline - Date.now()))));
   }
   assert.equal(ready?.ok, true, `backend did not answer: ${JSON.stringify(ready)}`);
   if (process.argv.includes("--bundled")) {
