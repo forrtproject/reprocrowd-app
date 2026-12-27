@@ -147,6 +147,7 @@ export class OriginalCodeStep implements Step {
   private notes?: string;
   private portDigests = new Map<string, string | undefined>();
   private install = new JobFollower("install_deps");
+  private installPending = false;
   private rPackageSpecs = { r: "", r_forge: "", r_github: "" };
   private assist = new JobFollower("original_code_assist");
   private discoveryJobs = "";
@@ -326,9 +327,15 @@ export class OriginalCodeStep implements Step {
     };
     $("#oc-discover", body).addEventListener("click", () => this.w.busy("original-code", "Scanning inputs", () => this.discover()));
     body.querySelector("#oc-install")?.addEventListener("click", async () => {
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.installPackages))) return;
-      const request: InstallDepsJobCreate = { type: "install_deps", from_discovery: true };
-      await this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
+      if (this.installPending) return;
+      this.installPending = true;
+      try {
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.installPackages))) return;
+        const request: InstallDepsJobCreate = { type: "install_deps", from_discovery: true };
+        await this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
+      } finally {
+        this.installPending = false;
+      }
     });
     const form = $<HTMLFormElement>("#oc-install-specific", body);
     const fields = ["r", "r_forge", "r_github"] as const;
@@ -352,8 +359,14 @@ export class OriginalCodeStep implements Step {
         showError("Starting package installation", new Error("Enter at least one R package."));
         return;
       }
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.installPackages))) return;
-      await this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
+      if (this.installPending) return;
+      this.installPending = true;
+      try {
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.installPackages))) return;
+        await this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
+      } finally {
+        this.installPending = false;
+      }
     });
     $("#oc-prefill", body).addEventListener("click", () => this.w.busy("original-code", "Checking scanned inputs", async () => {
       const d = await this.currentDiscovery();
@@ -562,22 +575,24 @@ export class OriginalCodeStep implements Step {
       const req = request();
       return showPrompt("Prompt for the original-code assistant", () => preview(req), req.allow_install ? commandAccess : undefined);
     });
-    $("#oc-agent-run", body).addEventListener("click", () => {
+    $("#oc-agent-run", body).addEventListener("click", async () => {
       const req = request();
-      return this.w.busy("original-code", "Starting the original-code assistant", async () => {
-        const p = await preview(req);
-        const access = req.allow_install ? commandAccess : RESTRICTION_LABELS[p.exec_restriction];
-        const ok = (await choose("Run the original-code assistant?", `
-          <div class="kv">
-            <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "no model")}</span>
-            <span>Command</span><code>${esc(commandLine(p.argv))}</code>
-            <span>Permissions</span><span>${esc(access)}</span>
-          </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
-        if (ok) {
-          if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeAssistant))) return;
-          await this.assist.start(req);
-        }
-      });
+      let p: PromptPreview;
+      try {
+        p = await preview(req);
+      } catch (e) {
+        return showError("Preparing the original-code assistant", e);
+      }
+      const access = req.allow_install ? commandAccess : RESTRICTION_LABELS[p.exec_restriction];
+      const ok = (await choose("Run the original-code assistant?", `
+        <div class="kv">
+          <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "no model")}</span>
+          <span>Command</span><code>${esc(commandLine(p.argv))}</code>
+          <span>Permissions</span><span>${esc(access)}</span>
+        </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
+      if (!ok) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeAssistant))) return;
+      await this.w.busy("original-code", "Starting the original-code assistant", () => this.assist.start(req));
     });
     $("#oc-agent-stop", body).addEventListener("click", () => this.w.busy("original-code", "Stopping the assistant", () => this.assist.cancel()));
   }

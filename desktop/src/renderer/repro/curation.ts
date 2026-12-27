@@ -684,9 +684,9 @@ export class CurationStep implements Step {
       const { problem, body } = read();
       note.textContent = problem;
       if (problem || ok.getAttribute("aria-busy") === "true") return;
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
       ok.setAttribute("aria-busy", "true");
       try {
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
         await (c ? pkg.put(`/main-claims/items/${encodeURIComponent(c.id)}`, body) : pkg.post("/main-claims/items", body));
       } catch (err) {
         if (!(err instanceof ApiError) || !["not_found", "request_invalid"].includes(err.code ?? "")) return showError("Saving the claim", err);

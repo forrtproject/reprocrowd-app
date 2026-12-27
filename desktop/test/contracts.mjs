@@ -1554,6 +1554,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   const curSrc = readFileSync('src/renderer/repro/curation.ts', 'utf8');
   assert.match(curSrc, /banner\.hasPersonEdits && !\(await this\.w\.confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)\)/);
   assert.doesNotMatch(curSrc, /busy\("edit",[\s\S]{0,160}confirmPureAiEdit/, 'Guard must run before busy() so cancel is not reported as done');
+  assert.match(curSrc, /confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)[\s\S]{0,240}busy\("apply-snapshot"/, 'Guard must run before apply-snapshot busy()');
 
   // Advisory/report actions that keep Pure AI provenance must not trigger the void-badge warning.
   const reportSrc = readFileSync('src/renderer/repro/report.ts', 'utf8');
