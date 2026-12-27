@@ -266,6 +266,14 @@ def test_chunked_passage_union_and_multi_document_table_labels():
     assert ev.passages.text_excluded_fraction is not None and 0.0 < ev.passages.text_excluded_fraction < 1.0
 
 
+    # Also verify a table listed by both refs=["tab1"] and table_label="Table S1" is counted once.
+    ref_dup = ExtractionReference(targets=[ReferenceTarget(id="R1", type="table", expected=[["A"], ["3"]], refs=["tab1"], table_label="Table S1")])
+    ev_dup = extraction_eval.evaluate(ext, ref_dup, documents={"ex1": doc1, "ex2": doc2}, call_extractions={"r1": "ex1", "r2": "ex2"})
+    assert ev_dup.passages.reference_passages == 1
+    assert ev_dup.passages.recalled_passages == 1
+    assert ev_dup.passages.recall == pytest.approx(1.0)
+
+
 def test_reference_validation_constraints():
     with pytest.raises(ValueError):
         ReferenceTarget(type="table", expected=[["a"]], cell=(-1, 0))

@@ -466,11 +466,28 @@ def evaluate(
             if isinstance(call.shown.get("characters"), int):
                 shown_chars.append(call.shown["characters"])
     ref_passages = {pid for r in refs for pid in r.refs}
-    ref_label_wants = [_norm_text(r.table_label) for r in refs if r.table_label is not None]
-    total_ref_passages = len(ref_passages) + len(set(ref_label_wants))
+    # Resolve table labels to table IDs and deduplicate against explicit refs so a table cited both ways counts once.
+    extra_label_wants: list[str] = []
+    seen_wants: set[str] = set()
+    for r in refs:
+        if r.table_label is None:
+            continue
+        want = _norm_text(r.table_label)
+        if want in seen_wants:
+            continue
+        seen_wants.add(want)
+        keys = label_to_ids.get(want)
+        if keys:
+            tids = {tid for _, tid in keys}
+            if tids & ref_passages:
+                continue
+        elif want in {_norm_text(p) for p in ref_passages}:
+            continue
+        extra_label_wants.append(want)
+    total_ref_passages = len(ref_passages) + len(extra_label_wants)
     if total_ref_passages and any_shown:
         recalled = len(ref_passages & shown_passages)
-        for want in set(ref_label_wants):
+        for want in extra_label_wants:
             keys = label_to_ids.get(want)
             if keys:
                 if any(
