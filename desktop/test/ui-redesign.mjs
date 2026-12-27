@@ -177,6 +177,18 @@ try {
   await checkNoOverflow("workflow-notebook-1440");
   await shot("07-workflow-notebook");
 
+  const usage = win.locator(".model-usage summary");
+  await usage.focus();
+  await win.keyboard.press("Enter");
+  await win.getByText("No model calls recorded in this package.").waitFor();
+  await win.keyboard.press("Enter");
+  const targets = win.locator("#route button").nth(1);
+  await targets.focus();
+  await win.keyboard.press("Enter");
+  await win.waitForSelector("#rp-llm");
+  assert.equal(await targets.getAttribute("aria-current"), "step");
+  assert.ok(await targets.evaluate((el) => el === document.activeElement), "Keyboard focus follows a stage redraw");
+
   // 4. Create second paper and verify Home sidebar lists both papers (activity-sorted).
   await Promise.all([win.waitForEvent("load"), win.click("#back")]);
   await win.waitForSelector(".pk[data-group]", { timeout: 30_000 });

@@ -702,9 +702,7 @@ export class ReportStep implements Step {
       "Submit",
     );
     if (!ok) return;
-    this.w.running.add("pilot");
-    this.w.setStatus("⏳ Submitting to GitHub…");
-    this.w.draw();
+    this.w.startTask("pilot", "Submitting to GitHub");
     try {
       const p = await host.pilotSubmit({ note: this.note.trim(), exclude: this.excludeList() });
       const title = p.status === "published" ? `Pilot run v${p.version}` : "Pilot run submitted";
@@ -775,9 +773,7 @@ export class ReportStep implements Step {
       "Upload draft",
     );
     if (!ok) return;
-    this.w.running.add("deposit");
-    this.w.setStatus(`⏳ Uploading to ${a.sandbox ? "the Zenodo sandbox" : "Zenodo"}…`);
-    this.w.draw();
+    this.w.startTask("deposit", `Uploading to ${a.sandbox ? "the Zenodo sandbox" : "Zenodo"}`);
     try {
       const d = await host.deposit({ note: this.note.trim(), exclude: this.excludeList(), publish: false });
       this.w.setStatus("Uploaded as a draft on Zenodo");
