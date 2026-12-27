@@ -911,6 +911,28 @@ assert.deepEqual({ ...parse(replaceProfile(inline, 'llm', 'other', profile)).llm
   console.log('Workflow step states passed.');
 }
 
+{
+  const { usageText } = await load('src/renderer/repro/usage.ts');
+  const { taskProgress } = await load('src/renderer/repro/wizard.ts');
+  const { automationStep } = await load('src/renderer/repro/step-states.ts');
+  const totals = { input_tokens: 21, output_tokens: 7, total_tokens: 28 };
+  assert.match(usageText({ calls: [], unmeasured: 0, totals: null }), /No model calls/);
+  assert.equal(usageText({ calls: [{}], unmeasured: 1, totals: null }), 'Token counts unavailable for 1 call.');
+  assert.equal(usageText({ calls: [{}, {}], unmeasured: 1, totals }),
+    '28 tokens (21 input, 7 output) across 1 measured call in this package. Counts unavailable for 1 other call.');
+  assert.doesNotMatch(usageText({ calls: [{}], unmeasured: 0, totals }), /unavailable/);
+  assert.match(taskProgress('Adding files', 0, 3), /<progress .*value="0" max="3"/);
+  assert.match(taskProgress('Adding files', 2, 3), /2 of 3 complete/);
+  assert.equal(taskProgress('Reading <paper>'), '<div>Reading &lt;paper&gt;…</div>');
+  assert.match(statusBadge({ ...agent, status: 'running' }), /role="status".*class="spin".*running/);
+  assert.equal(automationStep('dependencies', true), 3);
+  assert.equal(automationStep('dependencies', false), 5);
+  assert.equal(automationStep('main_claims', false), 1);
+  assert.equal(automationStep('figures', false), 6);
+  assert.equal(automationStep('figures', true), 6);
+  assert.equal(automationStep('done', false), undefined);
+}
+
 // The package progress bar never moves backward: not within a step, across steps, or when a step is put in.
 const { advanceProgress, stepFill, progressHtml } = await load('src/renderer/progress.ts');
 assert(stepFill(0) > 0.05 && stepFill(1e9) < 0.93 && stepFill(-50) === stepFill(0));

@@ -18,7 +18,8 @@ import { LookupMappingsStep } from "./mappings";
 import { ReportStep } from "./report";
 import { RunStep } from "./run";
 import { OriginalCodeStep, ScriptStep } from "./script";
-import { STATE_ICON, STATE_LABEL, StepState, stepStates } from "./step-states";
+import { bindUsage } from "./usage";
+import { automationStep, STATE_ICON, STATE_LABEL, StepState, stepStates } from "./step-states";
 
 /** Whether a package window shows the focused 2-step Extraction stage view. */
 export function isExtractionView(track: PackageSummary["track"], hashParams: URLSearchParams): boolean {
@@ -108,9 +109,16 @@ export interface Step {
   pollMs?(): number;
 }
 
+export function taskProgress(label: string, completed?: number, total?: number): string {
+  const name = esc(label);
+  if (!total || completed === undefined) return `<div>${name}…</div>`;
+  return `<div>${name}… ${completed} of ${total} complete
+    <progress aria-label="${name}" value="${completed}" max="${total}"></progress></div>`;
+}
+
 export class Wizard {
   readonly steps: Step[];
-  readonly running = new Set<string>();
+  readonly running = new Map<string, { step: number; label: string; completed?: number; total?: number }>();
   extractionOnly = false;
   assessmentOnly = false;
   provenance: PackageProvenance | null = null;
@@ -262,13 +270,18 @@ export class Wizard {
 
   /** Build the vertical notebook section list once. Active stage owns `#rp-body`; others show 1-line receipts. */
   private mountNotebookSkeleton() {
-    this.stagesRoot.innerHTML = this.steps
+    this.stagesRoot.innerHTML = `<details class="model-usage sm">
+      <summary>Model usage</summary>
+      <div class="actions"><span role="status"></span><button type="button" class="ghost small-btn">Refresh</button></div>
+      <div class="usage-calls"></div>
+    </details>` + this.steps
       .map(
         (s, k) => `<section class="nb-stage" id="stage-${k}" data-step="${k}">
           <div class="sep nb-sep">
             <span class="nb-sep-title">${this.assessmentOnly ? esc(s.title) : `${k + 1}. ${esc(s.title)}`}</span>
             <span class="nb-sep-state" data-stage-state="${k}"></span>
           </div>
+          <div class="stage-progress sm" role="status" hidden></div>
           <div class="nb-receipt" data-stage-receipt="${k}" hidden>
             <span class="nb-receipt-text sm m" data-stage-summary="${k}"></span>
             <button type="button" class="ghost small-btn" data-open-stage="${k}">Open</button>
@@ -277,6 +290,7 @@ export class Wizard {
         </section>`,
       )
       .join("");
+    bindUsage(this.stagesRoot.querySelector<HTMLDetailsElement>(".model-usage")!);
     this.stagesRoot.querySelectorAll<HTMLButtonElement>("[data-open-stage]").forEach((b) => {
       b.addEventListener("click", () => void this.go(Number(b.dataset.openStage)));
     });
@@ -285,6 +299,8 @@ export class Wizard {
   /** Update stage dividers, receipts, `#rp-body` placement, and sidebar outline. */
   private syncStageChrome() {
     const active = this.step;
+    const states = this.states.slice();
+    for (const task of this.running.values()) states[task.step] = "running";
     if (!this.stagesRoot.querySelector("#stage-0")) this.mountNotebookSkeleton();
 
     for (let k = 0; k < this.steps.length; k++) {
@@ -292,11 +308,16 @@ export class Wizard {
       if (!sec) continue;
       const isOn = k === active;
       sec.classList.toggle("is-active", isOn);
-      const st = this.states[k];
+      const tasks = [...this.running.values()].filter((task) => task.step === k);
+      const st = states[k];
+      const progress = sec.querySelector<HTMLElement>(".stage-progress")!;
+      progress.hidden = !tasks.length;
+      const message = tasks.map(({ label, completed, total }) =>
+        taskProgress(label, completed, total)).join("");
+      if (progress.innerHTML !== message) progress.innerHTML = message;
       const badgeEl = sec.querySelector<HTMLElement>(`[data-stage-state="${k}"]`);
-      if (badgeEl) {
-        badgeEl.innerHTML = this.statusTagHtml(st);
-      }
+      const badge = this.statusTagHtml(st);
+      if (badgeEl && badgeEl.innerHTML !== badge) badgeEl.innerHTML = badge;
       const receipt = sec.querySelector<HTMLElement>(`[data-stage-receipt="${k}"]`);
       const summaryEl = sec.querySelector<HTMLElement>(`[data-stage-summary="${k}"]`);
       const slot = sec.querySelector<HTMLElement>(`[data-stage-slot="${k}"]`);
@@ -307,7 +328,7 @@ export class Wizard {
       }
     }
 
-    this.drawNav();
+    this.drawNav(states);
   }
 
   private statusTagHtml(st: StepState | undefined): string {
@@ -365,6 +386,11 @@ export class Wizard {
         : this.assessmentOnly
           ? [resources.some((r) => r.path === "report.html") ? "done" : "todo"]
           : stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions });
+      if (!this.assessmentOnly && !this.extractionOnly) {
+        const step = auto?.status === "running" ? automationStep(auto.stage, this.originalCode) : undefined;
+        if (step !== undefined) this.states[step] = "running";
+        if (lastOf("install_deps") === "running") this.states[this.originalCode ? 3 : 5] = "running";
+      }
       this.syncStageChrome();
     } catch (e) {
       if (isBackendDown(e)) return;
@@ -374,17 +400,18 @@ export class Wizard {
     }
   }
 
-  private drawNav() {
+  private drawNav(states: (StepState | undefined)[]) {
     const sidebar = this.app.sidebar;
     if (!sidebar) return;
     const i = this.step;
     const stages = this.steps.map((s, k) => {
-      const st = this.states[k];
+      const st = states[k];
       return {
         id: `stage-${k}`,
         label: this.assessmentOnly ? s.title : `${k + 1}. ${s.title}`,
         state: toSidebarStageState(st),
-        detail: k === i ? undefined : stageReceiptText(k, st, this.receiptFacts),
+        stateLabel: st && STATE_LABEL[st],
+        detail: k === i || st === "running" ? undefined : stageReceiptText(k, st, this.receiptFacts),
         active: k === i,
       };
     });
@@ -417,14 +444,23 @@ export class Wizard {
     this.app.status(msg, kind);
   }
 
+  startTask(key: string, label: string) {
+    this.running.set(key, { step: this.step, label });
+    this.setStatus("");
+    this.draw();
+  }
+
   /** Run fn with `key` marked as running (buttons disable), errors in a pop-up (or the problem banner), then reload
    * the step. */
-  async busy<T>(key: string, label: string, fn: () => Promise<T>): Promise<T | undefined> {
-    this.running.add(key);
-    this.setStatus(`⏳ ${label}…`);
-    this.draw();
+  async busy<T>(key: string, label: string, fn: (progress: (completed: number, total: number) => void) => Promise<T>): Promise<T | undefined> {
+    this.startTask(key, label);
     try {
-      const r = await fn();
+      const r = await fn((completed, total) => {
+        const task = this.running.get(key);
+        if (!task) return;
+        this.running.set(key, { ...task, completed, total });
+        this.syncStageChrome();
+      });
       this.setStatus(`${label}: done`);
       return r;
     } catch (e) {

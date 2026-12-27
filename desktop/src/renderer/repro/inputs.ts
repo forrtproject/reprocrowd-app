@@ -378,8 +378,12 @@ export class InputsStep implements Step {
     const add = async (files: File[]) => {
       if (locked || this.auto.active) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
-      await this.w.busy("upload", `Adding ${plural(files.length, "file")}`, async () => {
-        for (const f of files) await pkg.upload("inputs", f);
+      await this.w.busy("upload", files.length > 1 ? "Adding files" : "Adding a file", async (progress) => {
+        if (files.length > 1) progress(0, files.length);
+        for (const [index, file] of files.entries()) {
+          await pkg.upload("inputs", file);
+          if (files.length > 1) progress(index + 1, files.length);
+        }
       });
     };
     body.querySelector<HTMLInputElement>("#rp-add-files")!.addEventListener("change", (e) => {

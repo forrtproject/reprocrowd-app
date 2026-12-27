@@ -24,6 +24,7 @@ export interface SidebarStage {
   id: string;
   label: string;
   state: "done" | "running" | "need" | "bad" | "todo";
+  stateLabel?: string;
   detail?: string;
   disabled?: boolean;
   active?: boolean;
@@ -355,17 +356,19 @@ export class Sidebar {
 
   private renderStages() {
     const pk = this.el.querySelector<HTMLElement>("#pk")!;
+    const focused = pk.querySelector<HTMLButtonElement>("#route button:focus")?.dataset.step;
     const stages = this.scope?.stages ?? [];
     pk.dataset.view = "paper";
     pk.innerHTML = `<ol class="st" id="route" aria-label="Workflow stages">${stages
       .map(
         (s, i) => `<li><button type="button" data-step="${i}" data-stage-id="${esc(s.id)}" class="${s.active ? "on" : ""}"${s.active ? ` aria-current="step"` : ""}${s.disabled ? ` aria-disabled="true"` : ""}>
           <span class="ic ${s.state}" aria-hidden="true">${s.state === "running" ? `<span class="spin"></span>` : STAGE_ICON[s.state]}</span>
-          <span class="st-body"><span class="st-label">${esc(s.label)}</span>${s.detail ? `<span class="m sm st-sub">${esc(s.detail)}</span>` : ""}</span>
+          <span class="st-body"><span class="st-label">${esc(s.label)}</span>${s.stateLabel ? `<span class="sr-only">${esc(s.stateLabel)}</span>` : ""}${s.detail ? `<span class="m sm st-sub">${esc(s.detail)}</span>` : ""}</span>
         </button></li>`,
       )
       .join("")}</ol>`;
     pk.querySelectorAll<HTMLButtonElement>("button[data-step]").forEach((b) => {
+      if (b.dataset.step === focused) b.focus({ preventScroll: true });
       b.addEventListener("click", () => {
         this.closeDrawer();
         this.scope?.onStageClick(b.dataset.stageId ?? "", Number(b.dataset.step));
