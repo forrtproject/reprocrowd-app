@@ -446,6 +446,13 @@ export function makeApi(wc: WebContents) {
     /** Detect a DOI in a local paper file (PDF metadata/opening pages, DOCX, Markdown) before creating a package. */
     detectDoi: async (filePath: string) => post<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("/v1/fulltexts:detect-doi", { path: filePath }, 15_000),
     paper: (folder: string) => get<Paper>("/v1/papers", { path: folder }, LONG),
+    paperExtraction: (folder: string) => get<any>("/v1/papers/extraction", { path: folder }, LONG),
+    runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}) =>
+      request("POST", "/v1/papers/extraction", { query: { path: folder }, json: opts, timeout: LONG }).then((r) => r.data),
+    cancelPaperExtraction: (folder: string) =>
+      request("POST", "/v1/papers/extraction:cancel", { query: { path: folder }, json: {}, timeout: 30_000 }).then((r) => r.data),
+    takePaperSnapshot: (folder: string, force = false) =>
+      request("POST", "/v1/papers/extraction/snapshots", { query: { path: folder, force }, json: {}, timeout: LONG }).then((r) => r.data),
     selectChecks: async (folder: string, checks: Check[]) =>
       (await request("PUT", "/v1/papers/checks", { json: { path: folder, checks }, timeout: LONG })).data,
     paperInputs: async (folder: string, role: "code" | "data", directory: boolean) => {
@@ -474,13 +481,16 @@ export function makeApi(wc: WebContents) {
         const existed = fs.existsSync(target);
         p.to("create");
         const paper = await post<Paper>("/v1/papers", { path: target, identifier: doi || undefined, checks: [], starts_over: opts.startsOver }, 60_000);
-        const packages = Object.values(paper.packages);
+        const ext = paper.extraction ? { id: paper.extraction.package_id, path: paper.extraction.path, label: "Extraction · " } : null;
+        const tracks = Object.entries(paper.packages).map(([track, item]) =>
+          item ? { id: item.id, path: item.path, label: track === "original_code" ? "Author workspace · " : "Recreation · " } : null);
+        const allItems = [...(ext ? [ext] : []), ...tracks];
         const notes = new Set<string>();
         let preparedFirst = false;
         try {
-          for (const item of packages) {
+          for (const item of allItems) {
             if (!item) throw new Error("A newly created workspace is missing.");
-            p.workspace = item === paper.packages.original_code ? "Author workspace · " : "Recreation · ";
+            p.workspace = item.label;
             const base = `/v1/packages/${enc(item.id)}`;
             if (doi) {
               p.to("metadata");
@@ -492,8 +502,8 @@ export function makeApi(wc: WebContents) {
               }
             }
             if (preparedFirst) {
-              // Reuse the already-converted fulltext and parsed extraction from the first workspace instead of
-              // running Docling or downloading JATS a second time.
+              // Reuse the already-converted fulltext and parsed extraction from the extraction package (or first
+              // workspace for v1 papers) instead of running Docling or downloading JATS again.
               let copied = false;
               try {
                 await post(base + "/fulltexts:copy-sibling", {}, 300_000);
@@ -519,7 +529,7 @@ export function makeApi(wc: WebContents) {
             p.check();
           }
         } catch (e) {
-          for (const item of packages) if (item) {
+          for (const item of allItems) if (item) {
             await request("DELETE", `/v1/packages/${enc(item.id)}`).catch(() => {});
             fs.rmSync(item.path, { recursive: true, force: true });
           }
@@ -555,7 +565,9 @@ export function makeApi(wc: WebContents) {
       const dir = r.filePaths[0];
       const paper = fs.existsSync(path.join(dir, "paper.json")) && !fs.existsSync(path.join(dir, "datapackage.json"))
         ? await get<Paper>("/v1/papers", { path: dir }, LONG) : null;
-      const folders = paper ? Object.values(paper.folders) : [dir];
+      const folders = paper
+        ? [...(paper.extraction_folder ? [paper.extraction_folder] : []), ...Object.values(paper.folders)].filter((f): f is string => !!f)
+        : [dir];
       const known = await get<any[]>("/v1/packages");
       const pending = folders.filter((folder) => !known.some((p) => norm(p.path) === norm(folder)));
       if (!folders.length) throw new Error("This paper lists no usable workspace folders.");

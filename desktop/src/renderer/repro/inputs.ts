@@ -218,7 +218,7 @@ export class InputsStep implements Step {
   }
 
   async load() {
-    this.inputs = (await pkg.get<Resource[]>("/inputs")) as InputRes[];
+    this.inputs = this.w.extractionOnly ? [] : ((await pkg.get<Resource[]>("/inputs")) as InputRes[]);
     await this.auto.load();
     const name = this.w.app.jats();
     if (!(this.docs.get(name) && !(this.docs.get(name) instanceof Error))) this.docs.set(name, await this.w.app.loadDoc(name).catch((e) => e as Error));
@@ -332,6 +332,22 @@ export class InputsStep implements Step {
     const doiLine = doi
       ? `<p class="small muted">DOI: <code>${esc(doi)}</code>${hasMeta ? "" : " (metadata not yet fetched)"} · <a href="#" id="rp-link-doi">${hasMeta ? "Change DOI…" : "Fetch / change DOI…"}</a></p>`
       : `<p class="small muted">No DOI linked — <a href="#" id="rp-link-doi">Link a DOI…</a> to fetch bibliographic metadata from OpenAlex.</p>`;
+
+    if (this.w.extractionOnly) {
+      body.innerHTML = `
+      <div class="card">
+        <div class="card-head"><h3>The paper's text</h3><span class="ok small">✓ ${ids.pmcid ? `JATS XML from Europe PMC (${esc(ids.pmcid)})` : "Text extracted"}</span></div>
+        <p class="small">${contents}</p>
+        ${doiLine}
+        <p class="hint">Shared extraction reads only the paper's text (no study data or author code). Results extracted here are saved as immutable snapshots for both tracks.</p>
+      </div>${this.auto.html(false)}`;
+      this.auto.bind(body);
+      body.querySelector("#rp-link-doi")?.addEventListener("click", (e) => {
+        e.preventDefault();
+        this.openLinkDoiDialog(doi, d instanceof Error ? undefined : d);
+      });
+      return;
+    }
 
     body.innerHTML = `
     <div class="card">

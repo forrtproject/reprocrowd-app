@@ -5,7 +5,7 @@
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
-import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile, type VerbatimFinding } from "../types";
+import { COMPARATORS, type Action, type CurationFile, type Document, type ExtractionSnapshotSummary, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile, type UpstreamSnapshotStatus, type VerbatimFinding } from "../types";
 import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
@@ -29,6 +29,31 @@ interface Row {
 }
 
 const valueOf = (e: LlmEntry<Item>) => ({ ...e.base, ...(e.edit ?? {}) }) as Item;
+
+export interface UpstreamBanner {
+  sourcePackage: string;
+  number: number;
+  targetCount: number;
+  shaShort: string;
+  hasApplied: boolean;
+  appliedNumber: number | null;
+  hasPersonEdits: boolean;
+}
+
+/** Pure helper deciding whether to show the upstream paper-extraction snapshot banner on track Targets. */
+export function upstreamBannerState(status: UpstreamSnapshotStatus | null | undefined): UpstreamBanner | null {
+  if (!status || !status.newer_available || !status.latest_snapshot || !status.paper_extraction_package) return null;
+  const s = status.latest_snapshot;
+  return {
+    sourcePackage: status.paper_extraction_package,
+    number: s.number,
+    targetCount: s.target_count,
+    shaShort: s.sha256.replace(/^sha256:/, "").slice(0, 8),
+    hasApplied: !!status.applied,
+    appliedNumber: status.applied?.snapshot_number ?? null,
+    hasPersonEdits: s.has_person_edits,
+  };
+}
 
 export class CurationStep implements Step {
   title: string;
@@ -68,19 +93,26 @@ export class CurationStep implements Step {
   }
 
   private recipes: Recipe[] = [];
+  private snapshots: ExtractionSnapshotSummary[] = [];
+  private upstream: UpstreamSnapshotStatus | null = null;
+  private snapNotice = "";
 
   async load() {
     this.recipes = await loadRecipes().catch((e) => {
       showError("Loading recipes", e);
       return [];
     });
-    const [, inputs, targets] = await Promise.all([
+    const [, inputs, targets, snapshots, upstream] = await Promise.all([
       this.refresh(),
       this.kind === "actions" ? pkg.get<Resource[]>("/inputs") : Promise.resolve([]),
       this.kind === "actions" ? pkg.get<{ item: Target }[]>("/targets").then((v) => v.map((x) => x.item)) : Promise.resolve([]),
+      this.kind === "targets" && this.w.extractionOnly ? pkg.listSnapshots().catch(() => []) : Promise.resolve([]),
+      this.kind === "targets" && !this.w.extractionOnly ? pkg.upstreamExtraction().catch(() => null) : Promise.resolve(null),
     ]);
     this.inputs = inputs;
     this.targets = targets;
+    this.snapshots = snapshots;
+    this.upstream = upstream;
     this.doc = await this.w.app.loadDoc(this.w.app.jats()).catch(() => undefined);
     if (!this.profiles.length) this.profiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
   }
@@ -288,8 +320,31 @@ export class CurationStep implements Step {
     const sources = [this.w.app.jats()].filter(Boolean);
     const isT = this.kind === "targets";
     const view = this.state.curationView;
+    const snapBusy = this.w.running.has("snapshot");
+    const exportBusy = this.w.running.has("export-ext");
+    const applyBusy = this.w.running.has("apply-snapshot");
+    const banner = isT && !this.w.extractionOnly ? upstreamBannerState(this.upstream) : null;
+    const upstreamHtml = banner
+      ? `<div class="upstream-banner" role="status">
+          <span>Paper extraction snapshot <b>#${banner.number}</b> is available (${banner.targetCount} target${banner.targetCount === 1 ? "" : "s"}, <code>${esc(banner.shaShort)}</code>${banner.hasPersonEdits ? ", includes person edits" : ""}${banner.hasApplied ? `; currently on #${banner.appliedNumber}` : ""}).</span>
+          <span class="spacer"></span>
+          <button type="button" id="rp-apply-snapshot" class="primary"${applyBusy ? ` disabled aria-busy="true"` : ""}>${applyBusy ? "Applying…" : `Apply snapshot #${banner.number}`}</button>
+        </div>`
+      : "";
+    const snapBarHtml = isT && this.w.extractionOnly
+      ? `<div class="snapshot-bar">
+          <button type="button" id="rp-take-snapshot" class="primary"${snapBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`}>${snapBusy ? "Saving…" : "Take snapshot"}</button>
+          <button type="button" id="rp-export-extraction"${exportBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`}>${exportBusy ? "Exporting…" : "Export Extraction ZIP"}</button>
+          <span class="small muted">${this.snapshots.length ? `${this.snapshots.length} snapshot${this.snapshots.length === 1 ? "" : "s"} saved (latest #${this.snapshots[this.snapshots.length - 1].number})` : "No snapshots yet"}</span>
+          <span class="small warn-inline" id="rp-snap-notice" role="alert"${this.snapNotice ? "" : " hidden"}>${esc(this.snapNotice)}</span>
+          ${this.snapshots.length ? `<details class="snapshot-list"><summary>Snapshots</summary><ul>${[...this.snapshots].reverse().map((s) =>
+            `<li><b>#${s.number}</b> · ${s.target_count} target${s.target_count === 1 ? "" : "s"} · <code>${esc(s.sha256.replace(/^sha256:/, "").slice(0, 8))}</code> · ${s.has_person_edits ? "edited" : "AI only"} · ${esc(when(s.taken_at))}</li>`).join("")}</ul></details>` : ""}
+        </div>`
+      : "";
     body.innerHTML = `
     <div class="card ${view === "reader" ? "cur-reader" : ""}">
+      ${upstreamHtml}
+      ${snapBarHtml}
       <div class="card-head"><h3>${isT ? "Reproduction targets" : "Analysis plan"}</h3><span class="muted" ${isT ? `title="Every extracted target is checked unless you untick it. Untick a target, or leave out a whole LLM run, to check a subset; give a reason if you can. The report states the scope by its headline and lists every target left out under “What was not checked”."` : ""}>${enabled} in use</span>
         <div class="seg" id="rp-view"><button data-view="reader" class="${view === "reader" ? "on" : ""}" title="The paper, with each ${NOUN[this.kind]} next to its passage">Reader</button><button data-view="table" class="${view === "table" ? "on" : ""}" title="All fields, grouped by LLM run">Table</button></div>
         ${view === "reader" ? `<div class="seg" id="rp-text" role="group" aria-label="How much of the paper to show">${([["full", "Full text", "The whole paper"], ["focused", "Focused", `Only the passages ${NOUN[this.kind]}s refer to, with a sentence of context on each side, under their headings`]] as const).map(([k, label, hint]) => `<button data-text="${k}" class="${this.state.readerText === k ? "on" : ""}" aria-pressed="${this.state.readerText === k}" title="${hint}">${label}</button>`).join("")}</div>` : ""}
@@ -313,6 +368,59 @@ export class CurationStep implements Step {
     });
     body.querySelector("#rp-add")!.addEventListener("click", () => this.addDialog());
     body.querySelector("#rp-llm")!.addEventListener("click", () => this.generateDialog());
+    body.querySelector("#rp-take-snapshot")?.addEventListener("click", () => {
+      if (this.w.running.has("snapshot")) return;
+      if (!enabled) {
+        this.snapNotice = "Add or extract at least one target before taking a snapshot.";
+        const el = body.querySelector<HTMLElement>("#rp-snap-notice");
+        if (el) { el.textContent = this.snapNotice; el.hidden = false; }
+        return;
+      }
+      this.snapNotice = "";
+      void this.w.busy("snapshot", "Saving extraction snapshot", async () => {
+        const snap = await pkg.takeSnapshot(false);
+        this.w.setStatus(`Saved extraction snapshot #${snap.number} (${snap.targets.length} targets).`);
+      });
+    });
+    body.querySelector("#rp-export-extraction")?.addEventListener("click", () => {
+      if (this.w.running.has("export-ext")) return;
+      if (!enabled) {
+        this.snapNotice = "Add or extract at least one target before exporting an Extraction ZIP.";
+        const el = body.querySelector<HTMLElement>("#rp-snap-notice");
+        if (el) { el.textContent = this.snapNotice; el.hidden = false; }
+        return;
+      }
+      this.snapNotice = "";
+      void this.w.busy("export-ext", "Exporting Extraction ZIP", async () => {
+        await pkg.freezeTargets();
+        const info = await pkg.exportExtractionArchive(false);
+        this.w.setStatus(`Exported Extraction ZIP: ${info.path}`);
+      });
+    });
+    body.querySelector("#rp-apply-snapshot")?.addEventListener("click", async () => {
+      if (!banner || this.w.running.has("apply-snapshot")) return;
+      const askOverwrite = () => confirmDialog(
+        `Apply snapshot #${banner.number}`,
+        `<p>This workflow already has targets or prior curation decisions. Applying paper extraction snapshot <b>#${banner.number}</b> (${banner.targetCount} target${banner.targetCount === 1 ? "" : "s"}) will replace local targets and may require re-freezing targets or re-running the workflow.</p>`,
+        "Replace targets",
+        true,
+      );
+      const hasLocal = this.allRows().length > 0 || !!this.upstream?.applied;
+      if (hasLocal && !(await askOverwrite())) return;
+      await this.w.busy("apply-snapshot", `Applying snapshot #${banner.number}`, async () => {
+        try {
+          await pkg.applySnapshot({ source_package: banner.sourcePackage, number: banner.number, overwrite: hasLocal });
+        } catch (err) {
+          if (!hasLocal && err instanceof ApiError && err.code === "targets_exist") {
+            if (!(await askOverwrite())) return;
+            await pkg.applySnapshot({ source_package: banner.sourcePackage, number: banner.number, overwrite: true });
+          } else {
+            throw err;
+          }
+        }
+        this.w.setStatus(`Applied paper extraction snapshot #${banner.number}.`);
+      });
+    });
     const same = body.querySelector<HTMLDetailsElement>(".same-results:not(.main-claims)");
     same?.addEventListener("toggle", () => (this.sameOpen = same.open));
     same?.addEventListener("click", (e) => {

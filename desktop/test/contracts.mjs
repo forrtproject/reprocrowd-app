@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 import { parse } from 'smol-toml';
 
 async function load(file) {
-  const bundled = await build({ entryPoints: [file], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'esm', platform: 'node' });
+  const bundled = await build({ entryPoints: [file], bundle: true, write: false, loader: { '.toml': 'text', '.gif': 'empty' }, format: 'esm', platform: 'node' });
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
 globalThis.window = { reprocrowd: {} };
@@ -1244,4 +1244,103 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(custom, /<span class="badge ">Custom<\/span>/);
   assert.doesNotMatch(custom, /auto-restore-baseline/);
   console.log('Provenance UI rendering and restore gating passed.');
+}
+{
+  // Shared extraction stage helpers, grouping, view routing, automation mode, and upstream banner.
+  const { groupLibraryEntries } = await load('src/renderer/library-list.ts');
+  const paperPath = '/tmp/papers/example';
+  const grouped = groupLibraryEntries([
+    { id: 'ext', path: `${paperPath}/extraction`, paper_path: paperPath, track: null, missing: false },
+    { id: 'orig', path: `${paperPath}/original_code`, paper_path: paperPath, track: 'original_code', missing: false },
+    { id: 'rec', path: `${paperPath}/recreation`, paper_path: paperPath, track: 'recreation', missing: false },
+    { id: 'solo', path: '/tmp/solo', track: 'recreation', missing: false },
+  ]);
+  assert.equal(grouped.size, 2);
+  assert.deepEqual(grouped.get(paperPath).map((e) => e.id), ['ext', 'orig', 'rec']);
+  assert.deepEqual(grouped.get('solo').map((e) => e.id), ['solo']);
+
+  const { shortSha, extractionBadge, extractionSnapshotGate, extractionSectionHtml } = await load('src/renderer/paper-home.ts');
+  assert.equal(shortSha('sha256:abcdef0123456789'), 'abcdef01');
+  assert.equal(shortSha(null), '');
+  const baseExt = {
+    package_id: 'ext',
+    path: `${paperPath}/extraction`,
+    status: 'not_started',
+    detail: '',
+    target_count: 0,
+    bundle_count: 0,
+    same_result_groups: 0,
+    main_claims_count: 0,
+    latest_snapshot: null,
+    latest_snapshot_sha256: null,
+    has_unsnapshotted_changes: false,
+  };
+  assert.deepEqual(extractionBadge({ ...baseExt, status: 'paused' }), { label: 'needs you', cls: 'warn-badge' });
+  assert.deepEqual(extractionBadge({ ...baseExt, status: 'completed' }), { label: 'completed', cls: 'ok-badge' });
+  assert.equal(extractionSnapshotGate(baseExt).allowed, false);
+  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'running', target_count: 3 }).allowed, false);
+  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3, latest_snapshot: 1, has_unsnapshotted_changes: false }).allowed, false);
+  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3, latest_snapshot: 1, has_unsnapshotted_changes: true }).allowed, true);
+  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3 }).allowed, true);
+
+  const v1Html = extractionSectionHtml({ path: paperPath, extraction: null });
+  assert.match(v1Html, /predates the shared extraction stage/);
+  const v2Gated = extractionSectionHtml({ path: paperPath, extraction: baseExt });
+  assert.match(v2Gated, /id="ext-snapshot" aria-disabled="true"/);
+  assert.doesNotMatch(v2Gated, /id="ext-snapshot" disabled/);
+  const v2Running = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'running', stage: 'passages' } });
+  assert.match(v2Running, /class="spinner"/);
+  assert.match(v2Running, /id="ext-cancel"/);
+  const v2Snap = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'completed', target_count: 4, latest_snapshot: 2, latest_snapshot_sha256: 'sha256:1234567890abcdef', has_unsnapshotted_changes: true } });
+  assert.match(v2Snap, /Snapshot #2 · <code>12345678<\/code>/);
+  assert.match(v2Snap, /Unsnapshotted changes since snapshot #2/);
+
+  const { isExtractionView } = await load('src/renderer/repro/wizard.ts');
+  assert.equal(isExtractionView(null, new URLSearchParams('paper=/p&pkg=ext&stage=extraction')), true);
+  assert.equal(isExtractionView(null, new URLSearchParams('paper=/p&pkg=ext')), true);
+  assert.equal(isExtractionView('original_code', new URLSearchParams('paper=/p&pkg=orig&stage=extraction')), true);
+  assert.equal(isExtractionView('recreation', new URLSearchParams('paper=/p&pkg=rec')), false);
+  assert.equal(isExtractionView(null, new URLSearchParams('pkg=standalone')), false);
+
+  const { upstreamBannerState } = await load('src/renderer/repro/curation.ts');
+  assert.equal(upstreamBannerState(null), null);
+  assert.equal(upstreamBannerState({ newer_available: false, paper_extraction_package: 'ext', latest_snapshot: null, applied: null }), null);
+  assert.deepEqual(
+    upstreamBannerState({
+      newer_available: true,
+      paper_extraction_package: 'ext',
+      applied: { snapshot_number: 1 },
+      latest_snapshot: { number: 2, target_count: 7, sha256: 'sha256:deadbeef11223344', has_person_edits: true },
+    }),
+    { sourcePackage: 'ext', number: 2, targetCount: 7, shaShort: 'deadbeef', hasApplied: true, appliedNumber: 1, hasPersonEdits: true },
+  );
+
+  const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
+  const extPanel = new AutomationPanel({ extractionOnly: true, originalCode: false, app: { state: {}, jats: () => 'ex1' } });
+  assert.equal(extPanel.request('start', true).mode, 'extraction');
+  assert.equal(extPanel.request('start', true).allow_execution, false);
+  assert.equal('max_revisions' in extPanel.request('start', true), false);
+  assert.equal('actions_recipe' in extPanel.request('start', true), false);
+  const extHtml = extPanel.html();
+  assert.match(extHtml, /Automated extraction/);
+  assert.doesNotMatch(extHtml, /auto-revisions|auto-template|auto-step-settings|auto-figures/);
+
+  const { trackBadge } = await load('src/renderer/util.ts');
+  assert.doesNotMatch(trackBadge(null), /extraction/);
+  assert.match(trackBadge(null), /no track/);
+
+  const calls = [];
+  window.reprocrowd.call = async (method, args) => {
+    calls.push([method, ...args]);
+    return { ok: { data: { number: 1, targets: [] } } };
+  };
+  const { pkg } = await load('src/renderer/api.ts');
+  await pkg.takeSnapshot(true);
+  await pkg.exportExtractionArchive(false);
+  delete window.reprocrowd.call;
+  assert.deepEqual(calls, [
+    ['pkg', 'POST', '/extraction/snapshots', {}, { force: true }],
+    ['pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
+  ]);
+  console.log('Extraction stage desktop contracts passed.');
 }

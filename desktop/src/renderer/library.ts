@@ -2,7 +2,7 @@
 // opened from disk. Opening one switches the window to its numbered workflow (package.ts).
 import { ApiError, host, isBackendDown, JATS_ONLY, JatsAvailability, LibraryEntry, PilotRecord, UpdateInfo, Work, ZenodoRecord } from "./api";
 import { backendProblem } from "./backend";
-import { DateField, filterLib, LibFilter, LibSort, LIB_SORT_LABEL, LIB_SORTS, reportOutdated, sortLib, STAGE_ICON, STAGE_LABEL, STAGES, stageOf } from "./library-list";
+import { DateField, filterLib, groupLibraryEntries, libraryGroupKey, LibFilter, LibSort, LIB_SORT_LABEL, LIB_SORTS, reportOutdated, sortLib, STAGE_ICON, STAGE_LABEL, STAGES, stageOf } from "./library-list";
 import { brandHtml } from "./brand";
 import { llmButton } from "./llm";
 import { withProgress } from "./progress";
@@ -297,7 +297,7 @@ function card(p: LibraryEntry, members: LibraryEntry[]) {
   if (p.paper_path) {
     const doi = p.identifiers?.doi ?? (p.identifier?.scheme === "doi" ? p.identifier.value : "");
     const title = p.title || p.paper_path.split(/[\\/]/).pop();
-    const available = members.find((entry) => !entry.missing);
+    const available = members.find((entry) => !entry.missing && entry.track !== null) ?? members.find((entry) => !entry.missing);
     return `<article class="card pkg-card ${available ? "" : "missing"}" data-id="${esc(p.id)}">
       <h3 class="pkg-title">${esc(title)}</h3>
       ${doi ? `<p class="small"><a href="#" data-doi="${esc(doi)}">doi:${esc(doi)}</a></p>` : ""}
@@ -377,18 +377,17 @@ async function render() {
 
 function renderCards(wrap: HTMLElement, all: LibraryEntry[], deposits: Map<string, ZenodoDeposit[]>) {
   const prefs = libPrefs();
-  // Filter and sort on either workspace, then show each explicitly linked paper once.
-  const key = (p: LibraryEntry) => p.paper_path || p.id;
-  const groups = new Map<string, LibraryEntry[]>();
-  for (const p of all) groups.set(key(p), [...(groups.get(key(p)) ?? []), p]);
+  // Filter and sort across linked workspaces (including extraction/), then show each paper once.
+  const groups = groupLibraryEntries(all);
   const seen = new Set<string>();
   const list = sortLib(filterLib(all, prefs), prefs.sort).filter((p) => {
-    if (seen.has(key(p))) return false;
-    seen.add(key(p));
+    const k = libraryGroupKey(p);
+    if (seen.has(k)) return false;
+    seen.add(k);
     return true;
   });
   const total = groups.size;
-  const members = (p: LibraryEntry) => groups.get(key(p))!;
+  const members = (p: LibraryEntry) => groups.get(libraryGroupKey(p))!;
   const open = (id: string) => {
     const folder = all.find((p) => p.id === id)?.paper_path;
     if (folder) openPaper(folder);
