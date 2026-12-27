@@ -507,7 +507,7 @@ export class ReportStep implements Step {
         <select name="audience">
           <option value="readers">Readers — what the checks mean for the main claims</option>
           <option value="authors">Authors — whether anything needs clarification or correction</option>
-          <option value="reviewers">Reviewers — what the evidence verifies and where gaps remain</option>
+          <option value="reviewers">Reviewers — how much weight to give the results of the check</option>
         </select>
       </label>` : ""}
       <label>Additional instructions (optional) <textarea name="instructions" rows="3" placeholder="${esc(opts.placeholder)}"></textarea></label>

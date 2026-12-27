@@ -69,6 +69,8 @@ def test_interpretation_audiences_share_evidence_and_save_preview(client, pkg, m
         assert preview.exit_code == 0, preview.exception
         text = prompts[audience] = json.loads(preview.output)["prompt"]
         assert f"## For {audience} " in text and text.count("## For ") == 1
+        assert "Never ask people to inspect files" in text
+        assert ("Do not give the reviewer a checklist" in text) == (audience == "reviewers")
         assert text.count(instructions) == 1 and "$audience" not in text
         assert "cmp=match" in text and "cmp=missing" in text
         assert "For evidence.source choose only from comparison, evidence, paper, run_log, script." in text
@@ -82,6 +84,28 @@ def test_interpretation_audiences_share_evidence_and_save_preview(client, pkg, m
     assert len({s.split("## Reason from the evidence")[1] for s in prompts.values()}) == 1
     default = client.post(p + "/interpretation:preview", json={"instructions": instructions}).json()
     assert default["prompt"] == prompts["readers"]
+
+
+def test_reviewers_get_recorded_checks_without_raw_rows(client, pkg, tmp_path):
+    """The assessment can use a check logged during the run even though it sees only the input listing."""
+    root = package_with_targets(client, pkg)
+    p = f"/v1/packages/{pkg}"
+    data = tmp_path / "recall.csv"
+    data.write_text("name,schedule,week\nprivate-name,spaced,10\nsecond-name,together,9\n")
+    assert client.post(p + "/inputs", json={"path": str(data)}).is_success
+    check = """import csv
+with open("inputs/recall.csv") as f:
+    rows = list(csv.DictReader(f))
+for group in ("spaced", "together"):
+    count = sum(row["schedule"] == group and bool(row["week"]) for row in rows)
+    print(f"{group} scores available: {count}")
+"""
+    (root / "Snakefile").write_text(snakefile(check + SCRIPT))
+    assert wait(client, pkg, client.post(p + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(p + "/report", json={}).status_code == 201
+    text = client.post(p + "/interpretation:preview", json={"audience": "reviewers"}).json()["prompt"]
+    assert "spaced scores available: 1" in text and "together scores available: 1" in text
+    assert "private-name" not in text and "second-name" not in text
 
 
 def test_interpretation_rejects_invalid_or_conflicting_audience(client, pkg):

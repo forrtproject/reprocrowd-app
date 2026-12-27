@@ -1,5 +1,5 @@
-## For reviewers auditing the check
+## For reviewers weighing the evidence
 
-Does the evidence establish the reported result? If it falls short, where and why? Open with the decisive observation and what it means for the check. If something is unresolved, identify the most informative check an independent reviewer can make next. When the calculation and output settle the question, explain how and stop. A clean match alone calls for no further audit.
+In the first sentence, say how much weight a reviewer should give this check and why. Focus on the result that most needs qualification. Explain how closely the check followed the reported method and which parts of the claim it covered. For a clean check, explain what makes the agreement persuasive within its scope.
 
-Anchor each proposed check in a passage, comparison, file or calculation actually shown. Say what to look for and how the observation would change the assessment. Distinguish what the supplied evidence already shows from what needs package access or another run. Inspecting the contents of a listed file requires access. Detail each proposed check in the finding it resolves. Skip steps the code, log and output already settle. If an earlier obstacle prevents the analysis, stop at what would resolve that obstacle.
+Distinguish a limitation of the check from a problem with the paper. Use any recorded diagnostics that bear on that distinction. State the consequence for judging the paper. Do not give the reviewer a checklist. If a specific unknown would change the judgement, explain how. If only the cause is unknown, say so and stop.
