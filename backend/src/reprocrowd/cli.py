@@ -1386,7 +1386,7 @@ def automation_discard(pkg: str):
 
 # ---------- papers: both tracks of one paper ----------
 
-paper_app = typer.Typer(help="A reproduction folder holds one paper's Track A (original code) and Track B (recreation) packages side by side, linked by its "
+paper_app = typer.Typer(help="A reproduction folder links a paper extraction package and both tracks through "
                              "paper.json. Add the paper and inputs to both at once, and run both tracks (and the opt-in descriptive check) in one "
                              "command, also over many papers. Each package stays an ordinary package: every other rc command works on it by id.",
                         no_args_is_help=True)
@@ -1398,15 +1398,22 @@ def _paper(path: str) -> dict:
     return call("GET", "/papers", params={"path": abspath(path)})
 
 
-def _paper_ids(path: str, tracks: tuple[str, ...] = ("original_code", "recreation")) -> dict[str, str]:
-    """The registered packages of these tracks; a missing one is named on stderr, and none at all is an error."""
-    packages = _paper(path)["packages"]
+def _paper_text_ids(path: str) -> dict[str, str]:
+    """Source first, then registered tracks. Version 1 uses the first track as its source."""
+    tracks = PAPER_TRACKS
+    paper = _paper(path)
+    packages = paper["packages"]
     for track in tracks:
         if not packages.get(track):
             typer.echo(f"{abspath(path)}: no registered {track} package; skipped", err=True)
     ids = {t: packages[t]["id"] for t in tracks if packages.get(t)}
     if not ids:
         raise typer.Exit(1)
+    if paper.get("extraction_folder"):
+        if not paper.get("extraction"):
+            typer.echo(f"{abspath(path)}: no registered extraction package", err=True)
+            raise typer.Exit(1)
+        return {"extraction": paper["extraction"]["package_id"], **ids}
     return ids
 
 
@@ -1422,14 +1429,14 @@ def paper_select(path: str, check: list[str] = typer.Option(..., "--check", help
 @paper_app.command("create")
 def paper_create(path: str, id: Optional[str] = typer.Option(None, "--id", help="DOI, OpenAlex W…, pmid:…, pmcid:…"),
                  check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP),
-                 fetch: bool = typer.Option(False, help="query OpenAlex now (for both packages)")):
-    """Create PATH/paper.json with a Track A package in PATH/original_code and a Track B package in PATH/recreation."""
+                 fetch: bool = typer.Option(False, help="query OpenAlex now (for all three packages)")):
+    """Create PATH/paper.json and the extraction, original_code and recreation packages."""
     out(call("POST", "/papers", {"path": abspath(path), "identifier": id, "fetch_metadata": fetch, "checks": check or None}))
 
 
 @paper_app.command("show")
 def paper_show(path: str):
-    """Both packages, and per track whether its recorded result (comparison.json, verdict.json) is current and where it is."""
+    """Paper extraction status and per track whether its recorded result (comparison.json, verdict.json) is current and where it is."""
     out(_paper(path))
 
 
@@ -1485,14 +1492,50 @@ def paper_index_cmd(
     out(call("GET", "/papers/index", params=params, timeout=None))
 
 
+@paper_app.command("extract")
+def paper_extract(path: str, extraction: Optional[str] = typer.Option(None, help="the parsed text to read, when there are several"),
+                   targets_recipe: Optional[str] = typer.Option(None, help="the recipe that extracts the targets"),
+                   select_passages: bool = typer.Option(True, help="ask a model first which passages to read"),
+                   link_same_results: bool = typer.Option(True, help="link the numbers that report the same result"),
+                   find_main_claims: bool = typer.Option(True, help="find the paper's main claims"),
+                   profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                   model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Extract what is missing. Run it again to go on after a stop: finished parts are kept."""
+    out(call("POST", "/papers/extraction", {
+        "extraction": extraction, "targets_recipe": targets_recipe, "select_passages": select_passages, "link_same_results": link_same_results,
+        "find_main_claims": find_main_claims, "llm_profile": profile, "llm_model": model}, params={"path": abspath(path)}, timeout=LLM_TIMEOUT))
+
+
+paper_extraction_cli = typer.Typer(help="Inspect, cancel or snapshot the paper's extraction.", no_args_is_help=True)
+paper_app.add_typer(paper_extraction_cli, name="extraction")
+
+
+@paper_extraction_cli.command("show")
+def paper_extraction_show(path: str):
+    """Show the current paper extraction without calling a model."""
+    out(call("GET", "/papers/extraction", params={"path": abspath(path)}))
+
+
+@paper_extraction_cli.command("cancel")
+def paper_extraction_cancel(path: str):
+    """Stop the current extraction and keep completed parts."""
+    out(call("POST", "/papers/extraction:cancel", params={"path": abspath(path)}))
+
+
+@paper_extraction_cli.command("snapshot")
+def paper_extraction_snapshot(path: str, force: bool = typer.Option(False, "--force", help="Save a new snapshot even if unchanged.")):
+    """Save a numbered snapshot of the current paper extraction."""
+    out(call("POST", "/papers/extraction/snapshots", params={"path": abspath(path), "force": force}))
+
+
 @paper_app.command("fulltext")
-def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool = typer.Option(True, help="parse it into an extraction in both"),
+def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool = typer.Option(True, help="parse once and copy the document to both tracks"),
                    convert: Optional[str] = typer.Option(None, help="a PDF: convert it first with this converter (grobid or docling; rc converters)")):
-    """Add the paper's full text to both packages as the article, and parse it there (a PDF only with --convert)."""
+    """Add the article, parse it once (PDF requires --convert) and return the copies by track."""
     done: dict[str, dict] = {}
     copied_names: list[str] | None = None
     final_is_pdf = False
-    for idx, (track, pid) in enumerate(_paper_ids(path).items()):
+    for idx, (track, pid) in enumerate(_paper_text_ids(path).items()):
         if idx == 0 or copied_names is None:
             r = call("POST", f"/packages/{pid}/fulltexts", {"path": abspath(file), "name": name, "document_role": "article"})
             copied_names = [r["name"]]
@@ -1519,6 +1562,7 @@ def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool
             elif parse and final_is_pdf:
                 entry["extraction"] = None
                 typer.echo(f"{pid}: a PDF is parsed after conversion (--convert grobid|docling)", err=True)
+    done.pop("extraction", None)
     out(done)
 
 

@@ -1,4 +1,4 @@
-"""paper.json: the folder that holds one paper's packages, one per track."""
+"""paper.json: the folder that links a paper’s extraction and track packages."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -17,14 +17,21 @@ class PaperFile(BaseModel):
 
     model_config = {"extra": "forbid"}
 
-    schema_version: Literal["1"] = "1"
+    schema_version: Literal["2"] = "2"
     identifier: Identifier | None = None
     created_at: datetime
     packages: dict[Literal["recreation", "original_code"], str] = Field(description="track → the sub-folder (one path component) that "
                                                                                     "holds its package", min_length=1)
+    extraction: str | None = Field(default=None, description="sub-folder (one path component) holding the paper's extraction package; null in version 1 folders")
 
     def folder(self, root: Path, track: str) -> Path | None:
-        name = self.packages.get(track)  # type: ignore[call-overload]
+        return self._folder(root, self.packages.get(track))  # type: ignore[call-overload]
+
+    def extraction_folder(self, root: Path) -> Path | None:
+        return self._folder(root, self.extraction)
+
+    @staticmethod
+    def _folder(root: Path, name: str | None) -> Path | None:
         if not name or name == "." or "/" in name or "\\" in name or unsafe_parts([name]):
             return None
         return root / name

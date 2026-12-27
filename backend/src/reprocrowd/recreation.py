@@ -213,7 +213,8 @@ def _paper_siblings(root: Path) -> list[Path]:
     paper = papers.read(root.parent)
     if paper is None:
         return []
-    folders = (paper.folder(root.parent, track) for track in paper.packages)
+    folders = [paper.folder(root.parent, track) for track in paper.packages]
+    folders.append(paper.extraction_folder(root.parent))
     return [f.resolve() for f in folders if f is not None and f.is_dir() and f.resolve() != root]
 
 

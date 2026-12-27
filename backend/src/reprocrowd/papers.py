@@ -1,6 +1,7 @@
 """A reproduction folder: one paper's Track A (original code) and Track B (recreation) packages, side by side.
 
     <paper>/paper.json        which sub-folder holds which track (this module's PaperFile)
+    <paper>/extraction/       the trackless paper extraction package (version 2)
     <paper>/original_code/    an ordinary Track A package
     <paper>/recreation/       an ordinary Track B package
 
@@ -77,7 +78,24 @@ class CheckResult(BaseModel):
     evidence: str | None = None
 
 
+class ExtractionStatus(BaseModel):
+    package_id: str
+    path: str
+    status: Literal["not_started", "running", "completed", "failed", "paused", "cancelled", "interrupted"]
+    stage: str | None = None
+    detail: str = ""
+    target_count: int = 0
+    bundle_count: int = 0
+    same_result_groups: int = 0
+    main_claims_count: int = 0
+    latest_snapshot: int | None = None
+    latest_snapshot_sha256: str | None = None
+    has_unsnapshotted_changes: bool = False
+
+
 class PaperSummary(BaseModel):
+    extraction_folder: str | None = None
+    extraction: ExtractionStatus | None = None
     title: str | None = None
     scripts: int = 0
     data_files: int = 0
@@ -93,10 +111,13 @@ class PaperSummary(BaseModel):
 def read(root: Path) -> PaperFile | None:
     """The paper.json of a folder, or None if there is none or it can't be read."""
     try:
-        path = (root / FILE).resolve()
-        if not settings().path_allowed(path) or not path.is_file():
+        root = root.resolve()
+        path = root / FILE
+        if not settings().path_allowed(path) or versions.regular_stat(root, path) is None:
             return None
-        return PaperFile.model_validate_json(path.read_bytes())
+        paper = versions.read("paper", json.loads(path.read_bytes()))
+        assert isinstance(paper, PaperFile)
+        return paper
     except (OSError, ValueError):
         return None
 
@@ -108,16 +129,42 @@ def _registered(root: Path, by_root: dict[Path, Package] | None = None) -> Packa
     return next((p for p in Registry().list() if p.root.resolve() == resolved), None)
 
 
-def _track_package(paper: PaperFile, paper_root: Path, track: str, by_root: dict[Path, Package] | None = None) -> Package | None:
-    """The registered package the paper lists for this track, if it is one of that track."""
-    folder = paper.folder(paper_root, track)
-    if folder is None or folder.resolve() != folder or not (folder / MANIFEST).is_file():
+def _listed_package(paper: PaperFile, paper_root: Path, track: str | None, by_root: dict[Path, Package] | None = None) -> Package | None:
+    """Match the listed folder and manifest track, including a trackless extraction."""
+    folder = paper.folder(paper_root, track) if track else paper.extraction_folder(paper_root)
+    if folder is None or folder.resolve() != folder or versions.regular_stat(folder, folder / MANIFEST) is None:
         return None
     pkg = _registered(folder, by_root)
     try:
         return pkg if pkg is not None and pkg.load().reprocrowd.track == track else None
     except (ApiError, OSError, ValueError):
         return None
+
+
+def extraction_package(root: Path, by_root: dict[Path, Package] | None = None) -> Package | None:
+    """The registered trackless package explicitly listed in paper.json."""
+    root = root.expanduser().resolve()
+    paper = read(root)
+    return _listed_package(paper, root, None, by_root) if paper else None
+
+
+def require_extraction(root: Path) -> Package:
+    """Resolve a paper operation with the same path and version errors as the overview."""
+    root = root.expanduser().resolve()
+    pkg = _listed_package(_load(root), root, None)
+    if pkg is None:
+        raise not_found("paper extraction package", str(root))
+    return pkg
+
+
+def extraction_for(pkg: Package) -> Package | None:
+    """Resolve the extraction only for a track listed under its own name."""
+    track = pkg.load().reprocrowd.track
+    root = pkg.root.resolve()
+    paper = read(root.parent)
+    if not track or not paper or paper.folder(root.parent, track) != root:
+        return None
+    return _listed_package(paper, root.parent, None)
 
 
 def _edited(pkg: Package, m) -> str | None:
@@ -191,7 +238,7 @@ def _sibling(pkg: Package) -> Package | None:
     folder = paper.folder(paper_root, track) if paper is not None else None
     if paper is None or folder is None or folder.resolve() != pkg_root:
         return None
-    return _track_package(paper, paper_root, OTHER[track])
+    return _listed_package(paper, paper_root, OTHER[track])
 
 
 def sibling_package(pkg: Package) -> Package | None:
@@ -439,8 +486,8 @@ def update_other(pkg: Package) -> None:
 
 def linked_root(pkg: Package, track: Track | None) -> str | None:
     root = pkg.root.resolve()
-    paper = read(root.parent) if track and settings().path_allowed(root.parent / FILE) else None
-    if paper and paper.folder(root.parent, track) == root:
+    paper = read(root.parent)
+    if paper and (paper.folder(root.parent, track) if track else paper.extraction_folder(root.parent)) == root:
         return str(root.parent)
     return None
 
@@ -562,11 +609,18 @@ def _copy_verified_atomic(src_path: Path, dest_dir: Path, dest_path: Path, expec
 
 def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = None,
                       copy_extractions: bool = True) -> tuple[list, list]:
-    """Copy already-checked/converted fulltexts and parsed extractions from this paper's other track so Docling/GROBID
-    conversion, JATS download, and document parsing run once per paper instead of twice."""
-    src_pkg = _sibling(dst_pkg)
+    """Prefer the paper's converted texts. Fall back to the other track for older or empty papers."""
+    src_pkg = extraction_for(dst_pkg)
+    if src_pkg is None or not src_pkg.load().by_kind("fulltext"):
+        src_pkg = _sibling(dst_pkg)
     if src_pkg is None:
         raise not_found("sibling", dst_pkg.id)
+    return copy_text_from(src_pkg, dst_pkg, fulltext_names=fulltext_names, copy_extractions=copy_extractions)
+
+
+def copy_text_from(src_pkg: Package, dst_pkg: Package, *, fulltext_names: list[str] | None = None,
+                   copy_extractions: bool = True) -> tuple[list, list]:
+    """Copy verified full texts and parses in canonical package lock order."""
     texts, docs = copy_verified_text(src_pkg, dst_pkg, fulltext_names=fulltext_names, copy_extractions=copy_extractions)
     return list(texts.values()), docs
 
@@ -577,9 +631,11 @@ def copy_verified_text(src_pkg: Package, dst_pkg: Package, *, fulltext_names: li
     from .schemas.document import Document
     from .schemas.manifest import ConvertedOrigin, ExtractionMeta, unsafe_parts
 
-    versions.ensure_writable(dst_pkg.root)
     first, second = sorted((src_pkg, dst_pkg), key=lambda p: str(p.root.resolve()))
     with first.locked(), second.locked():
+        versions.ensure_readable(src_pkg.root)
+        versions.ensure_writable(dst_pkg.root)
+        jobs.ensure_idle(dst_pkg)
         src_m = src_pkg.load()
         src_fts = {r.name: r for r in src_m.by_kind("fulltext")}
         if fulltext_names is not None:
@@ -852,10 +908,38 @@ def _load(root: Path) -> PaperFile:
     paper = read(root)
     if paper is None:
         if (root / FILE).exists():
-            versions.ensure_paper_readable((root / FILE).resolve())
+            versions.ensure_paper_readable(root / FILE)
             raise conflict("paper_invalid", f"{root / FILE} can't be read; fix or remove it")
         raise not_found("paper", str(root / FILE))
     return paper
+
+
+def _extraction_status(pkg: Package) -> ExtractionStatus:
+    from . import extraction_stage
+
+    status = ExtractionStatus(package_id=pkg.id, path=str(pkg.root), status="not_started")
+    try:
+        with pkg.locked():
+            versions.ensure_readable(pkg.root)
+            result = extraction_stage.load(pkg)
+            status.target_count = len(result.targets)
+            status.bundle_count = len(result.bundles)
+            status.same_result_groups = len(result.same_results.linked)
+            status.main_claims_count = len(result.main_claims.claims)
+            if result.targets:
+                status.status = "completed"
+            progress = extraction_stage.progress(pkg)
+            if progress:
+                status.status, status.stage, status.detail = progress
+            latest = extraction_stage.latest_snapshot(pkg)
+            if latest:
+                status.latest_snapshot = latest.number
+                status.latest_snapshot_sha256 = latest.sha256
+            status.has_unsnapshotted_changes = extraction_stage.has_unsnapshotted_changes(pkg, result, latest)
+    except (ApiError, OSError, ValueError) as e:
+        status.status = "failed"
+        status.detail = str(e)
+    return status
 
 
 def summary(root: Path) -> PaperSummary:
@@ -898,7 +982,7 @@ def summary(root: Path) -> PaperSummary:
             for kind in kinds:
                 checks[kind] = CheckResult(status="blocked", detail=version.message)
             continue
-        if not pkg or not _track_package(paper, root, track, by_root):
+        if not pkg or not _listed_package(paper, root, track, by_root):
             packages[track] = None
             for kind in kinds:
                 checks[kind] = CheckResult(status="blocked", detail=f"No registered {track} package. Open its folder from the library.")
@@ -921,7 +1005,11 @@ def summary(root: Path) -> PaperSummary:
                     elif check.status != "skipped":
                         check = CheckResult(status="blocked", detail=version.message)
                 checks[kind] = check
-    return PaperSummary(path=str(root), folders=folders, title=title, identifier=paper.identifier, packages=packages, selected=selected, checks=checks,
+    folder = paper.extraction_folder(root)
+    source = _listed_package(paper, root, None, by_root)
+    return PaperSummary(extraction_folder=str(folder) if folder and folder.resolve() == folder else None,
+                        extraction=_extraction_status(source) if source else None,
+                        path=str(root), folders=folders, title=title, identifier=paper.identifier, packages=packages, selected=selected, checks=checks,
                         scripts=scripts, data_files=data_files)
 
 
@@ -941,10 +1029,7 @@ def select(root: Path, checks: list[BadgeKind]) -> PaperSummary:
 
 def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = False, *, checks: list[BadgeKind] | None = None,
            starts_over: str | None = None) -> PaperSummary:
-    """A new reproduction folder with paper.json and an empty, registered package per track (ids ``<slug of folder>-original-code``
-    and ``<slug of folder>-recreation``, the slug cut to 34 characters). Refused unless the folder is new or empty; if a
-    package or paper.json can't be made, what this call made is unregistered and removed again. A failed metadata fetch keeps
-    the paper (its error names the packages to fetch the metadata for)."""
+    """Register extraction and both tracks together. A failed metadata fetch leaves them available for retry."""
     root = root.expanduser().resolve()
     if not settings().path_allowed(root):
         raise ApiError(403, "path_not_allowed", f"{root} is outside the configured allowed_roots")
@@ -963,21 +1048,22 @@ def create(root: Path, identifier: Identifier | None, fetch_metadata: bool = Fal
         for p in ours:
             shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
 
-    with _create_lock:  # the check, both packages and paper.json; not the network calls below
+    with _create_lock:  # the check, all packages and paper.json; not the network calls below
         if (root / FILE).exists():
             raise conflict("paper_exists", f"{root} is already a reproduction folder")
         if root.exists() and (not root.is_dir() or any(root.iterdir())):
             raise conflict("folder_not_empty", f"{root} exists and is not empty")
         try:
-            for track in TRACKS:  # 34 + len("-original-code") = 48, the longest id slug() keeps
-                if (root / track).exists():
-                    raise conflict("folder_not_empty", f"{root / track} appeared while the reproduction folder was being made")
-                ours.append(root / track)
-                made.append(registry.create(root / track, identifier, track=track, starts_over=earlier, pid=f"{slug(root.name, 34)}-{track.replace('_', '-')}"))
+            for track in (*TRACKS, None):  # 34 + len("-original-code") = 48, the longest id slug() keeps
+                folder = root / (track or "extraction")
+                if os.path.lexists(folder):
+                    raise conflict("folder_not_empty", f"{folder} appeared while the reproduction folder was being made")
+                ours.append(folder)
+                made.append(registry.create(folder, identifier, track=track, starts_over=earlier, pid=f"{slug(root.name, 34)}-{folder.name.replace('_', '-')}"))
             ours.append(root / CHOICES)
             atomic_write(root / CHOICES, dump_json(chosen))
             ours.append(root / FILE)
-            atomic_write(root / FILE, dump_json(PaperFile(identifier=identifier, created_at=now(), packages={t: t for t in TRACKS})))
+            atomic_write(root / FILE, dump_json(PaperFile(identifier=identifier, created_at=now(), extraction="extraction", packages={t: t for t in TRACKS})))
         except BaseException:
             rollback()
             raise

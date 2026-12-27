@@ -136,7 +136,7 @@ class Workspace:
 
     def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False,
                      checks: list[BadgeKind] | None = None, starts_over: str | None = None) -> PaperSummary:
-        """A reproduction folder with a package for each track."""
+        """A reproduction folder with a trackless extraction package and a package for each track."""
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
@@ -173,14 +173,59 @@ class Workspace:
         with config.using(self.settings):
             return papers.select(Path(path), checks)
 
+    def _paper_source(self, path: PathLike) -> PackageHandle:
+        with config.using(self.settings):
+            return PackageHandle(self, papers.require_extraction(Path(path)))
+
+    def extract_paper(self, path: PathLike, *, extraction: str | None = None, targets_recipe: str | None = None,
+                      select_passages: bool = True, link_same_results: bool = True, find_main_claims: bool = True,
+                      profile: str | None = None, model: str | None = None,
+                      cancel: threading.Event | None = None) -> extraction_stage.ExtractionRun:
+        """Run or resume extraction in the paper's trackless package. Calls a model."""
+        return self._paper_source(path).extract(
+            extraction=extraction, targets_recipe=targets_recipe, select_passages=select_passages,
+            link_same_results=link_same_results, find_main_claims=find_main_claims, profile=profile, model=model, cancel=cancel)
+
+    def paper_extraction(self, path: PathLike) -> extraction_stage.PaperExtraction:
+        return self._paper_source(path).extraction()
+
+    def cancel_paper_extraction(self, path: PathLike) -> bool:
+        return self._paper_source(path).cancel_extraction()
+
+    def take_paper_snapshot(self, path: PathLike, *, force: bool = False) -> extraction_stage.ExtractionSnapshot:
+        return self._paper_source(path).take_snapshot(force=force)
+
     def add_paper_fulltext(self, path: PathLike, file: PathLike, *, parse: bool = True) -> dict[Track, Resource]:
-        """Register the article once per workspace and return the extractions (or unparsed full texts)."""
+        """Parse once in the paper package and return the verified copies by track (full texts if unparsed)."""
         paper = self.paper(path)
         with config.using(self.settings):
             file = inputs.paper_source(Path(paper.path), os.fspath(file))
             for record in paper.packages.values():
                 if record:
                     versions.ensure_writable(Path(record.path))
+            if not any(paper.packages.values()):
+                raise not_found("package", paper.path)
+            if paper.extraction_folder:
+                source = self._paper_source(path)
+                ft = source.add_fulltext(file, role="article")
+                parsed = parse and ft.format != "pdf"
+                if parsed:
+                    source.parse_fulltext(ft.name)
+                added = {}
+                for track, record in paper.packages.items():
+                    if record:
+                        dst = Registry().get(record.id)
+                        try:
+                            texts, docs = papers.copy_text_from(source._pkg, dst, fulltext_names=[ft.name], copy_extractions=parsed)
+                        except ApiError as e:
+                            done = {k: v.name for k, v in added.items()}
+                            raise ApiError(e.status, e.code, f"Could not copy {ft.name} to {dst.id}. {e.message}",
+                                           {"completed": done, "failed_track": track, "fulltext": ft.name, "cause": e.details}) from e
+                        package_provenance.record_person_change(dst, "inputs", "inputs_changed")
+                        added[track] = docs[-1] if parsed else texts[-1]
+                return added
+
+        # Version 1 has no shared package.
         added = {}
         check_cache: dict = {}
         parse_cache: dict = {}

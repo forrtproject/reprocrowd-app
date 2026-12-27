@@ -1,0 +1,6 @@
+{
+  "schema_version": "1",
+  "identifier": {"scheme": "doi", "value": "10.1371/journal.pbio.1002106"},
+  "created_at": "2026-01-01T00:00:00Z",
+  "packages": {"original_code": "original_code", "recreation": "recreation"}
+}
