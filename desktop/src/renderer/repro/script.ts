@@ -150,6 +150,7 @@ export class OriginalCodeStep implements Step {
   private installPending = false;
   private rPackageSpecs = { r: "", r_forge: "", r_github: "" };
   private assist = new JobFollower("original_code_assist");
+  private assistPending = false;
   private discoveryJobs = "";
   private discoveryError?: string;
   private profiles: AgentProfile[] = [];
@@ -576,23 +577,29 @@ export class OriginalCodeStep implements Step {
       return showPrompt("Prompt for the original-code assistant", () => preview(req), req.allow_install ? commandAccess : undefined);
     });
     $("#oc-agent-run", body).addEventListener("click", async () => {
-      const req = request();
-      let p: PromptPreview;
+      if (this.assistPending) return;
+      this.assistPending = true;
       try {
-        p = await preview(req);
-      } catch (e) {
-        return showError("Preparing the original-code assistant", e);
+        const req = request();
+        let p: PromptPreview;
+        try {
+          p = await preview(req);
+        } catch (e) {
+          return showError("Preparing the original-code assistant", e);
+        }
+        const access = req.allow_install ? commandAccess : RESTRICTION_LABELS[p.exec_restriction];
+        const ok = (await choose("Run the original-code assistant?", `
+          <div class="kv">
+            <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "no model")}</span>
+            <span>Command</span><code>${esc(commandLine(p.argv))}</code>
+            <span>Permissions</span><span>${esc(access)}</span>
+          </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
+        if (!ok) return;
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeAssistant))) return;
+        await this.w.busy("original-code", "Starting the original-code assistant", () => this.assist.start(req));
+      } finally {
+        this.assistPending = false;
       }
-      const access = req.allow_install ? commandAccess : RESTRICTION_LABELS[p.exec_restriction];
-      const ok = (await choose("Run the original-code assistant?", `
-        <div class="kv">
-          <span>Profile</span><span>${esc(p.profile)} · ${esc(p.model || "no model")}</span>
-          <span>Command</span><code>${esc(commandLine(p.argv))}</code>
-          <span>Permissions</span><span>${esc(access)}</span>
-        </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
-      if (!ok) return;
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeAssistant))) return;
-      await this.w.busy("original-code", "Starting the original-code assistant", () => this.assist.start(req));
     });
     $("#oc-agent-stop", body).addEventListener("click", () => this.w.busy("original-code", "Stopping the assistant", () => this.assist.cancel()));
   }
