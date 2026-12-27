@@ -36,8 +36,8 @@
   "description": "``paper.json`` in a reproduction folder.",
   "properties": {
     "schema_version": {
-      "const": "1",
-      "default": "1",
+      "const": "2",
+      "default": "2",
       "title": "Schema Version",
       "type": "string"
     },
@@ -71,6 +71,19 @@
       },
       "title": "Packages",
       "type": "object"
+    },
+    "extraction": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "sub-folder (one path component) holding the paper's extraction package; null in version 1 folders",
+      "title": "Extraction"
     }
   },
   "required": [

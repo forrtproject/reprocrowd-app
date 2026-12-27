@@ -139,9 +139,30 @@ def test_a_newer_job_record_is_newer_too(client, pkg):
     assert v["access"] == "newer" and [f["path"] for f in v["files"]] == ["jobs/job-x.json"]
 
 
+def test_v1_paper_keeps_both_tracks_writable(client, tmp_path):
+    from reprocrowd import Workspace, papers
+
+    root = tmp_path / "legacy"
+    ws = Workspace()
+    for track in papers.TRACKS:
+        ws.create_package(root / track, track=track)
+    raw = (VERSIONS / "paper-1.json").read_bytes()
+    (root / "paper.json").write_bytes(raw)
+    paper = papers.read(root)
+    assert paper.schema_version == "2" and paper.extraction_folder(root) is None
+    summary = papers.summary(root)
+    assert summary.extraction_folder is summary.extraction is None
+    assert papers.extraction_package(root) is None
+    added = ws.add_paper_fulltext(root, VERSIONS.parent / "scenario.jats.xml")
+    assert set(added) == set(papers.TRACKS)
+    assert all(versions.check(root / t).access == "writable" for t in papers.TRACKS)
+    assert (root / "paper.json").read_bytes() == raw
+    assert client.get("/v1/papers/extraction", params={"path": str(root)}).status_code == 404
+
+
 def test_a_newer_paper_json_says_to_update(client, tmp_path):
     assert client.post("/v1/papers", json={"path": str(tmp_path / "p")}).status_code == 201
-    _set(tmp_path / "p" / "paper.json", lambda d: d.update(schema_version="2", more=1))
+    _set(tmp_path / "p" / "paper.json", lambda d: d.update(schema_version="3", more=1))
     r = client.get("/v1/papers", params={"path": str(tmp_path / "p")})
     assert r.status_code == 409 and r.json()["code"] == "package_version_newer", r.text
 
@@ -455,8 +476,12 @@ def _lost(stored, shown, at="") -> list[str]:
 def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss(name, version):
     assert version in versions.READERS.get(name, {}), f"no reader for {name} {version} (versions.READERS)"
     path = VERSIONS / f"{name}-{version}"
+    if not path.is_dir():
+        path = VERSIONS / f"{name}-{version}.json"
     assert path.exists(), f"no sample of {name} {version} in {VERSIONS}"
-    stored = json.loads(((path / "datapackage.json") if name == "datapackage" else next(path.glob("*.json"))).read_bytes())
+    if path.is_dir():
+        path = path / "datapackage.json" if name == "datapackage" else next(path.glob("*.json"))
+    stored = json.loads(path.read_bytes())
     Draft202012Validator(json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())).validate(stored)
     shown = versions.read(name, stored).model_dump(mode="json", exclude_none=True)
     # The losses: a job's result named the package's git commits up to 1.3, and ReproCrowd no longer keeps a git history; actions

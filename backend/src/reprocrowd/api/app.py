@@ -428,9 +428,9 @@ def create_package(body: M.PackageCreate, response: Response):
 
 
 @api.post("/papers", tags=["papers"], status_code=201, response_model=papers.PaperSummary, summary="Create a reproduction folder with both tracks",
-          description="Creates `<path>/paper.json` and two registered packages, `<path>/original_code` (Track A, id `<slug>-original-code`) and "
+          description="Creates `<path>/paper.json` and three registered packages, `<path>/extraction` (trackless), `<path>/original_code` (Track A, id `<slug>-original-code`) and "
                       "`<path>/recreation` (Track B, id `<slug>-recreation`), `<slug>` being the folder's name as a package id (at most 34 characters), for the same paper. Each stays an ordinary package; `paper.json` "
-                      "links them (see `GET …/other-track`). With `fetch_metadata`, OpenAlex is queried for both.",
+                      "links them (see `GET …/other-track`). With `fetch_metadata`, OpenAlex is queried for all three.",
           responses=errors("paper_exists", "package_exists", "folder_not_empty", "path_not_allowed", "invalid_identifier", "no_identifier",
                            "openalex_not_found", "openalex_failed"))
 def create_paper(body: M.PaperCreate, response: Response):
@@ -459,6 +459,37 @@ def paper_input(path: Annotated[str, Query(min_length=1)], body: M.InputCreate):
                      "(null when the folder holds no registered package of that track).", responses=errors("not_found", "paper_invalid", "path_not_allowed"))
 def get_paper(path: Annotated[str, Query(min_length=1, description="reproduction folder on the service's machine")]):
     return papers.summary(FsPath(path))
+
+
+@api.post("/papers/extraction", tags=["papers"], response_model=extraction_stage.ExtractionRun,
+          responses=errors("not_found", "path_not_allowed", "paper_invalid", "source_missing", "source_ambiguous", "targets_empty",
+                           "verbatim_overlap", "paper_scan_failed", "unknown_recipe", "automation_running", "automation_stopping",
+                           "job_running", "extraction_changed", "unknown_profile", "model_missing", "model_not_passed", "effort_missing",
+                           "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid",
+                           "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def extract_paper(path: Annotated[str, Query(min_length=1)], body: M.ExtractionRunRequest = Body(default_factory=M.ExtractionRunRequest)):
+    return Workspace().extract_paper(path, extraction=body.extraction, targets_recipe=body.targets_recipe,
+                                     select_passages=body.select_passages, link_same_results=body.link_same_results,
+                                     find_main_claims=body.find_main_claims, profile=body.llm_profile, model=body.llm_model)
+
+
+@api.get("/papers/extraction", tags=["papers"], response_model=extraction_stage.PaperExtraction,
+         responses=errors("not_found", "path_not_allowed", "paper_invalid", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def paper_extraction(path: Annotated[str, Query(min_length=1)]):
+    return Workspace().paper_extraction(path)
+
+
+@api.post("/papers/extraction:cancel", tags=["papers"], response_model=M.ExtractionCancelled,
+          responses=errors("not_found", "path_not_allowed", "paper_invalid", "package_version_unsupported", "package_version_newer"))
+def cancel_folder_extraction(path: Annotated[str, Query(min_length=1)]):
+    return M.ExtractionCancelled(cancelled=Workspace().cancel_paper_extraction(path))
+
+
+@api.post("/papers/extraction/snapshots", tags=["papers"], response_model=extraction_stage.ExtractionSnapshot,
+          responses=errors("not_found", "path_not_allowed", "paper_invalid", "targets_empty", "extraction_replaced", "snapshot_exists",
+                           "job_running", "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def take_paper_snapshot(path: Annotated[str, Query(min_length=1)], force: bool = False):
+    return Workspace().take_paper_snapshot(path, force=force)
 
 
 @api.get("/papers/index", tags=["papers"], response_model=PaperIndex | dict[str, Any],
@@ -672,7 +703,7 @@ async def add_fulltext(pkg: Pkg, request: Request, response: Response):
 
 
 @api.post("/packages/{pkg}/fulltexts:copy-sibling", tags=["fulltexts"], status_code=201, response_model=M.SiblingTextCopy,
-          summary="Copy checked/converted full texts and parsed extractions from this paper's other track",
+          summary="Copy checked/converted full texts and parsed extractions from the paper extraction package or the other track",
           responses=errors("not_found", "package_invalid", "package_read_only", "job_running"))
 def copy_sibling_fulltexts(pkg: Pkg, body: M.SiblingTextCopyRequest = Body(default_factory=M.SiblingTextCopyRequest)):
     fts, exs = papers.copy_sibling_text(pkg, fulltext_names=body.fulltexts, copy_extractions=body.extractions)

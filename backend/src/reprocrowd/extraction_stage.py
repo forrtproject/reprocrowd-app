@@ -207,6 +207,19 @@ class ExtractionRun(Model):
 _lock = threading.Condition()
 _running: dict[str, Event] = {}  # automation slot -> what stops the run this process has there
 _stopping = False
+# Transient feedback only. Saved targets and snapshots remain the source of truth after restart.
+Progress = tuple[Literal["running", "paused", "failed", "cancelled", "interrupted"], str, str]
+_progress: dict[Path, Progress] = {}
+
+
+def progress(pkg: Package) -> Progress | None:
+    with _lock:
+        return _progress.get(pkg.root)
+
+
+def _stage(pkg: Package, stage: str) -> None:
+    with _lock:
+        _progress[pkg.root] = ("running", stage, "")
 
 
 def start_accepting() -> None:
@@ -227,10 +240,25 @@ def run(pkg: Package, options: Options, cancel: Event | None = None) -> Extracti
         if slot is None:
             raise conflict("automation_running", "the automated workflow or an extraction is already running in this package; wait for it, or cancel it where it was started")
         _running[str(slot_path)] = stop
+        _progress[pkg.root] = ("running", "starting", "")
     try:
         jobs.ensure_idle(pkg)
         warnings = _run(pkg, options, Asking(options.llm_profile, options.llm_model, stop))
-        return ExtractionRun(result=load(pkg), warnings=warnings)
+        result = ExtractionRun(result=load(pkg), warnings=warnings)
+        with _lock:
+            _progress.pop(pkg.root, None)
+        return result
+    except BaseException as e:
+        with _lock:
+            _, stage, _ = _progress[pkg.root]
+            if isinstance(e, ApiError) and e.code == "llm_call_cancelled":
+                state = "cancelled"
+            elif isinstance(e, Stopped):
+                state = "paused"
+            else:
+                state = "failed" if isinstance(e, Exception) else "interrupted"
+            _progress[pkg.root] = (state, stage, str(e))
+        raise
     finally:
         with _lock:
             _running.pop(str(slot_path), None)
@@ -246,9 +274,14 @@ def _run(pkg: Package, options: Options, ask: Asking) -> list[str]:
     warnings: list[str | None] = []
     cur = Curation(pkg, "targets")
     go_on()
+    _stage(pkg, "targets")
     if fresh := is_fresh(cur):
         extraction = source(pkg, options.extraction)
-        chosen = select_passages(pkg, extraction, ask) if options.select_passages else None
+        chosen = None
+        if options.select_passages:
+            _stage(pkg, "passages")
+            chosen = select_passages(pkg, extraction, ask)
+            _stage(pkg, "targets")
         warnings.append(chosen.warning if chosen else None)
         go_on()
         warnings += extract(cur, extraction, chosen, ask, recipe=options.targets_recipe)
@@ -257,9 +290,11 @@ def _run(pkg: Package, options: Options, ask: Asking) -> list[str]:
     require_items(cur, fresh=fresh)
     go_on()
     if options.link_same_results:
+        _stage(pkg, "same_results")
         warnings.append(link_same_results(pkg, ask, catch_up=True))
         go_on()
     if options.find_main_claims:
+        _stage(pkg, "main_claims")
         warnings.append(find_main_claims(pkg, ask))
         go_on()
     return [w for w in warnings if w]
@@ -367,6 +402,13 @@ def get_snapshot(pkg: Package, number: int) -> ExtractionSnapshot:
         return snap
 
 
+def latest_snapshot(pkg: Package) -> ExtractionSnapshot | None:
+    """Read only the newest snapshot for the paper overview."""
+    with pkg.locked():
+        last = max(_numbers(pkg), default=0)
+        return get_snapshot(pkg, last) if last else None
+
+
 def snapshot_ref(pkg: Package) -> ExtractionSnapshotRef | None:
     with pkg.locked():
         return _read_local(pkg, SNAPSHOT_REF_FILE, "extraction-snapshot-ref")
@@ -422,6 +464,21 @@ def _documents(pkg: Package, tf: TargetsFile, claims: MainClaimsFile | None) -> 
     return docs
 
 
+def snapshot_matches(snapshot: ExtractionSnapshot, result: PaperExtraction, edited: bool, selection: dict | None) -> bool:
+    """The same criteria govern snapshot reuse and the paper overview."""
+    return (snapshot.sha256 == result.sha256 and snapshot.has_person_edits == edited
+            and snapshot.passages_selection == selection)
+
+
+def has_unsnapshotted_changes(pkg: Package, result: PaperExtraction, latest: ExtractionSnapshot | None) -> bool:
+    """Called under the package lock with the current extraction and latest snapshot."""
+    if latest is None:
+        return bool(result.targets)
+    edited = _person_edits(Curation(pkg, "targets").load(), _read_local(pkg, same_results.FILE, "same-results"),
+                           _read_local(pkg, main_claims.FILE, "main-claims"))
+    return not snapshot_matches(latest, result, edited, _read_local(pkg, passages.FILE))
+
+
 def take_snapshot(pkg: Package, *, force: bool = False) -> ExtractionSnapshot:
     with pkg.locked():
         versions.ensure_writable(pkg.root)
@@ -439,8 +496,7 @@ def take_snapshot(pkg: Package, *, force: bool = False) -> ExtractionSnapshot:
         last = max(_numbers(pkg), default=0)
         if last and not force:
             previous = get_snapshot(pkg, last)
-            if (previous.sha256 == result.sha256 and previous.has_person_edits == edited
-                    and previous.passages_selection == selection):
+            if snapshot_matches(previous, result, edited, selection):
                 return previous
         snap = ExtractionSnapshot(
             number=last + 1, taken_at=now(), sha256=result.sha256, source_package=pkg.id, has_person_edits=edited,

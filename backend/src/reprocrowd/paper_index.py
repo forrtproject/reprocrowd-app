@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Iterable, get_args
 
-from . import extraction_archive, identifiers, ro_crate, zenodo, zip_inventory
+from . import extraction_archive, identifiers, papers, ro_crate, zenodo, zip_inventory
 from .errors import ApiError, invalid
 from .package import MANIFEST, Package, Registry, sha256_file
 from .schemas.common import now
@@ -193,7 +193,7 @@ def from_local(doi: str, *, registry: Registry | None = None) -> list[IndexedPac
         if pkg_doi != want:
             continue
         track = m.reprocrowd.track
-        kind: PackageKind = "original_code" if track == "original_code" else "recreation"
+        kind: PackageKind = track or ("extraction" if papers.linked_root(pkg, track) else "recreation")
         dep_doi = next((_norm_doi(d.doi) for d in reversed(m.reprocrowd.deposits) if d.status == "published" and d.doi), None)
         dep_url = next((d.url for d in reversed(m.reprocrowd.deposits) if d.status == "published"), None)
         archive_sha = None
