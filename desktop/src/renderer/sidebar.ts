@@ -107,7 +107,7 @@ export function buildPaperGroups(all: LibraryEntry[]): PaperGroup[] {
     const missing = members.every((m) => m.missing);
     const running = members.some((m) => m.activity?.automation_status === "running" || m.activity?.last_run?.status === "running");
     const needsAttention = groupNeedsAttention(members);
-    const failed = !needsAttention && members.some((m) => m.activity?.automation_status === "failed" || m.activity?.last_run?.status === "failed");
+    const failed = !running && members.some((m) => m.activity?.automation_status === "failed" || m.activity?.last_run?.status === "failed");
     const done = !running && !needsAttention && !failed && members.some((m) =>
       m.activity?.deposit?.status === "published" || m.activity?.automation_status === "completed" || !!m.activity?.report_at);
     groups.push({
@@ -131,8 +131,8 @@ export function buildPaperGroups(all: LibraryEntry[]): PaperGroup[] {
 function statusPill(g: PaperGroup): string {
   if (g.missing) return `<span class="tag bad">Missing</span>`;
   if (g.running) return `<span class="tag run"><span class="spin" aria-hidden="true"></span> Running</span>`;
-  if (g.needsAttention) return `<span class="tag need">Needs you</span>`;
   if (g.failed) return `<span class="tag bad">Failed</span>`;
+  if (g.needsAttention) return `<span class="tag need">Needs you</span>`;
   if (g.done) return `<span class="tag done">Done</span>`;
   return `<span class="tag">Not run</span>`;
 }
@@ -169,15 +169,15 @@ export class Sidebar {
       <div id="foot" role="group" aria-label="Account bar"></div>`;
 
     this.el.querySelector("#new")!.addEventListener("click", () => {
-      document.body.classList.remove("nav");
+      this.closeDrawer();
       this.cb.onNew();
     });
     this.el.querySelector("#back")!.addEventListener("click", () => {
-      document.body.classList.remove("nav");
+      this.closeDrawer();
       this.cb.onHome();
     });
     this.el.querySelector("#paper-back")!.addEventListener("click", () => {
-      document.body.classList.remove("nav");
+      this.closeDrawer();
       this.scope?.onPaperBack?.();
     });
     this.el.querySelector<HTMLInputElement>("#pk-search")!.addEventListener("input", (e) => {
@@ -304,7 +304,7 @@ export class Sidebar {
           .map((g) => {
             const prov = provPill(g);
             return `<div class="pk${g.missing ? " missing" : ""}" data-group="${esc(g.key)}">
-              <button type="button" class="pk-main" data-open-group="${esc(g.key)}">
+              <button type="button" class="pk-main" data-open-group="${esc(g.key)}"${g.missing ? ` aria-disabled="true"` : ""}>
                 <b>${esc(g.title)}</b>
                 <span class="pk-tags">${statusPill(g)}${prov ? ` ${prov}` : ""}</span>
                 <span class="sm m pk-time">${esc(formatRelativeActivity(g.activityMs))}</span>
@@ -326,8 +326,8 @@ export class Sidebar {
     pk.querySelectorAll<HTMLButtonElement>("[data-open-group]").forEach((b) => {
       b.addEventListener("click", () => {
         const g = this.groups.find((x) => x.key === b.dataset.openGroup);
-        if (!g) return;
-        document.body.classList.remove("nav");
+        if (!g || g.missing) return;
+        this.closeDrawer();
         if (g.primary.paper_path) this.cb.onOpenPaper(g.primary.paper_path);
         else this.cb.onOpenPackage(g.primary.id);
       });
@@ -355,7 +355,7 @@ export class Sidebar {
       .join("")}</ol>`;
     pk.querySelectorAll<HTMLButtonElement>("button[data-step]").forEach((b) => {
       b.addEventListener("click", () => {
-        document.body.classList.remove("nav");
+        this.closeDrawer();
         this.scope?.onStageClick(b.dataset.stageId ?? "", Number(b.dataset.step));
       });
     });
@@ -422,8 +422,9 @@ export class Sidebar {
     this.menuEl.querySelectorAll<HTMLButtonElement>("[data-theme-pick]").forEach((b) => {
       b.addEventListener("click", async () => {
         const next = b.dataset.themePick as "system" | "light" | "dark";
-        this.theme = next;
-        await host.setConfig({ theme: next }).catch((e) => showError("Changing the appearance", e));
+        await host.setConfig({ theme: next })
+          .then(() => { this.theme = next; })
+          .catch((e) => showError("Changing the appearance", e));
         this.closeMenu();
       });
     });
@@ -456,6 +457,12 @@ export class Sidebar {
       this.closeMenu();
       void this.cb.onRemoveGroup(g.members);
     });
+  }
+
+  private closeDrawer() {
+    document.body.classList.remove("nav");
+    const backdrop = document.getElementById("side-backdrop");
+    if (backdrop) backdrop.hidden = true;
   }
 
   private closeMenu() {
