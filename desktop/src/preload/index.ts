@@ -5,8 +5,8 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 contextBridge.exposeInMainWorld("reprocrowd", {
   call: (method: string, args: unknown[]) => ipcRenderer.invoke("call", method, args),
-  onFilesChanged: (fn: (outside: boolean) => void) => {
-    ipcRenderer.on("files-changed", (_e, outside: boolean) => fn(outside));
+  onFilesChanged: (fn: (paths: string[] | null) => void) => {
+    ipcRenderer.on("files-changed", (_e, paths: string[] | null) => fn(paths));
   },
   pathForFile: (file: File) => {
     try {

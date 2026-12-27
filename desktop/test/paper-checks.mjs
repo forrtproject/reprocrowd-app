@@ -1,6 +1,7 @@
 // Built Electron app and its own service. Only the native file chooser and provider are substitutes.
 import { _electron as electron } from "playwright-core";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -129,7 +130,14 @@ try {
   await win.locator(".original-note blockquote").first().scrollIntoViewIfNeeded();
   await shot("citations");
   await win.getByText("Only in the scripts", {exact: false}).click();
-  await win.getByText("Unreported sensitivity model").waitFor();
+  const observation = win.getByText("Unreported sensitivity model");
+  await observation.waitFor();
+  // Even a redraw right after opening the details must leave the observation visible.
+  const previous = await observation.elementHandle();
+  const descriptive = path.join(author, "descriptive.json");
+  fs.writeFileSync(descriptive, fs.readFileSync(descriptive));
+  await win.waitForFunction(el => !el.isConnected, previous);
+  await observation.waitFor();
   assert(!fs.existsSync(path.join(author, "verdict.json")));
   await go("#paper-back");
   await status("descriptive", "completed");
@@ -191,7 +199,8 @@ try {
   const target = await prepare("POST", "/targets", { type: "number", description: "Mean improvement", expected: "3.00", unreferenced: true, note: "Synthetic result" });
   await prepare("POST", "/actions", { kind: "analysis", summary: "Mean improvement", produces: [target.id], unreferenced: true, note: "Synthetic method" });
   await prepare("PUT", "/script", { template: "snakemake" });
-  fs.writeFileSync(path.join(recreation, "Snakefile"), snakefile(`import csv, json, statistics, os
+  const master = path.join(recreation, "Snakefile");
+  fs.writeFileSync(master, snakefile(`import csv, json, statistics, os
 with open("inputs/scores.csv") as f:
     gain = statistics.mean(int(row["post"]) - int(row["pre"]) for row in csv.DictReader(f))
 os.makedirs("outputs", exist_ok=True)
@@ -255,8 +264,18 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await status("recreation", "completed");
   await status("descriptive", "stale");
   await shot("report-coverage");
+  // The watcher starts with a modified file. Restoring the recorded bytes changes no manifest or job signature.
+  const baseline = fs.readFileSync(master);
+  const recorded = JSON.parse(fs.readFileSync(path.join(recreation, "datapackage.json"), "utf8")).resources.find(r => r.path === "Snakefile");
+  assert.equal("sha256:" + createHash("sha256").update(baseline).digest("hex"), recorded.hash);
+  fs.appendFileSync(master, "\n# already edited before opening\n");
   await go("[data-report=recreation]");
   await win.waitForSelector("#rp-report-show");
+  const preview = win.locator("#rp-master pre code").filter({ hasText: "already edited before opening" });
+  await preview.waitFor({ state: "attached" });
+  fs.writeFileSync(master, baseline);
+  await preview.waitFor({ state: "detached" });
+  await win.locator("#rp-master pre code").waitFor({ state: "attached" });
   await go("#paper-back");
   await win.waitForSelector("#choose-checks");
   await go("#back");

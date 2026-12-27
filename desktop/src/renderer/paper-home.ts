@@ -518,5 +518,4 @@ export async function start(folder: string) {
 
   await refresh().catch(failed);
   void host.watch(folder, () => void follow()).then(follow); // and what changed before it was watched
-  window.addEventListener("focus", () => void follow());
 }

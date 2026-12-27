@@ -148,10 +148,6 @@ export class StageHost {
       const el = e.target as HTMLElement;
       if (el.matches("textarea, select, input")) this.touched.add(el);
     });
-    body.addEventListener("toggle", (e) => {
-      const d = e.target as HTMLElement;
-      if (d instanceof HTMLDetailsElement && d.isConnected) this.folds.set(this.foldKey(d), d.open);
-    }, true);
   }
 
   private foldKey(d: HTMLDetailsElement) {
@@ -217,7 +213,15 @@ export class StageHost {
     const typed = quiet
       ? [...this.touched].filter((el) => this.body.contains(el)).map((el) => [selectorOf(el, this.body), el] as [string, HTMLInputElement])
       : [];
-    this.wizard.keepPlace(this.body, () => keepPanels(this.body, () => this.part.draw(this.body)));
+    this.wizard.keepPlace(this.body, () => keepPanels(this.body, () => {
+      // A file notification can redraw the stage before the browser delivers the toggle event.
+      for (const d of this.body.querySelectorAll("details")) this.folds.set(this.foldKey(d), d.open);
+      this.part.draw(this.body);
+      for (const d of this.body.querySelectorAll("details")) {
+        const open = this.folds.get(this.foldKey(d));
+        if (open !== undefined && open !== d.open) d.open = open;
+      }
+    }));
     this.touched.clear();
     for (const [selector, old] of typed) {
       const el = this.body.querySelector<HTMLInputElement>(selector);
@@ -225,10 +229,6 @@ export class StageHost {
       if (el.type === "checkbox" || el.type === "radio") el.checked = old.checked;
       else el.value = old.value;
       this.touched.add(el);
-    }
-    for (const d of this.body.querySelectorAll("details")) {
-      const open = this.folds.get(this.foldKey(d));
-      if (open !== undefined && open !== d.open) d.open = open;
     }
     if (focus && document.activeElement !== active) this.body.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
     this.repoll();
@@ -270,6 +270,25 @@ export class StageHost {
 
 interface ManifestResource { path: string; hash?: string; reprocrowd?: { kind?: string } }
 
+/** First stage that reads this file. Later stages build on it. Job progress and history have their own
+ * readers, so just check signatures for those. Unknown paths (including an overflow) invalidate the page. */
+function firstAffected(path: string): number {
+  const [name, child] = path.split("/", 2);
+  if (name === "jobs") {
+    if (child === "passages") return 1;
+    if (child === "figures") return 5;
+    return Infinity;
+  }
+  if (name === "llm-calls" || name === "datapackage.json" || (name === ".reprocrowd" && child === "history")) return Infinity;
+  if (["targets.json", "same_results.json", "main_claims.json"].includes(name)) return 1;
+  if (["actions.json", "step_settings.json"].includes(name)) return 2;
+  if (["Snakefile", "_targets.R", "code", "ports", "original_code.json", "repairs.json", "analysis_plan.json", "results_schema.json"].includes(name)) return 3;
+  if (name === "attempts.json") return 4;
+  if (["outputs", "comparison.json", "verdict.json"].includes(name)) return 5;
+  if (["archive", "report.html", "interpretation.json", "descriptive.json"].includes(name)) return 6;
+  return 0;
+}
+
 export class Wizard {
   extractionOnly = false;
   assessmentOnly = false;
@@ -285,7 +304,10 @@ export class Wizard {
   private facts: StageReceiptFacts = { originalCode: false, extractionOnly: false, inputCount: 0, hasReport: false, hasScript: false };
   /** Stages the person folded or unfolded themselves. */
   private readonly chosen = new Map<number, boolean>();
-  private statesSeq = 0;
+  private followingFiles = false;
+  private pendingFrom = Infinity;
+  private refreshing?: Promise<void>;
+  private again = false;
   private statesTimer?: number;
   private settleTimer?: number;
   private lastNavKey = "";
@@ -384,6 +406,8 @@ export class Wizard {
     this.lockOpen(at);
     await Promise.all([assessment ? undefined : this.autoHost.render(true), this.loadOpen()]);
     if (at > 0 && this.pinned === at) this.scrollToStage(at, "auto");
+    this.followingFiles = true;
+    if (this.pendingFrom !== Infinity) void this.refreshStates();
   }
 
   /** Go to a stage, unfolding it if needed. */
@@ -452,12 +476,11 @@ export class Wizard {
     this.settleTimer = window.setTimeout(() => void this.refreshStates(), 500);
   }
 
-  /** Files in the package changed (see main/watch.ts). What the app did itself shows in the stages' signatures; an edit
-   * from outside doesn't, so then every stage loads again. A running job reports its own progress. */
-  async filesChanged(outside: boolean) {
-    if (!this.started) return;
-    if (outside && !this.auto.active && !this.states.includes("running") && !this.stages.some((s) => s.running.size)) await this.render();
-    else await this.refreshStates();
+  /** One number holds the union of pending changes, even during a long run. A lost watch means reload everything. */
+  filesChanged(paths: string[] | null) {
+    const from = paths === null ? 0 : Math.min(...paths.map(firstAffected));
+    this.pendingFrom = Math.min(this.pendingFrom, this.assessmentOnly && from !== Infinity ? 0 : from);
+    if (this.followingFiles) return this.refreshStates();
   }
 
   /** Something was done in stage `index`: reload the stages below it, and how the package was made. */
@@ -520,7 +543,7 @@ export class Wizard {
   }
 
   /** Headings, summaries and which stages are unfolded. */
-  private syncStages() {
+  private syncStages(reload = (s: StageHost) => { void s.render(true); }) {
     const open = openStages(this.paddedStates(), { originalCode: this.trackPlanUnused, chosen: this.chosen });
     this.stages.forEach((s, k) => {
       const sec = this.stagesRoot.querySelector<HTMLElement>(`#stage-${k}`)!;
@@ -533,7 +556,7 @@ export class Wizard {
       sec.querySelector("[data-stage-state]")!.innerHTML = this.statusTagHtml(st);
       sec.querySelector("[data-stage-summary]")!.textContent = stageReceiptText(k, st, this.facts);
       if (!changed) return;
-      if (open[k] && s.loaded) void s.render(true); // it may have changed while folded
+      if (open[k] && s.loaded) reload(s); // it may have changed while folded
       s.repoll();
     });
     this.drawNav();
@@ -559,11 +582,27 @@ export class Wizard {
     return parts.map((p) => JSON.stringify(p));
   }
 
+  /** Coalesce changes during a read or redraw into one follow-up pass. */
+  refreshStates(): Promise<void> {
+    this.again = true;
+    return this.refreshing ??= this.followChanges();
+  }
+
+  private async followChanges() {
+    try {
+      while (this.again) {
+        this.again = false;
+        await this.readStates();
+      }
+    } finally {
+      this.refreshing = undefined;
+    }
+  }
+
   /** Reads step states, receipt counts, and package provenance without disturbing edits. */
-  async refreshStates() {
+  private async readStates() {
     clearTimeout(this.statesTimer);
-    const seq = ++this.statesSeq;
-    let automating = false;
+    let running = false;
     try {
       const [manifest, jobs, targetList, actionList, auto, prov] = await Promise.all([
         pkg.get<{ resources?: ManifestResource[] }>("/manifest"),
@@ -573,8 +612,7 @@ export class Wizard {
         pkg.get<AutomationState | null>("/automation").catch(() => null),
         pkg.get<PackageProvenance>("/provenance").catch(() => null),
       ]);
-      if (seq !== this.statesSeq) return;
-      automating = auto?.status === "running";
+      running = auto?.status === "running" || jobs.some((j) => j.status === "running");
       if (prov !== null || this.provenance !== null) this.setProvenance(prov);
       const targets = targetList?.length;
       const actions = actionList?.length;
@@ -609,19 +647,29 @@ export class Wizard {
           ? [resources.some((r) => r.path === "report.html") ? "done" : "todo"]
           : stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions });
       if (!!inputsBefore !== !!this.facts.inputCount) this.autoHost?.draw(true); // it asks for the inputs
-      this.syncStages();
+      const reload = new Set<StageHost>();
+      this.syncStages((s) => reload.add(s));
+      // Progress still updates through signatures while busy. Keep file edits until the first idle pass,
+      // even when a file has been restored to the exact bytes recorded in the manifest.
+      const idle = !running && !this.auto.active && !this.stages.some((s) => s.running.size);
+      const from = this.followingFiles && idle ? this.pendingFrom : Infinity;
+      if (from !== Infinity) {
+        this.pendingFrom = Infinity;
+        if (!this.assessmentOnly) reload.add(this.autoHost);
+      }
       this.signatures(manifest.resources ?? [], jobs, targetList, actionList).forEach((sig, k) => {
         const s = this.stages[k];
         const stale = s.seen !== undefined && s.seen !== sig;
         if (s.loaded) s.seen = sig;
-        if (stale && s.open && !s.running.size) void s.render(true);
+        if ((stale || k >= from) && s.open && !s.running.size && s.loaded) reload.add(s);
       });
-      if (this.autoHost?.open) void this.loadOpen();
+      await Promise.all([...reload].map((s) => s.render(true)));
+      if (this.followingFiles) await this.loadOpen();
     } catch (e) {
       if (isBackendDown(e)) return;
       reportProblem("Reading the package", e);
     }
-    if (seq === this.statesSeq && (automating || this.states.includes("running"))) {
+    if (running || this.pendingFrom !== Infinity) {
       this.statesTimer = window.setTimeout(() => void this.refreshStates(), 4000);
     }
   }

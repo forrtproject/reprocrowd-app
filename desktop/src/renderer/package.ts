@@ -396,17 +396,8 @@ export async function start(id: string) {
       params.delete("report");
       history.replaceState(null, "", "#" + params.toString());
     }
-    let ready = false;
-    let edited = false; // from outside, while the page was still loading
-    const watching = host.watch(null, (outside) => {
-      if (ready) void wizard.filesChanged(outside);
-      else edited ||= outside;
-    });
+    void host.watch(null, (paths) => void wizard.filesChanged(paths));
     await wizard.start(assessment, extractionView);
-    const watched = await watching;
-    ready = true;
-    if (edited) void wizard.filesChanged(true);
-    window.addEventListener("focus", () => void wizard.filesChanged(!watched));
   } catch (e) {
     restoring = false;
     offline(e);

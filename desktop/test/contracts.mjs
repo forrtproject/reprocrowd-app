@@ -1,6 +1,5 @@
 // Fast checks of model scoping and the local profile settings transaction. No Electron, processes or settings writes.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,26 +12,13 @@ async function load(file) {
 }
 globalThis.window = { reprocrowd: {} };
 {
-  const { changedOutside, skipped, watchFolder } = await load('src/main/watch.ts');
+  const { skipped, watchFolder } = await load('src/main/watch.ts');
   assert.ok(skipped('recreation/.reprocrowd/libs/r/x') && skipped('inputs/renv/library/x') && skipped('.git'));
   assert.ok(!skipped('recreation/.reprocrowd/history/events.jsonl') && !skipped('inputs/libs/a.R') && !skipped('renv/activate.R'));
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rc-watch-')));
   const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
-  const hash = (text) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
   write('inputs/a.csv', 'a');
   write('.reprocrowd/libs/r/pkg/x', '');
-  write('datapackage.json', JSON.stringify({ resources: [{ path: 'inputs/a.csv', bytes: 1, hash: hash('a') }] }));
-  const odd = new Set();
-  assert.equal(await changedOutside(root, ['inputs/a.csv', 'inputs', 'jobs/x/log', 'datapackage.json', 'inputs/.tmp1'], odd), false);
-  write('inputs/a.csv', 'b');
-  assert.equal(await changedOutside(root, ['inputs/a.csv'], odd), true);
-  write('inputs/a.csv', 'a');
-  assert.equal(await changedOutside(root, ['inputs/a.csv'], odd), true); // put back: also a change
-  assert.equal(await changedOutside(root, ['inputs/a.csv'], odd), false);
-  write('inputs/new.csv', 'n');
-  assert.equal(await changedOutside(root, ['inputs'], odd), true);
-  fs.rmSync(path.join(root, 'inputs/new.csv'));
-
   const seen = new Set();
   let batches = 0;
   const until = async (rel) => {
@@ -58,7 +44,131 @@ globalThis.window = { reprocrowd: {} };
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(batches, before);
   assert.equal(await watchFolder(path.join(root, 'missing'), () => {}), false);
+  // Simulate a watch that initially succeeded, then lost coverage. Even a subtree error must reach the page.
+  const realWatch = fs.watch;
+  const watchers = [];
+  const notifications = [];
+  try {
+    fs.watch = (...args) => {
+      const w = realWatch(...args);
+      watchers.push(w);
+      return w;
+    };
+    const close = await watchFolder(root, paths => notifications.push(paths));
+    assert.equal(typeof close, 'function');
+    watchers.at(-1).emit('error', new Error('lost watch'));
+    close();
+    assert.deepEqual(notifications, [null]);
+  } finally {
+    fs.watch = realWatch;
+  }
+  if (process.platform === 'linux') {
+    const dir = path.join(root, 'package');
+    fs.mkdirSync(dir);
+    const events = [];
+    const close = await watchFolder(dir, paths => events.push(paths));
+    fs.renameSync(dir, dir + '-old');
+    fs.mkdirSync(dir);
+    for (let i = 0; i < 100 && !events.includes(null); i++) await new Promise(r => setTimeout(r, 50));
+    close();
+    assert.ok(events.includes(null), 'replacing the open folder must invalidate the old watch');
+  }
   fs.rmSync(root, { recursive: true, force: true });
+}
+{
+  const { host } = await load('src/renderer/api.ts');
+  let notify, focus;
+  const events = [];
+  window.reprocrowd.onFilesChanged = fn => { notify = fn; };
+  window.addEventListener = (name, fn) => { if (name === 'focus') focus = fn; };
+  window.reprocrowd.call = async () => ({ ok: true });
+  await host.watch(null, paths => events.push(paths));
+  focus();
+  notify(['Snakefile']);
+  notify(null);
+  focus();
+  assert.deepEqual(events, [[], ['Snakefile'], null, null]);
+  window.reprocrowd.call = async () => ({ ok: false });
+  await host.watch(null, paths => events.push(paths));
+  focus();
+  assert.equal(events.at(-1), null);
+  delete window.addEventListener;
+  delete window.reprocrowd.onFilesChanged;
+  delete window.reprocrowd.call;
+}
+{
+  // Exercise the real refresh loop with a fixed manifest and no DOM. Only the file notification can
+  // invalidate the script preview, even if a run starts and stops in the meantime.
+  const { Wizard } = await load('src/renderer/repro/wizard.ts');
+  const wizard = new Wizard({ stagesContainer: {}, autoContainer: {}, summary: () => ({ track: 'recreation' }) });
+  const drawn = [];
+  const stage = index => ({
+    index, open: true, loaded: true, running: new Set(),
+    async render(quiet) { assert.ok(quiet); drawn.push(index); },
+  });
+  const stages = Array.from({ length: 7 }, (_, i) => stage(i));
+  Object.assign(wizard, { stages, autoHost: stage(-1), auto: { active: false }, syncStages() {}, followingFiles: true });
+  let reads = 0;
+  const replies = {
+    '/manifest': { resources: [{ path: 'Snakefile', hash: 'unchanged', reprocrowd: { kind: 'script' } }] },
+    '/jobs': [], '/automation': null, '/targets': [], '/actions': [], '/provenance': null,
+  };
+  window.reprocrowd.call = async (_method, [, route]) => {
+    if (route === '/manifest') reads++;
+    return { ok: { data: replies[route] } };
+  };
+  window.setTimeout = setTimeout;
+  await wizard.refreshStates();
+  await wizard.filesChanged(['Snakefile']);
+  assert.deepEqual(drawn.splice(0), [-1, 3, 4, 5, 6]);
+  wizard.auto.active = true;
+  await wizard.filesChanged(['targets.json']);
+  assert.deepEqual(drawn, []);
+  wizard.auto.active = false;
+  await wizard.refreshStates();
+  assert.deepEqual(drawn.splice(0), [-1, 1, 2, 3, 4, 5, 6]);
+  replies['/jobs'] = [{ id: 'one', type: 'run', status: 'running' }];
+  await wizard.filesChanged(['jobs/one.json']);
+  drawn.length = 0;
+  await wizard.filesChanged(['_targets.R']);
+  assert.deepEqual(drawn, []);
+  replies['/jobs'][0].status = 'succeeded';
+  await wizard.refreshStates(); // job poll, no more file events
+  assert.deepEqual(drawn.splice(0), [-1, 3, 4, 5, 6]);
+  await wizard.refreshStates();
+  assert.deepEqual(drawn, []);
+  stages[2].running.add('save');
+  await wizard.filesChanged(['actions.json']);
+  await wizard.filesChanged(['report.html']);
+  assert.deepEqual(drawn, []);
+  stages[2].running.clear();
+  await wizard.refreshStates();
+  assert.deepEqual(drawn.splice(0), [-1, 2, 3, 4, 5, 6]);
+
+  // A burst during a slow redraw gets one trailing pass, starting with the earliest affected stage.
+  const before = reads;
+  const render = stages[6].render;
+  stages[6].render = async quiet => {
+    stages[6].render = render;
+    await render(quiet);
+    for (const file of ['outputs/results.json', 'Snakefile', 'verdict.json']) void wizard.filesChanged([file]);
+    assert.equal(reads, before + 1);
+  };
+  await wizard.filesChanged(['report.html']);
+  assert.equal(reads, before + 2);
+  assert.deepEqual(drawn.splice(0), [-1, 6, -1, 3, 4, 5, 6]);
+  stages[2].open = false;
+  for (const paths of [null, ['unexpected.txt'], ['']]) {
+    await wizard.filesChanged(paths);
+    assert.deepEqual(drawn.splice(0), [-1, 0, 1, 3, 4, 5, 6]);
+  }
+  wizard.assessmentOnly = true;
+  wizard.stages = [stages[0]];
+  wizard.autoHost.open = false;
+  await wizard.filesChanged(['descriptive.json']);
+  assert.deepEqual(drawn, [0]);
+  delete window.reprocrowd.call;
+  delete window.setTimeout;
 }
 {
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');

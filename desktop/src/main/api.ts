@@ -18,7 +18,7 @@ import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "
 import { get, post, request, ResponseType, ServiceError } from "./service";
 import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
-import { changedOutside, watchFolder } from "./watch";
+import { watchFolder } from "./watch";
 import type { Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
@@ -611,10 +611,9 @@ export function makeApi(wc: WebContents) {
       const own: { stop?: () => void } = {};
       watching.set(wc.id, own);
       const root = paper ? (await get<Paper>("/v1/papers", { path: paper }, LONG)).path : (await summary()).path as string;
-      const odd = new Set<string>();
-      const stop = await watchFolder(root, async (paths) => {
-        const outside = !paper && await changedOutside(root, paths, odd);
-        if (watching.get(wc.id) === own && !wc.isDestroyed()) wc.send("files-changed", outside);
+      if (watching.get(wc.id) !== own) return false;
+      const stop = await watchFolder(root, (paths) => {
+        if (watching.get(wc.id) === own && !wc.isDestroyed()) wc.send("files-changed", paths);
       });
       if (!stop) return false;
       if (watching.get(wc.id) !== own) stop(); // the page was left meanwhile
