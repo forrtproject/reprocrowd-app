@@ -11,6 +11,7 @@ from reprocrowd import deps, discovery, files, lint, sandbox
 from reprocrowd.config import load_settings, settings
 from reprocrowd.mcp_files import SKIP
 from reprocrowd.run import find_program
+from reprocrowd.schemas.jobs import Job
 from test_api import problem
 from test_jobs import wait
 from test_original_code_e2e import cell, confined, py, report, verdict_of, writes  # noqa: F401
@@ -125,6 +126,26 @@ def test_installs_what_exists_and_reports_the_rest(install, pkg_a):
     assert job["request"]["r"] == ["car", "carEx", "lme4", "effects"]
 
 
+@pytest.mark.parametrize("have, body, unavailable", [
+    ([], {"r": ["lme4"]}, ["lme4"]),
+    ([], {"python": ["no-such-thing"]}, ["no-such-thing"]),
+    ([], {"r": ["lme4"], "python": ["no-such-thing"]}, ["lme4", "no-such-thing"]),
+    (["car"], {"r": ["car", "lme4"]}, ["lme4"]),  # what was there already isn't this job's work
+    ([], {"r_github": ["owner/missing@" + "0" * 40], "allow_github": True}, ["owner/missing@" + "0" * 40]),
+])
+def test_a_job_that_installs_nothing_it_had_to_fails(install, have, body, unavailable):
+    job = install(Installer(have=have), **body)
+    assert job["status"] == "failed" and job["exit_code"] == 0, job  # the installer itself worked
+    assert job["error"] == "no package was installed; could not install " + ", ".join(unavailable)
+    assert [u["package"] for u in job["result"]["unavailable"]] == unavailable
+    assert deps.installer_worked(Job.model_validate(job))
+
+
+def test_a_job_with_nothing_left_to_install_succeeds(install):
+    job = install(Installer(have=["car"]), r=["car"])
+    assert job["status"] == "succeeded" and job["error"] is None and job["result"]["already_installed"]["r"] == ["car"]
+
+
 def test_an_installer_that_cant_work_fails_the_job(install):
     for output, body, text in [
         ((1, "error: externally-managed-environment\n"), {"python": ["six"], "scope": "global"}, "PEP 668"),
@@ -140,6 +161,7 @@ def test_an_installer_that_cant_work_fails_the_job(install):
         job = install(i, **body)
         assert job["status"] == "failed" and text in job["error"]
         assert job["result"]["unavailable"] == []  # nothing follows about the packages
+        assert not deps.installer_worked(Job.model_validate(job))
 
 
 def test_without_any_pip_uv_installs_into_the_isolated_library(install, pkg_a, monkeypatch):

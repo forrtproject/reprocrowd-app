@@ -390,6 +390,11 @@ class Report:
     def missing(self, language: Language, package: str, reason: str) -> None:
         self.unavailable.append(UnavailableDependency(language=language, package=package, reason=reason))
 
+    @property
+    def nothing_installed(self) -> bool:
+        """Packages were needed, and this job added none of them."""
+        return bool(self.unavailable) and not any(self.installed.values())
+
     def result(self) -> InstallDepsResult:
         return InstallDepsResult(scope=self.scope, r_lib_path=self.libs["r"], python_lib_path=self.libs["python"], installed=self.installed,
                                  already_installed=self.already, unavailable=self.unavailable, r_github=self.github)
@@ -785,6 +790,9 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] |
     def finish(job: Job) -> InstallDepsResult:
         if state.get("error"):
             job.error = state["error"]
+        elif job.status == "succeeded" and report.nothing_installed:
+            job.status = "failed"  # the exit code stays 0: the installer did its work (see installer_worked)
+            job.error = f"no package was installed; could not install {', '.join(u.package for u in report.unavailable)}"
         return report.result()
 
     req_meta: dict[str, object] = {**wanted, "scope": report.scope, "from_discovery": from_discovery}
@@ -794,6 +802,12 @@ def start(pkg: Package, *, r: list[str], python: list[str], r_forge: list[str] |
         req_meta |= {"r_github": checked_gh, "allow_github": True}
     return jobs.start_custom(pkg, jid=jid, type="install_deps", argv=[], stdin="", timeout_s=TIMEOUT_S, events_format="text", profile=None,
                              request=req_meta, worker=guarded, finish=finish)
+
+
+def installer_worked(job: Job) -> bool:
+    """Whether an ended install job tried every package, even if it could install none of them (a failed job with exit code 0).
+    False when it was stopped or the installer itself couldn't work: then nothing follows about the packages."""
+    return job.status == "succeeded" or (job.status == "failed" and job.exit_code == 0 and isinstance(job.result, InstallDepsResult))
 
 
 class _LockedWriter:

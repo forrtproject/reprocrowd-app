@@ -171,8 +171,9 @@ class UnavailableDependency(Model):
 
 
 class InstallDepsResult(Model):
-    """What an install job did. Packages that don't exist or don't install are listed, and don't make the job fail: it fails only
-    if the installer itself couldn't do its work (no network, no pip, a Python that refuses user installs)."""
+    """What an install job did. Packages that don't exist or don't install are listed. The job fails if it installed none of the
+    packages it had to install (exit code 0), or if the installer itself couldn't do its work (no network, no pip, a Python that
+    refuses user installs)."""
 
     type: Literal["install_deps"] = "install_deps"
     scope: Literal["isolated", "global"]

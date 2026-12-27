@@ -650,7 +650,7 @@ class _Pass:
         # exactly what the consent named, not a new scan that could have grown since
         job = self.start_job("dependencies", lambda: deps.start(self.pkg, r=need["r"], python=need["python"]))
         self.check_cancel()
-        if job.status != "succeeded":
+        if not deps.installer_worked(job):
             raise _pause("dependency_install_failed", f"Installing the packages the scripts need ({job.id}) ended with status {job.status}"
                          + (f": {job.error}" if job.error else "") + ".", status="failed", place="run", job=job.id,
                          hint=f"Look at its log (rc job log {self.pkg.id} {job.id}), then resume.")
