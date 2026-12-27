@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/extraction-reference.schema.json",
+  "title": "ExtractionReference (external reference JSON passed by path for extraction evaluation)",
+  "$defs": {
+    "ReferenceBundle": {
+      "additionalProperties": false,
+      "description": "A group of reference targets that belong to one reported finding.",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "members": {
+          "description": "reference target IDs",
+          "items": {
+            "type": "string"
+          },
+          "title": "Members",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ReferenceBundle",
+      "type": "object"
+    },
+    "ReferenceClaim": {
+      "additionalProperties": false,
+      "description": "A main claim in an external reference with supporting sentence IDs and direct target IDs.",
+      "properties": {
+        "sentences": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sentences",
+          "type": "array"
+        },
+        "direct_targets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Direct Targets",
+          "type": "array"
+        }
+      },
+      "title": "ReferenceClaim",
+      "type": "object"
+    },
+    "ReferenceSameResultGroup": {
+      "additionalProperties": false,
+      "description": "Reference targets (or place keys) that report the same underlying number.",
+      "properties": {
+        "members": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Members",
+          "type": "array"
+        },
+        "ambiguous": {
+          "default": false,
+          "title": "Ambiguous",
+          "type": "boolean"
+        }
+      },
+      "title": "ReferenceSameResultGroup",
+      "type": "object"
+    },
+    "ReferenceTarget": {
+      "additionalProperties": false,
+      "description": "One expected result in an external extraction reference (matched by place and value, never by id).",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "type": {
+          "default": "number",
+          "enum": [
+            "number",
+            "categorical",
+            "table",
+            "figure"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "expected": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "refs": {
+          "description": "passage IDs where this result is reported",
+          "items": {
+            "type": "string"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "table_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "table label when referring to a table or table cell",
+          "title": "Table Label"
+        },
+        "cell": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "(row, col) 0-based cell indices within the table",
+          "title": "Cell"
+        },
+        "bundle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bundle"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Role"
+        }
+      },
+      "title": "ReferenceTarget",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "External reference JSON passed by path when evaluating a paper extraction (never stored in the repo).",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "paper_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Paper Id"
+    },
+    "targets": {
+      "items": {
+        "$ref": "#/$defs/ReferenceTarget"
+      },
+      "title": "Targets",
+      "type": "array"
+    },
+    "bundles": {
+      "items": {
+        "$ref": "#/$defs/ReferenceBundle"
+      },
+      "title": "Bundles",
+      "type": "array"
+    },
+    "same_results": {
+      "items": {
+        "$ref": "#/$defs/ReferenceSameResultGroup"
+      },
+      "title": "Same Results",
+      "type": "array"
+    },
+    "main_claims": {
+      "items": {
+        "$ref": "#/$defs/ReferenceClaim"
+      },
+      "title": "Main Claims",
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

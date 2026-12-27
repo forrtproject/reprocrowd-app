@@ -1,0 +1,364 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/extraction-evaluation.schema.json",
+  "title": "ExtractionEvaluation (deterministic evaluation of an extraction stage against a reference)",
+  "$defs": {
+    "BundleEval": {
+      "additionalProperties": false,
+      "properties": {
+        "pairwise": {
+          "$ref": "#/$defs/PrecisionRecall"
+        },
+        "role_accuracy": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Role Accuracy"
+        }
+      },
+      "required": [
+        "pairwise"
+      ],
+      "title": "BundleEval",
+      "type": "object"
+    },
+    "ExtractionCost": {
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "minimum": 0,
+          "title": "Calls",
+          "type": "integer"
+        },
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "duration_s": {
+          "minimum": 0.0,
+          "title": "Duration S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "calls",
+        "input_tokens",
+        "output_tokens",
+        "duration_s"
+      ],
+      "title": "ExtractionCost",
+      "type": "object"
+    },
+    "MainClaimsEval": {
+      "additionalProperties": false,
+      "properties": {
+        "sentences": {
+          "$ref": "#/$defs/PrecisionRecall"
+        },
+        "direct_estimates": {
+          "$ref": "#/$defs/PrecisionRecall"
+        }
+      },
+      "required": [
+        "sentences",
+        "direct_estimates"
+      ],
+      "title": "MainClaimsEval",
+      "type": "object"
+    },
+    "PassageEval": {
+      "additionalProperties": false,
+      "properties": {
+        "reference_passages": {
+          "minimum": 0,
+          "title": "Reference Passages",
+          "type": "integer"
+        },
+        "recalled_passages": {
+          "minimum": 0,
+          "title": "Recalled Passages",
+          "type": "integer"
+        },
+        "recall": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recall"
+        },
+        "text_excluded_fraction": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text Excluded Fraction"
+        }
+      },
+      "required": [
+        "reference_passages",
+        "recalled_passages"
+      ],
+      "title": "PassageEval",
+      "type": "object"
+    },
+    "PrecisionRecall": {
+      "additionalProperties": false,
+      "properties": {
+        "matched": {
+          "minimum": 0,
+          "title": "Matched",
+          "type": "integer"
+        },
+        "predicted": {
+          "minimum": 0,
+          "title": "Predicted",
+          "type": "integer"
+        },
+        "reference": {
+          "minimum": 0,
+          "title": "Reference",
+          "type": "integer"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precision"
+        },
+        "recall": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recall"
+        },
+        "f1": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "F1"
+        }
+      },
+      "required": [
+        "matched",
+        "predicted",
+        "reference"
+      ],
+      "title": "PrecisionRecall",
+      "type": "object"
+    },
+    "SameResultEval": {
+      "additionalProperties": false,
+      "properties": {
+        "pairwise": {
+          "$ref": "#/$defs/PrecisionRecall"
+        },
+        "ambiguous_pairs_excluded": {
+          "minimum": 0,
+          "title": "Ambiguous Pairs Excluded",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pairwise",
+        "ambiguous_pairs_excluded"
+      ],
+      "title": "SameResultEval",
+      "type": "object"
+    },
+    "TargetEval": {
+      "additionalProperties": false,
+      "properties": {
+        "overall": {
+          "$ref": "#/$defs/PrecisionRecall"
+        },
+        "text": {
+          "$ref": "#/$defs/PrecisionRecall"
+        },
+        "table": {
+          "$ref": "#/$defs/PrecisionRecall"
+        },
+        "exact_value_rate": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exact Value Rate"
+        },
+        "unit_match_rate": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Match Rate"
+        },
+        "type_match_rate": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Type Match Rate"
+        }
+      },
+      "required": [
+        "overall",
+        "text",
+        "table"
+      ],
+      "title": "TargetEval",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Deterministic score of an extraction stage (live or immutable snapshot) against an external reference.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "package_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Package Id"
+    },
+    "snapshot_number": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Snapshot Number"
+    },
+    "extraction_sha256": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Extraction Sha256",
+      "type": "string"
+    },
+    "reference_paper_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reference Paper Id"
+    },
+    "passages": {
+      "$ref": "#/$defs/PassageEval"
+    },
+    "targets": {
+      "$ref": "#/$defs/TargetEval"
+    },
+    "bundles": {
+      "$ref": "#/$defs/BundleEval"
+    },
+    "same_results": {
+      "$ref": "#/$defs/SameResultEval"
+    },
+    "main_claims": {
+      "$ref": "#/$defs/MainClaimsEval"
+    },
+    "cost": {
+      "$ref": "#/$defs/ExtractionCost"
+    }
+  },
+  "required": [
+    "extraction_sha256",
+    "passages",
+    "targets",
+    "bundles",
+    "same_results",
+    "main_claims",
+    "cost"
+  ],
+  "type": "object"
+}
