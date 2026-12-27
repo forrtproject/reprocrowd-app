@@ -78,7 +78,7 @@ win.on("console", (m) => m.type() === "error" && !/Failed to load resource|about
 await win.setViewportSize({ width: 1440, height: 900 });
 
 const tag = [process.platform, process.env.SMOKE_LABEL].filter(Boolean).join("-");
-const shot = (name) => win.screenshot({ path: path.join(OUT, `smoke-${tag}-${name}.png`) });
+const shot = (name) => win.screenshot({ path: path.join(OUT, `smoke-${tag}-${name}.png`), animations: "disabled", timeout: 60_000 });
 const call = (method, ...args) =>
   win.evaluate(async ([m, a]) => {
     const r = await window.reprocrowd.call(m, a);
@@ -94,8 +94,16 @@ let failed;
 let pid;
 try {
   step("the app starts and the backend answers");
-  // The Home News view confirms the shell mounted and the backend answered (otherwise an offline card appears).
+  // The Home News view confirms the shell mounted; checkBackend confirms the bundled backend answered.
   await win.waitForSelector("#home-news-heading", { timeout: 180_000 });
+  let ready;
+  const deadline = t0 + 180_000;
+  while (Date.now() < deadline) {
+    ready = await call("checkBackend").catch(() => undefined);
+    if (ready?.ok) break;
+    await sleep(250);
+  }
+  assert.equal(ready?.ok, true, `backend did not answer: ${JSON.stringify(ready)}`);
   console.log(`  home loaded after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   const pidFile = path.join(userData, "backend", "pid");
   pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : undefined;

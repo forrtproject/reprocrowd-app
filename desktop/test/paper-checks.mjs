@@ -44,6 +44,14 @@ async function launch() {
   win.setDefaultTimeout(60000);
   await win.setViewportSize({ width: 1240, height: 820 });
   await win.waitForSelector("#home-news-heading", { timeout: 90000 });
+  const deadline = Date.now() + 90_000;
+  let ready;
+  while (Date.now() < deadline) {
+    ready = await win.evaluate(async () => (await window.reprocrowd.call("checkBackend", [])).ok).catch(() => undefined);
+    if (ready?.ok) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  assert.equal(ready?.ok, true, `backend did not answer: ${JSON.stringify(ready)}`);
   if (process.argv.includes("--bundled")) {
     const status = await win.evaluate(async () => (await window.reprocrowd.call("backendStatus", [])).ok);
     assert.equal(status.kind, "bundled");
