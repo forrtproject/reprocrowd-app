@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.3",
+  "schema_version": "1.4",
   "id": "job-20261220-192147-b634",
   "type": "run",
   "status": "succeeded",
@@ -21,7 +21,6 @@
   "stderr": "jobs/job-20261220-192147-b634/stderr.log",
   "events_format": "text",
   "result": {
-    "commit_before": "dbd089b",
     "snapshot": {
       "AGENT_PROMPT.md": "sha256:28f6af516195786e7cf4796ddda1d3d8942ecbf77abb48bd9095b43eba502e77",
       "README.md": "sha256:89c00f4d43b7aa67fb4664737f831086b72665cf16b76084b1ca1edff7e0f036",
@@ -41,7 +40,6 @@
     "results_file": true,
     "output_errors": [],
     "output_warnings": [],
-    "commit_after": "b609dcb",
     "runs": 2,
     "determinism": {
       "runs": 2,

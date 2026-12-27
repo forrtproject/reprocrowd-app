@@ -11,6 +11,7 @@ The app's own source code stays MIT-licensed; this policy is about what a reprod
 """
 from __future__ import annotations
 
+from collections.abc import Set
 from typing import Any
 
 from . import paper_export
@@ -26,7 +27,15 @@ POLICY = "reprocrowd-licensing/1"
 METADATA, OUTPUTS = "CC0-1.0", "CC-BY-4.0"
 THIRD_PARTY = THIRD_PARTY_KINDS
 FILE = "licenses.json"
-OWN_LISTS = {"inputs.json", "excluded-files.json", FILE}
+OWN_LISTS = {
+    "inputs.json",
+    "excluded-files.json",
+    "ro-crate-metadata.json",
+    "extraction-package.json",
+    "evidence/upstream-extraction.json",
+    "evidence/upstream-paper.json",
+    FILE,
+}
 QUOTES = "may quote the article; quoted passages remain under the article's terms"
 
 
@@ -113,7 +122,14 @@ def _entry(r: Resource, paper: str | None, doi: str | None, declared: str | None
     return LicenseEntry(path=r.path, kind=kind, rights="ours", license=METADATA, note=note)
 
 
-def license_map(pkg: Package, *, manifest: Manifest | None = None, paper: PaperEvidence | None = None) -> LicenseMap:
+def license_map(
+    pkg: Package,
+    *,
+    manifest: Manifest | None = None,
+    paper: PaperEvidence | None = None,
+    quoted_files: Set[str] = frozenset(),
+    extra_files: tuple[tuple[str, str], ...] = (),
+) -> LicenseMap:
     """The mapping for datapackage.json and every resource of the package."""
     m = manifest if manifest is not None else pkg.load()
     doi = m.reprocrowd.identifiers.get("doi")
@@ -135,7 +151,21 @@ def license_map(pkg: Package, *, manifest: Manifest | None = None, paper: PaperE
         if manifest is not None and r.path == "report.html":
             entry.note = "Cited source passages are identified by SHA-256 fingerprints."
         files.append(entry)
+    seen = {f.path for f in files}
+    for rel, kind in extra_files:
+        if rel not in seen and rel != FILE:
+            files.append(LicenseEntry(path=rel, kind=kind, rights="ours", license=METADATA))
+            seen.add(rel)
     files.append(LicenseEntry(path=FILE, kind="export", rights="ours", license=METADATA))
+    if pdf and quoted_files:
+        note = (f"Includes excerpts from {pdf.source_title} by {', '.join(pdf.source_authors)} "
+                f"({pdf.source_url}), under {pdf.source_license}. The file's own licence applies only to original material.")
+        for entry in files:
+            if entry.path in quoted_files:
+                if entry.rights == "ours":
+                    entry.source = pdf.source_url
+                    entry.source_license = pdf.source_license
+                entry.note = f"{entry.note.rstrip('.')}. {note}" if entry.note else note
     files.sort(key=lambda f: f.path)
     return LicenseMap(policy=POLICY, rules=rules(), paper_license=article_license, files=files)
 

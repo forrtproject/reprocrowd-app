@@ -13,17 +13,19 @@ from typing import Any
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, main_claims, original_code, paper_export, publication_archive, repairs, same_results, step_settings, verdict, versions
+from . import attempts, attestations, badges, coverage as coverage_mod, descriptive, evidence, interpretation, jobs, licensing, lint, main_claims, original_code, package_provenance, paper_export, publication_archive, repairs, same_results, step_settings, verdict, versions
 from .errors import ApiError, conflict
 from .figures import listing as figure_listing
 from .findings import by_finding
+from . import history
+from .schemas.package_provenance import ExportedEditProvenance
 from .package import Package, atomic_write, dump_json
 from .providers import model_label
 from . import vetted_models
 from .run import RESULTS, comparison, frozen_targets
 from .schemas import schema_path
 from .schemas.common import ModelBenchmark, now
-from . import data_sources, provenance
+from . import code_dag, data_sources, provenance
 from .extractions import Passages, refuse_replaced_extractions
 from .extractions import get as get_extraction
 from .schemas.attempts import BLINDING_LABELS, REVISION_BASIS_LABELS
@@ -372,6 +374,7 @@ def write_report(pkg: Package, st: CompareSettings) -> dict[str, Any]:
     jobs.ensure_idle(pkg)
     other = papers.snapshot(pkg)  # before this package's lock: it takes the other package's
     with pkg.locked():  # also against a concurrent change of interpretation.json (generate, delete)
+        paper_export.require_frozen_workflow_text(pkg, include_report_fields=True)
         if pkg.load().reprocrowd.track == "original_code":
             result = _write_original_code(pkg, st, other)
         else:
@@ -423,20 +426,21 @@ def _write_recreation(pkg: Package, st: CompareSettings, other: OtherTrack | Non
     attempts.refilter(pkg)
     execution = evidence.write(pkg)
     targets = frozen_targets(pkg)
-    plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+    plan = versions.read("analysis-plan", pkg.read_json("analysis_plan.json"))
     raw_out = pkg.read_json(RESULTS)
     raw_out = raw_out if isinstance(raw_out, dict) else {}
     outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
     codegen = _codegen(pkg, execution)
+    edges, dag_file = code_dag.read(pkg, plan)  # which step uses which: the workflow code's, never the plan's
     numeric = [r for r in cmp.rows if r.type != "figure"]
     interp, interp_stale = _interpretation_context(pkg, cmp, None)
-    with pkg.edit() as m:  # before the report, which lists these files with their hashes
+    with history.actor_context(job_id=(execution.run or {}).get("id")), pkg.edit() as m:
         pkg.write_json(m, "comparison", COMPARISON, cmp, schema="comparison", meta=OtherMeta(kind="report", added_at=now()))
         _put_other_track(pkg, m, other)
-    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
-                   numeric=len(numeric), verdict=None, original=None,
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, step_edges=edges, dag_file=dag_file, rows=cmp, outputs=outputs, tpl=tpl,
+                   codegen=codegen, numeric=len(numeric), verdict=None, original=None,
                    interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None, other=other)
-    with pkg.edit() as m:
+    with history.actor_context(job_id=(execution.run or {}).get("id")), pkg.edit() as m:
         _put_report(pkg, m, html)
     out = _result(cmp, numeric, interp=interp, interp_stale=interp_stale)
     out["attempts"] = attempts.summarize(pkg)
@@ -510,14 +514,14 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
     execution = evidence.write(pkg, verdict.summary(v), ev=ev)
     if _evidence_issue(val):
         val = validate_package(pkg, code_checks=code_checks)
-    plan = AnalysisPlan(steps=[])
+    plan, edges = AnalysisPlan(steps=[]), {}
     if spec:
-        plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
+        plan, edges = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))
     rows, original = _original_context(pkg, targets, spec, v)
     numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
     interp, interp_stale = _interpretation_context(pkg, cmp, v)
     desc, desc_stale = _descriptive_context(pkg)
-    with pkg.edit() as m:  # before the report, which lists these files with their hashes
+    with history.actor_context(job_id=(execution.run or {}).get("id")), pkg.edit() as m:
         _put_other_track(pkg, m, other)
         pkg.write_json(m, verdict.RESOURCE, verdict.FILE, v, schema="verdict", meta=OtherMeta(kind="report", added_at=now()))
         if cmp:
@@ -526,10 +530,10 @@ def _write_original_code(pkg: Package, st: CompareSettings, other: OtherTrack | 
             if m.get("comparison"):
                 pkg.remove(m, "comparison")
             pkg.path(COMPARISON).unlink(missing_ok=True)
-    html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
+    html = _render(pkg, targets, cmp, st, execution, plan=plan, step_edges=edges, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                    verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
                    descriptive_stale=desc_stale, other=other, validation=val, code_checks=code_checks)
-    with pkg.edit() as m:
+    with history.actor_context(job_id=(execution.run or {}).get("id")), pkg.edit() as m:
         _put_report(pkg, m, html)
     ok = v.counts["verified"] + v.counts["verified_within_rounding"]
     return _result(cmp, numeric, interp=interp, interp_stale=interp_stale, desc=desc, desc_stale=desc_stale) | {
@@ -548,6 +552,7 @@ def refresh_html(pkg: Package) -> None:
 
 
 def render_html(pkg: Package, *, assessment: Interpretation | None = None, descriptive_check: Descriptive | None = _UNSET,
+                edits: ExportedEditProvenance | None = None,
                 paper: PaperEvidence | None = None, exported: Manifest | None = None, other: OtherTrack | None = None,
                 _verified: tuple[Comparison | None, PackageVerdict | None] | None = None,
                 _validation: ValidationReport | None = None, _code_checks: lint.CodeCheckReport | None = None) -> str:
@@ -571,25 +576,26 @@ def render_html(pkg: Package, *, assessment: Interpretation | None = None, descr
                 spec = original_code.load_spec(pkg)
             except ValueError as e:
                 raise conflict("package_invalid", f"{original_code.FILE} can't be read: {e}")
-            plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
+            plan, edges = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else (AnalysisPlan(steps=[]), {})
             rows, original = _original_context(pkg, targets, spec, v)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
+            html = _render(pkg, targets, cmp, st, execution, plan=plan, step_edges=edges, rows=rows, outputs={}, tpl=None, codegen=None, numeric=len(numeric),
                            verdict=v, original=original, interpretation=interp, interpretation_stale=interp_stale, descriptive=desc,
-                           descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
+                           descriptive_stale=desc_stale, other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported, edits=edits,
                            validation=_validation, code_checks=_code_checks)
         else:
             tpl = current_template(pkg)
-            plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+            plan = versions.read("analysis-plan", pkg.read_json("analysis_plan.json"))
             raw_out = pkg.read_json(RESULTS)
             raw_out = raw_out if isinstance(raw_out, dict) else {}
             outputs = {r.get("id"): r.get("step") for r in raw_out.get("results", []) if isinstance(r, dict)}
             codegen = _codegen(pkg, execution)
+            edges, dag_file = code_dag.read(pkg, plan)
             numeric = [r for r in cmp.rows if r.type != "figure"] if cmp else []
-            html = _render(pkg, targets, cmp, st, execution, plan=plan, rows=cmp, outputs=outputs, tpl=tpl, codegen=codegen,
-                           numeric=len(numeric), verdict=None, original=None,
+            html = _render(pkg, targets, cmp, st, execution, plan=plan, step_edges=edges, dag_file=dag_file, rows=cmp, outputs=outputs, tpl=tpl,
+                           codegen=codegen, numeric=len(numeric), verdict=None, original=None,
                            interpretation=interp, interpretation_stale=interp_stale, descriptive=None, descriptive_stale=None,
-                           other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported,
+                           other=other if other is not None else stored_other_track(pkg), paper=paper, exported=exported, edits=edits,
                            validation=_validation, code_checks=_code_checks)
         return html
 
@@ -710,12 +716,16 @@ def _step_settings(pkg: Package, plan: AnalysisPlan) -> step_settings.StepSettin
 
 
 def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSettings, execution, *, plan: AnalysisPlan, rows, outputs: dict,
-            paper: PaperEvidence | None = None, exported: Manifest | None = None,
+            step_edges: dict[str, list[str]] | None = None, dag_file: str | None = None, paper: PaperEvidence | None = None,
+            exported: Manifest | None = None,
             validation: ValidationReport | None = None, code_checks: lint.CodeCheckReport | None = None, **context: Any) -> str:
     m = pkg.load()
     if cmp is not None and cmp.table_cells is None:  # recorded before the comparison counted table cells
         cmp = cmp.model_copy(update={"table_cells": table_cell_counts(cmp.rows)})
     context.setdefault("other", None)
+    if context.get("edits") is None:
+        context["edits"] = (package_provenance.export_redacted(pkg, exported) if exported is not None else
+                            package_provenance.for_report(pkg, changed_settings=st != CompareSettings()))
     work: dict[str, Any] = pkg.read_json("metadata/openalex.json") if m.get("metadata-openalex") else {}
     inventory = exported if exported is not None else m
     # without the report, which can't state its own size and hash; the ZIP's list doesn't have it yet either
@@ -746,7 +756,15 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
             docs[r.name] = None
     passages = Passages(pkg, docs)
     target_refs = {t.id: [(ref.extraction, ref.id) for ref in t.refs] for t in targets}
-    graph = provenance.build(m, passages, plan, rows, outputs, target_refs, include_text=paper is None)
+    # Which step uses which: the recreation's workflow code (dag_file, read by code_dag), the original code's depends_on.
+    dag_source = "original_code" if context.get("verdict") is not None else "code" if dag_file else "none"
+    # The graph reads the workflow file on disk: say so when that isn't the run's (refresh_html refuses once the file changes
+    # after the report, so the report recorded in execution.json is the one that discloses it)
+    changed = {*(execution.stale or ()), *(execution.added_since_run or ())}
+    workflow_changed = [f for f in (code_dag.TARGETS, code_dag.SNAKEFILE) if f in changed] if dag_source != "original_code" else []
+    # Steps the workflow file has no target or rule for: the graph can't show what they use, so the report names them
+    dag_unmatched = code_dag.unmatched(plan, step_edges or {}) if dag_source == "code" else []
+    graph = provenance.build(m, passages, plan, rows, outputs, target_refs, include_text=paper is None, step_edges=step_edges)
     traces = {t.id: provenance.trace(graph, t.id) for t in targets}
     used_by: dict[str, list[str]] = {}
     for tid, tr in traces.items():
@@ -762,7 +780,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         cited += [r for item in (*interp.claim_assessments, *interp.false_assurance_flags, *interp.paper_error_candidates, *interp.scope_and_limitations)
                   for r in item.paper_refs]
     if desc is not None:
-        for item in [*desc.reported_analyses, *desc.shared_differences, *(d for a in desc.reported_analyses for d in a.dimensions)]:
+        for item in [*desc.reported_analyses, *desc.shared_differences, *(d for a in desc.reported_analyses for d in [*a.dimensions, *a.shared_dimensions])]:
             for q in item.paper_evidence:
                 if q.extraction and q.passage and ref_kind(q.passage) is not None:
                     cited.append(Ref(extraction=q.extraction, id=q.passage))
@@ -807,12 +825,15 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
     snapshots.extend(j.vetting for j in [context.get("codegen"), *assistants] if j)
     snapshots.extend(a.provenance.vetting for a in (interp, desc) if a)
     has_benchmark = any(isinstance(s, ModelBenchmark) and s.benchmark for s in snapshots)
+    from . import extraction_stage
+
     repeated, inconsistent = same_results.for_report(pkg, targets)
     return template_env().get_template("_report.html.j2").render(
         title=_report_title(m, work, docs, pkg), identifiers=m.reprocrowd.identifiers,
         authors=", ".join(a.get("author", {}).get("display_name", "") for a in work.get("authorships", [])),
         generated_at=now().isoformat(), evidence=execution, cmp=cmp, settings=st, labels=STATUS_LABEL, units_text=units_text, furthest_off=furthest_off, rounding_rule=rounding_rule(st), partial_rule=partial_rule(st), n_match=matched_count(cmp.summary) if cmp else 0, targets={t.id: t for t in targets}, bundles=frozen.bundles if frozen is not None else [],
-        plan=plan, open_settings=_step_settings(pkg, plan), svg=provenance.svg(graph), lineage=graph.lineage(),
+        plan=plan, open_settings=_step_settings(pkg, plan), svg=provenance.svg(graph), lineage=graph.lineage(), dag_source=dag_source,
+        dag_file=dag_file, dag_unmatched=dag_unmatched, workflow_changed=workflow_changed,
         data_start=data_sources.statement(pkg, execution, spec, tpl.master if tpl else None, {t.id for t in targets}),
         traces=traces, colors=provenance.COLORS, run=_last_run(pkg),
         assistants=assistants, has_benchmark=has_benchmark,
@@ -826,6 +847,7 @@ def _render(pkg: Package, targets: list, cmp: Comparison | None, st: CompareSett
         corrected=any(attempts.is_correction(j) for j in first_jobs),
         revision_refusals=refusals, attempts=attempts_summary, attempts_file=attempts_file, attempts_blinding=attempts_blinding, attempts_sha=evidence.digest(pkg, attempts.FILE),
         blinding_labels=BLINDING_LABELS, basis_labels=REVISION_BASIS_LABELS, change_labels=_CHANGE_LABELS, run_labels=_RUN_LABELS, coverage=cov, why_not=coverage_mod.WHY_NOT,
+        extraction_snapshot=extraction_stage.snapshot_ref(pkg),
         repeated=repeated, inconsistent=inconsistent, reporting_mark=_reporting_mark(repeated, inconsistent),
         main_claims=claims, **context)
 
@@ -917,6 +939,9 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         m = pkg.load()
         if not m.get("report"):
             raise conflict("report_missing", "create the report first (PUT …/report)")
+        # Before anything is written, and outside the refusal below that withdraws the earlier ZIP: this refusal says nothing
+        # about that ZIP, which keeps its record (its own checks run when it is downloaded or sent).
+        evidence.require_fresh_run(pkg)
         code_checks: lint.CodeCheckReport | None = None
         val: ValidationReport | None = None
         if m.reprocrowd.track == "original_code":
@@ -938,6 +963,12 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             if shown and (current is None or current.provenance.llm_call_id != shown):
                 raise conflict("report_stale", f"report.html shows a {label} that isn't the current {filename}; regenerate the report before archiving")
         targets = frozen_targets(pkg)
+        from . import extraction_stage
+
+        ref = extraction_stage.snapshot_ref(pkg)
+        shown_snapshot = re.search(r"<!--rc:extraction (.*?)-->", html_on_disk)
+        if (shown_snapshot[1] if shown_snapshot else None) != (f"{ref.snapshot_number} {ref.snapshot_sha256}" if ref else None):
+            raise conflict("report_stale", "The applied extraction snapshot changed. Regenerate the report before archiving.")
         shown_mark = re.search(r"<!--rc:reporting (.*?)-->", html_on_disk)
         if (shown_mark[1] if shown_mark else "") != str(escape(_reporting_mark(*same_results.for_report(pkg, targets)))):
             raise conflict("report_stale", "the linked results whose printed values contradict each other have changed since the report was "
@@ -969,14 +1000,14 @@ def write_archive(pkg: Package) -> ArchiveInfo:
             val = validate_package(pkg, code_checks=code_checks)
         if v is not None:
             spec = original_code.load_spec(pkg)
-            plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec)) if spec else AnalysisPlan(steps=[])
+            plan = provenance.original_code_plan(spec, original_code.staging_map(pkg, spec))[0] if spec else AnalysisPlan(steps=[])
         else:
-            plan = AnalysisPlan.model_validate(pkg.read_json("analysis_plan.json"))
+            plan = versions.read("analysis-plan", pkg.read_json("analysis_plan.json"))
         try:
             return publication_archive.build(
                 pkg, m, targets, plan,
-                lambda paper, exported: render_html(
-                    pkg, paper=paper, exported=exported, descriptive_check=current_desc,
+                lambda paper, exported, edits: render_html(
+                    pkg, paper=paper, exported=exported, edits=edits, descriptive_check=current_desc,
                     _verified=(cmp, v), _validation=val, _code_checks=code_checks,
                 ),
                 patch=patch,
@@ -995,6 +1026,7 @@ def require_archive_matches(pkg: Package) -> Path:
     """The current shareable archive, checked before opening for download."""
     with pkg.locked():
         path = archive_path(pkg)
+        evidence.require_fresh_run(pkg)  # the ZIP's code and inputs must still be what the run launched from
         cmp, v = recorded(pkg)
         interpretation.require_publishable(pkg, cmp=cmp, v=v, recorded_checked=True)
         descriptive.require_current(pkg)

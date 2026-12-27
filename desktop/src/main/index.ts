@@ -7,6 +7,7 @@ import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
 import { Api, bindPackage, makeApi } from "./api";
+import { quitHandler } from "./quit";
 import { get } from "./service";
 import { initUpdater, promptUpdate } from "./updater";
 import { applyTheme, loadSettings } from "./settings";
@@ -26,10 +27,9 @@ applog.captureMainProcess();
 // Automated runs (test/*.mjs): windows render and can be screenshotted but never appear, and on macOS the app gets no
 // Dock icon and doesn't take focus, so tests can run while someone works.
 const hidden = !!process.env.REPROCROWD_HIDDEN;
-// On Linux (Wayland and X11 alike) a window that is never shown gets about one animation frame a second, so
-// Playwright's actionability checks, which wait for an element to stay put across frames, time out on clicks.
-// Offscreen rendering draws at a steady 60 frames a second without a window.
-const offscreen = hidden && process.platform === "linux";
+// On Linux (Wayland/X11) and Windows, a window that is never shown can starve frame production so Playwright's
+// actionability checks or CDP screenshots time out. Offscreen rendering draws steadily at 60 FPS without a window.
+const offscreen = hidden && process.platform !== "darwin";
 
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 
@@ -153,31 +153,23 @@ function menu() {
 
 // ---------- quitting ----------
 
-let quitting = false;
-app.on("before-quit", async (e) => {
-  if (quitting) return;
-  e.preventDefault();
-  const st = backend.status();
-  if (st.state === "running") {
-    const jobs = await get<{ package: string; job: { id: string; type: string } }[]>("/v1/jobs", undefined, 3000).catch(() => []);
-    if (jobs.length) {
-      const { response } = await dialog.showMessageBox({
-        type: "warning",
-        buttons: ["Quit anyway", "Keep running"],
-        defaultId: 1,
-        cancelId: 1,
-        title: "Jobs are running",
-        message: `${jobs.length} job${jobs.length > 1 ? "s are" : " is"} still running (${jobs.map((j) => j.job.type).join(", ")}).`,
-        detail: "Quitting stops the backend; the jobs are ended and recorded as interrupted.",
-      });
-      if (response === 1) return;
-    }
-  }
-  quitting = true;
-  docling.cancel();
-  await backend.stop().catch(() => {});
-  app.quit();
-});
+/** With jobs still running, ask first. */
+async function confirmQuit(): Promise<boolean> {
+  if (backend.status().state !== "running") return true;
+  const jobs = await get<{ package: string; job: { id: string; type: string } }[]>("/v1/jobs", undefined, 3000).catch(() => []);
+  if (!jobs.length) return true;
+  const { response } = await dialog.showMessageBox({
+    type: "warning",
+    buttons: ["Quit anyway", "Keep running"],
+    defaultId: 1,
+    cancelId: 1,
+    title: "Jobs are running",
+    message: `${jobs.length} job${jobs.length > 1 ? "s are" : " is"} still running (${jobs.map((j) => j.job.type).join(", ")}).`,
+    detail: "Quitting stops the backend; the jobs are ended and recorded as interrupted.",
+  });
+  return response === 0;
+}
+app.on("before-quit", quitHandler(confirmQuit, () => Promise.allSettled([docling.shutdown(), backend.shutdown()]), () => app.quit()));
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();

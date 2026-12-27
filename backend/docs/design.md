@@ -77,7 +77,6 @@ belong in the core, so that every caller gets them.
                               trail; not listed as resources)
   jobs/<id>.json, jobs/<id>/  job records; the agent's prompt (stdin.txt), stdout.log, stderr.log
   AGENT_PROMPT.md             instructions for a coding agent (written by the script step)
-  .git/                       created by the first job: commits before and after every agent run
   targets/figures/<id>.png    originals: published images, crops, or full pages (PUT …/figures)
   report.html, comparison.json  the reproduction report (PUT …/report)
   archive/<doi>-reproduction.zip  the package as a ZIP (PUT …/archive; not itself a resource)
@@ -103,7 +102,7 @@ flowchart TD
   F["POST …/inputs · PATCH / DELETE …/inputs/{in}<br/>[rc input add / edit / rm]<br/>makes: inputs/…, role / note / used"]
   G["POST …/targets (manual) · POST …/targets/runs (LLM)<br/>PATCH …/targets/{id} · DELETE …/targets/{id}/edit (restore)<br/>[rc target …]<br/>needs: refs into an extraction, or unreferenced + note"]
   H["POST …/actions · …/actions/runs<br/>[rc action …]<br/>needs: refs, inputs, the targets they produce"]
-  I["PUT …/script {template, on_modified}<br/>[rc script create P --template r]<br/>needs: ≥1 enabled target and action<br/>makes: master script, results_schema.json, analysis_plan.json, README.md"]
+  I["PUT …/script {template, on_modified}<br/>[rc script create P --template targets]<br/>needs: ≥1 enabled target and action<br/>makes: master script, results_schema.json, analysis_plan.json, README.md"]
   V["GET …/validation<br/>[rc validate P]"]
   T["code-generation job, run, compare, report, interpret, archive, pilot/deposit"]
   A --> B --> C2
@@ -184,7 +183,7 @@ clients) works without special cases.
 | `GET /v1/jobs` | | `[{package, job}]`: the jobs running now in all packages (to warn before stopping the service) | |
 | `GET …/jobs/{j}/events` | `?after=N`; `Accept: text/event-stream`, `Last-Event-ID` | events (JSON) or live SSE ending with `end` | |
 | `DELETE …/jobs/{j}` | | 202, cancels | `job_finished`, `job_elsewhere` |
-| `POST …/jobs` | `{type:"run"}` | 202 job; result: results file present, output errors/warnings, commit | `script_missing`, `job_running` |
+| `POST …/jobs` | `{type:"run"}` | 202 job; result: results file present, output errors/warnings, snapshot and result hashes | `script_missing`, `job_running` |
 | `GET …/comparison` | `?rounding=reported\|N&partial_units=K` | per-target status, errors, table cells; summary | `script_missing`, `results_missing` |
 | `PUT …/figures/{target}` · `PUT …/figures` · `GET …/figures` · `GET …/figures/{target}` | `{pdf?, scale?}` | published image, crop or full page · per-target outcomes · the originals · the PNG | `not_a_figure_target`, `no_figure_reference`, `no_coordinates`, `pdf_unknown` |
 | `GET …/coordinates` | | what each full text locates, on which PDF | |
@@ -289,25 +288,33 @@ Targets and actions share one generic structure (`schemas/targets.schema.json`, 
   full prompt, the raw output, start time, duration and exit code.
 - **Target** fields: `type` (number / categorical / table / figure), `description`, `expected`
   (checked against the type), `comparator`, `decimals`, `unit`.
-- **Action** fields: `kind` (transform / analysis), `summary`, `inputs` (input resource names),
-  `depends_on` (actions, no cycles), `produces` (target ids).
+- **Action** fields: `kind` (transform / analysis), `summary`, `inputs` (input resource names), `produces`
+  (target ids), plus `refs` and `note`. Actions (`actions.json` 1.4) are a flat list of methods units: which
+  action uses which, and in what order they run, is the workflow code's (see below), never the action's.
 - LLM prompts list the document with ids in brackets and embed the JSON Schema of the expected output
   (`target-llm-output`, `action-llm-output`), generated from the same models. Custom prompts are templates
   with `$document`, `$schema`, `$instructions` (actions also `$inputs`, `$targets`). Placeholders missing
   from a custom prompt are appended, so the model always gets its material.
 
 > **Implemented in:** `schemas/curation.py` (models), `curation.py` (`Curation`: add, patch, drop_overlay,
-> delete, generate, patch_run; `Context` semantic checks; `find_cycle`), `prompts/targets.md`,
+> delete, generate, patch_run; `Context` semantic checks), `prompts/targets.md`,
 > `prompts/actions.md`.
 
 ## Master-script templates
 
 `templates/<id>/template.toml` (label, language, command, master, files) plus Jinja files that share
 `templates/_macros.j2` (header, step headers) and `templates/_README.md.j2`. Templates are discovered
-automatically. Built-in templates are `r`, `python`, `targets` (R targets), and `snakemake`.
+automatically. The built-in templates are workflows of steps: `targets` (R's targets pipeline, `_targets.R`) and
+`snakemake` (a Python Snakemake pipeline, `Snakefile`). Without a choice, the automated workflow uses `targets` where R
+is installed, otherwise `snakemake`.
 
-The script step resolves the plan: one load step per used data input, then the enabled actions in id order
-(moved after their dependencies), then the results step. It writes `results_schema.json` and
+The script step resolves the plan (`analysis_plan.json` 1.2, a flat list like the actions): load steps, then the
+enabled actions in id order, then the results step. There is one load step for each data input an action names (or for
+the only data input), and one more that groups all the other selected data inputs, so the agent can still choose a raw
+file the planner missed; the plan therefore doesn't always have one load step per data input. The plan says what
+each step does, reads and computes; which step uses which is wired in the workflow code by the coding agent (`needs = list(...)`
+in `_targets.R`, `input:` and `output:` in a `Snakefile`), and the scaffold makes the results step use every other
+step. There are no single-script templates (`analysis.py`, `analysis.R`) any more. It writes `results_schema.json` and
 `analysis_plan.json` and renders the template. Generated files are registered with their hash. A file whose
 current hash differs from the recorded one was edited; `on_modified` decides: `refuse` (409, default), `keep`
 (regenerate everything else) or `overwrite`. Switching templates removes the previous template's unedited
@@ -390,10 +397,10 @@ so it is an **asynchronous job resource**, not one long request:
 sequenceDiagram
   participant C as client
   participant S as service
-  participant G as package git repo
+  participant P as package folder
   participant A as agent (profile argv, package or staged copy)
   C->>S: POST /v1/packages/{p}/jobs {type: codegen, profile?, allow_exec, instructions}
-  S->>G: sync manifest, try to commit the starting state
+  S->>P: sync manifest, snapshot by content, back up what the agent may not change (outside the package)
   S->>A: spawn in a process group or Windows Job Object, prompt on stdin
   S-->>C: 202 Accepted, Location: …/jobs/{j}
   loop while running
@@ -404,8 +411,8 @@ sequenceDiagram
   opt cancel
     C->>S: DELETE …/jobs/{j} (stop the process tree)
   end
-  S->>G: sync manifest and try to commit the agent's changes
-  S-->>C: event: end, the job {status, exit_code, result: {todo, changed_files, commits}}
+  S->>P: undo changes the agent may not make (from the backup), sync manifest, snapshot again
+  S-->>C: event: end, the job {status, exit_code, result: {todo, changed_files, violations}}
 ```
 
 - **Recreation boundary**: the first reveal of a comparison freezes the first attempt and its run
@@ -437,7 +444,7 @@ sequenceDiagram
 > holds the package's job slot, a lock file, so other processes see the job as running and never close it, where lock
 > files can be made and locked; elsewhere a process closes any running record it doesn't own, as before), `locks.py`
 > (package locks and the job slot: `job_slot`, `hold`, `probe`), `events.py`
-> (stdout → events), `codegen.py` (agent job, git, finish hook), `gitrepo.py`, `files.py` (listing, sync),
+> (stdout → events), `codegen.py` (agent job, protected-file check, finish hook), `snapshot.py` (content snapshots, changed files, backups outside the package), `files.py` (listing, sync),
 > `scripts.py` (`todo_status`, `agent_prompt`, `TODO_RE`), `templates/_AGENT_PROMPT.md.j2`, `schemas/jobs.py`,
 > `config.py` (`AgentProfile`), routes and SSE in `api/app.py`, CLI `rc codegen`, `rc job …`.
 > Tested with a fake agent (`tests/fake_agent.py`) and a real Claude Code run (Haiku) on Head et al. (2015).
@@ -447,12 +454,15 @@ sequenceDiagram
 `POST …/jobs {type: "run"}` runs the master script with the template's command (from `template.toml`; callers
 can't supply one) as a job. The command is a program and its arguments, started without a shell, so Windows needs
 no bash. `python3` falls back to `python` or `py -3` (Windows), passing over the Microsoft Store's stand-in, and
-`Rscript` is also looked for where R's installers put it. If neither is found, the request fails with 409
-`program_not_found` and says where to get it. Output and errors are merged into one log, read as `log`
+`Rscript` is also looked for where R's installers put it. If the program isn't found, the request fails with 409
+`program_not_found` and says where to get it. A program that Python runs (`snakemake` as pip, pipx, uv or conda install
+it: a script whose first line names Python, or on Windows the `.exe` launcher they install, whose Python is read from the
+`#!` line pip writes into it, conda's `-script.py` beside it or its environment's `python.exe`, never by running it) gets
+its interpreter's folders and the script itself readable in the OS sandbox, as `python3` gets its own, and its user site. Output and errors are merged into one log, read as `log`
 events (Python is run unbuffered so lines arrive live). Jobs get the service's environment minus
 ReproCrowd's own virtualenv, so `python3`/`Rscript` are the user's.
 
-- The run removes the old `outputs/results.json` before execution. Git history can recover an older file only if a commit actually captured it.
+- The run removes the old `outputs/results.json` before execution, so a failed run never leaves stale results. ReproCrowd keeps no copy of the old file; its hash stays in the earlier run's record.
 - The app registers outputs and checks each run’s `outputs/results.json` against `results_schema.json` before judging repeatability. Format errors and coverage warnings are separate. A recreation script cannot set its own precision interval.
 - `GET …/comparison?rounding=reported|N&partial_units=K` compares outputs with targets (ported from the plugin):
   numbers rounded to the reported decimals (or N), comparators honoured, numbers off by one in the last printed decimal
@@ -487,12 +497,27 @@ flowchart TD
   F --> X["extractions"]
   C --> X
   X --> Q["passages: referenced sentences, figures, tables"]
-  Q -.-> S["steps, one layer per dependency depth"]
+  Q -.-> S["steps, one layer per dependency depth (edges from the workflow code)"]
   P --> S
   S --> T["targets (final nodes, coloured by status)"]
   Q -.-> T
 ```
 
+- **Step edges**: never from the plan. A recreation's are read from its workflow code (`code_dag.py`): in
+  `_targets.R`, the other targets a `tar_target()` call names; in a `Snakefile`, the rules that make the files a
+  rule's `input:` names, or that its `rules.<name>.output` names. The scan never runs the code. In `_targets.R` it
+  skips comments, strings, `$`/`@` accessors, function and argument names, and names a command binds itself (in the
+  function scope that binds them, so a helper's locals don't hide a read outside it); in a
+  `Snakefile` it reads the quoted paths of `input:` and `output:` (a wildcard output makes every file that fits it,
+  unless wildcard constraints leave that unsettled)
+  and skips the rest. Original code's come from its entrypoints' `depends_on`. Without edges that the scan can
+  establish (no file that names the steps, code it can't read, or a file two rules could make) the steps share one
+  layer, and the report says that their wiring is unknown. A file that names only some of the plan's steps gives
+  edges for those, and so does one that names a step's files in a way the scan can't work out (paths may be literals,
+  the Snakefile's own string constants, `+` of them or f-strings of them); `code_dag.unmatched` lists the other steps,
+  and the report names them.
+  A step's layer is one below the deepest step it uses (memoized DFS that cuts a cycle where it closes), whatever
+  the order of the plan.
 - **Diagram**: top-down, fixed width (layers wrap into rows; no sideways scrolling), nodes ordered by their
   parents' positions; nodes that lead to no target are left out. Clicking a node highlights its whole lineage
   (ancestors and descendants) and dims the rest.
@@ -511,7 +536,7 @@ include an annotated PDF and licensed quotes. See the [archive contract](../../d
 The working manifest records the ZIP size and hash. `GET …/archive` downloads it.
 
 > **Implemented in:** `report.py` (`write_report`, `write_archive`), `provenance.py` (`build`, `trace`, `svg`,
-> `Graph.lineage`), `templates/_report.html.j2`, `schemas/manifest.py` (`ArchiveInfo`), CLI `rc report`,
+> `Graph.lineage`, `step_depths`), `code_dag.py` (`extract`, `extract_targets_dag`, `extract_snakemake_dag`), `templates/_report.html.j2`, `schemas/manifest.py` (`ArchiveInfo`), CLI `rc report`,
 > `rc archive`. Checked visually on the scratch package (25 targets, 15 actions).
 
 ## Original figures
@@ -644,6 +669,9 @@ sequenceDiagram
   and `[zenodo] community` if set. `GET /v1/zenodo/records?doi=` finds published records by that DOI and keyword.
 - Deposits are recorded in the manifest (`reprocrowd.deposits`); the same archive and exclusions on the same
   server again is `duplicate_submission`.
+- For the architecture assessment covering modular per-track publishing (standalone extraction packages),
+  RO-Crate profiles alongside Frictionless manifests, and per-paper indexing, see
+  [modular track publishing research](../../docs/research/modular-track-publishing.md).
 
 > **Implemented in:** `zenodo.py`, `schemas/manifest.py` (`ZenodoDeposit`), CLI `rc zenodo …`. Tested with a
 > mocked Zenodo (`tests/test_zenodo.py`) and against live `sandbox.zenodo.org` (token check, record search,

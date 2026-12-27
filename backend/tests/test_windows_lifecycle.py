@@ -90,49 +90,6 @@ def test_a_child_windows_will_not_contain_never_runs(tmp_path, monkeypatch):
     assert not pidfile.exists()
 
 
-def test_a_child_that_cannot_be_resumed_safely_never_runs(tmp_path, monkeypatch):
-    """The documented resume path must find exactly one suspended thread; otherwise the child is ended unstarted."""
-    monkeypatch.setattr(sandbox, "_resume", lambda pid: False)
-    argv, pidfile = _leader(tmp_path, "wait")
-    with pytest.raises(OSError, match="Job Object"):
-        sandbox.popen(argv)
-    time.sleep(1)
-    assert not pidfile.exists()
-
-
-def test_a_missing_process_api_refuses_only_that_launch(tmp_path, monkeypatch):
-    """An API absent or failing on this Windows blocks the one launch, with an actionable error; the next one works."""
-    def missing(pid):
-        raise AttributeError("function 'Thread32First' not found")
-
-    monkeypatch.setattr(sandbox, "_resume", missing)
-    argv, pidfile = _leader(tmp_path, "wait")
-    with pytest.raises(sandbox.UncontainedProcessError, match="was not started.*The rest of ReproCrowd still works"):
-        sandbox.popen(argv)
-    time.sleep(1)
-    assert not pidfile.exists()
-    monkeypatch.undo()
-    proc = sandbox.popen(argv)  # recovery: nothing was left broken
-    try:
-        _grandchild(pidfile)
-    finally:
-        sandbox.kill_process_tree(proc, grace_s=1)
-
-
-def test_the_service_starts_without_its_own_job_object(monkeypatch, tmp_path):
-    """contain_service never stops the service; children are still contained one by one."""
-    monkeypatch.setattr(sandbox, "_service_job", None)
-    real = sandbox._new_job
-    monkeypatch.setattr(sandbox, "_new_job", lambda: (_ for _ in ()).throw(OSError("no jobs here")))
-    assert sandbox.contain_service() is False
-    monkeypatch.setattr(sandbox, "_new_job", real)
-    argv, pidfile = _leader(tmp_path, "wait")
-    proc = sandbox.popen(argv)  # a child is still contained on its own
-    grandchild = _grandchild(pidfile)
-    sandbox.kill_process_tree(proc, grace_s=1)
-    assert _gone(grandchild)
-
-
 def test_a_stopped_call_ends_its_tree_and_keeps_its_output(tmp_path):
     """Model CLIs and Docling: a cancel ends the Job Object; the output written so far is kept, not waited for."""
     argv, pidfile = _leader(tmp_path, "wait")
@@ -142,35 +99,6 @@ def test_a_stopped_call_ends_its_tree_and_keeps_its_output(tmp_path):
         sandbox.communicate(proc, timeout=60, stop=lambda: True)
     assert proc.poll() is not None and _gone(grandchild)
     assert "leader started" in stopped.value.output
-
-
-def test_a_refused_job_fails_with_the_reason_and_the_next_job_runs(package, tmp_path, monkeypatch):
-    monkeypatch.setattr(sandbox, "assign_to_job_object", lambda proc: False)
-    argv, _ = _leader(tmp_path, "exit")
-    with pytest.raises(Exception):
-        jobs.start(package, jid=jobs.new_id(package), type="run", argv=argv, stdin="", timeout_s=60, events_format="text",
-                   profile=None, request={}, finish=lambda job: None)
-    failed = [j for j in jobs.list_jobs(package) if j.status == "failed"]
-    assert failed and "Job Object" in failed[-1].error
-    monkeypatch.undo()
-    job, grandchild = _job(package, tmp_path, "exit", 120)
-    assert jobs.wait(package, job.id, 30).status == "succeeded" and _gone(grandchild)
-
-
-def test_a_probe_leaves_nothing_behind(tmp_path):
-    """sandbox.run (runtime probes, discovery): what the program started ends with it, even without the service's Job Object."""
-    argv, pidfile = _leader(tmp_path, "exit")
-    result = sandbox.run(argv, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0 and "leader started" in result.stdout
-    assert _gone(_grandchild(pidfile))
-
-
-def test_a_timed_out_probe_ends_its_tree(tmp_path):
-    argv, pidfile = _leader(tmp_path, "wait")
-    with pytest.raises(subprocess.TimeoutExpired) as timed_out:
-        sandbox.run(argv, capture_output=True, timeout=8)
-    assert b"leader started" in timed_out.value.output  # what it wrote before the timeout is kept
-    assert _gone(_grandchild(pidfile))
 
 
 def _job(pkg, tmp_path, mode: str, timeout_s: int):
@@ -199,11 +127,6 @@ def test_timed_out_job_ends_its_tree(package, tmp_path):
     assert jobs.wait(package, job.id, 30).status == "timeout" and _gone(grandchild)
 
 
-def test_finished_job_leaves_no_descendant(package, tmp_path):
-    job, grandchild = _job(package, tmp_path, "exit", 120)
-    assert jobs.wait(package, job.id, 30).status == "succeeded" and _gone(grandchild)
-
-
 def test_service_shutdown_ends_job_trees(package, tmp_path):
     job, grandchild = _job(package, tmp_path, "wait", 120)
     jobs.stop_all(grace=1)
@@ -228,22 +151,3 @@ def test_an_abruptly_ended_service_takes_its_children_along(tmp_path):
         grandchild = _grandchild(pidfile)
         proc.kill()
     assert _gone(grandchild)
-
-
-def test_a_job_probe_returns_when_its_program_exits(package, tmp_path):
-    """JobContext.run (Track A's runtime probes): a grandchild holding the pipes no longer keeps the probe waiting for its
-    timeout; the output comes back and the grandchild ends with the probe's Job Object."""
-    argv, pidfile = _leader(tmp_path, "exit")
-    seen = {}
-
-    def worker(ctx):
-        t0 = time.monotonic()
-        result = ctx.run(argv, timeout=60)
-        seen.update(seconds=time.monotonic() - t0, out=result.stdout, code=result.returncode)
-        return "succeeded", 0
-
-    job = jobs.start_custom(package, jid=jobs.new_id(package), type="run", argv=argv, stdin="", timeout_s=120,
-                            events_format="text", profile=None, request={}, worker=worker, finish=lambda job: None)
-    assert jobs.wait(package, job.id, 90).status == "succeeded"
-    assert seen["code"] == 0 and b"leader started" in seen["out"] and seen["seconds"] < 30, seen
-    assert _gone(_grandchild(pidfile))

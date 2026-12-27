@@ -44,10 +44,11 @@ try {
   win = await app.firstWindow();
   win.on("pageerror", e => errors.push(e.message));
   await win.setViewportSize({ width: 1260, height: 840 });
-  await win.click("#file-btn", { timeout: 90000 });
-  await win.fill(".dlg-new [name=file]", paper);
-  await win.fill(".dlg-new [name=folder]", project);
-  await Promise.all([win.waitForEvent("load"), win.click("#nf-create")]);
+  await win.click("#new", { timeout: 90000 });
+  await win.click('[data-nr-tab="file"]');
+  await win.fill("#nr-file-pane [name=file]", paper);
+  await win.fill("#nr-form [name=folder]", project);
+  await Promise.all([win.waitForEvent("load"), win.click("#nr-create")]);
   await win.click("[data-add=computational]", { timeout: 90000 });
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="computational"]')]);
   await win.waitForSelector("#route button", { timeout: 90000 });

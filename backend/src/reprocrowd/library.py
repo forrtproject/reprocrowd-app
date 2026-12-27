@@ -34,8 +34,8 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 
 from pydantic import BaseModel, ValidationError
 
-from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extractions, figure_check, fulltexts, inputs,
-               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, papers, recipes, report, run, same_results, scripts,
+from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extraction_stage, extractions, figure_check, fulltexts, inputs,
+               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, paper_index, papers, recipes, report, run, same_results, scripts,
                step_settings, usage,
                validation, verdict, versions)
 from .config import Settings
@@ -51,6 +51,10 @@ from .schemas.curation import Action, LlmRun, Ref, Target
 from .schemas.descriptive import Descriptive
 from .schemas.document import Document
 from .schemas.evidence import ExecutionEvidence
+from .schemas.history import HistoryComponent, HistoryList
+from .history import read_events
+from . import package_provenance
+from .schemas.package_provenance import BaselineDiff, EditReason, PackageProvenance, ProvenanceComponent
 from .schemas.exports import ResultsSchema
 from .schemas.interpretation import Interpretation
 from .schemas.jobs import Job, JobEvent
@@ -58,6 +62,7 @@ from .schemas.manifest import DocumentRole, Manifest, Resource, Role
 from .schemas.original_code import DiscoveryReport, OriginalCodeSpec, PackageVerdict, VerdictReview
 
 PathLike = str | os.PathLike[str]
+_UNSET: Any = object()  # Omitted track means recreation on creation and no constraint on adoption.
 P = ParamSpec("P")
 T = TypeVar("T")
 M = TypeVar("M", bound=BaseModel)
@@ -79,12 +84,14 @@ class Workspace:
         self.settings = settings if settings is not None else config.settings()
         lifecycle.stop_at_exit()
 
-    def create_package(self, path: PathLike, identifier: str | None = None, *, track: Track | None = None, adopt: bool = False,
+    def create_package(self, path: PathLike, identifier: str | None = None, *, track: Track | None = _UNSET, adopt: bool = False,
                        starts_over: str | None = None, fetch_metadata: bool = False) -> PackageHandle:
         """A new package in ``path`` (a new or empty folder), registered here. ``identifier``: the paper's DOI, OpenAlex id, pmid:…
         or pmcid:…; with ``fetch_metadata``, OpenAlex is asked about it. ``track``: ``recreation`` (the default) or
-        ``original_code``. ``adopt``: register a folder that already holds a package. ``starts_over``: the id of an earlier
+        ``original_code``, or None for paper-only extraction. ``adopt``: register a folder that already holds a package. ``starts_over``: the id of an earlier
         reproduction of the same paper, which the new package then names."""
+        if track is _UNSET:
+            track = None if adopt else "recreation"
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
@@ -98,6 +105,8 @@ class Workspace:
                 metadata.fetch(pkg, None, overwrite=False)
         return PackageHandle(self, pkg)
 
+    create = create_package
+
     def open_package(self, path: PathLike) -> PackageHandle:
         """The package in a folder, registered here if it isn't yet."""
         root = Path(path).expanduser().resolve()
@@ -108,7 +117,7 @@ class Workspace:
                     return PackageHandle(self, pkg)
             if not (root / MANIFEST).exists():
                 raise not_found("package", str(root))
-            return PackageHandle(self, registry.create(root, None, adopt=True))
+            return PackageHandle(self, registry.create(root, None, adopt=True, track=None))
 
     def package(self, id: str) -> PackageHandle:
         """The registered package with this id."""
@@ -127,7 +136,7 @@ class Workspace:
 
     def create_paper(self, path: PathLike, identifier: str | None = None, *, fetch_metadata: bool = False,
                      checks: list[BadgeKind] | None = None, starts_over: str | None = None) -> PaperSummary:
-        """A reproduction folder with a package for each track."""
+        """A reproduction folder with a trackless extraction package and a package for each track."""
         ident = parse_identifier(identifier) if identifier else None
         if fetch_metadata and ident is None:
             raise ApiError(400, "no_identifier", "fetch_metadata needs an identifier")
@@ -139,19 +148,84 @@ class Workspace:
         with config.using(self.settings):
             return papers.summary(Path(path))
 
+    def paper_index(
+        self,
+        doi: str | None = None,
+        *,
+        zip_paths: Sequence[PathLike] = (),
+        include_local: bool = True,
+        include_zenodo: bool = False,
+        sandbox: bool | None = None,
+    ) -> paper_index.PaperIndex:
+        """Build a deduplicated per-paper publication index across ZIPs, local packages, and Zenodo."""
+        with config.using(self.settings):
+            checked = [extraction_archive.resolve_import_path(p) for p in zip_paths]
+            return paper_index.build(
+                doi,
+                zip_paths=checked,
+                include_local=include_local,
+                include_zenodo=include_zenodo,
+                sandbox=sandbox,
+            )
+
     def select_checks(self, path: PathLike, checks: list[BadgeKind]) -> PaperSummary:
         """Save the checks of interest without starting work or changing either package."""
         with config.using(self.settings):
             return papers.select(Path(path), checks)
 
+    def _paper_source(self, path: PathLike) -> PackageHandle:
+        with config.using(self.settings):
+            return PackageHandle(self, papers.require_extraction(Path(path)))
+
+    def extract_paper(self, path: PathLike, *, extraction: str | None = None, targets_recipe: str | None = None,
+                      select_passages: bool = True, link_same_results: bool = True, find_main_claims: bool = True,
+                      profile: str | None = None, model: str | None = None,
+                      cancel: threading.Event | None = None) -> extraction_stage.ExtractionRun:
+        """Run or resume extraction in the paper's trackless package. Calls a model."""
+        return self._paper_source(path).extract(
+            extraction=extraction, targets_recipe=targets_recipe, select_passages=select_passages,
+            link_same_results=link_same_results, find_main_claims=find_main_claims, profile=profile, model=model, cancel=cancel)
+
+    def paper_extraction(self, path: PathLike) -> extraction_stage.PaperExtraction:
+        return self._paper_source(path).extraction()
+
+    def cancel_paper_extraction(self, path: PathLike) -> bool:
+        return self._paper_source(path).cancel_extraction()
+
+    def take_paper_snapshot(self, path: PathLike, *, force: bool = False) -> extraction_stage.ExtractionSnapshot:
+        return self._paper_source(path).take_snapshot(force=force)
+
     def add_paper_fulltext(self, path: PathLike, file: PathLike, *, parse: bool = True) -> dict[Track, Resource]:
-        """Register the article once per workspace and return the extractions (or unparsed full texts)."""
+        """Parse once in the paper package and return the verified copies by track (full texts if unparsed)."""
         paper = self.paper(path)
         with config.using(self.settings):
             file = inputs.paper_source(Path(paper.path), os.fspath(file))
             for record in paper.packages.values():
                 if record:
                     versions.ensure_writable(Path(record.path))
+            if not any(paper.packages.values()) and not paper.extraction_folder:
+                raise not_found("package", paper.path)
+            if paper.extraction_folder:
+                source = self._paper_source(path)
+                ft = source.add_fulltext(file, role="article")
+                parsed = parse and ft.format != "pdf"
+                if parsed:
+                    source.parse_fulltext(ft.name)
+                added = {}
+                for track, record in paper.packages.items():
+                    if record:
+                        dst = Registry().get(record.id)
+                        try:
+                            texts, docs = papers.copy_text_from(source._pkg, dst, fulltext_names=[ft.name], copy_extractions=parsed)
+                        except ApiError as e:
+                            done = {k: v.name for k, v in added.items()}
+                            raise ApiError(e.status, e.code, f"Could not copy {ft.name} to {dst.id}. {e.message}",
+                                           {"completed": done, "failed_track": track, "fulltext": ft.name, "cause": e.details}) from e
+                        package_provenance.record_person_change(dst, "inputs", "inputs_changed")
+                        added[track] = docs[-1] if parsed else texts[-1]
+                return added
+
+        # Version 1 has no shared package.
         added = {}
         check_cache: dict = {}
         parse_cache: dict = {}
@@ -202,9 +276,10 @@ class Workspace:
             raise not_found("package", "no registered original_code package" if authors else paper.path)
         return added
 
-    def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False,
-                  mode: Mode = "full", **options: str | None) -> dict[BadgeKind, dict]:
+    def run_paper(self, path: PathLike, *, checks: list[BadgeKind | Literal["extraction"]] | None = None, allow_execution: bool = False,
+                  mode: Literal["full", "review_targets"] = "full", **options: Any) -> dict[str, dict]:
         """Run explicit checks, or selected execution workflows. Only explicit 'descriptive' authorises its model call.
+        Fresh tracks share a first snapshot. Request "extraction" explicitly to save one independently.
         For this request only, ``allow_execution`` permits installation of required R and Python packages outside
         the sandbox, including those introduced by repairs or translations, and execution of the analysis.
         Wait for each pass and return each outcome independently, including pauses. Options are those of automate()."""
@@ -215,7 +290,11 @@ class Workspace:
             raise invalid("request_invalid", "No checks chosen yet. Choose them with select_checks() or pass checks.")
         if checks is None and paper.selected == ["descriptive"]:
             raise invalid("request_invalid", "Opt in with checks=['descriptive'] to run the model assessment.")
-        requested = papers.selection(checks if checks is not None else [k for k in paper.selected or () if k != "descriptive"])
+        explicit = checks is not None and "extraction" in checks
+        requested = papers.selection([k for k in checks if k != "extraction"] if checks is not None else
+                                     [k for k in paper.selected or () if k != "descriptive"], allow_none=explicit)
+        needs_snapshot = paper.extraction and paper.extraction.latest_snapshot is None and any(
+            k != "descriptive" and papers.CHECKS[k] in paper.fresh_tracks for k in requested)
 
         stop = threading.Event()
 
@@ -230,26 +309,39 @@ class Workspace:
                 stop.wait(0.1)
             return state
 
-        def run_check(kind: BadgeKind) -> dict:
-            record = paper.packages[papers.CHECKS[kind]]
-            if not record:
+        def run_check(kind: str) -> dict:
+            extracting = kind == "extraction"
+            record = None if extracting else paper.packages[papers.CHECKS[kind]]
+            if extracting:
+                pid = paper.extraction.package_id if paper.extraction else None
+            else:
+                pid = record.id if record else None
+            if pid is None:
                 return {"status": "missing"}
-            pkg = self.package(record.id)
             try:
+                pkg = self.package(pid)
                 if kind == "descriptive":
                     if record.descriptive:
                         return {"status": "current"}
                     pkg.describe(profile=options.get("llm_profile"), model=options.get("llm_model"))
                     return {"status": "completed"}
                 state = pkg.automation()
+                if state and state.status != "completed" and (
+                    (extracting and state.mode != "extraction") or (not extracting and state.mode == "extraction")
+                ):
+                    detail = ("Another workflow occupies the extraction package." if extracting
+                              else "An extraction workflow occupies this track package.")
+                    return {"status": "error", "problem": {"code": "automation_paused", "detail": detail}}
                 if state and state.status == "running":
                     pass
                 elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
-                    pkg.automate("resume", allow_execution=allow_execution, **options)
-                elif record.current:
+                    pkg.automate("resume", allow_execution=allow_execution and not extracting, **options)
+                elif extracting and paper.extraction and paper.extraction.latest_snapshot is not None and not paper.extraction.has_unsnapshotted_changes:
+                    return {"status": "current", "snapshot": paper.extraction.latest_snapshot}
+                elif record and record.current:
                     return {"status": "current", "report": record.report}
                 else:
-                    pkg.automate(mode=mode, allow_execution=allow_execution, **options)
+                    pkg.automate(mode="extraction" if extracting else mode, allow_execution=allow_execution and not extracting, **options)
                 state = wait_package(pkg)
                 return state.model_dump(mode="json") if state else {"status": "discarded"}
             except ApiError as e:
@@ -257,7 +349,13 @@ class Workspace:
 
         track_a = [k for k in requested if papers.CHECKS[k] == "original_code"]
         track_b = [k for k in requested if papers.CHECKS[k] == "recreation"]
-        outcomes: dict[BadgeKind, dict] = {}
+        outcomes = {}
+        if explicit or needs_snapshot:
+            extraction = run_check("extraction")
+            if extraction["status"] not in ("completed", "current"):
+                return {"extraction": extraction}
+            if explicit:
+                outcomes["extraction"] = extraction
         if track_a and track_b:
             def run_lane(lane: list[BadgeKind]) -> list[tuple[BadgeKind, dict]]:
                 lane_out: list[tuple[BadgeKind, dict]] = []
@@ -288,7 +386,8 @@ class Workspace:
         else:
             for kind in requested:
                 outcomes[kind] = run_check(kind)
-        return {kind: outcomes[kind] for kind in requested}
+        order = ["extraction", *requested] if explicit else requested
+        return {k: outcomes[k] for k in order}
 
     def extract(self, document: Document | PathLike, out: PathLike, *, recipe: str | None = None, name: str | None = None,
                 sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "", prompt: str | None = None,
@@ -320,7 +419,7 @@ class Workspace:
                               instructions=instructions, template=prompt, context=context, profile=profile, model=model)
 
 
-def _step(write: bool) -> Callable[[Callable[Concatenate[PackageHandle, P], T]], Callable[Concatenate[PackageHandle, P], T]]:
+def _step(write: bool, component: ProvenanceComponent | None = None, reason: EditReason = "changed_by_person") -> Callable[[Callable[Concatenate[PackageHandle, P], T]], Callable[Concatenate[PackageHandle, P], T]]:
     """A method that runs with its workspace's configuration, on a package whose version allows it (versions.ensure_access)."""
 
     def wrap(method: Callable[Concatenate[PackageHandle, P], T]) -> Callable[Concatenate[PackageHandle, P], T]:
@@ -328,7 +427,10 @@ def _step(write: bool) -> Callable[[Callable[Concatenate[PackageHandle, P], T]],
         def call(self: PackageHandle, /, *args: P.args, **kwargs: P.kwargs) -> T:
             with config.using(self.workspace.settings):
                 versions.ensure_access(self._pkg.root, write=write)
-                return method(self, *args, **kwargs)
+                result = method(self, *args, **kwargs)
+                if component:
+                    package_provenance.record_person_change(self._pkg, component, reason)
+                return result
 
         return call
 
@@ -336,6 +438,12 @@ def _step(write: bool) -> Callable[[Callable[Concatenate[PackageHandle, P], T]],
 
 
 _reads, _changes = _step(write=False), _step(write=True)
+
+
+_input_change = _step(True, "inputs", "inputs_changed")
+_edit_extraction = _step(True, "extraction")
+_rerun_extraction = _step(True, "extraction", "rerun_by_person")
+_edit_code = _step(True, "code")
 
 
 class PackageHandle:
@@ -371,6 +479,26 @@ class PackageHandle:
         return self._pkg.load()
 
     @_reads
+    def provenance(self) -> PackageProvenance:
+        """Local workflow attribution, current differences and baseline availability."""
+        return package_provenance.get(self._pkg)
+
+    @_reads
+    def provenance_diff(self) -> BaselineDiff:
+        """File differences and history since the pure AI baseline."""
+        return package_provenance.diff_from_baseline(self._pkg)
+
+    @_changes
+    def restore_pure_ai_baseline(self) -> PackageProvenance:
+        """Restore the captured products, retaining local edit history."""
+        return package_provenance.restore_baseline(self._pkg)
+
+    @_reads
+    def history(self, component: HistoryComponent | None = None, limit: int | None = None, since_seq: int | None = None) -> HistoryList:
+        """Local package changes after since_seq, oldest first."""
+        return read_events(self._pkg, component=component, limit=limit, since_seq=since_seq)
+
+    @_reads
     def activity(self) -> activity.PackageActivity:
         """Where the package stands: its last run, comparison, verdict and report."""
         return activity.activity(self._pkg)
@@ -386,7 +514,7 @@ class PackageHandle:
     def fulltexts(self) -> list[Resource]:
         return self._pkg.load().by_kind("fulltext")
 
-    @_changes
+    @_input_change
     def add_fulltext(self, path: PathLike, *, name: str | None = None, role: DocumentRole | None = None) -> Resource:
         """Copy a full text into the package: JATS, TEI, Docling JSON, PDF, DOCX or Markdown."""
         return fulltexts.add_local(self._pkg, os.fspath(path), name, role)
@@ -396,12 +524,12 @@ class PackageHandle:
         """Full texts of the paper found online (asks OpenAlex and Europe PMC)."""
         return fulltexts.list_candidates(self._pkg)
 
-    @_changes
+    @_input_change
     def fetch_fulltext(self, candidate: str, *, name: str | None = None, role: DocumentRole | None = None) -> Resource:
         """Download one of ``fulltext_candidates``, by its id."""
         return fulltexts.add_candidate(self._pkg, candidate, name, role)
 
-    @_changes
+    @_input_change
     def convert_fulltext(self, fulltext: str, converter: Literal["grobid", "docling"], *, name: str | None = None,
                          role: DocumentRole | None = None) -> Resource:
         """Convert a PDF with a configured converter."""
@@ -411,12 +539,12 @@ class PackageHandle:
     def extractions(self) -> list[Resource]:
         return self._pkg.load().by_kind("extraction")
 
-    @_changes
+    @_input_change
     def parse_fulltext(self, fulltext: str, *, name: str | None = None, replace: bool = False) -> Resource:
         """Parse a full text into an extraction, whose passages targets and actions refer to."""
         return extractions.parse(self._pkg, fulltext, name, replace)
 
-    @_changes
+    @_input_change
     def reconcile_fulltexts(self, fulltexts: Sequence[str], *, instructions: str = "", prompt: str | None = None, profile: str | None = None,
                             model: str | None = None, name: str | None = None, replace: bool = False) -> Resource:
         """Merge several full texts into one extraction. Calls a model."""
@@ -432,7 +560,7 @@ class PackageHandle:
     def inputs(self) -> list[Resource]:
         return self._pkg.load().by_kind("input")
 
-    @_changes
+    @_input_change
     def add_input(self, path: PathLike, *, role: Role | None = None, note: str = "", unpack: bool = True) -> list[Resource]:
         """Copy a data or code file, a folder or an archive into the package. ``role``: guessed from the file's name if None."""
         return inputs.add(self._pkg, os.fspath(path), role, note, unpack)
@@ -444,17 +572,17 @@ class PackageHandle:
         """The results to reproduce, with edits applied."""
         return [t for t, _ in curation.Curation(self._pkg, "targets").effective(include_disabled)]
 
-    @_changes
+    @_edit_extraction
     def add_target(self, **fields: Any) -> Target:
         """Add a target by hand. ``fields`` are those of ``schemas.curation.TargetFields``."""
         return curation.Curation(self._pkg, "targets").add(fields)
 
-    @_changes
+    @_edit_extraction
     def edit_target(self, id: str, **changes: Any) -> Target:
         """Change a target, or leave one a model extracted out with ``disabled=True``. A model's own version is kept."""
         return curation.Curation(self._pkg, "targets").patch(id, changes)[0]
 
-    @_changes
+    @_rerun_extraction
     def extract_targets(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
                         prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
         """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model. ``recipe``: a
@@ -462,11 +590,63 @@ class PackageHandle:
         return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe)
 
     @_changes
+    def extract(self, *, extraction: str | None = None, targets_recipe: str | None = None, select_passages: bool = True, link_same_results: bool = True,
+                find_main_claims: bool = True, profile: str | None = None, model: str | None = None, cancel: threading.Event | None = None) -> extraction_stage.ExtractionRun:
+        """Extract what the paper alone determines: the targets, the numbers that report the same result, and the main claims. Needs the
+        paper's parsed text, but no track, data or code. Calls a model, and returns when it is done. What is there already and still
+        fits is kept, so calling it again resumes a run that stopped. ``cancel`` stops it, as does ``cancel_extraction`` from another thread."""
+        return extraction_stage.run(self._pkg, extraction_stage.Options(
+            extraction=extraction, targets_recipe=targets_recipe, select_passages=select_passages, link_same_results=link_same_results,
+            find_main_claims=find_main_claims, llm_profile=profile, llm_model=model), cancel)
+
+    @_reads
+    def extraction(self) -> extraction_stage.PaperExtraction:
+        """Everything extracted from the paper, as it holds now, with a hash of its content."""
+        return extraction_stage.load(self._pkg)
+
+    @_changes
+    def take_snapshot(self, *, force: bool = False) -> extraction_stage.ExtractionSnapshot:
+        return extraction_stage.take_snapshot(self._pkg, force=force)
+
+    @_reads
+    def snapshots(self) -> list[extraction_stage.ExtractionSnapshotSummary]:
+        return extraction_stage.list_snapshots(self._pkg)
+
+    @_reads
+    def snapshot(self, number: int) -> extraction_stage.ExtractionSnapshot:
+        return extraction_stage.get_snapshot(self._pkg, number)
+
+    @_reads
+    def snapshot_ref(self) -> extraction_stage.ExtractionSnapshotRef | None:
+        return extraction_stage.snapshot_ref(self._pkg)
+
+    @_reads
+    def evaluate_extraction(self, reference_path: PathLike, *, snapshot: int | None = None):
+        """Score the live extraction or an immutable snapshot deterministically against an external reference JSON."""
+        from . import extraction_eval
+
+        return extraction_eval.evaluate_package(self._pkg, os.fspath(reference_path), snapshot=snapshot)
+
+    @_reads
+    def upstream_extraction(self) -> papers.UpstreamSnapshotStatus:
+        return papers.extraction_update_status(self._pkg)
+
+    @_changes
+    def apply_snapshot(self, source_package: str, number: int, *, overwrite: bool = False) -> extraction_stage.ExtractionSnapshotRef:
+        src = self.workspace.package(source_package)
+        return extraction_stage.apply_snapshot(self._pkg, src.snapshot(number), src_pkg=src._pkg, overwrite=overwrite)
+
+    @_reads
+    def cancel_extraction(self) -> bool:
+        """Stop a running ``extract`` in this process. False: none is running."""
+        return extraction_stage.cancel(self._pkg)
+
+    @_rerun_extraction
     def find_same_results(self, *, profile: str | None = None, model: str | None = None) -> same_results.SameResults:
         """Ask a model which printed numbers report the same result, with every value hidden from it. Keeps what a person decided."""
         return same_results.find(self._pkg, profile=profile, model=model)
 
-    @_changes
+    @_edit_extraction
     def decide_same_results(self, action: same_results.Action, members: Sequence[str], others: Sequence[str] = ()) -> same_results.SameResults:
         """Link (``same``) or separate (``different``) numbers by key, such as ``T001`` or ``T006[3,1]``, or ``undo`` that. With
         ``others``, only pairs of a member and one of the others are meant."""
@@ -477,31 +657,31 @@ class PackageHandle:
         """The linked and uncertain numbers as they hold for the current targets, and whether their values agree."""
         return same_results.load(self._pkg)
 
-    @_changes
+    @_rerun_extraction
     def find_main_claims(self, *, profile: str | None = None, model: str | None = None) -> main_claims.MainClaims:
         """Ask a model for the paper's main claims, as quotes, and the targets and table cells that directly support each. Keeps what a
         person decided."""
         return main_claims.find(self._pkg, profile=profile, model=model)
 
-    @_changes
+    @_edit_extraction
     def add_main_claim(self, quotes: Sequence[Ref], *, direct: Sequence[str] = (), context: Sequence[str] = (),
                        not_extracted: Sequence[Ref] = ()) -> main_claims.MainClaims:
         """Add a claim by hand: the sentences that state it and, by key (``T001``, or ``T006[3,1]`` for a table cell), the estimates that
         support it directly and those that are only context. ``not_extracted``: where the paper reports one that isn't a target."""
         return main_claims.add(self._pkg, quotes, direct, context, not_extracted)
 
-    @_changes
+    @_edit_extraction
     def correct_main_claim(self, id: str, quotes: Sequence[Ref], *, direct: Sequence[str] = (), context: Sequence[str] = (),
                            not_extracted: Sequence[Ref] = ()) -> main_claims.MainClaims:
         """Replace a claim's sentences and links, as in ``add_main_claim``."""
         return main_claims.correct(self._pkg, id, quotes, direct, context, not_extracted)
 
-    @_changes
+    @_edit_extraction
     def remove_main_claim(self, id: str) -> main_claims.MainClaims:
         """Say that a claim isn't a main claim; a later search doesn't bring it back."""
         return main_claims.remove(self._pkg, id)
 
-    @_changes
+    @_edit_extraction
     def restore_main_claim(self, id: str) -> main_claims.MainClaims:
         """Undo a correction or a removal."""
         return main_claims.restore(self._pkg, id)
@@ -511,7 +691,7 @@ class PackageHandle:
         """The paper's main claims as they hold for the current text and targets."""
         return main_claims.load(self._pkg)
 
-    @_changes
+    @_rerun_extraction
     def find_step_settings(self, *, profile: str | None = None, model: str | None = None) -> step_settings.StepSettings:
         """Ask a model which decisions each analysis step needs and whether the paper settles them, with the paper's results hidden
         from it. Keeps what a person decided."""
@@ -522,17 +702,17 @@ class PackageHandle:
         """The settings of the current analysis steps, each unambiguous, unspecified or assumed, and what the current code assumes."""
         return step_settings.load(self._pkg)
 
-    @_changes
+    @_edit_extraction
     def add_step_setting(self, **fields: Any) -> step_settings.StepSettings:
         """Add a setting by hand. ``fields`` are those of ``schemas.step_settings.SettingFields``, without ``chosen_by``."""
         return step_settings.add(self._pkg, fields)
 
-    @_changes
+    @_edit_extraction
     def edit_step_setting(self, id: str, *, removed: bool | None = None, **changes: Any) -> step_settings.StepSettings:
         """Correct a setting, choose its ``value``, or take it out with ``removed=True``. The model's own version is kept."""
         return step_settings.edit(self._pkg, id, changes, removed=removed)
 
-    @_changes
+    @_edit_extraction
     def reset_step_setting(self, id: str) -> step_settings.StepSettings:
         """Forget what a person changed in a setting. One that a person added is deleted."""
         return step_settings.reset(self._pkg, id)
@@ -547,17 +727,17 @@ class PackageHandle:
         """The steps of the analysis, with edits applied."""
         return [a for a, _ in curation.Curation(self._pkg, "actions").effective(include_disabled)]
 
-    @_changes
+    @_edit_extraction
     def add_action(self, **fields: Any) -> Action:
         """Add an action by hand. ``fields`` are those of ``schemas.curation.ActionFields``."""
         return curation.Curation(self._pkg, "actions").add(fields)
 
-    @_changes
+    @_edit_extraction
     def edit_action(self, id: str, **changes: Any) -> Action:
         """Change an action, or leave one a model extracted out with ``disabled=True``. A model's own version is kept."""
         return curation.Curation(self._pkg, "actions").patch(id, changes)[0]
 
-    @_changes
+    @_rerun_extraction
     def extract_actions(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
                         prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
         """Extract the steps of the analysis, like ``extract_targets``. Calls a model."""
@@ -570,10 +750,12 @@ class PackageHandle:
 
     # ---------- the analysis ----------
 
-    @_changes
-    def write_script(self, template: str = "python", *, on_modified: scripts.OnModified = "refuse") -> list[Path]:
-        """Write the master script and its files from a template, and freeze the targets. ``on_modified``: what to do with files
-        edited since they were written (refuse, keep, overwrite). Returns the files written."""
+    @_edit_code
+    def write_script(self, template: str | None = None, *, on_modified: scripts.OnModified = "refuse") -> list[Path]:
+        """Write the workflow and its files from a template (default: targets where R is installed, otherwise snakemake), and
+        freeze the targets. ``on_modified``: what to do with files edited since they were written (refuse, keep, overwrite).
+        Returns the files written."""
+        template = scripts.default_template() if template is None else template
         return [self._pkg.path(f) for f in scripts.write(self._pkg, template, on_modified)["files"]]
 
     @_reads
@@ -581,7 +763,7 @@ class PackageHandle:
         """How the authors' code is run and where its results are (original-code packages)."""
         return original_code.get_spec(self._pkg)
 
-    @_changes
+    @_edit_code
     def set_original_code(self, spec: OriginalCodeSpec | Mapping[str, Any]) -> OriginalCodeSpec:
         return original_code.save_spec(self._pkg, _valid(OriginalCodeSpec, spec))
 
@@ -595,19 +777,19 @@ class PackageHandle:
                       model: str | None = None) -> JobHandle:
         """Start the coding agent on the master script. Calls a model. ``allow_exec``: the agent may also run commands.
         ``blind``: keep the reported values from a first attempt."""
-        return self._job(codegen.start(self._pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model, blind=blind))
+        return self._started_job(codegen.start(self._pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model, blind=blind))
 
     @_changes
     def assist_original_code(self, *, instructions: str = "", allow_install: bool = False, profile: str | None = None,
                              model: str | None = None) -> JobHandle:
         """Start the agent that proposes how to run the authors' code. Calls a model."""
-        return self._job(original_code_agent.start(self._pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions))
+        return self._started_job(original_code_agent.start(self._pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions))
 
     @_changes
     def install_dependencies(self, *, r: Sequence[str] = (), python: Sequence[str] = (), r_forge: Sequence[str] = (), r_github: Sequence[str] = (),
                              allow_github: bool = False, scope: deps.Scope | None = None, from_discovery: bool = False) -> JobHandle:
         """Install packages the authors' code needs. Downloads and runs their installers."""
-        return self._job(deps.start(self._pkg, r=list(r), python=list(python), r_forge=list(r_forge), r_github=list(r_github),
+        return self._started_job(deps.start(self._pkg, r=list(r), python=list(python), r_forge=list(r_forge), r_github=list(r_github),
                                     allow_github=allow_github, scope=scope, from_discovery=from_discovery))
 
     @_changes
@@ -615,19 +797,20 @@ class PackageHandle:
         """Run the analysis (recreation: the master script; original code: the authors' scripts) on this computer. ``runs=2``
         checks that it gives the same results twice. ``allow_unconfined``: run the authors' code even where there is no
         sandbox."""
-        return self._job(run.start(self._pkg, runs=runs, allow_unconfined=allow_unconfined))
+        return self._started_job(run.start(self._pkg, runs=runs, allow_unconfined=allow_unconfined))
 
-    def _job(self, job: Job) -> JobHandle:
+    def _started_job(self, job: Job) -> JobHandle:
+        package_provenance.manual_job(self._pkg, job.type)
         return JobHandle(self, job.id)
 
     @_reads
     def jobs(self) -> list[JobHandle]:
         """Every job of the package, oldest first."""
-        return [self._job(job) for job in jobs.list_jobs(self._pkg)]
+        return [JobHandle(self, job.id) for job in jobs.list_jobs(self._pkg)]
 
     @_reads
     def job(self, id: str) -> JobHandle:
-        return self._job(jobs.load(self._pkg, id))
+        return JobHandle(self, jobs.load(self._pkg, id).id)
 
     # ---------- the automated workflow ----------
 
@@ -718,13 +901,43 @@ class PackageHandle:
     @_changes
     def write_report(self, *, rounding: Literal["reported"] | int = "reported", partial_units: int = 5) -> Path:
         """Write report.html, with the comparison or verdict it shows."""
-        return self._pkg.path(report.write_report(self._pkg, _valid(CompareSettings, {"rounding": rounding, "partial_units": partial_units}))["path"])
+        settings = _valid(CompareSettings, {"rounding": rounding, "partial_units": partial_units})
+        result = report.write_report(self._pkg, settings)
+        if settings != CompareSettings():
+            package_provenance.record_person_change(self._pkg, "report", "changed_by_person")
+        return self._pkg.path(result["path"])
 
     @_changes
     def write_archive(self) -> Path:
         """Write the shareable ZIP of the package. Uploads nothing."""
         report.write_archive(self._pkg)
         return report.archive_path(self._pkg)
+
+    @_changes
+    def export_extraction(self, *, include_plan: bool = True):
+        """Write a standalone Extraction ZIP (targets, optional plan, fingerprints, RO-Crate)."""
+        return extraction_archive.export(self._pkg, include_plan=include_plan)
+
+    @_changes
+    def import_extraction(
+        self,
+        zip_path: Path,
+        *,
+        source_doi: str | None = None,
+        source_url: str | None = None,
+        overwrite: bool = False,
+        note: str = "",
+    ):
+        """Import a validated standalone Extraction ZIP and record upstream lineage."""
+        resolved = extraction_archive.resolve_import_path(zip_path)
+        return extraction_archive.import_into(
+            self._pkg,
+            resolved,
+            source_doi=source_doi,
+            source_url=source_url,
+            overwrite=overwrite,
+            note=note,
+        )
 
 
 class JobHandle:

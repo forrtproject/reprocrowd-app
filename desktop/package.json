@@ -16,6 +16,7 @@
     "test:e2e": "node test/e2e.mjs",
     "test:paper-checks": "node test/paper-checks.mjs",
     "test:track-a": "node test/track-a.mjs",
+    "test:ui-redesign": "node test/ui-redesign.mjs",
     "test:backend": "cd ../backend && uv run pytest -q -n auto --dist worksteal",
     "schemas": "cd ../backend && uv run reprocrowd-schemas export",
     "test:contracts": "node test/contracts.mjs && node test/ensure-text.mjs && node test/docling-version.mjs",
@@ -38,5 +39,26 @@
   "desktopName": "reprocrowd.desktop",
   "dependencies": {
     "electron-updater": "^6.8.11"
+  },
+  "overrides": {
+    "@electron/osx-sign": {
+      "plist": "^5.2.2"
+    },
+    "@electron/universal": {
+      "plist": "^5.2.2"
+    },
+    "app-builder-lib": {
+      "plist": "^5.2.2",
+      "semver": "^7.8.6",
+      "tar": "^8.1.12"
+    },
+    "cross-spawn@^7": "^7.1.1",
+    "electron-updater": {
+      "semver": "^7.8.6"
+    },
+    "minimatch@7 - 11.0.7": "^11.0.22",
+    "node-gyp": {
+      "tar": "^8.1.12"
+    }
   }
 }

@@ -1,4 +1,4 @@
-"""Master-script templates: resolve the analysis plan and render a template into the package.
+"""Workflow templates (R targets, Snakemake): resolve the analysis plan and render a template into the package.
 
 A template is a folder in templates/ with a template.toml (label, language, command, master, files) and
 Jinja files; templates/_macros.j2 holds the shared step headers, templates/_README.md.j2 the README. To add
@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from . import jobs, recreation
+from . import jobs, paper_export, recreation
 from .curation import Curation, active_bundles, item_origins, load_frozen, paper_of, producer, refrozen, target_selection
 from .errors import ApiError, conflict, invalid
 from .extractions import Passages
@@ -64,8 +64,8 @@ def usable(tpl: Template) -> bool:
 
 
 def default_template() -> str:
-    """What the automated workflow writes when nobody chose: a pipeline in R where R is installed, otherwise Python."""
-    return "targets" if usable(templates()["targets"]) else "python"
+    """What the automated workflow writes when nobody chose: R's targets pipeline where R is installed, otherwise Snakemake."""
+    return "targets" if usable(templates()["targets"]) else "snakemake"
 
 
 _BREAKS = re.compile(r"\r\n?|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
@@ -92,14 +92,21 @@ def _env() -> Environment:
 
 
 def resolve_plan(pkg: Package) -> AnalysisPlan:
-    """Data needed by the actions → enabled actions in order → the results step."""
+    """Data needed by the actions → enabled actions in creation (id) order → the results step, as a flat list. Which step uses
+    which is the workflow code's (_targets.R needs, Snakefile input/output), not the plan's."""
+    return _resolve_plan(pkg)[0]
+
+
+def _resolve_plan(pkg: Package) -> tuple[AnalysisPlan, set[str]]:
+    """The plan, and the ids of its optional load steps: the "Also supplied" step that lists data no action names. The
+    templates name those files in the step's comment only, never as a dependency: the agent adds the ones it loads."""
     m = pkg.load()
     for r in m.by_kind("input"):
         if r.reprocrowd.used and not recreation.author_code(r) and not pkg.path(r.path).is_file():
             raise conflict("package_invalid", f"Restore the selected input {r.path} or deselect it before creating a plan.")
     used_inputs = [r for r in m.by_kind("input") if recreation.selected(pkg, r)]
     data = [r for r in used_inputs if r.reprocrowd.role == "data"]
-    actions = _ordered([a for a, _ in Curation(pkg, "actions").effective()])
+    actions = sorted((a for a, _ in Curation(pkg, "actions").effective()), key=lambda a: int(a.id[1:]))
     named = {n for a in actions for n in a.inputs}
     sources = [r for r in data if r.name in named or len(data) == 1]
     choice = ("Inspect the selected inputs and start from the least processed data. Rebuild the paper's processing "
@@ -111,42 +118,21 @@ def resolve_plan(pkg: Package) -> AnalysisPlan:
         loads.append(PlanStep(id=load_of[r.name], kind="load", summary=summary, inputs=[r.path]))
     # The planner can pick a processed copy before the agent sees the observations.
     other = [r.path for r in data if r.name not in load_of]
+    optional = set()
     if other:
-        loads.append(PlanStep(id=f"L{len(loads) + 1:02d}", kind="load", inputs=other,
+        optional.add(step := f"L{len(loads) + 1:02d}")
+        loads.append(PlanStep(id=step, kind="load", inputs=other,
                               summary="Also supplied. No action names these files. " + choice))
-    initial = list(load_of.values()) or [s.id for s in loads]
     path_of = {r.name: r.path for r in used_inputs}
     targets = {t.id for t, _ in Curation(pkg, "targets").effective()}
-    enabled = {a.id for a in actions}
-    mid: list[PlanStep] = []
-    for i, a in enumerate(actions):
-        deps = [d for d in a.depends_on if d in enabled] + [load_of[n] for n in a.inputs if n in load_of]
-        if not deps:
-            deps = initial if i == 0 else [actions[i - 1].id]
-        mid.append(PlanStep(id=a.id, kind=a.kind, summary=a.summary, refs=a.refs, note=a.note,
-                            inputs=[path_of[n] for n in a.inputs if n in path_of], depends_on=list(dict.fromkeys(deps)),
-                            produces=[t for t in a.produces if t in targets]))
-    used = {d for s in mid for d in s.depends_on}
-    sinks = [s.id for s in mid if s.id not in used]
+    mid = [PlanStep(id=a.id, kind=a.kind, summary=a.summary, refs=a.refs, note=a.note,
+                    inputs=[path_of[n] for n in a.inputs if n in path_of], produces=[t for t in a.produces if t in targets])
+           for a in actions]
     out = PlanStep(id="OUT", kind="results",
                    summary="Collect all reproduced results and write outputs/results.json (format: schemas/results-output.schema.json); "
                            "save figures to outputs/figures/<target id>.png",
-                   depends_on=sinks or initial, produces=sorted(targets))
-    return AnalysisPlan(steps=[*loads, *mid, out])
-
-
-def _ordered(actions: list) -> list:
-    """Creation (id) order, with each action moved after the actions it depends on (stable topological sort)."""
-    pending = sorted(actions, key=lambda a: int(a.id[1:]))
-    ids = {a.id for a in pending}
-    done: set[str] = set()
-    out = []
-    while pending:
-        nxt = next((a for a in pending if all(d in done or d not in ids for d in a.depends_on)), pending[0])  # cycles are rejected earlier
-        pending.remove(nxt)
-        done.add(nxt.id)
-        out.append(nxt)
-    return out
+                   produces=sorted(targets))
+    return AnalysisPlan(steps=[*loads, *mid, out]), optional
 
 
 OnModified = Literal["refuse", "keep", "overwrite"]
@@ -166,9 +152,12 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
         if not targets or not Curation(pkg, "actions").effective():
             raise invalid("nothing_to_script", "at least one enabled target and one enabled action are needed")
         m = pkg.load()
-        plan = resolve_plan(pkg)
+        plan, optional_loads = _resolve_plan(pkg)
         paper = paper_of(m)
         selection, bundles = target_selection(pkg), active_bundles(pkg, targets)  # before any file is written
+        paper_export.require_workflow_text(pkg, targets=targets, actions=plan.steps, bundles=bundles,
+                                           inputs=(r for r in m.by_kind("input") if recreation.selected(pkg, r)),
+                                           left_out=((t.id, t.description) for t in selection.left_out))
         try:
             before = load_frozen(pkg)
         except (OSError, ValueError):
@@ -206,7 +195,7 @@ def write(pkg: Package, template_id: str, on_modified: OnModified = "refuse") ->
                                                            for s in plan.steps]})
         else:
             env.globals["passage_text"] = Passages(pkg).text
-        ctx = {"paper": shown_paper, "plan": shown_plan, "tpl": tpl, "marker": TODO_MARK, "steps_by_id": {s.id: s for s in shown_plan.steps}}
+        ctx = {"paper": shown_paper, "plan": shown_plan, "tpl": tpl, "marker": TODO_MARK, "optional_loads": optional_loads}
         with pkg.edit() as m:
             created = not m.by_kind("script")
             for r in m.by_kind("script"):  # files of a previously chosen template
@@ -279,8 +268,11 @@ def current_template(pkg: Package) -> Template | None:
 
 def as_rendered(pkg: Package, code: dict[str, str]) -> bool:
     """Whether the template's files in the analysis code (``attempts.scripts`` of a snapshot) are all as rendered. Other files
-    (a person's notes or helpers from before code generation) are what the agent works with, and part of its recorded output."""
-    generated = {r.path: r.reprocrowd.generated_hash for r in pkg.load().by_kind("script")}
+    (a person's notes or helpers from before code generation) are what the agent works with, and part of its recorded output.
+    The template's documentation (README.md, AGENT_PROMPT.md) is no analysis code: a snapshot leaves it out, and editing it is no edit."""
+    from .evidence import is_documentation
+
+    generated = {r.path: r.reprocrowd.generated_hash for r in pkg.load().by_kind("script") if not is_documentation(r.path)}
     return bool(generated) and all(code.get(path) == digest for path, digest in generated.items())
 
 

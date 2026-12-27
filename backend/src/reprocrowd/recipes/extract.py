@@ -6,8 +6,8 @@ What is checked here needs only the document: the answer is JSON that the recipe
 the task's item, and each cites only passages the prompt showed. Where a recipe groups items into bundles, each bundle is checked
 the same way, and its key, parent and items must fit together in the answer; a bundle that doesn't is rejected with everything in it
 and below it. When a large paper is read in chunks, each chunk's bundle keys get its prefix (``C2.B1``), and a finding split between
-two chunks stays two bundles. What needs a package (item IDs, bundles, inputs, other targets,
-an action's dependencies) is checked when the items are saved to one.
+two chunks stays two bundles. What needs a package (item IDs, bundles, inputs, other targets)
+is checked when the items are saved to one.
 """
 from __future__ import annotations
 
@@ -30,13 +30,14 @@ from ..errors import ApiError, invalid, pydantic_errors
 from ..extractions import Scope, backmatter_sections, check_scope, effective_scope, float_number, listing_with_ids, mentions
 from ..package import Package
 from ..schemas.common import LlmCall
-from ..schemas.curation import ActionLlmItem, BundledTargetLlmItem, BundleLlmItem, Rejected, TargetLlmItem
+from ..schemas.curation import ActionFlatLlmItem, BundledTargetLlmItem, BundleLlmItem, Rejected, TargetLlmItem
 from ..schemas.document import Document, ref_kind
 from . import Recipe, Task
 from .adapters import Converted
 
-#: The shape of one item of each task, whatever the answer format of the recipe.
-ITEMS: dict[Task, type[BaseModel]] = {"targets": TargetLlmItem, "actions": ActionLlmItem}
+#: The shape of one item of each task, whatever the answer format of the recipe. An action is a flat methods unit: the key and
+#: depends_on of an older action recipe's answer are ignored, since which step uses which is the workflow code's.
+ITEMS: dict[Task, type[BaseModel]] = {"targets": TargetLlmItem, "actions": ActionFlatLlmItem}
 
 #: What a prompt shows besides the document and the answer format: an action prompt lists the package's inputs and targets.
 CONTEXT: dict[Task, tuple[str, ...]] = {"targets": (), "actions": ("inputs", "targets")}
@@ -53,7 +54,7 @@ class Candidate:
     """One item the recipe's adapter found in the answer."""
 
     raw: Any  # as the adapter gave it
-    item: BaseModel | None  # as the task's item (TargetLlmItem, ActionLlmItem); None when it isn't one
+    item: BaseModel | None  # as the task's item (TargetLlmItem, ActionFlatLlmItem); None when it isn't one
     errors: list[str] = field(default_factory=list)
 
 

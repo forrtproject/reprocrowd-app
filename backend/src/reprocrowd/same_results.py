@@ -21,11 +21,12 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
-from . import llm, recipes, versions
-from .curation import Curation, canonical_sha256
+from . import llm, paper_export, recipes, versions
+from .curation import Curation, active_bundles, canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages
 from .numbers import rounded_both
+from . import history
 from .package import Package, atomic_write, dump_json
 from .printed_results import Reading, Slot, shifted, table_slots, value_cells
 from .schemas.common import Model, now
@@ -96,6 +97,7 @@ def _load(pkg: Package) -> SameResultsFile:
 
 def _save(pkg: Package, f: SameResultsFile) -> None:
     atomic_write(pkg.path(FILE), dump_json(f))
+    history.local_saved(pkg, FILE)
 
 
 def _targets(pkg: Package) -> list[Target]:
@@ -291,12 +293,18 @@ def _labels(pkg: Package, targets: list[Target]):
 # ---------- searching ----------
 
 
-def find(pkg: Package, *, profile: str | None = None, model: str | None = None, cancel: Event | None = None) -> SameResults:
+def find(pkg: Package, *, profile: str | None = None, model: str | None = None, cancel: Event | None = None,
+         workflow_preflight: bool = False) -> SameResults:
     """Ask a model which of the current targets' numbers report the same result, and keep its answer in place of the last one."""
     recipe = recipes.default("same-results")
     with pkg.locked():
         _load(pkg)  # an unreadable file is refused before the call, not after it
         targets = _targets(pkg)
+        if workflow_preflight:
+            checked = [t for t, _ in Curation(pkg, "targets").effective()]
+            paper_export.require_workflow_text(pkg, targets=checked, bundles=active_bundles(pkg, checked))
+        else:
+            paper_export.require_target_text(pkg, targets)
         reading = Reading(pkg, targets)
         digests = {t.id: _digest(t) for t in targets}
         if len(reading.slots) < 2:
@@ -319,7 +327,8 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
     with pkg.locked():
         if cancel is not None and cancel.is_set():
             raise conflict("llm_call_cancelled", "The LLM call was cancelled.", {"call": call.id})
-        _save(pkg, _load(pkg).model_copy(update={"run": run}))
+        with history.actor_context("model", llm_call_id=run.call):
+            _save(pkg, _load(pkg).model_copy(update={"run": run}))
     return load(pkg)
 
 

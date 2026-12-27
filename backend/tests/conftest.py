@@ -53,17 +53,33 @@ def _lock_dir(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _python_by_default(request, monkeypatch):
-    """The automated workflow's default template depends on whether R is installed; the tests' fake agents write Python."""
+def _snakemake_by_default(request, monkeypatch):
+    """The automated workflow's default template depends on whether R is installed; the tests' fake agents write Snakefiles."""
     if "real_default_template" not in request.fixturenames:
         from reprocrowd import scripts
 
-        monkeypatch.setattr(scripts, "default_template", lambda: "python")
+        monkeypatch.setattr(scripts, "default_template", lambda: "snakemake")
 
 
 @pytest.fixture
 def real_default_template():
     """Asks for the default template of this computer."""
+
+
+@pytest.fixture(autouse=True)
+def _fake_snakemake(request, monkeypatch):
+    """Snakemake is rarely installed where the tests run: ``snakemake`` is the offline stand-in fake_snakemake.py."""
+    if "real_snakemake" not in request.fixturenames:
+        import fake_snakemake
+        from reprocrowd import run
+
+        find = run.find_program
+        monkeypatch.setattr(run, "find_program", lambda name: fake_snakemake.argv() if name == "snakemake" else find(name))
+
+
+@pytest.fixture
+def real_snakemake():
+    """Looks for the real snakemake, as the app does."""
 
 
 @pytest.fixture

@@ -31,6 +31,8 @@ export interface Settings {
   autoUpdate: boolean;
   /** Light or dark appearance, or follow the system's. */
   theme: Theme;
+  /** Warn before editing a Pure AI run in a way that voids its badge. */
+  warnVoidPureAi: boolean;
 }
 
 export type Theme = "system" | "light" | "dark";
@@ -54,6 +56,7 @@ export const DEFAULTS: Settings = {
   checkUpdates: true,
   autoUpdate: false,
   theme: "system",
+  warnVoidPureAi: true,
 };
 
 function readJson(file: string): any {
@@ -100,6 +103,7 @@ export function loadSettings(): Settings {
     checkUpdates: typeof s.checkUpdates === "boolean" ? s.checkUpdates : DEFAULTS.checkUpdates,
     autoUpdate: typeof s.autoUpdate === "boolean" ? s.autoUpdate : DEFAULTS.autoUpdate,
     theme: THEMES.includes(s.theme) ? s.theme : DEFAULTS.theme,
+    warnVoidPureAi: typeof s.warnVoidPureAi === "boolean" ? s.warnVoidPureAi : DEFAULTS.warnVoidPureAi,
   };
 }
 
@@ -147,6 +151,10 @@ export async function getSecret(key: string): Promise<string | undefined> {
     return undefined;
   }
 }
+
+/** Whether a secret is kept, without reading it: on macOS any use of safeStorage may open a password prompt, and the
+ * app can't finish quitting until that is answered. Nothing that loads by itself (the start page, a workflow step) may call safeStorage. */
+export const hasSecret = (key: string) => sessionSecrets.has(key) || typeof readJson(secretsFile())[key] === "string";
 
 /** sessionOnly: keep the value in memory until the app quits, and drop any saved copy. */
 export async function setSecret(key: string, value: string | null, { sessionOnly = false } = {}) {

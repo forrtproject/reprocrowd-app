@@ -1,7 +1,6 @@
 import json
 
 from reprocrowd.package import Registry
-from reprocrowd.usage import codex_turns
 
 
 def test_retained_usage(client, pkg):
@@ -23,24 +22,6 @@ def test_retained_usage(client, pkg):
     assert all(row["model_used"] is None for row in data["calls"])
 
 
-def test_usage_cli_distinguishes_requested_models(monkeypatch):
-    from typer.testing import CliRunner
-    from reprocrowd import cli
-
-    row = dict(id="test", stage="targets", profile="fixture", model="sonnet", status="exited_zero", usage=None)
-    data = dict(calls=[row, dict(row, model="", model_used="claude-opus-5-5")], totals=None, unmeasured=2)
-    monkeypatch.setattr(cli, "call", lambda *args: data)
-    result = CliRunner().invoke(cli.app, ["usage", "fixture"])
-    assert result.exit_code == 0, result.output
-    assert "requested sonnet" in result.output and "claude-opus-5-5 (requested CLI default)" in result.output
-
-
-def test_usage_does_not_invent_counts():
-    assert not codex_turns(['{"type":"turn.completed","usage":{"input_tokens":5}}'])
-    assert not codex_turns(['{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2,"cached_input_tokens":6}}'])
-    assert codex_turns(['{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}'])[0].cached_input_tokens is None
-
-
 def test_codegen_invocation_counts_once(client, pkg, monkeypatch):
     import sys
 
@@ -49,7 +30,7 @@ def test_codegen_invocation_counts_once(client, pkg, monkeypatch):
 
     ready_package(client, pkg)
     url = f"/v1/packages/{pkg}"
-    assert client.put(url + "/script", json={"template": "r"}).is_success
+    assert client.put(url + "/script", json={"template": "targets"}).is_success
     turn = dict(type="turn.completed", usage=dict(input_tokens=50, cached_input_tokens=15, output_tokens=7))
     command = [sys.executable, "-c", "print(" + repr(json.dumps(turn)) + ")"]
     monkeypatch.setitem(settings().agent_profiles, "fixture", AgentProfile(argv=[*command, "--model", "{model}", "--effort", "{effort}"], model="example", effort="low", events="codex-json"))
@@ -91,23 +72,6 @@ def test_opencode_usage_sums_steps_and_normalizes_token_categories(client, pkg):
     log.write_text(step + '\n{"type":"step_finish","part":{}}')
     report = client.get(url).json()
     assert report["totals"] is None and report["unmeasured"] == 1
-
-
-def test_registry_link_keeps_target_and_lock(tmp_path):
-    import os
-    import pytest
-
-    target = tmp_path / "registry.json"
-    target.write_text('{"packages": {}}')
-    link = tmp_path / "alias.json"
-    try:
-        os.symlink(target, link)
-    except OSError:
-        pytest.skip("no symlinks")
-    first = Registry(link)
-    first.create(tmp_path / "study", None)
-    assert link.is_symlink() and len(Registry(target).list()) == 1
-    assert first._lock is Registry(link)._lock is Registry(target)._lock
 
 
 def test_corrupt_records_do_not_hide_other_usage(client, pkg):

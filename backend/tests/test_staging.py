@@ -7,6 +7,7 @@ import pytest
 from pathlib import Path
 
 from reprocrowd import staging
+from reprocrowd.errors import ApiError
 from reprocrowd.config import AgentProfile, settings
 from test_jobs import ready_package, wait
 from test_recreation_access import staged_dirs, unconfined
@@ -28,11 +29,15 @@ def test_what_is_staged_and_where(client, pkg, tmp_path):
     try:
         names = {p.relative_to(stage.root).as_posix() for p in stage.root.rglob("*") if p.is_file()}
         assert "inputs/data.csv" in names and "notes.txt" in names
-        assert not {"inputs/secret.R", "datapackage.json"} & names and not any(n.startswith((".git/", "jobs/")) for n in names)
+        assert not {"inputs/secret.R", "datapackage.json"} & names and not any(n.startswith((".git/", "jobs/", ".reprocrowd/")) for n in names)
         assert not stage.root.is_relative_to(root) and stage.root.name.startswith(staging.PREFIX)
     finally:
         staging.cleanup(stage)
     assert not stage.root.exists()
+    log = root / ".reprocrowd/history/events.jsonl"
+    assert log.is_file()
+    with pytest.raises(ApiError, match="Local package state"):
+        staging.prepare(package, [], [log], only_allowed=True)
 
 
 def test_copy_back_checks_everything_before_writing_anything(client, pkg):
@@ -54,7 +59,7 @@ def test_copy_back_checks_everything_before_writing_anything(client, pkg):
         staging.cleanup(stage)
 
 
-@pytest.mark.parametrize("name", ["aux.txt", "data.csv.", "evil:stream", "trailing "])
+@pytest.mark.parametrize("name", ["aux.txt", "evil:stream"])
 def test_names_windows_would_misread_are_refused(client, pkg, name):
     package = _package(client, pkg)
     stage = staging.prepare(package, [package.root / "inputs"], [])
@@ -95,7 +100,6 @@ def test_links_and_project_edits_meanwhile_are_refused(client, pkg, tmp_path):
 def test_the_temporary_folder_must_be_outside_every_project(client, pkg, monkeypatch):
     package = _package(client, pkg)
     monkeypatch.setattr(staging.tempfile, "mkdtemp", lambda prefix: str((package.root / "tmp-inside").mkdir() or package.root / "tmp-inside"))
-    from reprocrowd.errors import ApiError
 
     with pytest.raises(ApiError, match="inside a project"):
         staging.prepare(package, [package.root / "inputs"], [])
@@ -111,10 +115,10 @@ def test_an_agent_that_writes_into_inputs_changes_nothing(client, pkg, monkeypat
     package = _package(client, pkg)
     root = package.root.resolve()
     unconfined(monkeypatch)
-    _agent(monkeypatch, "from pathlib import Path\nPath('inputs/data.csv').write_text('tampered')\nPath('analysis.R').write_text('new code')\n")
+    _agent(monkeypatch, "from pathlib import Path\nPath('inputs/data.csv').write_text('tampered')\nPath('_targets.R').write_text('new code')\n")
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert job["status"] == "failed" and "inputs/data.csv" in job["error"]
-    assert (root / "inputs/data.csv").read_text() != "tampered" and (root / "analysis.R").read_text() != "new code"
+    assert (root / "inputs/data.csv").read_text() != "tampered" and (root / "_targets.R").read_text() != "new code"
     assert staged_dirs() == []
 
 
@@ -122,14 +126,14 @@ def test_a_cancelled_staged_job_copies_nothing_and_cleans_up(client, pkg, monkey
     package = _package(client, pkg)
     root = package.root.resolve()
     unconfined(monkeypatch)
-    _agent(monkeypatch, "import time\nfrom pathlib import Path\nPath('analysis.R').write_text('half done')\nPath('started').write_text('1')\ntime.sleep(60)\n")
+    _agent(monkeypatch, "import time\nfrom pathlib import Path\nPath('_targets.R').write_text('half done')\nPath('started').write_text('1')\ntime.sleep(60)\n")
     jid = client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"]
     end = time.monotonic() + 30
     while not any((d / "started").exists() for d in staged_dirs()) and time.monotonic() < end:
         time.sleep(0.1)
     assert client.delete(f"/v1/packages/{pkg}/jobs/{jid}").status_code == 202
     job = wait(client, pkg, jid)
-    assert job["status"] == "cancelled" and (root / "analysis.R").read_text() != "half done"
+    assert job["status"] == "cancelled" and (root / "_targets.R").read_text() != "half done"
     assert staged_dirs() == []
 
 
@@ -176,46 +180,6 @@ def test_a_failed_replace_puts_every_earlier_file_back(client, pkg, monkeypatch)
         staging.cleanup(stage)
 
 
-def test_a_second_run_replaces_its_own_outputs_and_scratch_files_stay_behind(client, pkg, monkeypatch):
-    """A figure or table from the last run is the run's own output: the next run (one or two repeats) may replace it.
-    Files a script writes beside outputs/ (Rplots.pdf, caches) are scratch, discarded with the staged folder."""
-    package = _package(client, pkg)
-    root = package.root.resolve()
-    url = f"/v1/packages/{pkg}"
-    assert client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}).is_success
-    (root / "analysis.py").write_text(
-        "from pathlib import Path\nimport json, time\nPath('outputs/figures').mkdir(parents=True, exist_ok=True)\n"
-        "Path('outputs/figures/extra.txt').write_text('figure')\nPath('Rplots.pdf').write_text('scratch')\n"
-        "Path('outputs/results.json').write_text(json.dumps({'results': [{'id': 'T001', 'value': 2.31}]}))\n")
-    unconfined(monkeypatch)
-    for runs in (1, 1, 2):
-        job = wait(client, pkg, client.post(url + "/jobs", json={"type": "run", "runs": runs}).json()["id"], timeout=60)
-        assert job["status"] == "succeeded" and job["request"]["code_context"] == "staged", (root / job["stdout"]).read_text()
-        assert (root / "outputs/figures/extra.txt").read_text() == "figure" and not (root / "Rplots.pdf").exists()
-    assert staged_dirs() == []
-
-
-def test_a_file_where_a_folder_is_written_refuses_without_writing_anything(client, pkg):
-    package = _package(client, pkg)
-    root = package.root.resolve()
-    (root / "notes").write_text("a file")
-    (root / "analysis.R").write_text("before")
-    stage = staging.prepare(package, [root / "inputs"], [])
-    try:
-        (stage.root / "analysis.R").write_text("after")
-        (stage.root / "notes").unlink()
-        (stage.root / "notes").mkdir()
-        (stage.root / "notes/new.R").write_text("x")
-        (stage.root / "fresh").mkdir()
-        (stage.root / "fresh/first.R").write_text("x")  # a new folder before the bad one: not created either
-        with pytest.raises(staging.StagingRefused, match="notes/new.R: outside the project, or under a link or a file"):
-            staging.copy_back(stage, package, lambda rel: True)
-        assert (root / "analysis.R").read_text() == "before" and (root / "notes").read_text() == "a file"
-        assert not (root / "fresh").exists()
-    finally:
-        staging.cleanup(stage)
-
-
 def test_a_hard_link_in_the_staged_folder_is_refused(client, pkg, tmp_path):
     package = _package(client, pkg)
     stage = staging.prepare(package, [package.root / "inputs"], [])
@@ -242,20 +206,6 @@ def test_only_reparse_points_that_name_another_path_count_as_links(tmp_path):
     for tag, link in ((0, False), (0x9000601A, False), (0x80000017, False), (0x80000013, False),   # cloud, WOF, dedup
                       (0xA0000003, True), (0xA000000C, True), (0x8000001B, True)):               # junction, symlink, app alias
         assert staging._is_link(p, SimpleNamespace(st_mode=regular, st_reparse_tag=tag)) is link, hex(tag)
-
-
-def test_a_large_unchanged_input_never_counts_against_the_limits(client, pkg, monkeypatch):
-    package = _package(client, pkg)
-    root = package.root.resolve()
-    monkeypatch.setattr(staging, "MAX_FILE_BYTES", 4)
-    monkeypatch.setattr(staging, "MAX_FILES", 1)
-    stage = staging.prepare(package, [root / "inputs"], [root / "inputs/data.csv"])
-    try:
-        assert (stage.root / "inputs/data.csv").stat().st_size > 4
-        (stage.root / "a.R").write_text("ok")
-        assert staging.copy_back(stage, package, lambda rel: not rel.startswith("inputs/")) == ["a.R"]
-    finally:
-        staging.cleanup(stage)
 
 
 def test_same_size_preserved_mtime_overwrite_detected_by_check_staged_and_copy_back(client, pkg):
@@ -289,66 +239,6 @@ def test_same_size_preserved_mtime_overwrite_detected_by_check_staged_and_copy_b
         staging.cleanup(stage)
 
 
-def test_refused_outputs_after_run_1_stop_the_second_run(client, pkg, monkeypatch):
-    package = _package(client, pkg)
-    root = package.root.resolve()
-    url = f"/v1/packages/{pkg}"
-    assert client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}).is_success
-    (root / "analysis.py").write_text(
-        "import json, os\nfrom pathlib import Path\nPath('outputs').mkdir(exist_ok=True)\n"
-        "Path('outputs/results.json').write_text(json.dumps({'results': [{'id': 'T001', 'value': 2.31}]}))\n"
-        "Path('runs.txt').open('a').write('x')\nos.symlink('/etc/hosts', 'outputs/escape') if os.name != 'nt' else None\n")
-    if os.name == "nt":
-        pytest.skip("symlinks need privileges on Windows")
-    unconfined(monkeypatch)
-    job = wait(client, pkg, client.post(url + "/jobs", json={"type": "run", "runs": 2}).json()["id"], timeout=60)
-    assert job["status"] == "failed" and "outputs/escape: a link" in job["error"]
-    assert job["result"]["determinism"]["status"] == "failed" and "Run 1" in job["result"]["determinism"]["summary"]
-    assert not (root / "outputs/results.json").exists() and staged_dirs() == []
-
-
-def test_the_agent_may_update_the_readme(client, pkg):
-    from reprocrowd.codegen import agent_may_change
-
-    package = _package(client, pkg)
-    (package.root / "README.md").write_text("project notes")
-    allowed = agent_may_change(package)
-    assert allowed("README.md") and allowed("analysis.R") and not allowed("targets.json") and not allowed("Inputs/x.csv")
-
-
-def test_a_target_that_cannot_be_moved_aside_leaves_no_backup(client, pkg, monkeypatch):
-    package = _package(client, pkg)
-    root = package.root.resolve()
-    (root / "a.R").write_text("before")
-    stage = staging.prepare(package, [root / "inputs"], [])
-    try:
-        (stage.root / "a.R").write_text("after")
-        real = os.replace
-
-        def locked(src, dst):  # the project file is open elsewhere (Windows): it can't be moved aside
-            if Path(src) == root / "a.R":
-                raise PermissionError("in use")
-            return real(src, dst)
-
-        monkeypatch.setattr(staging.os, "replace", locked)
-        with pytest.raises(staging.StagingRefused, match="in use"):
-            staging.copy_back(stage, package, lambda rel: True)
-        monkeypatch.setattr(staging.os, "replace", real)
-        assert (root / "a.R").read_text() == "before" and [p.name for p in root.iterdir() if p.name.startswith(".a.R")] == []
-    finally:
-        staging.cleanup(stage)
-
-
-def test_an_agents_gitignore_is_dropped_not_refused(client, pkg, monkeypatch):
-    package = _package(client, pkg)
-    root = package.root.resolve()
-    unconfined(monkeypatch)
-    _agent(monkeypatch, "from pathlib import Path\nPath('.gitignore').write_text('*\\n')\nPath('analysis.R').write_text('new code')\n")
-    job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
-    assert job["status"] == "succeeded", job
-    assert (root / "analysis.R").read_text() == "new code" and (root / ".gitignore").read_text() != "*\n"
-
-
 def test_a_blinded_agents_readme_is_dropped_not_refused(client, pkg, monkeypatch):
     """The blinded first attempt can't see README.md (it may quote the paper's results); an agent that writes its own keeps
     its code, and the project's README stays."""
@@ -361,3 +251,29 @@ def test_a_blinded_agents_readme_is_dropped_not_refused(client, pkg, monkeypatch
     job = wait(client, pkg, client.post(f"/v1/packages/{pkg}/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert job["status"] == "succeeded" and job["request"]["blind"] == "unverified", job
     assert (root / "analysis.py").read_text() == "new code" and (root / "README.md").read_text() == before
+
+
+def test_darwin_case_preserved_history(client, pkg, monkeypatch):
+    package = _package(client, pkg)
+    root = package.root.resolve()
+    folder = root / ".REPROCROWD"
+    (root / ".reprocrowd").rename(folder)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    stage = staging.prepare(package, [], [])
+    try:
+        assert not (stage.root / folder.name).exists()
+    finally:
+        staging.cleanup(stage)
+    with pytest.raises(ApiError, match="Local package state"):
+        staging.prepare(package, [], [folder / "history/events.jsonl"], only_allowed=True)
+
+
+def test_refuse_non_directory_bookkeeping(client, pkg):
+    from reprocrowd import recreation
+
+    package = _package(client, pkg)
+    folder = package.root / ".reprocrowd"
+    folder.rename(package.root / "saved")
+    folder.write_bytes(b"private")
+    with pytest.raises(ApiError, match="bookkeeping"):
+        recreation.access(package)

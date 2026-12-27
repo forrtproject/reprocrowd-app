@@ -13,9 +13,21 @@ For changes in `backend/`. The [root guide](../AGENTS.md) applies too. Paths and
 | `backend/docs/schemas.md`, `backend/docs/openapi.json` | **No** (gitignored) | Generate the Markdown reference and OpenAPI snapshot locally with `uv run --project backend reprocrowd-schemas docs backend` |
 | `desktop/build/`, `desktop/dist/`, `test-output/` (also under `desktop/`) | **No** (gitignored) — never commit | Rebuilt locally via `npm run build`, `npm run bundle-backend`, `npm run dist`, or test runs |
 
+## Writing recipe descriptions
+
+Write the `description` in [the recipe registry](src/reprocrowd/recipes/__init__.py) for a researcher choosing how to read a paper. Keep it to one or two short sentences.
+
+- Lead with what the reader will get. Use a concrete example when the distinction is subtle, such as grouping an estimate with its confidence interval.
+- Compare the choices for the same task side by side. Give similar choices parallel wording, then name the difference that matters, such as whether the model transcribes table cells or the app copies them from the parsed paper.
+- Mention limits that affect the decision, including hidden inputs or findings split across sections. Avoid implementation shorthand, codenames, call counts and unsupported claims about speed or quality.
+- Check the wording against the prompt, answer format, adapter and extraction code. Keep the description useful on its own even if the default changes.
+
+Descriptions are display text outside the published digest. A wording edit alone keeps the codename. Changes to the prompt, answer format or adapter require a new recipe.
+
 ## Changes that reach further than they look
 
 - **A new kind of model call:** record it under an existing `LlmCall.task` with a recipe of its own, as `passages.py` does. A new task raises the call record's schema version, which makes existing packages read-only at best.
+- **The workflow templates' wiring** (`needs = list(...)` and `tar_target()` in [`backend/src/reprocrowd/templates/targets/`](src/reprocrowd/templates/targets/), `input:`/`output:` and rule names in [`backend/src/reprocrowd/templates/snakemake/`](src/reprocrowd/templates/snakemake/)) is what `code_dag.py` reads for the report's provenance graph. Change both together, with `test_code_dag.py`, and check the result on the bundled example's `_targets.R`.
 - **Files in a package's `jobs/`:** a `.json` directly in it is read as a job record (only `automation.json` is exempt). Put other state in a subfolder.
 - **The automation state's version** (`schemas/automation.py`) is also in `test_computational_automation.py`, `test_package_versions.py` (which needs a newer one) and `AutomationState` in `desktop/src/renderer/types.ts`.
 - **The comparison policy or its result statuses** reach the schema and its old-version reader, verdict, report, revision and interpretation code, the desktop app, `docs/contracts.md` and these:

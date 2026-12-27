@@ -6,7 +6,8 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, create_model, model_validator
 
-from .. import deps
+from .. import deps, extraction_stage
+from ..package import Track
 from ..activity import PackageActivity
 from ..versions import PackageVersion
 from ..schemas.badges import BadgeKind
@@ -72,6 +73,20 @@ class RunningJob(BaseModel):
     job: Job
 
 
+class RecipeView(BaseModel):
+    name: str
+    task: str
+    description: str
+    default: bool
+    prompt: str
+    schema_name: str
+    schema_text: str
+    adapter_name: str
+    adapter_source: str
+    derived_from: str | None
+    digest: str
+
+
 class TemplateView(BaseModel):
     id: str
     label: str
@@ -86,7 +101,7 @@ class TemplateView(BaseModel):
 
 
 class PackageCreate(Req):
-    track: Literal["recreation", "original_code"] = "recreation"
+    track: Track | None = "recreation"
     path: str = Field(description="folder on the service's machine; created if missing, must be empty")
     identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…")
     fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away")
@@ -111,8 +126,8 @@ class PaperCreate(Req):
                                                                        "paper's page). Omit to select computational and recreation. Selection starts no work.")
     starts_over: str | None = None
     path: str = Field(description="reproduction folder on the service's machine; created if missing, must be empty")
-    identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…, recorded in paper.json and both packages")
-    fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away, for both packages")
+    identifier: str | None = Field(default=None, description="DOI, OpenAlex id (W…), pmid:…, or pmcid:…, recorded in paper.json and all three packages")
+    fetch_metadata: bool = Field(default=False, description="query OpenAlex with the identifier right away, for all three packages")
 
 
 class PackageSummary(BaseModel):
@@ -179,7 +194,7 @@ FulltextCreate = Union[FulltextFromPath, FulltextFromCandidate, FulltextFromConv
 
 
 class SiblingTextCopyRequest(Req):
-    fulltexts: list[str] | None = Field(default=None, description="specific fulltext resource names to copy from the sibling track (default: all)")
+    fulltexts: list[str] | None = Field(default=None, description="specific fulltext resource names to copy from the paper extraction package or sibling track (default: all)")
     extractions: bool = Field(default=True, description="also copy parsed extractions of the copied fulltexts without re-parsing")
 
 
@@ -512,6 +527,13 @@ class RunPatch(Req):
     disabled_reason: str | None = Field(default=None, max_length=500, description="why the run is left out (optional; only with disabled: true)")
 
 
+class BundleWordingPatch(Req):
+    description: str = Field(default="", min_length=1)
+    kind: str | None = Field(default=None, min_length=1)
+    measure: str | None = Field(default=None, min_length=1)
+    method: str | None = Field(default=None, min_length=1)
+
+
 def _patch_model(name: str, fields: type[BaseModel]) -> type[BaseModel]:
     """All fields of the item optional, plus ``disabled``: a JSON merge patch body."""
     defs: dict[str, Any] = {k: (Optional[f.annotation], None) for k, f in fields.model_fields.items()}
@@ -833,6 +855,48 @@ class DepositCreate(DepositOptions, ZenodoAuth):
                                                      "Default: leave a draft to look at on Zenodo first")
 
 
+class ExtractionDepositOptions(Req):
+    note: str = Field(default="", max_length=4000, description="shown in the record's description")
+    creators: list[ZenodoCreator] | None = Field(default=None, description="the record's creators (the person submitting). Default: [zenodo] creators")
+    community: str | None = Field(default=None, description="Zenodo community to submit to; default from the config, \"\" for none")
+
+
+class ExtractionDepositCreate(ExtractionDepositOptions, ZenodoAuth):
+    sandbox: bool | None = Field(default=None, description="deposit to Zenodo's sandbox; default from the config")
+    publish: bool = Field(default=False, description="publish at once (registers the DOI; the record can't be deleted afterwards). "
+                                                     "Default: leave a draft to look at on Zenodo first")
+
+
+class ExtractionDepositPreview(BaseModel):
+    metadata: dict[str, Any] = Field(description="the Zenodo metadata that would be sent")
+    submitter: Submitter | None = Field(default=None, description="the responsible submitter (the first creator), if their ORCID iD is valid")
+    submitter_problem: str | None = Field(default=None, description="why the deposit can be uploaded as a draft but not published yet")
+    file: str = Field(description="the extraction ZIP's file name, as uploaded")
+    archive_sha256: str = Field(description="SHA-256 of the extraction ZIP that would be uploaded")
+    files: list[str] = Field(description="the members of the extraction ZIP")
+
+
+class ExtractionDeposit(BaseModel):
+    """A standalone extraction package deposited on Zenodo. Returned only: the package doesn't record it."""
+
+    server: str
+    sandbox: bool
+    deposition_id: int
+    status: Literal["draft", "published"]
+    title: str
+    doi: str | None = Field(description="the reserved DOI of a draft, or the registered DOI once published")
+    url: str = Field(description="the draft's upload page, or the published record")
+    file: str
+    sha256: str = Field(description="SHA-256 of the uploaded extraction ZIP")
+    target_set_sha256: str
+    creators: list[ZenodoCreator]
+    community: str | None = None
+    note: str = ""
+    created_at: datetime
+    published_at: datetime | None = None
+    submitter: Submitter | None = Field(default=None, description="the responsible submitter, when published")
+
+
 class PaperSharingStatus(BaseModel):
     required: bool = Field(description="the paper's text came from a local file, so publishing needs a declaration")
     fulltexts: list[str] = Field(description="the local full texts")
@@ -963,6 +1027,28 @@ class SameResultsDecision(Req):
                                                                      "the others (without others: as another member). undo: forget what was decided between them")
     members: list[str] = Field(description="numbers by key: T001, T006[3,1] for a table cell (row and column counted from 0), T006[3,1]#1 for the second number in it")
     others: list[str] = Field(default_factory=list, description="numbers by key, for different and undo")
+
+
+# ---------- extraction ----------
+
+
+class ApplySnapshotRequest(Req):
+    source_package: str
+    number: int = Field(ge=1)
+    overwrite: bool = False
+
+
+class ExtractionRunRequest(Req, extraction_stage.Options):
+    """What to extract from the paper, and with which model."""
+
+
+class ExtractionCancelled(BaseModel):
+    cancelled: bool = Field(description="false: no extraction was running here")
+
+
+class EvaluateExtractionRequest(Req):
+    reference_path: str = Field(min_length=1, description="path to an external extraction reference JSON (inside allowed_roots, not a symlink)")
+    snapshot: int | None = Field(default=None, ge=1, description="snapshot number to score; null evaluates the live extraction")
 
 
 # ---------- main claims ----------

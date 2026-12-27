@@ -36,7 +36,7 @@
             }
           ],
           "default": null,
-          "description": "master-script template for a new script (default targets where R is installed, otherwise python; null when the pass started with an existing script)",
+          "description": "master-script template for a new script (default targets where R is installed, otherwise snakemake; null when the pass started with an existing script)",
           "title": "Template"
         },
         "targets_recipe": {
@@ -52,6 +52,19 @@
           "description": "the recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding; null: the default, or the other track's targets whatever their recipe",
           "title": "Targets Recipe"
         },
+        "actions_recipe": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Recreation recipe for a fresh analysis plan. Existing steps are kept.",
+          "title": "Actions Recipe"
+        },
         "select_passages": {
           "default": true,
           "description": "ask a model first which passages the extraction of targets and of actions each need; false: they read the whole document, as they do for a short one",
@@ -60,7 +73,7 @@
         },
         "link_same_results": {
           "default": true,
-          "description": "Recreation: link numbers that report the same result",
+          "description": "Link numbers that report the same result",
           "title": "Link Same Results",
           "type": "boolean"
         },
@@ -136,6 +149,45 @@
     },
     "AutomationOutcome": {
       "properties": {
+        "extraction_snapshot": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extraction Snapshot"
+        },
+        "extraction_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extraction Sha256"
+        },
+        "target_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Count"
+        },
         "report": {
           "anyOf": [
             {
@@ -392,8 +444,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "10",
-      "default": "10",
+      "const": "12",
+      "default": "12",
       "title": "Schema Version",
       "type": "string"
     },
@@ -419,7 +471,8 @@
     "mode": {
       "enum": [
         "full",
-        "review_targets"
+        "review_targets",
+        "extraction"
       ],
       "title": "Mode",
       "type": "string"
@@ -439,7 +492,11 @@
     "stage": {
       "enum": [
         "prerequisites",
+        "passages",
         "targets",
+        "same_results",
+        "main_claims",
+        "snapshot",
         "review",
         "actions",
         "script",

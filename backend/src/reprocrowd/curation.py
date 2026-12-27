@@ -1,8 +1,8 @@
 """Targets and actions: manual items, LLM runs, and non-destructive edits (see schemas/curation.py).
 
 Both kinds share all logic; a ``Spec`` says what differs (models, id prefix), and a recipe how a model is asked (recipes/).
-Semantic checks that no schema can express (references resolve, inputs exist, produced targets exist, no dependency cycles)
-are in ``Context`` and are also used by validation.py.
+Semantic checks that no schema can express (references resolve, inputs exist, produced targets exist) are in ``Context`` and
+are also used by validation.py. Actions are a flat list: which step uses which is the workflow code's (_targets.R, Snakefile).
 """
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ from pydantic import BaseModel, ValidationError
 
 log = logging.getLogger(__name__)
 
-from . import llm, providers, recipes, recreation, versions
-from .cycles import find_cycle
+from . import llm, paper_export, providers, recipes, recreation, versions
 from .numbers import parse_printed
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, Scope, listing_with_ids
 from .extractions import get as get_extraction
+from . import history
 from .package import Package
 from .recipes import extract
 from .schemas.common import now
@@ -33,7 +33,7 @@ from .schemas.manifest import Resource
 from .schemas.curation import (
     Action,
     ActionFields,
-    ActionLlmItem,
+    ActionFlatLlmItem,
     ActionsFile,
     LlmEntry,
     LlmRun,
@@ -68,8 +68,12 @@ class Spec:
 
 CURATIONS: dict[str, Spec] = {
     "targets": Spec("targets", TargetsFile, Target, TargetFields, TargetLlmItem, "T", 3),
-    "actions": Spec("actions", ActionsFile, Action, ActionFields, ActionLlmItem, "A", 2),
+    "actions": Spec("actions", ActionsFile, Action, ActionFields, ActionFlatLlmItem, "A", 2),
 }
+
+
+class GeneratedRun[T: (Target, Action)](LlmRun[T]):
+    verbatim_findings: list[paper_export.VerbatimFinding]
 
 
 # ---------- semantic checks ----------
@@ -83,13 +87,28 @@ class Context:
         self.manifest = pkg.load()
         self.passages = Passages(pkg)
 
+    @cached_property
+    def upstream_passages(self) -> set[tuple[str, str]]:
+        path = self.pkg.path("evidence/upstream-paper.json")
+        if not path.is_file():
+            return set()
+        from .schemas.paper import PaperEvidence
+
+        try:
+            ev = PaperEvidence.model_validate_json(path.read_bytes())
+        except (OSError, ValueError):
+            return set()
+        return {(p.extraction, p.id) for p in ev.passages}
+
     def ref_errors(self, refs: list[Ref]) -> list[str]:
         errors = []
         for ref in refs:
-            if self.passages.doc(ref.extraction) is None:
-                errors.append(f"refs: no extraction {ref.extraction!r}")
-            elif ref.id not in self.passages.index(ref.extraction):
-                errors.append(f"refs: {ref.id!r} is not in {ref.extraction}")
+            local = self.passages.doc(ref.extraction) is not None
+            if local and ref.id in self.passages.index(ref.extraction):
+                continue
+            if (ref.extraction, ref.id) in self.upstream_passages:  # an imported extraction's fingerprint
+                continue
+            errors.append(f"refs: {ref.id!r} is not in {ref.extraction}" if local else f"refs: no extraction {ref.extraction!r}")
         return errors
 
     @cached_property
@@ -99,14 +118,17 @@ class Context:
             return {r.name: r for r in inputs}
         return {r.name: r for r in inputs if recreation.selected(self.pkg, r)}
 
+    def input_names(self, named: Sequence[str]) -> list[str]:
+        """Inputs as a model names them, by name or by path, as the names of the package's inputs (unknown ones as named)."""
+        by_path = {r.path.removeprefix("inputs/"): r.name for r in self.action_inputs.values()}
+        return [by_path.get(i.removeprefix("inputs/"), i) for i in named]
+
     @cached_property
     def target_ids(self) -> set[str]:
         return {t.id for t, _ in Curation(self.pkg, "targets").effective(include_disabled=True)}
 
-    def item_errors(self, spec: Spec, item: BaseModel, actions: list[Action] | None = None,
-                    bundles: Sequence[TargetBundle] = (), *, refs: bool = True) -> list[str]:
-        """``actions``: those an action may depend on (None: not checked); ``bundles``: those a target may be in; ``refs``: whether
-        to check the item's refs."""
+    def item_errors(self, spec: Spec, item: BaseModel, bundles: Sequence[TargetBundle] = (), *, refs: bool = True) -> list[str]:
+        """``bundles``: those a target may be in; ``refs``: whether to check the item's refs."""
         errors = self.ref_errors(item.refs) if refs else []
         if spec.kind == "targets" and item.bundle is not None and item.bundle not in {b.id for b in bundles}:
             errors.append(f"bundle: no bundle {item.bundle!r}")
@@ -114,14 +136,7 @@ class Context:
             inputs = self.action_inputs
             errors += [f"inputs: no available input {i!r}" for i in item.inputs if i not in inputs]
             errors += [f"produces: no target {t!r}" for t in item.produces if t not in self.target_ids]
-            if actions is not None:
-                ids = {a.id for a in actions}
-                errors += [f"depends_on: no action {d!r}" for d in item.depends_on if d not in ids]
         return errors
-
-
-def action_cycle(actions: Sequence[Action]) -> list[str] | None:
-    return find_cycle({a.id: a.depends_on for a in actions})
 
 
 # ---------- the curated collection ----------
@@ -165,6 +180,58 @@ class Curation:
     def effective(self, include_disabled: bool = False) -> list[tuple[Any, dict]]:
         """Manual items plus enabled LLM entries with their edits applied; origin says where each came from."""
         return self._effective_of(self.load(), include_disabled)
+
+    def verbatim_findings(self) -> list[paper_export.VerbatimFinding]:
+        with self.pkg.locked():
+            return self._verbatim_for(self.load())
+
+    def _verbatim_for(self, f) -> list[paper_export.VerbatimFinding]:
+        items = [item for item, _ in self._effective_of(f, include_disabled=True)]
+        if self.spec.kind == "targets":
+            return paper_export.workflow_text_findings(self.pkg, targets=items, bundles=f.bundles)
+        return paper_export.workflow_text_findings(self.pkg, actions=items)
+
+    def edit_bundle(self, bid: str, values: dict[str, str | None]) -> TargetBundle:
+        with self.pkg.locked():
+            f = self.load()
+            for idx, bundle in enumerate(f.bundles):
+                if bundle.id == bid:
+                    updated = TargetBundle.model_validate(bundle.model_dump() | values)
+                    f.bundles[idx] = updated
+                    self._save(f)
+                    return updated
+        raise not_found("target bundle", bid)
+
+    def finish_pending_action_links(self, *, profile: str | None, model: str | None, cancel: Event,
+                                    preflight: bool = True) -> None:
+        """Complete the links of a concurrent extraction that was paused for a wording edit."""
+        with self.pkg.locked():
+            saved = self.load()
+            targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
+            for run in saved.llm_runs:
+                if run.disabled or not run.request.get("pending_link"):
+                    continue
+                source = run.request["extraction"]
+                actions = [Action.model_validate(entry.base.model_dump() | (entry.edit or {}))
+                           for entry in run.entries if not entry.disabled]
+                candidates = []
+                for action in actions:
+                    item = ActionFlatLlmItem.model_construct(kind=action.kind, summary=action.summary,
+                                                             refs=[ref.id for ref in action.refs if ref.extraction == source], produces=action.produces)
+                    candidates.append(extract.Candidate({}, item))
+                recipe = self.recipe(run.call.recipe.name if run.call.recipe else None)
+                pending = extract.Extracted(recipe=recipe, call=run.call, answer=None, candidates=candidates)
+                result = link_actions_to_targets(self.pkg, source, pending, targets, profile=profile, model=model,
+                                                 cancel=cancel, preflight=preflight)
+                if cancel.is_set():
+                    raise conflict("llm_call_cancelled", "The action linking call was cancelled.")
+                links = {action.id: candidate.item.produces for action, candidate in zip(actions, result.candidates)}
+                for entry in run.entries:
+                    if entry.base.id in links and "produces" not in (entry.edit or {}):
+                        entry.base.produces = links[entry.base.id]
+                del run.request["pending_link"]
+                with history.actor_context("model", llm_call_id=run.call.id):
+                    self._save(saved)
 
     def _all_ids(self, f) -> set[str]:
         return {i.id for i in f.manual} | {e.base.id for r in f.llm_runs for e in r.entries}
@@ -221,15 +288,7 @@ class Curation:
             other = next((t.id for t, _ in self._effective_of(f, True) if t.id != item.id and t.external_id == item.external_id), None)
             if other:
                 raise conflict("duplicate_external_id", f"{item.id}: external_id {item.external_id!r} already belongs to {other}")
-        actions = None
-        if self.spec.kind == "actions":
-            actions = [a for a, _ in self._effective_of(f, include_disabled=True)]
-        errors = ctx.item_errors(self.spec, item, actions, self._bundles(f))
-        if not errors and self.spec.kind == "actions":
-            if item.id in item.depends_on:
-                errors.append("depends_on: an action can't depend on itself")
-            elif cycle := action_cycle([a for a, _ in self._effective_of(f, include_disabled=False)]):
-                errors.append(f"depends_on: cycle {' → '.join(cycle)}")
+        errors = ctx.item_errors(self.spec, item, self._bundles(f))
         if errors:
             raise invalid("invalid_reference", f"{item.id}: references don't resolve", {"errors": errors})
 
@@ -261,12 +320,12 @@ class Curation:
             self._save(f)
             self._drop_figures({item_id})
 
-    def _users(self, item_id: str, ignore: set[str] | None = None) -> list[str]:
-        ignore = ignore or set()
+    def _users(self, item_id: str) -> list[str]:
+        """The actions that compute a target; nothing uses an action (which step uses which is the workflow code's)."""
+        if self.spec.kind != "targets":
+            return []
         actions = [a for a, _ in Curation(self.pkg, "actions").effective(include_disabled=True)]
-        if self.spec.kind == "targets":
-            return [a.id for a in actions if item_id in a.produces and a.id not in ignore]
-        return [a.id for a in actions if item_id in a.depends_on and a.id not in ignore]
+        return [a.id for a in actions if item_id in a.produces]
 
     # ----- edits (JSON merge patch) -----
 
@@ -363,8 +422,6 @@ class Curation:
                 raise invalid("reason_without_disable", f"{run_id} is used; a reason is given only when leaving it out")
             run.disabled = disabled
             run.disabled_reason = _reason(reason) if disabled else None
-            if self.spec.kind == "actions" and (cycle := action_cycle([a for a, _ in self._effective_of(f, False)])):
-                raise invalid("invalid_reference", f"enabling {run_id} creates a dependency cycle", {"cycle": cycle})
             self._save(f)
             return run
 
@@ -377,11 +434,9 @@ class Curation:
             if run is None:
                 raise not_found("run", run_id)
             ids = {e.base.id for e in run.entries}
-            # Actions inside the run are deleted with it, so they don't block the deletion.
-            same_run = ids if self.spec.kind == "actions" else set()
             users: set[str] = set()
             for item_id in ids:
-                users |= set(self._users(item_id, same_run))
+                users |= set(self._users(item_id))
             if users:
                 raise conflict("in_use", f"run {run_id} contains items used by {', '.join(sorted(users))}", {"used_by": sorted(users)})
             f.llm_runs = [r for r in f.llm_runs if r.id != run_id]
@@ -398,15 +453,16 @@ class Curation:
         """The full prompt of a run; nothing is written."""
         chosen = self.recipe(recipe)
         _, doc = self._extraction(extraction)
-        return extract.prompt(chosen, doc, scope, instructions=instructions, template=prompt, context=self._context())[0]
+        return extract.prompt(chosen, doc, scope, instructions=instructions, template=prompt, context=self._context(check_text=False))[0]
 
     def _extraction(self, name: str) -> tuple[Resource, Document]:
         with self.pkg.locked():  # the hash and the text read together
             return get_extraction(self.pkg, name)
 
-    def _context(self) -> dict[str, str]:
+    def _context(self, *, check_text: bool = True) -> dict[str, str]:
         """What a prompt of this kind shows from the package besides the document (extract.CONTEXT)."""
-        return {"inputs": self._inputs_listing(), "targets": self._targets_listing()} if self.spec.kind == "actions" else {}
+        return {"inputs": self._inputs_listing(check_text=check_text),
+                "targets": self._targets_listing(check_text=check_text)} if self.spec.kind == "actions" else {}
 
     def extract_only(self, extraction: str, scope: Scope, *, instructions: str = "", prompt: str | None = None,
                      profile: str | None = None, model: str | None = None, cancel: Event | None = None,
@@ -421,14 +477,15 @@ class Curation:
         return result, resource.hash
 
     def generate(self, extraction: str, scope: Scope, *, instructions: str, prompt: str | None, profile: str | None,
-                 model: str | None = None, cancel: Event | None = None, recipe: str | None = None) -> LlmRun:
+                 model: str | None = None, cancel: Event | None = None, recipe: str | None = None) -> GeneratedRun:
         """Ask a model for items in an extraction (recipes.extract) and save them, with the run's record, to the package. ``recipe``:
         the name of a registered recipe for these items; default the default."""
         result, source_hash = self.extract_only(extraction, scope, instructions=instructions, prompt=prompt, profile=profile,
                                                 model=model, cancel=cancel, recipe=recipe)
-        return self._save_run(result, extraction, result.scope, source_hash, cancel)
+        return self._save_run(result, extraction, result.scope, source_hash, cancel, check=True)
 
-    def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None) -> LlmRun:
+    def _save_run(self, result: extract.Extracted, extraction: str, scope: Scope, source_hash: str, cancel: Event | None,
+                  *, check: bool = False, pending_link: bool = False) -> LlmRun:
         """The items of ``result`` that the package accepts, with IDs, and the rest as rejected, saved as a new run. Its bundles are
         added to the file's, with IDs too; a bundle in which (and below which) no item was accepted is rejected.
         When parallel section chunking produced multiple chunks, each chunk is recorded as its own LlmRun with its exact scope and call
@@ -449,14 +506,14 @@ class Curation:
             ids = iter(self._next_ids(f, sum(len(part.candidates) for part in parts)))  # consumed by accepted items only: no gaps
             new_id = next(ids, None)
             ctx = Context(self.pkg)
-            existing_actions = [a for a, _ in self._effective_of(f, True)] if self.spec.kind == "actions" else []
             external = {t.external_id for t, _ in self._effective_of(f, True) if t.external_id} if self.spec.kind == "targets" else set()
             saved_runs: list[LlmRun] = []
             for part in parts:
                 request = {"extraction": extraction, "scope": {"sections": part.scope.sections, "items": part.scope.items}}
+                if pending_link:
+                    request["pending_link"] = True
                 if part.shown is not None:
                     request["shown"] = part.shown.record()
-                key_to_id: dict[str, str] = {}
                 run_id = f"run{self._mark_issued(f).last_run + 1}"  # numbers of deleted runs are not reused either
                 bundles = self._new_bundles(f, part.bundles, extraction, run_id)  # by key in the answer
                 entries, rejected = [], []
@@ -465,11 +522,9 @@ class Curation:
                     # An item in a bundle that won't be saved was rejected in recipes.extract; it can't be made an item of the package.
                     if c.item is not None and getattr(c.item, "bundle", None) in (None, *bundles):
                         try:
-                            item = self._from_llm(c.item, new_id, extraction, key_to_id, ctx, {k: b.id for k, b in bundles.items()})
-                            accepted = existing_actions + [e.base for e in entries]
+                            item = self._from_llm(c.item, new_id, extraction, ctx, {k: b.id for k, b in bundles.items()})
                             # Its refs were checked against the text the model was shown (recipes.extract).
-                            errors += ctx.item_errors(self.spec, item, accepted if self.spec.kind == "actions" else None,
-                                                      self._bundles(f) + list(bundles.values()), refs=False)
+                            errors += ctx.item_errors(self.spec, item, self._bundles(f) + list(bundles.values()), refs=False)
                             if self.spec.kind == "targets" and item.external_id in external:
                                 errors.append(f"external_id: {item.external_id!r} is already used by another target")
                         except ValidationError as e:
@@ -480,10 +535,7 @@ class Curation:
                         rejected.append(Rejected(item=c.raw, errors=errors))
                     else:
                         entries.append(LlmEntry[self.spec.item](base=item))
-                        if self.spec.kind == "actions":
-                            # Rejected actions never get an ID, even if a later entry reuses the candidate ID.
-                            key_to_id[c.item.key] = new_id
-                        elif item.external_id:
+                        if self.spec.kind == "targets" and item.external_id:
                             external.add(item.external_id)
                         new_id = next(ids, None)
                 if part.bundles:
@@ -495,11 +547,15 @@ class Curation:
                 kept = part.call.model_copy(update={"output": providers.recorded_output(part.call.output, part.call.output_format)})
                 run = LlmRun[self.spec.item](id=run_id, request=request, call=kept, entries=entries, rejected=rejected)
                 f.llm_runs.append(run)
-                if self.spec.kind == "actions":
-                    existing_actions.extend(e.base for e in entries)
                 saved_runs.append(run)
-            self._save(f)
-            return saved_runs[0]
+            first = saved_runs[0]
+            if check:
+                first = GeneratedRun[self.spec.item](**first.model_dump(), verbatim_findings=self._verbatim_for(f))
+            with history.actor_context("model", llm_call_id=first.call.id):
+                self._save(f)
+                for extra in saved_runs[1:]:
+                    history.note(self.pkg, self.spec.kind + "_chunk", "extraction", llm_call_id=extra.call.id)
+            return first
 
     def _new_bundles(self, f, found: list[extract.Candidate], extraction: str, run_id: str) -> dict[str, TargetBundle]:
         """The accepted bundles of an answer, by their key in it, with the next free IDs."""
@@ -520,40 +576,42 @@ class Curation:
         entries = [LlmEntry[Target](base=e.base.model_copy(update={"bundle": new[e.base.bundle]})) if e.base.bundle else e for e in entries]
         return entries, kept, {k for k, b in bundles.items() if b.id not in new}
 
-    def _from_llm(self, it: BaseModel, new_id: str, extraction: str, key_to_id: dict[str, str], ctx: Context,
+    def _from_llm(self, it: BaseModel, new_id: str, extraction: str, ctx: Context,
                   bundle_ids: dict[str, str] | None = None) -> BaseModel:
         """A model's item (extract.ITEMS, BundledTargetLlmItem) as an item of the package, with its ID, its refs into ``extraction`` and
         the ID of its bundle (``bundle_ids``: by key in the answer)."""
-        data = it.model_dump(exclude={"refs", "key"}) | {"id": new_id, "refs": [{"extraction": extraction, "id": r} for r in it.refs]}
+        data = it.model_dump(exclude={"refs"}) | {"id": new_id, "refs": [{"extraction": extraction, "id": r} for r in it.refs]}
         if data.get("bundle") is not None:
             data["bundle"] = (bundle_ids or {})[data["bundle"]]  # recipes.extract rejected items in a bundle that isn't there
         if self.spec.kind == "targets":
             data = _normalize_target(data)
         else:
-            unknown = [d for d in it.depends_on if d not in key_to_id]
-            if unknown:
-                raise ValueError(f"depends_on: {', '.join(unknown)} are not keys of earlier actions")
-            data["depends_on"] = [key_to_id[d] for d in it.depends_on]
-            by_path = {r.path.removeprefix("inputs/"): r.name for r in ctx.action_inputs.values()}
-            data["inputs"] = [by_path.get(i.removeprefix("inputs/"), i) for i in it.inputs]
+            data["inputs"] = ctx.input_names(it.inputs)
         return self.spec.item.model_validate(data)
 
-    def _inputs_listing(self) -> str:
+    def _inputs_listing(self, *, check_text: bool = True) -> str:
         from .data_sources import source_kind
+        from .paper_export import require_workflow_text
 
         # Show explicitly identified observations first. The planner gets metadata only, never participants' rows.
         inputs = [r for r in Context(self.pkg).action_inputs.values() if r.reprocrowd.used and r.reprocrowd.role != "code"]
+        if check_text:
+            require_workflow_text(self.pkg, inputs=inputs)
         inputs.sort(key=lambda r: ("raw", "unknown", "processed").index(source_kind(r.reprocrowd.note)))
         rows = [f"- {r.name}: {r.path} [{r.reprocrowd.role}]{' — ' + r.reprocrowd.note if r.reprocrowd.note else ''}"
                 for r in inputs]
         return "\n".join(rows) or "(no input files)"
 
-    def _targets_listing(self) -> str:
+    def _targets_listing(self, *, check_text: bool = True) -> str:
         from . import same_results  # avoid import cycle
+        from .paper_export import require_workflow_text
 
+        targets = [t for t, _ in Curation(self.pkg, "targets").effective()]
+        if check_text:
+            require_workflow_text(self.pkg, targets=targets)
         linked = same_results.number_groups(self.pkg)
         rows = [f"- {t.id} ({t.type}): {t.description}" + (f" (same result as {linked[t.id][0]}: the same step produces both)" if linked.get(t.id, [t.id])[0] != t.id else "")
-                for t, _ in Curation(self.pkg, "targets").effective()]
+                for t in targets]
         return "\n".join(rows) or "(no targets defined yet)"
 
 
@@ -568,7 +626,8 @@ def _tokens(text: str) -> set[str]:
 
 
 def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extract.Extracted, targets: Sequence[Target],
-                            *, profile: str | None = None, model: str | None = None, cancel: Event | None = None) -> extract.Extracted:
+                            *, profile: str | None = None, model: str | None = None, cancel: Event | None = None,
+                            preflight: bool = True) -> extract.Extracted:
     """Bind target IDs to extracted actions' ``produces`` after concurrent targets+actions extraction.
 
     Fast path: if there is a single valid analysis action, assign all unassigned targets deterministically (zero LLM calls).
@@ -576,51 +635,46 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
     falling back deterministically on ref/section/token overlap for any remaining unassigned targets.
     Targets that report the same result are matched once, and the step that computes one of them produces them all."""
     from . import same_results  # avoid import cycle
+    from .paper_export import require_workflow_text
 
     if not targets:
         return actions_result
-    # Identify valid actions using the same sequential depends_on rule as Curation._save_run.
-    seen_keys: set[str] = set()
-    valid_indices: list[int] = []
-    for idx, c in enumerate(actions_result.candidates):
-        if c.errors or not isinstance(c.item, ActionLlmItem):
-            continue
-        if any(d not in seen_keys for d in c.item.depends_on):
-            continue
-        seen_keys.add(c.item.key)
-        valid_indices.append(idx)
+    # The actions that passed the recipe's checks and read only available inputs (as Curation._save_run requires), each with a
+    # label for the linking call (A1, A2, … in the answer's order).
+    ctx = Context(pkg)
+    valid_indices = [idx for idx, c in enumerate(actions_result.candidates) if not c.errors and isinstance(c.item, ActionFlatLlmItem)
+                     and all(i in ctx.action_inputs for i in ctx.input_names(c.item.inputs))]
     if not valid_indices:
         return actions_result
+    valid_actions = [actions_result.candidates[idx].item for idx in valid_indices]
+    label = {idx: f"A{n}" for n, idx in enumerate(valid_indices, 1)}
 
+    if preflight:
+        require_workflow_text(pkg, targets=targets, actions=valid_actions)
     by_id = {t.id: t for t in targets}
     already: set[str] = set()
-    for idx in valid_indices:
-        item = actions_result.candidates[idx].item
-        assert isinstance(item, ActionLlmItem)
+    for item in valid_actions:
         already.update(tid for tid in item.produces if tid in by_id)
     linked = {t: [i for i in ids if i in by_id] for t, ids in same_results.number_groups(pkg).items() if t in by_id}
     unassigned = [t for t in targets if already.isdisjoint(linked.get(t.id, [t.id])) and linked.get(t.id, [t.id])[0] == t.id]
 
-    producers = [idx for idx in valid_indices if isinstance(actions_result.candidates[idx].item, ActionLlmItem)
-                 and actions_result.candidates[idx].item.kind == "analysis"] or valid_indices
+    producers = [idx for idx in valid_indices if actions_result.candidates[idx].item.kind == "analysis"] or valid_indices
     added: dict[str, list[str]] = {}
 
     if not unassigned:
         pass
     elif len(producers) == 1:
-        only_item = actions_result.candidates[producers[0]].item
-        assert isinstance(only_item, ActionLlmItem)
-        added[only_item.key] = [t.id for t in unassigned]
+        added[label[producers[0]]] = [t.id for t in unassigned]
     else:
-        producer_items = [actions_result.candidates[idx].item for idx in producers]
-        producer_keys = {a.key for a in producer_items if isinstance(a, ActionLlmItem)}
+        producer_items = [(label[idx], actions_result.candidates[idx].item) for idx in producers]
+        producer_keys = {key for key, _ in producer_items}
         target_lines = "\n".join(
             f"- {t.id} ({t.type}): {t.description}" + (f" [refs: {', '.join(r.id for r in t.refs)}]" if t.refs else "")
             for t in unassigned
         )
         action_lines = "\n".join(
-            f"- {a.key} ({a.kind}): {a.summary} [refs: {', '.join(a.refs)}]"
-            for a in producer_items if isinstance(a, ActionLlmItem)
+            f"- {key} ({a.kind}): {a.summary} [refs: {', '.join(a.refs)}]"
+            for key, a in producer_items
         )
         link_prompt = (
             "Match each reproduction target below to the analysis action(s) that compute it.\n\n"
@@ -657,11 +711,10 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
             except (ApiError, ValueError, OSError):
                 doc = None
             action_info = []
-            for a in producer_items:
-                assert isinstance(a, ActionLlmItem)
+            for key, a in producer_items:
                 a_refs = set(a.refs)
                 a_secs = {doc.section_of(r) for r in a_refs} - {None} if doc else set()
-                action_info.append((a.key, a_refs, a_secs, _tokens(a.summary)))
+                action_info.append((key, a_refs, a_secs, _tokens(a.summary)))
             for t in remaining:
                 t_refs = {r.id for r in t.refs if r.extraction == extraction}
                 t_secs = {doc.section_of(r) for r in t_refs} - {None} if doc else set()
@@ -680,10 +733,10 @@ def link_actions_to_targets(pkg: Package, extraction: str, actions_result: extra
     owner = {tid: next((i for given in (already, asked) for i in ids if i in given), tid) for tid, ids in linked.items()}
     updated: list[extract.Candidate] = []
     changed = False
-    for c in actions_result.candidates:
-        if isinstance(c.item, ActionLlmItem):
+    for idx, c in enumerate(actions_result.candidates):
+        if idx in label:
             existing_valid = [tid for tid in c.item.produces if tid in by_id]
-            extra_valid = [tid for tid in added.get(c.item.key, ()) if tid in by_id]
+            extra_valid = [tid for tid in added.get(label[idx], ()) if tid in by_id]
             produces = list(dict.fromkeys([*existing_valid, *extra_valid]))
             produces = list(dict.fromkeys(i for tid in produces if owner.get(tid, tid) in produces for i in [tid, *linked.get(tid, ())]))
             if produces != c.item.produces:
@@ -910,14 +963,17 @@ def freeze_targets(pkg: Package) -> ResultsSchema:
     """Write the enabled targets to results_schema.json, without needing actions or a master script. In an original-code
     package, mapping confirmations given for another set of targets are cleared."""
     from . import jobs, original_code  # avoid import cycles
+    from .paper_export import require_workflow_text
 
     jobs.ensure_idle(pkg)
     cur = Curation(pkg, "targets")
     with pkg.locked():
         everything = cur.effective(include_disabled=True)
         targets = sorted((t for t, o in everything if not o.get("disabled")), key=lambda t: t.id)
-        frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, bundles=active_bundles(pkg, targets), target_set_sha256=target_set_sha256(targets),
-                               disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=target_selection(pkg),
+        bundles, selection = active_bundles(pkg, targets), target_selection(pkg)
+        require_workflow_text(pkg, targets=targets, bundles=bundles, left_out=((t.id, t.description) for t in selection.left_out))
+        frozen = ResultsSchema(paper=paper_of(pkg.load()), results=targets, bundles=bundles, target_set_sha256=target_set_sha256(targets),
+                               disabled_targets=sorted(t.id for t, o in everything if o.get("disabled")), selection=selection,
                                producer=producer(), origins=item_origins(pkg, "targets", [t.id for t in targets]))
         try:
             before = load_frozen(pkg)

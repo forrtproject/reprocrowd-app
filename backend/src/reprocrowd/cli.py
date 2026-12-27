@@ -197,11 +197,14 @@ app.add_typer(package, name="package")
 def package_create(path: str, id: Optional[str] = typer.Option(None, "--id", help="DOI, OpenAlex W…, pmid:…, pmcid:…"),
                    fetch: bool = typer.Option(False, help="query OpenAlex now"), adopt: bool = typer.Option(False, help="register an existing package"),
                    track: Optional[str] = typer.Option(None, help="recreation (default) or original_code; an adopted package keeps its own"),
+                   no_track: bool = typer.Option(False, "--no-track", help="neither track: to extract from the paper alone (rc extraction run)"),
                    starts_over: Optional[str] = typer.Option(None, "--starts-over", help="an earlier reproduction of the same paper (package id), recorded as related")):
     if track not in (None, "recreation", "original_code"):
         raise typer.BadParameter("track must be recreation or original_code")
+    if no_track and (track or adopt):
+        raise typer.BadParameter("--no-track can't be combined with --track or --adopt")
     body = {"path": abspath(path), "identifier": id, "fetch_metadata": fetch, "adopt": adopt}
-    out(call("POST", "/packages", body | ({"track": track} if track else {}) | ({"starts_over": starts_over} if starts_over is not None else {})))
+    out(call("POST", "/packages", body | ({"track": track} if track or no_track else {}) | ({"starts_over": starts_over} if starts_over is not None else {})))
 
 
 @package.command("list")
@@ -434,6 +437,15 @@ def curation_commands(kind: str) -> typer.Typer:
     @t.command("show", help=f"One {noun} with its origin.")
     def show(pkg: str, item_id: str):
         out(call("GET", f"/packages/{pkg}/{kind}/{item_id}"))
+
+    @t.command("verbatim", help="List fields with unverified copied wording.")
+    def verbatim(pkg: str):
+        out(call("GET", f"/packages/{pkg}/{kind}/verbatim"))
+
+    if kind == "targets":
+        @t.command("edit-bundle", help="Edit a finding's description, kind, measure or method.")
+        def edit_bundle(pkg: str, bundle_id: str, set_: list[str] = typer.Option(..., "--set", help="field=value (JSON-parsed), repeatable")):
+            out(call("PATCH", f"/packages/{pkg}/target-bundles/{bundle_id}", key_values(set_)))
 
     @t.command("add", help=f"Add a {noun} by hand: --json body and/or --field/--ref options.")
     def add(pkg: str, json_file: Optional[Path] = typer.Option(None, "--json", help="full body as JSON ('-' = stdin)"),
@@ -731,8 +743,10 @@ def summarize(job: dict) -> None:
     if job.get("type") in ("codegen", "original_code_assist"):
         typer.echo(f"Model: {model_label(job['request'].get('model'), job.get('model_used'))} · {vetting_label(job.get('vetting'))}", err=True)
     if res.get("type") == "codegen":
-        typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {', '.join(res['changed_files']) or '—'}; "
-                   f"commit {res.get('commit_after') or '—'}", err=True)
+        changed = "unknown" if res["changed_files"] is None else ", ".join(res["changed_files"]) or "—"
+        typer.echo(f"TODO(LLM): markers left: {res['todo']['remaining']}; changed: {changed}", err=True)
+        if res.get("violations"):
+            typer.echo(f"undone: {'; '.join(res['violations'])}", err=True)
     elif res.get("type") == "install_deps":
         for lang, libs in res["installed"].items():
             for name, version in libs.items():
@@ -743,7 +757,7 @@ def summarize(job: dict) -> None:
         for u in res["unavailable"]:
             typer.echo(f"not installed ({u['language']}): {u['package']}: {u['reason']}", err=True)
     elif res.get("type") == "original_code_assist":
-        typer.echo(f"changed: {', '.join(res['changed_files']) or '—'}; commit {res.get('commit_after') or '—'}", err=True)
+        typer.echo(f"changed: {', '.join(res['changed_files']) or '—'}", err=True)
         for label, key in (("translations to review", "ports_created"), ("repairs to review", "repairs_proposed"), ("not accepted", "rejected"), ("undone", "violations")):
             if res[key]:
                 typer.echo(f"{label}: {'; '.join(res[key])}", err=True)
@@ -859,6 +873,84 @@ def usage_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="per-ca
             model += " · " + vetting_label(row["vetting"])
         typer.echo(f"{row['id']}  {row['stage']}  {row['profile']}  {model}  {row['status']}  {counts(row['usage'])}")
     typer.echo(f"Measured tokens  {counts(data['totals'])}  |  {data['unmeasured']} unmeasured calls")
+
+
+class _ProvenanceGroup(typer.core.TyperGroup):
+    def parse_args(self, ctx, args):
+        # Keep the positional package shorthand without consuming a subcommand as a package ID.
+        if args and args[0] not in self.commands and args[0] != "--help":
+            args = ["show", *args]
+        return super().parse_args(ctx, args)
+
+
+provenance = typer.Typer(cls=_ProvenanceGroup, no_args_is_help=True)
+app.add_typer(provenance, name="provenance")
+
+
+@provenance.callback(invoke_without_command=True)
+def provenance_group():
+    """Inspect or restore workflow attribution. Use `rc provenance PKG [--json]` to show it."""
+
+
+@provenance.command("show")
+def provenance_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="Machine-readable package provenance")):
+    """Show workflow attribution and whether the AI baseline can be restored."""
+    _show_provenance(call("GET", f"/packages/{pkg}/provenance"), json_)
+
+
+@provenance.command("diff")
+def provenance_diff(pkg: str, json_: bool = typer.Option(False, "--json")):
+    """List file changes since the pure AI baseline."""
+    data = call("GET", f"/packages/{pkg}/provenance/diff")
+    if json_:
+        out(data)
+        return
+    typer.echo(f"Baseline: {data['baseline_id']} ({data['captured_at']})")
+    for key in ("added", "modified", "deleted", "input_mismatches"):
+        for path in data[key]:
+            typer.echo(f"{key:18} {path}")
+    _show_restore_status(data)
+
+
+@provenance.command("restore")
+def provenance_restore(pkg: str, json_: bool = typer.Option(False, "--json")):
+    """Restore baseline files and remove later tracked additions."""
+    _show_provenance(call("POST", f"/packages/{pkg}/provenance:restore-baseline"), json_)
+
+
+def _show_restore_status(data):
+    typer.echo("Can restore baseline: " + ("yes" if data["can_restore_baseline"] else "no"))
+    for blocker in data["restore_blockers"]:
+        typer.echo(f"  {blocker}")
+
+
+def _show_provenance(data, json_):
+    if json_:
+        out(data)
+        return
+    typer.echo(f"Mode: {data['mode']}")
+    baseline = data.get("baseline")
+    typer.echo(f"Baseline: {baseline['id']} ({baseline['captured_at']})" if baseline else "Baseline: none")
+    _show_restore_status(data)
+    typer.echo("COMPONENT     STATUS      CHANGED FILES")
+    for name, part in data["components"].items():
+        typer.echo(f"{name:13} {part['status']:11} {', '.join(part['changed_files'])}")
+
+
+@app.command("history")
+def history_cmd(pkg: str, component: Optional[str] = typer.Option(None, "--component"),
+                limit: Optional[int] = typer.Option(None, "--limit", min=1),
+                since_seq: Optional[int] = typer.Option(None, "--since-seq", min=0, help="Only events after this sequence number"),
+                json_: bool = typer.Option(False, "--json", help="Machine-readable events and matching total")):
+    """List local package history, oldest first."""
+    filters = {"component": component, "limit": limit, "since_seq": since_seq}
+    data = call("GET", f"/packages/{pkg}/history", params={k: v for k, v in filters.items() if v is not None})
+    if json_:
+        out(data)
+        return
+    typer.echo("  SEQ  TIME                  ACTOR       COMPONENT     ACTION")
+    for e in data["events"]:
+        typer.echo(f"{e['seq']:5}  {e['at'][:19]:19}   {e['actor']:10}  {e['component']:12}  {e['action']}")
 
 
 @app.command("evidence")
@@ -1157,6 +1249,9 @@ def _auto_report(state: dict | None) -> None:
         typer.echo(f"running: {state['stage']}" + (f" (job {state['job']})" if state.get("job") else ""), err=True)
     elif (p := state.get("problem")):
         typer.echo(f"{state['status']} at {state['stage']}: [{p['code']}] {p['detail']}" + (f"\nnext: {p['hint']}" if p.get("hint") else ""), err=True)
+    elif state["status"] == "completed" and state.get("mode") == "extraction":
+        o = state["outcome"]
+        typer.echo(f"Saved extraction snapshot {o['extraction_snapshot']} with {o['target_count']} targets.", err=True)
     elif state and state["status"] == "completed":
         o = state.get("outcome") or {}
         typer.echo(f"completed: {o.get('report')}" + (f"; {o['headline']}" if o.get("headline") else f"; {o.get('reproduced')} reproduced")
@@ -1202,27 +1297,28 @@ def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
     _auto_report(_auto_drive(pkg, body))
 
 
-def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, targets_recipe,
+def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, targets_recipe, actions_recipe,
                llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures) -> dict:
     return {"action": action, "mode": mode, "allow_execution": allow_execution, "extraction": extraction, "template": template,
-            "targets_recipe": targets_recipe, "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model, "max_revisions": max_revisions,
+            "targets_recipe": targets_recipe, "actions_recipe": actions_recipe,
+            "llm_profile": llm_profile, "llm_model": llm_model, "agent_profile": agent_profile, "agent_model": agent_model, "max_revisions": max_revisions,
             "select_passages": select_passages, "link_same_results": link_same_results, "find_step_settings": find_step_settings,
             "find_main_claims": find_main_claims, "compare_figures": compare_figures}
 
 
 _PASSAGES_HELP = ("Ask the model first which passages each extraction needs (default for new passes; a short paper is always read whole), "
                   "or let both read the whole paper.")
-_SAME_RESULTS_HELP = "Recreation: link numbers that report the same result (default yes)."
+_SAME_RESULTS_HELP = "Extraction and recreation: link numbers that report the same result (default yes)."
 _STEP_SETTINGS_HELP = "Recreation: find what the paper leaves open in each step (default yes; about five minutes per paper)."
 _MAIN_CLAIMS_HELP = "Find the paper's main claims and the estimates behind them (default yes)."
 _FIGURES_HELP = ("After the report, send each original figure and its reproduction to the LLM profile and ask what differs (default no). "
                  "Advice only. Needs a profile that runs codex exec.")
 _REVISION_HELP = "Recreation only. Maximum informed revisions after the first attempt (default 2 for new passes, 0 to disable)."
 _RECIPE_HELP = ("Recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding. "
-                "Used only while the package has no targets. The other track's targets are then reused only if this recipe made them. "
+                "Used only while the package has no targets. Shared targets are then reused only if this recipe made them. "
                 "Without this option they are reused in any case, and the default recipe is used if there are none.")
-_TEMPLATE_HELP = "Recreation only. Template for a new master script (rc script templates; default targets where R is installed, otherwise python)."
+_TEMPLATE_HELP = "Recreation only. Template for a new master script (rc script templates; default targets where R is installed, otherwise snakemake)."
 _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
               "Recreation may correct the script once before comparison, then revise it after seeing the results. "
               "Computational may apply unreviewed AI repairs and translations and install their dependencies. "
@@ -1230,11 +1326,12 @@ _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run
 
 
 @auto.command("start")
-def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to the local report) or review-targets (stop after the targets)"),
+def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to the local report), review-targets (stop after the targets) or extraction (save a snapshot)"),
                      allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                      extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
                      template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP),
                      targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
+                     actions_recipe: Optional[str] = typer.Option(None, help="Recreation recipe for a new analysis plan. Existing steps are kept."),
                      max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                      select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
                      link_same_results: Optional[bool] = typer.Option(None, "--link-same-results/--no-link-same-results", help=_SAME_RESULTS_HELP),
@@ -1244,9 +1341,9 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Start the automated workflow on a package that has its paper (parsed) and inputs."""
-    if mode not in ("full", "review-targets"):
-        raise typer.BadParameter("mode is full or review-targets")
-    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe,
+    if mode not in ("full", "review-targets", "extraction"):
+        raise typer.BadParameter("mode is full, review-targets or extraction")
+    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, actions_recipe,
                       llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                       select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures)
     _auto_submit(pkg, body, follow_)
@@ -1256,6 +1353,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
 def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                       extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
                       targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
+                      actions_recipe: Optional[str] = typer.Option(None, help="Recreation recipe for a new analysis plan. Existing steps are kept."),
                       max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
                       select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
                       link_same_results: Optional[bool] = typer.Option(None, "--link-same-results/--no-link-same-results", help=_SAME_RESULTS_HELP),
@@ -1265,7 +1363,7 @@ def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--a
                       agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                       follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
-    body = _auto_body("resume", None, allow_execution, extraction, template, targets_recipe,
+    body = _auto_body("resume", None, allow_execution, extraction, template, targets_recipe, actions_recipe,
                       llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                       select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures)
     _auto_submit(pkg, body, follow_)
@@ -1291,7 +1389,7 @@ def automation_discard(pkg: str):
 
 # ---------- papers: both tracks of one paper ----------
 
-paper_app = typer.Typer(help="A reproduction folder holds one paper's Track A (original code) and Track B (recreation) packages side by side, linked by its "
+paper_app = typer.Typer(help="A reproduction folder links a paper extraction package and both tracks through "
                              "paper.json. Add the paper and inputs to both at once, and run both tracks (and the opt-in descriptive check) in one "
                              "command, also over many papers. Each package stays an ordinary package: every other rc command works on it by id.",
                         no_args_is_help=True)
@@ -1303,15 +1401,22 @@ def _paper(path: str) -> dict:
     return call("GET", "/papers", params={"path": abspath(path)})
 
 
-def _paper_ids(path: str, tracks: tuple[str, ...] = ("original_code", "recreation")) -> dict[str, str]:
-    """The registered packages of these tracks; a missing one is named on stderr, and none at all is an error."""
-    packages = _paper(path)["packages"]
+def _paper_text_ids(path: str) -> dict[str, str]:
+    """Source first, then registered tracks. Version 1 uses the first track as its source."""
+    tracks = PAPER_TRACKS
+    paper = _paper(path)
+    packages = paper["packages"]
     for track in tracks:
         if not packages.get(track):
             typer.echo(f"{abspath(path)}: no registered {track} package; skipped", err=True)
     ids = {t: packages[t]["id"] for t in tracks if packages.get(t)}
     if not ids:
         raise typer.Exit(1)
+    if paper.get("extraction_folder"):
+        if not paper.get("extraction"):
+            typer.echo(f"{abspath(path)}: no registered extraction package", err=True)
+            raise typer.Exit(1)
+        return {"extraction": paper["extraction"]["package_id"], **ids}
     return ids
 
 
@@ -1327,25 +1432,113 @@ def paper_select(path: str, check: list[str] = typer.Option(..., "--check", help
 @paper_app.command("create")
 def paper_create(path: str, id: Optional[str] = typer.Option(None, "--id", help="DOI, OpenAlex W…, pmid:…, pmcid:…"),
                  check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP),
-                 fetch: bool = typer.Option(False, help="query OpenAlex now (for both packages)")):
-    """Create PATH/paper.json with a Track A package in PATH/original_code and a Track B package in PATH/recreation."""
+                 fetch: bool = typer.Option(False, help="query OpenAlex now (for all three packages)")):
+    """Create PATH/paper.json and the extraction, original_code and recreation packages."""
     out(call("POST", "/papers", {"path": abspath(path), "identifier": id, "fetch_metadata": fetch, "checks": check or None}))
 
 
 @paper_app.command("show")
 def paper_show(path: str):
-    """Both packages, and per track whether its recorded result (comparison.json, verdict.json) is current and where it is."""
+    """Paper extraction status and per track whether its recorded result (comparison.json, verdict.json) is current and where it is."""
     out(_paper(path))
 
 
+@paper_app.command("index")
+def paper_index_cmd(
+    doi: Optional[str] = typer.Argument(None, help="Paper DOI to index"),
+    zip_path: Optional[list[Path]] = typer.Option(None, "--zip", help="Local extraction or reproduction ZIP to include"),
+    local: bool = typer.Option(True, "--local/--no-local", help="Include registered local packages"),
+    zenodo: bool = typer.Option(False, "--zenodo", help="Include published Zenodo records"),
+    sandbox: Optional[bool] = typer.Option(None, "--sandbox/--production", help="Use Zenodo sandbox or production (default: config)"),
+    ro_crate_out: bool = typer.Option(False, "--ro-crate", help="Emit a paper-level RO-Crate 1.1 Collection JSON-LD"),
+):
+    """Build a per-paper publication index across tracks and sources."""
+    from pydantic import ValidationError
+
+    from . import extraction_archive, paper_index
+    from .errors import ApiError
+
+    if zip_path:
+        try:
+            checked = [extraction_archive.resolve_import_path(p) for p in zip_path]
+            inferred_doi = doi
+            if not inferred_doi and (local or zenodo):
+                found_dois = paper_index.zip_paper_dois(checked)
+                if len(found_dois) == 1:
+                    inferred_doi = next(iter(found_dois))
+                elif not found_dois:
+                    typer.echo("error invalid_identifier: pass a DOI when using --local or --zenodo with ZIPs that lack a paper DOI", err=True)
+                    raise typer.Exit(1)
+                else:
+                    typer.echo("error invalid_identifier: ZIPs reference multiple paper DOIs; pass a DOI explicitly", err=True)
+                    raise typer.Exit(1)
+            idx = paper_index.build(inferred_doi, zip_paths=checked, include_local=local, include_zenodo=zenodo, sandbox=sandbox)
+            out(paper_index.to_ro_crate(idx) if ro_crate_out else idx.model_dump(mode="json"))
+        except ApiError as e:
+            typer.echo(f"error {e.code}: {e.message}", err=True)
+            raise typer.Exit(1) from None
+        except ValidationError as e:
+            typer.echo(f"error invalid_archive: {e}", err=True)
+            raise typer.Exit(1) from None
+        return
+    if not doi:
+        typer.echo("error invalid_identifier: pass a DOI or at least one --zip", err=True)
+        raise typer.Exit(1)
+    params: dict[str, Any] = {
+        "doi": doi,
+        "include_local": local,
+        "include_zenodo": zenodo,
+        "format": "ro-crate" if ro_crate_out else "json",
+    }
+    if sandbox is not None:
+        params["sandbox"] = sandbox
+    out(call("GET", "/papers/index", params=params, timeout=None))
+
+
+@paper_app.command("extract")
+def paper_extract(path: str, extraction: Optional[str] = typer.Option(None, help="the parsed text to read, when there are several"),
+                   targets_recipe: Optional[str] = typer.Option(None, help="the recipe that extracts the targets"),
+                   select_passages: bool = typer.Option(True, help="ask a model first which passages to read"),
+                   link_same_results: bool = typer.Option(True, help="link the numbers that report the same result"),
+                   find_main_claims: bool = typer.Option(True, help="find the paper's main claims"),
+                   profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                   model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Extract what is missing. Run it again to go on after a stop: finished parts are kept."""
+    out(call("POST", "/papers/extraction", {
+        "extraction": extraction, "targets_recipe": targets_recipe, "select_passages": select_passages, "link_same_results": link_same_results,
+        "find_main_claims": find_main_claims, "llm_profile": profile, "llm_model": model}, params={"path": abspath(path)}, timeout=LLM_TIMEOUT))
+
+
+paper_extraction_cli = typer.Typer(help="Inspect, cancel or snapshot the paper's extraction.", no_args_is_help=True)
+paper_app.add_typer(paper_extraction_cli, name="extraction")
+
+
+@paper_extraction_cli.command("show")
+def paper_extraction_show(path: str):
+    """Show the current paper extraction without calling a model."""
+    out(call("GET", "/papers/extraction", params={"path": abspath(path)}))
+
+
+@paper_extraction_cli.command("cancel")
+def paper_extraction_cancel(path: str):
+    """Stop the current extraction and keep completed parts."""
+    out(call("POST", "/papers/extraction:cancel", params={"path": abspath(path)}))
+
+
+@paper_extraction_cli.command("snapshot")
+def paper_extraction_snapshot(path: str, force: bool = typer.Option(False, "--force", help="Save a new snapshot even if unchanged.")):
+    """Save a numbered snapshot of the current paper extraction."""
+    out(call("POST", "/papers/extraction/snapshots", params={"path": abspath(path), "force": force}))
+
+
 @paper_app.command("fulltext")
-def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool = typer.Option(True, help="parse it into an extraction in both"),
+def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool = typer.Option(True, help="parse once and copy the document to both tracks"),
                    convert: Optional[str] = typer.Option(None, help="a PDF: convert it first with this converter (grobid or docling; rc converters)")):
-    """Add the paper's full text to both packages as the article, and parse it there (a PDF only with --convert)."""
+    """Add the article, parse it once (PDF requires --convert) and return the copies by track."""
     done: dict[str, dict] = {}
     copied_names: list[str] | None = None
     final_is_pdf = False
-    for idx, (track, pid) in enumerate(_paper_ids(path).items()):
+    for idx, (track, pid) in enumerate(_paper_text_ids(path).items()):
         if idx == 0 or copied_names is None:
             r = call("POST", f"/packages/{pid}/fulltexts", {"path": abspath(file), "name": name, "document_role": "article"})
             copied_names = [r["name"]]
@@ -1372,6 +1565,7 @@ def paper_fulltext(path: str, file: str, name: Optional[str] = None, parse: bool
             elif parse and final_is_pdf:
                 entry["extraction"] = None
                 typer.echo(f"{pid}: a PDF is parsed after conversion (--convert grobid|docling)", err=True)
+    done.pop("extraction", None)
     out(done)
 
 
@@ -1398,6 +1592,13 @@ def _paper_track(pid: str, current: dict | None, body: dict, *, stop: threading.
     recorded result is current."""
     try:
         state = call("GET", f"/packages/{pid}/automation")
+        if state and state["status"] != "completed" and (
+            (body.get("mode") == "extraction" and state["mode"] != "extraction")
+            or (body.get("mode") != "extraction" and state["mode"] == "extraction")
+        ):
+            detail = ("Another workflow occupies the extraction package." if body.get("mode") == "extraction"
+                      else "An extraction workflow occupies this track package.")
+            return {"package": pid, "status": "error", "problem": {"code": "automation_paused", "detail": detail}}
         if state and state["status"] == "running":
             state = _auto_drive(pid, body | {"action": "resume", "mode": None}, state, stop=stop)
         elif state and state["status"] in ("paused", "failed", "cancelled", "interrupted"):
@@ -1410,6 +1611,8 @@ def _paper_track(pid: str, current: dict | None, body: dict, *, stop: threading.
         return {"package": pid, "status": "error", "problem": e.problem}
     if state is None:
         return {"package": pid, "status": "discarded", "detail": "the workflow's record was discarded while it ran"}
+    if body.get("mode") == "extraction":
+        return {"package": pid} | state
     return {"package": pid} | {k: state.get(k) for k in ("status", "stage", "problem", "outcome", "warnings")}
 
 
@@ -1437,6 +1640,16 @@ def _paper_run(path: str, body: dict, tracks: tuple[str, ...] | None, descriptiv
         return out_ | {"error": {"code": "choose_checks", "detail": "No checks chosen yet. Use paper select or pass --check."}}
     if not tracks and not descriptive:
         return out_ | {"error": {"code": "choose_checks", "detail": "Use --check descriptive to opt in to the model call."}}
+    explicit = "extraction" in tracks
+    tracks = tuple(t for t in tracks if t != "extraction")
+    source = paper.get("extraction")
+    if explicit or (source and source["latest_snapshot"] is None and set(tracks).intersection(paper["fresh_tracks"])):
+        extraction = (_paper_track(source["package_id"], None, body | {"mode": "extraction", "allow_execution": False})
+                      if source else {"status": "missing"})
+        if extraction["status"] != "completed":
+            return out_ | {"extraction": extraction}
+        if explicit:
+            out_["extraction"] = extraction
     track_a = [t for t in tracks if t == "original_code"]
     track_b = [t for t in tracks if t == "recreation"]
 
@@ -1507,11 +1720,12 @@ def _paper_exit(result: dict) -> int:
 def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduction folders"),
               allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
               descriptive: bool = typer.Option(False, "--descriptive", help="also run the opt-in descriptive check (an LLM call) on Track A"),
-              check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + ". Naming descriptive opts in to its model call."),
+              check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + " or extraction (save a snapshot). Naming descriptive opts in to its model call."),
               only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
               extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
               targets_recipe: Optional[str] = typer.Option(None, help=_RECIPE_HELP),
+              actions_recipe: Optional[str] = typer.Option(None, help="Recreation recipe for a new analysis plan. Existing steps are kept."),
               max_revisions: Optional[int] = typer.Option(None, min=0, max=5, help=_REVISION_HELP),
               select_passages: Optional[bool] = typer.Option(None, "--select-passages/--whole-paper", help=_PASSAGES_HELP),
               link_same_results: Optional[bool] = typer.Option(None, "--link-same-results/--no-link-same-results", help=_SAME_RESULTS_HELP),
@@ -1525,17 +1739,17 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
         raise typer.BadParameter("use --check on its own to name all checks")
     if only not in (None, *PAPER_TRACKS):
         raise typer.BadParameter("only is original_code or recreation")
-    if check and set(check) - {"computational", "descriptive", "recreation"}:
-        raise typer.BadParameter(CHECK_HELP)
+    if check and set(check) - {"computational", "descriptive", "recreation", "extraction"}:
+        raise typer.BadParameter(CHECK_HELP + " or extraction")
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
-    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe,
+    body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, actions_recipe,
                       llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                       select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures)
     tracks = (only,) if only else None
     if check:
         descriptive = "descriptive" in check
-        tracks = tuple(t for k, t in (("computational", "original_code"), ("recreation", "recreation")) if k in check)
+        tracks = tuple(t for k, t in (("extraction", "extraction"), ("computational", "original_code"), ("recreation", "recreation")) if k in check)
     results = []
     for path in paths:
         r = _paper_run(path, body, tracks, descriptive, llm_profile, llm_model)
@@ -1794,13 +2008,22 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         typer.echo(f"Code citation ranges repaired · {coverage['repaired_citations']}")
     if coverage.get("dropped_questions"):
         typer.echo(f"Malformed or unverified questions omitted · {coverage['dropped_questions']}")
-    c = d["counts"]
+    from .schemas.descriptive import count_phrases
+
+    shared = d.get("shared_differences", [])
+    if d.get("policy") == "reprocrowd-descriptive/6":
+        specific = sum(dim["status"] == "differs" for a in d["reported_analyses"] for dim in a["dimensions"])
+        tally = "; ".join(count_phrases(d["counts"], len(shared), specific, material=" in the material inspected"))
+    else:  # earlier checks counted analyses apart from the shared differences that affect them
+        n = d["counts"]
+        tally = (f"{n.get('consistent', 0)} consistent in the material inspected, {n.get('differs', 0)} {'differs' if n.get('differs') == 1 else 'differ'}, "
+                 f"{n.get('not_found_in_code', 0)} not found in code, {n.get('unclear', 0)} unclear")
     typer.echo(
         f"Descriptive check ({d['provenance']['profile']} / {model_label(d['provenance']['model'], d['provenance'].get('model_used'))} · {vetting_label(d['provenance'].get('vetting'))} · code quotes {d['basis']['code_quotes']}): "
-        f"{c['consistent']} consistent in the material inspected, {c['differs']} differs, {c['not_found_in_code']} not found, {c['unclear']} unclear"
+        f"{tally}"
     )
     typer.echo(d["summary"])
-    if shared := d.get("shared_differences"):
+    if shared:
         typer.echo(f"Shared differences ({len(shared)})")
         for rule in shared:
             typer.echo(f"  Shared difference {rule['id']} · {rule['dimension']} · affects {', '.join(rule['affected_analyses'])}")
@@ -1814,8 +2037,12 @@ def descriptive_show(pkg: str, as_json: bool = typer.Option(False, "--json", hel
         for a in d["reported_analyses"]:
             dims = f" [{', '.join(a['differing_dimensions'])}]" if a["differing_dimensions"] else ""
             links = ", ".join(f"shared difference {k}" for k in a.get("shared_difference_ids", []))
-            suffix = (" apart from " if a["status"] == "consistent" else " · also affected by ") + links if links else ""
+            own = any(dim["status"] == "differs" for dim in a["dimensions"])
+            suffix = (" apart from " if a["status"] == "consistent" else " · " if a["status"] == "differs" and not own
+                      else " · also affected by ") + links if links else ""
             typer.echo(f"  - {a['id']} ({a['status']}{dims}{suffix}) · {a['title']}")
+            for dim in a.get("shared_dimensions", []):
+                typer.echo(f"    {dim['dimension']}: reported under shared difference {dim['shared_difference_id']}")
             if a.get("evidence_unverified"):
                 typer.echo("    Analysis-level evidence unverified.")
             for dim in a["dimensions"]:
@@ -2172,6 +2399,161 @@ def files_cmd(pkg: str):
 def sync(pkg: str):
     """Register files created or changed outside the API (agents, manual edits)."""
     out(call("POST", f"/packages/{pkg}:sync"))
+
+
+extraction_cli = typer.Typer(help="Run, show or cancel paper-only extraction. Export, inspect, import or deposit Extraction packages.", no_args_is_help=True)
+app.add_typer(extraction_cli, name="extraction")
+
+
+snapshot_cli = typer.Typer(help="Freeze and reuse local paper extractions.", no_args_is_help=True)
+extraction_cli.add_typer(snapshot_cli, name="snapshot")
+
+
+@snapshot_cli.command("take")
+def snapshot_take(pkg: str, force: bool = typer.Option(False, "--force", help="Issue a new number even for unchanged content.")):
+    out(call("POST", f"/packages/{pkg}/extraction/snapshots", params={"force": force}))
+
+
+@snapshot_cli.command("list")
+def snapshot_list(pkg: str):
+    out(call("GET", f"/packages/{pkg}/extraction/snapshots"))
+
+
+@snapshot_cli.command("show")
+def snapshot_show(pkg: str, number: int):
+    out(call("GET", f"/packages/{pkg}/extraction/snapshots/{number}"))
+
+
+@snapshot_cli.command("apply")
+def snapshot_apply(pkg: str, source_package: str, number: int,
+                   overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets and hand edits.")):
+    """Apply snapshot NUMBER from SOURCE_PACKAGE to PKG."""
+    out(call("POST", f"/packages/{pkg}/extraction/snapshots:apply",
+             {"source_package": source_package, "number": number, "overwrite": overwrite}))
+
+
+@extraction_cli.command("run")
+def extraction_run(pkg: str, extraction: Optional[str] = typer.Option(None, help="the parsed text to read, when there are several"),
+                   targets_recipe: Optional[str] = typer.Option(None, help="the recipe that extracts the targets"),
+                   select_passages: bool = typer.Option(True, help="ask a model first which passages to read"),
+                   link_same_results: bool = typer.Option(True, help="link the numbers that report the same result"),
+                   find_main_claims: bool = typer.Option(True, help="find the paper's main claims"),
+                   profile: Optional[str] = typer.Option(None, help="LLM profile"),
+                   model: Optional[str] = typer.Option(None, help="override the profile's model")):
+    """Extract what is missing. Run it again to go on after a stop: finished parts are kept."""
+    out(call("POST", f"/packages/{pkg}/extraction", {
+        "extraction": extraction, "targets_recipe": targets_recipe, "select_passages": select_passages, "link_same_results": link_same_results,
+        "find_main_claims": find_main_claims, "llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+
+
+@extraction_cli.command("show")
+def extraction_show(pkg: str):
+    """What was extracted, as it holds now, with a hash of its content. Calls no model."""
+    out(call("GET", f"/packages/{pkg}/extraction"))
+
+
+@extraction_cli.command("cancel")
+def extraction_cancel(pkg: str):
+    """Stop a running extraction. Finished parts stay."""
+    out(call("POST", f"/packages/{pkg}/extraction:cancel"))
+
+
+@extraction_cli.command("evaluate")
+def extraction_evaluate(
+    pkg: str,
+    reference: Path = typer.Option(..., "--reference", help="path to an external extraction reference JSON"),
+    snapshot: Optional[int] = typer.Option(None, "--snapshot", help="snapshot number to evaluate instead of live extraction"),
+):
+    """Score the live extraction or a snapshot deterministically against an external reference JSON."""
+    given = reference.expanduser()
+    if given.is_symlink():
+        typer.echo("error reference_invalid: reference file must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    body: dict[str, Any] = {"reference_path": str(given.resolve())}
+    if snapshot is not None:
+        body["snapshot"] = snapshot
+    out(call("POST", f"/packages/{pkg}/extraction:evaluate", body))
+
+
+@extraction_cli.command("export")
+def extraction_export(
+    pkg: str,
+    no_plan: bool = typer.Option(False, "--no-plan", help="Export targets only without analysis_plan.json"),
+):
+    """Export a standalone Extraction ZIP (no analysis run or report required)."""
+    out(call("PUT", f"/packages/{pkg}/extraction-archive", params={"include_plan": not no_plan}, timeout=None))
+
+
+@extraction_cli.command("inspect")
+def extraction_inspect(zip_path: Path):
+    """Validate and inspect a standalone Extraction ZIP offline."""
+    from . import extraction_archive
+    from .errors import ApiError
+
+    given = zip_path.expanduser()
+    if given.is_symlink():
+        typer.echo("error extraction_archive_invalid: extraction archive must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    try:
+        out(extraction_archive.inspect(given.resolve()))
+    except ApiError as e:
+        typer.echo(f"error {e.code}: {e.message}", err=True)
+        raise typer.Exit(1) from None
+
+
+@extraction_cli.command("import")
+def extraction_import(
+    pkg: str,
+    zip_path: Path,
+    doi: Optional[str] = typer.Option(None, "--doi", help="Upstream extraction package DOI"),
+    url: Optional[str] = typer.Option(None, "--url", help="Upstream extraction package URL"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets in the package"),
+    note: str = typer.Option("", "--note", help="Optional import note"),
+):
+    """Import a standalone Extraction ZIP into a downstream package."""
+    given = zip_path.expanduser()
+    if given.is_symlink():
+        typer.echo("error extraction_archive_invalid: extraction archive must be a regular file (not a symlink)", err=True)
+        raise typer.Exit(1)
+    body: dict[str, Any] = {"zip_path": str(given.resolve()), "overwrite": overwrite, "note": note}
+    if doi:
+        body["source_doi"] = doi
+    if url:
+        body["source_url"] = url
+    out(call("POST", f"/packages/{pkg}/extraction:import", body, timeout=None))
+
+
+@extraction_cli.command("zenodo-preview")
+def extraction_zenodo_preview(
+    pkg: str,
+    note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    creator: Optional[list[str]] = _CREATOR,
+    orcid: Optional[list[str]] = _ORCID,
+    affiliation: Optional[list[str]] = _AFFIL,
+    community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
+):
+    """Preview a standalone Extraction deposit on Zenodo without contacting Zenodo."""
+    body = _deposit_options(note, None, False, creator, orcid, affiliation, community)
+    body.pop("exclude", None)
+    out(call("POST", f"/packages/{pkg}/extraction-deposits:preview", body, timeout=None))
+
+
+@extraction_cli.command("zenodo-deposit")
+def extraction_zenodo_deposit(
+    pkg: str,
+    note: str = typer.Option("", "--note", help="Optional deposit description note"),
+    creator: Optional[list[str]] = _CREATOR,
+    orcid: Optional[list[str]] = _ORCID,
+    affiliation: Optional[list[str]] = _AFFIL,
+    community: Optional[str] = typer.Option(None, "--community", help="Zenodo community slug"),
+    sandbox: Optional[bool] = typer.Option(None, "--sandbox/--production", help="Use Zenodo sandbox or production"),
+    publish: bool = typer.Option(False, "--publish", help="Publish immediately (permanent DOI)"),
+):
+    """Deposit a standalone Extraction archive on Zenodo (draft by default)."""
+    opts = _deposit_options(note, None, False, creator, orcid, affiliation, community)
+    opts.pop("exclude", None)
+    body = _zauth(opts) | {"sandbox": sandbox, "publish": publish}
+    out(call("POST", f"/packages/{pkg}/extraction-deposits", body, timeout=None))
 
 
 def main() -> None:

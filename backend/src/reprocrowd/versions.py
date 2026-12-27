@@ -18,6 +18,13 @@ in their last 1.0 shape: their 1.0 has no reader, so a package with such a file 
 
 The pre-#36 shape of ``targets.json`` and ``actions.json`` says ``1.0`` like the shape that followed it; it is recognised by its ``quote``
 field and has no reader (#266).
+
+Some readers leave something out. Job records up to 1.3 named the git commits ReproCrowd made in the package
+(``commit_before``, ``commit_after``, ``git_note``). ReproCrowd no longer keeps a git history, so the job 1.4 model has no
+such fields; the stored file keeps them. A code-generation job that ran without git (``git_note``) compared nothing, so its
+``changed_files`` is shown as unknown (null) rather than as the empty list it stored. ``actions.json`` up to 1.3 and
+``analysis_plan.json`` 1.1 named the steps each action or step ran after (``depends_on``). Which step uses which is now the
+workflow code's (``_targets.R``, ``Snakefile``), so these are shown without it; the stored file keeps it.
 """
 from __future__ import annotations
 
@@ -32,7 +39,8 @@ from pydantic import BaseModel, Field, RootModel, computed_field
 
 from .errors import conflict
 from .schemas import SCHEMAS, schema_path
-from .schemas.manifest import Manifest
+from .schemas.manifest import Manifest, unsafe_parts
+from .schemas.paper_folder import PaperFile
 from .schemas.tolerance_comparison import ToleranceComparison
 
 MANIFEST = "datapackage.json"
@@ -53,8 +61,71 @@ def _read_vetting(name: str, *, legacy: bool) -> Reader:
                                                     context={"stored": True, "before_benchmark": legacy})
 
 
+#: Fields of a job's result up to job 1.3 that no longer exist: the package's git commits.
+GIT_FIELDS = ("commit_before", "commit_after", "git_note")
+
+
+def _read_job(*, legacy: bool) -> Reader:
+    read = _read_vetting("job", legacy=legacy)
+
+    def reader(data: Any) -> BaseModel:
+        result = data.get("result") if isinstance(data, dict) else None
+        if isinstance(result, dict):
+            shown = {k: v for k, v in result.items() if k not in GIT_FIELDS}
+            # A code-generation job that found no git compared nothing: its empty list means unknown, not "nothing changed".
+            # An original-code assistant's changed_files came from snapshots, whatever its git_note says.
+            if result.get("type") == "codegen" and result.get("git_note"):
+                shown["changed_files"] = None
+            data = {**data, "result": shown}
+        return read(data)
+    return reader
+
+
+def _without_depends_on(item: Any) -> Any:
+    return {k: v for k, v in item.items() if k != "depends_on"} if isinstance(item, dict) else item
+
+
+def _read_actions(*, legacy: bool) -> Reader:
+    """Up to 1.3, an action named the actions that ran before it (depends_on). The wiring of the steps is now the workflow code's,
+    so it is left out of what is shown; the stored file keeps it. Rejected items are the model's raw output and stay as they were."""
+    read = _read_vetting("actions", legacy=legacy)
+
+    def reader(data: Any) -> BaseModel:
+        if not isinstance(data, dict):
+            return read(data)
+        out = dict(data)
+        if isinstance(manual := data.get("manual"), list):
+            out["manual"] = [_without_depends_on(i) for i in manual]
+        if isinstance(runs := data.get("llm_runs"), list):
+            out["llm_runs"] = [{**run, "entries": [{**e, **{k: _without_depends_on(e[k]) for k in ("base", "edit") if e.get(k) is not None}}
+                                                   if isinstance(e, dict) else e for e in run["entries"]]}
+                               if isinstance(run, dict) and isinstance(run.get("entries"), list) else run for run in runs]
+        return read(out)
+    return reader
+
+
+def _read_analysis_plan_1_1(data: Any) -> BaseModel:
+    """1.1 listed the steps each step depended on (depends_on); the wiring of the steps is now the workflow code's, so it is
+    left out of what is shown. The stored file keeps it."""
+    model = SCHEMAS["analysis-plan"].model
+    if not isinstance(data, dict):
+        return model.model_validate(data, context={"stored": True})
+    steps = data.get("steps")
+    shown = {**data, "schema_version": SCHEMAS["analysis-plan"].version,
+             **({"steps": [_without_depends_on(s) for s in steps]} if isinstance(steps, list) else {})}
+    return model.model_validate(shown, context={"stored": True})
+
+
+def _read_paper_1(data: Any) -> PaperFile:
+    """Version 1 linked only the tracks. Leave their manifests and paper.json untouched."""
+    if isinstance(data, dict) and "extraction" in data:
+        raise ValueError("paper.json version 1 cannot contain 'extraction'")
+    return PaperFile.model_validate({**data, "schema_version": "2", "extraction": None})
+
+
 # schema name → older version → reader that shows a file of that version as the current model, in memory only
 READERS: dict[str, dict[str, Reader]] = {
+    "paper": {"1": _read_paper_1},
     "datapackage": {"1.0": _datapackage_1_0},
     # Up to 1.3, a number was judged by its relative error. Shown as recorded, never judged again under the current policy.
     "comparison": {v: ToleranceComparison.model_validate for v in ("1.0", "1.1", "1.2", "1.3")},
@@ -66,11 +137,16 @@ READERS: dict[str, dict[str, Reader]] = {
     "verdict": {v: RootModel[dict[str, Any]].model_validate for v in ("1.0", "2.0", "2.1")},
     "other-track": {"1": RootModel[dict[str, Any]].model_validate},
     **{name: {"1.1": _read_vetting(name, legacy=True), "1.2": _read_vetting(name, legacy=False)}
-       for name in ("llm-call", "targets", "actions")},
+       for name in ("llm-call", "targets")},
+    "actions": {v: _read_actions(legacy=v == "1.1") for v in ("1.1", "1.2", "1.3")},
+    "analysis-plan": {"1.1": _read_analysis_plan_1_1},
     "interpretation": {v: _read_vetting("interpretation", legacy=v == "1.0") for v in ("1.0", "1.1")},
-    "job": {v: _read_vetting("job", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2")},
-    # Before 1.5, differences were recorded only on individual analyses; before 1.6, sub_call_ids was absent.
-    "descriptive": {v: _read_vetting("descriptive", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5")},
+    # Up to 1.3, results named the git commits ReproCrowd made in the package (commit_before, commit_after) and why it couldn't
+    # (git_note). ReproCrowd no longer keeps a git history, so these are left out of what is shown.
+    "job": {v: _read_job(legacy=v == "1.0") for v in ("1.0", "1.1", "1.2", "1.3")},
+    # Before 1.5, differences were recorded only on individual analyses; before 1.6, sub_call_ids was absent;
+    # before 1.7, findings that a shared difference accounts for were removed or stayed among the analysis's own.
+    "descriptive": {v: _read_vetting("descriptive", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6")},
 }
 
 Access = Literal["writable", "read_only", "unsupported", "newer"]
@@ -114,7 +190,15 @@ class PackageVersion(BaseModel):
         names = names if len(worst) != 2 else " and ".join(g.path for g in worst)
         are = "are" if len(worst) > 1 else "is"
         by = f" It was last written by {self.written_by.name} {self.written_by.version}." if self.written_by else ""
-        if f.version == PRE_SENTENCE_IDS:
+        if len({g.version for g in worst}) > 1 and all(g.version not in (None, PRE_SENTENCE_IDS) for g in worst):
+            # files at different versions: each is named with its own
+            listed = [f"{g.path} (version {g.version})" for g in worst[:3]]
+            names = (" and ".join(listed) if len(listed) == 2 else ", ".join(listed)) + (f" and {len(worst) - 3} more files" if len(worst) > 3 else "")
+            currents = " and ".join(dict.fromkeys(g.current for g in worst))
+            what = {"newer": f"{names} are at versions newer than this backend reads.",
+                    "read_only": f"{names} are at older versions (this backend writes {currents}).",
+                    }.get(self.access, f"{names} are at older versions this backend can't read.")
+        elif f.version == PRE_SENTENCE_IDS:
             what = f"{names} {are} in the format of ReproCrowd 0.1.1 and earlier, from before sentence ids, which this backend can't read."
         elif f.version is None:
             what = f"{names} {'have versions' if len(worst) > 1 else 'has a version'} this backend can't read."
@@ -254,7 +338,9 @@ def regular_stat(root_resolved: Path, path: Path) -> os.stat_result | None:
         st = path.lstat()
     except OSError:
         return None
-    if not stat.S_ISREG(st.st_mode):
+    from .staging import _is_link
+
+    if not stat.S_ISREG(st.st_mode) or _is_link(path, st):
         return None
     try:
         if not path.resolve().is_relative_to(root_resolved):
@@ -264,10 +350,29 @@ def regular_stat(root_resolved: Path, path: Path) -> os.stat_result | None:
     return st
 
 
+def _plain_directory(path: Path) -> bool:
+    from .staging import _is_link
+
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not _is_link(path, st)
+
+
 def _check_file(name: str, root: Path, rel: str, root_resolved: Path | None = None) -> StoredFileVersion | None:
     """Missing, non-regular, escaping, or unparseable files are left to validation, which says what is wrong with them."""
     root_resolved = root_resolved or root.resolve()
-    p = root / rel
+    # Version checks run before restore can remove links blocking a product.
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if not parts or unsafe_parts(parts):
+        return None
+    p = root
+    for part in parts[:-1]:
+        p /= part
+        if not _plain_directory(p):
+            return None
+    p /= parts[-1]
     st = regular_stat(root_resolved, p)
     if st is None:
         return None
@@ -301,15 +406,21 @@ def _stored_files(root: Path, manifest: Any) -> list[tuple[str, str]]:
     out.setdefault("same_results.json", "same-results")
     out.setdefault("main_claims.json", "main-claims")
     out.setdefault("step_settings.json", "step-settings")
+    out.setdefault("extraction_snapshot.json", "extraction-snapshot-ref")
+    snapshots = root / "snapshots"
+    if _plain_directory(snapshots):
+        for f in snapshots.glob("*.json"):
+            out.setdefault(f"snapshots/{f.name}", "extraction-snapshot")
     jobs = root / "jobs"
-    if not jobs.is_symlink() and jobs.is_dir():
+    if _plain_directory(jobs):
         for f in jobs.glob("*.json"):
             if f.name != "automation.json":  # the workflow's own state: replaced when unreadable, never a reason to refuse
                 out.setdefault(f"jobs/{f.name}", "job")
     calls = root / "llm-calls"
-    if not calls.is_symlink() and calls.is_dir():
-        for f in calls.glob("*/call.json"):
-            out.setdefault(f"llm-calls/{f.parent.name}/call.json", "llm-call")
+    if _plain_directory(calls):
+        for folder in calls.iterdir():
+            if _plain_directory(folder):
+                out.setdefault(f"llm-calls/{folder.name}/call.json", "llm-call")
     return [(n, rel) for rel, n in sorted(out.items())]
 
 

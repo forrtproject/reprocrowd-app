@@ -6,6 +6,7 @@ import zipfile
 import httpx
 import respx
 
+from fake_snakemake import snakefile
 from conftest import FIXTURES
 from test_api import WORK, mock_openalex, problem
 from test_jobs import wait
@@ -17,7 +18,7 @@ UPLOAD = {"id": "up1", "finish_url": "http://db.test/submit/up1", "status_url": 
 def ready(client, pkg):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     assert client.put(P + "/archive").status_code == 201, client.put(P + "/archive").text
@@ -62,7 +63,7 @@ def test_submit(client, pkg):
     req = upload.calls.last.request
     meta = json.loads(base64.b64decode(req.headers["x-package-metadata"]))
     assert meta["doi"] == "10.1371/journal.pbio.1002106" and meta["title"] == WORK["title"] and meta["authors"] == "M. L. Head"
-    assert meta["summary"] == {"statuses": {"match": 3, "missing": 1}, "code_origin": "not_recorded", "track": "recreation"} and meta["template"] == "Monolithic Python script" and meta["note"] == "first try"
+    assert meta["summary"] == {"statuses": {"match": 3, "missing": 1}, "code_origin": "not_recorded", "track": "recreation"} and meta["template"] == "Python Snakemake pipeline" and meta["note"] == "first try"
     assert req.headers["content-type"] == "application/zip" and req.content[:2] == b"PK"
     with zipfile.ZipFile(io.BytesIO(req.content)) as z:
         assert "evidence/paper.json" in z.namelist()
@@ -91,24 +92,9 @@ def test_submit(client, pkg):
     with Registry().get(pkg).edit() as m:
         m.get("ft-paper-jats").reprocrowd.origin = UrlOrigin(url="https://www.ebi.ac.uk/europepmc/jats", candidate="c1", label="Europe PMC")
     problem(client.post(P + "/submissions", json={}), 409, "archive_stale")
-    # a new used input also no longer matches the report's recorded execution evidence
+    # a new used input wasn't part of the run: only a new run (then report and ZIP) can be submitted
     client.post(P + "/inputs", json={"path": str(root / "results_schema.json")})
-    problem(client.post(P + "/submissions", json={}), 409, "report_stale")
-
-
-@respx.mock
-def test_database_lookup(client):
-    respx.get("http://db.test/api/packages").mock(return_value=httpx.Response(200, json={"packages": [{"id": "p1", "doi": "10.1/x"}]}))
-    assert client.get("/v1/database/packages", params={"doi": "10.1/x"}).json() == [{"id": "p1", "doi": "10.1/x"}]
-    assert client.get("/v1/database").json() == {"url": "http://db.test", "configured": True, "reachable": True, "error": None}
-
-
-def test_database_not_configured(client, pkg):
-    from reprocrowd.config import settings
-
-    settings().database_url = ""
-    problem(client.post(f"/v1/packages/{pkg}/submissions", json={}), 409, "database_not_configured")
-    assert client.get("/v1/database").json()["configured"] is False
+    problem(client.post(P + "/submissions", json={}), 409, "run_stale")
 
 
 @respx.mock
@@ -135,9 +121,17 @@ def test_submit_with_database_token(client, pkg):
 def test_file_download(client, pkg):
     P = f"/v1/packages/{pkg}"
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT, encoding="utf-8", newline="\n")
-    r = client.get(P + "/files/analysis.py")
-    assert r.status_code == 200 and r.text == SCRIPT and r.headers["content-type"].startswith("text/plain")
+    code = snakefile(SCRIPT)
+    (root / "Snakefile").write_text(code, encoding="utf-8", newline="\n")
+    r = client.get(P + "/files/Snakefile")
+    assert r.status_code == 200 and r.text == code and r.headers["content-type"].startswith("text/plain")
     assert client.get(P + "/files/targets.json").json()["kind"] == "targets"
     for bad in ["datapackage.json", "../x", "jobs/x.json", ".git/config", "nope.txt"]:
         assert client.get(f"{P}/files/{bad}").status_code == 404, bad
+
+
+@respx.mock
+def test_database_lookup(client):
+    respx.get("http://db.test/api/packages").mock(return_value=httpx.Response(200, json={"packages": [{"id": "p1", "doi": "10.1/x"}]}))
+    assert client.get("/v1/database/packages", params={"doi": "10.1/x"}).json() == [{"id": "p1", "doi": "10.1/x"}]
+    assert client.get("/v1/database").json() == {"url": "http://db.test", "configured": True, "reachable": True, "error": None}

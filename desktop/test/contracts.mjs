@@ -1,11 +1,10 @@
 // Fast checks of model scoping and the local profile settings transaction. No Electron, processes or settings writes.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { build } from 'esbuild';
 import { parse } from 'smol-toml';
 
 async function load(file) {
-  const bundled = await build({ entryPoints: [file], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'esm', platform: 'node' });
+  const bundled = await build({ entryPoints: [file], bundle: true, write: false, loader: { '.toml': 'text', '.gif': 'empty' }, format: 'esm', platform: 'node' });
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
 globalThis.window = { reprocrowd: {} };
@@ -45,23 +44,62 @@ globalThis.window = { reprocrowd: {} };
   assert.equal('select_passages' in panel.request('resume', true), false);
   assert.doesNotMatch(panel.html(), /id="auto-passages" type="checkbox" checked/);
   assert.equal('targets_recipe' in panel.request('resume', true), false);  // the pass keeps its choice
-  const offered = [...panel.html().matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(offered.length, 2);
-  for (const name of offered) assert.ok(existsSync(`../backend/src/reprocrowd/recipes/published/${name}.json`), `${name} is a published recipe`);
-  panel.targetsRecipe = offered[0];
-  assert.equal(panel.request('start', true).targets_recipe, offered[0]);
+  const target = { task: 'targets', name: 'targets/example', description: 'One <result>', default: true };
+  const action = { task: 'actions', name: 'actions/steps', description: 'Preparation', default: true };
+  let registry = [target, { ...target, name: 'targets/second', default: false }, action];
+  window.reprocrowd.call = async (method, args) => {
+    if (method === 'service' && args[0] === '/v1/recipes') return { ok: registry };
+    if (method === 'service' && args[0] === '/v1/templates') return { ok: [] };
+    assert.equal(method, 'pkg');
+    const data = { '/automation': null, '/script': { template: null }, '/provenance': { mode: 'not_run', components: Object.fromEntries(['inputs', 'extraction', 'code', 'run', 'report'].map(k => [k, { status: 'not_run' }])) } };
+    assert.ok(args[1] in data);
+    return { ok: { data: data[args[1]] } };
+  };
+  await panel.load();
+  assert.match(panel.html(), /Automatic<\/option>/);
+  assert.match(panel.html(), /One &lt;result&gt;/);
+  assert.match(panel.html(), /value="targets\/second"/);
+  assert.match(panel.html(), /Preparation/);
+  panel.targetsRecipe = target.name;
+  panel.actionsRecipe = action.name;
+  assert.equal(panel.request('start', true).targets_recipe, target.name);
+  assert.equal(panel.request('start', true).actions_recipe, action.name);
+  assert.equal('actions_recipe' in panel.request('resume', true), false);
   assert.match(panel.html(), /<option value="targets\/[^"]+" selected>/);
+  const original = new AutomationPanel({ originalCode: true, app: panel.w.app });
+  await original.load();
+  assert.doesNotMatch(original.html(), /actions\/steps/);
+  assert.equal('actions_recipe' in original.request('start', true), false);
+  const { definition, recipePicker } = await load('src/renderer/repro/recipes.ts');
+  const manual = recipePicker(panel.recipes, 'actions', '');
+  assert.doesNotMatch(manual, /Automatic|targets\//);
+  assert.match(manual, /value="actions\/steps" selected/);
+  const files = definition({ ...action, prompt: '<script>', schema_text: 'a & b', adapter_source: 'def convert()' });
+  assert.match(files, /&lt;script&gt;/);
+  assert.match(files, /a &amp; b/);
+  assert.match(files, /def convert/);
+  registry = [{ ...target, name: 'targets/replacement' }, { ...action, name: 'actions/other' }];
+  await panel.load();
+  assert.match(panel.html(), /targets\/replacement/);
+  assert.doesNotMatch(panel.html(), /targets\/example|actions\/steps/);
+  assert.equal(panel.request('start', true).targets_recipe, null);
+  assert.equal(panel.request('start', true).actions_recipe, undefined);
+  delete window.reprocrowd.call;
   assert.doesNotMatch(new AutomationPanel({ originalCode: true }).html(), /auto-revisions|auto-template|auto-same-results|auto-step-settings/);
   assert.match(new AutomationPanel({ originalCode: true }).html(), /id="auto-main-claims"/);
   // the form of the analysis code: the workflow's default is preselected, and a script the package has is kept
   const template = (id, label, usable, automatic) => ({ id, label, command: `${id}-program run`, usable, automatic });
-  panel.templates = [template('python', 'Python script', true, false), template('snakemake', 'Snakemake', false, false), template('targets', 'R targets pipeline', true, true)];
+  panel.templates = [template('snakemake', 'Python Snakemake pipeline', false, false), template('targets', 'R targets pipeline', true, true)];
   assert.match(panel.html(), /id="auto-template"[^>]*><option value="targets" selected >R targets pipeline<\/option>/);
-  assert.match(panel.html(), /value="snakemake"  disabled>Snakemake \(snakemake-program not found\)/);
+  assert.match(panel.html(), /value="snakemake"  disabled>Python Snakemake pipeline \(snakemake-program not found\)/);
   assert.equal(panel.request('start', true).template, undefined);
-  panel.template = 'python';
-  assert.match(panel.html(), /value="python" selected/);
-  assert.equal(panel.request('start', true).template, 'python');
+  // without R, Snakemake is the default; targets stays listed first, as unavailable
+  panel.templates = [template('snakemake', 'Python Snakemake pipeline', true, true), template('targets', 'R targets pipeline', false, false)];
+  assert.match(panel.html(), /<option value="targets"  disabled>R targets pipeline \(targets-program not found\)<\/option><option value="snakemake" selected >/);
+  panel.templates = [template('snakemake', 'Python Snakemake pipeline', true, false), template('targets', 'R targets pipeline', true, true)];
+  panel.template = 'snakemake';
+  assert.match(panel.html(), /value="snakemake" selected/);
+  assert.equal(panel.request('start', true).template, 'snakemake');
   panel.scriptTemplate = 'targets';
   assert.match(panel.html(), /id="auto-template" disabled.*value="targets" selected.*already has an analysis script/s);
   assert.equal(panel.request('start', true).template, undefined);
@@ -93,10 +131,10 @@ globalThis.window = { reprocrowd: {} };
   const table = compareHtml({ rows, settings: { rounding: 'reported', partial_units: 5 }, summary: {}, output_errors: [] }, [], undefined, [], { key: 'units_off', dir: 'descending' });
   assert.deepEqual([...table.matchAll(/<tbody data-row="(\w+)">/g)].map((m) => m[1]), ['T003', 'T004', 'T001', 'T002']);
   assert.match(table, /<th data-sort="units_off" aria-sort="descending"><button type="button"/);
-  assert.ok(table.includes('<td>1,235</td>'));  // as absolute_text() in the backend
-  assert.ok(table.includes('<td>0.02</td><td>—</td>'));  // no % error when the paper prints 0
+  assert.ok(table.includes('<td class="num">1,235</td>'));  // as absolute_text() in the backend
+  assert.ok(table.includes('<td class="num">0.02</td><td class="num">—</td>'));  // no % error when the paper prints 0
   assert.equal(table.match(/aria-sort/g).length, 1);
-  assert.match(table, /<td>1,235<\/td><td>1.00%<\/td>/);
+  assert.match(table, /<td class="num">1,235<\/td><td class="num">1.00%<\/td>/);
 }
 const { statusBadge } = await load('src/renderer/repro/jobs.ts');
 const agent = { type: 'original_code_assist', status: 'succeeded', request: { model: 'sonnet' } };
@@ -273,7 +311,15 @@ assert.ok(!adviceHtml({ target: 'T001', judgement: 'looks_same', differences: []
   assert.equal(passagesText(readClaim(form, 'e').body.quotes, 'e'), form.quotes);
   for (const bad of [{ quotes: ' ' }, { direct: 'T1' }, { direct: 'T006[3,1]#1' }, { context: 'T001' }]) assert.ok(readClaim({ ...form, ...bad }, 'e').problem);
 }
-const { parseTableRows, parseOptions, shownHtml } = await load('src/renderer/repro/curation.ts');
+const { parseTableRows, parseOptions, shownHtml, verbatimNotice } = await load('src/renderer/repro/curation.ts');
+assert.equal(verbatimNotice([]), "");
+assert.match(verbatimNotice([], true), /copied wording check is unavailable/);
+assert.match(verbatimNotice([{item: "T001", field: "description", location: "Target T001 description", normalized_span: [0, 60]}]),
+  /Copied wording needs review.*Target T001 description/s);
+const bundleNotice = verbatimNotice([{item: 'B001" onclick="bad', field: "method", location: "Bundle B001 <em>method</em>", normalized_span: [0, 60]}]);
+assert.match(bundleNotice, /Bundle B001 &lt;em&gt;method&lt;\/em&gt;/);
+assert.match(bundleNotice, /data-edit-bundle="B001&quot; onclick=&quot;bad"/);
+assert.doesNotMatch(bundleNotice, /<em>|onclick="bad/);
 // A run says what its call was shown and what was left out why; runs from before this was recorded say nothing.
 assert.equal(shownHtml(undefined), '');
 const shown = { selected_by: 'selection', passages: ['sec1.p1.s1', 'tab1'], characters: 1200, table_cells: false, sha256: 'sha256:0', chunk: { number: 1, of: 2 },
@@ -645,6 +691,145 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   }
   assert.deepEqual([presets.agent.empty.timeout_s, presets.llm.empty.timeout_s], [7200, 1800]);
 }
+{ // The start page, the report step and the update check never use the keychain: macOS may ask for a password there, and an unanswered prompt keeps the app from quitting.
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { createRequire } = await import('node:module');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'reprocrowd-setup-'));
+  try {
+    const used = [];
+    const safeStorage = new Proxy({}, { get: (_, name) => () => { used.push(name); throw new Error('keychain used'); } });
+    const requests = [];
+    const net = { fetch: async (url, options) => { requests.push(options); return new Response('', { status: 404 }); } };
+    const electron = { app: { getPath: () => dir, getVersion: () => '0.0.0', on() {} }, net, safeStorage };
+    const bundled = await build({ entryPoints: ['src/main/api.ts'], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron', 'electron-updater'] });
+    const module = { exports: {} };
+    const real = createRequire(import.meta.url);
+    new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? electron : id === 'electron-updater' ? {} : real(id), module, module.exports);
+    const api = module.exports.makeApi({ id: 1 });
+    assert.deepEqual(await api.getSetup(), { sandbox: true, hasName: false, name: '', hasToken: false, warnVoidPureAi: true });
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ zenodo: { sandbox: false, creator: { name: 'Doe, Jo' } }, warnVoidPureAi: false }));
+    writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ 'zenodo-token:zenodo': 'c2VhbGVk' }));
+    assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, name: 'Doe, Jo', hasToken: true, warnVoidPureAi: false });
+    assert.equal((await api.zenodoAccount()).hasToken, true); // the report step
+    delete process.env.REPROCROWD_UPDATES; // an inherited "off" would skip the check
+    process.env.REPROCROWD_UPDATE_SERVER = 'http://127.0.0.1:9'; // the notify check on every system; net.fetch is replaced
+    await api.checkForUpdates();
+    assert.deepEqual(requests.map((o) => o.credentials), ['omit']); // cookies would open the encrypted cookie store
+    assert.deepEqual(used, []);
+  } finally {
+    delete process.env.REPROCROWD_UPDATE_SERVER;
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const library = readFileSync('src/renderer/library.ts', 'utf8');
+  assert.match(library, /host\.getSetup\(\)/);
+  assert.doesNotMatch(library, /getConfig/, 'the start page asks getSetup, which leaves the keychain alone');
+  for (const file of ['src/renderer/home.ts', 'src/renderer/shell-chrome.ts', 'src/renderer/sidebar.ts', 'src/renderer/pure-ai-guard.ts']) {
+    const src = readFileSync(file, 'utf8');
+    assert.match(src, /host\.getSetup\(\)/, `${file} should read lightweight settings via getSetup()`);
+    assert.doesNotMatch(src, /getConfig/, `${file} must not call getConfig(), which can prompt the keychain on macOS`);
+  }
+}
+{ // Once the app is quitting, nothing starts another backend, which would outlive the app.
+  const bundled = await build({ entryPoints: ['src/main/backend.ts'], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron'] });
+  const { createRequire } = await import('node:module');
+  const real = createRequire(import.meta.url);
+  const module = { exports: {} };
+  const touched = [];
+  const app = { on() {}, getPath: () => { touched.push('getPath'); throw new Error('a start was attempted'); } };
+  new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? { app } : real(id), module, module.exports);
+  await module.exports.shutdown();
+  await assert.rejects(module.exports.ensure(), /quitting/);
+  await assert.rejects(module.exports.restart(), /quitting/);
+  assert.deepEqual(touched, []);
+}
+{ // Quitting again while the app is asking or stopping neither ends it early nor asks twice; "Keep running" leaves it quittable.
+  const { quitHandler } = await load('src/main/quit.ts');
+  const { readFileSync } = await import('node:fs');
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const answers = [], events = [];
+  let stopped;
+  const handler = quitHandler(() => new Promise((r) => { events.push('ask'); answers.push(r); }), () => new Promise((r) => { events.push('stop'); stopped = r; }), () => events.push('quit'));
+  const attempt = () => { let held = false; void handler({ preventDefault: () => { held = true; } }); return held; };
+  assert.equal(attempt(), true);
+  assert.equal(attempt(), true, 'held while asking');
+  assert.deepEqual(events, ['ask']);
+  answers[0](false); await settle();
+  assert.equal(attempt(), true);
+  answers[1](true); await settle();
+  assert.equal(attempt(), true, 'held while stopping');
+  assert.deepEqual(events, ['ask', 'ask', 'stop']);
+  stopped(); await settle();
+  assert.equal(attempt(), false, 'let through once everything has stopped');
+  assert.deepEqual(events, ['ask', 'ask', 'stop', 'quit']);
+  assert.match(readFileSync('src/main/index.ts', 'utf8'), /quitHandler\(confirmQuit, \(\) => Promise\.allSettled\(\[docling\.shutdown\(\), backend\.shutdown\(\)\]\)/);
+}
+{ // Quitting waits for every process: a backend a restart is already stopping, one still starting, and a Docling install.
+  const { createRequire } = await import('node:module');
+  const { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } = await import('node:fs');
+  const { join, delimiter } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { BACKEND_API } = await load('src/main/compat.ts');
+  const real = createRequire(import.meta.url);
+  const dir = mkdtempSync(join(tmpdir(), 'rc-quit-'));
+  const started = join(dir, 'started');
+  const electron = { app: { on() {}, isPackaged: false, getPath: () => dir, getAppPath: () => dir } };
+  const fresh = async (file) => {
+    const bundled = await build({ entryPoints: [file], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron'] });
+    const module = { exports: {} };
+    new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => (id === 'electron' ? electron : real(id)), module, module.exports);
+    return module.exports;
+  };
+  const pids = () => (existsSync(started) ? readFileSync(started, 'utf8').split('\n').map(Number).filter((pid) => pid > 0) : []); // it may exist but still be empty
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const until = async (ok, what) => { for (let i = 0; !ok(); i++) { assert.ok(i < 200, what); await new Promise((r) => setTimeout(r, 50)); } };
+  const PATH = process.env.PATH;
+  try {
+    // A backend that takes a moment to stop, as with a running job; "mute" never answers, so it stays "starting".
+    const fake = join(dir, 'fake.cjs');
+    writeFileSync(fake, `const [port, mute] = process.argv.slice(2);
+      process.on('SIGTERM', () => setTimeout(() => process.exit(0), 400));
+      require('node:http').createServer((q, r) => { if (!mute) r.end(JSON.stringify({ api_version: ${JSON.stringify(BACKEND_API)} })); })
+        .listen(Number(port), '127.0.0.1', () => require('node:fs').appendFileSync(${JSON.stringify(started)}, process.pid + '\\n'));`);
+    const command = (mute) => writeFileSync(join(dir, 'settings.json'), JSON.stringify({ backendCmd: `'${process.execPath}' '${fake}' {port}${mute}` }));
+    command('');
+    const a = await fresh('src/main/backend.ts');
+    await a.ensure();
+    const restarting = assert.rejects(a.restart(), /quitting/);
+    await a.shutdown();
+    assert.deepEqual(pids().map(alive), [false], 'the backend a restart was stopping is gone, and no other was started');
+    await restarting;
+    rmSync(started);
+    command(' mute');
+    const b = await fresh('src/main/backend.ts');
+    const starting = assert.rejects(b.ensure());
+    await until(() => pids().length, 'the backend started');
+    await b.shutdown();
+    assert.deepEqual(pids().map(alive), [false], 'the backend that was starting is gone');
+    await starting;
+    rmSync(started);
+    if (process.platform !== 'win32' && !(process.platform === 'darwin' && process.arch === 'x64')) { // uv is a shell script here
+      writeFileSync(join(dir, 'uv'), `#!/bin/sh\n[ "$1" = python ] && { echo /usr/bin/true; exit; }\necho $$ >> '${started}'\nexec sleep 60\n`, { mode: 0o755 });
+      process.env.PATH = `${dir}${delimiter}${PATH}`;
+      const docling = await fresh('src/main/docling.ts');
+      const early = assert.rejects(docling.install(), /Cancelled/);
+      docling.cancel(); // before the first step has a process
+      await early;
+      assert.deepEqual(pids(), []);
+      const install = assert.rejects(docling.install(), /Cancelled/);
+      await until(() => pids().length, 'the install started');
+      await docling.shutdown();
+      assert.deepEqual(pids().map(alive), [false], 'the install is gone');
+      await install;
+      await assert.rejects(docling.install(), /quitting/);
+    }
+  } finally {
+    process.env.PATH = PATH;
+    for (const pid of pids()) if (alive(pid)) process.kill(pid, 'SIGKILL');
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 { // a backend with another API is refused with a reason
   const { BACKEND_API, apiMismatch } = await load('src/main/compat.ts');
   const backend = (await import('node:fs')).readFileSync('../backend/src/reprocrowd/__init__.py', 'utf8');
@@ -845,6 +1030,26 @@ for (const paper_complete of [true, false]) {
     assert(step.descriptiveCard().includes('Unclear items need review'));
     step.descriptive.descriptive.counts.differs = 1;
     assert(step.descriptiveCard().includes('Reported analyses differ or were not found'));
+    // One cause on several analyses is one discrepancy, and every affected analysis differs.
+    const check = step.descriptive.descriptive, before = { counts: check.counts, shared: check.shared_differences, rows: check.reported_analyses, direct: step.assessmentOnly };
+    step.assessmentOnly = true;
+    check.policy = 'reprocrowd-descriptive/6';
+    check.reported_analyses = ['D01', 'D02', 'D03'].map((id) => ({ id, title: `Analysis ${id}`, status: id === 'D03' ? 'consistent' : 'differs', summary: '', code_evidence: [], dimensions: [], shared_difference_ids: id === 'D03' ? [] : [1] }));
+    check.code_only = [];
+    check.shared_differences = [{ id: 1, dimension: 'test', paper_says: 'Mixed model', code_does: 'Linear model', affected_analyses: ['D01', 'D02'], code_evidence: [] }];
+    check.counts = { ...before.counts, consistent: 1, differs: 2, unclear: 0 };
+    assert(step.descriptiveCard().includes('1 discrepancy affecting 2 of 3 analyses (1 shared by several analyses, 0 specific to one analysis)'));
+    assert(step.descriptiveCard().includes('<b>Affects</b> Analysis D01, Analysis D02</p>'));
+    assert(step.descriptiveCard().includes('Analysis D01 · differs · shared difference 1'));
+    check.reported_analyses[1].dimensions = [{ dimension: 'sample', status: 'differs', paper_says: 'Adults', code_does: 'Everyone', code_evidence: [] }];
+    assert(step.descriptiveCard().includes('2 discrepancies affecting 2 of 3 analyses'));
+    assert(step.descriptiveCard().includes('Analysis D02 · differs · also affected by shared difference 1'));
+    check.policy = 'reprocrowd-descriptive/5';
+    assert(step.descriptiveCard().includes('1 consistent on their own steps'));
+    step.assessmentOnly = before.direct;
+    check.counts = before.counts;
+    check.shared_differences = before.shared;
+    check.reported_analyses = before.rows;
   }
 }
 
@@ -868,6 +1073,44 @@ for (const sandbox of [true, false]) {
   assert.doesNotMatch(body.innerHTML, /Other creator/);
   assert.match(body.innerHTML, /This ZIP is already/);
 }
+// Code or inputs changed since the last run (#116): the report and archive cards say to run again; the deposit and pilot cards
+// don't repeat the refusal, and the ZIP isn't offered for showing.
+{
+  // one bundle, so the test's ApiError is the class report.ts checks for
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join, resolve } = await import('node:path');
+  const entry = join(mkdtempSync(join(tmpdir(), 'rc-run-stale-')), 'entry.ts');
+  writeFileSync(entry, `export { refusal, explainedAbove, ReportStep } from ${JSON.stringify(resolve('src/renderer/repro/report.ts'))};\nexport { ApiError } from ${JSON.stringify(resolve('src/renderer/api.ts'))};\n`);
+  const { refusal, explainedAbove, ReportStep, ApiError } = await load(entry);
+  const problem = (code) => ({ code, status: 409, type: `/v1/problems/${code}`, title: code });
+  const runStale = new ApiError('analysis code or inputs changed since the last run (Snakefile); run the analysis again, then refresh the report and archive', problem('run_stale'));
+  const reportStale = new ApiError('results or targets changed; regenerate the report and archive', problem('report_stale'));
+  assert.equal(refusal('run_stale', undefined, runStale), runStale);
+  assert.equal(refusal('run_stale', reportStale, new Error('x')), undefined);
+  assert.ok(explainedAbove(runStale) && explainedAbove(reportStale));
+  assert.ok(!explainedAbove(new ApiError('stale', problem('archive_stale'))) && !explainedAbove(new Error('run_stale')));
+  for (const pilot of [false, true]) {
+    const step = new ReportStep({ running: new Set(), app: { state: { compare: {} }, summary: () => ({}) } });
+    step.manifest = { reprocrowd: { archive: { sha256: 'abc', bytes: 1, created_at: '2026-01-01', paper_access: 'none' }, identifiers: { doi: '10.1234/test' } } };
+    step.account = { sandbox: true, hasToken: true, creator: { name: 'Creator' } };
+    step.report = 'Ready';
+    step.lastRun = { status: 'succeeded' };
+    step.deposits = [];
+    step.records = [];
+    if (pilot) step.pilotPreview = runStale; else step.preview = runStale;
+    if (pilot) step.preview = { contents: { groups: {}, files: [] } };
+    const body = { querySelector: () => ({ addEventListener() {} }), querySelectorAll: () => [] };
+    step.draw(body);
+    assert.match(body.innerHTML, /The analysis code or inputs changed since the last run \(analysis code or inputs changed since the last run \(Snakefile\)\)\. Run the analysis again \(step 6\)/);
+    assert.match(body.innerHTML, /run it again, regenerate the report, then recreate the ZIP/);
+    assert.match(body.innerHTML, /✗ The last run used the current analysis code and inputs/);
+    assert.doesNotMatch(body.innerHTML, /id="rp-zip-show"/);
+    assert.doesNotMatch(body.innerHTML, /<p class="hint">analysis code or inputs changed/);  // no raw repeat in the deposit or pilot card
+    assert.doesNotMatch(body.innerHTML, /The report is out of date/);
+  }
+}
+
 // ORCID iDs: the renderer checks the check digit as the backend does (#184)
 {
   const { orcidProblem, orcidCanonical } = await load('src/renderer/util.ts');
@@ -968,4 +1211,359 @@ console.log('Activity log, problem reports and banner texts passed.');
   const reviewed = step.portHtml({ ...port, port_approved_by: 'Reviewer' }, '');
   assert.match(reviewed, /ok-badge.*Approved by Reviewer/);
   assert.doesNotMatch(reviewed, /Approve translation/);
+}
+
+{
+  const { provenanceHtml } = await load('src/renderer/repro/automation.ts');
+  const comp = (component, status, reasons = [], changed_files = []) => ({ component, status, edited_at: null, reasons, changed_files, event_ids: [] });
+  const base = {
+    schema_version: '1.0', mode: 'edited_ai', started_at: null, baseline: null, edited_at: null, reasons: ['changed_by_person'],
+    components: {
+      inputs: comp('inputs', 'pure_ai'),
+      extraction: comp('extraction', 'edited_ai', ['changed_by_person'], ['targets.json']),
+      code: comp('code', 'pure_ai'),
+      run: comp('run', 'pure_ai'),
+      report: comp('report', 'not_run'),
+    },
+    can_restore_baseline: false, restore_blockers: ['inputs/data.csv changed'],
+  };
+  const blocked = provenanceHtml(base, { baseline_id: 'b1', captured_at: '2026-12-23T00:00:00Z', added: [], modified: ['targets.json'], deleted: [], input_mismatches: ['inputs/data.csv'], by_component: {}, events_since_baseline: [], can_restore_baseline: false, restore_blockers: ['inputs/data.csv changed'] }, { open: true, notice: 'Cannot restore yet: inputs/data.csv changed.' });
+  assert.match(blocked, /warn-badge.*Edited AI/);
+  for (const [label, status] of [['Inputs', 'Pure AI'], ['Extraction', 'Edited AI'], ['Code', 'Pure AI'], ['Run', 'Pure AI'], ['Report', 'Not run']]) {
+    assert.match(blocked, new RegExp(`<th scope="row">${label}</th><td><span class="badge[^"]*">${status}</span></td>`));
+  }
+  assert.match(blocked, /id="auto-restore-baseline" aria-disabled="true"/);
+  assert.doesNotMatch(blocked, /id="auto-restore-baseline" disabled/);
+  assert.match(blocked, /Cannot restore yet: inputs\/data\.csv changed\./);
+  assert.match(blocked, /Changes since AI run:/);
+  // diff can_restore_baseline=false overrides stale provenance can_restore_baseline=true
+  const diffBlocked = provenanceHtml({ ...base, can_restore_baseline: true, restore_blockers: [] }, { baseline_id: 'b1', captured_at: '2026-12-23T00:00:00Z', added: [], modified: [], deleted: [], input_mismatches: [], by_component: {}, events_since_baseline: [], can_restore_baseline: false, restore_blockers: ['job running'] });
+  assert.match(diffBlocked, /id="auto-restore-baseline" aria-disabled="true"/);
+  const busy = provenanceHtml({ ...base, can_restore_baseline: true, restore_blockers: [] }, null, { busy: true });
+  assert.match(busy, /class="spinner"/);
+  assert.match(busy, /aria-busy="true"/);
+  const pure = provenanceHtml({ ...base, mode: 'pure_ai', reasons: [] }, null);
+  assert.match(pure, /ok-badge.*Pure AI/);
+  assert.doesNotMatch(pure, /auto-restore-baseline/);
+  const custom = provenanceHtml({ ...base, mode: 'custom', reasons: [] }, null);
+  assert.match(custom, /<span class="badge ">Custom<\/span>/);
+  assert.doesNotMatch(custom, /auto-restore-baseline/);
+  console.log('Provenance UI rendering and restore gating passed.');
+}
+{
+  // Shared extraction stage helpers, grouping, view routing, automation mode, and upstream banner.
+  const { groupLibraryEntries } = await load('src/renderer/library-list.ts');
+  const paperPath = '/tmp/papers/example';
+  const grouped = groupLibraryEntries([
+    { id: 'ext', path: `${paperPath}/extraction`, paper_path: paperPath, track: null, missing: false },
+    { id: 'orig', path: `${paperPath}/original_code`, paper_path: paperPath, track: 'original_code', missing: false },
+    { id: 'rec', path: `${paperPath}/recreation`, paper_path: paperPath, track: 'recreation', missing: false },
+    { id: 'solo', path: '/tmp/solo', track: 'recreation', missing: false },
+  ]);
+  assert.equal(grouped.size, 2);
+  assert.deepEqual(grouped.get(paperPath).map((e) => e.id), ['ext', 'orig', 'rec']);
+  assert.deepEqual(grouped.get('solo').map((e) => e.id), ['solo']);
+
+  const { shortSha, extractionBadge, extractionSnapshotGate, extractionSectionHtml } = await load('src/renderer/paper-home.ts');
+  assert.equal(shortSha('sha256:abcdef0123456789'), 'abcdef01');
+  assert.equal(shortSha(null), '');
+  const baseExt = {
+    package_id: 'ext',
+    path: `${paperPath}/extraction`,
+    status: 'not_started',
+    detail: '',
+    target_count: 0,
+    bundle_count: 0,
+    same_result_groups: 0,
+    main_claims_count: 0,
+    latest_snapshot: null,
+    latest_snapshot_sha256: null,
+    has_unsnapshotted_changes: false,
+  };
+  assert.deepEqual(extractionBadge({ ...baseExt, status: 'paused' }), { label: 'needs you', cls: 'warn-badge' });
+  assert.deepEqual(extractionBadge({ ...baseExt, status: 'completed' }), { label: 'completed', cls: 'ok-badge' });
+  assert.equal(extractionSnapshotGate(baseExt).allowed, false);
+  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'running', target_count: 3 }).allowed, false);
+  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3, latest_snapshot: 1, has_unsnapshotted_changes: false }).allowed, false);
+  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3, latest_snapshot: 1, has_unsnapshotted_changes: true }).allowed, true);
+  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3 }).allowed, true);
+
+  const v1Html = extractionSectionHtml({ path: paperPath, extraction: null });
+  assert.match(v1Html, /predates the shared extraction stage/);
+  const v2Gated = extractionSectionHtml({ path: paperPath, extraction: baseExt });
+  assert.match(v2Gated, /id="ext-snapshot" aria-disabled="true"/);
+  assert.doesNotMatch(v2Gated, /id="ext-snapshot" disabled/);
+  const v2Running = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'running', stage: 'passages' } });
+  assert.match(v2Running, /class="spinner"/);
+  assert.match(v2Running, /id="ext-cancel"/);
+  const v2Snap = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'completed', target_count: 4, latest_snapshot: 2, latest_snapshot_sha256: 'sha256:1234567890abcdef', has_unsnapshotted_changes: true } });
+  assert.match(v2Snap, /Snapshot #2 · <code>12345678<\/code>/);
+  assert.match(v2Snap, /Unsnapshotted changes since snapshot #2/);
+
+  const { isExtractionView } = await load('src/renderer/repro/wizard.ts');
+  assert.equal(isExtractionView(null, new URLSearchParams('paper=/p&pkg=ext&stage=extraction')), true);
+  assert.equal(isExtractionView(null, new URLSearchParams('paper=/p&pkg=ext')), true);
+  assert.equal(isExtractionView('original_code', new URLSearchParams('paper=/p&pkg=orig&stage=extraction')), true);
+  assert.equal(isExtractionView('recreation', new URLSearchParams('paper=/p&pkg=rec')), false);
+  assert.equal(isExtractionView(null, new URLSearchParams('pkg=standalone')), false);
+
+  const { upstreamBannerState } = await load('src/renderer/repro/curation.ts');
+  assert.equal(upstreamBannerState(null), null);
+  assert.equal(upstreamBannerState({ newer_available: false, paper_extraction_package: 'ext', latest_snapshot: null, applied: null }), null);
+  assert.deepEqual(
+    upstreamBannerState({
+      newer_available: true,
+      paper_extraction_package: 'ext',
+      applied: { snapshot_number: 1 },
+      latest_snapshot: { number: 2, target_count: 7, sha256: 'sha256:deadbeef11223344', has_person_edits: true },
+    }),
+    { sourcePackage: 'ext', number: 2, targetCount: 7, shaShort: 'deadbeef', hasApplied: true, appliedNumber: 1, hasPersonEdits: true },
+  );
+
+  const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
+  const extPanel = new AutomationPanel({ extractionOnly: true, originalCode: false, app: { state: {}, jats: () => 'ex1' } });
+  assert.equal(extPanel.request('start', true).mode, 'extraction');
+  assert.equal(extPanel.request('start', true).allow_execution, false);
+  assert.equal('max_revisions' in extPanel.request('start', true), false);
+  assert.equal('actions_recipe' in extPanel.request('start', true), false);
+  const extHtml = extPanel.html();
+  assert.match(extHtml, /Automated extraction/);
+  assert.doesNotMatch(extHtml, /auto-revisions|auto-template|auto-step-settings|auto-figures/);
+
+  const { trackBadge } = await load('src/renderer/util.ts');
+  assert.doesNotMatch(trackBadge(null), /extraction/);
+  assert.match(trackBadge(null), /no track/);
+
+  const calls = [];
+  window.reprocrowd.call = async (method, args) => {
+    calls.push([method, ...args]);
+    return { ok: { data: { number: 1, targets: [] } } };
+  };
+  const { pkg } = await load('src/renderer/api.ts');
+  await pkg.takeSnapshot(true);
+  await pkg.exportExtractionArchive(false);
+  delete window.reprocrowd.call;
+  assert.deepEqual(calls, [
+    ['pkg', 'POST', '/extraction/snapshots', {}, { force: true }],
+    ['pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
+  ]);
+  console.log('Extraction stage desktop contracts passed.');
+}
+{
+  const { lastActivityTime, groupActivityTime, groupNeedsAttention, groupProvenanceMode, sortGroupsByActivity } = await load('src/renderer/library-list.ts');
+  const mk = (id, activity, track = 'recreation') => ({ id, path: `/p/${id}`, track, activity });
+  const a1 = { created_at: '2026-01-01T00:00:00Z', last_run: null, compared: null, verdict: null, verdict_headline: null, report_at: null, deposit: null };
+  assert.equal(lastActivityTime(mk('x', null)), NaN);
+  assert.equal(lastActivityTime(mk('x', { ...a1, report_at: '2026-01-02T00:00:00Z' })), Date.parse('2026-01-02T00:00:00Z'));
+  assert.equal(lastActivityTime(mk('x', { ...a1, report_at: '2026-01-02T00:00:00Z', last_run: { status: 'succeeded', at: '2026-01-03T00:00:00Z' } })), Date.parse('2026-01-03T00:00:00Z'));
+  assert.equal(lastActivityTime(mk('x', { ...a1, last_activity_at: '2026-01-05T00:00:00Z', last_run: { status: 'succeeded', at: '2026-01-03T00:00:00Z' } })), Date.parse('2026-01-05T00:00:00Z'));
+
+  assert.equal(groupActivityTime([mk('a', { ...a1, last_activity_at: '2026-01-02T00:00:00Z' }), mk('b', { ...a1, last_activity_at: '2026-01-04T00:00:00Z' })]), Date.parse('2026-01-04T00:00:00Z'));
+  assert.ok(Number.isNaN(groupActivityTime([mk('a', null)])));
+
+  assert.equal(groupNeedsAttention([mk('a', a1)]), false);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'paused' })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'failed' })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'interrupted' })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, last_run: { status: 'timeout', at: '2026-01-02T00:00:00Z' } })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'running', last_run: { status: 'succeeded', at: '2026-01-02T00:00:00Z' } })]), false);
+
+  assert.equal(groupProvenanceMode([mk('a', a1)]), null);
+  assert.equal(groupProvenanceMode([mk('ext', { ...a1, provenance_mode: 'edited_ai' }, null), mk('rec', { ...a1, provenance_mode: 'pure_ai' }, 'recreation')]), 'pure_ai');
+  assert.equal(groupProvenanceMode([mk('a', { ...a1, provenance_mode: 'pure_ai' }), mk('b', { ...a1, provenance_mode: 'edited_ai' })]), 'edited_ai');
+  assert.equal(groupProvenanceMode([mk('ext', { ...a1, provenance_mode: 'custom' }, null)]), 'custom');
+
+  const sorted = sortGroupsByActivity([
+    { key: 'unknown-b', members: [mk('ub', null)] },
+    { key: 'tie-b', members: [mk('tb', { ...a1, last_activity_at: '2026-02-01T00:00:00Z' })] },
+    { key: 'newest', members: [mk('n', { ...a1, last_activity_at: '2026-03-01T00:00:00Z' })] },
+    { key: 'tie-a', members: [mk('ta', { ...a1, last_activity_at: '2026-02-01T00:00:00Z' })] },
+    { key: 'unknown-a', members: [mk('ua', null)] },
+  ]);
+  assert.deepEqual(sorted.map((g) => g.key), ['newest', 'tie-a', 'tie-b', 'unknown-a', 'unknown-b']);
+  console.log('Activity sorting & provenance summary contracts passed.');
+}
+{
+  const { shouldWarnVoidPureAi, PURE_AI_VOIDING_LABEL } = await load('src/renderer/pure-ai-guard.ts');
+  assert.equal(shouldWarnVoidPureAi('pure_ai', true), true);
+  assert.equal(shouldWarnVoidPureAi('pure_ai', false), false);
+  assert.equal(shouldWarnVoidPureAi('edited_ai', true), false);
+  assert.equal(shouldWarnVoidPureAi('custom', true), false);
+  assert.equal(shouldWarnVoidPureAi(null, true), false);
+  assert.ok(PURE_AI_VOIDING_LABEL.targetEdit && PURE_AI_VOIDING_LABEL.manualRevision);
+
+  const { formatRelativeActivity, countOtherNeedsAttention, buildPaperGroups } = await load('src/renderer/sidebar.ts');
+  const now = Date.parse('2026-12-27T12:00:00Z');
+  assert.equal(formatRelativeActivity(NaN, now), 'No recorded activity');
+  assert.equal(formatRelativeActivity(now - 10_000, now), 'Active just now');
+  assert.equal(formatRelativeActivity(now - 5 * 60_000, now), 'Active 5 min ago');
+  assert.equal(formatRelativeActivity(now - 3600_000, now), 'Active 1 hour ago');
+  assert.equal(formatRelativeActivity(now - 3 * 86400_000, now), 'Active 3 days ago');
+
+  assert.equal(countOtherNeedsAttention([
+    { key: 'a', needsAttention: true },
+    { key: 'b', needsAttention: true },
+    { key: 'c', needsAttention: false },
+  ], 'a'), 1);
+
+  const base = { created_at: '2026-12-20T00:00:00Z', last_run: null, compared: null, verdict: null, verdict_headline: null, report_at: null, deposit: null };
+  const groups = buildPaperGroups([
+    { id: 'old', path: '/p/old', title: 'Old', track: 'recreation', missing: false, activity: { ...base, last_activity_at: '2026-12-21T00:00:00Z' } },
+    { id: 'new-ext', path: '/p/new/extraction', paper_path: '/p/new', title: 'New', track: null, missing: false, activity: { ...base, last_activity_at: '2026-12-26T00:00:00Z', automation_status: 'paused' } },
+    { id: 'new-rec', path: '/p/new/recreation', paper_path: '/p/new', title: 'New', track: 'recreation', missing: false, activity: { ...base, last_activity_at: '2026-12-25T00:00:00Z', provenance_mode: 'pure_ai' } },
+  ]);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].key, '/p/new');
+  assert.equal(groups[0].needsAttention, true);
+  assert.equal(groups[0].provenance, 'pure_ai');
+  console.log('Pure AI guard and sidebar pure contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const { newsFadeState } = await load('src/renderer/home.ts');
+  assert.deepEqual(newsFadeState(0, 400, 400), { up: false, down: false });
+  assert.deepEqual(newsFadeState(0, 800, 400), { up: false, down: true });
+  assert.deepEqual(newsFadeState(120, 800, 400), { up: true, down: true });
+  assert.deepEqual(newsFadeState(400, 800, 400), { up: true, down: false });
+
+  const newsSrc = readFileSync('src/renderer/news-data.ts', 'utf8');
+  assert.doesNotMatch(newsSrc, /sample text/i, 'News copy must not include placeholder sample labels');
+
+  const homeSrc = readFileSync('src/renderer/home.ts', 'utf8');
+  assert.match(homeSrc, /class="nwrap"/);
+  assert.match(homeSrc, /class="news"/);
+
+  const cssSrc = readFileSync('src/renderer/style.css', 'utf8');
+  assert.match(cssSrc, /body\.nav\s+#side-backdrop\s*\{[^}]*pointer-events:\s*auto/);
+
+  const sidebarSrc = readFileSync('src/renderer/sidebar.ts', 'utf8');
+  assert.match(sidebarSrc, /if\s*\(!g\s*\|\|\s*g\.missing\)\s*return;/);
+  assert.match(sidebarSrc, /\.then\(\(\)\s*=>\s*\{\s*this\.theme\s*=\s*next;/);
+  assert.match(sidebarSrc, /if\s*\(g\.failed\)\s*return\s*`<span class="tag bad">Failed<\/span>`/);
+
+  const llmSrc = readFileSync('src/renderer/llm.ts', 'utf8');
+  assert.match(llmSrc, /AI needs attention/);
+  assert.match(llmSrc, /isReadyProfile/);
+
+  const errSrc = readFileSync('src/renderer/errors.ts', 'utf8');
+  assert.match(errSrc, /#app\.rc-shell #main/);
+
+  const mainSrc = readFileSync('src/renderer/main.ts', 'utf8');
+  assert.match(mainSrc, /mountShell\(/);
+
+  const nrSrc = readFileSync('src/renderer/new-repro.ts', 'utf8');
+  assert.match(nrSrc, /name="runMode"/);
+  assert.match(nrSrc, /setRunIntent\(/);
+  assert.match(nrSrc, /aria-disabled/);
+  console.log('Home News, shell mounting, and PR 438 fix contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const { extractMetaFields, formatPaperMetaLine, provenancePillHtml, paperHeaderHtml } = await load('src/renderer/paper-header.ts');
+  const fields = extractMetaFields({
+    authorships: [{ author: { display_name: 'A. Smith' } }, { author: { display_name: 'B. Jones' } }],
+    publication_year: 2024,
+    primary_location: { source: { display_name: 'Nature Methods' }, license: 'cc-by' },
+    doi: 'https://doi.org/10.1038/example',
+    open_access: { is_oa: true },
+  });
+  assert.equal(fields.doi, '10.1038/example');
+  assert.equal(fields.openAccess, true);
+  assert.equal(fields.license, 'cc-by');
+  assert.equal(formatPaperMetaLine(fields), 'A. Smith, B. Jones (2024) · Nature Methods');
+  assert.match(provenancePillHtml('pure_ai'), /data-provenance-badge="pure_ai"/);
+  assert.match(provenancePillHtml('edited_ai'), /Edited AI/);
+  const hdr = paperHeaderHtml({ title: 'Study Title', ...fields, provenance: 'pure_ai' });
+  assert.match(hdr, /<h1 class="pf-title">Study Title<\/h1>/);
+  assert.match(hdr, /data-ph-doi="10\.1038\/example"/);
+  assert.match(hdr, /Open access/);
+
+  const phSrc = readFileSync('src/renderer/paper-home.ts', 'utf8');
+  assert.match(phSrc, /mountShell\(/);
+  assert.match(phSrc, /sidebar\.setScope\(/);
+  assert.match(phSrc, /bindPaperHeader\(/);
+  assert.match(phSrc, /host\.packageMetadata\(/);
+  assert.match(phSrc, /getRunIntent\(/);
+  assert.match(phSrc, /runIntent === "auto".*mode: "auto"/s, 'Opening a workflow honors the upfront Full AI run intent');
+  assert.match(phSrc, /status === "in_progress"/);
+  assert.match(phSrc, /status === "cancelled"/);
+  const sidebarForToggle = readFileSync('src/renderer/sidebar.ts', 'utf8');
+  assert.doesNotMatch(sidebarForToggle, /id="mode-toggle"|toggle-mode|data-mode-toggle|role="switch"/i, 'Sidebar must not contain a Full AI / Step by step toggle');
+  console.log('Paper-first header and dossier shell contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const { stageReceiptText, toSidebarStageState } = await load('src/renderer/repro/wizard.ts');
+  assert.equal(toSidebarStageState('done'), 'done');
+  assert.equal(toSidebarStageState('running'), 'running');
+  assert.equal(toSidebarStageState('failed'), 'bad');
+  assert.equal(toSidebarStageState('stopped'), 'need');
+  assert.equal(toSidebarStageState('todo'), 'todo');
+
+  const baseFacts = { originalCode: false, extractionOnly: false, inputCount: 3, targets: 12, actions: 4, hasReport: true, hasScript: true, runStatus: 'succeeded', codegenStatus: 'succeeded' };
+  assert.equal(stageReceiptText(0, 'done', baseFacts), '3 input files');
+  assert.equal(stageReceiptText(1, 'done', baseFacts), '12 targets');
+  assert.equal(stageReceiptText(2, 'done', baseFacts), '4 analysis steps');
+  assert.equal(stageReceiptText(5, 'running', baseFacts), 'Running…');
+  assert.equal(stageReceiptText(6, 'done', baseFacts), 'Report generated');
+  assert.equal(stageReceiptText(1, 'done', { ...baseFacts, extractionOnly: true, targets: 1 }), '1 target extracted');
+
+  const pkgSrc = readFileSync('src/renderer/package.ts', 'utf8');
+  assert.match(pkgSrc, /mountShell\(/);
+  assert.match(pkgSrc, /paperHeaderHtml\(/);
+  assert.match(pkgSrc, /bindPaperHeader\(/);
+  assert.doesNotMatch(pkgSrc, /rp-foot|rp-back|rp-next/, 'Legacy Back/Next footer bar must be removed');
+
+  const wizSrc = readFileSync('src/renderer/repro/wizard.ts', 'utf8');
+  assert.match(wizSrc, /async confirmPureAiEdit\(actionLabel: string\): Promise<boolean>/);
+  assert.match(wizSrc, /confirmVoidPureAi\(/);
+  assert.match(wizSrc, /id="stage-\$\{k\}"/);
+  assert.doesNotMatch(wizSrc, /rp-foot|rp-back|rp-next/);
+
+  const inputsSrc = readFileSync('src/renderer/repro/inputs.ts', 'utf8');
+  assert.match(inputsSrc, /#paper-back, #paper-btn/);
+  console.log('Single-canvas workflow notebook contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const autoSrc = readFileSync('src/renderer/repro/automation.ts', 'utf8');
+  assert.match(autoSrc, /getRunIntent\(/);
+  assert.match(autoSrc, /Interrupt \/ Stop/);
+  assert.match(autoSrc, /auto-intent-banner/);
+
+  // Every Pure AI-voiding step module must gate mutations via confirmPureAiEdit.
+  for (const rel of [
+    'src/renderer/repro/inputs.ts',
+    'src/renderer/repro/curation.ts',
+    'src/renderer/repro/script.ts',
+    'src/renderer/repro/codegen.ts',
+    'src/renderer/repro/mappings.ts',
+    'src/renderer/repro/run.ts',
+  ]) {
+    const src = readFileSync(rel, 'utf8');
+    assert.match(src, /confirmPureAiEdit\(/, `${rel} must guard Pure AI-voiding actions`);
+  }
+
+  // Dependency installation preserves Pure AI provenance and must not trigger the void-badge warning.
+  const scriptSrc = readFileSync('src/renderer/repro/script.ts', 'utf8');
+  const runSrc = readFileSync('src/renderer/repro/run.ts', 'utf8');
+  assert.doesNotMatch(readFileSync('src/renderer/pure-ai-guard.ts', 'utf8'), /installPackages/);
+  assert.doesNotMatch(scriptSrc, /installPackages/);
+  assert.doesNotMatch(runSrc, /installPackages/);
+  assert.match(scriptSrc, /PURE_AI_VOIDING_LABEL\.originalCodeAssistant/);
+  assert.match(runSrc, /PURE_AI_VOIDING_LABEL\.manualRun/);
+
+  // Applying an upstream snapshot warns only when it contains person edits.
+  const curSrc = readFileSync('src/renderer/repro/curation.ts', 'utf8');
+  assert.match(curSrc, /banner\.hasPersonEdits && !\(await this\.w\.confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)\)/);
+  assert.doesNotMatch(curSrc, /busy\("edit",[\s\S]{0,160}confirmPureAiEdit/, 'Guard must run before busy() so cancel is not reported as done');
+  assert.match(curSrc, /confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)[\s\S]{0,240}busy\("apply-snapshot"/, 'Guard must run before apply-snapshot busy()');
+
+  // Advisory/report actions that keep Pure AI provenance must not trigger the void-badge warning.
+  const reportSrc = readFileSync('src/renderer/repro/report.ts', 'utf8');
+  assert.doesNotMatch(reportSrc, /confirmPureAiEdit|confirmVoidPureAi/);
+
+  // Tabular numerals applied to comparison numeric columns.
+  assert.match(runSrc, /<td class="num">/);
+  console.log('Upfront Full AI, Pure AI guard wiring, and evidence polish contracts passed.');
 }

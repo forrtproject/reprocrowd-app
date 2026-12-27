@@ -18,10 +18,11 @@ from threading import Event
 
 from pydantic import Field, ValidationError
 
-from . import llm, recipes, same_results, versions
+from . import llm, paper_export, recipes, same_results, versions
 from .curation import Curation, canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages, backmatter_sections, item_text
+from . import history
 from .package import Package, atomic_write, dump_json
 from .printed_results import value_cells
 from .schemas.common import Model, now
@@ -219,6 +220,7 @@ def citing(pkg: Package, extraction: str) -> list[str]:
 
 def _save(pkg: Package, f: MainClaimsFile) -> None:
     atomic_write(pkg.path(FILE), dump_json(f))
+    history.local_saved(pkg, FILE)
 
 
 def _targets(pkg: Package) -> list[Target]:
@@ -386,6 +388,7 @@ def search(pkg: Package, *, profile: str | None = None, model: str | None = None
         targets = _targets(pkg)
         if not (docs := _documents(pkg, targets)):
             raise conflict("no_cited_targets", "Extract or add targets first: claims are linked to them.")
+        paper_export.require_target_text(pkg, targets)
         material = Material(docs, targets)
     # Recorded as a call for targets, whose recipe says what it was: a task of its own would make every existing package read-only.
     call = llm.run(pkg, "targets", material.prompt(recipe.prompt), profile_name=profile, instructions="", recipe=recipe.use(), schema=recipe.schema,
@@ -406,7 +409,8 @@ def keep(pkg: Package, run: MainClaimsRun, *, cancel: Event | None = None) -> Ma
     with pkg.locked():
         if cancel is not None and cancel.is_set():
             raise conflict("llm_call_cancelled", "The LLM call was cancelled.", {"call": run.call})
-        _save(pkg, _load(pkg).model_copy(update={"run": run}))
+        with history.actor_context("model", llm_call_id=run.call):
+            _save(pkg, _load(pkg).model_copy(update={"run": run}))
     return load(pkg)
 
 

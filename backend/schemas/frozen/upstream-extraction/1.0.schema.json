@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/upstream-extraction.schema.json",
+  "title": "UpstreamExtraction (evidence/upstream-extraction.json (lineage to an imported extraction archive))",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "analysis_plan_sha256": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "imported_plan_steps": {
+            "const": 0
+          }
+        }
+      }
+    }
+  ],
+  "description": "evidence/upstream-extraction.json: recorded in a downstream package that imported an extraction archive.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "imported_at": {
+      "format": "date-time",
+      "title": "Imported At",
+      "type": "string"
+    },
+    "source_doi": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Doi"
+    },
+    "source_url": {
+      "anyOf": [
+        {
+          "pattern": "^https?://\\S+$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Url"
+    },
+    "archive_sha256": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Archive Sha256",
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Manifest Sha256",
+      "type": "string"
+    },
+    "results_schema_sha256": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Results Schema Sha256",
+      "type": "string"
+    },
+    "analysis_plan_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Analysis Plan Sha256"
+    },
+    "target_set_sha256": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Target Set Sha256",
+      "type": "string"
+    },
+    "paper_doi": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Paper Doi"
+    },
+    "imported_targets": {
+      "minimum": 1,
+      "title": "Imported Targets",
+      "type": "integer"
+    },
+    "imported_plan_steps": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Imported Plan Steps",
+      "type": "integer"
+    },
+    "note": {
+      "default": "",
+      "title": "Note",
+      "type": "string"
+    }
+  },
+  "required": [
+    "imported_at",
+    "archive_sha256",
+    "manifest_sha256",
+    "results_schema_sha256",
+    "target_set_sha256",
+    "imported_targets"
+  ],
+  "type": "object"
+}

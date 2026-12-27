@@ -10,7 +10,7 @@ from typing import Any, Callable
 class Converted:
     """What an adapter found in an answer. A field added here needs a default: the adapters of published recipes can't change."""
 
-    items: list[Any]  # each shaped like the task's item in the flat answer format (TargetLlmItem, ActionLlmItem), not validated yet
+    items: list[Any]  # each shaped like the task's item in the flat answer format (TargetLlmItem, ActionFlatLlmItem), not validated yet
     #: The findings the items are grouped in, each shaped like a BundleLlmItem; items then name theirs in ``bundle`` (a key) and a
     #: number its ``role`` (BundledTargetLlmItem). None: the recipe doesn't group items.
     bundles: list[Any] | None = None

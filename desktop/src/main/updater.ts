@@ -171,6 +171,7 @@ async function checkRelease(): Promise<UpdateStatus> {
   let res: Response;
   try {
     res = await net.fetch(latestReleaseApi(), {
+      credentials: "omit", // cookies would open the encrypted cookie store, and with it the macOS keychain (see hasSecret)
       headers: { Accept: "application/vnd.github+json", "User-Agent": `ReproCrowd/${current()}` },
       signal: AbortSignal.timeout(CHECK_TIMEOUT),
     });

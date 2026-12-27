@@ -26,7 +26,6 @@
 {% endfor %}{% endif -%}
 {% if s.inputs %}{{ c }}Inputs: {{ s.inputs | map("oneline") | join(", ") }}
 {% endif -%}
-{{ c }}Depends on: {{ s.depends_on | map("oneline") | join(", ") or "—" }}
 {% if s.produces %}{{ c }}Produces: {{ s.produces | map("oneline") | join(", ") }}
 {% endif -%}
 {%- endmacro %}

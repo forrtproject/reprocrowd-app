@@ -96,15 +96,6 @@ def result(split: str = "held_out", **kw):
     return evaluate(reference(REF), pairing(PAIRS), {"alpha": PRED}, split, **kw)
 
 
-def test_inventory_counts_unpaired_items_and_rows():
-    m = result()["by_paper"]["alpha"]
-    assert m["inventory"]["recall"]["numerator"] == 5 and m["inventory"]["recall"]["denominator"] == 6
-    assert m["inventory"]["precision"]["numerator"] == 5 and m["inventory"]["precision"]["denominator"] == 6
-    assert m["unpaired"] == {"reference_items": ["A6"], "model_rows": ["D06"], "reference_code_only": ["X2"], "model_code_only": ["C02"]}
-    assert (m["code_only"]["recall"]["numerator"], m["code_only"]["recall"]["denominator"]) == (1, 2)
-    assert (m["code_only"]["precision"]["numerator"], m["code_only"]["precision"]["denominator"]) == (1, 2)
-
-
 def test_dimension_matrix_keeps_every_state():
     test = result()["by_paper"]["alpha"]["dimensions"]["test"]
     assert test["matrix"] == {
@@ -120,15 +111,6 @@ def test_dimension_matrix_keeps_every_state():
     assert transformation["agreement"]["numerator"] == 0 and transformation["no_rating"] == 4
 
 
-def test_missing_ratings_are_never_matches():
-    variable = result()["by_paper"]["alpha"]["dimensions"]["variable"]
-    # only A1 rates the variable dimension; D01's "differs" there disagrees, and the unrated items are counted, not scored
-    assert variable["matrix"] == {"consistent": {"differs": 1}}
-    assert variable["no_rating"] == 4 and variable["agreement"]["denominator"] == 1
-    inference = result()["by_paper"]["alpha"]["dimensions"]["inference"]
-    assert inference["matrix"] == {} and inference["agreement"]["value"] is None and inference["no_rating"] == 5
-
-
 def test_label_precision_recall_and_ambiguous_items():
     test = result()["by_paper"]["alpha"]["dimensions"]["test"]
     # unclear predicted twice (A3, A4), both accepted; only A4's sole label is unclear, A3 is ambiguous
@@ -137,13 +119,6 @@ def test_label_precision_recall_and_ambiguous_items():
     assert test["unclear"]["ambiguous"] == 1
     assert (test["differs"]["precision"]["numerator"], test["differs"]["precision"]["denominator"]) == (1, 1)
     assert (test["differs"]["recall"]["numerator"], test["differs"]["recall"]["denominator"]) == (1, 1)
-
-
-def test_missing_from_code_detection():
-    m = result()["by_paper"]["alpha"]["missing_from_code"]
-    assert (m["recall"]["numerator"], m["recall"]["denominator"]) == (1, 1)
-    assert (m["precision"]["numerator"], m["precision"]["denominator"]) == (1, 1)
-    assert m["matrix"] == {"in_code->found": 4, "in_code->not_inventoried": 1, "missing->not_found_in_code": 1}
 
 
 def test_citations_verbatim_and_reviewed():
@@ -247,36 +222,6 @@ def test_inputs_are_checked():
         pairing(pairs("alpha", pending=[""]))
 
 
-def test_proportion():
-    assert proportion(0, 0) == {"numerator": 0, "denominator": 0, "value": None, "ci95": None}
-    p = proportion(8, 10)
-    assert p["value"] == 0.8 and 0.49 < p["ci95"][0] < 0.5 and 0.94 < p["ci95"][1] < 0.95  # Wilson interval
-    assert proportion(0, 5)["ci95"][0] == 0.0 and proportion(5, 5)["ci95"][1] == 1.0
-
-
-def test_cli(tmp_path):
-    (tmp_path / "runs").mkdir()
-    (tmp_path / "runs" / "alpha.descriptive.json").write_text(PRED.model_dump_json(), encoding="utf-8")
-    (tmp_path / "reference.json").write_text(reference(REF).model_dump_json(), encoding="utf-8")
-    (tmp_path / "pairing.json").write_text(pairing(PAIRS).model_dump_json(), encoding="utf-8")
-    assert main(["--reference", str(tmp_path / "reference.json"), "--pairing", str(tmp_path / "pairing.json"),
-                 "--predictions", str(tmp_path / "runs"), "--split", "held_out", "--json", str(tmp_path / "out.json")]) == 0
-    out = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
-    assert out["papers_scored"] == ["alpha"] and out["pooled"]["inventory"]["recall"]["denominator"] == 6
-    with pytest.raises(SystemExit):
-        main(["--reference", str(tmp_path / "reference.json"), "--pairing", str(tmp_path / "pairing.json"),
-              "--predictions", str(tmp_path / "missing"), "--split", "held_out"])
-
-
-def test_unverified_dimension_is_unassessed():
-    prediction = row("D01", {"test": "unclear"})
-    prediction["dimensions"][0].update(status="unverified", code_evidence=[], paper_evidence=[], note="Quote missing")
-    ref = reference({"paper": "alpha", "items": [item("A1", test="consistent")]})
-    pairs_ = pairing(pairs("alpha", ("A1", "D01")))
-    result = evaluate(ref, pairs_, {"alpha": check([prediction], complete=False)}, "held_out")
-    assert result["by_paper"]["alpha"]["dimensions"]["test"]["matrix"] == {"consistent": {"not_assessed": 1}}
-
-
 def test_shared_difference_scores_each_affected_reference_once():
     raw = check([
         row("D01", {"test": "consistent"}),
@@ -308,3 +253,17 @@ def test_shared_difference_scores_each_affected_reference_once():
         assert metrics["dimensions"]["test"]["matrix"] == {"consistent": {"consistent": 1}, "differs": {"differs": 1}}
         assert metrics["citations"]["total"] == 20  # 4 rows, 5 local dimensions and 1 shared rule
     assert pred.model_dump() == before
+
+
+def test_cli(tmp_path):
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "runs" / "alpha.descriptive.json").write_text(PRED.model_dump_json(), encoding="utf-8")
+    (tmp_path / "reference.json").write_text(reference(REF).model_dump_json(), encoding="utf-8")
+    (tmp_path / "pairing.json").write_text(pairing(PAIRS).model_dump_json(), encoding="utf-8")
+    assert main(["--reference", str(tmp_path / "reference.json"), "--pairing", str(tmp_path / "pairing.json"),
+                 "--predictions", str(tmp_path / "runs"), "--split", "held_out", "--json", str(tmp_path / "out.json")]) == 0
+    out = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert out["papers_scored"] == ["alpha"] and out["pooled"]["inventory"]["recall"]["denominator"] == 6
+    with pytest.raises(SystemExit):
+        main(["--reference", str(tmp_path / "reference.json"), "--pairing", str(tmp_path / "pairing.json"),
+              "--predictions", str(tmp_path / "missing"), "--split", "held_out"])

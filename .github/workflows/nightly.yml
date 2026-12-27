@@ -1,4 +1,4 @@
-name: Nightly backend tests
+name: Nightly checks
 
 on:
   schedule:
@@ -9,6 +9,21 @@ permissions:
   contents: read
 
 jobs:
+  npm-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # Registry advisories can change even when main stays at the same commit.
+      - name: Audit locked desktop dependencies
+        run: npm audit --package-lock-only --include=dev --audit-level=moderate
+        working-directory: desktop
+
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5

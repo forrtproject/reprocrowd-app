@@ -16,12 +16,12 @@ import { DEFAULT_USER_CONFIG, profilePresets } from "./defaults";
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
-import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, userData, zenodoKey, ZenodoServer } from "./settings";
+import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
 import type { Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
-const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo", "/v1/run-isolation", "/v1/descriptive-budgets"]);
+const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/recipes", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo", "/v1/run-isolation", "/v1/descriptive-budgets"]);
 export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from Europe PMC or PLOS. If you have a copy of the paper, start from a local file instead.";
 const EDITORS = ["code", "codium", "cursor", "zed", "subl", "xdg-open"];
 const LONG = 3 * 3600_000; // LLM calls and conversions are synchronous requests bounded by the backend's own timeouts
@@ -411,6 +411,7 @@ export function makeApi(wc: WebContents) {
       return ((await request("POST", "/v1/packages", { json: { path: dest, adopt: true } })).data as any).id as string;
     },
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),
+    packageMetadata: async (id: string) => get<Record<string, any>>(`/v1/packages/${enc(id)}/metadata`),
     lookupDoi,
     /** Works in OpenAlex that may be a paper without a known DOI: only the title and year are sent (the author only ranks). */
     searchWorks: async (opts: { title: string; year?: number; author?: string }) =>
@@ -446,6 +447,13 @@ export function makeApi(wc: WebContents) {
     /** Detect a DOI in a local paper file (PDF metadata/opening pages, DOCX, Markdown) before creating a package. */
     detectDoi: async (filePath: string) => post<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("/v1/fulltexts:detect-doi", { path: filePath }, 15_000),
     paper: (folder: string) => get<Paper>("/v1/papers", { path: folder }, LONG),
+    paperExtraction: (folder: string) => get<any>("/v1/papers/extraction", { path: folder }, LONG),
+    runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}) =>
+      request("POST", "/v1/papers/extraction", { query: { path: folder }, json: opts, timeout: LONG }).then((r) => r.data),
+    cancelPaperExtraction: (folder: string) =>
+      request("POST", "/v1/papers/extraction:cancel", { query: { path: folder }, json: {}, timeout: 30_000 }).then((r) => r.data),
+    takePaperSnapshot: (folder: string, force = false) =>
+      request("POST", "/v1/papers/extraction/snapshots", { query: { path: folder, force }, json: {}, timeout: LONG }).then((r) => r.data),
     selectChecks: async (folder: string, checks: Check[]) =>
       (await request("PUT", "/v1/papers/checks", { json: { path: folder, checks }, timeout: LONG })).data,
     paperInputs: async (folder: string, role: "code" | "data", directory: boolean) => {
@@ -474,13 +482,16 @@ export function makeApi(wc: WebContents) {
         const existed = fs.existsSync(target);
         p.to("create");
         const paper = await post<Paper>("/v1/papers", { path: target, identifier: doi || undefined, checks: [], starts_over: opts.startsOver }, 60_000);
-        const packages = Object.values(paper.packages);
+        const ext = paper.extraction ? { id: paper.extraction.package_id, path: paper.extraction.path, label: "Extraction · " } : null;
+        const tracks = Object.entries(paper.packages).map(([track, item]) =>
+          item ? { id: item.id, path: item.path, label: track === "original_code" ? "Author workspace · " : "Recreation · " } : null);
+        const allItems = [...(ext ? [ext] : []), ...tracks];
         const notes = new Set<string>();
         let preparedFirst = false;
         try {
-          for (const item of packages) {
+          for (const item of allItems) {
             if (!item) throw new Error("A newly created workspace is missing.");
-            p.workspace = item === paper.packages.original_code ? "Author workspace · " : "Recreation · ";
+            p.workspace = item.label;
             const base = `/v1/packages/${enc(item.id)}`;
             if (doi) {
               p.to("metadata");
@@ -492,8 +503,8 @@ export function makeApi(wc: WebContents) {
               }
             }
             if (preparedFirst) {
-              // Reuse the already-converted fulltext and parsed extraction from the first workspace instead of
-              // running Docling or downloading JATS a second time.
+              // Reuse the already-converted fulltext and parsed extraction from the extraction package (or first
+              // workspace for v1 papers) instead of running Docling or downloading JATS again.
               let copied = false;
               try {
                 await post(base + "/fulltexts:copy-sibling", {}, 300_000);
@@ -519,7 +530,7 @@ export function makeApi(wc: WebContents) {
             p.check();
           }
         } catch (e) {
-          for (const item of packages) if (item) {
+          for (const item of allItems) if (item) {
             await request("DELETE", `/v1/packages/${enc(item.id)}`).catch(() => {});
             fs.rmSync(item.path, { recursive: true, force: true });
           }
@@ -555,7 +566,9 @@ export function makeApi(wc: WebContents) {
       const dir = r.filePaths[0];
       const paper = fs.existsSync(path.join(dir, "paper.json")) && !fs.existsSync(path.join(dir, "datapackage.json"))
         ? await get<Paper>("/v1/papers", { path: dir }, LONG) : null;
-      const folders = paper ? Object.values(paper.folders) : [dir];
+      const folders = paper
+        ? [...(paper.extraction_folder ? [paper.extraction_folder] : []), ...Object.values(paper.folders)].filter((f): f is string => !!f)
+        : [dir];
       const known = await get<any[]>("/v1/packages");
       const pending = folders.filter((folder) => !known.some((p) => norm(p.path) === norm(folder)));
       if (!folders.length) throw new Error("This paper lists no usable workspace folders.");
@@ -593,6 +606,18 @@ export function makeApi(wc: WebContents) {
     // ---------- settings, backend, Zenodo account ----------
     /** Just the saved appearance, without the token and keychain lookups of getConfig. */
     getTheme: async () => loadSettings().theme,
+    /** What the start page's setup note needs. It loads at every start, so it must not use the keychain (see hasSecret). */
+    getSetup: async () => {
+      const s = loadSettings();
+      const { sandbox, creator } = s.zenodo;
+      return {
+        sandbox,
+        hasName: !!creator.name.trim(),
+        name: creator.name.trim(),
+        hasToken: hasSecret(zenodoKey(serverOf(sandbox))),
+        warnVoidPureAi: s.warnVoidPureAi,
+      };
+    },
     getConfig: async () => {
       const s = loadSettings();
       return {
@@ -778,9 +803,10 @@ export function makeApi(wc: WebContents) {
     },
 
     // ---------- Zenodo, for the window's package ----------
+    /** Loads whenever the report step opens, so it must not use the keychain either; depositing reads the token. */
     zenodoAccount: async () => {
       const s = loadSettings();
-      return { sandbox: s.zenodo.sandbox, hasToken: !!(await zenodoToken(s.zenodo.sandbox)), creator: s.zenodo.creator, community: s.zenodo.community };
+      return { sandbox: s.zenodo.sandbox, hasToken: hasSecret(zenodoKey(serverOf(s.zenodo.sandbox))), creator: s.zenodo.creator, community: s.zenodo.community };
     },
     zenodoStatus: async () => get<any>("/v1/zenodo", { sandbox: loadSettings().zenodo.sandbox }, 10_000),
     depositPreview: async (opts: { note: string; exclude?: string[] }) =>

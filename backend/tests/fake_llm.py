@@ -311,9 +311,9 @@ elif "ACTIONS" in prompt:
     inputs = re.findall(r"^- (in-[^:]+):", prompt, re.M)
     targets = re.findall(r"^- (T\d+) ", prompt, re.M)
     out = {"actions": [
-        {"key": "A1", "kind": "transform", "summary": "Clean the data", "refs": ["sec2.p1.s2"], "inputs": inputs[:1]},
-        {"key": "A2", "kind": "analysis", "summary": "Run the t-test", "refs": ["sec2.p1.s1"], "depends_on": ["A1"], "produces": targets if mode == "scenario" else targets[:1]},
-        {"key": "A3", "kind": "analysis", "summary": "Depends on the future", "refs": ["sec2.p1.s1"], "depends_on": ["A9"]},
+        {"kind": "transform", "summary": "Clean the data", "refs": ["sec2.p1.s2"], "inputs": inputs[:1]},
+        {"kind": "analysis", "summary": "Run the t-test", "refs": ["sec2.p1.s1"], "produces": targets if mode == "scenario" else targets[:1]},
+        {"kind": "analysis", "summary": "Read a file nobody supplied", "refs": ["sec2.p1.s1"], "inputs": ["in-nowhere"]},
     ]}
     if mode == "scenario":
         out["actions"][0]["summary"] = "Check the supplied group labels"

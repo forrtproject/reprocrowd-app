@@ -183,13 +183,6 @@
           "title": "Inputs",
           "type": "array"
         },
-        "depends_on": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Depends On",
-          "type": "array"
-        },
         "produces": {
           "description": "target ids",
           "items": {
@@ -282,11 +275,11 @@
     }
   },
   "additionalProperties": false,
-  "description": "analysis_plan.json: load steps, enabled actions and the results step.",
+  "description": "analysis_plan.json: load steps, enabled actions and the results step, as a flat list. Which step uses which is the\nworkflow code's (_targets.R, Snakefile).",
   "properties": {
     "schema_version": {
-      "const": "1.1",
-      "default": "1.1",
+      "const": "1.2",
+      "default": "1.2",
       "title": "Schema Version",
       "type": "string"
     },

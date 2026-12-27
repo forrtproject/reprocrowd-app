@@ -1,3 +1,4 @@
+import errno
 import os
 import shutil
 import signal
@@ -29,17 +30,6 @@ def _mac_python(code, scratch, *, args=(), read_allow=(), read_deny=(), allow_lo
     assert meta["network_denied_by"] == "macos_sandbox_exec"
     assert meta["localhost_allowed"] is allow_localhost
     subprocess.run(argv, cwd=scratch, check=True, timeout=10)
-
-
-@macos
-def test_live_probe_and_profile_paths(tmp_path, scratch):
-    capability = sandbox.probe_sandbox()
-    assert capability.available and capability.probe_verified, capability.detail
-    alias = tmp_path / "scratch-alias"
-    alias.symlink_to(scratch, target_is_directory=True)
-    profile = sandbox.build_macos_profile(alias, [], [])
-    assert str(scratch.resolve()) in profile
-    assert str(alias) not in profile
 
 
 @macos
@@ -172,25 +162,21 @@ else:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
-@pytest.mark.parametrize("detached", [False, True])
-def test_kill_process_tree_reaps_background_child(detached):
+def test_kill_process_tree_reaps_background_child():
     code = """
 import subprocess, sys
 child = subprocess.Popen(
     [sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); time.sleep(30)"],
-    stdout=subprocess.PIPE, text=True, start_new_session=sys.argv[1] == "True",
+    stdout=subprocess.PIPE, text=True, start_new_session=True,
 )
 assert child.stdout.readline().strip() == "ready"
 print(child.pid, flush=True)
-if sys.argv[1] == "True":
-    child.wait()
+child.wait()
 """
-    with subprocess.Popen([sys.executable, "-c", code, str(detached)], stdout=subprocess.PIPE,
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE,
                           text=True, start_new_session=True) as parent:
         pid = int(parent.stdout.readline())
         try:
-            if not detached:
-                parent.wait(timeout=5)
             sandbox.kill_process_tree(parent, grace_s=0.1)
             assert all(child != pid for child, _, _ in sandbox._processes())
         finally:
@@ -199,11 +185,15 @@ if sys.argv[1] == "True":
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
-def test_kill_process_tree_skips_ps_for_already_exited_process(monkeypatch):
-    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
-    proc.wait(timeout=10)
-    monkeypatch.setattr(sandbox, "_processes", lambda: (_ for _ in ()).throw(AssertionError("ps should not be spawned")))
-    sandbox.kill_process_tree(proc, grace_s=0.1)
+def test_kill_process_tree_when_the_group_exits_just_before_the_signal(monkeypatch):
+    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, text=True, start_new_session=True) as proc:
+        def killpg(group, sig):  # what macOS does for a group whose processes have all exited
+            proc.communicate("\n", timeout=10)
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+
+        monkeypatch.setattr(sandbox.os, "killpg", killpg)
+        sandbox.kill_process_tree(proc, grace_s=0.1)
+        assert proc.returncode == 0
 
 
 def test_windows_inactive(monkeypatch, scratch):

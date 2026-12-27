@@ -271,7 +271,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "comparison status per target (reprocrowd-compare policy, rounding as reported, default tolerance); empty without results",
+          "description": "comparison status per target (the reprocrowd-compare policy of the time, rounding as reported, default settings); empty without results",
           "title": "Statuses",
           "type": "object"
         },
@@ -282,6 +282,7 @@
         },
         "within": {
           "default": 0,
+          "description": "outcomes recorded up to reprocrowd-compare/11: targets within its relative tolerance. Later ones have `partial` in statuses",
           "title": "Within",
           "type": "integer"
         },

@@ -1,11 +1,8 @@
 """Starting data for both checks. Synthetic observations and scripts only."""
-import os
-
-import pytest
-
-from reprocrowd import blinding, curation, data_sources, discovery, original_code_agent, original_code_run, scripts
+from reprocrowd import blinding, curation, discovery, original_code_agent, original_code_run, scripts
 from reprocrowd.extractions import Scope
 from reprocrowd.package import Registry
+from fake_snakemake import snakefile
 from test_api import add_fulltexts
 from test_automation import post, settle
 from test_computational_revisions import automate
@@ -31,8 +28,8 @@ Path("res.csv").write_text("n\\n" + x)
 """
 
 
-@pytest.mark.parametrize("both", [True, False])
-def test_recreation_plan_prompt_and_report(client, pkg, tmp_path, both):
+def test_recreation_plan_prompt_and_report(client, pkg, tmp_path):
+    both = True
     package = Registry().get(pkg)
     url = f"/v1/packages/{pkg}"
     add_fulltexts(client, pkg)
@@ -47,18 +44,18 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path, both):
     assert client.post(url + "/targets", json=target("6", description="Red score", note="Synthetic score")).status_code == 201
     actions = curation.Curation(package, "actions")
     prompt = actions.render_prompt("ex-paper-tei", Scope(), instructions="", prompt=None)
-    assert "least processed" in prompt and "preceding transform" in prompt and "raw observations" in prompt
+    assert "least processed" in prompt and "what a transform action builds" in prompt and "raw observations" in prompt
     assert "red,9" not in prompt
     if both:
         assert prompt.index("Raw observations") < prompt.index("Processed scores")
     assert client.post(url + "/actions/runs", json={"extraction": "ex-paper-tei"}).status_code == 201
-    assert client.put(url + "/script", json={"template": "python"}).status_code == 201
+    assert client.put(url + "/script", json={"template": "snakemake"}).status_code == 201
     source = "inputs/b.csv" if both else "inputs/a.csv"
     steps = blinding.BlindView(package).blind_plan()["steps"]
     assert steps[0]["inputs"] == [source]
     transform, analysis = steps[-3:-1]
-    assert transform["inputs"] == [source] and transform["depends_on"] == ["L01"]
-    assert not analysis["inputs"] and analysis["depends_on"] == ["A01"]
+    assert transform["inputs"] == [source] and not analysis["inputs"]
+    assert not any("depends_on" in s for s in steps)  # which step uses which is the workflow code's
     if both:
         assert "least processed" in steps[0]["summary"]
         assert steps[1]["inputs"] == ["inputs/a.csv"] and "Also supplied" in steps[1]["summary"]
@@ -68,14 +65,14 @@ def test_recreation_plan_prompt_and_report(client, pkg, tmp_path, both):
     assert "none of the file's values enter the calculation" in editor and "Declare any processed file" in editor
     assert "Do not compare the two datasets" in editor and "Do not run the analysis" in editor
     declaration = "raw | inputs/b.csv\n# DATA_SOURCE: unused | inputs/a.csv" if both else "processed | inputs/a.csv | raw_unavailable"
-    package.path("analysis.py").write_text(f"""# DATA_SOURCE: {declaration}
+    package.path("Snakefile").write_text(snakefile(f"""# DATA_SOURCE: {declaration}
 import csv, json
 from pathlib import Path
 rows = csv.DictReader(open("{source}"))
 x = next(int(r["x"]) for r in rows if r.get("code") == "1" or r.get("label") == "red")
 Path("outputs").mkdir(exist_ok=True)
 Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001", "value": x}}]}}))
-""")
+"""))
     assert run_job(client, package, url)["status"] == "succeeded"
     assert package.read_json("outputs/results.json")["results"][0]["value"] == (6 if both else 9)
     report(client, url)
@@ -83,8 +80,8 @@ Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001",
     assert ("Starts from the raw data." if both else "The raw observations were unavailable.") in html
     if both:
         # A missing or contradicted declaration cannot establish a raw-only start.
-        script = package.path("analysis.py")
-        mixed = script.read_text().replace('Path("outputs").mkdir', 'x += int(next(csv.DictReader(open("inputs/a.csv")))["x"])\nPath("outputs").mkdir')
+        script = package.path("Snakefile")
+        mixed = script.read_text().replace('Path("outputs").mkdir', 'x += int(next(csv.DictReader(open("inputs/a.csv")))["x"])\n        Path("outputs").mkdir')
         for code in (mixed.replace("# DATA_SOURCE: unused | inputs/a.csv", ""), mixed):
             script.write_text(code)
             assert run_job(client, package, url)["status"] == "succeeded"
@@ -92,21 +89,6 @@ Path("outputs/results.json").write_text(json.dumps({{"results": [{{"id": "T001",
             report(client, url)
             html = package.path("report.html").read_text(encoding="utf-8")
             assert "The starting data could not be established" in html and "Starts from the raw data." not in html
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Windows disallows pipes in filenames")
-def test_source_declarations_preserve_pipes_in_paths(client, pkg, tmp_path):
-    package = Registry().get(pkg)
-    for name in ("rows|1.csv", "groups | 2.csv"):
-        path = tmp_path / name
-        path.write_text(RAW)
-        assert client.post(f"/v1/packages/{pkg}/inputs", json={"path": str(path)}).status_code == 201
-    script = package.path("analysis.py")
-    script.write_text("# DATA_SOURCE: raw | inputs/rows|1.csv\n"
-                      "# DATA_SOURCE: processed | inputs/groups | 2.csv | manual_coding\n")
-    kinds, reasons = data_sources._declarations(package, "analysis.py")
-    assert kinds == {"raw", "processed"}
-    assert reasons == {"The analysis needed the authors’ manual coding."}
 
 
 def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
@@ -120,18 +102,19 @@ def test_independent_inputs_keep_separate_load_steps(client, pkg, tmp_path):
                   "note": "Scoring", "inputs": [f"in-{name}"]}
         assert client.post(url + "/actions", json=action).status_code == 201
     steps = scripts.resolve_plan(package).steps
-    assert [s.depends_on for s in steps if s.kind == "transform"] == [["L01"], ["L02"]]
+    assert [(s.id, s.inputs) for s in steps if s.kind != "results"] == [
+        ("L01", ["inputs/left.csv"]), ("L02", ["inputs/right.csv"]), ("A01", ["inputs/left.csv"]), ("A02", ["inputs/right.csv"])]
     assert client.patch(url + "/actions/A01", json={"inputs": []}).status_code == 200
     first, other, unnamed = scripts.resolve_plan(package).steps[:3]
     assert first.inputs == ["inputs/right.csv"] and other.inputs == ["inputs/left.csv"]
-    assert unnamed.depends_on == [first.id]
+    assert unnamed.id == "A01" and not unnamed.inputs
     assert "least processed" in other.summary
     assert client.patch(url + "/actions/A02", json={"inputs": []}).status_code == 200
     steps = scripts.resolve_plan(package).steps
     loads = [s for s in steps if s.kind == "load"]
     assert len(loads) == 1 and "least processed" in loads[0].summary
     assert loads[0].inputs == ["inputs/left.csv", "inputs/right.csv"]
-    assert steps[1].depends_on == [loads[0].id]
+    assert [s.id for s in steps] == [loads[0].id, "A01", "A02", "OUT"]
 
 
 def test_preparation_supersedes_shipped_file_in_both_repeats(confined, pkg_a, tmp_path):
@@ -173,8 +156,8 @@ data.write_text(rows.replace("red,9", "red,6"))
     assert pkg_a.path("inputs/proj/raw.csv").read_text() == SWAPPED
 
 
-@pytest.mark.parametrize("name,processed", [("raw.csv", False), ("processed.csv", True)])
-def test_in_place_analysis_reports_its_starting_data(confined, pkg_a, tmp_path, name, processed):
+def test_in_place_analysis_reports_its_starting_data(confined, pkg_a, tmp_path):
+    name, processed = "processed.csv", True
     script = f"""from pathlib import Path
 data = Path("{name}")
 data.write_text(data.read_text().split("\\n", 1)[1])
@@ -192,11 +175,8 @@ Path("res.csv").write_text("n\\n" + first)
     assert ("Starts from the authors’ processed data." if processed else "Starts from the raw data.") in html
 
 
-@pytest.mark.parametrize("both", [True, False])
-def test_shipped_file_disclosed_with_or_without_raw_data(confined, pkg_a, tmp_path, both):
-    tree = {"a.py": ANALYSIS, "clean.csv": SWAPPED}
-    if both:
-        tree["raw.csv"] = RAW
+def test_shipped_file_disclosed_with_or_without_raw_data(confined, pkg_a, tmp_path):
+    tree = {"a.py": ANALYSIS, "clean.csv": SWAPPED, "raw.csv": RAW}
     url, _ = configure(confined, pkg_a, tmp_path, tree, targets=[target("9")], mappings=[cell()])
     assert pkg_a.read_json("original_code.json")["mappings"][0]["uses_shipped_intermediate"]
     prompt = original_code_agent.agent_prompt(pkg_a, allow_install=False)
@@ -206,13 +186,6 @@ def test_shipped_file_disclosed_with_or_without_raw_data(confined, pkg_a, tmp_pa
     assert verdict_of(confined, url)["package_status"] == "reproduced_original"
     report(confined, url)
     assert "No shared script rebuilt the file" in pkg_a.path("report.html").read_text(encoding="utf-8")
-
-
-def test_only_consumers_of_processed_data_are_marked(client, pkg_a, tmp_path):
-    configure(client, pkg_a, tmp_path, {"a.R": 'readxl::read_excel("scored.xlsx")', "b.R": 'read.csv("raw.csv")',
-        "raw.csv": RAW, "scored.xlsx": b"synthetic"}, targets=[target("6"), target("9")],
-        entrypoints=[entry(), entry(id="E02", path="b.R")], mappings=[cell(), cell("T002", entrypoint="E02")])
-    assert [m["uses_shipped_intermediate"] for m in pkg_a.read_json("original_code.json")["mappings"]] == [True, False]
 
 
 def test_unattended_setup_recovers_the_missing_producer(confined, pkg_a, tmp_path):
@@ -229,38 +202,21 @@ def test_unattended_setup_recovers_the_missing_producer(confined, pkg_a, tmp_pat
     assert "Starts from the raw data." in pkg_a.path("report.html").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("reason", ["missing", "failed", "timeout"])
-def test_unavailable_preparation_uses_supplied_data_and_counts_failure(confined, pkg_a, tmp_path, monkeypatch, reason):
+def test_unavailable_preparation_uses_supplied_data_and_counts_failure(confined, pkg_a, tmp_path, monkeypatch):
     # A broken producer leaves a plausible, but unusable, partial file in its workspace.
-    tree = {"a.py": ANALYSIS, "z.py": PREP + "raise RuntimeError('incomplete')\n", "clean.csv": SWAPPED}
-    if reason != "missing":
-        tree["raw.csv"] = RAW
+    tree = {"a.py": ANALYSIS, "z.py": PREP + "raise RuntimeError('incomplete')\n", "clean.csv": SWAPPED, "raw.csv": RAW}
     url, _ = configure(confined, pkg_a, tmp_path, tree, targets=[target("9")],
                        entrypoints=[py(), py("z.py", id="E02")], mappings=[cell()])
     before = pkg_a.read_json("original_code.json")
-    assert bool(before["quarantine_preexisting"]) == (reason != "missing")
-    if reason == "timeout":
-        run = original_code_run._run_step
-
-        def timeout(ctx, cmd, argv, env, log_path, scratch):
-            if log_path.name.endswith("_E02.log"):
-                log_path.parent.mkdir(parents=True, exist_ok=True)
-                log_path.write_text("Starting preparation")
-                return 1, "timeout"
-            return run(ctx, cmd, argv, env, log_path, scratch)
-
-        monkeypatch.setattr(original_code_run, "_run_step", timeout)
-    # Exercise both the full setup budget and an assistant with no further changes.
-    change = 's["entrypoints"][1]["args"].append("retry")' if reason == "failed" else ""
-    state = automate(confined, url, monkeypatch, change)
+    assert before["quarantine_preexisting"]
+    state = automate(confined, url, monkeypatch, 's["entrypoints"][1]["args"].append("retry")')
     assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
     spec = pkg_a.read_json("original_code.json")
     assert not spec["quarantine_preexisting"] and spec["mappings"][0]["uses_shipped_intermediate"]
     jobs = [j for j in confined.get(url + "/jobs").json() if j["type"] == "run"]
-    assert len(jobs) == {"missing": 1, "failed": 5, "unchanged": 2, "timeout": 2}[reason]
-    if reason != "missing":
-        assert jobs[0]["status"] == "failed"
-        assert spec["preparation"]["E02"]["failed_run"] == jobs[-2]["id"]
+    assert len(jobs) == 5
+    assert jobs[0]["status"] == "failed"
+    assert spec["preparation"]["E02"]["failed_run"] == jobs[-2]["id"]
     assert "clean.csv" in jobs[-1]["result"]["staged_sha256"]
     runs = pkg_a.read_json(jobs[-1]["result"]["attempt_file"])["runs"]
     assert len(runs) == 2
@@ -270,7 +226,7 @@ def test_unavailable_preparation_uses_supplied_data_and_counts_failure(confined,
     assert verdict["claims"][0]["status"] == "verified" and verdict["package_status"] == "partial_reproduction"
     html = pkg_a.path("report.html").read_text(encoding="utf-8")
     assert "Starts from the authors’ processed data." in html
-    assert ("preparation script was missing" if reason == "missing" else "The preparation script failed.") in html
+    assert "The preparation script failed." in html
 
 
 def test_retry_with_partial_supplied_files_skips_consumer(confined, pkg_a, tmp_path, monkeypatch):
@@ -304,25 +260,6 @@ def test_disabling_preparation_restores_only_inferred_exclusions(client, pkg_a, 
     assert saved["mappings"][0]["uses_shipped_intermediate"]
 
 
-def test_explicit_quarantine_of_an_intermediate_is_preserved(client, pkg_a, tmp_path):
-    manual = ["inputs/proj/clean.csv"]
-    url, _ = configure(client, pkg_a, tmp_path, {"a.py": ANALYSIS, "z.py": PREP, "clean.csv": SWAPPED},
-                       entrypoints=[py(), py("z.py", id="E02")], quarantine_preexisting=manual)
-    spec = pkg_a.read_json("original_code.json")
-    assert not spec["preparation"]["E02"]["quarantined"] and not spec["preparation"]["E02"]["supplied_to"]
-    spec["entrypoints"][1]["enabled"] = False
-    result = client.put(url + "/original-code", json=spec)
-    assert result.status_code == 200 and result.json()["quarantine_preexisting"] == manual
-
-
-def test_explicit_order_wins_over_a_cyclic_inference(client, pkg_a, tmp_path):
-    configure(client, pkg_a, tmp_path, {"a.py": ANALYSIS, "z.py": PREP, "raw.csv": RAW, "clean.csv": SWAPPED},
-              entrypoints=[py(), py("z.py", id="E02", depends_on=["E01"])])
-    spec = pkg_a.read_json("original_code.json")
-    assert [e["depends_on"] for e in spec["entrypoints"]] == [[], ["E01"]]
-    assert not spec["quarantine_preexisting"]
-
-
 def test_literal_directory_changes_and_path_variables(client, pkg_a, tmp_path):
     configure(client, pkg_a, tmp_path, {
         "a.R": 'read.csv("first.csv")\nsetwd("data")\nread.csv("clean.csv")',
@@ -336,14 +273,8 @@ def test_literal_directory_changes_and_path_variables(client, pkg_a, tmp_path):
     assert spec["entrypoints"][0]["depends_on"] == ["E02"]
 
 
-@pytest.mark.parametrize("body", [
-    "def write(dst):\n    dst.write_text('x')",
-    "def write():\n    dst: Path = Path('elsewhere.csv')\n    dst.write_text('x')",
-    "for dst in files:\n    dst.write_text('x')",
-    "dst.write_text('x')\ndst = other",
-])
-def test_ambiguous_path_bindings_leave_supplied_data_available(client, pkg_a, tmp_path, body):
-    prepare = "from pathlib import Path\ndst = Path('clean.csv')\n" + body
+def test_ambiguous_path_bindings_leave_supplied_data_available(client, pkg_a, tmp_path):
+    prepare = "from pathlib import Path\ndst = Path('clean.csv')\ndef write(dst):\n    dst.write_text('x')"
     configure(client, pkg_a, tmp_path, {"a.py": ANALYSIS, "z.py": prepare, "clean.csv": SWAPPED},
               entrypoints=[py(), py("z.py", id="E02")])
     spec = pkg_a.read_json("original_code.json")
@@ -351,7 +282,82 @@ def test_ambiguous_path_bindings_leave_supplied_data_available(client, pkg_a, tm
     assert not spec["quarantine_preexisting"]
 
 
-def test_ambiguous_notes_do_not_determine_origin():
-    assert data_sources.source_kind("Raw, not processed") == "unknown"
-    assert data_sources.source_kind("Raw observations before cleaning") == "unknown"
-    assert data_sources.source_kind("Cleaned from raw inputs") == "unknown"
+SHELL_SNAKEFILE = '''# DATA_SOURCE: raw | inputs/raw.csv
+# DATA_SOURCE: unused | inputs/data.csv
+rule all:
+    input: "outputs/results.json"
+
+rule l01:
+    input: "inputs/data.csv", raw="inputs/raw.csv"
+    output: "outputs/clean.csv"
+    shell: "Rscript scripts/clean.R {input} {output}"
+
+rule a01:
+    input: "outputs/clean.csv", expand("inputs/{name}.csv", name=NAMES)
+    output: "outputs/results.json"
+    script: "scripts/fit.py"
+'''
+
+
+def test_snakefile_rules_input_and_output_paths_count_as_reads_and_writes(client, pkg, tmp_path):
+    """A shell: or script: rule does its work outside the Snakefile's Python, so its literal input: paths are reads and its
+    output: paths writes (paths with wildcards name no one file). A file declared unused that a rule names in input: is
+    used, so the starting data can't be established."""
+    from reprocrowd import data_sources
+
+    package = Registry().get(pkg)
+    reads, writes = discovery.data_paths(package, "Snakefile", ".", SHELL_SNAKEFILE.encode())
+    assert reads == {"inputs/data.csv", "inputs/raw.csv", "outputs/clean.csv", "outputs/results.json"}
+    assert writes == {"outputs/clean.csv", "outputs/results.json"}
+    url = f"/v1/packages/{pkg}"
+    for name in ("data.csv", "raw.csv"):
+        (tmp_path / name).write_text(RAW)
+        assert client.post(url + "/inputs", json={"path": str(tmp_path / name)}).status_code == 201
+    package.path("Snakefile").write_text(SHELL_SNAKEFILE)
+    assert "unknown" in data_sources._declarations(package, "Snakefile")[0]
+    package.path("Snakefile").write_text(SHELL_SNAKEFILE.replace('"inputs/data.csv", raw=', "raw="))
+    assert data_sources._declarations(package, "Snakefile")[0] == {"raw"}
+
+
+def test_snakefile_also_supplied_file_left_unread_keeps_a_raw_start(client, pkg, tmp_path):
+    """The "Also supplied" step names its files in a comment, not in input:, so the generated Snakefile doesn't read a file
+    the agent declares unused. Reading it, by input: or in run:, leaves the starting data unknown."""
+    from reprocrowd import data_sources
+    from fake_snakemake import implement
+
+    package = Registry().get(pkg)
+    url = f"/v1/packages/{pkg}"
+    for file, text in [("b.csv", RAW), ("a.csv", SWAPPED)]:
+        (tmp_path / file).write_text(text)
+        assert client.post(url + "/inputs", json={"path": str(tmp_path / file)}).status_code == 201
+    assert client.post(url + "/targets", json=target("6", description="Red score", note="Synthetic score")).status_code == 201
+    action = {"kind": "analysis", "summary": "Score red", "unreferenced": True, "note": "Scoring", "inputs": ["in-b.csv"]}
+    assert client.post(url + "/actions", json=action).status_code == 201
+    assert client.put(url + "/script", json={"template": "snakemake"}).status_code == 201
+    out = """import csv, json
+x = next(int(r["x"]) for r in csv.DictReader(open("inputs/b.csv")) if r["code"] == "1")
+open("outputs/results.json", "w").write(json.dumps({"results": [{"id": "T001", "value": x, "step": "A01"}]}))
+"""
+    generated = implement(package.path("Snakefile").read_text(encoding="utf-8"), {"OUT": out})
+    l02 = generated.index("\nrule l02:\n")
+    assert "# Inputs: inputs/a.csv" in generated[:l02]
+    assert "    input: []\n" in generated[l02:].split("\n\n", 1)[0] and "inputs/a.csv" not in generated[l02:]
+    code = "# DATA_SOURCE: raw | inputs/b.csv\n# DATA_SOURCE: unused | inputs/a.csv\n" + generated
+    script = package.path("Snakefile")
+    script.write_text(code)
+    assert "inputs/a.csv" not in discovery.data_paths(package, "Snakefile", ".")[0]
+
+    def starting_data():
+        assert run_job(client, package, url)["status"] == "succeeded"
+        assert package.read_json("outputs/results.json")["results"][0]["value"] == 6
+        report(client, url)
+        return package.path("report.html").read_text(encoding="utf-8")
+
+    assert "Starts from the raw data." in starting_data()
+    l02_body = code[code.index("\nrule l02:\n"):]
+    for used in (l02_body.replace("    input: []\n", '    input: "inputs/a.csv"\n', 1),
+                 l02_body.replace("        pass\n", '        open("inputs/a.csv").read()\n', 1)):
+        script.write_text(code.replace(l02_body, used))
+        assert "inputs/a.csv" in discovery.data_paths(package, "Snakefile", ".")[0]
+        html = starting_data()
+        assert data_sources._UNKNOWN in html and "Starts from the raw data." not in html

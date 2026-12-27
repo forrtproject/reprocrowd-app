@@ -7,9 +7,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-Mode = Literal["full", "review_targets"]
+Mode = Literal["full", "review_targets", "extraction"]
 Status = Literal["running", "paused", "completed", "failed", "cancelled", "interrupted"]
-Stage = Literal["prerequisites", "targets", "review", "actions", "script", "codegen", "correction", "revision", "setup", "mappings", "consent", "dependencies", "run", "report", "figures", "done"]
+Stage = Literal["prerequisites", "passages", "targets", "same_results", "main_claims", "snapshot", "review", "actions", "script", "codegen", "correction", "revision", "setup", "mappings", "consent", "dependencies", "run", "report", "figures", "done"]
 #: Where a client takes the person to act on a pause.
 Place = Literal["inputs", "targets", "actions", "script", "codegen", "original_code", "run", "report", "settings"]
 
@@ -29,6 +29,9 @@ class MissingOutput(BaseModel):
 
 
 class AutomationOutcome(BaseModel):
+    extraction_snapshot: int | None = Field(default=None, ge=1)
+    extraction_sha256: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    target_count: int | None = Field(default=None, ge=0)
     report: str | None = None
     run_job: str | None = None
     run_status: str | None = Field(default=None, description="how the analysis run ended; a failed original-code attempt still gets a report")
@@ -48,12 +51,13 @@ class AutomationOutcome(BaseModel):
 class AutomationOptions(BaseModel):
     max_revisions: int = Field(default=2, ge=0, le=5, strict=True, description="Recreation: maximum informed revisions after the first attempt (0 disables them)")
     extraction: str | None = Field(default=None, description="the extraction to use for targets and actions when there are several")
-    template: str | None = Field(default=None, description="master-script template for a new script (default targets where R is installed, otherwise python; null when the pass started with an existing script)")
+    template: str | None = Field(default=None, description="master-script template for a new script (default targets where R is installed, otherwise snakemake; null when the pass started with an existing script)")
     targets_recipe: str | None = Field(default=None, description="the recipe to extract the targets with, e.g. targets/inland-slate-thistle to group "
                                                                  "values by finding; null: the default, or the other track's targets whatever their recipe")
+    actions_recipe: str | None = Field(default=None, description="Recreation recipe for a fresh analysis plan. Existing steps are kept.")
     select_passages: bool = Field(default=True, description="ask a model first which passages the extraction of targets and of actions each need; "
                                                             "false: they read the whole document, as they do for a short one")
-    link_same_results: bool = Field(default=True, description="Recreation: link numbers that report the same result")
+    link_same_results: bool = Field(default=True, description="Link numbers that report the same result")
     find_step_settings: bool = Field(default=True, description="Recreation: find what the paper leaves open in each step")
     find_main_claims: bool = Field(default=True, description="Find the paper's main claims and the estimates behind them")
     compare_figures: bool = Field(default=False, description="after the report, ask the LLM profile what differs between each original and reproduced figure. "
@@ -65,7 +69,7 @@ class AutomationOptions(BaseModel):
 
 
 class AutomationState(BaseModel):
-    schema_version: Literal["10"] = "10"
+    schema_version: Literal["12"] = "12"
     revision_jobs: list[str] = Field(default_factory=list, description="Recreation: informed editing jobs launched by this pass, in order")
     installed_packages: dict[str, dict[str, str]] = Field(default_factory=dict, description="R and Python package versions installed by this workflow, including after setup")
     mode: Mode

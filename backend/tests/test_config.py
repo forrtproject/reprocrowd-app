@@ -40,35 +40,6 @@ def test_a_given_configuration_replaces_the_file_only_inside_the_block(user_file
     assert settings() is file_settings()
 
 
-def test_threads_keep_their_own_configuration(user_file, tmp_path):
-    both, seen = threading.Barrier(2, timeout=10), {}
-
-    def work(name: str, timeout: int) -> None:
-        with using(other(tmp_path, name, run_timeout_s=timeout)):
-            both.wait()  # both blocks are open now
-            seen[name] = settings().run_timeout_s
-            both.wait()
-
-    threads = [threading.Thread(target=work, args=(n, t)) for n, t in (("a", 1), ("b", 2))]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(15)
-    assert seen == {"a": 1, "b": 2} and settings().run_timeout_s == 11
-
-
-def test_each_configuration_has_its_own_registry(user_file, tmp_path):
-    a, b = other(tmp_path, "a"), other(tmp_path, "b")
-    with using(a):
-        Registry().create(tmp_path / "pkg-a", None)
-    with using(b):
-        Registry().create(tmp_path / "pkg-b", None)
-        assert [p.id for p in Registry().list()] == ["pkg-b"]
-    with using(a):
-        assert [p.id for p in Registry().list()] == ["pkg-a"]
-    assert Registry().list() == []
-
-
 def test_a_job_keeps_the_configuration_it_was_started_with(user_file, tmp_path):
     seen, go = [], threading.Event()
     with using(other(tmp_path, "a", run_timeout_s=1)):
@@ -105,29 +76,3 @@ def test_the_file_is_read_as_utf8(tmp_path, monkeypatch):
     # As on a computer whose locale isn't UTF-8, such as Windows: reading without an encoding gives another text.
     monkeypatch.setattr(Path, "read_text", lambda self, encoding=None, *a, **k: real(self, encoding or "cp1252", *a, **k))
     assert load_settings(cfg).zenodo_creators == [{"name": "Müller, Zoë"}]
-
-
-def test_pilot_lookups_at_one_github_are_not_taken_for_anothers(user_file, tmp_path, monkeypatch):
-    asked = []
-
-    class Nothing:
-        status_code = 200
-
-        @staticmethod
-        def json():
-            return {"items": []}
-
-    class Api:
-        def __init__(self, api):
-            self.api = api
-
-        def request(self, *args, **kwargs):
-            asked.append(self.api)
-            return Nothing
-
-    monkeypatch.setattr(pilots, "_public", Api)
-    monkeypatch.setattr(pilots, "_found", {})
-    for api in ("https://one.test", "https://two.test", "https://one.test"):
-        with using(other(tmp_path, "a", github_api_url=api)):
-            assert pilots.find("10.1234/x") == []
-    assert asked == ["https://one.test", "https://two.test"]

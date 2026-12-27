@@ -13,6 +13,7 @@ from reprocrowd.schemas.common import now
 from reprocrowd.schemas.jobs import Job, RunResult
 from reprocrowd.schemas.manifest import OtherMeta
 from reprocrowd.schemas import SCHEMAS
+from fake_snakemake import snakefile
 from test_automation import client, job_types, new_package, post, settle
 from test_recreation_access import unconfined
 
@@ -391,12 +392,12 @@ def test_failed_correction_is_not_retried_and_a_manual_repair_is_not_automatic(c
         assert state["stage"] == "correction" and state["problem"]["code"] == "codegen_failed", state
         assert job_types(client, url) == [("codegen", "succeeded"), ("run", "failed"), ("codegen", "failed")]
         assert not (tmp_path / "pkg/report.html").exists()
-    repaired = Path(__file__).with_name("scenario_analysis.py").read_text()
-    (tmp_path / "pkg/analysis.py").write_text(repaired)
+    repaired = snakefile(Path(__file__).with_name("scenario_analysis.py").read_text())
+    (tmp_path / "pkg/Snakefile").write_text(repaired)
     post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
     assert (state["stage"], state["problem"]["code"], state["problem"]["place"]) == ("script", "script_modified", "script"), state
-    assert (tmp_path / "pkg/analysis.py").read_text() == repaired and not (tmp_path / "pkg/report.html").exists()
+    assert (tmp_path / "pkg/Snakefile").read_text() == repaired and not (tmp_path / "pkg/report.html").exists()
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
 
 

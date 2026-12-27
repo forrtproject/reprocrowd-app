@@ -12,6 +12,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { snakefile, withSnakemake } from "./snakemake.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.resolve(HERE, "..");
@@ -120,7 +121,7 @@ fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ packages
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "ELECTRON_RUN_AS_NODE"));
 // APP_EXECUTABLE: check a packaged build instead (e.g. dist/linux-unpacked/reprocrowd-app).
 const exe = process.env.APP_EXECUTABLE;
-const app = await electron.launch({ ...(exe ? { executablePath: path.resolve(exe), args: [] } : { args: [APP] }), env: { ...env, REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATE_SERVER: ZURL } });
+const app = await electron.launch({ ...(exe ? { executablePath: path.resolve(exe), args: [] } : { args: [APP] }), env: { ...withSnakemake(env, userData), REPROCROWD_USER_DATA: userData, REPROCROWD_MULTI_INSTANCE: "1", REPROCROWD_HIDDEN: "1", REPROCROWD_UPDATE_SERVER: ZURL } });
 let win = await app.firstWindow();
 const errors = [];
 const watch = (w) => {
@@ -141,8 +142,8 @@ const call = (method, ...args) =>
 const step = (msg) => console.log(`• ${msg}`);
 
 try {
-  step("library");
-  await win.waitForSelector(".lib-list h2", { timeout: 180_000 });
+  step("home");
+  await win.waitForSelector("#home-news-heading", { timeout: 180_000 });
   // Without a keyring (CI) saving a token asks how to keep it: for this session.
   await app.evaluate(({ dialog }) => {
     globalThis.realShowMessageBox = dialog.showMessageBox;
@@ -152,62 +153,61 @@ try {
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = globalThis.realShowMessageBox; });
   assert.equal((await call("verifyZenodoToken", true)).ok, true);
   await win.reload();
-  await win.waitForSelector(".lib-list h2");
-  assert.ok(await win.locator("#setup-note").isHidden(), "name and token are set");
+  await win.waitForSelector("#home-news-heading");
   // checkUpdates is off: no update check at start, and so no update banner.
   assert.equal((await call("updateInfo")).status.state, "idle", "no update check with checkUpdates off");
   assert.ok(await win.locator("#update-banner").isHidden());
-  await shot("01-library-empty");
+  await shot("01-home-empty");
 
   step("new reproduction: a paper without JATS XML is refused");
-  await win.click("#new-btn");
-  await win.fill(".dlg-new [name=doi]", "10.1038/nature14539");
-  await win.click("#nd-lookup");
-  await win.waitForSelector("#nd-jats .refusal", { timeout: 60_000 });
-  assert.match(await win.locator("#nd-jats").innerText(), /Starting from a DOI requires JATS XML/);
-  await win.click("#nd-create", { force: true }); // greyed out but pressable: says why
-  assert.match(await win.locator(".dlg-new .nd-error").innerText(), /No JATS XML is available for this DOI/);
+  await win.click("#new");
+  await win.fill("#nr-doi-pane [name=doi]", "10.1038/nature14539");
+  await win.click("#nr-lookup");
+  await win.waitForSelector("#nr-jats .refusal", { timeout: 60_000 });
+  assert.match(await win.locator("#nr-jats").innerText(), /Starting from a DOI requires JATS XML/);
+  await win.click("#nr-create", { force: true }); // greyed out but pressable: says why
+  assert.match(await win.locator("#nr-form .nd-error").innerText(), /No JATS XML is available for this DOI/);
   await shot("02a-refused");
 
   step("new reproduction: a PLOS paper outside PubMed Central has JATS XML from PLOS");
-  await win.fill(".dlg-new [name=doi]", "10.1371/journal.pcsy.0000125");
-  await win.click("#nd-lookup");
-  await win.waitForSelector("#nd-jats .ok", { timeout: 60_000 });
-  assert.match(await win.locator("#nd-jats").innerText(), /available from PLOS\./);
-  assert.ok(await win.locator(".dlg-new .nd-error").isHidden(), "the reason goes once it no longer applies");
+  await win.fill("#nr-doi-pane [name=doi]", "10.1371/journal.pcsy.0000125");
+  await win.click("#nr-lookup");
+  await win.waitForSelector("#nr-jats .ok", { timeout: 60_000 });
+  assert.match(await win.locator("#nr-jats").innerText(), /available from PLOS\./);
+  assert.ok(await win.locator("#nr-form .nd-error").isHidden(), "the reason goes once it no longer applies");
 
   step("new reproduction: DOI lookup, JATS available");
-  await win.fill(".dlg-new [name=doi]", `https://doi.org/${DOI}`);
-  await win.click("#nd-lookup");
-  await win.waitForSelector("#nd-jats .ok", { timeout: 60_000 });
-  assert.match(await win.locator("#nd-work b").innerText(), /p-hacking/i);
+  await win.fill("#nr-doi-pane [name=doi]", `https://doi.org/${DOI}`);
+  await win.click("#nr-lookup");
+  await win.waitForSelector("#nr-jats .ok", { timeout: 60_000 });
+  assert.match(await win.locator("#nr-work b").innerText(), /p-hacking/i);
   // Europe PMC first; when it is slow or down the app falls back to PLOS, which is also correct.
-  assert.match(await win.locator("#nd-jats").innerText(), /available from (Europe PMC \(PMC4359000\)|PLOS)\./);
-  assert.equal(await win.inputValue(".dlg-new [name=folder]"), path.join(packagesRoot, "10-1371-journal-pbio-1002106"));
-  await win.waitForSelector("#nd-records:not([hidden])", { timeout: 30_000 });
-  assert.match(await win.locator("#nd-records").innerText(), /Pilots on GitHub \(unreviewed\): 1 reproduction of this paper — #7 by someone-else \(v2, 2026-11-03\)/);
-  await shot("02-new-dialog");
+  assert.match(await win.locator("#nr-jats").innerText(), /available from (Europe PMC \(PMC4359000\)|PLOS)\./);
+  assert.equal(await win.inputValue("#nr-form [name=folder]"), path.join(packagesRoot, "10-1371-journal-pbio-1002106"));
+  await win.waitForSelector("#nr-records:not([hidden])", { timeout: 30_000 });
+  assert.match(await win.locator("#nr-records").innerText(), /Pilots on GitHub \(unreviewed\): 1 reproduction of this paper — #7 by someone-else \(v2, 2026-11-03\)/);
+  await shot("02-new-form");
 
   step("new reproduction: cancelling the creation undoes it");
-  const cancelledFolder = await win.inputValue(".dlg-new [name=folder]");
-  await win.click("#nd-create");
-  await win.click(".dlg-new button[value=cancel]");
-  await win.waitForSelector(".dlg-new", { state: "detached", timeout: 120_000 });
+  const cancelledFolder = await win.inputValue("#nr-form [name=folder]");
+  await win.click("#nr-create");
+  await win.click("#nr-cancel");
+  await win.waitForSelector("#home-news-heading", { timeout: 120_000 });
   assert.equal((await call("listPackages")).length, 0, "no package after cancelling");
   assert.ok(!fs.existsSync(cancelledFolder), "the cancelled package's folder is removed");
-  assert.equal(await win.evaluate(() => location.hash), "", "still in the library");
+  assert.equal(await win.evaluate(() => location.hash), "", "still on home");
 
   step("new reproduction: created");
-  await win.click("#new-btn");
-  await win.fill(".dlg-new [name=doi]", DOI);
-  await win.click("#nd-lookup");
-  await win.waitForSelector("#nd-jats .ok", { timeout: 60_000 });
+  await win.click("#new");
+  await win.fill("#nr-doi-pane [name=doi]", DOI);
+  await win.click("#nr-lookup");
+  await win.waitForSelector("#nr-jats .ok", { timeout: 60_000 });
   // Creating downloads the paper; Europe PMC sometimes takes most of a minute to send it.
-  await Promise.all([win.waitForEvent("load", { timeout: 120_000 }), win.click("#nd-create")]);
+  await Promise.all([win.waitForEvent("load", { timeout: 120_000 }), win.click("#nr-create")]);
   await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
-  await win.waitForFunction(() => document.querySelector("#paper-title")?.textContent?.match(/p-hacking/i));
+  await win.waitForFunction(() => document.querySelector(".pf-title")?.textContent?.match(/p-hacking/i));
   const pkgId = new URLSearchParams((await win.evaluate(() => location.hash)).slice(1)).get("pkg");
   assert.ok(pkgId);
 
@@ -227,11 +227,10 @@ try {
   for (const [i, t] of targets.entries()) await P("/targets", "POST", { ...t, refs: [{ extraction: jats, id: picks[i] }] });
   await P("/targets", "POST", { type: "number", description: "a result without a passage", expected: 1, unreferenced: true, note: "from the supplement", refs: [] });
   await P("/actions", "POST", { kind: "analysis", summary: "everything", refs: [{ extraction: jats, id: picks[1] }], produces: ["T001", "T002", "T003"] });
-  await P("/script", "PUT", { template: "python" });
-  fs.writeFileSync(path.join(folder, "analysis.py"), `import json, os
+  await P("/script", "PUT", { template: "snakemake" });
+  fs.writeFileSync(path.join(folder, "Snakefile"), snakefile(`import json, os
 os.makedirs("outputs", exist_ok=True)
-json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": "Yes"}, {"id": "T003", "table": [["A", 512.38]]}, {"id": "T004", "value": 1}]}, open("outputs/results.json", "w"))
-`);
+json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": "Yes"}, {"id": "T003", "table": [["A", 512.38]]}, {"id": "T004", "value": 1}]}, open("outputs/results.json", "w"))`));
   const job = (await P("/jobs", "POST", { type: "run" })).data;
   for (let i = 0; i < 120; i++) {
     const j = (await P(`/jobs/${job.id}`)).data;
@@ -400,8 +399,9 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await pilot.getByText(tooLarge).waitFor({ timeout: 180_000 });
   assert.ok(await win.locator("#rp-pilot").isDisabled());
 
-  step("settings and the library afterwards");
+  step("settings and home afterwards");
   await win.click("#settings-btn");
+  await win.click("#menu-settings");
   await win.waitForSelector(".dlg-settings .backend-line .ok", { timeout: 20_000 });
   await shot("07-settings");
   const line = await win.locator(".dlg-settings .backend-line").innerText();
@@ -418,26 +418,24 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   const saved = () => JSON.parse(fs.readFileSync(path.join(userData, "settings.json"), "utf8")).checkUpdates;
   for (let i = 0; i < 50 && saved() !== true; i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal(saved(), true, "the update setting is saved");
-  await win.click("#settings-btn");
-  await win.click(".dlg-settings button[value=cancel]");
-  await Promise.all([win.waitForEvent("load"), win.click("#library-btn")]);
-  await win.waitForSelector(".pkg-card .badge.st-published", { timeout: 20_000 });
+  await Promise.all([win.waitForEvent("load"), win.click("#back")]);
+  await win.waitForSelector(".pk[data-group]", { timeout: 20_000 });
   // The check in the settings found 99.0.0: the starting screen says so, with the release page (no installing here).
   await win.waitForSelector("#update-banner:not([hidden])", { timeout: 10_000 });
   assert.match(await win.locator("#update-banner").innerText(), /ReproCrowd 99\.0\.0 is available/);
   assert.equal(await win.locator("#update-banner [data-upd=page]").isVisible(), true);
-  await shot("08-library");
+  await shot("08-home");
   await win.click("#update-banner [data-upd=dismiss]");
   assert.ok(await win.locator("#update-banner").isHidden(), "Later hides the update banner");
 
   step("new from file: a local Markdown paper is parsed, and needs a declaration before it is published");
   const paperMd = path.join(userData, "local-paper.md");
   fs.writeFileSync(paperMd, "# A Local Manuscript\n\n## Methods\n\nWe ran a t-test on 40 participants. Data are at https://osf.io/abcde/.\n\n## Results\n\nThe effect was 2.31.\n");
-  await win.click("#file-btn");
-  assert.match(await win.locator(".dlg-new").innerText(), /declare that you may share its results/);
-  await win.fill(".dlg-new [name=file]", paperMd);
-  await win.fill(".dlg-new [name=folder]", path.join(packagesRoot, "local-paper"));
-  await Promise.all([win.waitForEvent("load"), win.click("#nf-create")]);
+  await win.click("#new");
+  await win.click('[data-nr-tab="file"]');
+  await win.fill("#nr-file-pane [name=file]", paperMd);
+  await win.fill("#nr-form [name=folder]", path.join(packagesRoot, "local-paper"));
+  await Promise.all([win.waitForEvent("load"), win.click("#nr-create")]);
   await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
@@ -455,25 +453,10 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await assert.rejects(call("depositPreview", { note: "" }), /paper_sharing_undeclared/);
   await shot("09-local-file-needs-declaration");
 
-  step("library: sort and filter");
-  await Promise.all([win.waitForEvent("load"), win.click("#library-btn")]);
-  await win.waitForSelector("[data-lib=sort]");
-  await win.selectOption("[data-lib=sort]", "name-desc");
-  assert.equal(await win.locator("[data-lib=sort]").inputValue(), "name-desc", "the sort select shows the choice");
-  await win.click("[data-lib=query]");
-  await win.keyboard.type("zzz-no-such-package", { delay: 60 });
-  await win.waitForSelector("#lib-count >> text=No reproductions match your filter");
-  assert.equal(await win.evaluate(() => document.activeElement?.getAttribute("data-lib")), "query", "the filter box keeps focus while typing");
-  assert.equal(await win.locator("[data-lib=query]").inputValue(), "zzz-no-such-package");
-  await win.fill("[data-lib=query]", "");
-  await win.waitForSelector(".pkg-card .badge.st-published", { timeout: 5_000 }); // the deposit badge survives a redraw
-  await win.fill("[data-lib=query]", "hacking");
-  await win.waitForSelector(".pkg-card");
-  await Promise.all([win.waitForEvent("load"), win.evaluate(() => location.reload())]);
-  await win.waitForSelector(".pkg-card", { timeout: 20_000 });
-  assert.equal(await win.locator("[data-lib=query]").inputValue(), "hacking", "the filter text survives a reload in the same session");
-  assert.equal(await win.locator("[data-lib=sort]").inputValue(), "name-desc", "the sort survives a reload");
-  assert.equal(await win.evaluate(() => localStorage.getItem("reprocrowd.lib.prefs")?.includes("hacking")), false, "the filter text is not kept across launches");
+  step("home sidebar lists both papers");
+  await Promise.all([win.waitForEvent("load"), win.click("#back")]);
+  await win.waitForSelector(".pk[data-group]", { timeout: 20_000 });
+  assert.equal(await win.locator(".pk[data-group]").count(), 2);
 
   assert.deepEqual(errors, [], "no errors in the page");
   console.log("✓ end-to-end check passed");

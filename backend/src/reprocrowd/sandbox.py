@@ -732,8 +732,8 @@ def kill_process_tree(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
         if group is not None:
             try:
                 os.killpg(group, sig)
-            except ProcessLookupError:
-                pass
+            except (ProcessLookupError, PermissionError):  # macOS: no permission if the group has already exited
+                pass  # survivors() finds any process that is still running
         elif proc.poll() is None:
             _send(pid, sig)
         for child in detached:

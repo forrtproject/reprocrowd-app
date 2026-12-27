@@ -2,13 +2,13 @@
   "schema_version": "1",
   "track": "recreation",
   "run": {
-    "id": "job-20261220-192147-b634",
+    "id": "job-20261226-050036-1150",
     "status": "succeeded",
     "exit_code": 0,
-    "created_at": "2026-12-20T17:21:47.572051+00:00",
-    "finished_at": "2026-12-20T17:21:50+00:00",
-    "command": "Rscript analysis.R",
-    "template": "r",
+    "created_at": "2026-12-26T03:00:36.251327+00:00",
+    "finished_at": "2026-12-26T03:00:39+00:00",
+    "command": "Rscript -e 'targets::tar_make()'",
+    "template": "targets",
     "code_context": "linux_bwrap"
   },
   "stale": [],
@@ -566,7 +566,7 @@
   ],
   "log_path": "evidence/run.log",
   "log_truncated": false,
-  "log_sha256": "sha256:6cde58ad4436b4cfbee50f3c1383b7b957b73314f2b923a8d8dbc1e0750ac2a8",
+  "log_sha256": "sha256:b5579e3615453f074b9df6c363dcd959e0d0ee36a84a6e38c29465822038103a",
   "applied_patches": [],
   "entrypoints": []
 }

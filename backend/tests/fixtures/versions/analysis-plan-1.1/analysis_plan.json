@@ -1,0 +1,275 @@
+{
+  "schema_version": "1.1",
+  "steps": [
+    {
+      "id": "L01",
+      "kind": "load",
+      "summary": "Load inputs/gl2003-replication-raw-2023-03-28.csv",
+      "refs": [],
+      "inputs": [
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
+      ],
+      "depends_on": [],
+      "produces": []
+    },
+    {
+      "id": "A01",
+      "kind": "analysis",
+      "summary": "Calculate available-item means for affect and need for cognition (NFC). Keep participants with both scores and a condition. Estimate balanced three-group power at f = .20.",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p37.s8"
+        },
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p37.s9"
+        }
+      ],
+      "inputs": [
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
+      ],
+      "depends_on": [
+        "L01"
+      ],
+      "produces": [
+        "T028",
+        "T029"
+      ]
+    },
+    {
+      "id": "A02",
+      "kind": "analysis",
+      "summary": "Test remembered expectations across the three conditions by one-way ANOVA.",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p41.s11"
+        }
+      ],
+      "inputs": [
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
+      ],
+      "depends_on": [
+        "L01"
+      ],
+      "produces": [
+        "T058",
+        "T059"
+      ]
+    },
+    {
+      "id": "A03",
+      "kind": "analysis",
+      "summary": "Regress affect on condition, continuous NFC and their interaction. Compute sequential F tests, η² and two-sided 90% confidence intervals.",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p48.s3"
+        },
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p49.s3"
+        },
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p49.s4"
+        },
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p50.s3"
+        }
+      ],
+      "inputs": [
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
+      ],
+      "depends_on": [
+        "L01"
+      ],
+      "produces": [
+        "T074",
+        "T075",
+        "T076",
+        "T081",
+        "T082",
+        "T083",
+        "T084",
+        "T085",
+        "T086",
+        "T087",
+        "T088",
+        "T089",
+        "T090",
+        "T091",
+        "T092",
+        "T093",
+        "T094",
+        "T095",
+        "T096",
+        "T097"
+      ]
+    },
+    {
+      "id": "A04",
+      "kind": "analysis",
+      "summary": "Estimate the NFC slope within each expectation condition.",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p52.s2"
+        }
+      ],
+      "inputs": [
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
+      ],
+      "depends_on": [
+        "L01"
+      ],
+      "produces": [
+        "T099",
+        "T100",
+        "T101",
+        "T102",
+        "T103",
+        "T104",
+        "T105",
+        "T106",
+        "T107",
+        "T108",
+        "T109",
+        "T110"
+      ]
+    },
+    {
+      "id": "A05",
+      "kind": "analysis",
+      "summary": "Compare original and replication effects using Fisher-transformed correlations from F-derived partial η² and weights N − 3.",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p63.s4"
+        }
+      ],
+      "inputs": [
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
+      ],
+      "depends_on": [
+        "L01"
+      ],
+      "produces": [
+        "T115",
+        "T116"
+      ]
+    },
+    {
+      "id": "A06",
+      "kind": "analysis",
+      "summary": "Test affect across expectation conditions by one-way ANOVA.",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p70.s2"
+        }
+      ],
+      "inputs": [
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
+      ],
+      "depends_on": [
+        "L01"
+      ],
+      "produces": [
+        "T117",
+        "T118"
+      ]
+    },
+    {
+      "id": "A07",
+      "kind": "analysis",
+      "summary": "Repeat the main model for participants answering all four attention items correctly.",
+      "refs": [
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p75.s1"
+        },
+        {
+          "extraction": "ex-local",
+          "id": "sec1.p75.s3"
+        }
+      ],
+      "inputs": [
+        "inputs/gl2003-replication-raw-2023-03-28.csv"
+      ],
+      "depends_on": [
+        "A03",
+        "L01"
+      ],
+      "produces": [
+        "T119",
+        "T130",
+        "T131",
+        "T132"
+      ]
+    },
+    {
+      "id": "OUT",
+      "kind": "results",
+      "summary": "Collect all reproduced results and write outputs/results.json (format: schemas/results-output.schema.json); save figures to outputs/figures/<target id>.png",
+      "refs": [],
+      "inputs": [],
+      "depends_on": [
+        "A01",
+        "A02",
+        "A04",
+        "A05",
+        "A06",
+        "A07"
+      ],
+      "produces": [
+        "T028",
+        "T029",
+        "T058",
+        "T059",
+        "T074",
+        "T075",
+        "T076",
+        "T081",
+        "T082",
+        "T083",
+        "T084",
+        "T085",
+        "T086",
+        "T087",
+        "T088",
+        "T089",
+        "T090",
+        "T091",
+        "T092",
+        "T093",
+        "T094",
+        "T095",
+        "T096",
+        "T097",
+        "T099",
+        "T100",
+        "T101",
+        "T102",
+        "T103",
+        "T104",
+        "T105",
+        "T106",
+        "T107",
+        "T108",
+        "T109",
+        "T110",
+        "T115",
+        "T116",
+        "T117",
+        "T118",
+        "T119",
+        "T130",
+        "T131",
+        "T132"
+      ]
+    }
+  ]
+}

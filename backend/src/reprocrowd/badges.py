@@ -74,8 +74,9 @@ def descriptive(d: Descriptive | None) -> Badge:
     parts = [f"{consistent} of {_n(len(rows), 'reported analysis', 'reported analyses')} described consistently with the code"]
     if shared:
         affected = len({a for rule in d.shared_differences for a in rule.affected_analyses})
-        parts = [f"{consistent} of {len(rows)} analyses consistent on their own steps",
-                 f"{_n(shared, 'shared difference')} affecting {_n(affected, 'analysis', 'analyses')}"]
+        if d.policy != "reprocrowd-descriptive/6":  # these judged an analysis apart from the shared differences that affect it
+            parts = [f"{consistent} of {len(rows)} analyses consistent on their own steps"]
+        parts.append(f"{_n(shared, 'shared difference')} affecting {_n(affected, 'analysis', 'analyses')}")
     if unreported:
         parts.append(extra)
     if unseen:

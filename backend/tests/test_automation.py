@@ -1,5 +1,6 @@
 """The automated workflow (POST/GET/DELETE …/automation): both tracks, both modes, pauses, resume, retries and failures.
 Offline: the fake LLM and agent of the paper scenario, synthetic author code."""
+import errno
 import io
 import json
 import re
@@ -17,10 +18,11 @@ from unittest.mock import Mock, call
 import pytest
 from fastapi.testclient import TestClient
 
-from reprocrowd import attempts, automation, deps, evidence, figure_check, figures, jobs, llm, passages, recipes
-from reprocrowd.errors import conflict
+from reprocrowd import attempts, automation, deps, evidence, figure_check, figures, jobs, llm, passages, recipes, same_results
+from reprocrowd.errors import ApiError, conflict
 from reprocrowd.package import Registry
 from reprocrowd.schemas.jobs import UnavailableDependency
+from fake_snakemake import after_results, snakefile
 from test_original_code_e2e import cell, py, writes
 from test_original_code_stage1 import add_inputs, spec, target
 from test_track_a_deps import Installer
@@ -152,13 +154,119 @@ def test_recreation_full_run_needs_consent_and_reaches_the_report(client, tmp_pa
     assert "automation" not in {r["name"] for r in m["resources"]}  # bookkeeping, not a resource
 
 
+def test_verbatim_target_pauses_before_actions_and_resumes_after_edit(client, tmp_path):
+    url = new_package(client, tmp_path)
+    excerpt = "Under the violet lamp a patient observer recorded each group before assigning the final condition."
+    tei = tmp_path / "overlap.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace("The effect was significant, t(38) = 2.31, p = .026.", excerpt))
+    assert client.post(url + "/fulltexts", json={"path": str(tei)}).is_success
+    post(client, url, action="start", mode="review_targets")
+    assert settle(client, url)["problem"]["code"] == "targets_review"
+    assert client.patch(url + "/targets/T001", json={"description": excerpt}).is_success
+    post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert (state["status"], state["problem"]["code"], state["problem"]["place"]) == ("paused", "verbatim_overlap", "targets")
+    assert state["problem"]["data"]["file"] == "Target T001 description"
+    assert runs(client, url, "actions") == [] and job_types(client, url) == []
+    assert client.patch(url + "/targets/T001", json={"description": "Difference between groups"}).is_success
+    post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed", state
+
+
+def test_generated_target_returns_verbatim_finding_and_remains_editable(client, tmp_path, monkeypatch):
+    from reprocrowd.recipes import extract
+
+    url = new_package(client, tmp_path)
+    excerpt = "Under the violet lamp a patient observer recorded each group before assigning the final condition."
+    tei = tmp_path / "overlap.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace("The effect was significant, t(38) = 2.31, p = .026.", excerpt))
+    assert client.post(url + "/fulltexts", json={"path": str(tei)}).is_success
+    generate = extract.extract
+
+    def returned_copy(*args, **kwargs):
+        answer = generate(*args, **kwargs)
+        next(c.item for c in answer.candidates if c.item is not None).description = excerpt
+        return answer
+
+    monkeypatch.setattr(extract, "extract", returned_copy)
+    with monkeypatch.context() as broken:
+        broken.setattr(automation.paper_export, "workflow_text_findings",
+                       Mock(side_effect=conflict("paper_scan_failed", "The source could not be scanned.")))
+        failed = client.post(url + "/targets/runs", json={"extraction": "ex-scenario-jats"})
+        assert failed.status_code == 409 and failed.json()["code"] == "paper_scan_failed"
+    assert runs(client, url, "targets") == []
+    response = client.post(url + "/targets/runs", json={"extraction": "ex-scenario-jats"})
+    assert response.status_code == 201, response.text
+    found, = response.json()["verbatim_findings"]
+    assert (found["item"], found["field"]) == ("T001", "description")
+    assert client.get(url + "/targets/verbatim").json() == [found]
+    blocked = client.post(url + "/actions/runs", json={"extraction": "ex-scenario-jats"})
+    assert blocked.status_code == 409 and blocked.json()["code"] == "verbatim_overlap", blocked.text
+    assert runs(client, url, "actions") == []
+    assert client.patch(url + "/targets/T001", json={"description": "Difference between groups"}).is_success
+    assert client.get(url + "/targets/verbatim").json() == []
+
+
+def test_concurrent_action_is_linked_after_resolving_verbatim_pause(client, tmp_path, monkeypatch):
+    url = new_package(client, tmp_path)
+    excerpt = "Under the violet lamp a patient observer recorded each group before assigning the final condition."
+    tei = tmp_path / "overlap.tei.xml"
+    tei.write_text((FIXTURES / "paper.tei.xml").read_text().replace("The effect was significant, t(38) = 2.31, p = .026.", excerpt))
+    assert client.post(url + "/fulltexts", json={"path": str(tei)}).is_success
+    read = passages.read
+
+    def returned_copy(cur, *args, **kwargs):
+        result = read(cur, *args, **kwargs)
+        if cur.spec.kind == "actions":
+            actions = result[0].items
+            actions[0].summary = excerpt
+            for action in actions:
+                action.produces = []
+        return result
+
+    monkeypatch.setattr(passages, "read", returned_copy)
+    post(client, url, action="start", allow_execution=True)
+    state = settle(client, url)
+    assert (state["status"], state["problem"]["code"], state["problem"]["place"]) == ("paused", "verbatim_overlap", "actions")
+    assert job_types(client, url) == []
+    assert client.get(url + "/actions/verbatim").json()[0]["item"] == "A01"
+    assert client.patch(url + "/actions/A01", json={"summary": "Compare the groups"}).is_success
+    link_calls: list[tuple[bool, bool]] = []
+    real_link = automation.curation.link_actions_to_targets
+    scans: list[tuple[bool, bool]] = []
+    scan = automation.paper_export.workflow_text_findings
+
+    def record_link(*args, **kwargs):
+        before = len(scans)
+        link_calls.append((kwargs.get("preflight", True), before > 0 and scans[-1] == (True, True)))
+        result = real_link(*args, **kwargs)
+        assert len(scans) == before  # linking does not repeat the wording scan
+        return result
+
+    def record_scan(*args, **kwargs):
+        scans.append((bool(kwargs.get("targets")), bool(kwargs.get("actions"))))
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(automation.curation, "link_actions_to_targets", record_link)
+    monkeypatch.setattr(automation.paper_export, "workflow_text_findings", record_scan)
+    post(client, url, action="resume", allow_execution=True)
+    state = settle(client, url)
+    assert state["status"] == "completed", state
+    assert link_calls == [(False, True)]
+    assert not any(has_actions and not has_targets for has_targets, has_actions in scans)
+    run, = runs(client, url, "actions")
+    assert not run["request"].get("pending_link")
+    assert {tid for entry in run["entries"] for tid in entry["base"]["produces"]} == {"T001", "T002", "T003"}
+
+
 def test_review_mode_stops_before_actions_and_resumes_with_edited_targets(client, tmp_path):
     url = new_package(client, tmp_path)
     post(client, url, action="start", mode="review_targets")
     s = settle(client, url)
     assert (s["status"], s["stage"], s["problem"]["code"], s["problem"]["place"]) == ("paused", "review", "targets_review", "targets")
     assert runs(client, url, "actions") == [] and job_types(client, url) == []
-    assert not (Path(client.get(url).json()["path"]) / "analysis.py").exists()
+    assert not (Path(client.get(url).json()["path"]) / "Snakefile").exists()
     # the person edits: disables one target
     targets = client.get(url + "/targets").json()
     assert len(targets) == 3
@@ -172,6 +280,29 @@ def test_review_mode_stops_before_actions_and_resumes_with_edited_targets(client
     frozen = json.loads((Path(client.get(url).json()["path"]) / "results_schema.json").read_text())
     assert [t["id"] for t in frozen["results"]] == ["T001", "T002"]
     assert len(runs(client, url, "targets")) == 1  # the disabled target was not extracted again
+    from reprocrowd import history
+
+    pkg = Registry().get("pkg")
+    events = history.read_events(pkg).events
+    assert events[0].action == "package_created"
+    private = [f for e in events for f in e.files if f.path.startswith(("inputs/", "fulltext/", "extractions/"))]
+    assert len(private) == 3 and all(f.after_sha256 and not f.after_blob for f in private)
+    generated = next(e for e in events if e.action == "targets_generated")
+    assert generated.actor == "model" and generated.llm_call_id == runs(client, url, "targets")[0]["call"]["id"]
+    manual, = [e for e in events if e.action == "targets_edited"]
+    assert manual.actor == "person" and manual.automation_id is None and manual.llm_call_id is None
+    assert manual.files[0].before_blob == generated.files[0].after_blob
+    code = next(e for e in events if e.actor == "agent" and any(f.path == "Snakefile" and f.after_blob for f in e.files))
+    run = next(e for e in events if e.job_id == s["outcome"]["run_job"] and any(f.path == "outputs/results.json" and f.after_blob for f in e.files))
+    report = next(e for e in events if e.action == "report_generated")
+    assert report.job_id == s["outcome"]["run_job"]
+    assert generated.seq < manual.seq < code.seq < run.seq < report.seq
+    assert code.job_id == s["jobs"]["codegen"] and run.component == "run"
+    assert history.read_blob(pkg, report.files[0].after_blob) == pkg.path("report.html").read_bytes()
+    automated = [e for e in events if e.seq >= generated.seq and e != manual]
+    assert generated.automation_id and all(e.automation_id == generated.automation_id for e in automated)
+    assert {e.actor for e in automated} == {"automation", "agent", "model"}
+    assert history.detect_external_edits(pkg) is None
 
 
 @pytest.mark.parametrize("outputs_changed", [False, True])
@@ -255,7 +386,7 @@ def test_failed_extraction_appends_nothing_and_retry_extracts_once(client, tmp_p
 def test_resume_keeps_options_and_uses_an_explicit_override(client, tmp_path):
     url = new_package(client, tmp_path)
     assert client.post(url + "/extractions", json={"method": "parse", "fulltext": "ft-scenario-jats", "name": "ex-second"}).status_code == 201
-    post(client, url, action="start", mode="review_targets", extraction="ex-second", template="r", agent_profile="fail",
+    post(client, url, action="start", mode="review_targets", extraction="ex-second", template="targets", agent_profile="fail",
          llm_profile="scenario")
     assert settle(client, url)["problem"]["code"] == "targets_review"
     post(client, url, action="resume")
@@ -263,7 +394,7 @@ def test_resume_keeps_options_and_uses_an_explicit_override(client, tmp_path):
     assert s["problem"]["code"] == "codegen_failed"
     assert s["options"]["agent_profile"] == "fail" and s["options"]["llm_profile"] == "scenario"
     assert runs(client, url, "actions")[0]["request"]["extraction"] == "ex-second"
-    assert client.get(url + "/script").json()["template"] == "r"
+    assert client.get(url + "/script").json()["template"] == "targets"
     post(client, url, action="resume", agent_profile="noexec")
     assert settle(client, url)["problem"]["code"] == "exec_restriction_unsupported"
 
@@ -378,6 +509,25 @@ def test_windows_cancellation_terminates_tree_and_keeps_partial_output(client, t
     assert next(pkg.path("llm-calls").glob("*/stdout.txt")).read_text() == "partial result"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+@pytest.mark.parametrize("stopped,code", [(llm._CallCancelled(), "llm_call_cancelled"),
+                                          (subprocess.TimeoutExpired("cli", 1), "llm_timeout")])
+def test_call_stopped_just_as_the_cli_exits_keeps_its_own_error(client, tmp_path, monkeypatch, stopped, code):
+    pkg = Registry().get(new_package(client, tmp_path).rsplit("/", 1)[-1])
+
+    def communicate(proc, *_):
+        proc.stdin.close()
+        proc.wait(timeout=30)
+        raise stopped
+
+    monkeypatch.setattr(llm, "_communicate", communicate)
+    # What macOS does for a group whose processes have all exited.
+    monkeypatch.setattr(llm.os, "killpg", Mock(side_effect=PermissionError(errno.EPERM, "Operation not permitted")))
+    with pytest.raises(ApiError) as error:
+        llm.run(pkg, "targets", "fixture prompt", profile_name=None, recipe=recipes.default("targets").use(), instructions="")
+    assert error.value.code == code
+
+
 def test_duplicate_submit_is_refused_atomically(client, tmp_path):
     url = new_package(client, tmp_path)
     post(client, url, action="start", mode="full", agent_profile="slow")
@@ -421,11 +571,11 @@ def test_missing_and_edited_stale_script(client, tmp_path):
     assert settle(client, url)["status"] == "completed"
     # an implemented script whose targets changed is neither kept nor overwritten
     assert client.patch(url + "/targets/T003", json={"disabled": True}, headers={"Content-Type": "application/merge-patch+json"}).status_code == 200
-    implemented = (root / "analysis.py").read_text()
+    implemented = (root / "Snakefile").read_text()
     post(client, url, action="start", allow_execution=True)
     s = settle(client, url)
     assert (s["status"], s["problem"]["code"], s["problem"]["data"]["targets_changed"]) == ("paused", "script_stale", True)
-    assert "analysis.py" in s["problem"]["data"]["files"] and (root / "analysis.py").read_text() == implemented
+    assert "Snakefile" in s["problem"]["data"]["files"] and (root / "Snakefile").read_text() == implemented
     # undoing the change makes the script current again: it is reused, no new code generation
     client.delete(url + "/targets/T003/edit")
     post(client, url, action="resume", allow_execution=True)
@@ -436,10 +586,10 @@ def test_missing_and_edited_stale_script(client, tmp_path):
     oroot = Path(client.get(other).json()["path"])
     post(client, other, action="start")
     assert settle(client, other)["problem"]["code"] == "execution_consent_required"
-    (oroot / "analysis.py").unlink()
+    (oroot / "Snakefile").unlink()
     post(client, other, action="resume")
     s = settle(client, other)
-    assert s["problem"]["code"] == "execution_consent_required" and "TODO(LLM):" not in (oroot / "analysis.py").read_text()
+    assert s["problem"]["code"] == "execution_consent_required" and "TODO(LLM):" not in (oroot / "Snakefile").read_text()
     assert job_types(client, other) == [("codegen", "succeeded"), ("codegen", "succeeded")]
 
 
@@ -448,18 +598,18 @@ def test_code_edited_outside_the_workflow_is_neither_run_nor_overwritten(client,
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start")
     assert settle(client, url)["problem"]["code"] == "execution_consent_required"
-    generated = (root / "analysis.py").read_text()
+    generated = (root / "Snakefile").read_text()
     edited = generated + "\n# tuned by hand\n"
-    (root / "analysis.py").write_text(edited)
+    (root / "Snakefile").write_text(edited)
     for action in ("resume", "start"):  # a new pass doesn't make it automatic again either
         if action == "start":
             assert client.delete(url + "/automation").status_code == 204
         post(client, url, action=action, allow_execution=True)
         s = settle(client, url)
         assert (s["status"], s["stage"], s["problem"]["code"]) == ("paused", "script", "script_modified"), s
-        assert (root / "analysis.py").read_text() == edited and job_types(client, url) == [("codegen", "succeeded")]
+        assert (root / "Snakefile").read_text() == edited and job_types(client, url) == [("codegen", "succeeded")]
     # undone, it is the agent's output again: reused without new code generation
-    (root / "analysis.py").write_text(generated)
+    (root / "Snakefile").write_text(generated)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
     assert s["status"] == "completed", s
@@ -471,8 +621,8 @@ def test_files_the_analysis_writes_are_products_not_edits_of_the_code(client, tm
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start")
     settle(client, url)
-    script = root / "analysis.py"
-    script.write_text(script.read_text() + '\nimport pathlib\npathlib.Path("Rplots.pdf").write_bytes(b"%PDF-1.4")\n')
+    script = root / "Snakefile"
+    script.write_text(after_results(script.read_text(), 'import pathlib\npathlib.Path("Rplots.pdf").write_bytes(b"%PDF-1.4")'))
     as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
@@ -549,7 +699,7 @@ def test_numeric_table_bound_stops_automation_before_the_report(client, tmp_path
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start", max_revisions=0)
     assert settle(client, url)["stage"] == "consent"
-    script = root / "analysis.py"
+    script = root / "Snakefile"
     script.write_text(script.read_text().replace("[group, value]", '[group, "<512.40"]'))
     as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
@@ -597,7 +747,7 @@ def test_run_failure_stops_without_a_report(client, tmp_path, no_correction):
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start", max_revisions=0)
     settle(client, url)
-    (root / "analysis.py").write_text("raise SystemExit('broken on purpose')\n")
+    (root / "Snakefile").write_text(snakefile("raise SystemExit('broken on purpose')\n"))
     as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
@@ -688,8 +838,8 @@ def test_an_invalid_first_run_stops_automation_even_if_the_second_is_valid(clien
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start", max_revisions=0)
     assert settle(client, url)["stage"] == "consent"
-    script = root / "analysis.py"
-    script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change=change))
+    script = root / "Snakefile"
+    script.write_text(after_results(script.read_text(), FIRST_RUN_ONLY.format(change=change)))
     as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
@@ -717,8 +867,8 @@ def test_resume_retries_invalid_first_run_with_clean_evidence(client, tmp_path, 
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start", max_revisions=0)
     assert settle(client, url)["stage"] == "consent"
-    script = root / "analysis.py"
-    script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change="    _res.unlink()"))
+    script = root / "Snakefile"
+    script.write_text(after_results(script.read_text(), FIRST_RUN_ONLY.format(change="    _res.unlink()")))
     as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
@@ -746,8 +896,8 @@ def test_an_invalid_second_run_is_named(client, tmp_path, no_correction):
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start", max_revisions=0)
     settle(client, url)
-    script = root / "analysis.py"
-    script.write_text(script.read_text() + SECOND_RUN_DELETES)
+    script = root / "Snakefile"
+    script.write_text(after_results(script.read_text(), SECOND_RUN_DELETES))
     as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
@@ -761,9 +911,9 @@ def test_a_valid_but_different_first_run_is_reported_as_different(client, tmp_pa
     root = Path(client.get(url).json()["path"])
     post(client, url, action="start")
     settle(client, url)
-    script = root / "analysis.py"
+    script = root / "Snakefile"
     change = '    _rows[0]["value"] += 0.5\n    _res.write_text(_json.dumps(_data))'
-    script.write_text(script.read_text() + FIRST_RUN_ONLY.format(change=change))
+    script.write_text(after_results(script.read_text(), FIRST_RUN_ONLY.format(change=change)))
     as_agent_output(client, url)
     post(client, url, action="resume", allow_execution=True)
     s = settle(client, url)
@@ -1038,7 +1188,28 @@ def test_an_unknown_template_is_refused_before_any_model_call(client, tmp_path):
     assert client.get(url + "/automation").json() is None and not runs(client, url, "targets")
 
 
-@pytest.mark.parametrize("has_r, default", [(True, "targets"), (False, "python")])
+@pytest.mark.parametrize("removed", ["python", "r"])
+def test_a_pass_started_with_a_removed_template_resumes_only_with_a_new_choice(client, tmp_path, removed):
+    """Passes saved before the monolithic templates were removed name one of them. Resuming such a pass is refused with
+    the reason rather than translated to whatever this computer defaults to; resuming with a template continues it."""
+    from reprocrowd.package import Registry
+
+    url = new_package(client, tmp_path)
+    post(client, url, action="start", template="snakemake")
+    assert settle(client, url)["problem"]["code"] == "execution_consent_required"
+    pkg = Registry().get("pkg")
+    record = json.loads(pkg.path(automation.FILE).read_text())
+    record["options"]["template"] = removed
+    pkg.path(automation.FILE).write_text(json.dumps(record))
+    refused = post(client, url, expect=400, action="resume", allow_execution=True)
+    assert refused["code"] == "unknown_template" and f"started with the {removed} script template" in refused["detail"]
+    assert client.get(url + "/automation").json()["options"]["template"] == removed  # nothing changed
+    post(client, url, action="resume", allow_execution=True, template="snakemake")
+    resumed = settle(client, url)
+    assert resumed["status"] == "completed" and resumed["options"]["template"] == "snakemake", resumed
+
+
+@pytest.mark.parametrize("has_r, default", [(True, "targets"), (False, "snakemake")])
 def test_without_a_choice_the_template_follows_the_computer(client, tmp_path, monkeypatch, real_default_template, has_r, default):
     from reprocrowd import run
 
@@ -1054,13 +1225,13 @@ def test_without_a_choice_the_template_follows_the_computer(client, tmp_path, mo
 
 def test_an_existing_script_needs_no_template_choice(client, tmp_path):
     url = new_package(client, tmp_path)
-    post(client, url, action="start", template="r", agent_profile="fail")
+    post(client, url, action="start", template="targets", agent_profile="fail")
     assert settle(client, url)["problem"]["code"] == "codegen_failed"
     client.delete(url + "/automation")
     post(client, url, action="start", agent_profile="fail")
     s = settle(client, url)
     assert s["options"]["template"] is None and not [w for w in s["warnings"] if "template" in w]
-    assert client.get(url + "/script").json()["template"] == "r"
+    assert client.get(url + "/script").json()["template"] == "targets"
 
 
 def _shown(client, url, kind):
@@ -1091,7 +1262,7 @@ def test_a_pass_selects_what_each_extraction_reads(client, tmp_path, monkeypatch
     assert client.get(url + "/validation").json()["valid"]
 
 
-_SEARCHES = {"link_same_results": automation.same_results, "find_step_settings": automation.step_settings,
+_SEARCHES = {"link_same_results": same_results, "find_step_settings": automation.step_settings,
              "find_main_claims": automation.main_claims}
 
 
@@ -1117,7 +1288,7 @@ def test_optional_searches_run_unless_switched_off(client, tmp_path, monkeypatch
 
 @pytest.mark.parametrize("mode", ["full", "review_targets"])
 def test_a_pass_stopped_while_linking_same_results_links_them_when_resumed(client, tmp_path, monkeypatch, mode):
-    real, calls = automation.same_results.find, []
+    real, calls = same_results.find, []
 
     def find(*args, cancel, **kw):
         calls.append(1)
@@ -1126,7 +1297,7 @@ def test_a_pass_stopped_while_linking_same_results_links_them_when_resumed(clien
             raise conflict("llm_call_cancelled", "The LLM call was cancelled.")
         return real(*args, cancel=cancel, **kw)
 
-    monkeypatch.setattr(automation.same_results, "find", find)
+    monkeypatch.setattr(same_results, "find", find)
     url = new_package(client, tmp_path)
     post(client, url, action="start", mode=mode, allow_execution=True)
     assert settle(client, url)["status"] == "cancelled"
@@ -1142,8 +1313,8 @@ def test_a_pass_stopped_while_linking_same_results_links_them_when_resumed(clien
 
 @pytest.mark.parametrize(("link", "edit", "searches"), [(True, False, 1), (True, True, 2), (False, True, 0)])
 def test_targets_edited_in_the_review_are_searched_for_same_results_again(client, tmp_path, monkeypatch, link, edit, searches):
-    find = Mock(side_effect=automation.same_results.find)
-    monkeypatch.setattr(automation.same_results, "find", find)
+    find = Mock(side_effect=same_results.find)
+    monkeypatch.setattr(same_results, "find", find)
     url = new_package(client, tmp_path)
     post(client, url, action="start", mode="review_targets", link_same_results=link)
     assert settle(client, url)["problem"]["code"] == "targets_review"
@@ -1179,11 +1350,11 @@ def test_version_9_resumes_with_all_searches_on(client, tmp_path):
     assert all(client.get(url + "/automation").json()["options"][name] for name in _SEARCHES)
     post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
-    assert state["status"] == "completed" and state["schema_version"] == "10"
+    assert state["status"] == "completed" and state["schema_version"] == "12"
     assert all(state["options"][name] for name in _SEARCHES)
 
 
-def test_cli_can_switch_off_searches(monkeypatch):
+def test_cli_can_choose_actions_recipe_and_switch_off_searches(monkeypatch):
     from typer.testing import CliRunner
 
     from reprocrowd import cli
@@ -1193,9 +1364,11 @@ def test_cli_can_switch_off_searches(monkeypatch):
     monkeypatch.setattr(cli, "_auto_submit", submit)
     monkeypatch.setattr(cli, "_paper_run", paper)
     for command, run in [(["automation", "start"], submit), (["automation", "resume"], submit), (["paper", "run"], paper)]:
-        result = CliRunner().invoke(cli.app, [*command, "pkg", "--no-link-same-results", "--no-find-step-settings", "--no-find-main-claims"])
+        result = CliRunner().invoke(cli.app, [*command, "pkg", "--actions-recipe", "actions/mossy-lantern",
+                                                      "--no-link-same-results", "--no-find-step-settings", "--no-find-main-claims"])
         assert result.exit_code == 0, result.output
         body = run.call_args.args[1]
+        assert body["actions_recipe"] == "actions/mossy-lantern"
         assert all(body[name] is False for name in _SEARCHES)
 
 

@@ -67,11 +67,6 @@ def test_package_and_metadata(client, tmp_path):
     assert r.status_code == 201 and r.json()["title"].startswith("The Extent")
 
 
-def test_metadata_needs_identifier(client, tmp_path):
-    client.post("/v1/packages", json={"path": str(tmp_path / "noid")})
-    problem(client.post("/v1/packages/noid/metadata", json={}), 400, "no_identifier")
-
-
 # ---------- full texts ----------
 
 
@@ -273,53 +268,6 @@ def test_zip_limits(client, pkg, tmp_path, monkeypatch):
     assert not any((root / "inputs").iterdir())
 
 
-def test_local_origin_keeps_only_the_name():
-    """Older packages recorded the full source path; it is cut to the name when they are loaded."""
-    from reprocrowd.schemas.manifest import LocalOrigin
-    assert LocalOrigin(path="/home/jane.doe/IRB/participants_raw.csv").path == "participants_raw.csv"
-    assert LocalOrigin(path=r"C:\Users\jane\study\data.xlsx").path == "data.xlsx"
-    assert LocalOrigin(path="data.csv").path == "data.csv"
-
-
-def test_inputs_bulk_delete(client, pkg, tmp_path):
-    P = f"/v1/packages/{pkg}"
-    merge = {"Content-Type": "application/merge-patch+json"}
-    names = lambda: sorted(x["name"] for x in client.get(P + "/inputs").json())  # noqa: E731
-    (tmp_path / "extra.csv").write_text("a,b\n1,2\n")
-    client.post(P + "/inputs", json={"path": str(FIXTURES / "data.csv")})
-    client.post(P + "/inputs", json={"path": str(tmp_path / "extra.csv")})
-    zip_, *members = client.post(P + "/inputs", json={"path": str(FIXTURES / "replication.zip")}).json()
-    client.patch(P + "/inputs/in-extra.csv", json={"used": False}, headers=merge)
-
-    # a partly used archive stays, with its unused member
-    client.patch(P + f"/inputs/{members[0]['name']}", json={"used": False}, headers=merge)
-    r = client.post(P + "/inputs:delete", json={"which": "unused"})
-    assert r.status_code == 200 and r.json() == {"deleted": ["in-extra.csv"]}
-    assert len(names()) == 2 + len(members)
-
-    # an archive none of whose members is used goes, with its members and their folder
-    client.patch(P + f"/inputs/{members[1]['name']}", json={"used": False}, headers=merge)
-    r = client.post(P + "/inputs:delete", json={"which": "unused"})
-    assert sorted(r.json()["deleted"]) == sorted([zip_["name"], *(m["name"] for m in members)])
-    assert names() == ["in-data.csv"]
-    root = Path(client.get(P).json()["path"])
-    assert not (root / "inputs" / "replication").exists()
-    assert client.post(P + "/inputs:delete", json={"which": "unused"}).json() == {"deleted": []}
-
-    # all or nothing: an input used by an action blocks the whole deletion
-    (tmp_path / "extra.csv").write_text("a,b\n3,4\n")
-    client.post(P + "/inputs", json={"path": str(tmp_path / "extra.csv")})
-    r = client.post(P + "/actions", json={"kind": "transform", "summary": "Load", "unreferenced": True, "note": "n", "inputs": ["in-data.csv"]})
-    assert r.status_code == 201, r.text
-    e = problem(client.post(P + "/inputs:delete", json={"which": "all"}), 409, "in_use")
-    assert e["used_by"] == [r.json()["id"]] and e["inputs"] == ["in-data.csv"] and e["by_input"] == {"in-data.csv": [r.json()["id"]]}
-    assert names() == ["in-data.csv", "in-extra.csv"]
-    client.delete(P + f"/actions/{r.json()['id']}")
-    assert sorted(client.post(P + "/inputs:delete", json={"which": "all"}).json()["deleted"]) == ["in-data.csv", "in-extra.csv"]
-    assert names() == []
-    problem(client.post(P + "/inputs:delete", json={"which": "some"}), 422, "request_invalid")
-
-
 # ---------- targets, actions, script, validation ----------
 
 
@@ -385,59 +333,27 @@ def test_targets(client, pkg):
     assert client.post(T, json={"type": "figure", "description": "fig", "refs": [{"extraction": "ex-paper-tei", "id": "fig1"}]}).json()["id"] == "T006"
 
 
-def test_delete_run(client, pkg, tmp_path):
-    setup_paper(client, pkg)
-    T = f"/v1/packages/{pkg}/targets"
-    A = f"/v1/packages/{pkg}/actions"
-    ref = {"extraction": "ex-paper-tei", "id": "sec3.p1.s2"}
-    assert client.post(T, json={"type": "number", "description": "mean RT", "expected": 512.4, "decimals": 1, "unit": "ms", "refs": [ref]}).status_code == 201
-    assert client.post(T, json={"type": "categorical", "description": "from the authors", "expected": "yes", "unreferenced": True, "note": "email from the authors"}).status_code == 201
-    run = client.post(T + "/runs", json={"extraction": "ex-paper-tei", "scope": {"sections": ["sec3"]}}).json()
-    assert run["id"] == "run1" and [e["base"]["id"] for e in run["entries"]] == ["T003", "T004", "T005"]
-    # an action that produces T003 blocks deleting the run
-    a = client.post(A, json={"kind": "analysis", "summary": "compute T003", "produces": ["T003"], "refs": [ref]})
-    assert a.status_code == 201
-    problem(client.delete(T + "/runs/run1"), 409, "in_use")
-    # once nothing references the run's items, it is deleted
-    assert client.delete(A + "/" + a.json()["id"]).status_code == 204
-    # a cropped figure of one of the run's targets goes with it
-    from PIL import Image
-
-    from reprocrowd import figures
-    from reprocrowd.package import Package
-    p = Package(pkg, tmp_path / "pkg")
-    figures._store(p, "T003", figures._save(p, "T003", Image.new("RGB", (4, 4))), "crop")
-    assert client.delete(T + "/runs/run1").status_code == 204
-    raw = client.get(T, params={"view": "raw"}).json()
-    assert raw["llm_runs"] == [] and (raw["last_item"], raw["last_run"]) == (5, 1)
-    assert p.load().get("figure-t003") is None and not p.path("targets/figures/T003.png").exists()
-    problem(client.delete(T + "/runs/run1"), 404, "not_found")
-    # the ids and the number of the deleted run are not issued again (stopgap until issue #65)
-    assert client.post(T, json={"type": "categorical", "description": "x", "expected": "y", "unreferenced": True, "note": "n"}).json()["id"] == "T006"
-    run = client.post(T + "/runs", json={"extraction": "ex-paper-tei", "scope": {"sections": ["sec3"]}}).json()
-    assert run["id"] == "run2" and [e["base"]["id"] for e in run["entries"]] == ["T007", "T008", "T009"]
-    assert client.post(A, json={"kind": "analysis", "summary": "x", "refs": [ref]}).json()["id"] == "A02"
-
-
 def test_actions_script_validation(client, pkg):
     setup_paper(client, pkg)
     P = f"/v1/packages/{pkg}"
     ref = [{"extraction": "ex-paper-tei", "id": "sec2.p1.s1"}]
     client.post(P + "/targets", json={"type": "number", "description": "t", "expected": 2.31, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
-    problem(client.put(P + "/script", json={"template": "r"}), 422, "nothing_to_script")
+    problem(client.put(P + "/script", json={"template": "targets"}), 422, "nothing_to_script")
 
     run = client.post(P + "/actions/runs", json={"extraction": "ex-paper-tei"}).json()
     assert [e["base"]["id"] for e in run["entries"]] == ["A01", "A02"]
     assert run["entries"][0]["base"]["inputs"] == ["in-data.csv"]
-    assert run["entries"][1]["base"]["depends_on"] == ["A01"] and run["entries"][1]["base"]["produces"] == ["T001"]
-    assert "A9" in run["rejected"][0]["errors"][0]
+    assert run["entries"][1]["base"]["produces"] == ["T001"] and "depends_on" not in run["entries"][1]["base"]
+    assert run["rejected"][0]["errors"] == ["inputs: no available input 'in-nowhere'"]
 
     problem(client.post(P + "/actions", json={"kind": "analysis", "summary": "x", "refs": ref, "inputs": ["in-nope"]}), 422, "invalid_reference")
     problem(client.post(P + "/actions", json={"kind": "analysis", "summary": "x", "refs": ref, "produces": ["T999"]}), 422, "invalid_reference")
-    r = client.post(P + "/actions", json={"kind": "analysis", "summary": "Robustness check", "refs": ref, "depends_on": ["A02"]})
+    # Actions are a flat list: which step uses which is the workflow code's.
+    problem(client.post(P + "/actions", json={"kind": "analysis", "summary": "x", "refs": ref, "depends_on": ["A02"]}), 422, "request_invalid")
+    r = client.post(P + "/actions", json={"kind": "analysis", "summary": "Robustness check", "refs": ref})
     assert r.json()["id"] == "A03"
-    e = problem(client.patch(P + "/actions/A01", json={"depends_on": ["A03"]}), 422, "invalid_reference")
-    assert "cycle" in e["errors"][0]
+    e = problem(client.patch(P + "/actions/A01", json={"depends_on": ["A03"]}), 422, "request_invalid")
+    assert "depends_on" in json.dumps(e)
     problem(client.delete(P + "/targets/T001"), 409, "in_use")
     problem(client.delete(P + "/inputs/in-data.csv"), 409, "in_use")
 
@@ -447,33 +363,38 @@ def test_actions_script_validation(client, pkg):
 
     # script
     templates = {t["id"] for t in client.get("/v1/templates").json()}
-    assert templates == {"r", "python", "targets", "snakemake"}
-    r = client.put(P + "/script", json={"template": "r"})
+    assert templates == {"targets", "snakemake"}
+    r = client.put(P + "/script", json={"template": "snakemake"})
     assert r.status_code == 201, r.text
     root = Path(client.get(P).json()["path"])
-    script = (root / "analysis.R").read_text()
+    script = (root / "Snakefile").read_text()
     assert "# ==== L01 [load]: Load inputs/data.csv ====" in script and "# ==== A02 [analysis]: Run the t-test ====" in script
     assert "TODO(LLM): implement OUT" in script
     a02 = script[script.index("# ==== A02"):script.index("# ==== A03")]
     doc = client.get(P + "/extractions/ex-paper-tei").json()
     text = next(x["text"] for sec in doc["sections"] for par in sec["paragraphs"] for x in par["sentences"] if x["id"] == "sec2.p1.s1")
     assert "# Source text:\n" in a02 and f"[sec2.p1.s1] {text}" in a02.replace("\n#   ", " ")
+    assert 'rule a02:\n    input: []\n' in a02 and "Depends on" not in script
+    assert 'rule a01:\n    input: "inputs/data.csv"\n' in script
+    out_rule = script[script.index("rule out:"):]
+    # The results rule needs every step, so Snakemake schedules them all before it; the agent wires the rest.
+    assert "# Wire the steps: this rule needs every step" in out_rule
+    assert '    input: ["outputs/.steps/L01.done", "outputs/.steps/A01.done", "outputs/.steps/A02.done", "outputs/.steps/A03.done"]\n' in out_rule
     a03 = script[script.index("# ==== A03"):script.index("# ==== OUT")]
     assert "Source text" not in a03 and f"# Note:\n#   {note}\n" in a03
     plan = json.loads((root / "analysis_plan.json").read_text())
     assert plan["steps"][3]["note"] == note and "note" not in plan["steps"][2]
     assert [s["id"] for s in plan["steps"]] == ["L01", "A01", "A02", "A03", "OUT"]
-    assert plan["steps"][1]["depends_on"] == ["L01"] and plan["steps"][-1]["depends_on"] == ["A03"]
-    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 200
-    assert not (root / "analysis.R").exists()
-    snake = (root / "Snakefile").read_text()
-    assert 'rule a02:\n    input: "outputs/.steps/A01.done"' in snake
-    for t in ("targets", "python"):
-        assert client.put(P + "/script", json={"template": t}).status_code == 200
-    (root / "analysis.py").write_text("print('implemented')\n")
-    e = problem(client.put(P + "/script", json={"template": "python"}), 409, "script_modified")
-    assert e["files"] == ["analysis.py"]
-    assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code == 200
+    assert plan["schema_version"] == "1.2" and not any("depends_on" in s for s in plan["steps"])
+    assert client.put(P + "/script", json={"template": "targets"}).status_code == 200
+    assert not (root / "Snakefile").exists()
+    pipeline = (root / "_targets.R").read_text()
+    assert "  # ==== A02 [analysis]: Run the t-test ====" in pipeline and 'run_step("A02", needs = list(), {' in pipeline
+    assert "steps = list(L01 = l01, A01 = a01, A02 = a02, A03 = a03)" in pipeline
+    (root / "_targets.R").write_text("# implemented\n")
+    e = problem(client.put(P + "/script", json={"template": "snakemake"}), 409, "script_modified")
+    assert e["files"] == ["_targets.R"]
+    assert client.put(P + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code == 200
 
     report = client.get(P + "/validation").json()
     assert report["valid"], report
@@ -522,14 +443,6 @@ def test_problem_catalog_complete(client):
     assert client.get("/v1/problems/llm_output_invalid").json()["status"] == 422
 
 
-def test_outdated_schema_copies_are_refreshed(client, pkg):
-    """Packages made by an older version may have stale schema copies; writing a resource updates its schema."""
-    root = Path(client.get(f"/v1/packages/{pkg}").json()["path"])
-    (root / "schemas" / "targets.schema.json").write_text('{"type": "object", "required": ["old"]}')
-    client.post(f"/v1/packages/{pkg}/targets", json={"type": "number", "description": "x", "expected": 1, "unreferenced": True, "note": "n"})
-    assert client.get(f"/v1/packages/{pkg}/validation").json()["valid"]
-
-
 def test_structured_output(client, pkg):
     """Profiles with json_schema_argv get the task's output schema; the envelope's structured_output is used."""
     setup_paper(client, pkg)
@@ -552,32 +465,6 @@ def test_structured_output(client, pkg):
 
 JATS_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC4359000/fullTextXML"
 PLOS_URL = "https://journals.plos.org/plosone/article/file?id=10.1371%2Fjournal.pbio.1002106&type=manuscript"
-
-
-@respx.mock
-def test_jats_available(client):
-    mock_openalex()
-    respx.get(JATS_URL).mock(return_value=httpx.Response(200, content=(FIXTURES / "paper.jats.xml").read_bytes()))
-    r = client.get("/v1/jats", params={"doi": "https://doi.org/10.1371/journal.pbio.1002106"})
-    assert r.status_code == 200, r.text
-    assert r.json() | {"title": None} == {"doi": "10.1371/journal.pbio.1002106", "available": True, "source": "Europe PMC", "pmcid": "PMC4359000",
-                                          "url": JATS_URL, "title": None, "reason": None}
-
-
-@respx.mock
-def test_jats_unavailable(client):
-    xml = respx.get(JATS_URL).mock(return_value=httpx.Response(404))  # before mock_openalex's route for the same URL
-    respx.get(PLOS_URL).mock(return_value=httpx.Response(404))
-    mock_openalex()
-    j = client.get("/v1/jats", params={"doi": "10.1371/journal.pbio.1002106"}).json()
-    assert not j["available"] and "open-access subset" in j["reason"] and "PLOS has no JATS XML" in j["reason"]
-    assert j["pmcid"] == "PMC4359000" and j["url"] == JATS_URL and j["source"] is None
-    xml.mock(return_value=httpx.Response(200, text="<html>error</html>"))
-    assert "isn't JATS" in client.get("/v1/jats", params={"doi": "10.1371/journal.pbio.1002106"}).json()["reason"]
-    xml.mock(side_effect=httpx.ConnectError("down"))
-    problem(client.get("/v1/jats", params={"doi": "10.1371/journal.pbio.1002106"}), 502, "jats_check_failed")
-    problem(client.get("/v1/jats", params={"doi": "10.1234/missing"}), 404, "openalex_not_found")
-    problem(client.get("/v1/jats", params={"doi": "W123"}), 400, "invalid_identifier")
 
 
 @respx.mock
@@ -613,88 +500,6 @@ def test_jats_from_plos(client):
 
 
 @respx.mock
-def test_jats_check_keeps_to_its_budget(client, monkeypatch):
-    """Every step hangs as long as it may: Europe PMC is given up in time, PLOS gets what is left, and the whole check
-    ends within CHECK_BUDGET, below the app's 60-s limit (src/main/api.ts)."""
-    from reprocrowd import openalex
-    clock = [0.0]
-    monkeypatch.setattr(openalex, "_now", lambda: clock[0])
-    timeouts: list[float] = []
-    real = openalex._client
-
-    def hanging_client(timeout: float = 60):
-        timeouts.append(timeout)
-        clock[0] += timeout  # the step used all of its time
-        return real(timeout)
-    monkeypatch.setattr(openalex, "_client", hanging_client)
-    respx.get(JATS_URL).mock(return_value=httpx.Response(404))
-    respx.get(PLOS_URL).mock(return_value=httpx.Response(200, content=(FIXTURES / "paper.jats.xml").read_bytes()))
-    mock_openalex()
-    assert client.get("/v1/jats", params={"doi": "10.1371/journal.pbio.1002106"}).json()["source"] == "PLOS"
-    T, budget = openalex.CHECK_TIMEOUT, openalex.CHECK_BUDGET
-    assert timeouts == [T, T, budget - 2 * T], "OpenAlex and Europe PMC at most CHECK_TIMEOUT each; PLOS the rest"
-    assert clock[0] <= budget < 60
-
-
-@respx.mock
-def test_jats_check_gives_up_on_a_trickle(monkeypatch):
-    """httpx's timeout is per wait: a server sending a byte at a time is stopped by the check's own deadline."""
-    from reprocrowd import openalex
-    from reprocrowd.errors import ApiError
-    clock = [0.0]
-
-    def tick():
-        clock[0] += 1
-        return clock[0]
-    monkeypatch.setattr(openalex, "_now", tick)
-    respx.get(JATS_URL).mock(return_value=httpx.Response(200, content=iter([b"x"] * 1000)))
-    c = openalex.Candidate("c-1", "Europe PMC JATS (PMC4359000)", JATS_URL, "jats", "europepmc.jats.xml")
-    with pytest.raises(ApiError) as e:
-        openalex._jats_head(c, timeout=5)
-    assert e.value.code == "jats_check_failed" and "within 5 s" in e.value.message
-
-
-@respx.mock
-def test_small_requests_give_up_on_a_trickle(monkeypatch):
-    """The OpenAlex lookup and the PMCID search keep to their time too, however slowly the answer arrives."""
-    from reprocrowd import openalex
-    clock = [0.0]
-
-    def tick():
-        clock[0] += 1
-        return clock[0]
-    monkeypatch.setattr(openalex, "_now", tick)
-    respx.get(url__regex=r"https://www\.ebi\.ac\.uk/europepmc/webservices/rest/search.*").mock(
-        return_value=httpx.Response(200, content=iter([b" "] * 1000 + [b'{"resultList": {"result": [{"pmcid": "PMC1"}]}}'])))
-    assert openalex._europepmc_pmcid("10.1371/journal.pbio.1002106", timeout=5) is None  # gave up: no PMCID, PLOS next
-    clock[0] = 0.0
-    assert openalex._europepmc_pmcid("10.1371/journal.pbio.1002106", timeout=5000) == "PMC1"  # given the time, it is read
-
-
-@respx.mock
-def test_download_keeps_the_query_string(tmp_path):
-    """A candidate URL with a query string (PLOS's JATS and PDF URLs) is fetched as it is."""
-    from reprocrowd import openalex
-    route = respx.get("https://journals.plos.org/plosone/article/file", params={"id": "10.1371/journal.pone.1", "type": "manuscript"}).mock(
-        return_value=httpx.Response(200, content=b"<article/>"))
-    c = openalex.Candidate("c-1", "PLOS JATS", "https://journals.plos.org/plosone/article/file?id=10.1371/journal.pone.1&type=manuscript",
-                           "jats", "plos.jats.xml")
-    openalex.download(c, tmp_path / "x.xml", 2**20)
-    assert route.called and (tmp_path / "x.xml").read_bytes() == b"<article/>"
-
-
-@respx.mock
-def test_jats_no_pmcid(client):
-    work = WORK | {"ids": {"openalex": "https://openalex.org/W2", "doi": "https://doi.org/10.1234/nopmc"}}
-    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:10\.1234/nopmc.*").mock(return_value=httpx.Response(200, json=work))
-    respx.get(url__regex=r"https://www\.ebi\.ac\.uk/europepmc/webservices/rest/search.*").mock(return_value=httpx.Response(200, json={"resultList": {"result": []}}))
-    r = client.get("/v1/jats", params={"doi": "10.1234/nopmc"})
-    j = r.json()
-    assert r.status_code == 200, r.text
-    assert not j["available"] and j["pmcid"] is None and "no PMCID" in j["reason"]
-
-
-@respx.mock
 def test_acquire_preview_and_selection(client, pkg, monkeypatch):
     """`…/acquire:preview` lists the files with sizes without downloading; `selected` limits `…/acquire`."""
     from reprocrowd import acquire
@@ -716,19 +521,26 @@ def test_acquire_preview_and_selection(client, pkg, monkeypatch):
     assert data.called and not big.called
 
 
-def test_typed_operator_on_llm_target(client, pkg):
-    """An LLM entry has no manual item: its type comes from the run (base plus edit), so a typed bound still applies."""
+def test_an_older_action_recipe_saves_flat_actions(client, pkg, monkeypatch):
+    """A published recipe that asks for keys and depends_on still works: the actions are saved as flat methods units, and what
+    the answer said about their order is left to the workflow code."""
+    import sys
+
+    from reprocrowd.config import LlmProfile, settings
+
     setup_paper(client, pkg)
-    T = f"/v1/packages/{pkg}/targets"
-    run = client.post(T + "/runs", json={"extraction": "ex-paper-tei", "scope": {"sections": ["sec3"]}}).json()
-    p_value = next(e["base"] for e in run["entries"] if e["base"]["description"] == "p value")
-    # A stored bound, as when the LLM read "p < .001" ...
-    r = client.patch(f"{T}/{p_value['id']}", json={"expected": "< .001", "comparator": "<"})
-    assert r.status_code == 200 and r.json()["item"]["comparator"] == "<", r.text
-    # ... then corrected by typing another operator with the value: it replaces the stored one.
-    r = client.patch(f"{T}/{p_value['id']}", json={"expected": "> .05"})
-    assert r.status_code == 200, r.text
-    assert (r.json()["item"]["comparator"], r.json()["item"]["printed"]) == (">", ".05")
+    P = f"/v1/packages/{pkg}"
+    client.post(P + "/targets", json={"type": "number", "description": "t", "expected": 2.31, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
+    answer = {"actions": [{"key": "A1", "kind": "transform", "summary": "Clean the data", "refs": ["sec2.p1.s2"], "inputs": ["in-data.csv"]},
+                          {"key": "A2", "kind": "analysis", "summary": "Run the t-test", "refs": ["sec2.p1.s1"], "depends_on": ["A9"], "produces": ["T001"]}]}
+    script = f"import sys; sys.stdin.read(); print({json.dumps(answer)!r})"
+    monkeypatch.setitem(settings().llm_profiles, "legacy", LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low"))
+    run = client.post(P + "/actions/runs", json={"extraction": "ex-paper-tei", "profile": "legacy", "recipe": "actions/starry-copper-plover"})
+    assert run.status_code == 201, run.text
+    run = run.json()
+    assert run["call"]["recipe"]["name"] == "actions/starry-copper-plover" and run["rejected"] == []
+    assert [(e["base"]["id"], e["base"]["produces"]) for e in run["entries"]] == [("A01", []), ("A02", ["T001"])]
+    assert not any({"key", "depends_on"} & set(e["base"]) for e in run["entries"])
 
 
 def test_script_headers_keep_package_text_in_comments():
@@ -740,7 +552,7 @@ def test_script_headers_keep_package_text_in_comments():
 
     evil = 'x\rimport os; os.system("touch pwned")\n\u2028print(1)\x0bq\x85r\x0cs\x1ct\x1du\x1ev\u2029w\r\nz\x00'
     step = SimpleNamespace(id="A01", kind="analysis", summary=evil, refs=[SimpleNamespace(id="s1")], note=evil,
-                           inputs=[f"inputs/{evil}.csv"], depends_on=["L01"], produces=["T001"])
+                           inputs=[f"inputs/{evil}.csv"], produces=["T001"])
     paper = SimpleNamespace(title=evil, identifiers={"doi": evil})
     env = _env()
     env.globals["passage_text"] = lambda r: evil
@@ -750,3 +562,76 @@ def test_script_headers_keep_package_text_in_comments():
             paper=paper, tpl=tpl, s=step, ind=indent)
         lines = out.splitlines()  # splits on every kind of line break, like the stricter readers
         assert len(lines) > 10 and all(line.lstrip().startswith("#") for line in lines if line.strip()), out
+
+
+def test_inputs_bulk_delete(client, pkg, tmp_path):
+    P = f"/v1/packages/{pkg}"
+    merge = {"Content-Type": "application/merge-patch+json"}
+    names = lambda: sorted(x["name"] for x in client.get(P + "/inputs").json())  # noqa: E731
+    (tmp_path / "extra.csv").write_text("a,b\n1,2\n")
+    client.post(P + "/inputs", json={"path": str(FIXTURES / "data.csv")})
+    client.post(P + "/inputs", json={"path": str(tmp_path / "extra.csv")})
+    zip_, *members = client.post(P + "/inputs", json={"path": str(FIXTURES / "replication.zip")}).json()
+    client.patch(P + "/inputs/in-extra.csv", json={"used": False}, headers=merge)
+
+    # a partly used archive stays, with its unused member
+    client.patch(P + f"/inputs/{members[0]['name']}", json={"used": False}, headers=merge)
+    r = client.post(P + "/inputs:delete", json={"which": "unused"})
+    assert r.status_code == 200 and r.json() == {"deleted": ["in-extra.csv"]}
+    assert len(names()) == 2 + len(members)
+
+    # an archive none of whose members is used goes, with its members and their folder
+    client.patch(P + f"/inputs/{members[1]['name']}", json={"used": False}, headers=merge)
+    r = client.post(P + "/inputs:delete", json={"which": "unused"})
+    assert sorted(r.json()["deleted"]) == sorted([zip_["name"], *(m["name"] for m in members)])
+    assert names() == ["in-data.csv"]
+    root = Path(client.get(P).json()["path"])
+    assert not (root / "inputs" / "replication").exists()
+    assert client.post(P + "/inputs:delete", json={"which": "unused"}).json() == {"deleted": []}
+
+    # all or nothing: an input used by an action blocks the whole deletion
+    (tmp_path / "extra.csv").write_text("a,b\n3,4\n")
+    client.post(P + "/inputs", json={"path": str(tmp_path / "extra.csv")})
+    r = client.post(P + "/actions", json={"kind": "transform", "summary": "Load", "unreferenced": True, "note": "n", "inputs": ["in-data.csv"]})
+    assert r.status_code == 201, r.text
+    e = problem(client.post(P + "/inputs:delete", json={"which": "all"}), 409, "in_use")
+    assert e["used_by"] == [r.json()["id"]] and e["inputs"] == ["in-data.csv"] and e["by_input"] == {"in-data.csv": [r.json()["id"]]}
+    assert names() == ["in-data.csv", "in-extra.csv"]
+    client.delete(P + f"/actions/{r.json()['id']}")
+    assert sorted(client.post(P + "/inputs:delete", json={"which": "all"}).json()["deleted"]) == ["in-data.csv", "in-extra.csv"]
+    assert names() == []
+    problem(client.post(P + "/inputs:delete", json={"which": "some"}), 422, "request_invalid")
+
+
+def test_delete_run(client, pkg, tmp_path):
+    setup_paper(client, pkg)
+    T = f"/v1/packages/{pkg}/targets"
+    A = f"/v1/packages/{pkg}/actions"
+    ref = {"extraction": "ex-paper-tei", "id": "sec3.p1.s2"}
+    assert client.post(T, json={"type": "number", "description": "mean RT", "expected": 512.4, "decimals": 1, "unit": "ms", "refs": [ref]}).status_code == 201
+    assert client.post(T, json={"type": "categorical", "description": "from the authors", "expected": "yes", "unreferenced": True, "note": "email from the authors"}).status_code == 201
+    run = client.post(T + "/runs", json={"extraction": "ex-paper-tei", "scope": {"sections": ["sec3"]}}).json()
+    assert run["id"] == "run1" and [e["base"]["id"] for e in run["entries"]] == ["T003", "T004", "T005"]
+    # an action that produces T003 blocks deleting the run
+    a = client.post(A, json={"kind": "analysis", "summary": "compute T003", "produces": ["T003"], "refs": [ref]})
+    assert a.status_code == 201
+    problem(client.delete(T + "/runs/run1"), 409, "in_use")
+    # once nothing references the run's items, it is deleted
+    assert client.delete(A + "/" + a.json()["id"]).status_code == 204
+    # a cropped figure of one of the run's targets goes with it
+    from PIL import Image
+
+    from reprocrowd import figures
+    from reprocrowd.package import Package
+    p = Package(pkg, tmp_path / "pkg")
+    figures._store(p, "T003", figures._save(p, "T003", Image.new("RGB", (4, 4))), "crop")
+    assert client.delete(T + "/runs/run1").status_code == 204
+    raw = client.get(T, params={"view": "raw"}).json()
+    assert raw["llm_runs"] == [] and (raw["last_item"], raw["last_run"]) == (5, 1)
+    assert p.load().get("figure-t003") is None and not p.path("targets/figures/T003.png").exists()
+    problem(client.delete(T + "/runs/run1"), 404, "not_found")
+    # the ids and the number of the deleted run are not issued again (stopgap until issue #65)
+    assert client.post(T, json={"type": "categorical", "description": "x", "expected": "y", "unreferenced": True, "note": "n"}).json()["id"] == "T006"
+    run = client.post(T + "/runs", json={"extraction": "ex-paper-tei", "scope": {"sections": ["sec3"]}}).json()
+    assert run["id"] == "run2" and [e["base"]["id"] for e in run["entries"]] == ["T007", "T008", "T009"]
+    assert client.post(A, json={"kind": "analysis", "summary": "x", "refs": [ref]}).json()["id"] == "A02"

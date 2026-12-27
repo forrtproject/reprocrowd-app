@@ -53,14 +53,6 @@
           "title": "Inputs",
           "type": "array"
         },
-        "depends_on": {
-          "description": "ids of actions that must run first",
-          "items": {
-            "type": "string"
-          },
-          "title": "Depends On",
-          "type": "array"
-        },
         "produces": {
           "description": "ids of targets this action computes",
           "items": {
@@ -969,8 +961,8 @@
   "description": "actions.json",
   "properties": {
     "schema_version": {
-      "const": "1.3",
-      "default": "1.3",
+      "const": "1.4",
+      "default": "1.4",
       "title": "Schema Version",
       "type": "string"
     },

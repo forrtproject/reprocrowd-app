@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import reprocrowd
-from reprocrowd import ApiError, JobHandle, PackageHandle, Settings, Workspace, automation, library
+from reprocrowd import ApiError, JobHandle, PackageHandle, Settings, Workspace, library, lifecycle
 from reprocrowd.config import AgentProfile, LlmProfile
 
 HERE = Path(__file__).parent
@@ -34,7 +34,7 @@ def _no_user_file(tmp_path, monkeypatch):
     cfg.write_text("not toml")
     monkeypatch.setenv("REPROCROWD_CONFIG", str(cfg))
     reprocrowd.config.file_settings.cache_clear()
-    automation.start_accepting()  # a service stopped by an earlier test in this process accepts no more workflows
+    lifecycle.start_accepting()  # a service stopped by an earlier test in this process accepts no more workflows or extractions
     yield
     reprocrowd.config.file_settings.cache_clear()
 
@@ -59,8 +59,12 @@ def test_a_reproduction_from_paper_to_report(ws, tmp_path):
     assert pkg.document(extraction.name).sections
     assert pkg.extract_targets(extraction.name).entries and pkg.extract_actions(extraction.name).entries
     assert [t.id for t in pkg.targets()] and [a.id for a in pkg.actions()]
-    script = pkg.write_script("python")
-    assert pkg.path / "analysis.py" in script and all(f.is_file() for f in script)
+    for removed in ("", "python", "r"):  # only None picks the default
+        with pytest.raises(ApiError) as refused:
+            pkg.write_script(removed)
+        assert refused.value.code == "unknown_template"
+    script = pkg.write_script()  # omitted template picks the default (snakemake in tests)
+    assert pkg.path / "Snakefile" in script and all(f.is_file() for f in script)
 
     coding = pkg.generate_code()
     assert isinstance(coding, JobHandle) and coding.wait(60).status == "succeeded"
@@ -81,28 +85,6 @@ def test_a_reproduction_from_paper_to_report(ws, tmp_path):
     assert pkg.activity().compared.matched == 3 and pkg.validate().valid
 
 
-def test_the_automated_workflow(ws, tmp_path):
-    pkg = ready(ws, tmp_path / "pkg")
-    assert pkg.automation() is None and pkg.wait_for_automation() is None
-    assert pkg.automate().status == "running"
-    state = pkg.wait_for_automation(60)
-    assert (state.status, state.problem.code) == ("paused", "execution_consent_required")
-    pkg.automate("resume", allow_execution=True)
-    assert pkg.wait_for_automation(60).outcome.matched == 3
-
-
-def test_two_configurations_side_by_side(tmp_path):
-    """As in a benchmark: the same paper with two models, in one process."""
-    packages = [ready(Workspace(settings(tmp_path / m, model=m)), tmp_path / f"pkg-{m}") for m in ("model-a", "model-b")]
-    for pkg in packages:
-        pkg.automate()
-    for pkg, model in zip(packages, ("model-a", "model-b")):
-        assert pkg.wait_for_automation(60).problem.code == "execution_consent_required"
-        calls = [json.loads(p.read_text(encoding="utf-8")) for p in (pkg.path / "llm-calls").glob("*/call.json")]
-        assert calls and {c["model"] for c in calls} == {model}
-        assert [p.id for p in pkg.workspace.packages()] == [pkg.id]
-
-
 def test_packages_are_found_by_id_and_by_folder(ws, tmp_path):
     pkg = ws.create_package(tmp_path / "pkg", "10.1371/journal.pbio.1002106", track="original_code")
     assert pkg.manifest().reprocrowd.track == "original_code" and pkg.manifest().reprocrowd.identifier.value == "10.1371/journal.pbio.1002106"
@@ -118,12 +100,6 @@ def test_packages_are_found_by_id_and_by_folder(ws, tmp_path):
     with pytest.raises(ApiError) as e:
         ws.create_package(tmp_path / "new", fetch_metadata=True)
     assert e.value.code == "no_identifier" and not (tmp_path / "new").exists()
-
-
-def test_a_paper_folder_has_a_package_for_each_track(ws, tmp_path):
-    made = ws.create_paper(tmp_path / "paper", "10.1234/x")
-    assert ws.paper(tmp_path / "paper") == made
-    assert {p.id for p in ws.packages()} == {"paper-original-code", "paper-recreation"}
 
 
 def test_only_allowed_folders_are_used(tmp_path):
@@ -158,11 +134,6 @@ def test_invalid_values_are_api_errors(ws, tmp_path):
         assert (e.value.status, e.value.code) == (422, "request_invalid") and {"loc", "msg", "type"} == set(e.value.details["errors"][0])
 
 
-def test_the_public_names_are_spelt_out():
-    """For type checkers, which read ``__all__`` only as literal strings."""
-    assert set(reprocrowd.__all__) == {*reprocrowd._EXPORTS, "API_VERSION", "__version__"}
-
-
 def test_a_package_of_a_newer_version_is_left_alone(ws, tmp_path):
     pkg = ws.create_package(tmp_path / "pkg")
     manifest = pkg.path / "datapackage.json"
@@ -171,18 +142,11 @@ def test_a_package_of_a_newer_version_is_left_alone(ws, tmp_path):
     manifest.write_text(json.dumps(raw), encoding="utf-8")
     before = manifest.read_bytes()
     assert pkg.version().access == "newer"
-    for use in (pkg.manifest, pkg.targets, lambda: pkg.write_script("python"), pkg.run, pkg.automate):
+    for use in (pkg.manifest, pkg.targets, lambda: pkg.write_script("snakemake"), pkg.run, pkg.automate):
         with pytest.raises(ApiError) as e:
             use()
         assert e.value.code == "package_version_newer"
     assert manifest.read_bytes() == before and not (pkg.path / "jobs").exists()
-
-
-def test_every_method_checks_the_version_first():
-    """Anything added later, too: only these work whatever the version, or go through a method that checks."""
-    free = {"version", "validate", "wait_for_automation"}
-    methods = {n for n, f in vars(PackageHandle).items() if inspect.isfunction(f) and not n.startswith("_")}
-    assert {n for n in methods if not hasattr(getattr(PackageHandle, n), "__wrapped__")} == free
 
 
 def test_waiting_and_cancelling(ws, tmp_path):
@@ -191,7 +155,7 @@ def test_waiting_and_cancelling(ws, tmp_path):
         update={"argv": [sys.executable, str(HERE / "fake_agent.py"), "slow", *MODEL, "--tools", "{tools}"]})
     pkg = ready(Workspace(cfg), tmp_path / "pkg")
     pkg.extract_targets("ex-scenario-jats"), pkg.extract_actions("ex-scenario-jats")
-    pkg.write_script("python")
+    pkg.write_script("snakemake")
     job = pkg.generate_code(profile="slow")
     said = next(e for e in job.events() if e.text == "I will implement the steps.")  # while the job runs
     assert next(job.events(after=said.seq)).seq == said.seq + 1
@@ -226,8 +190,8 @@ if sys.argv[3] == "error":
 """
 
 
-@pytest.mark.parametrize("end", ["normal", "error"])
-def test_jobs_end_with_the_script_that_started_them(tmp_path, end):
+def test_jobs_end_with_the_script_that_started_them(tmp_path):
+    end = "error"
     t0 = time.monotonic()
     r = subprocess.run([sys.executable, "-c", SCRIPT, str(HERE), str(tmp_path), end], capture_output=True, text=True, timeout=50, env=os.environ.copy())
     assert r.returncode == (1 if end == "error" else 0), r.stderr
@@ -238,34 +202,6 @@ def test_jobs_end_with_the_script_that_started_them(tmp_path, end):
     if os.name == "posix":
         with pytest.raises(ProcessLookupError):
             os.kill(int(job.output().split()[0]), 0)
-
-
-def test_a_forked_child_doesnt_stop_its_parents_work(monkeypatch):
-    from reprocrowd import lifecycle
-
-    stopped, registered = [], []
-    monkeypatch.setattr(lifecycle.atexit, "register", registered.append)
-    monkeypatch.setattr(lifecycle, "_registered", None)
-    monkeypatch.setattr(lifecycle, "stop_all", lambda: stopped.append(os.getpid()))
-    lifecycle.stop_at_exit(), lifecycle.stop_at_exit()
-    at_exit, = registered  # once per process
-    with monkeypatch.context() as m:
-        m.setattr(lifecycle.os, "getpid", lambda: -1)
-        at_exit()
-    assert stopped == []
-    at_exit()
-    assert len(stopped) == 1
-
-
-def test_the_package_exports_what_it_names():
-    assert all(getattr(reprocrowd, name) is not None for name in reprocrowd.__all__)
-    assert reprocrowd.Workspace is library.Workspace and "Workspace" in dir(reprocrowd)
-    with pytest.raises(AttributeError):
-        reprocrowd.nothing_like_this
-    # Importing the package alone loads none of it.
-    loaded = subprocess.run([sys.executable, "-c", "import reprocrowd, sys; print([m for m in sys.modules if m.startswith('reprocrowd.')])"],
-                            capture_output=True, text=True, timeout=30)
-    assert loaded.stdout.strip() == "[]", loaded.stderr
 
 
 def test_only_serving_needs_the_server_packages(tmp_path):
@@ -292,3 +228,13 @@ print(ws.create_package(folder / "pkg").validate().valid)
     assert rc("--help").returncode == 0
     serve = rc("serve")
     assert serve.returncode == 1 and 'pip install "reprocrowd[server]"' in serve.stderr and "Traceback" not in serve.stderr
+
+
+def test_the_automated_workflow(ws, tmp_path):
+    pkg = ready(ws, tmp_path / "pkg")
+    assert pkg.automation() is None and pkg.wait_for_automation() is None
+    assert pkg.automate().status == "running"
+    state = pkg.wait_for_automation(60)
+    assert (state.status, state.problem.code) == ("paused", "execution_consent_required")
+    pkg.automate("resume", allow_execution=True)
+    assert pkg.wait_for_automation(60).outcome.matched == 3

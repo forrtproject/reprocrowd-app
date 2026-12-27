@@ -110,6 +110,7 @@ export interface PackageVersion {
 
 export interface PackageActivity {
   created_at: string;
+  last_activity_at?: string;
   last_run: { status: JobStatus; at: string } | null;
   /** Some job records couldn't be read: a later run may be missing from last_run. */
   runs_unreadable?: boolean;
@@ -118,6 +119,8 @@ export interface PackageActivity {
   verdict_headline: string | null;
   report_at: string | null;
   deposit: { status: "draft" | "published"; sandbox: boolean } | null;
+  automation_status?: AutomationState["status"] | null;
+  provenance_mode?: ProvenanceMode | null;
 }
 
 export interface Ref { extraction: string; id: string }
@@ -153,12 +156,12 @@ export interface TargetBundle {
   /** The LLM run that created it, which may have been deleted since; null: made by hand. */
   run?: string | null;
 }
+/** One methods unit of the analysis. Actions are a flat list: which step uses which is the workflow code's. */
 export interface Action extends Referenced {
   id: string;
   kind: "transform" | "analysis";
   summary: string;
   inputs: string[];
-  depends_on: string[];
   produces: string[];
 }
 export type Item = Target | Action;
@@ -228,6 +231,13 @@ export interface Shown {
   chunk?: { number: number; of: number };
   selection?: { call: string | null; left_out: { id: string; title: string; reason: string }[]; note: string | null };
 }
+export interface VerbatimFinding {
+  item: string;
+  field: string;
+  location: string;
+  normalized_span: [number, number];
+}
+
 export interface LlmRun<T> {
   id: string;
   disabled?: boolean;
@@ -338,15 +348,12 @@ export interface OriginalCodeAssistJobCreate {
 }
 export interface OriginalCodeAssistResult {
   type: "original_code_assist";
-  commit_before: string | null;
-  commit_after: string | null;
   changed_files: string[];
   ports_created: string[];
   repairs_proposed: string[];
   rejected: string[];
   violations: string[];
   allow_install: boolean;
-  git_note: string | null;
 }
 export interface Job {
   id: string;
@@ -366,8 +373,8 @@ export interface Job {
   /** Advisory model decision when the record was made; absent in older records. */
   vetting?: ModelVetting | null;
   result?:
-    | { type: "codegen"; commit_before?: string | null; commit_after?: string | null; changed_files: string[]; todo: TodoStatus; revision_refusal?: string | null; revision_warning?: string | null; git_note?: string | null }
-    | { type: "run"; entrypoints?: { id: string; artifacts: Record<string, string> }[]; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; commit_after?: string | null; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
+    | { type: "codegen"; changed_files: string[] | null; todo: TodoStatus; revision_refusal?: string | null; revision_warning?: string | null; violations?: string[] }
+    | { type: "run"; entrypoints?: { id: string; artifacts: Record<string, string> }[]; command: string; log: string; results_file: boolean; output_errors: string[]; output_warnings: string[]; runs?: number; determinism?: DeterminismCheck | null; claim_determinism?: DeterminismCheck | null; isolation?: RunIsolation | null; failure_hints?: FailureHint[] }
     | InstallDepsResult
     | OriginalCodeAssistResult
     | null;
@@ -606,6 +613,7 @@ export interface AssessmentCitations {
   code_evidence: { path: string; cell?: number | null; line_start: number; line_end: number; verbatim: boolean }[];
 }
 export interface DescriptiveSummary {
+  policy: string;
   basis: { code_quotes: CodeQuotesPolicy };
   provenance: { profile: string; model: string; model_used?: string | null; sub_call_ids?: string[]; vetting?: ModelVetting | null; generated_at: string };
   coverage: { dropped: string[]; dropped_questions: number; omitted_citations: number; repaired_citations: number;
@@ -618,6 +626,8 @@ export interface DescriptiveSummary {
   reported_analyses: (AssessmentCitations & {
     id: string; shared_difference_ids: number[]; title: string; evidence_unverified: boolean; status: DescriptiveRowStatus; summary: string;
     dimensions: (AssessmentCitations & { dimension: string; status: string; note?: string; paper_says: string; code_does: string })[];
+    /** Findings that restate a shared difference (absent before schema 1.7). */
+    shared_dimensions?: (AssessmentCitations & { dimension: string; shared_difference_id: number; note?: string | null; paper_says: string; code_does: string })[];
   })[];
   data_corrections: (AssessmentCitations & { description: string; question: string; paper_disclosure: string })[];
   code_only: (AssessmentCitations & { id: string; title: string; description: string })[];
@@ -995,11 +1005,13 @@ export interface GithubPilot {
 }
 
 // The automated workflow (GET/POST/DELETE …/automation; backend/src/reprocrowd/automation.py).
-export type AutomationMode = "full" | "review_targets";
+export type AutomationMode = "full" | "review_targets" | "extraction";
+export type AutomationStage = "prerequisites" | "passages" | "targets" | "same_results" | "main_claims" | "snapshot" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "figures" | "done";
 export type AutomationStatus = "running" | "paused" | "completed" | "failed" | "cancelled" | "interrupted";
 export type AutomationPlace = "inputs" | "targets" | "actions" | "script" | "codegen" | "original_code" | "run" | "report" | "settings";
 export interface AutomationProblem { code: string; detail: string; data: Record<string, unknown>; place: AutomationPlace | null; hint: string | null }
 export interface AutomationOutcome {
+  extraction_snapshot: number | null; extraction_sha256: string | null; target_count: number | null;
   report: string | null; run_job: string | null; run_status: string | null; matched: number | null; reproduced: string | null;
   judged_by: Judgement | null; headline: string | null;
   package_status: string | null; claim_counts: Record<string, number> | null; figures_pending: string[];
@@ -1009,6 +1021,7 @@ export interface AutomationOptions {
   max_revisions?: number;
   extraction?: string | null;
   template?: string | null;
+  actions_recipe?: string | null;
   targets_recipe?: string | null;
   select_passages?: boolean;
   link_same_results?: boolean;
@@ -1021,12 +1034,12 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "10";
+  schema_version: "12";
   revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;
-  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "figures" | "done";
+  stage: AutomationStage;
   track: PackageTrack | null;
   options: AutomationOptions;
   job: string | null;
@@ -1045,9 +1058,104 @@ export interface AutomationRequest extends AutomationOptions {
   allow_execution?: boolean;
 }
 
+export interface ExtractionStatus {
+  package_id: string;
+  path: string;
+  status: "not_started" | "running" | "completed" | "failed" | "paused" | "cancelled" | "interrupted";
+  stage?: string | null;
+  detail: string;
+  target_count: number;
+  bundle_count: number;
+  same_result_groups: number;
+  main_claims_count: number;
+  latest_snapshot?: number | null;
+  latest_snapshot_sha256?: string | null;
+  has_unsnapshotted_changes: boolean;
+}
+export interface ExtractionSnapshot {
+  schema_version: "1.0";
+  number: number;
+  taken_at: string;
+  sha256: string;
+  source_package: string;
+  has_person_edits: boolean;
+  documents: { name: string; sha256: string; method: "parse" | "reconcile"; fulltexts: string[]; document: Document }[];
+  targets: Target[];
+  bundles: TargetBundle[];
+  llm_runs: LlmRun<Target>[];
+  manual: Target[];
+  origins: unknown[];
+  calls: ExtractionCallSummary[];
+  same_results?: Record<string, unknown> | null;
+  main_claims?: Record<string, unknown> | null;
+  passages_selection?: Record<string, unknown> | null;
+  last_item: number;
+  last_run: number;
+  last_bundle: number;
+}
+export interface ExtractionSnapshotSummary {
+  number: number;
+  taken_at: string;
+  sha256: string;
+  source_package: string;
+  has_person_edits: boolean;
+  target_count: number;
+  bundle_count: number;
+  document_hashes: Record<string, string>;
+  has_same_results: boolean;
+  has_main_claims: boolean;
+}
+export interface ExtractionSnapshotRef {
+  schema_version: "1.0";
+  source_package: string;
+  snapshot_number: number;
+  snapshot_sha256: string;
+  taken_at: string;
+  applied_at: string;
+  document_hashes: Record<string, string>;
+  has_person_edits: boolean;
+}
+export interface UpstreamSnapshotStatus {
+  applied: ExtractionSnapshotRef | null;
+  paper_extraction_package: string | null;
+  latest_snapshot: ExtractionSnapshotSummary | null;
+  newer_available: boolean;
+}
+export interface ExtractionArchiveInfo {
+  path: string;
+  bytes: number;
+  sha256: string;
+  manifest_sha256: string;
+  created_at: string;
+  files: number;
+  target_count: number;
+  target_set_sha256: string;
+  has_analysis_plan: boolean;
+  plan_step_count: number;
+  paper_access: "open" | "closed";
+  pdf_status: "annotated" | "no_licensed_pdf" | "pdf_unavailable";
+  annotated_passages: number;
+}
+export interface SourceText { extraction: string; sha256: string; cited: boolean }
+export interface ExtractionCallSummary { run: string; call: string; recipe: string | null; model: string; shown?: Record<string, unknown> | null }
+export interface PaperExtraction {
+  sha256: string;
+  texts: SourceText[];
+  targets: Target[];
+  bundles: TargetBundle[];
+  origins: unknown[];
+  calls: ExtractionCallSummary[];
+  same_results: SameResults;
+  main_claims: MainClaims;
+}
+export interface ExtractionRun { result: PaperExtraction; warnings: string[] }
+
 export type Check = "computational" | "descriptive" | "recreation";
 export interface NewPaper { folder: string; path?: string; doi?: string; startsOver?: string }
 export interface Paper {
+  fresh_tracks?: PackageTrack[];
+  extraction_folder?: string | null;
+  extraction?: ExtractionStatus | null;
   title?: string | null;
   folders: Partial<Record<PackageTrack, string>>;
   scripts: number;
@@ -1065,4 +1173,75 @@ export interface Paper {
     evidence?: string | null;
     attempts?: string | null;
   }>;
+}
+
+export type ProvenanceMode = "pure_ai" | "edited_ai" | "custom";
+export type ProvenanceComponent = "inputs" | "extraction" | "code" | "run" | "report";
+export type EditReason = "changed_by_person" | "rerun_by_person" | "inputs_changed" | "changed_outside_app" | "copied_edits" | "review_requested";
+export type Sha256Digest = `sha256:${string}`;
+
+export interface ComponentProvenance {
+  component: ProvenanceComponent;
+  status: ProvenanceMode | "not_run";
+  edited_at: string | null;
+  reasons: EditReason[];
+  changed_files: string[];
+  event_ids: string[];
+}
+
+export interface PureAiBaseline {
+  id: string;
+  captured_at: string;
+  automation_id: string | null;
+  event_seq: number;
+  files: { path: string; sha256: Sha256Digest; blob: Sha256Digest; component: ProvenanceComponent }[];
+  input_hashes: Record<string, Sha256Digest>;
+}
+
+export interface PackageProvenance {
+  schema_version: "1.0";
+  mode: ProvenanceMode;
+  started_at: string | null;
+  baseline: PureAiBaseline | null;
+  edited_at: string | null;
+  reasons: EditReason[];
+  components: Record<ProvenanceComponent, ComponentProvenance>;
+  can_restore_baseline: boolean;
+  restore_blockers: string[];
+}
+
+export interface HistoryEvent {
+  schema_version: "1.0";
+  seq: number;
+  id: string;
+  at: string;
+  actor: "person" | "model" | "agent" | "automation" | "app" | "external";
+  action: string;
+  component: ProvenanceComponent | "package" | "assessment" | "publication";
+  job_id: string | null;
+  llm_call_id: string | null;
+  automation_id: string | null;
+  files: {
+    path: string;
+    before_sha256: Sha256Digest | null;
+    after_sha256: Sha256Digest | null;
+    before_blob: Sha256Digest | null;
+    after_blob: Sha256Digest | null;
+  }[];
+  detail: string | null;
+}
+
+export interface HistoryList { events: HistoryEvent[]; total: number }
+
+export interface BaselineDiff {
+  baseline_id: string;
+  captured_at: string;
+  added: string[];
+  modified: string[];
+  deleted: string[];
+  input_mismatches: string[];
+  by_component: Partial<Record<ProvenanceComponent, string[]>>;
+  events_since_baseline: HistoryEvent[];
+  can_restore_baseline: boolean;
+  restore_blockers: string[];
 }

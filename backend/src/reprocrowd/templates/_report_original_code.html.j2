@@ -136,6 +136,7 @@ part "summary" (the computational-reproducibility section: the verdict) and part
 </section>
 
 <section id="evidence" class="appendix"><h2>{{ rm.num(ns) }}Execution evidence</h2>
+{{ rm.workflow_provenance(edits) }}
 <dl class="facts">
 <dt>Changed since the run</dt><dd>{% if evidence.stale is none %}Not known ({{ evidence.stale_reason }}){% elif evidence.stale or evidence.added_since_run %}{{ (evidence.stale + evidence.added_since_run)|join(", ") }}{% else %}Nothing{% endif %}</dd>
 <dt>Evidence</dt><dd><a href="evidence/execution.json">Machine-readable evidence</a> · <a href="verdict.json">Machine-readable verdict</a><div class="sub">Run logs stay on the computer that ran the code, because they can quote the authors' source and data{% if evidence.log_sha256 %}; the log's hash is <span class="hash" title="{{ evidence.log_sha256 }}">{{ evidence.log_sha256|shorthash }}…</span>{% endif %}. Process evidence does not independently verify the scientific method.</div></dd>

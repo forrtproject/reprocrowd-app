@@ -1,0 +1,30 @@
+
+
+RC-LIB	/tmp/pr3-geers/pkg/.reprocrowd/libs/r
+trying URL 'https://cloud.r-project.org/src/contrib/effectsize_1.0.3.tar.gz'
+Content type 'application/x-gzip' length 396638 bytes (387 KB)
+==================================================
+downloaded 387 KB
+
+* installing *source* package ‘effectsize’ ...
+** this is package ‘effectsize’ version ‘1.0.3’
+** package ‘effectsize’ successfully unpacked and MD5 sums checked
+** using staged installation
+** R
+** data
+** inst
+** byte-compile and prepare package for lazy loading
+** help
+*** installing help indices
+*** copying figures
+** building package indices
+** installing vignettes
+** testing if installed package can be loaded from temporary location
+** testing if installed package can be loaded from final location
+** testing if installed package keeps a record of temporary installation path
+* DONE (effectsize)
+
+The downloaded source packages are in
+	‘/tmp/Rtmp2OZOXk/downloaded_packages’
+
+RC-VERSION	effectsize	1.0.3	/tmp/pr3-geers/pkg/.reprocrowd/libs/r

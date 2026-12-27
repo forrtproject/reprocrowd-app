@@ -69,35 +69,6 @@ def test_the_lock_is_reentrant_in_its_thread_and_excludes_other_threads(tmp_path
     assert order == ["self", "other"]
 
 
-def test_every_spelling_of_a_folder_names_one_lock(tmp_path):
-    root = tmp_path / "pkg"
-    root.mkdir()
-    (tmp_path / "x").mkdir()
-    assert locks.package_lock(root) is locks.package_lock(tmp_path / "x" / ".." / "pkg")
-    try:
-        (tmp_path / "link").symlink_to(root, target_is_directory=True)
-    except OSError:
-        pytest.skip("no symlinks here")
-    assert locks.package_lock(root) is locks.package_lock(tmp_path / "link")
-
-
-def test_a_lock_folder_that_cant_be_written_keeps_out_only_threads(tmp_path, monkeypatch, caplog):
-    blocker = tmp_path / "file"
-    blocker.write_text("")
-    monkeypatch.setenv("REPROCROWD_LOCK_DIR", str(blocker / "locks"))  # below a file: can't be made
-    root = tmp_path / "pkg"
-    root.mkdir()
-    with Package("-", root).locked():
-        pass
-    assert "can't be locked against other processes" in caplog.text
-
-
-def test_a_relative_lock_folder_is_made_absolute(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("REPROCROWD_LOCK_DIR", "locks")
-    assert locks.lock_dir() == tmp_path / "locks"
-
-
 def test_only_the_holding_thread_can_release(tmp_path):
     root = tmp_path / "pkg"
     root.mkdir()

@@ -50,13 +50,14 @@ interface Running {
   kind: BackendStatus["kind"];
   ready: Promise<void>;
   exited?: number | null;
+  ending?: Promise<void>;
 }
 
 let running: Running | undefined;
 let lastFailure: { at: number; message: string } | undefined;
 let starting: Promise<Running> | undefined;
-// The process start() spawned and is waiting on, before it answers; stop() ends it too (quitting during startup).
-let launching: Running | undefined;
+// Every backend process that hasn't exited yet: the running one, one still starting, and any that is being stopped.
+const live = new Set<Running>();
 // Bumped by stop(): a start() begun before it gives up, and doesn't spawn or keep polling.
 let generation = 0;
 const log: string[] = [];
@@ -325,7 +326,7 @@ async function start(): Promise<Running> {
   }
   const base = `http://${host}:${port}`;
   const me: Running = { proc, base, token, argv, kind, ready: Promise.resolve() };
-  launching = me;
+  if (proc.pid) live.add(me);
   drain(proc.stdout);
   drain(proc.stderr);
   const spawnError = new Promise<Error>((resolve) => proc.on("error", resolve));
@@ -337,17 +338,14 @@ async function start(): Promise<Running> {
     }
     remember(`(exited with ${code !== null ? `code ${code}` : `signal ${signal}`})`);
     if (running === me) running = undefined;
-    if (launching === me) launching = undefined;
+    live.delete(me);
   });
   let failed: Error | undefined;
   spawnError.then((e) => (failed = e));
   const deadline = Date.now() + READY_TIMEOUT;
   while (Date.now() < deadline) {
     if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
-    if (failed) {
-      if (launching === me) launching = undefined;
-      throw new Error(`Couldn't run “${argv[0]}”: ${failed.message}`);
-    }
+    if (failed) throw new Error(`Couldn't run “${argv[0]}”: ${failed.message}`);
     if (me.exited !== undefined) throw new Error(`The backend stopped right away (exit code ${me.exited}).\n\n${logTail(20)}`);
     const answer = await health(base, token);
     if (answer) {
@@ -355,23 +353,21 @@ async function start(): Promise<Running> {
       if (cancelled()) throw new Cancelled("The backend was stopped while it was starting.");
       const mismatch = apiMismatch(answer, kind === "custom");
       if (mismatch) {
-        if (launching === me) launching = undefined;
-        proc.kill("SIGTERM");
+        void end(me);
         throw new Error(mismatch);
       }
-      launching = undefined;
       running = me;
       return me;
     }
     await sleep(400);
   }
-  if (launching === me) launching = undefined;
-  proc.kill("SIGTERM");
+  void end(me);
   throw new Error(`The backend didn't answer within ${READY_TIMEOUT / 1000} s, so it was stopped.\n\n${logTail(20)}`);
 }
 
 /** The running backend, started if needed. Concurrent callers share one start; a failed start is not retried for a while. */
 export async function ensure(): Promise<{ base: string; token: string }> {
+  if (closing) throw new StartError("ReproCrowd is quitting.");
   if (running && running.exited === undefined) return running;
   if (starting) return starting;
   if (lastFailure && Date.now() - lastFailure.at < RETRY_AFTER) throw new StartError(lastFailure.message);
@@ -409,20 +405,34 @@ export function status(): BackendStatus {
   };
 }
 
-/** Stop the backend: SIGTERM lets it end running jobs (they're recorded as interrupted); SIGKILL after 10 s.
- * A backend that is still starting is stopped too, and its start() gives up. */
+/** End a backend process and wait until it is gone: SIGTERM lets it end running jobs (they're recorded as interrupted);
+ * SIGKILL after 10 s. */
+function end(r: Running): Promise<void> {
+  if (r.exited !== undefined) return Promise.resolve();
+  return (r.ending ??= new Promise<void>((resolve) => {
+    const timer = setTimeout(() => r.proc.kill("SIGKILL"), 10_000);
+    r.proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    r.proc.kill("SIGTERM");
+  }));
+}
+
+/** Stop the backend, and wait for any that is already being stopped (a restart). One that is still starting is stopped
+ * too, and its start() gives up. */
 export async function stop(): Promise<void> {
   generation++;
   starting = undefined;
-  const r = running ?? launching;
   running = undefined;
-  launching = undefined;
-  if (!r || r.exited !== undefined || r.proc.pid === undefined) return;
-  const done = new Promise<void>((resolve) => r.proc.once("exit", () => resolve()));
-  r.proc.kill("SIGTERM");
-  const timer = setTimeout(() => r.proc.kill("SIGKILL"), 10_000);
-  await done;
-  clearTimeout(timer);
+  await Promise.all([...live].map(end));
+}
+
+let closing = false;
+/** Stop the backend for good, as the app quits: a window still open meanwhile can't start another, which would outlive the app. */
+export function shutdown(): Promise<void> {
+  closing = true;
+  return stop();
 }
 
 export async function restart() {

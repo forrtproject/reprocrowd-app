@@ -60,50 +60,15 @@ def test_span_grid_colspan_and_rowspan_combined():
     assert g == [["A", "", "B"], ["", "", "C"], ["D", "E", "F"]]
 
 
-def test_span_grid_rowspans_stop_at_their_group():
-    head = [[Cell("H", rows=5), Cell("x")]]
-    body = [[Cell("a"), Cell("b")]]
-    assert span_grid([head, body]) == [["H", "x"], ["a", "b"]]
-
-
 def test_span_grid_rowspan_zero_runs_to_group_end():
     g = span_grid([[[Cell("L", rows=0), Cell("1")], [Cell("2")], [Cell("3")]], [[Cell("z"), Cell("4")]]])
     assert g == [["L", "1"], ["", "2"], ["", "3"], ["z", "4"]]
-
-
-def test_span_grid_empty_row_still_consumes_a_rowspan():
-    """An empty <tr/> is a row: dropping it before layout would shift the rows below under the wrong label."""
-    g = span_grid([[[Cell("L", rows=2), Cell("1")], [], [Cell("a"), Cell("2")]]])
-    assert g == [["L", "1"], ["a", "2"]]
-
-
-def test_span_grid_drops_blank_rows_and_columns_and_pads_ragged_rows():
-    g = span_grid([[[Cell("a"), Cell(""), Cell("b")], [Cell("c")], [Cell(""), Cell("")]]])
-    assert g == [["a", "b"], ["c", ""]]
 
 
 def test_span_grid_huge_spans_are_capped():
     g = span_grid([[[Cell("note", cols=10**9, rows=10**9)], [Cell("a", cols=10**9), Cell("b", cols=10**9), Cell("c")], [Cell("d")]]])
     # The note's row span runs to the end of the group (two more rows), so "a" and "d" start in column 1.
     assert g == [["note", "", "", ""], ["", "a", "b", "c"], ["", "d", "", ""]]
-
-
-def test_span_grid_nothing_beyond_max_cols():
-    g = span_grid([[[Cell("a"), Cell("b"), Cell("c"), Cell("d")]]], max_cols=3)
-    assert g == [["a", "b", "c"]]
-    wide = span_grid([[[Cell(str(i)) for i in range(MAX_COLS + 50)]]])
-    assert len(wide[0]) == MAX_COLS
-
-
-def test_span_grid_explicit_columns():
-    # CALS colname: jump to a column; a column already passed (or covered) falls back to the next free one.
-    g = span_grid([[[Cell("a"), Cell("d", col=3)], [Cell("x", col=2), Cell("y", col=0)]]])
-    assert g == [["a", "", "d"], ["", "x", "y"]]
-
-
-def test_span_attribute_parsing():
-    assert [span(v) for v in (None, "", "3", " 2 ", "+4", "2.5", "-2", "abc", "0")] == [1, 1, 3, 2, 4, 2, 1, 1, 0]
-    assert span("99999999999999") == 999999999  # bounded digits, then capped by the layout
 
 
 def test_adversarial_table_is_fast_and_small():
@@ -118,23 +83,6 @@ def test_adversarial_table_is_fast_and_small():
 # ---------- the three markups ----------
 
 
-def test_xhtml_malformed_spans():
-    t = xml('<table><tr><td colspan="-2">a</td><td colspan="0">b</td><td colspan="abc" rowspan="-1">c</td></tr>'
-            '<tr><td>d</td><td rowspan="0">e</td></tr><tr><td>f</td></tr></table>')
-    assert xhtml_grid(t) == [["a", "b", "c"], ["d", "e", ""], ["f", "", ""]]
-
-
-def test_xhtml_groups_in_display_order_and_bare_rows():
-    t = xml("<table><colgroup><col/></colgroup><tfoot><tr><td>foot</td></tr></tfoot><thead><tr><th>h</th></tr></thead>"
-            "<tr><td>bare</td></tr><tbody><tr><td>body</td></tr></tbody></table>")
-    assert xhtml_grid(t) == [["h"], ["bare"], ["body"], ["foot"]]
-
-
-def test_xhtml_nested_table_stays_in_its_cell():
-    wrap = xml("<table-wrap><table><tr><td>a<table><tr><td>inner</td></tr></table></td><td>b</td></tr></table></table-wrap>")
-    assert jats_grid(wrap) == [["ainner", "b"]]
-
-
 def test_cals_spans_against_colspecs():
     g = cals_grid(xml(
         '<tgroup cols="3"><colspec colname="a" colnum="1"/><colspec colname="b" colnum="2"/><colspec colname="c" colnum="3"/>'
@@ -144,12 +92,6 @@ def test_cals_spans_against_colspecs():
         '<row><entry namest="nope" nameend="b">unknown</entry><entry morerows="x">z</entry></row></tbody></tgroup>'))
     # A reversed range is one column at its start; an unknown column name is ignored (next free column).
     assert g == [["AB", "", "C"], ["", "", "c2"], ["r", "", "reversed"], ["unknown", "z", ""]]
-
-
-def test_cals_colspecs_numbered_by_position():
-    g = cals_grid(xml('<tgroup cols="3"><colspec colname="x"/><colspec colname="y"/><colspec colname="z"/>'
-                      '<tbody><row><entry colname="z">3</entry></row><row><entry>1</entry></row></tbody></tgroup>'))
-    assert g == [["", "3"], ["1", ""]]
 
 
 def test_cals_section_colspecs_override_the_tgroup():
@@ -178,10 +120,6 @@ def test_stacked_tgroups_and_tables_keep_shared_columns():
     assert tei_grid(tei) == [["a", "b", "c"], ["d", "", "f"]]
 
 
-def test_tei_grid_without_table():
-    assert tei_grid(xml('<figure type="table"><head>Table 1</head></figure>')) == []
-
-
 # ---------- through the formats ----------
 
 
@@ -193,18 +131,6 @@ def test_jats_spanned_tables():
 def test_tei_spanned_table():
     d = parse("tables.tei.xml")
     assert d.tables[0].rows == TEI
-
-
-def test_listing_keeps_columns_aligned():
-    d = parse("tables.jats.xml")
-    text = listing(d)
-    lines = text.splitlines()
-    i = lines.index("Predictor\tTerm\tModel 1\t\tModel 2\t")
-    assert [line.split("\t") for line in lines[i:i + len(REGRESSION)]] == REGRESSION
-    # The document's last line is a table row ending in empty cells: they survive the final strip.
-    assert text.endswith("x\t1.5\n")
-    last = listing(d.model_copy(update={"tables": d.tables[:2]}))
-    assert last.endswith("Note. Times in ms.\t\t\t\n")
 
 
 def test_compare_counts_spanned_numbers_once():

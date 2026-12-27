@@ -221,6 +221,7 @@ export function status(): InstallStatus {
 
 function run(argv: string[], env: Record<string, string> = {}): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (state.cancelled) throw new Error("Cancelled."); // between two steps, when there was no process to end
     const proc = spawn(argv[0], argv.slice(1), { env: { ...process.env, PATH: searchPath(), ...env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     child = proc;
     const tail: string[] = [];
@@ -248,6 +249,7 @@ function run(argv: string[], env: Record<string, string> = {}): Promise<void> {
 /** Install Docling and its models; resolves when done (status() reports progress meanwhile). One at a time. */
 export async function install(): Promise<void> {
   if (state.running) return;
+  if (closing) throw new Error("ReproCrowd is quitting.");
   const how = installer();
   if (!how) throw new Error("One-click Docling installation isn't available on this build (unsupported platform or no bundled Python). Install Docling manually with `uv tool install docling`.");
   state = { running: true, stepNo: 1, line: null, since: Date.now(), stepSince: Date.now(), error: null, cancelled: false };
@@ -275,9 +277,25 @@ export async function install(): Promise<void> {
   }
 }
 
-/** Stop an install in progress (quitting, or the user cancels); nothing half-installed is left. */
+/** Stop an install in progress; nothing half-installed is left. */
 export function cancel() {
   if (!state.running) return;
   state.cancelled = true;
   child?.kill();
+}
+
+let closing = false;
+/** Stop an install for good, as the app quits, and wait until its process is gone (SIGKILL after 5 s). */
+export async function shutdown(): Promise<void> {
+  closing = true;
+  cancel();
+  const proc = child;
+  if (!proc || proc.pid === undefined) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => proc.kill("SIGKILL"), 5_000);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }

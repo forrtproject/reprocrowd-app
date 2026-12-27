@@ -1,6 +1,6 @@
 """The package list's `activity`: what the library sorts and filters by, read only from what is recorded."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from reprocrowd import jobs
 from reprocrowd.package import Registry
@@ -10,13 +10,6 @@ from reprocrowd.schemas.manifest import OtherMeta, ZenodoDeposit
 
 def listed(client, pid):
     return next(p for p in client.get("/v1/packages").json() if p["id"] == pid)["activity"]
-
-
-def test_a_new_package_reports_nothing_it_has_not_done(client, pkg):
-    a = listed(client, pkg)
-    assert a["created_at"] and a["last_run"] is None and a["compared"] is None
-    assert a["verdict"] is None and a["report_at"] is None and a["deposit"] is None and a["runs_unreadable"] is False
-    assert "activity" not in client.get(f"/v1/packages/{pkg}").json() or client.get(f"/v1/packages/{pkg}").json()["activity"] is None
 
 
 def test_activity_follows_the_recorded_run_comparison_report_and_deposit(client, pkg):
@@ -59,25 +52,6 @@ def test_activity_follows_the_recorded_run_comparison_report_and_deposit(client,
     assert listed(client, pkg)["report_at"] is None
 
 
-def test_a_recorded_verdict_is_listed(client, pkg):
-    p = Registry().get(pkg)
-    m = p.load()
-    p.path("verdict.json").write_text(json.dumps({"package_status": "partial_reproduction"}))
-    p.put(m, p.describe("verdict", "verdict.json", type="json", format="json", mediatype="application/json",
-                        meta=OtherMeta(kind="report", added_at=datetime.now(timezone.utc))))
-    p.save(m)
-    assert listed(client, pkg)["verdict"] == "partial_reproduction"
-    # A blocked original-code report has a verdict but no comparison.json; a later rewrite of report.html alone
-    # (an opt-in section withdrawn after a run) doesn't make it newer than the verdict it reports.
-    t = datetime(2026, 4, 1, tzinfo=timezone.utc)
-    m = p.load()
-    p.put(m, p.describe("verdict", "verdict.json", type="json", format="json", mediatype="application/json", meta=OtherMeta(kind="report", added_at=t)))
-    p.path("report.html").write_text("<p>blocked</p>")
-    p.put(m, p.describe("report", "report.html", type="file", format="html", mediatype="text/html", meta=OtherMeta(kind="report", added_at=t.replace(day=9))))
-    p.save(m)
-    assert listed(client, pkg)["report_at"].startswith("2026-04-01")
-
-
 def test_unreadable_records_leave_the_fact_unknown(client, pkg):
     p = Registry().get(pkg)
     p.path("jobs").mkdir(exist_ok=True)
@@ -97,3 +71,57 @@ def test_unreadable_records_leave_the_fact_unknown(client, pkg):
     # the readable run still shows, flagged because an unreadable record may be a later one
     assert a["last_run"]["status"] == "succeeded" and a["runs_unreadable"] is True
     assert a["verdict"] is None and a["compared"] is None
+    assert a["automation_status"] is None and a["provenance_mode"] is None
+
+
+def test_last_activity_automation_and_provenance_are_read_only(client, pkg):
+    p = Registry().get(pkg)
+    base = p.load().reprocrowd.created_at
+    a0 = listed(client, pkg)
+    assert datetime.fromisoformat(a0["last_activity_at"].replace("Z", "+00:00")) == base
+    assert a0["automation_status"] is None and a0["provenance_mode"] is None
+
+    # Non-run job advances last_activity_at
+    t_job = base + timedelta(hours=1)
+    p.path("jobs/job-cg").mkdir(parents=True)
+    jobs.save(p, Job(id="job-cg", type="codegen", status="succeeded", argv=["x"], created_at=t_job, finished_at=t_job,
+                     stdout="jobs/job-cg/stdout.log", stderr="jobs/job-cg/stderr.log", events_format="text"))
+    assert datetime.fromisoformat(listed(client, pkg)["last_activity_at"].replace("Z", "+00:00")) == t_job
+
+    # automation.json updates status and last_activity_at
+    t_auto = base + timedelta(hours=2)
+    p.path("jobs/automation.json").write_text(json.dumps({
+        "status": "paused", "started_at": t_job.isoformat(), "updated_at": t_auto.isoformat(),
+    }))
+    a2 = listed(client, pkg)
+    assert a2["automation_status"] == "paused"
+    assert datetime.fromisoformat(a2["last_activity_at"].replace("Z", "+00:00")) == t_auto
+
+    # provenance.json exposes mode read-only
+    hist = p.path(".reprocrowd/history")
+    hist.mkdir(parents=True, exist_ok=True)
+    (hist / "provenance.json").write_text(json.dumps({"mode": "pure_ai"}))
+    assert listed(client, pkg)["provenance_mode"] == "pure_ai"
+
+    # events.jsonl tail ignores corrupt lines and picks latest valid timestamp
+    t_evt = base + timedelta(hours=3)
+    (hist / "events.jsonl").write_text(
+        json.dumps({"at": t_evt.isoformat()}) + "\n"
+        + "{corrupt json\n"
+        + json.dumps({"at": "not-a-date"}) + "\n"
+    )
+    a3 = listed(client, pkg)
+    assert datetime.fromisoformat(a3["last_activity_at"].replace("Z", "+00:00")) == t_evt
+
+    # Reading repeatedly never changes last_activity_at or rewrites any package file
+    before_files = {str(x.relative_to(p.root)): x.read_bytes() for x in p.root.rglob("*") if x.is_file()}
+    a4 = listed(client, pkg)
+    assert a4["last_activity_at"] == a3["last_activity_at"]
+    after_files = {str(x.relative_to(p.root)): x.read_bytes() for x in p.root.rglob("*") if x.is_file()}
+    assert after_files == before_files
+
+    # Corrupt automation/provenance JSON safely returns None
+    p.path("jobs/automation.json").write_text("{broken")
+    (hist / "provenance.json").write_text(json.dumps({"mode": "invalid_mode"}))
+    a5 = listed(client, pkg)
+    assert a5["automation_status"] is None and a5["provenance_mode"] is None

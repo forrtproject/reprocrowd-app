@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.3",
+  "schema_version": "1.4",
   "kind": "actions",
   "manual": [
     {
@@ -19,7 +19,6 @@
       "inputs": [
         "in-gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [],
       "produces": [
         "T028",
         "T029"
@@ -39,7 +38,6 @@
       "inputs": [
         "in-gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [],
       "produces": [
         "T058",
         "T059"
@@ -71,7 +69,6 @@
       "inputs": [
         "in-gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [],
       "produces": [
         "T074",
         "T075",
@@ -109,7 +106,6 @@
       "inputs": [
         "in-gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [],
       "produces": [
         "T099",
         "T100",
@@ -139,7 +135,6 @@
       "inputs": [
         "in-gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [],
       "produces": [
         "T115",
         "T116"
@@ -159,7 +154,6 @@
       "inputs": [
         "in-gl2003-replication-raw-2023-03-28.csv"
       ],
-      "depends_on": [],
       "produces": [
         "T117",
         "T118"
@@ -182,9 +176,6 @@
       "summary": "Repeat the main model for participants answering all four attention items correctly.",
       "inputs": [
         "in-gl2003-replication-raw-2023-03-28.csv"
-      ],
-      "depends_on": [
-        "A03"
       ],
       "produces": [
         "T119",

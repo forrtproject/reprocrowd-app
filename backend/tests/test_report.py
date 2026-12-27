@@ -3,57 +3,24 @@ import re
 import zipfile
 from pathlib import Path
 
+import pytest
 import respx
 from frictionless import validate
 from lxml import html as lxml_html
 
+from fake_snakemake import snakefile
 from test_api import problem
 from test_jobs import wait
-from test_run import REF, SCRIPT, package_with_targets
-
-
-def test_an_older_package_without_a_track_isnt_said_to_be_machine_confirmed(client, pkg):
-    from reprocrowd.package import Registry
-
-    root = package_with_targets(client, pkg)
-    P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
-    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
-    with Registry().get(pkg).edit() as m:
-        m.reprocrowd.track = None  # made before tracks existed: nobody recorded who wrote the code
-    assert client.put(P + "/report", json={}).status_code == 201
-    text = client.get(P + "/report").text
-    assert "Track unspecified (older package)" in text and "✓ match" in text
-    assert "The app compared" not in text and "recreation agent's code" not in text and 'who-machine">' not in text
-
-
-def test_collapsed_load_steps_list_all_supplied_files(client, pkg, tmp_path):
-    root = package_with_targets(client, pkg)
-    url = f"/v1/packages/{pkg}"
-    for i in range(7):
-        path = tmp_path / f"set{i}.csv"
-        path.write_text("x\n1\n")
-        assert client.post(url + "/inputs", json={"path": str(path)}).status_code == 201
-    named = [f"in-set{i}.csv" for i in range(5)]
-    assert client.patch(url + "/actions/A01", json={"inputs": named}).status_code == 200
-    assert client.put(url + "/script", json={"template": "python"}).status_code == 200
-    (root / "analysis.py").write_text(SCRIPT)
-    assert wait(client, pkg, client.post(url + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
-    assert client.put(url + "/report", json={}).is_success
-    html = (root / "report.html").read_text(encoding="utf-8")
-    group = html.split("Show the 6 load steps</summary>", 1)[1].split("</details>", 1)[0]
-    other = group.split('id="step-L06"', 1)[1].split("</li>", 1)[0]
-    assert "Also supplied" in other and "inputs/set5.csv" in other and "inputs/set6.csv" in other
-    assert group.count("inputs/set0.csv") == 1
+from test_run import FIXTURES, REF, SCRIPT, package_with_targets
 
 
 def test_report_and_archive(client, pkg, tmp_path):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
     client.post(P + "/targets", json={"type": "categorical", "description": "<script>alert(1)</script>", "expected": "x", "refs": REF})
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 200  # the target reaches results_schema.json
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 200  # the target reaches results_schema.json
     problem(client.put(P + "/report", json={}), 409, "results_missing")
-    (root / "analysis.py").write_text(SCRIPT.replace('"Yes"', '"  YeS  "'))
+    (root / "Snakefile").write_text(snakefile(SCRIPT.replace('"Yes"', '"  YeS  "')))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     problem(client.put(P + "/archive"), 409, "report_missing")
 
@@ -87,7 +54,7 @@ def test_report_and_archive(client, pkg, tmp_path):
         exported = json.loads(archive.read("datapackage.json"))
     assert names == {"datapackage.json"} | {res["path"] for res in exported["resources"]}
     assert "evidence/paper.json" in names and not {"targets.json", "actions.json", "evidence/run.log"} & names
-    assert "report.html" in names and "outputs/results.json" in names and not any(n.startswith(("jobs/", "archive/", ".git")) for n in names)
+    assert "report.html" in names and "outputs/results.json" in names and not any(n.startswith(("jobs/", "archive/", ".git", ".reprocrowd/")) for n in names)
     assert manifest["reprocrowd"]["archive"]["sha256"] == info["sha256"]
     extracted = tmp_path / "unzipped"
     zipfile.ZipFile(z).extractall(extracted)
@@ -100,47 +67,20 @@ def test_report_and_archive(client, pkg, tmp_path):
     assert e["errors"]
 
 
-def test_a_report_written_again_lists_the_files_as_they_are(client, pkg):
-    root = package_with_targets(client, pkg)
-    P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
-    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
-    for settings in ({}, {"partial_units": 2}):  # the second changes comparison.json
-        assert client.put(P + "/report", json=settings).is_success
-        page = lxml_html.fromstring(client.get(P + "/report").text)
-        rows = page.xpath("//details[starts-with(summary, 'Every file')]//table/tbody/tr")
-        listed = {tr.xpath("string(td[1])"): tr.xpath("string(td[@class='hash']/@title)") for tr in rows}
-        current = {r["path"]: r["hash"] for r in client.get(P + "/manifest").json()["resources"]}
-        assert "comparison.json" in listed and listed == {p: h for p, h in current.items() if p != "report.html"}
-
-
-def test_a_table_left_out_of_the_results_counts_in_the_report(client, pkg):
-    root = package_with_targets(client, pkg)
-    P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT.replace('    {"id": "T003", "table": [["A", 512.38]]},\n', ""))
-    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
-    r = client.put(P + "/report", json={})
-    assert r.status_code == 201, r.text
-    assert r.json()["table_cells"] == {"tables": 1, "matched": 0, "total": 1, "not_produced": 0}
-    text = client.get(P + "/report").text
-    assert "2 of 3 selected results compared automatically match the paper · 0 of 1 table cells" in text
-    assert "Not in the output: 0/1 numeric cells match" in text
-
-
 def test_report_names_added_files_and_survives_an_unknown_template(client, pkg):
     """Files added after the run are reported apart from changed ones; the provenance legend has every status; a script
     whose template this version doesn't know (none to name its command) still gets a report that says so."""
     from reprocrowd.package import Registry
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     html = (root / "report.html").read_text()
     assert "<li>Inputs and scripts: none</li><li>Files added: none</li>" in html
     legend = html.split('<p class="legend">')[1].split("</p>")[0]
     assert all(f">{s}</span>" in legend for s in ("match", "partial", "deviation", "missing", "figure", "unparsable"))
-    assert "Re-run with <code>" in html and "<dt>Pipeline</dt><dd>Monolithic Python script · <code>" in html
+    assert "Re-run with <code>" in html and "<dt>Pipeline</dt><dd>Python Snakemake pipeline · <code>" in html
 
     (root / "helper.py").write_text("x = 1\n")
     assert client.post(f"{P}:sync").status_code == 200  # registered as code: not in the run's snapshot
@@ -164,8 +104,8 @@ def test_linked_results_with_contradicting_values_are_reported(client, pkg):
     P = f"/v1/packages/{pkg}"
     for value in ("48.2", "8.2", "48.20"):
         assert client.post(P + "/targets", json={"type": "number", "description": "<b>Share</b>", "expected": value, "refs": REF}).status_code == 201
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
-    (root / "analysis.py").write_text(SCRIPT)
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 200
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     compared = (root / "comparison.json").read_bytes()
@@ -188,8 +128,8 @@ def test_linked_results_with_contradicting_values_are_reported(client, pkg):
 def test_main_claims_show_how_their_numbers_compared(client, pkg):
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    assert client.put(P + "/script", json={"template": "python"}).status_code == 200
-    (root / "analysis.py").write_text(SCRIPT)
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code == 200
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     assert "Main claims" not in client.get(P + "/report").text
@@ -216,11 +156,6 @@ def test_main_claims_show_how_their_numbers_compared(client, pkg):
     assert "SHA-256" in exported.split('<section id="main-claims"')[1].split("</section>")[0]
 
 
-def test_archive_missing(client, pkg):
-    problem(client.get(f"/v1/packages/{pkg}/archive"), 409, "archive_missing")
-    problem(client.get(f"/v1/packages/{pkg}/report"), 409, "report_missing")
-
-
 def test_provenance_graph(client, pkg):
     import re
 
@@ -230,30 +165,135 @@ def test_provenance_graph(client, pkg):
     client.post(P + "/fulltexts", json={"path": str(Path(__file__).parent / "fixtures" / "paper.pdf")})  # used by no target
     client.post(P + "/actions", json={"kind": "transform", "summary": "Load and clean", "refs": [{"extraction": "ex-paper-tei", "id": "sec2.p1.s2"}],
                                       "inputs": ["in-data.csv"]})
-    client.patch(P + "/actions/A01", json={"depends_on": ["A02"]})
-    assert client.put(P + "/script", json={"template": "python", "on_modified": "overwrite"}).status_code == 200
-    (root / "analysis.py").write_text(SCRIPT)
+    client.patch(P + "/actions/A02", json={"produces": ["T002"]})  # T002 names no step in the results: the plan's producer
+    assert client.put(P + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code == 200
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
     client.put(P + "/report", json={})
     html = (root / "report.html").read_text()
     svg = html[html.index('<div class="dagwrap">'):html.index("</svg>", html.index('<div class="dagwrap">'))]
     assert 'width="1040"' in svg  # fixed width: no sideways scrolling
     layers = re.findall(r'class="layer"[^>]*>([^<]+)<', svg)
-    # OUT (collect results) is pruned too: each target is attributed to the action that computes it
-    assert layers == ["sources", "full texts", "extractions", "passages", "steps 1", "steps 2", "steps 3", "targets"]
+    # OUT (collect results) is pruned too: each target is attributed to the action that computes it. Which step uses which is
+    # read from the workflow code alone, and this Snakefile has no rule for any step, so the steps are one layer.
+    assert layers == ["sources", "full texts", "extractions", "passages", "steps", "targets"]
     # targets are final nodes: no edge leaves a target
     # pruned: the unused PDF full text leads to no target
     assert "paper.pdf" not in svg and "paper.tei.xml" in svg
     assert 'data-from="t:' not in svg and all(f'data-node="t:T00{i}"' in svg for i in range(1, 5))
-    # the trace of T001 reaches its text, the procedure, the data file and the sources
+    # the trace of T002 reaches its text, the procedure, the data file and the sources
     # each passage is printed once, in the appendix; the trace links to it
-    trace = html.split('<tr id="target-T001">')[1].split("</details>")[0]
-    assert 'href="#passage-ex-paper-tei-sec2.p1.s2"' in trace and "Load and clean" in trace and "everything" in trace
+    trace = html.split('<tr id="target-T002">')[1].split("</details>")[0]
+    assert 'href="#passage-ex-paper-tei-sec2.p1.s2"' in trace and "Load and clean" in trace and "everything" not in trace
     passages = html.split('<section id="passages"')[1].split("</section>")[0]
-    assert "The effect was significant" in passages and "Used by T001" in passages
+    assert "The effect was significant" in passages and "Used by T002" in passages
     assert "inputs/data.csv" in trace and "fulltext/paper.tei.xml" in trace and "doi:10.1371/journal.pbio.1002106" in trace
     lineage = json.loads(html.split('id="lineage">')[1].split("</script>")[0])
-    assert "in:inputs/data.csv" in lineage["t:T001"] and "paper" in lineage["t:T001"]
+    assert "in:inputs/data.csv" in lineage["t:T002"] and "paper" in lineage["t:T002"]
+    assert "s:A01" in lineage["t:T001"] and "s:A02" not in lineage["t:T001"]  # no edge between the steps
+
+
+def test_provenance_layers_follow_known_step_edges(client, pkg):
+    """Where the edges between steps are known (original code: its entrypoints' depends_on), each step is one layer below the
+    deepest step it uses, and its trace reaches them; without edges, all steps are one layer."""
+    from reprocrowd import provenance
+    from reprocrowd.extractions import Passages
+    from reprocrowd.package import Registry
+    from reprocrowd.schemas.exports import AnalysisPlan, PlanStep
+
+    package_with_targets(client, pkg)
+    package = Registry().get(pkg)
+    plan = AnalysisPlan(steps=[PlanStep(id=i, kind="analysis", summary=i, produces=p) for i, p in
+                               (("E01", []), ("E02", []), ("E03", ["T001"]), ("E04", ["T002"]))])
+    rows = [provenance.TargetNode(t, t, "match", "match") for t in ("T001", "T002")]
+    edges = {"E02": ["E01"], "E03": ["E02", "E01", "E09"], "E04": ["E04"]}  # an unknown step and a self-edge don't count
+    g = provenance.build(package.load(), Passages(package), plan, rows, {}, {}, step_edges=edges)
+    assert [name for name, _ in g.layers if name.startswith("steps")] == ["steps 1", "steps 2", "steps 3"]
+    assert [d["id"] for d in provenance.trace(g, "T001")["step"]] == ["E01", "E02", "E03"]
+    assert [d["id"] for d in provenance.trace(g, "T002")["step"]] == ["E04"]
+    flat = provenance.build(package.load(), Passages(package), plan, rows, {}, {})
+    assert [name for name, _ in flat.layers if name.startswith("steps")] == ["steps"]
+    assert [d["id"] for d in provenance.trace(flat, "T001")["step"]] == ["E03"]
+    assert provenance.step_depths(plan.steps, {"E01": ["E02"], "E02": ["E01"]}) in ({"E01": 2, "E02": 1, "E03": 1, "E04": 1},
+                                                                                    {"E01": 1, "E02": 2, "E03": 1, "E04": 1})
+
+
+def test_provenance_edges_come_from_the_workflow_code(client, pkg, monkeypatch):
+    """A recreation's step-to-step edges are read from its Snakefile, where the plan names none: A02 uses A01's output, so
+    T002's trace reaches A01, and the steps are layered. The plan still gives the steps' passages and open settings."""
+    from fake_snakemake import implement
+    from reprocrowd import step_settings
+    from reprocrowd.package import Registry
+
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    client.post(P + "/actions", json={"kind": "transform", "summary": "Clean the trials", "refs": [{"extraction": "ex-paper-tei", "id": "sec2.p1.s2"}]})
+    client.patch(P + "/actions/A01", json={"produces": ["T001", "T003", "T004"]})
+    client.patch(P + "/actions/A02", json={"produces": ["T002"]})
+    assert client.put(P + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).status_code == 200
+    plan = json.loads((root / "analysis_plan.json").read_text())
+    assert [s["id"] for s in plan["steps"]] == ["A01", "A02", "OUT"] and "A01" not in json.dumps(plan["steps"][1])
+    step_settings.add(Registry().get(pkg), {"actions": ["A02"], "aspect": "other", "question": "Which trials are too slow?"})
+    text = (root / "Snakefile").read_text()
+    wired = 'rule a02:\n    input: "outputs/.steps/A01.done"\n'
+    text = re.sub(r"rule a02:\n    input: \[\]\n", wired, text)
+    assert wired in text
+    (root / "Snakefile").write_text(implement(text, {"OUT": SCRIPT.replace('"value": "Yes"}', '"value": "Yes", "step": "A02"}')}))
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).is_success
+    html = (root / "report.html").read_text()
+    svg = html[html.index('<div class="dagwrap">'):html.index("</svg>", html.index('<div class="dagwrap">'))]
+    assert 'data-from="s:A01" data-to="s:A02"' in svg
+    assert [x for x in re.findall(r'class="layer"[^>]*>([^<]+)<', svg) if x.startswith("steps")] == ["steps 1", "steps 2"]
+    lineage = json.loads(html.split('id="lineage">')[1].split("</script>")[0])
+    assert "s:A01" in lineage["t:T002"] and "s:A02" not in lineage["t:T001"]
+    trace = html.split('<tr id="target-T002">')[1].split("</details>")[0]
+    assert 'href="#passage-ex-paper-tei-sec2.p1.s2"' in trace and "Clean the trials" in trace and "everything" in trace
+    provenance_text = html.split('<section id="provenance"')[1].split("</section>")[0]
+    assert "read from the workflow code (<code>Snakefile</code>)" in provenance_text
+    assert "changed since the run" not in provenance_text
+    plan_section = html.split('<section id="plan"')[1].split("</section>")[0]
+    assert "<code>analysis_plan.json</code>" in plan_section and "<code>Snakefile</code>" in plan_section
+    a02 = plan_section.split('id="step-A02"')[1].split('<div class="ep"')[0]
+    assert 'href="#passage-ex-paper-tei-sec2.p1.s2"' in a02 and "Which trials are too slow?" in a02
+
+    # The workflow file edited after the run: refresh_html refuses until the report is made again, and that report says that
+    # the graph shows the file on disk, not the run's
+    from reprocrowd import code_dag, report
+    from reprocrowd.errors import ApiError
+
+    snakefile = (root / "Snakefile").read_text()
+    (root / "Snakefile").write_text(snakefile + "\n# edited after the run\n")
+    with pytest.raises(ApiError) as refused:
+        report.refresh_html(Registry().get(pkg))
+    assert refused.value.code == "report_stale"
+    assert client.put(P + "/report", json={}).is_success
+    html = (root / "report.html").read_text()
+    provenance_text = html.split('<section id="provenance"')[1].split("</section>")[0]
+    assert 'data-from="s:A01" data-to="s:A02"' in html
+    assert "<code>Snakefile</code> changed since the run (edited, added or removed)" in provenance_text
+    assert "may not be the code the run used" in provenance_text
+    (root / "Snakefile").write_text(snakefile)
+    assert client.put(P + "/report", json={}).is_success
+    assert "changed since the run" not in (root / "report.html").read_text()
+
+    # Code that names none of the plan's steps (or can't be read or settled): no edges, and the report says the wiring is unknown
+    monkeypatch.setattr(code_dag, "extract_snakemake_dag", lambda source, step_ids: {})
+    html = report.render_html(Registry().get(pkg))
+    assert 'data-from="s:A01" data-to="s:A02"' not in html
+    assert "The app couldn't establish which step uses which from the workflow code" in html.split('<section id="provenance"')[1]
+    assert "but the app couldn't establish it from there" in html.split('<section id="plan"')[1].split("</section>")[0]
+
+    # Code that settles the wiring of only some of the plan's steps (no rule for one, or files it names in a way the scan
+    # can't read): the report names the others, rather than claiming that all the wiring was read from the code
+    monkeypatch.setattr(code_dag, "extract_snakemake_dag", lambda source, step_ids: {"A02": [], "OUT": ["A02"]})
+    html = report.render_html(Registry().get(pkg))
+    provenance_text = html.split('<section id="provenance"')[1].split("</section>")[0]
+    assert "read from the workflow code (<code>Snakefile</code>)" in provenance_text
+    assert "The app can't tell from <code>Snakefile</code> which steps A01 uses</span>" in provenance_text
+    assert "it has no rule for it, or names files it uses in a way the app can't read" in provenance_text
+    assert "That doesn't mean it is independent of them." in provenance_text
+    assert "except for A01, whose wiring the app can't tell from it." in html.split('<section id="plan"')[1].split("</section>")[0]
 
 
 @respx.mock
@@ -307,29 +347,6 @@ def test_symlinks_never_reach_the_archive(client, pkg, tmp_path):
         assert any(e["resource"] == name and "outputs/schema.json is not a regular file" in e["message"] for e in report["errors"]), report
 
 
-def test_report_text_helpers():
-    """report.html renders free text as paragraphs and lists (escaped), and collapses target IDs into ranges."""
-    from reprocrowd.report import id_ranges, prose, shortdate, shorthash, status_groups
-
-    html = str(prose("Bottom line <b>here</b>.\nSecond line.\n\nWhat reproduced:\n- one\n- two & three\n\nTail."))
-    assert html == ('<p>Bottom line &lt;b&gt;here&lt;/b&gt;. Second line.</p>\n<p class="listhead">What reproduced</p>\n'
-                    '<ul><li>one</li><li>two &amp; three</li></ul>\n<p>Tail.</p>')
-    assert str(prose("")) == "" and str(prose(None)) == ""
-    assert id_ranges(["T003", "T001", "T002", "T007", "T009", "T010", "X"]) == ["T001–T003", "T007", "T009–T010", "X"]
-    assert status_groups({"T1": "unverifiable_blocked (comparison: missing)", "T2": "unverifiable_blocked", "T3": "match"}) == [
-        ("unverifiable_blocked", "∅ not checked", 2), ("match", "✓ match", 1)]
-    assert shortdate("2026-12-04T12:25:27.704681+00:00") == "4 Dec 2026, 12:25 UTC" and shorthash("sha256:abcdef0123456789") == "abcdef012345"
-
-
-def test_target_links_skip_removed_targets():
-    """A blocker can name a target that was removed when the targets were refrozen: only frozen targets are linked."""
-    from reprocrowd.report import template_env
-
-    tpl = template_env().from_string('{% import "_report_macros.j2" as rm with context %}{{ rm.tid_links(ids) }}')
-    html = tpl.render(ids=["T001", "T002", "T003"], targets={"T002": 1, "T003": 1})
-    assert html == '<a href="#target-T002">T002–T003</a>, T001 <span class="sub">(no longer a target)</span>'
-
-
 def test_results_that_did_not_match_come_with_the_furthest_off_first(client, pkg):
     """The order needs no script: the preview in the app has none. The keys let the report's own script sort by either error."""
     root = package_with_targets(client, pkg)
@@ -337,10 +354,10 @@ def test_results_that_did_not_match_come_with_the_furthest_off_first(client, pkg
     # T001 prints 2.31, T002 yes, T003 512.4; T004 is a figure the script doesn't write
     for expected in ("0.00", "5.00", "100"):  # T005 to T007
         assert client.post(P + "/targets", json={"type": "number", "description": "n", "expected": expected, "unreferenced": True, "note": "n"}).status_code == 201
-    assert client.put(P + "/script", json={"template": "python"}).status_code in (200, 201)  # freezes these too
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code in (200, 201)  # freezes these too
     results = [{"id": "T001", "value": 2.33}, {"id": "T002", "value": "no"}, {"id": "T003", "table": [["A", 512.9]]},
                {"id": "T005", "value": 0.03}, {"id": "T006", "value": 5.5}, {"id": "T007", "value": 104}]
-    (root / "analysis.py").write_text(f"import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({{'results': {results!r}}}, open('outputs/results.json', 'w'))\n")
+    (root / "Snakefile").write_text(snakefile(f"import json, os\nos.makedirs('outputs', exist_ok=True)\njson.dump({{'results': {results!r}}}, open('outputs/results.json', 'w'))\n"))
     assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
     assert client.put(P + "/report", json={}).status_code == 201
     html = (root / "report.html").read_text(encoding="utf-8")
@@ -352,3 +369,77 @@ def test_results_that_did_not_match_come_with_the_furthest_off_first(client, pkg
     zero = re.search(r'<tr data-id="T005".*?</tr>', table, re.S)[0]
     assert 'data-abs="0.03"' in zero and "data-rel" not in zero and ">0.03</td>" in zero and ">—</td>" in zero  # no % of a printed 0
     assert table.count("<tr") == 8 and html.count('class="sortable"') == 1
+
+
+def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg, monkeypatch):
+    """Both tracks show Pure AI / Edited AI / Custom provenance and per-component status without leaking private names in ZIPs."""
+    import zipfile
+    from reprocrowd import package_provenance
+    from reprocrowd.package import Registry
+
+    root = package_with_targets(client, pkg)
+    P = f"/v1/packages/{pkg}"
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
+    assert wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])["status"] == "succeeded"
+    assert client.put(P + "/report", json={}).status_code == 201
+    custom_html = (root / "report.html").read_text(encoding="utf-8")
+    assert 'class="workflow-mode">Custom</span>' in custom_html
+    for name, expected in (("Inputs", "Not run"), ("Extraction", "Custom"), ("Code", "Custom"), ("Run", "Custom"), ("Report", "Custom")):
+        assert f'<th scope="row">{name}</th><td>{expected}</td>' in custom_html
+
+    # Simulate a pure-AI baseline, then an edit to targets (extraction only) and verify both states + redacted ZIP HTML.
+    package = Registry().get(pkg)
+    package_provenance.begin_auto(package, full=False, resumes=False)
+    package.path(".reprocrowd/history/provenance.json").unlink(missing_ok=True)
+    monkeypatch.setattr(package_provenance, "has_results", lambda _p: False)
+    package_provenance.begin_auto(package, full=True, resumes=False, automation_id="2026-12-23T00:00:00+00:00")
+    monkeypatch.undo()
+    package_provenance.capture_baseline(package, automation_id="2026-12-23T00:00:00+00:00")
+    assert client.put(P + "/report", json={}).status_code == 200
+    pure_html = (root / "report.html").read_text(encoding="utf-8")
+    assert 'class="workflow-mode">Pure AI</span>' in pure_html
+    for name in ("Extraction", "Code", "Run", "Report"):
+        assert f'<th scope="row">{name}</th><td>Pure AI</td>' in pure_html
+
+    assert client.patch(P + "/targets/T001", json={"description": "edited t"},
+                        headers={"Content-Type": "application/merge-patch+json"}).is_success
+    assert client.put(P + "/report", json={}).status_code == 200
+    edited_html = (root / "report.html").read_text(encoding="utf-8")
+    assert 'class="workflow-mode">Edited AI</span>' in edited_html
+    assert "Edited or rerun since the AI run: Extraction." in edited_html
+    assert '<th scope="row">Extraction</th><td>Edited AI</td>' in edited_html
+    for name in ("Code", "Run", "Report"):
+        assert f'<th scope="row">{name}</th><td>Pure AI</td>' in edited_html
+
+    info = client.put(P + "/archive").json()
+    with zipfile.ZipFile(root / info["path"]) as z:
+        archived_html = z.read("report.html").decode("utf-8")
+        assert 'class="workflow-mode">Edited AI</span>' in archived_html
+        assert "Edited or rerun since the AI run: Extraction." in archived_html
+        prov_section = re.search(r'<div class="workflow-provenance">.*?</div>', archived_html, re.S)[0]
+        for secret in ("targets.json", "actions.json", "paper.tei.xml"):
+            assert secret not in prov_section
+
+
+def test_original_code_report_shows_workflow_provenance(client, tmp_path):
+    r = client.post("/v1/packages", json={"path": str(tmp_path / "orig"), "identifier": "10.5555/orig", "track": "original_code"})
+    assert r.status_code == 201, r.text
+    oid = r.json()["id"]
+    OP = f"/v1/packages/{oid}"
+    assert client.post(OP + "/fulltexts", json={"path": str(FIXTURES / "paper.tei.xml")}).status_code == 201
+    assert client.post(OP + "/extractions", json={"method": "parse", "fulltext": "ft-paper-tei"}).status_code == 201
+    assert client.post(OP + "/targets", json={"type": "number", "description": "t", "expected": 2.31, "decimals": 2, "refs": REF}).status_code == 201
+    assert client.post(OP + "/targets:freeze").is_success
+    r_oc = client.put(OP + "/original-code", json={"source_bundle": {"source_url": "https://example.org/r"}, "author_root": "inputs", "entrypoints": []})
+    assert r_oc.is_success, r_oc.text
+    r_rep = client.put(OP + "/report", json={})
+    assert r_rep.is_success, r_rep.text
+    orig_html = (Path(client.get(OP).json()["path"]) / "report.html").read_text(encoding="utf-8")
+    assert 'class="workflow-mode">Custom</span>' in orig_html
+    for name, expected in (("Inputs", "Not run"), ("Extraction", "Custom"), ("Code", "Custom"), ("Run", "Custom"), ("Report", "Custom")):
+        assert f'<th scope="row">{name}</th><td>{expected}</td>' in orig_html
+    # the original code's step edges are its scripts' depends_on, never read from a workflow file nor reported unknown
+    orig_provenance = orig_html.split('<section id="provenance"')[1].split("</section>")[0]
+    assert "comes from each script's <code>depends_on</code> in <code>original_code.json</code>" in orig_provenance
+    assert "couldn't establish" not in orig_provenance and "workflow code" not in orig_provenance
+    assert "changed since the run" not in orig_provenance

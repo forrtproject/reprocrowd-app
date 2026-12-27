@@ -1,0 +1,435 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/edit-provenance.schema.json",
+  "title": "ExportedEditProvenance (evidence/edit-provenance.json (redacted workflow attribution and history))",
+  "$defs": {
+    "ExportedComponentProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "component": {
+          "enum": [
+            "inputs",
+            "extraction",
+            "code",
+            "run",
+            "report"
+          ],
+          "title": "Component",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pure_ai",
+            "edited_ai",
+            "custom",
+            "not_run"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "edited_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Edited At"
+        },
+        "reasons": {
+          "items": {
+            "enum": [
+              "changed_by_person",
+              "rerun_by_person",
+              "inputs_changed",
+              "changed_outside_app",
+              "copied_edits",
+              "review_requested"
+            ],
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "changed_files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed Files",
+          "type": "array"
+        },
+        "private_changed_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Private Changed Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "component",
+        "status"
+      ],
+      "title": "ExportedComponentProvenance",
+      "type": "object"
+    },
+    "RedactedFileChange": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "private": {
+                "const": true
+              }
+            },
+            "required": [
+              "private"
+            ]
+          },
+          "then": {
+            "properties": {
+              "path": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "private": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "path": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "private": {
+          "default": false,
+          "title": "Private",
+          "type": "boolean"
+        },
+        "before_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before Sha256"
+        },
+        "after_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Sha256"
+        }
+      },
+      "title": "RedactedFileChange",
+      "type": "object"
+    },
+    "RedactedHistoryEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "actor": {
+          "enum": [
+            "person",
+            "model",
+            "agent",
+            "automation",
+            "app",
+            "external"
+          ],
+          "title": "Actor",
+          "type": "string"
+        },
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "component": {
+          "enum": [
+            "package",
+            "inputs",
+            "extraction",
+            "code",
+            "run",
+            "report",
+            "assessment",
+            "publication"
+          ],
+          "title": "Component",
+          "type": "string"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "llm_call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Call Id"
+        },
+        "automation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Automation Id"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/RedactedFileChange"
+          },
+          "title": "Files",
+          "type": "array"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "actor",
+        "action",
+        "component"
+      ],
+      "title": "RedactedHistoryEvent",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "pure_ai",
+        "edited_ai",
+        "custom"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "baseline_captured_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Baseline Captured At"
+    },
+    "edited_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Edited At"
+    },
+    "reasons": {
+      "items": {
+        "enum": [
+          "changed_by_person",
+          "rerun_by_person",
+          "inputs_changed",
+          "changed_outside_app",
+          "copied_edits",
+          "review_requested"
+        ],
+        "type": "string"
+      },
+      "title": "Reasons",
+      "type": "array"
+    },
+    "components": {
+      "additionalProperties": false,
+      "properties": {
+        "inputs": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ExportedComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "inputs"
+                }
+              }
+            }
+          ]
+        },
+        "extraction": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ExportedComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "extraction"
+                }
+              }
+            }
+          ]
+        },
+        "code": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ExportedComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "code"
+                }
+              }
+            }
+          ]
+        },
+        "run": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ExportedComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "run"
+                }
+              }
+            }
+          ]
+        },
+        "report": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ExportedComponentProvenance"
+            },
+            {
+              "properties": {
+                "component": {
+                  "const": "report"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "propertyNames": {
+        "enum": [
+          "inputs",
+          "extraction",
+          "code",
+          "run",
+          "report"
+        ]
+      },
+      "required": [
+        "inputs",
+        "extraction",
+        "code",
+        "run",
+        "report"
+      ],
+      "title": "Components",
+      "type": "object"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/RedactedHistoryEvent"
+      },
+      "title": "Events",
+      "type": "array"
+    }
+  },
+  "required": [
+    "mode",
+    "components"
+  ],
+  "type": "object"
+}

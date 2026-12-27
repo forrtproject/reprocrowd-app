@@ -4,6 +4,8 @@ import json
 import re
 import sys
 
+from fake_snakemake import snakefile
+
 mode = sys.argv[1]
 literal_retry = mode in ("retry_literal", "refuse_again", "retry_broken")
 prompt = sys.stdin.read()
@@ -46,19 +48,21 @@ if "# RC_REVISION:" in prompt and (literal_retry or mode in ("recover", "twice",
             # T002 is outside the proposed change. Without a comparison it cannot count as already matched.
             script += "\nreference = 14.3\n"
         else:
-            assert "reference =" not in Path("analysis.py").read_text()
-            script = '"""Notes for version 14.3."""\n' + script + "\n# version 14.3\n"
+            assert "reference =" not in Path("Snakefile").read_text()
+            script += "\n# version 14.3\n"
             if mode == "retry_broken":
                 script += "raise RuntimeError('failed diagnostic')\n"
     if mode == "editor_failed":
-        assert "partial edit" in Path("analysis.py").read_text()
+        assert "partial edit" in Path("Snakefile").read_text()
     if mode == "never" or (mode == "twice" and len(history) == 1):
-        script = Path("analysis.py").read_text() + f"\nprint('attempt {len(history)}')\n"
-    if mode == "no_fix":
-        script = Path("analysis.py").read_text()
+        script = Path("Snakefile").read_text() + f"\nprint('attempt {len(history)}')\n"
     else:
+        script = snakefile(script)
+    if mode != "no_fix":
         change = {"basis": "correction", "targets": ["T001"], "note": "Compute the group mean directly from the rows."}
         script += "\n# RC_REVISION: " + json.dumps({"rationale": change["note"], "changes": [change]}) + "\n"
+        Path("Snakefile").write_text(script)
+    script = None
 elif feedback in prompt:
     assert "Bash" not in str(sys.argv)
     for name in ("outputs/results.json", "comparison.json", "results_schema.json", "attempts.json", "evidence/execution.json"):
@@ -95,12 +99,12 @@ path.write_text(json.dumps({"results": [{"id": f"T{i:03}", "value": v} for i, v 
     if mode == "bound":
         assert "Replace table bounds or approximations with measured values: T003" in contents[1]
     if mode == "editor_failed":
-        Path("analysis.py").write_text("raise RuntimeError('partial edit')")
+        Path("Snakefile").write_text(snakefile("raise RuntimeError('partial edit')"))
         raise SystemExit(1)
     if mode == "persistent":
         script = "raise SystemExit(4)"
     if literal_retry or mode in ("unchanged", "invalid", "twice", "never", "recover", "no_fix"):  # the correction leaves the failure
-        script = Path("analysis.py").read_text()
+        script = None  # the Snakefile stays as it is
 elif mode == "mixed":
     script += """
 detail = f"{scores} {count} {word} <{sum(rates):.5f}"
@@ -144,5 +148,6 @@ else:
     note = "DATA_UNAVAILABLE: plot survey not shared" if mode == "absent" else "plot code unclear"
     script = script.replace('"value": means["A"],', f'"value": None, "note": "{note}",')
     script += '\nprint("Read the plots", means["A"])\n'
-Path("analysis.py").write_text(script)
+if script is not None:
+    Path("Snakefile").write_text(snakefile(script))
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Saved script."}))

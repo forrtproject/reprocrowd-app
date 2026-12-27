@@ -22,6 +22,7 @@ from reprocrowd.schemas import SCHEMAS, json_schema_text
 from reprocrowd.schemas.export import FROZEN
 from reprocrowd.schemas.manifest import RelatedPackage
 from reprocrowd.writer import HEADER
+from fake_snakemake import snakefile
 from test_jobs import wait
 from test_run import SCRIPT, package_with_targets
 
@@ -132,15 +133,36 @@ def test_a_newer_package_says_to_update_and_is_still_listed(client, pkg):
 def test_a_newer_job_record_is_newer_too(client, pkg):
     root = _root(client, pkg)
     (root / "jobs").mkdir(exist_ok=True)
-    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.4"}))
-    (root / "jobs" / "automation.json").write_text(json.dumps({"schema_version": "11"}))  # state: replaced, never a refusal
+    (root / "jobs" / "job-x.json").write_text(json.dumps({"schema_version": "1.5"}))
+    (root / "jobs" / "automation.json").write_text(json.dumps({"schema_version": "13"}))  # state: replaced, never a refusal
     v = client.get(f"/v1/packages/{pkg}").json()["version"]
     assert v["access"] == "newer" and [f["path"] for f in v["files"]] == ["jobs/job-x.json"]
 
 
+def test_v1_paper_keeps_both_tracks_writable(client, tmp_path):
+    from reprocrowd import Workspace, papers
+
+    root = tmp_path / "legacy"
+    ws = Workspace()
+    for track in papers.TRACKS:
+        ws.create_package(root / track, track=track)
+    raw = (VERSIONS / "paper-1.json").read_bytes()
+    (root / "paper.json").write_bytes(raw)
+    paper = papers.read(root)
+    assert paper.schema_version == "2" and paper.extraction_folder(root) is None
+    summary = papers.summary(root)
+    assert summary.extraction_folder is summary.extraction is None
+    assert papers.extraction_package(root) is None
+    added = ws.add_paper_fulltext(root, VERSIONS.parent / "scenario.jats.xml")
+    assert set(added) == set(papers.TRACKS)
+    assert all(versions.check(root / t).access == "writable" for t in papers.TRACKS)
+    assert (root / "paper.json").read_bytes() == raw
+    assert client.get("/v1/papers/extraction", params={"path": str(root)}).status_code == 404
+
+
 def test_a_newer_paper_json_says_to_update(client, tmp_path):
     assert client.post("/v1/papers", json={"path": str(tmp_path / "p")}).status_code == 201
-    _set(tmp_path / "p" / "paper.json", lambda d: d.update(schema_version="2", more=1))
+    _set(tmp_path / "p" / "paper.json", lambda d: d.update(schema_version="3", more=1))
     r = client.get("/v1/papers", params={"path": str(tmp_path / "p")})
     assert r.status_code == 409 and r.json()["code"] == "package_version_newer", r.text
 
@@ -349,7 +371,7 @@ def test_registered_non_regular_manifest_is_refused_without_hanging(client, pkg,
 def _finished(client, pkg) -> None:
     """A run that succeeded, ready for its report and ZIP."""
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     job = client.post(f"/v1/packages/{pkg}/jobs", json={"type": "run"}).json()["id"]
     assert wait(client, pkg, job)["status"] == "succeeded"
 
@@ -454,11 +476,69 @@ def _lost(stored, shown, at="") -> list[str]:
 def test_every_older_version_has_a_reader_that_shows_its_sample_without_loss(name, version):
     assert version in versions.READERS.get(name, {}), f"no reader for {name} {version} (versions.READERS)"
     path = VERSIONS / f"{name}-{version}"
+    if not path.is_dir():
+        path = VERSIONS / f"{name}-{version}.json"
     assert path.exists(), f"no sample of {name} {version} in {VERSIONS}"
-    stored = json.loads(((path / "datapackage.json") if name == "datapackage" else next(path.glob("*.json"))).read_bytes())
+    if path.is_dir():
+        path = path / "datapackage.json" if name == "datapackage" else next(path.glob("*.json"))
+    stored = json.loads(path.read_bytes())
     Draft202012Validator(json.loads((BACKEND / FROZEN / name / f"{version}.schema.json").read_bytes())).validate(stored)
     shown = versions.read(name, stored).model_dump(mode="json", exclude_none=True)
-    assert set(_lost(stored, shown)) <= {".schema_version", ".reprocrowd.version"}
+    # The losses: a job's result named the package's git commits up to 1.3, and ReproCrowd no longer keeps a git history; actions
+    # up to 1.3 and plan steps in 1.1 named the steps they ran after, and which step uses which is now the workflow code's.
+    dropped = {".result.commit_before", ".result.commit_after", ".result.git_note"} if name == "job" else set()
+    lost = set(_lost(stored, shown))
+    if name in ("actions", "analysis-plan"):
+        wiring = {x for x in lost if x.endswith(".depends_on") and ".rejected" not in x}
+        assert wiring, f"the sample of {name} {version} names no step another one ran after"
+        lost -= wiring
+    assert lost <= {".schema_version", ".reprocrowd.version", *dropped}
+
+
+def test_a_recreation_from_before_the_flat_plan_opens_read_only_naming_each_files_version(client, pkg):
+    """actions.json up to 1.3 and analysis_plan.json 1.1 named the steps each one ran after; such a package opens read-only, shown
+    without that wiring, and the message gives each file its own version."""
+    root = package_with_targets(client, pkg)
+    assert (root / "analysis_plan.json").is_file()  # the package's plan, from its script
+    shutil.copyfile(VERSIONS / "actions-1.3" / "actions.json", root / "actions.json")
+    shutil.copyfile(VERSIONS / "analysis-plan-1.1" / "analysis_plan.json", root / "analysis_plan.json")
+    v = versions.check(root)
+    assert v.access == "read_only" and {(f.path, f.version) for f in v.files} == {("actions.json", "1.3"), ("analysis_plan.json", "1.1")}
+    assert v.message.startswith("actions.json (version 1.3) and analysis_plan.json (version 1.1) are at older versions "
+                                "(this backend writes 1.4 and 1.2).")
+    actions = client.get(f"/v1/packages/{pkg}/actions").json()
+    assert actions and not any("depends_on" in a["item"] for a in actions)
+
+
+def test_a_codegen_job_that_ran_without_git_shows_its_changed_files_as_unknown(client, pkg):
+    """Up to job 1.3, a code-generation job that found no git compared nothing: it stored an empty changed_files with its
+    git_note. Shown without the note, that list would read as "nothing changed", in the job and in the execution evidence."""
+    from reprocrowd import evidence
+    from reprocrowd.package import Registry
+
+    stored = json.loads((VERSIONS / "job-1.3" / "job-old-3.json").read_bytes())
+    stored["result"] |= {"commit_before": None, "commit_after": None, "changed_files": [], "git_note": "git not found: changes are not committed"}
+    assert versions.read("job", stored).result.changed_files is None
+    assert versions.read("job", json.loads((VERSIONS / "job-1.3" / "job-old-3.json").read_bytes())).result.changed_files == ["analysis.R"]
+    root = _root(client, pkg)
+    (root / "jobs").mkdir(exist_ok=True)
+    (root / "jobs" / "job-old-3.json").write_text(json.dumps(stored))
+    run = {**stored, "id": "job-run", "type": "run", "created_at": "2026-12-21T00:00:00Z", "finished_at": "2026-12-21T00:01:00Z",
+           "stdout": "jobs/job-run/stdout.log", "stderr": "jobs/job-run/stderr.log", "result": None}
+    (root / "jobs" / "job-run.json").write_text(json.dumps(run))  # the run the code-generation job came before
+    codegen = evidence.collect(Registry().get(pkg)).codegen
+    assert codegen["id"] == "job-old-3" and codegen["changed_files"] is None
+
+
+def test_an_original_code_assistant_job_keeps_its_changed_files_whatever_its_git_note():
+    """Only a code-generation job left changed_files empty when git was missing: an original-code assistant's came from
+    snapshots, so its list is shown as stored even beside a git_note."""
+    stored = json.loads((VERSIONS / "job-1.3" / "job-old-3.json").read_bytes())
+    stored |= {"type": "original_code_assist", "result": {"type": "original_code_assist", "allow_install": False, "commit_before": "dbd089b",
+                                                          "commit_after": None, "changed_files": ["ports/a.R"],
+                                                          "git_note": "git not found: changes are not committed"}}
+    result = versions.read("job", stored).result
+    assert result.type == "original_code_assist" and result.changed_files == ["ports/a.R"]
 
 
 def test_the_1_0_manifest_reader_adds_nothing():
@@ -477,7 +557,7 @@ def test_the_bump_without_readers_leaves_its_old_files_unsupported(client, tmp_p
     assert v["access"] == "unsupported"
     assert {(f["path"], f["version"], f["state"]) for f in v["files"]} == {
         ("datapackage.json", "1.0", "readable"), ("targets.json", "1.0", "unsupported"), ("actions.json", "1.0", "unsupported")}
-    assert "at version 1.0, an older version this backend can't read (it reads 1.1, 1.2, 1.3)" in v["message"] and "start a new reproduction" in v["message"]
+    assert "at version 1.0, an older version this backend can't read (it reads 1.1, 1.2, 1.3, 1.4)" in v["message"] and "start a new reproduction" in v["message"]
     assert _snapshot(root) == before
 
 
@@ -557,7 +637,7 @@ def test_every_write_records_the_backend_and_the_front_end_that_asked(client, pk
 
 def test_a_job_and_the_zip_name_who_made_them(client, pkg):
     root = package_with_targets(client, pkg)
-    (root / "analysis.py").write_text(SCRIPT)
+    (root / "Snakefile").write_text(snakefile(SCRIPT))
     P = f"/v1/packages/{pkg}"
     job = client.post(P + "/jobs", json={"type": "run"}, headers={HEADER: "desktop/9.9.9"}).json()["id"]
     assert wait(client, pkg, job)["status"] == "succeeded"
@@ -658,7 +738,7 @@ def test_starting_over_is_refused_inside_the_earlier_package_or_without_one(clie
     assert _snapshot(_root(client, pkg)) == before
 
 
-@pytest.mark.parametrize("descriptive_version", ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"])
+@pytest.mark.parametrize("descriptive_version", ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"])
 def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_version):
     legacy = descriptive_version == "1.0"
     root = tmp_path / "historical"
@@ -678,16 +758,24 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
         assert shown.pop("schema_version") == SCHEMAS[name].version
         assert data["schema_version"] == version
         if name == "descriptive":
-            assert shown["provenance"].pop("sub_call_ids") == []
-            assert shown.pop("shared_differences") == []
+            assert shown["provenance"].pop("sub_call_ids") == data["provenance"].pop("sub_call_ids", [])
+            assert shown.pop("shared_differences") == data.pop("shared_differences", [])
             assert shown.pop("data_corrections") == []
+            given = {row["id"]: row for row in data["reported_analyses"]}
             for row in shown["reported_analyses"]:
-                assert row.pop("shared_difference_ids") == []
+                assert row.pop("shared_dimensions") == []
+                assert row.pop("shared_difference_ids") == given[row["id"]].pop("shared_difference_ids", [])
                 assert row.pop("evidence_unverified") is False
             assert shown["coverage"].pop("omitted_citations") == 0
             assert shown["coverage"].pop("dropped") == []
             assert shown["coverage"].pop("dropped_questions") == shown["coverage"].pop("repaired_citations") == 0
-        assert shown == {k: v for k, v in data.items() if k != "schema_version"}
+        expected = {k: v for k, v in data.items() if k != "schema_version"}
+        if name == "actions":  # which step uses which is now the workflow code's: shown without depends_on
+            expected = json.loads(json.dumps(expected))
+            for item in [*expected["manual"], *(e[k] for r in expected["llm_runs"] for e in r["entries"] for k in ("base", "edit") if e.get(k))]:
+                item.pop("depends_on", None)
+            assert expected != {k: v for k, v in data.items() if k != "schema_version"}, "the sample names no step another one ran after"
+        assert shown == expected
         if legacy:
             # A newer snapshot in an old file must fail even for local-only jobs
             # and call logs that have no manifest resource to validate separately.

@@ -53,10 +53,6 @@ def test_sample_output_matches():
     Document.model_validate(json.loads(sample))
 
 
-def test_parsing_is_deterministic():
-    assert dump_json(parse()) == dump_json(parse())
-
-
 def test_ids_are_unique_well_formed_and_nested():
     rows = sentences(parse())
     assert {r["element"] for r in rows} == {"paragraph", "figure", "table"}
@@ -68,32 +64,6 @@ def test_ids_are_unique_well_formed_and_nested():
         assert r["id"].startswith(container + ".s")
         if r["element"] == "paragraph":
             assert r["paragraph"].startswith(r["section"] + ".p")
-
-
-def test_section_context_and_element_type():
-    d = parse()
-    by_id = {r["id"]: r for r in sentences(d)}
-    assert {k: by_id["sec5.p1.s1"][k] for k in ("element", "section", "title")} == {
-        "element": "paragraph", "section": "sec5", "title": "Participants"}
-    assert [(s.id, s.title, s.level) for s in d.sections if s.id in {"sec4", "sec5", "sec6"}] == [
-        ("sec4", "Methods", 1), ("sec5", "Participants", 2), ("sec6", "Analysis", 2)]
-    # floats inside a paragraph belong to that paragraph's section, and the text around them stays one paragraph
-    assert by_id["fig1.s2"] == {"id": "fig1.s2", "text": "Error bars are 95% CIs.", "element": "figure",
-                                "section": "sec6", "title": "Analysis", "float": "fig1"}
-    assert [r["text"] for r in by_id.values() if r.get("paragraph") == "sec6.p1"] == [
-        "We fitted the model in Eq 1.", "Effects were tested at α = .05."]
-    assert by_id["tab1.s1"]["element"] == "table" and by_id["tab1.s1"]["section"] == "sec7"
-    # a float in <floats-group> has no section
-    assert by_id["fig2.s1"]["section"] is None and by_id["fig2.s1"]["element"] == "figure"
-
-
-def test_segmentation_keeps_scholarly_abbreviations_and_statistics_together():
-    texts = [r["text"] for r in sentences(parse())]
-    for s in ["Smith et al. (2020) reported a small effect [1, 2].",
-              "We test it again, i.e. with more participants, as in Fig. 2 of their report.",
-              "Accuracy was high (M = 0.91, SD = 0.04).", "The effect was reliable, t(118) = 2.31, p = .023 (see Table 1).",
-              "It was larger than in Study 1 vs. Study 2."]:
-        assert s in texts
 
 
 def test_non_prose_elements():

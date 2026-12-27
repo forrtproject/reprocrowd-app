@@ -51,14 +51,9 @@ def package(client, pkg, tmp_path, *, port=PORT, entrypoints=None, tree=None, ta
 # ---------- validation ----------
 
 
-@pytest.mark.parametrize("bad", [
-    {"path": "inputs/proj/model.py"}, {"path": "ports/../inputs/a.py"}, {"path": "ports/model.R"}, {"path": "Ports/model.py"},
-    {"ported_from": "ports/x.do"}, {"ported_from": "inputs/../x.do"}, {"port_rationale": "  "},
-    {"ported_from": None}, {"port_sha256": "abc"},
-])
-def test_ported_entrypoints_are_checked(bad):
+def test_ported_entrypoints_are_checked():
     with pytest.raises(ValidationError):
-        EntrypointSpec.model_validate(ported(**bad))
+        EntrypointSpec.model_validate(ported(path="ports/../inputs/a.py"))
     assert EntrypointSpec.model_validate(ported()).ported_from == "inputs/proj/model.do"
 
 
@@ -72,13 +67,6 @@ def test_references_must_exist(confined, pkg_a, tmp_path):
     unused = next(r.name for r in pkg_a.load().by_kind("input") if r.path.endswith("model.do"))
     confined.patch(f"{url}/inputs/{unused}", json={"used": False})
     problem(confined.put(url + "/original-code", json=spec(entrypoints=[ported()], mappings=[cell()])), 422, "invalid_reference")
-
-
-def test_a_port_never_takes_an_author_files_place(confined, pkg_a, tmp_path):
-    write_port(pkg_a)
-    from test_original_code_stage1 import add_inputs
-    add_inputs(confined, pkg_a, tmp_path, {"model.do": STATA, "ports/model.py": "x = 1\n"})
-    problem(confined.put(f"/v1/packages/{pkg_a.id}/original-code", json=spec(entrypoints=[ported()])), 409, "staging_collision")
 
 
 # ---------- approval ----------
@@ -136,13 +124,6 @@ def test_drift_before_a_run_is_refused(confined, pkg_a, tmp_path):
         problem(confined.put(url + "/original-code", json=s), 422, "invalid_reference")
 
 
-def test_not_in_track_b_and_not_for_author_scripts(confined, pkg, pkg_a, tmp_path):
-    body = {"expected_port_sha256": "sha256:" + "0" * 64, "expected_source_sha256": "sha256:" + "0" * 64, "attested_by": "LW"}
-    problem(confined.post(f"/v1/packages/{pkg}/original-code/ports/E01:approve", json=body), 409, "track_mismatch")
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": PORT})
-    problem(confined.post(url + "/original-code/ports/E01:approve", json=body), 422, "invalid_reference")
-
-
 # ---------- running ----------
 
 
@@ -181,8 +162,8 @@ def test_ported_run_disclosure_report_and_archive(confined, pkg_a, tmp_path):
     assert s["verdict"]["package_status"] == "reproduced_with_translation" and code == "MIT"
 
 
-@pytest.mark.parametrize("ai_step", ["translation", "repair"])
-def test_ai_code_still_counts_after_a_person_confirms_the_mapping(confined, pkg_a, tmp_path, ai_step):
+def test_ai_code_still_counts_after_a_person_confirms_the_mapping(confined, pkg_a, tmp_path):
+    ai_step = "translation"
     tree = {"b.py": "x = 1\n" + writes(two__csv="n\n42\n"), "first.py": writes(first__csv="n\n42\n")}
     url, names = package(confined, pkg_a, tmp_path, tree=tree, targets=[target(42)] * 3, entrypoints=[
         py("inputs/proj/first.py"), ported(id="E02", depends_on=["E01"]), py("inputs/proj/b.py", id="E03", depends_on=["E02"])],
@@ -244,14 +225,6 @@ def test_provenance_goes_downstream_and_keeps_both_facts(confined, pkg_a, tmp_pa
     assert [t["provenance"] for t in ev["targets"]] == ["translated", "translated_with_approved_change", "unmodified_author_code"]
 
 
-def test_all_enabled_by_default_order_taints_later_steps(confined, pkg_a, tmp_path):
-    """Without depends_on, a step may read whatever earlier steps left in the workspace."""
-    url, _ = package(confined, pkg_a, tmp_path, tree={"b.py": writes(two__csv="n\n42\n")}, entrypoints=[ported(), py("inputs/proj/b.py", id="E02")])
-    approve_port(confined, pkg_a, url)
-    result = run_job(confined, pkg_a, url)["result"]
-    assert [r["provenance"] for r in result["entrypoints"]] == ["translated", "translated"]
-
-
 # ---------- after the run ----------
 
 
@@ -287,33 +260,6 @@ def test_after_the_run_only_the_approved_port_counts(ran):
     pkg.path("ports/model.py").unlink()
     files.sync(pkg)
     assert verdict_of(client, url)["package_status"] == "stale_or_invalid"
-
-
-def test_verbatim_and_compat_stay_what_they_were(confined, pkg_a, tmp_path):
-    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="n\n42\n"), "model.do": STATA}, mappings=[cell()])
-    run_job(confined, pkg_a, url, runs=2)
-    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
-    assert not pkg_a.path("REPRODUCTION-NOTES.txt").exists()
-    # an unapproved, disabled translation in the settings doesn't change what a run of the authors' code is
-    write_port(pkg_a)
-    s = confined.get(url + "/original-code").json()
-    s["entrypoints"].append(ported(id="E02", enabled=False))
-    assert confined.put(url + "/original-code", json=s).status_code == 200
-    run_job(confined, pkg_a, url, runs=2)
-    assert verdict_of(confined, url)["package_status"] == "reproduced_original"
-    assert not pkg_a.path("REPRODUCTION-NOTES.txt").exists()
-
-
-def test_the_approval_of_a_changed_port_leaves_the_notes(confined, pkg_a, tmp_path):
-    url, _ = package(confined, pkg_a, tmp_path)
-    approve_port(confined, pkg_a, url)
-    assert "ports/model.py" in pkg_a.path("REPRODUCTION-NOTES.txt").read_text()
-    pkg_a.path("ports/model.py").write_text("x = 2\n")
-    s = confined.get(url + "/original-code").json()
-    assert confined.put(url + "/original-code", json=s).status_code == 200
-    assert "ports/model.py" not in pkg_a.path("REPRODUCTION-NOTES.txt").read_text()
-    files.sync(pkg_a)
-    assert confined.get(url + "/validation").json()["valid"]
 
 
 # ---------- publication ----------

@@ -3,12 +3,15 @@ import json
 import os
 import subprocess
 import sys
+import time
 import zipfile
 
 import pytest
 
 from reprocrowd import sandbox
 from reprocrowd.config import AgentProfile, LlmProfile, settings
+from reprocrowd.schemas import SCHEMAS
+from fake_snakemake import snakefile
 from test_api import problem
 from test_jobs import ready_package, wait
 
@@ -35,7 +38,9 @@ def deposit(client, pkg, tmp_path):
     (other / "inputs").mkdir(exist_ok=True)
     (other / "inputs/author.R").write_text("original analysis")
     (root / "inputs/unregistered.R").write_text("original analysis")
-    assert client.put(url + "/script", json={"template": "r"}).status_code == 200
+    (root / ".git").mkdir()  # the project's own version history, which may hold author code; ReproCrowd never makes one
+    (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
+    assert client.put(url + "/script", json={"template": "targets"}).status_code == 200
     return root, url
 
 
@@ -77,20 +82,20 @@ for name in ["../../author/inputs/author.R", "renamed.csv", "renamed.xlsx", "mod
     except OSError:
         continue
     raise AssertionError(name)
-try:
-    Path(".git/HEAD").read_text()
-except OSError:
-    pass
-else:
-    raise AssertionError("git history was readable")
+for private in (".git/HEAD", ".reprocrowd/history/events.jsonl"):
+    try:
+        Path(private).read_text()
+    except OSError:
+        continue
+    raise AssertionError(private + " was readable")
 """
 
 
 @pytest.mark.parametrize("context", ["os", "staged"])
-@pytest.mark.parametrize("allow_exec", [False, True])
-def test_agent_and_run_cannot_read_author_code(client, pkg, tmp_path, monkeypatch, allow_exec, context):
+def test_agent_and_run_cannot_read_author_code(client, pkg, tmp_path, monkeypatch, context):
+    allow_exec = True
     root, url = deposit(client, pkg, tmp_path)
-    for name in ("AGENT_PROMPT.md", "analysis_plan.json", "analysis.R"):
+    for name in ("AGENT_PROMPT.md", "analysis_plan.json", "_targets.R"):
         text = (root / name).read_text()
         assert "supplement/data.csv" in text
         assert all(word not in text for word in ("renamed.csv", "renamed.xlsx", "model.PY", "private.txt", "original method", "supplement.zip", "supplement/analysis.R"))
@@ -108,15 +113,15 @@ Path("probe.txt").write_text("done")
     assert (root / "inputs/private.txt").read_text() == "original analysis"
     assert (root / "probe.txt").read_text() == "done"  # staged: what the agent wrote came back
     assert staged_dirs() == []
-    assert client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}).is_success
+    assert client.put(url + "/script", json={"template": "snakemake", "on_modified": "overwrite"}).is_success
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    (root / "analysis.py").write_text(PROBE + (not_the_project(root) if context == "staged" else "") + '''
+    (root / "Snakefile").write_text(snakefile(PROBE + (not_the_project(root) if context == "staged" else "") + '''
 import os
 import subprocess
 assert "PYTHONPATH" not in os.environ
 Path("outputs").mkdir(exist_ok=True)
 Path("outputs/results.json").write_text('{"results":[{"id":"T001","value":2.31}]}')
-''')
+'''))
     run = wait(client, pkg, client.post(url + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     assert run["status"] == "succeeded", (root / run["stdout"]).read_text()
     assert run["result"]["determinism"]["status"] == "identical"
@@ -134,34 +139,18 @@ assert 'original method' not in sys.stdin.read()
 """
     action = {"kind": "analysis", "summary": "Estimate", "refs": ["sec2.p1.s1"]}
     answer = {"actions": [
-        action | {"key": "hidden", "inputs": ["private.txt"]},
-        action | {"key": "accepted", "inputs": ["supplement/data.csv"]},
-        action | {"key": "dependent", "depends_on": ["hidden"]},
+        action | {"summary": "hidden", "inputs": ["private.txt"]},
+        action | {"summary": "accepted", "inputs": ["supplement/data.csv"]},
     ]}
     script += f"print({json.dumps(answer)!r})"
     monkeypatch.setitem(settings().llm_profiles, "probe", LlmProfile(argv=[sys.executable, "-c", script, "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low"))
     r = client.post(url + "/actions/runs", json={"profile": "probe", "extraction": "ex-paper-tei"})
     assert r.is_success, r.text
     assert len(r.json()["entries"]) == 1
-    assert [entry["item"]["key"] for entry in r.json()["rejected"]] == ["hidden", "dependent"]
+    assert [entry["item"]["summary"] for entry in r.json()["rejected"]] == ["hidden"]
     if context == "staged":
         call = json.loads(next((root / "llm-calls").glob("*/call.json")).read_text())
         assert call["workspace"] == "staged" and staged_dirs() == []
-
-
-def test_without_a_sandbox_a_mixed_project_runs_staged(client, pkg, tmp_path, monkeypatch):
-    """#115/#126: excluded inputs, another project's author code and archived material no longer stop the run: they stay
-    out of the staged copy (the probe tests above check what the child can read)."""
-    root, url = deposit(client, pkg, tmp_path)
-    (root / "archive").mkdir(exist_ok=True)
-    (root / "archive/old.zip").write_bytes(b"PK")
-    unconfined(monkeypatch)
-    r = client.post(url + "/jobs", json={"type": "codegen", "allow_exec": True, "profile": "ok"})
-    assert r.status_code == 202, r.text
-    assert r.json()["request"]["code_context"] == "staged"
-    job = wait(client, pkg, r.json()["id"])
-    assert job["status"] == "succeeded", job
-    assert staged_dirs() == []
 
 
 @pytest.mark.parametrize("link", ["symlink", "hardlink"])
@@ -176,41 +165,136 @@ def test_linked_input_is_never_granted(client, pkg, tmp_path, link):
     problem(client.post(url + "/jobs", json={"type": "codegen"}), 409, "package_invalid")
 
 
-def test_deleted_author_script_in_history_stays_out_of_the_staged_copy(client, pkg, monkeypatch, tmp_path):
-    from reprocrowd import gitrepo
-    from reprocrowd.package import Registry
-
-    if not gitrepo.available():
-        pytest.skip("git required for history test")
+def test_a_history_folder_stays_out_of_the_staged_copy(client, pkg, monkeypatch, tmp_path):
+    """A project folder may hold its own version history (.git, which ReproCrowd never creates or runs): an author script
+    deleted from inputs/ may still be in it, so it is never staged."""
     root = ready_package(client, pkg)
     url = f"/v1/packages/{pkg}"
-    assert client.put(url + "/script", json={"template": "r"}).is_success
-    source = root / "inputs/removed.R"
-    source.write_text("original analysis")
-    package = Registry().get(pkg)
-    gitrepo.commit(package, "mixed inputs")
-    source.unlink()
-    gitrepo.commit(package, "remove author script")
+    assert client.put(url + "/script", json={"template": "targets"}).is_success
+    (root / ".git/objects").mkdir(parents=True)
+    (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
+    (root / ".git/objects/removed.R").write_text("original analysis")
     unconfined(monkeypatch)
-    script = "from pathlib import Path\nassert not Path('.git').exists() and not Path('inputs/removed.R').exists()\nPath('seen.txt').write_text('ok')\n"
+    script = ("from pathlib import Path\nassert not Path('.git').exists() and not list(Path('.').rglob('removed.R'))\n"
+              "Path('seen.txt').write_text('ok')\n")
     monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))
     job = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
     assert job["status"] == "succeeded" and job["request"]["code_context"] == "staged" and (root / "seen.txt").read_text() == "ok"
+    assert (root / ".git/objects/removed.R").read_text() == "original analysis"  # left as it was
 
 
-def test_registered_author_package_no_longer_blocks_an_unconfined_agent(client, pkg, monkeypatch, tmp_path):
-    ready_package(client, pkg)
+def _agent(monkeypatch, script):
+    monkeypatch.setitem(settings().agent_profiles, "probe", AgentProfile(argv=[sys.executable, "-c", script, "{tools}", "--model", "{model}", "--effort", "{effort}"], model="m-1", effort="low", events="text"))
+
+
+@pytest.mark.parametrize("request_mode", ["staged", "sandboxed"])
+def test_files_the_agent_may_not_change_are_put_back(client, pkg, monkeypatch, request_mode):
+    """Wherever the agent works, a file outside what it may change that it creates or changes in the project is undone, kept
+    aside, and fails the job; what it may change stays."""
+    import tempfile
+    from pathlib import Path
+
+    root = ready_package(client, pkg)
     url = f"/v1/packages/{pkg}"
-    assert client.put(url + "/script", json={"template": "r"}).is_success
-    other = client.post("/v1/packages", json={"path": str(tmp_path / "author"), "track": "original_code"}).json()["id"]
-    source = tmp_path / "author.R"
-    source.write_text("original analysis")
-    assert client.post(f"/v1/packages/{other}/inputs", json={"path": str(source)}).is_success
+    backend = mode(request_mode, monkeypatch)
+    schema = (root / "schemas/targets.schema.json").read_bytes()
+    _agent(monkeypatch, f"""
+from pathlib import Path
+ROOT = Path({str(root.resolve())!r})
+(ROOT / 'verdict.json').write_text('{{"package_status": "reproduced"}}')
+(ROOT / 'schemas/targets.schema.json').write_text('x')
+(ROOT / 'notes.md').write_text('mine')
+""")
+    job = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"])
+    assert job["request"]["code_context"] == backend
+    assert job["status"] == "failed", job
+    assert sorted(job["result"]["violations"]) == ["schemas/targets.schema.json was changed", "verdict.json was created"]
+    for text in job["result"]["violations"]:
+        assert text in job["error"], job["error"]
+    assert "notes.md" not in job["error"] and (root / "notes.md").read_text() == "mine"
+    assert not (root / "verdict.json").exists() and (root / "schemas/targets.schema.json").read_bytes() == schema
+    rejected = root / "jobs" / job["id"] / "rejected"
+    assert (rejected / "schemas/targets.schema.json").read_text() == "x" and (rejected / "verdict.json").exists()
+    assert not list(Path(tempfile.gettempdir()).glob("reprocrowd-backup-*"))
+    assert not (root / ".git").exists()
+
+
+@pytest.mark.parametrize("request_mode", ["staged", "sandboxed"])
+def test_the_history_and_the_libraries_the_agent_may_not_change_are_checked_too(client, pkg, monkeypatch, request_mode):
+    """Snapshots leave out jobs/, llm-calls/, archive/ and .reprocrowd/. An OS mask hides the first three from the agent, but
+    without one it can write there by absolute path, and nothing masks .reprocrowd/: a change to another job's record, an
+    ended model call, an archive or the isolated libraries is undone (the libraries moved away) and fails the job."""
+    root = ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
+    backend = mode(request_mode, monkeypatch)
+    _agent(monkeypatch, "pass")
+    past = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])["id"]
+    record = (root / f"jobs/{past}.json").read_bytes()
+    (root / "llm-calls/extract-1").mkdir(parents=True)
+    (root / "llm-calls/extract-1/call.json").write_text(json.dumps({"schema_version": SCHEMAS["llm-call"].version}))
+    (root / "llm-calls/extract-1/stdout.txt").write_text("ended")
+    (root / "archive").mkdir()
+    (root / "archive/old.zip").write_bytes(b"zip")
+    (root / ".reprocrowd/libs/python").mkdir(parents=True)
+    (root / ".reprocrowd/libs/python/lib.py").write_text("ok")
+    _agent(monkeypatch, f"""
+from pathlib import Path
+ROOT = Path({str(root.resolve())!r})
+for rel, text in (('jobs/{past}.json', '{{}}'), ('jobs/job-forged.json', '{{}}'), ('llm-calls/extract-1/stdout.txt', 'forged'),
+                  ('archive/old.zip', 'forged'), ('.reprocrowd/libs/python/lib.py', 'forged')):
+    try:
+        (ROOT / rel).write_text(text)
+    except OSError:
+        pass  # masked
+""")
+    job = wait(client, pkg, client.post(url + "/jobs", json={"type": "codegen", "profile": "probe"}).json()["id"])
+    assert job["request"]["code_context"] == backend and job["status"] == "failed", job
+    libraries = ".reprocrowd was changed; its libraries can't be restored, so they were moved away: install the packages again"
+    assert sorted(job["result"]["violations"]) == ([libraries] if backend != "staged" else [
+        libraries, "archive/old.zip was changed", f"jobs/{past}.json was changed", "jobs/job-forged.json was created",
+        "llm-calls/extract-1/stdout.txt was changed"])
+    assert (root / f"jobs/{past}.json").read_bytes() == record and not (root / "jobs/job-forged.json").exists()
+    assert (root / "llm-calls/extract-1/stdout.txt").read_text() == "ended" and (root / "archive/old.zip").read_bytes() == b"zip"
+    assert not (root / ".reprocrowd/libs").exists()
+    assert (root / ".reprocrowd/history/events.jsonl").is_file()
+    assert (root / "jobs" / job["id"] / "rejected/.reprocrowd/libs/python/lib.py").read_text() == "forged"
+
+
+def test_a_change_the_app_makes_while_the_agent_works_is_kept(client, pkg, monkeypatch, tmp_path):
+    root = ready_package(client, pkg)
+    url = f"/v1/packages/{pkg}"
     unconfined(monkeypatch)
-    r = client.post(url + "/jobs", json={"type": "codegen", "profile": "ok"})
-    assert r.status_code == 202 and r.json()["request"]["code_context"] == "staged", r.text
-    job = wait(client, pkg, r.json()["id"])
+    (root / "llm-calls/running").mkdir(parents=True)  # a model call that hasn't ended when the agent starts
+    (root / "llm-calls/running/prompt.txt").write_text("prompt")
+    started, go = tmp_path / "started", tmp_path / "go"
+    _agent(monkeypatch, f"""
+import time
+from pathlib import Path
+Path({str(started)!r}).write_text('1')
+end = time.monotonic() + 20
+while not Path({str(go)!r}).exists() and time.monotonic() < end:
+    time.sleep(0.05)
+Path('_targets.R').write_text('x <- 1\\n')
+""")
+    jid = client.post(url + "/jobs", json={"type": "codegen", "profile": "probe", "allow_exec": True}).json()["id"]
+    end = time.monotonic() + 20
+    while not started.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert started.exists(), "agent did not start"
+    r = client.post(url + "/targets", json={"type": "number", "description": "added while the agent worked", "expected": 1.5, "refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]})
+    assert r.status_code == 201, r.text
+    targets = (root / "targets.json").read_bytes()
+    # The app's own bookkeeping meanwhile: the running call ends, another one runs, the automation state changes.
+    call = json.dumps({"schema_version": SCHEMAS["llm-call"].version})
+    (root / "llm-calls/running/call.json").write_text(call)
+    (root / "llm-calls/other").mkdir()
+    (root / "llm-calls/other/call.json").write_text(call)
+    (root / "jobs/automation.json").write_text("{}")
+    go.write_text("1")
+    job = wait(client, pkg, jid)
     assert job["status"] == "succeeded", job
+    assert (root / "targets.json").read_bytes() == targets and b"added while the agent worked" in targets
+    assert "targets.json" in job["result"]["changed_files"] and "_targets.R" in job["result"]["changed_files"]
 
 
 def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
@@ -239,47 +323,6 @@ def test_bundled_example_contains_only_independent_inputs(client, tmp_path):
     report.recorded(example)  # raises if the report is stale, so that it couldn't be shared
 
 
-def test_bundled_example_does_not_read_masked_files():
-    """Every Track B run hides these files, so a script that reads one can't be run again (seen with analysis_plan.json)."""
-    import re
-    from pathlib import Path
-
-    from reprocrowd import blinding
-
-    root = Path(__file__).resolve().parents[2] / "desktop/resources/examples/geers-lassiter-2003"
-    code = re.sub(r"#.*", "", (root / "analysis.R").read_text(encoding="utf-8"))
-    paths = re.findall(r"""["']([^"'\n]+)["']""", code)
-    assert "outputs/results.json" in paths  # the pattern finds the script's paths
-    hidden = {n.lower() for n in blinding.SENSITIVE}  # case-insensitively, as on Windows and macOS
-    assert not [p for p in paths if p.replace("\\", "/").removeprefix("./").split("/")[0].lower() in hidden]
-
-
-def test_missing_used_data_prevents_plan(client, pkg, tmp_path):
-    root, url = deposit(client, pkg, tmp_path)
-    (root / "inputs/supplement/data.csv").unlink()
-    problem(client.put(url + "/script", json={"template": "python", "on_modified": "overwrite"}), 409, "package_invalid")
-
-
-def test_no_mask_stages_around_changed_input_history(client, pkg, monkeypatch):
-    """Earlier input versions in git no longer stop a run without a sandbox: .git never enters the staged copy."""
-    from reprocrowd import gitrepo, recreation
-    from reprocrowd.package import Registry
-
-    if not gitrepo.available():
-        pytest.skip("requires git")
-    root = ready_package(client, pkg)
-    package = Registry().get(pkg)
-    data = root / "inputs/data.csv"
-    body = data.read_bytes()
-    gitrepo.commit(package, "initial")
-    data.write_bytes(body + b"old data\n")
-    gitrepo.commit(package, "previous contents")
-    data.write_bytes(body)
-    unconfined(monkeypatch)
-    access = recreation.access(package)
-    assert access.backend == "staged" and root.resolve() / ".git" in access.hidden
-
-
 def test_linux_recreation_run_uses_private_network_and_runtime_mounts(tmp_path):
     from reprocrowd.recreation import Access
 
@@ -288,7 +331,7 @@ def test_linux_recreation_run_uses_private_network_and_runtime_mounts(tmp_path):
     data.parent.mkdir(parents=True)
     data.write_text("x\n2\n")
     access = Access("linux_bwrap", [data], [data.parent])
-    cmd = access.wrap(["python", "analysis.py"], scratch=tmp_path / "scratch")
+    cmd = access.wrap(["snakemake", "--cores", "1"], scratch=tmp_path / "scratch")
     assert "--unshare-net" in cmd and "--unshare-net" not in access.wrap(["opencode", "run"])
     assert "--bind / /" not in " ".join(cmd)
     assert ["--ro-bind", str(data), str(data)] == cmd[cmd.index(str(data)) - 1:cmd.index(str(data)) + 2]
@@ -339,32 +382,6 @@ def test_claude_and_agy_read_their_macos_keychain_sign_in_and_nothing_else_does(
     assert "Keychains" not in " ".join(Access("linux_bwrap", [], [tmp_path / "inputs"]).wrap(["agy", "-p"]))
 
 
-def test_scoped_writer_survives_extra_codex_flags(client, pkg, monkeypatch):
-    from reprocrowd import codegen
-    from reprocrowd.config import Settings
-    from reprocrowd.package import Registry
-
-    ready_package(client, pkg)
-    profile = Settings().agent_profiles["codex"].model_copy(deep=True)
-    profile.no_exec_argv.extend(["-c", "model_verbosity='low'"])
-    monkeypatch.setitem(settings().agent_profiles, "extra", profile)
-    for execute in (False, True):
-        plan = codegen.plan(Registry().get(pkg), profile="extra", allow_exec=execute, instructions="")
-        assert any("--edit-master" in arg for arg in plan.argv) == (not execute)
-
-
-def test_unreadable_git_history_is_not_treated_as_clean(client, pkg, monkeypatch):
-    from reprocrowd import gitrepo
-    from reprocrowd.package import Registry
-
-    def undecodable(*args):
-        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad name")
-
-    monkeypatch.setattr(gitrepo, "available", lambda: True)
-    monkeypatch.setattr(gitrepo, "_git", undecodable)
-    assert not gitrepo.only_current_inputs(Registry().get(pkg), set())
-
-
 def test_actions_only_accept_selected_study_inputs(client, pkg, tmp_path):
     root, url = deposit(client, pkg, tmp_path)
     resources = json.loads((root / "datapackage.json").read_text())["resources"]
@@ -374,23 +391,6 @@ def test_actions_only_accept_selected_study_inputs(client, pkg, tmp_path):
         response = client.post(url + "/actions", json=action | {"inputs": [names[path]]})
         problem(response, 422, "invalid_reference")
     assert client.post(url + "/actions", json=action | {"inputs": [names["inputs/supplement/data.csv"]]}).is_success
-
-
-def test_original_code_curation_keeps_other_input_formats(client, tmp_path):
-    from reprocrowd.curation import Curation
-    from reprocrowd.package import Registry
-
-    pkg = client.post("/v1/packages", json={"path": str(tmp_path / "author"), "track": "original_code"}).json()["id"]
-    for filename, role in (("measures.custom", "data"), ("analysis.R", "code")):
-        source = tmp_path / filename
-        source.write_text("x")
-        assert client.post(f"/v1/packages/{pkg}/inputs", json={"path": str(source), "role": role}).is_success
-    package = Registry().get(pkg)
-    author = next(r.name for r in package.load().by_kind("input") if r.reprocrowd.role == "code")
-    action = {"kind": "analysis", "summary": "Inspect code", "inputs": [author], "unreferenced": True, "note": "Author code"}
-    assert client.post(f"/v1/packages/{pkg}/actions", json=action).is_success
-    listing = Curation(package, "actions")._inputs_listing()
-    assert "measures.custom" in listing and "analysis.R" not in listing
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS directory listing permissions")
@@ -434,7 +434,7 @@ def test_macos_editable_mcp_files_starts_inside_sandbox(client, pkg, tmp_path):
     if not sandbox.probe_sandbox().available:
         pytest.skip("requires macOS sandbox")
     root, _ = deposit(client, pkg, tmp_path)
-    (root / "analysis.py").write_text("# TODO(LLM): implement\n", encoding="utf-8")
+    (root / "Snakefile").write_text(snakefile("# TODO(LLM): implement\n"), encoding="utf-8")
     access = recreation.access(Registry().get(pkg))
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
@@ -442,7 +442,7 @@ def test_macos_editable_mcp_files_starts_inside_sandbox(client, pkg, tmp_path):
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": "inputs/private.txt"}}},
     ]
     proc = subprocess.run(
-        access.wrap([sys.executable, "-I", "-m", "reprocrowd.mcp_files", "--edit-master", "analysis.py"]),
+        access.wrap([sys.executable, "-I", "-m", "reprocrowd.mcp_files", "--edit-master", "Snakefile"]),
         input="\n".join(json.dumps(r) for r in requests) + "\n",
         cwd=root, capture_output=True, text=True, timeout=30,
     )
@@ -454,8 +454,7 @@ def test_macos_editable_mcp_files_starts_inside_sandbox(client, pkg, tmp_path):
     assert replies[2]["result"].get("isError") is True and "original analysis" not in json.dumps(replies[2])
 
 
-MAC_PYTHONS = ["/usr/bin/python3", "/Library/Developer/CommandLineTools/usr/bin/python3", "/opt/homebrew/bin/python3",
-               "/usr/local/bin/python3"]
+MAC_PYTHONS = ["/usr/bin/python3", "/opt/homebrew/bin/python3"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="requires live macOS Seatbelt")
@@ -511,24 +510,6 @@ Path("results.txt").write_text("ok")
     assert sorted(log.read_text().split()) == ["err", "out"] and (root / "results.txt").read_text() == "ok"
 
 
-def test_python_shim_without_developer_tools_is_skipped(monkeypatch, tmp_path):
-    """Without the Command Line Tools, /usr/bin/python3 opens an installer dialog: look further along the PATH instead."""
-    from reprocrowd import run
-
-    other = tmp_path / "bin"
-    other.mkdir()
-    (other / "python3").write_text("#!/bin/sh\n")
-    (other / "python3").chmod(0o755)
-    monkeypatch.setattr(run.sys, "platform", "darwin")
-    monkeypatch.setattr(run, "_developer_tools", lambda: False)
-    monkeypatch.setattr(run, "python_runtime", lambda argv: (argv, []))
-    monkeypatch.setattr(run.jobs, "job_env", lambda **_: {"PATH": os.pathsep.join(["/usr/bin", str(other)])})
-    monkeypatch.setattr(run.shutil, "which", lambda prog, path=None: next(
-        (str(p) for d in (path or "").split(os.pathsep) if (p := __import__("pathlib").Path(d) / prog).name == "python3"
-         and (d == "/usr/bin" or p.exists())), None))
-    assert run.find_program("python3") == [str(other / "python3")]
-
-
 def test_a_failed_probe_is_not_remembered_and_home_is_never_granted(monkeypatch, tmp_path):
     """A launcher that fails once (a licence not yet accepted) is asked again; a prefix holding the home folder isn't granted."""
     from pathlib import Path
@@ -555,33 +536,6 @@ def test_a_failed_probe_is_not_remembered_and_home_is_never_granted(monkeypatch,
     run.python_runtime([str(launcher)])
     assert not answers
     run._cached_python_info.cache_clear()
-
-
-def test_a_python_3_9_venv_grants_its_own_folder(monkeypatch, tmp_path):
-    """Before 3.11, sys.prefix under -S is the base: the venv's folder is found from pyvenv.cfg beside the interpreter."""
-    from reprocrowd import run
-
-    venv, base = tmp_path / "venv", tmp_path / "base"
-    (venv / "bin").mkdir(parents=True)
-    base.mkdir()
-    (venv / "pyvenv.cfg").write_text("home = x\n")
-    (venv / "bin/python3").write_text("")
-    monkeypatch.setattr(run, "_python_info", lambda argv, stamp: (str(venv / "bin/python3"), (str(base), str(base))))
-    assert run.python_runtime([str(venv / "bin/python3")])[1] == [base, venv]
-
-
-def test_a_virtual_environment_keeps_its_own_site_packages(tmp_path):
-    """The probe runs with -S, so a venv reports its base prefix; the venv's folder is granted as well."""
-    import subprocess
-    from pathlib import Path
-    from reprocrowd import run
-
-    venv = tmp_path / "venv"
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=120)
-    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    _, paths = run.python_runtime([str(python)])
-    assert venv.resolve() in {p.resolve() for p in paths}
-    assert Path(sys.base_prefix).resolve() in {p.resolve() for p in paths}
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="requires live macOS Seatbelt")
@@ -631,28 +585,6 @@ def test_a_cli_installed_as_a_link_starts_in_the_sandbox(tmp_path, monkeypatch):
     argv = Access("linux_bwrap", [], [root / "inputs"]).wrap(["fakecli"])
     i = argv.index("--symlink")
     assert argv[i + 1:i + 3] == [str(target), str(bin_dir / "fakecli")]
-    if sys.platform != "linux" or sandbox.probe_sandbox().backend != "linux_bwrap":
-        pytest.skip("needs bubblewrap")
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=30, env=os.environ)
-    assert (r.returncode, r.stdout.strip()) == (0, "started"), r.stderr
-
-
-def test_a_cli_linked_inside_a_system_folder_keeps_its_own_link(tmp_path, monkeypatch):
-    """An npm global install's /usr/bin/claude links into /usr/lib/node_modules. /usr is mounted whole, so making the link
-    again would put it over the existing one, which bubblewrap refuses."""
-    from reprocrowd.recreation import Access
-
-    system, root = tmp_path / "system", tmp_path / "pkg"
-    for d in (system / "bin", system / "lib", root / "inputs"):
-        d.mkdir(parents=True)
-    (system / "lib/fakecli").write_text("#!/bin/sh\necho started\n")
-    (system / "lib/fakecli").chmod(0o755)
-    (system / "bin/fakecli").symlink_to("../lib/fakecli")
-    mounts = sandbox.linux_runtime_mounts
-    monkeypatch.setattr(sandbox, "linux_runtime_mounts", lambda: [*mounts(), "--ro-bind", str(system), str(system)])
-    monkeypatch.setenv("PATH", f"{system / 'bin'}{os.pathsep}{os.environ['PATH']}")
-    argv = Access("linux_bwrap", [], [root / "inputs"]).wrap(["fakecli"])
-    assert "--symlink" not in argv
     if sys.platform != "linux" or sandbox.probe_sandbox().backend != "linux_bwrap":
         pytest.skip("needs bubblewrap")
     r = subprocess.run(argv, capture_output=True, text=True, timeout=30, env=os.environ)

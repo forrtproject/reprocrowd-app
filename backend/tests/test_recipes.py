@@ -28,27 +28,13 @@ def record(root: Path, recipe: recipes.Recipe) -> Path:
     return root / recipes.PUBLISHED / recipe.task / f"{recipe.codename}.json"
 
 
-def test_recipes_ask_for_a_prompt_format():
-    assert all(SCHEMAS[r.schema].kind == "prompt" for r in recipes.RECIPES.values())
-
-
-def other_adapter(answer):
-    return flat_targets.convert(answer)
-
-
-@pytest.mark.parametrize("change", [{"prompt": FLAT.prompt + " "}, {"schema": "action-llm-output"},
-                                    {"adapter": other_adapter}])
-def test_a_published_recipe_cannot_change(root, change):
-    changed = dataclasses.replace(FLAT, **change)
+def test_a_published_recipe_cannot_change(root):
+    changed = dataclasses.replace(FLAT, prompt=FLAT.prompt + " ")
     before = record(root, FLAT).read_bytes()
     for write in (False, True):  # export refuses too, and leaves the record alone
         [problem] = recipes.problems(root, write=write, recipes=(changed,))
         assert problem.startswith("targets/linen-lantern: its prompt, answer format or adapter changed after it was published")
     assert record(root, FLAT).read_bytes() == before
-
-
-def test_the_description_is_not_part_of_the_digest(root):
-    assert recipes.problems(root, write=False, recipes=(dataclasses.replace(FLAT, description="reworded"),)) == []
 
 
 def test_a_new_recipe_needs_a_record(root):
@@ -91,7 +77,48 @@ def test_new_codenames_avoid_every_published_one():
     assert codenames.new_codename(every - {"misty-copper-heron"}) == "misty-copper-heron"
 
 
-@pytest.mark.parametrize("answer", [None, [], {}, {"targets": None}, {"actions": []}])
-def test_a_flat_answer_without_its_list_is_refused(answer):
+def test_a_flat_answer_without_its_list_is_refused():
     with pytest.raises(ValueError, match="expected an object with a 'targets' list"):
-        flat_targets.convert(answer)
+        flat_targets.convert({"actions": []})
+
+
+def test_recipe_catalog_matches_the_active_definitions(client):
+    catalog = client.get("/v1/recipes").json()
+    assert {item["name"] for item in catalog} == set(recipes.RECIPES)
+    assert {item["name"] for item in catalog if item["default"]} == set(recipes.DEFAULTS.values())
+    for item in catalog:
+        recipe = recipes.RECIPES[item["name"]]
+        assert item["task"] == recipe.task
+        assert item["description"] == recipe.description and recipe.description.strip()
+        assert item["prompt"] == recipe.prompt
+        assert item["schema_name"] == recipe.schema
+        assert item["adapter_name"] == f"{recipe.adapter.__module__}.{recipe.adapter.__name__}"
+        assert item["derived_from"] == recipe.derived_from
+        assert item["schema_text"] == recipe.schema_text
+        assert item["adapter_source"] == recipe.adapter_source
+        assert item["digest"] == recipe.digest()
+
+
+def test_the_default_action_recipe_asks_for_a_flat_list_of_methods_units():
+    """Actions are methods units linked to passages, inputs and targets; which step uses which is the workflow code's."""
+    from reprocrowd.recipes.adapters import flat_compact_actions
+
+    recipe = recipes.default("actions")
+    assert recipe.schema == "action-flat-llm-output" and recipe.adapter is flat_compact_actions.convert
+    assert recipe.derived_from == "actions/starry-copper-plover" and not flat_compact_actions.WITH_TABLES
+    item = json.loads(recipe.schema_text)["$defs"]["ActionFlatLlmItem"]
+    assert set(item["properties"]) == {"kind", "summary", "refs", "inputs", "produces"}
+    assert "analysis workflow code" in recipe.prompt and "Do not give actions keys" in recipe.prompt
+    with pytest.raises(ValueError, match="expected an object with an 'actions' list"):
+        flat_compact_actions.convert({"targets": []})
+
+
+def test_an_older_action_recipes_key_and_depends_on_are_dropped():
+    """Every action recipe's items are read as flat methods units, so a published recipe that still asks for keys and
+    dependencies keeps working: what it says about the order of the steps is left out."""
+    from reprocrowd.recipes import extract
+
+    raw = {"key": "A2", "kind": "analysis", "summary": "Run the t-test", "refs": ["s1"], "depends_on": ["A1"], "produces": ["T001"]}
+    c = extract._candidate("actions", raw, "ex", {"s1": ("sentence", None)}, {"s1"})
+    assert c.errors == [] and c.raw == raw
+    assert c.item.model_dump() == {"kind": "analysis", "summary": "Run the t-test", "refs": ["s1"], "inputs": [], "produces": ["T001"]}

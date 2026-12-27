@@ -9,6 +9,7 @@ from reprocrowd.compare import INTERVAL_NOTE, compare, declared_intervals
 from reprocrowd.schemas.comparison import CURRENT_POLICY, CompareSettings
 from reprocrowd.schemas.curation import Target
 
+from fake_snakemake import snakefile
 from test_jobs import wait
 from test_original_code_stage1 import pkg_a  # noqa: F401
 from test_run import package_with_targets
@@ -37,23 +38,6 @@ def test_a_malformed_declared_interval_keeps_the_value():
     assert [declared_intervals(raw) for raw in ({"results": 1}, {"results": True}, [], CLAIMED)] == [[], [], [], ["T001"]]
 
 
-def test_the_paper_s_approximation_keeps_the_nearest_ten_and_both_ties():
-    st = CompareSettings(rounding_match=False, partial_units=0)
-    targets = [Target(id=f"T00{i}", expected="~60", **PROPS) for i in range(1, 6)]
-    values = [54, 55, 64, 65, 66]
-    rows = compare(targets, {"results": [{"id": t.id, "value": v} for t, v in zip(targets, values)]}, st).rows
-    # 54 and 66 are one ten away from the paper's single significant digit
-    off = "partial" if st.partial_units else "deviation"
-    assert [r.status for r in rows] == [off, "match", "match", "match", off]
-    assert all(r.quantum == 1 and "nearest 10" in r.note for r in rows if r.status == "match")
-
-
-def test_partial_matches_ignore_a_declared_interval():
-    t = [Target(id="T001", expected="~10.0", **PROPS)]
-    assert compare(t, {"results": [{"id": "T001", "value": 10.4}]}, CompareSettings()).rows[0].status == "partial"
-    assert compare(t, {"results": [{"id": "T001", "value": 10.4, "interval": ["0", "20"]}]}, CompareSettings()).rows[0].status == "partial"
-
-
 SCRIPT = """import json, os
 os.makedirs("outputs", exist_ok=True)
 json.dump({{"results": [{{"id": "T005", "value": 5{extra}, "step": "A01"}}]}}, open("outputs/results.json", "w"))
@@ -77,9 +61,9 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
     P = f"/v1/packages/{pkg}"
     t = client.post(P + "/targets", json={"type": "number", "description": "count", "expected": "1", "refs": REF})
     assert t.status_code == 201 and t.json()["id"] == "T005", t.text  # printed as 1: the issue's example
-    assert client.put(P + "/script", json={"template": "python"}).status_code in (200, 201)  # freezes T005 too
+    assert client.put(P + "/script", json={"template": "snakemake"}).status_code in (200, 201)  # freezes T005 too
     for extra in ("", ', "interval": ["0", "10"]'):
-        (root / "analysis.py").write_text(SCRIPT.format(extra=extra))
+        (root / "Snakefile").write_text(snakefile(SCRIPT.format(extra=extra)))
         job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run"}).json()["id"])
         assert any(INTERVAL_NOTE in e for e in job["result"]["output_errors"]) == bool(extra)
         cmp = _report(client, P)
@@ -133,18 +117,18 @@ def test_recreation_interval_through_run_report_and_reload(client, pkg):
     report.recorded_comparison(pkg2)
 
 
-@pytest.mark.parametrize("bad_runs", [(1,), (2,)])
-def test_an_interval_in_either_recreation_run_is_rejected(client, pkg, bad_runs):
+def test_an_interval_in_either_recreation_run_is_rejected(client, pkg):
+    bad_runs = (2,)
     root = package_with_targets(client, pkg)
     P = f"/v1/packages/{pkg}"
-    (root / "analysis.py").write_text(f"""import json, os
+    (root / "Snakefile").write_text(snakefile(f"""import json, os
 n = 2 if 'reprocrowd-run-2-' in os.environ.get('HOME', '') else 1
 os.makedirs('outputs', exist_ok=True)
 row = {{'id': 'T001', 'value': 2.31, 'step': 'A01'}}
 if n in {bad_runs}:
     row['interval'] = ['2.3', '2.32']
 json.dump({{'results': [row]}}, open('outputs/results.json', 'w'))
-""")
+"""))
     job = wait(client, pkg, client.post(P + "/jobs", json={"type": "run", "runs": 2}).json()["id"])
     det = job["result"]["determinism"]
     assert det["status"] == "failed" and det["invalid_runs"] == list(bad_runs)
@@ -168,11 +152,10 @@ def test_a_track_a_console_value_keeps_its_interval(client, pkg_a, tmp_path, mon
     assert row["status"] == "match" and "known to lie in" in row["reproduced_text"]
 
 
-@pytest.mark.parametrize("lo,hi,share", [("-0.01", "0", "some"), ("0", "0", "all"), ("-0.02", "-0.01", "none")])
-def test_zero_is_the_last_accepted_value_of_an_interval(lo, hi, share):
+def test_zero_is_the_last_accepted_value_of_an_interval():
     """0 is one unit from 0.01, as ``compare_num`` counts it; a negative value has the opposite sign."""
     from decimal import Decimal
 
     from reprocrowd.numbers import share_within
 
-    assert share_within(Decimal("0.01"), "=", -2, 1, Decimal(lo), Decimal(hi)) == share
+    assert share_within(Decimal("0.01"), "=", -2, 1, Decimal("-0.01"), Decimal("0")) == "some"

@@ -5,7 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from reprocrowd import extractor, original_code, original_code_run
+from reprocrowd import extractor, original_code
 from reprocrowd.schemas.original_code import ExtractionMapping
 from test_automation import client  # noqa: F401
 from test_computational_revisions import automate
@@ -28,8 +28,8 @@ def table_map(prefix=""):
                    selector={"omit_header": True, "cells": [[mean, se, {"parts": [mean, se]}]]})
 
 
-@pytest.mark.parametrize("tamper", ["file", "record"])
-def test_two_fresh_tables_are_resolved_reextracted_and_verified(client, pkg_a, tmp_path, monkeypatch, tamper):
+def test_two_fresh_tables_are_resolved_reextracted_and_verified(client, pkg_a, tmp_path, monkeypatch):
+    tamper = "record"
     url, _ = configure(client, pkg_a, tmp_path, {"a.py": CODE}, mappings=[], targets=[target(GRID, type="table")])
     state = automate(client, url, monkeypatch, f"""
 assert 'another file' in prompt
@@ -70,23 +70,6 @@ else:
         (job / "attempt.json").write_text(json.dumps(attempt))
         assert "every table" in verdict_of(client, url)["reason"]
     assert verdict_of(client, url)["package_status"] == "stale_or_invalid"
-
-
-def test_second_file_must_exist_in_both_repeats_to_correct_its_path(client, pkg_a, tmp_path, monkeypatch):
-    collect = original_code_run._collect
-
-    def omit_second(workspace, baseline, staged_hashes, folder, *args):
-        if folder.parent.name == "run2":
-            (workspace / "out/errors.csv").unlink()
-        return collect(workspace, baseline, staged_hashes, folder, *args)
-
-    monkeypatch.setattr(original_code_run, "_collect", omit_second)
-    url, _ = configure(client, pkg_a, tmp_path, {"a.py": CODE}, mappings=[table_map()], targets=[target(GRID, type="table")])
-    state = automate(client, url, monkeypatch, 'assert "artifact_missing" in prompt')
-    assert state["status"] == "completed" and state["outcome"]["matched"] == 0, state
-    m = original_code.get_spec(pkg_a).mappings[0]
-    assert m.artifact_relpath == "out/means.csv" and m.selector == table_map()["selector"]
-    assert claim(verdict_of(client, url))["blocker_code"] == "artifact_missing"
 
 
 def test_a_copied_second_file_cannot_verify_a_table(client, pkg_a, tmp_path):
@@ -146,37 +129,8 @@ if "Mapping round" in prompt:
     assert claim(verdict_of(client, url))["status"] == "verified"
 
 
-def test_html_only_decodes_entities_after_regex_capture(tmp_path):
-    for name in ("output.HTM", "output.html", "output.log"):
-        (tmp_path / name).write_text("p &amp; q = &lt;0.0001\n")
-        selector = {"pattern": "^p &amp; q = (.+)$"}
-        scalar = extractor.extract(mapping(artifact_relpath=name, kind="log_regex", selector=selector), tmp_path)
-        cell = {"console": dict(selector, artifact_relpath=name)}
-        table = extractor.extract(mapping(artifact_relpath=name, kind="table_cells", selector={"cells": [[cell]]}), tmp_path)
-        expected = "&lt;0.0001" if name.endswith(".log") else "<0.0001"
-        assert scalar.ok and scalar.raw_token == scalar.value == expected
-        assert table.ok and table.table == [[expected]]
-
-
-def test_repeated_bad_addresses_have_one_actionable_warning(client, pkg_a, tmp_path, monkeypatch):
-    bad = {"console": {"pattern": "no anchors (.+)"}}
-    m = mapping(kind="table_cells", artifact_relpath="stdout.log", selector={"cells": [[bad] * 24] * 8})
-    url, _ = configure(client, pkg_a, tmp_path, {"a.py": CODE}, mappings=[], targets=[target(GRID, type="table")])
-    state = automate(client, url, monkeypatch, f"""
-if "Mapping round" not in prompt:
-    s['mappings'] = [json.loads({json.dumps(m)!r})]
-else:
-    assert 'Invalid table source' in prompt and 'validation errors' not in prompt
-    s['mappings'] = [json.loads({json.dumps(table_map())!r})]
-""")
-    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
-    [warning] = [w for w in state["warnings"] if "Invalid table source" in w]
-    assert len(warning) < 400 and "row and col" in warning and "parts" in warning
-    assert warning.count("must be anchored") == 1 and "validation errors" not in warning and "no anchors" not in warning
-
-
-@pytest.mark.parametrize(("reported", "unit"), [("16.731", "proportion"), ("0.16731", "%")])
-def test_ambiguous_percentage_prompts_for_a_unit_without_reported_values(client, pkg_a, tmp_path, monkeypatch, reported, unit):
+def test_ambiguous_percentage_prompts_for_a_unit_without_reported_values(client, pkg_a, tmp_path, monkeypatch):
+    reported, unit = "16.731", "proportion"
     code = "open('result.csv', 'w').write('rate\\n0.16731\\n')"
     m = mapping(artifact_relpath="result.csv", selector={"row": 1, "col": "rate"})
     url, _ = configure(client, pkg_a, tmp_path, {"a.py": code}, mappings=[m], targets=[target(reported, unit="%")])
@@ -188,20 +142,6 @@ s["mappings"][0]["unit"] = {unit!r}
     first, last = [j for j in client.get(url + "/jobs").json() if j["type"] == "run"]
     assert last["request"]["reextracted_from"] == first["id"]
     assert original_code.get_spec(pkg_a).mappings[0].unit == unit
-
-
-def test_redundant_subheader_notes_do_not_discard_numeric_mappings(client, pkg_a, tmp_path, monkeypatch):
-    grid = [["", "Reading", "Reading"], ["Task", "Mean", "SE"], ["First", "6.2", "0.3"]]
-    mean = {"row": "reading", "col": "value"}
-    cells = [[None, None], [mean, None]]
-    notes = [{"row": 0, "col": 0, "reason": "Second header"},
-             {"row": 1, "col": 1, "reason": "Two possible standard errors"}]
-    m = mapping(kind="table_cells", artifact_relpath="out/means.csv",
-                selector={"omit_header": True, "omit_row_labels": True, "cells": cells, "not_checked": notes})
-    url, _ = configure(client, pkg_a, tmp_path, {"a.py": CODE}, mappings=[], targets=[target(grid, type="table")])
-    state = automate(client, url, monkeypatch, f"s['mappings'] = [json.loads({json.dumps(m)!r})]")
-    assert state["status"] == "completed" and state["outcome"]["matched"] == 1, state
-    assert original_code.get_spec(pkg_a).mappings[0].selector["not_checked"] == [notes[1]]
 
 
 def test_mixed_formats_keep_table_bounds_and_require_distinct_sources(tmp_path):

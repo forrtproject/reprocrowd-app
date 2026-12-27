@@ -2,9 +2,9 @@
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
 import type {
-  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, FigureAttestation,
-  GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, Check, NewPaper, Paper, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
-  ZenodoDeposit,
+  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, ExtractionArchiveInfo, ExtractionRun, ExtractionSnapshot, ExtractionSnapshotRef, ExtractionSnapshotSummary, FigureAttestation,
+  GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, Check, NewPaper, Paper, PaperExtraction, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
+  BaselineDiff, HistoryEvent, HistoryList, PackageProvenance, UpstreamSnapshotStatus, ZenodoDeposit,
 } from "./types";
 
 /** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
@@ -100,6 +100,7 @@ export interface Config {
   checkUpdates: boolean;
   autoUpdate: boolean;
   theme: "system" | "light" | "dark";
+  warnVoidPureAi: boolean;
   tokens: { zenodo: boolean; sandbox: boolean };
   /** The GitHub CLI, whose login submits pilots: logged in, logged out, or not installed. */
   ghLogin: "ok" | "logged-out" | "missing";
@@ -201,6 +202,10 @@ export const pkg = {
   /** What an acquire would download: the files with their sizes and the total, without downloading anything. */
   acquirePreview: (opts: { fulltext?: string; repos?: string[] } = {}) => pkg.post<AcquirePreview>("/acquire:preview", opts),
   discoverOriginalCode: () => pkg.post<DiscoveryReport>("/original-code:discover"),
+  getProvenance: () => pkg.get<PackageProvenance>("/provenance"),
+  getProvenanceDiff: () => pkg.get<BaselineDiff>("/provenance/diff"),
+  restorePureAiBaseline: () => pkg.post<PackageProvenance>("/provenance:restore-baseline"),
+  getHistory: (query?: { component?: HistoryEvent["component"]; since_seq?: number; limit?: number }) => pkg.get<HistoryList>("/history", query),
   originalCode: () => pkg.get<OriginalCodeSpec>("/original-code").catch((e) => {
     if (e instanceof ApiError && e.code === "not_found") return undefined;
     throw e;
@@ -237,6 +242,13 @@ export const pkg = {
   attempts: () => pkg.get<AttemptsView>("/attempts"),
   openRevision: (rationale: string, changes: RevisionChange[]) => pkg.post("/attempts", { rationale, changes }),
   setRationale: (attempt: number, rationale: string, changes: RevisionChange[]) => pkg.put(`/attempts/${attempt}/rationale`, { rationale, changes }),
+  /** Extraction stage snapshots and standalone archive export. */
+  listSnapshots: () => pkg.get<ExtractionSnapshotSummary[]>("/extraction/snapshots"),
+  takeSnapshot: (force = false) => data(call<Reply<ExtractionSnapshot>>("pkg", "POST", "/extraction/snapshots", {}, { force })),
+  applySnapshot: (body: { source_package: string; number: number; overwrite?: boolean }) => pkg.post<ExtractionSnapshotRef>("/extraction/snapshots:apply", body),
+  upstreamExtraction: () => pkg.get<UpstreamSnapshotStatus>("/extraction/upstream"),
+  snapshotRef: () => pkg.get<ExtractionSnapshotRef | null>("/extraction/snapshot-ref"),
+  exportExtractionArchive: (includePlan = false) => data(call<Reply<ExtractionArchiveInfo>>("pkg", "PUT", "/extraction-archive", {}, { include_plan: includePlan })),
 };
 
 export const host = {
@@ -252,12 +264,17 @@ export const host = {
   installUpdate: () => call<void>("installUpdate"),
   createPaper: (opts: NewPaper) => call<{ folder: string; notes: string[] }>("createPaper", opts),
   paper: (folder: string) => call<Paper>("paper", folder),
+  paperExtraction: (folder: string) => call<PaperExtraction>("paperExtraction", folder),
+  runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}) => call<ExtractionRun>("runPaperExtraction", folder, opts),
+  cancelPaperExtraction: (folder: string) => call<{ cancelled: boolean }>("cancelPaperExtraction", folder),
+  takePaperSnapshot: (folder: string, force = false) => call<ExtractionSnapshot>("takePaperSnapshot", folder, force),
   selectChecks: (folder: string, checks: Check[]) => call<Paper>("selectChecks", folder, checks),
   paperInputs: (folder: string, role: "code" | "data", directory: boolean) => call<string[]>("paperInputs", folder, role, directory),
   listPackages: () => call<LibraryEntry[]>("listPackages"),
   listExamples: () => call<{ id: string; name: string; description?: string; source?: string }[]>("listExamples"),
   openExample: (id: string) => call<string>("openExample", id),
   packageDeposits: (id: string) => call<ZenodoDeposit[]>("packageDeposits", id),
+  packageMetadata: (id: string) => call<Record<string, any>>("packageMetadata", id),
   lookupDoi: (doi: string) => call<Work>("lookupDoi", doi),
   searchWorks: (opts: { title: string; year?: number; author?: string }) => call<WorkCandidate[]>("searchWorks", opts),
   zenodoRecords: (doi: string) => call<ZenodoRecord[]>("zenodoRecords", doi),
@@ -280,9 +297,10 @@ export const host = {
   openUrl: (url: string) => call<void>("openUrl", url),
   // settings and backend
   getConfig: () => call<Config>("getConfig"),
+  getSetup: () => call<{ sandbox: boolean; hasName: boolean; name?: string; hasToken: boolean; warnVoidPureAi?: boolean }>("getSetup"),
   getTheme: () => call<Config["theme"]>("getTheme"),
     confirmSettings: (patch: { editorCmd?: string; backendCmd?: string }, backendConfig?: string) => call<void>("confirmSettings", patch, backendConfig),
-    setConfig: (patch: { packagesRoot?: string; editorCmd?: string; backendCmd?: string; checkUpdates?: boolean; autoUpdate?: boolean; theme?: Config["theme"]; zenodo?: { sandbox?: boolean; community?: string; creator?: Partial<Creator> }; github?: { repo?: string } }) => call<void>("setConfig", patch),
+    setConfig: (patch: { packagesRoot?: string; editorCmd?: string; backendCmd?: string; checkUpdates?: boolean; autoUpdate?: boolean; theme?: Config["theme"]; warnVoidPureAi?: boolean; zenodo?: { sandbox?: boolean; community?: string; creator?: Partial<Creator> }; github?: { repo?: string } }) => call<void>("setConfig", patch),
     llmModels: (refresh?: boolean) => call<LlmModels>("llmModels", refresh),
     claudeLogin: () => call<string>("claudeLogin"),
     cliLogin: (cli: string) => call<string>("cliLogin", cli),

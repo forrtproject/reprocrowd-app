@@ -1,1 +1,1 @@
-install.packages(c("effectsize", "jsonlite"))
+install.packages(c("effectsize", "jsonlite", "targets"))

@@ -8,6 +8,7 @@ import pytest
 
 from reprocrowd import automation, blinding, revision as informed
 from reprocrowd.config import settings
+from reprocrowd.errors import ApiError
 from test_automation import as_agent_output, client, job_types, new_package, post, settle
 
 
@@ -34,14 +35,14 @@ def test_informed_recovery(client, tmp_path, mode, first_count):
     first, revision = client.get(url + "/attempts").json()["record"]["attempts"]
     assert first["frozen"] and first["outcome"]["matched"] == first_count
     assert revision["outcome"]["matched"] == 3 and revision["rationale"]
-    assert revision["agent_jobs"][0]["scripts_after"]["analysis.py"] == jobs[3]["result"]["snapshot"]["analysis.py"]
+    assert revision["agent_jobs"][0]["scripts_after"]["Snakefile"] == jobs[3]["result"]["snapshot"]["Snakefile"]
     change, = revision["changes"]
     if mode == "shared":
         assert change["basis"] == "ambiguity" and change["refs"][0]["id"] == "sec2.p1.s1"
         assert len(change["targets"]) == 3
     else:
         assert change["basis"] == "correction" and change["targets"] == ["T002"]
-    assert "RC_REVISION" not in (tmp_path / "pkg/analysis.py").read_text()
+    assert "RC_REVISION" not in (tmp_path / "pkg/Snakefile").read_text()
     html = (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
     assert state["outcome"]["headline"] in html and "No rationale recorded" not in html
 
@@ -80,7 +81,7 @@ def test_refused_edit_preserves_first_report_and_code(client, tmp_path, monkeypa
     first, = client.get(url + "/attempts").json()["record"]["attempts"]
     assert first["outcome"]["matched"] == state["outcome"]["matched"]
     assert first["outcome"]["statuses"] == {r["target"]: r["status"] for r in json.loads(comparison.read_bytes())["rows"]}
-    assert ('means["B"] - means["A"]' if mode == "declared" else 'row["other"]') in (root / "analysis.py").read_text()
+    assert ('means["B"] - means["A"]' if mode == "declared" else 'row["other"]') in (root / "Snakefile").read_text()
 
 
 def test_refusal_after_applied_revision_keeps_latest_report(client, tmp_path):
@@ -167,7 +168,7 @@ def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, edit):
     assert not (tmp_path / "pkg/report.html").exists()
     editor = state["jobs"]["revision"]
     if edit:
-        master = tmp_path / "pkg/analysis.py"
+        master = tmp_path / "pkg/Snakefile"
         edited = master.read_text() + "\n# TODO(LLM): implement remaining steps\n"
         master.write_text(edited)
         if edit == "todo":
@@ -220,6 +221,17 @@ def test_edit_during_revision_dependency_check_is_not_run(client, tmp_path, monk
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
 
 
+def test_revision_baseline_ignores_legacy_notes_but_requires_a_snapshot(monkeypatch):
+    launched = {"Snakefile": "code", "inputs/README.md": "data"}
+    monkeypatch.setattr(informed.evidence, "snapshot", lambda pkg: launched)
+    result = SimpleNamespace(snapshot=launched | {"README.md": "old"}, output_errors=[], results_file=True, determinism=None)
+    job = SimpleNamespace(status="succeeded", result=result)
+    assert informed.baseline(None, job) == launched
+    result.snapshot = None
+    with pytest.raises(ApiError, match="no launch snapshot"):
+        informed.baseline(None, job)
+
+
 def test_python_documentation_is_not_a_literal_even_without_a_comparison():
     values = [blinding.Value("T071", "0.15", Decimal("0.15"), True)]
 
@@ -257,6 +269,8 @@ def test_literal_search_in_compact_lists_and_short_values():
               blinding.Value("T002", "42", Decimal(42), False)]
     with pytest.raises(ValueError, match="T001"):
         informed._check_literals(values, "answers = [0,512.400]", set())
+    with pytest.raises(ValueError, match="T001"):  # not only as the thousands of 1,512.4
+        informed._check_literals(values, "answers = [1,512.4]", set())
     assert "42" in informed._check_literals(values, "sample = records[:42]", set())
     assert not informed._check_literals(values, "sample = records[1:]", set())
 

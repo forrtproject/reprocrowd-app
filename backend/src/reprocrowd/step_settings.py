@@ -21,10 +21,11 @@ from typing import Any
 
 from pydantic import Field, ValidationError
 
-from . import data_preview, llm, recipes, recreation, versions
-from .blinding import BlindView
+from . import data_preview, llm, paper_export, recipes, recreation, versions
+from .blinding import BlindView, _output_targets
 from .curation import Curation, canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
+from . import history
 from .package import Package, atomic_write, dump_json
 from .schemas.common import Model, now
 from .schemas.curation import Action, Ref
@@ -89,6 +90,7 @@ def _load(pkg: Package) -> StepSettingsFile:
 
 def _save(pkg: Package, f: StepSettingsFile) -> None:
     atomic_write(pkg.path(FILE), dump_json(f))
+    history.local_saved(pkg, FILE)
 
 
 def _actions(pkg: Package) -> list[Action]:
@@ -286,6 +288,8 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
         if not actions:
             raise conflict("no_steps", "There are no analysis steps yet. Extract or add them first.")
         digests = {i: _digest(a) for i, a in actions.items()}
+        paper_export.require_workflow_text(pkg, targets=_output_targets(pkg), actions=actions.values(),
+                                           inputs=(r for r in pkg.load().by_kind("input") if recreation.selected(pkg, r)))
         reading, paper = Reading(pkg), _paper(pkg)
         prompt = reading.prompt(recipe, f.reviewed)
     # Recorded as a call for actions, whose recipe says what it was: a task of its own would make every existing package read-only.
@@ -317,7 +321,8 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
         settings = [StepSetting(id=f"S{n:03d}", **s.model_dump()) for n, s in enumerate(found, f.last_item + 1)]
         run = StepSettingsRun(call=call.id, recipe=call.recipe, model=call.model, model_used=call.model_used, found_at=now(), seen=digests,
                               paper=paper, settings=settings)
-        _save(pkg, f.model_copy(update={"run": run, "last_item": f.last_item + len(settings)}))
+        with history.actor_context("model", llm_call_id=run.call):
+            _save(pkg, f.model_copy(update={"run": run, "last_item": f.last_item + len(settings)}))
     return load(pkg)
 
 

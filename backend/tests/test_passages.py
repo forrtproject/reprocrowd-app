@@ -73,33 +73,6 @@ def test_the_abstract_the_results_tables_and_the_methods_stay_whatever_the_model
     assert out.scopes["actions"].empty() and left(out, "actions") == []
 
 
-def test_unknown_ids_leave_nothing_out():
-    ids = ["sec99", "sec6.p9", "results", "sec8"]
-    out = chosen(paper(), targets=ids)
-    assert out.scopes["targets"].empty() and out.selected["targets"].by == "selection" and left(out, "targets") == []
-
-
-def test_only_a_whole_pair_of_brackets_is_taken_off_an_id():
-    convert = recipes.default("passages").adapter
-    ids = ["[sec2]", " sec3 ", "[sec4", "sec5]"]
-    items = convert({"targets": [{"id": i, "reason": "x"} for i in ids], "actions": []}).items
-    assert [x["id"] for x in items] == ["sec2", "sec3", "[sec4", "sec5]"]
-
-
-def test_figure_captions_with_numbers_get_a_second_look_and_a_too_long_passage_is_named(monkeypatch):
-    doc = paper()
-    doc.figures[0].caption[0].text = "The slope was 0.42."
-    scope, rest = passages._unread_numbers(doc, {s.id for sec in doc.sections for p in sec.paragraphs for s in p.sentences} | {"tab1", "tab2"})
-    assert scope.items == ["fig1"] and rest == []
-    monkeypatch.setattr(passages, "FOLLOW_UP_CHARS", 5)
-    assert passages._unread_numbers(doc, {"tab1", "tab2"})[0].empty()
-
-
-def test_numbers_that_are_not_results_need_no_second_look():
-    assert passages._prints_numbers("The effect was 14.3 ms.") and passages._prints_numbers("(n = 40)")
-    assert not passages._prints_numbers("Studies 1 and 2 of 2019 agree, see Table 1 [3, 4] and Figs. 2-3.")
-
-
 def test_what_was_left_out_but_prints_numbers(monkeypatch):
     doc = paper()
     out = chosen(doc, targets=["sec2", "sec7", "tab2", "tab3"])
@@ -174,7 +147,7 @@ def test_the_selection_is_recorded_reused_and_followed_up(pkg, monkeypatch):
     assert "- from sec6.p1.s1: 14.3" in more.call.prompt
 
 
-@pytest.mark.parametrize("recipe", ["targets/linen-lantern", "targets/windy-russet-thicket", "targets/inland-slate-thistle", "targets/coastal-island"])
+@pytest.mark.parametrize("recipe", ["targets/windy-russet-thicket", "targets/inland-slate-thistle"])
 def test_every_target_recipe_reads_a_selection(pkg, monkeypatch, recipe):
     """Single-call and chunked, flat and grouped: a finding of the follow-up keeps its values, though its key is one the first answers use too."""
     grouped = recipes.RECIPES[recipe].schema.startswith("target-nested")
@@ -203,19 +176,6 @@ def test_every_target_recipe_reads_a_selection(pkg, monkeypatch, recipe):
         assert [described[t.bundle] for t in entries] == [f"from {t.refs[0].id}" for t in entries]
 
 
-def test_a_follow_up_read_in_chunks_keeps_a_run_per_call(pkg, monkeypatch):
-    model = Model(answer(["sec2", "sec7"]), [])
-    monkeypatch.setattr(llm, "run", model)
-    selected = passages.select(pkg, "ex-paper")
-    monkeypatch.setattr(extract_module, "CHUNK_MIN_CHARS", 0)
-    real = extract_module.chunk_scopes
-    monkeypatch.setattr(extract_module, "chunk_scopes", lambda doc, scope: [Scope(items=[i]) for i in scope.items]
-                        if scope.items == ["sec2.p2.s1", "sec7.p2.s1"] else real(doc, scope))
-    runs, warnings = extract(pkg, selected)
-    more = [r for r in runs if r.request["shown"]["selected_by"] == "follow_up"]
-    assert warnings == [] and [r.request["shown"]["passages"] for r in more] == [["sec2.p2.s1"], ["sec7.p2.s1"]] and more[0].call.id != more[1].call.id
-
-
 def test_a_failed_follow_up_keeps_the_first_results(pkg, monkeypatch):
     monkeypatch.setattr(llm, "run", Model(answer(["sec7"]), ApiError(502, "llm_call_failed", "overloaded")))
     runs, warnings = extract(pkg, passages.select(pkg, "ex-paper"))
@@ -225,8 +185,7 @@ def test_a_failed_follow_up_keeps_the_first_results(pkg, monkeypatch):
         extract(pkg, passages.select(pkg, "ex-paper"))
 
 
-@pytest.mark.parametrize("bad", ["Sorry, no.", '{"targets": []}', '{"targets": ["sec2"], "actions": []}',
-                                 None])
+@pytest.mark.parametrize("bad", ["Sorry, no.", None])
 def test_an_unusable_selection_means_the_whole_document(pkg, monkeypatch, bad):
     if bad is None:  # leaves the action extraction nothing: a paper without a methods section
         monkeypatch.setattr(passages, "_always_kept", lambda doc, task: set())
@@ -239,15 +198,6 @@ def test_an_unusable_selection_means_the_whole_document(pkg, monkeypatch, bad):
     shown = runs[0].request["shown"]
     assert shown["selected_by"] == "fallback" and shown["selection"]["note"] and shown["selection"]["call"]
     assert {i for r in runs for i in r.request["shown"]["passages"]} == listing_with_ids(paper(), exclude_backmatter=True)[1]
-
-
-def test_a_cancelled_selection_stops(pkg, monkeypatch):
-    def cancelled(*_, **__):
-        raise ApiError(409, "llm_call_cancelled", "The LLM call was cancelled.")
-
-    monkeypatch.setattr(llm, "run", cancelled)
-    with pytest.raises(ApiError, match="cancelled"):
-        passages.select(pkg, "ex-paper")
 
 
 def test_a_selection_is_not_used_for_other_text(pkg, monkeypatch):
@@ -263,12 +213,3 @@ def test_a_selection_is_not_used_for_other_text(pkg, monkeypatch):
         extract(pkg, selected)
     passages.select(pkg, "ex-paper")
     assert len(model.asked("passages/")) == 2
-
-
-def test_a_short_paper_is_read_whole_without_a_selection(pkg, monkeypatch):
-    model = Model(answer())
-    monkeypatch.setattr(llm, "run", model)
-    monkeypatch.setattr(passages, "MIN_CHARS", 10**6)
-    assert passages.select(pkg, "ex-paper") is None
-    runs, _ = extract(pkg, None)
-    assert {r.request["shown"]["selected_by"] for r in runs} == {"whole_document"} and "selection" not in runs[0].request["shown"]

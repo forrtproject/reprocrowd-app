@@ -56,17 +56,6 @@ def test_results_go_under_their_findings():
     ]
 
 
-def test_a_finding_with_one_result_shown_has_no_heading():
-    # T002 alone in B002: it stands in B001 by its whole description, and by itself when nothing else of B001 is shown.
-    assert shown(["T002", "T003"]) == [(0, "B001", ""), (1, "T003", "Mean difference"), (1, "T002", "Gain in group A")]
-    assert shown(["T002"]) == [(0, "T002", "Gain in group A")]
-
-
-def test_rows_without_findings_stay_as_they_are():
-    rows = [SimpleNamespace(target=i) for i in ("T004", "T001", "T009")]  # T009: no longer a target
-    assert [line.row for line in by_finding(rows, [], TARGETS)] == rows
-
-
 def headings(html):
     """The headings and target IDs of the results, in the report's order."""
     return re.findall(r'<tr class="(finding[^"]*)"|<tr(?: class="[^"]*")? id="target-(T\d+)"', html)

@@ -453,7 +453,7 @@
     },
     "SharedDifferenceLlm": {
       "additionalProperties": false,
-      "description": "One upstream contradiction. Reference its id from every affected analysis.",
+      "description": "One contradiction that several analyses share. Reference its id from every affected analysis.",
       "properties": {
         "id": {
           "maximum": 40,

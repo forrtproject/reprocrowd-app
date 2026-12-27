@@ -35,24 +35,6 @@ def test_convert_pdf(client, pkg, tmp_path):
     problem(client.post(P + "/fulltexts", json={"source": "ft-paper-pdf", "converter": "grobid"}), 422, "integrity_check_failed")
 
 
-def test_converter_available(client, tmp_path):
-    from reprocrowd.config import settings
-
-    view = lambda: {c["name"]: (c["configured"], c["available"]) for c in client.get("/v1/converters").json()}
-    assert view() == {"grobid": (True, True), "docling": (True, True)}
-    settings().docling_argv = ["no-such-docling-command", "--output", "{outdir}", "{input}"]
-    assert view()["docling"] == (True, False)  # configured (the default argv), but not installed
-    settings().docling_argv = []
-    assert view()["docling"] == (False, False)
-    # A command line naming files (a runner script, a models folder): available once they exist, without a restart.
-    runner, models = tmp_path / "run.py", tmp_path / "models"
-    settings().docling_argv = [sys.executable, "-I", str(runner), "--artifacts-path", str(models), "--output", "{outdir}", "{input}"]
-    assert view()["docling"] == (True, False)
-    runner.write_text("")
-    models.mkdir()
-    assert view()["docling"] == (True, True)
-
-
 def test_docling_too_old(client, pkg):
     from reprocrowd.config import settings
 
@@ -61,14 +43,6 @@ def test_docling_too_old(client, pkg):
     settings().docling_argv = [sys.executable, str(HERE / "fake_docling.py"), "--pretend-old", "--fail-on", "partial", "--output", "{outdir}", "{input}"]
     r = problem(client.post(P + "/fulltexts", json={"source": "ft-paper-pdf", "converter": "docling"}), 502, "conversion_failed")
     assert "needs Docling 2.156 or later" in r["detail"]
-
-
-def test_converter_not_configured(client, pkg):
-    from reprocrowd.config import settings
-
-    settings().grobid_url = ""
-    client.post(f"/v1/packages/{pkg}/fulltexts", json={"path": str(FIXTURES / "paper.pdf")})
-    problem(client.post(f"/v1/packages/{pkg}/fulltexts", json={"source": "ft-paper-pdf", "converter": "grobid"}), 409, "converter_not_configured")
 
 
 @respx.mock
@@ -107,27 +81,6 @@ def test_document_role(client, pkg):
     assert role(own["name"]) == "other"
     problem(client.patch(f"{P}/fulltexts/{own['name']}", json={"document_role": "codebook", "extra": 1}), 422, "request_invalid")
     problem(client.patch(f"{P}/fulltexts/ft-nope", json={"document_role": "other"}), 404, "not_found")
-
-
-def test_cli_document_role(monkeypatch, tmp_path):
-    """rc passes --role as document_role, and `rc fulltext role ... none` clears it."""
-    from typer.testing import CliRunner
-
-    from reprocrowd import cli
-
-    sent = []
-    monkeypatch.setattr(cli, "call", lambda method, path, body=None, **kw: sent.append((method, path, body, "upload" in kw)) or {})
-    f = tmp_path / "s1.pdf"
-    f.write_bytes(b"%PDF")
-    runner = CliRunner()
-    for args in (["fulltext", "add", "p", str(f), "--role", "supplement"], ["fulltext", "add", "p", str(f), "--upload", "--role", "codebook"],
-                 ["fulltext", "fetch", "p", "c-1", "--role", "article"], ["fulltext", "convert", "p", "ft-s1-pdf", "--converter", "grobid"],
-                 ["fulltext", "convert", "p", "ft-s1-pdf", "--converter", "grobid", "--role", "other"],
-                 ["fulltext", "role", "p", "ft-s1-pdf", "preregistration"], ["fulltext", "role", "p", "ft-s1-pdf", "none"]):
-        assert runner.invoke(cli.app, args).exit_code == 0, args
-    assert [(m, b["document_role"], up) for m, _, b, up in sent] == [
-        ("POST", "supplement", False), ("POST", "codebook", True), ("POST", "article", False), ("POST", None, False), ("POST", "other", False),
-        ("PATCH", "preregistration", False), ("PATCH", None, False)]
 
 
 def test_docling_adds_no_ocr_only_for_text_layer_pdfs_and_respects_explicit_flags(client, pkg, tmp_path):

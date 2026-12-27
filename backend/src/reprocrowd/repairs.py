@@ -21,6 +21,7 @@ from .curation import canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .inputs import guess_role
 from .original_code import bundle_fingerprint, file_digest, load_spec, port_problem, require_track, resolve_script, staging_map, used_inputs
+from . import history
 from .package import Package, atomic_write, dump_json
 from .portability import NotMechanical, PathChange, path_changes, verify_mechanical
 from .schemas.common import now
@@ -150,6 +151,7 @@ def load(pkg: Package) -> RepairsFile:
 
 def _save(pkg: Package, f: RepairsFile) -> None:
     atomic_write(pkg.path(FILE), dump_json(RepairsFile.model_validate(f.model_dump())))
+    history.local_saved(pkg, FILE)
 
 
 def _find(f: RepairsFile, patch_id: str) -> RepairPatch:
@@ -634,7 +636,7 @@ def patch_record(pkg: Package) -> RepairPatchRecord:
     try:
         f = load(pkg)
     except (ValueError, OSError) as e:
-        raise _unavailable(f"{FILE} can't be read ({type(e).__name__})", "Restore it from git, or reject and approve the repairs again.")
+        raise _unavailable(f"{FILE} can't be read ({type(e).__name__})", "Restore it from a copy, or reject and approve the repairs again.")
     approved = sorted((p for p in f.patches if p.status == "approved" and p.target_file in staged), key=lambda p: p.id)
     job = latest_run(pkg)
     run = job.result if job and job.result and job.result.type == "run" else None

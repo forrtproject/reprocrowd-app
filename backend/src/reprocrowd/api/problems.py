@@ -9,6 +9,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     # requests
     "target_contradiction": (422, "Printed number, value, comparator or precision contradict each other"),
     "report_stale": (409, "Results or targets changed; regenerate the report and archive"),
+    "run_stale": (409, "Analysis code or inputs changed since the last run; run the analysis again, then refresh the report and archive"),
     "interpretation_invalid": (409, "interpretation.json can't be read; regenerate or remove it"),
     "doi_changed": (409, "The package's DOI changed while it was being submitted; try again"),
     "interpretation_prompt_unavailable": (409, "The prompt saved with this interpretive assessment is missing or no longer matches it"),
@@ -24,7 +25,11 @@ CATALOG: dict[str, tuple[int, str]] = {
     "method_not_allowed": (405, "Method not allowed on this resource"),
     "internal_error": (500, "Unexpected server error"),
     "archive_inventory_mismatch": (500, "The ZIP made doesn't describe its own files"),
+    "ro_crate_invalid": (500, "The ZIP's ro-crate-metadata.json failed offline validation"),
     # packages and paths
+    "baseline_missing": (409, "This package has no pure AI baseline"),
+    "baseline_corrupt": (409, "The baseline cannot be restored safely"),
+    "baseline_inputs_changed": (409, "Package inputs differ from the baseline"),
     "invalid_path": (400, "Invalid package-relative path"),
     "path_not_allowed": (403, "Path is outside the configured allowed roots"),
     "not_a_file": (400, "The path is not a readable file"),
@@ -78,6 +83,9 @@ CATALOG: dict[str, tuple[int, str]] = {
     "llm_call_cancelled": (409, "The LLM call was cancelled"),
     "extraction_changed": (409, "The extraction changed while the model read it; nothing was added"),
     "extraction_replaced": (409, "A cited extraction was replaced after the targets or the plan were frozen"),
+    "invalid_number": (422, "Snapshot numbers start at 1"),
+    "snapshot_exists": (409, "An extraction snapshot with this number already exists"),
+    "reference_invalid": (422, "The extraction reference file is missing, unsafe, or invalid"),
     "llm_output_invalid": (422, "The LLM call succeeded but its output is not valid (see stage and errors)"),
     # inputs
     "invalid_archive": (422, "The zip archive is corrupt or unsafe"),
@@ -128,6 +136,10 @@ CATALOG: dict[str, tuple[int, str]] = {
     "report_missing": (409, "Create the report first"),
     "comparison_missing": (409, "Create a report with a comparison first"),
     "archive_missing": (409, "Create the archive first"),
+    "targets_not_frozen": (409, "Freeze at least one target into results_schema.json before exporting an extraction package"),
+    "targets_exist": (409, "Package already has targets; pass overwrite=true to replace them"),
+    "extraction_archive_invalid": (422, "The extraction archive failed validation"),
+    "extraction_archive_missing": (409, "Create the extraction archive first"),
     # figure crops
     "not_a_figure_target": (422, "Crops are made for figure targets"),
     "no_figure_reference": (422, "The target doesn't reference a figure"),
@@ -188,7 +200,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "job_start_failed": (502, "The job's command could not be started"),
     "program_not_found": (409, "The program the template runs (Python, R, Snakemake) isn't installed or can't be found"),
     # automated workflow (statuses of a pass; the pause and failure codes are in its `problem`, documented here too)
-    "automation_running": (409, "The automated workflow is already running in this package"),
+    "automation_running": (409, "The automated workflow or an extraction is already running in this package"),
     "automation_paused": (409, "The automated workflow is paused or interrupted; resume it or discard it before starting again"),
     "automation_not_resumable": (409, "There is no paused, interrupted, failed or cancelled automated workflow to resume"),
     "automation_stopping": (503, "The service is stopping"),

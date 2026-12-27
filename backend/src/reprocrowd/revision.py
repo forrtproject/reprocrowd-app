@@ -177,10 +177,12 @@ def _check_literals(values: list[blinding.Value], added: str, matched_undeclared
 
 def baseline(pkg: Package, previous: Job) -> dict[str, str]:
     """Only a recorded correction may have changed the scripts since the failed run. Keep every other snapshot check."""
-    snapshot = previous.result.snapshot
+    if not previous.result.snapshot:
+        raise conflict("report_stale", "The previous run has no launch snapshot.")
+    snapshot = evidence.launched_from("recreation", previous.result.snapshot)
     if attempts.run_status(previous.status, previous.result) != "succeeded":
         last = attempts.load(pkg).attempts[-1]
-        if not last.runs or last.runs[-1].job != previous.id or not snapshot:
+        if not last.runs or last.runs[-1].job != previous.id:
             raise conflict("report_stale", "The failed run is no longer the latest attempt.")
         if last.kind == "first" and last.agent_jobs and attempts.is_correction(last.agent_jobs[-1]):
             scripts_before = attempts.scripts(snapshot)

@@ -84,8 +84,14 @@ function banner(): HTMLElement {
     el = document.createElement("div");
     el.id = "problem-banner";
     el.setAttribute("role", "alert");
+    const main = document.querySelector("#app.rc-shell #main");
+    const mobileHeader = main?.querySelector("#hd");
+    const backendBanner = main?.querySelector("#banner");
     const header = document.querySelector("#app > header");
-    if (header) header.after(el);
+    if (mobileHeader) mobileHeader.after(el);
+    else if (backendBanner) backendBanner.after(el);
+    else if (main) main.prepend(el);
+    else if (header) header.after(el);
     else (document.querySelector("#app") ?? document.body).prepend(el);
   }
   return el;
