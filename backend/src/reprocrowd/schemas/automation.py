@@ -29,9 +29,9 @@ class MissingOutput(BaseModel):
 
 
 class AutomationOutcome(BaseModel):
-    extraction_snapshot: int | None = None
-    extraction_sha256: str | None = None
-    target_count: int | None = None
+    extraction_snapshot: int | None = Field(default=None, ge=1)
+    extraction_sha256: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    target_count: int | None = Field(default=None, ge=0)
     report: str | None = None
     run_job: str | None = None
     run_status: str | None = Field(default=None, description="how the analysis run ended; a failed original-code attempt still gets a report")

@@ -326,8 +326,12 @@ class Workspace:
                     pkg.describe(profile=options.get("llm_profile"), model=options.get("llm_model"))
                     return {"status": "completed"}
                 state = pkg.automation()
-                if extracting and state and state.status != "completed" and state.mode != "extraction":
-                    return {"status": "error", "problem": {"code": "automation_paused", "detail": "Another workflow occupies the extraction package."}}
+                if state and state.status != "completed" and (
+                    (extracting and state.mode != "extraction") or (not extracting and state.mode == "extraction")
+                ):
+                    detail = ("Another workflow occupies the extraction package." if extracting
+                              else "An extraction workflow occupies this track package.")
+                    return {"status": "error", "problem": {"code": "automation_paused", "detail": detail}}
                 if state and state.status == "running":
                     pass
                 elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):

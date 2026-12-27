@@ -415,9 +415,10 @@ class _Pass:
         """Link the numbers that report the same result, so that the plan and the code compute it once. The workflow goes on without
         links if that fails. ``catch_up``: only if the targets as they are now were never searched, such as after a stop during the search or
         an edit in the review, and there is no script yet: new links would change the plan it was written for."""
-        if not self.state.options.link_same_results or extraction_stage.snapshot_ref(self.pkg):
+        if not self.state.options.link_same_results:
             paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
             return
+        catch_up = catch_up or bool(extraction_stage.snapshot_ref(self.pkg))
         warning = extraction_stage.link_same_results(self.pkg, self.asking, catch_up=catch_up, workflow_preflight=True, targets=targets)
         if warning:
             self.state.warnings.append(warning)
@@ -426,7 +427,7 @@ class _Pass:
     def start_main_claims(self) -> None:
         """Look for the paper's main claims, once, when the targets are settled: people and the report see which numbers matter most.
         Nothing in the workflow reads them, so the search runs beside the next steps. ``keep_main_claims`` waits for it."""
-        if not self.state.options.find_main_claims or self.claims is not None or extraction_stage.snapshot_ref(self.pkg):
+        if not self.state.options.find_main_claims or self.claims is not None:
             return
         try:
             if not extraction_stage.needs_main_claims(self.pkg):

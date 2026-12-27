@@ -152,6 +152,7 @@
         "extraction_snapshot": {
           "anyOf": [
             {
+              "minimum": 1,
               "type": "integer"
             },
             {
@@ -164,6 +165,7 @@
         "extraction_sha256": {
           "anyOf": [
             {
+              "pattern": "^sha256:[0-9a-f]{64}$",
               "type": "string"
             },
             {
@@ -176,6 +178,7 @@
         "target_count": {
           "anyOf": [
             {
+              "minimum": 0,
               "type": "integer"
             },
             {

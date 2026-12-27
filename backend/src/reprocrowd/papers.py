@@ -278,7 +278,8 @@ def apply_latest_snapshot(pkg: Package, *, recipe: str | None = None) -> Extract
     from . import extraction_stage
     from .curation import Curation
 
-    if not extraction_stage.is_fresh(Curation(pkg, "targets")):
+    cur = Curation(pkg, "targets")
+    if not extraction_stage.is_fresh(cur) or cur.load().bundles:
         return None
     source = extraction_for(pkg)
     if source is None:
@@ -1052,7 +1053,7 @@ def summary(root: Path) -> PaperSummary:
                 data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
             record, cur_cmp, cur_v = _result(pkg)
             try:
-                if extraction_stage.is_fresh(curation.Curation(pkg, "targets")):
+                if (not version or version.access == "writable") and extraction_stage.is_fresh(curation.Curation(pkg, "targets")):
                     fresh_tracks.append(track)
             except (ApiError, OSError, ValueError):
                 pass  # unreadable targets never authorise fresh extraction
