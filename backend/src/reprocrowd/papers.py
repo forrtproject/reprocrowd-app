@@ -609,12 +609,25 @@ def _copy_verified_atomic(src_path: Path, dest_dir: Path, dest_path: Path, expec
 
 def copy_sibling_text(dst_pkg: Package, *, fulltext_names: list[str] | None = None,
                       copy_extractions: bool = True) -> tuple[list, list]:
-    """Prefer the paper's converted texts. Fall back to the other track for older or empty papers."""
-    src_pkg = extraction_for(dst_pkg)
-    if src_pkg is None or not src_pkg.load().by_kind("fulltext"):
-        src_pkg = _sibling(dst_pkg)
-    if src_pkg is None:
+    """Prefer the paper's converted texts. Fall back to the other track when extraction lacks a requested text."""
+    def _fulltext_names(pkg: Package | None) -> set[str]:
+        return {r.name for r in pkg.load().by_kind("fulltext")} if pkg is not None else set()
+
+    ext_pkg = extraction_for(dst_pkg)
+    ext_names = _fulltext_names(ext_pkg)
+    sib_pkg = _sibling(dst_pkg)
+    sib_names = _fulltext_names(sib_pkg)
+    if ext_names and (fulltext_names is None or all(n in ext_names for n in fulltext_names)):
+        src_pkg = ext_pkg
+    elif sib_names and (fulltext_names is None or all(n in sib_names for n in fulltext_names)):
+        src_pkg = sib_pkg
+    elif ext_names:
+        src_pkg = ext_pkg
+    elif sib_pkg is not None:
+        src_pkg = sib_pkg
+    else:
         raise not_found("sibling", dst_pkg.id)
+    assert src_pkg is not None
     return copy_text_from(src_pkg, dst_pkg, fulltext_names=fulltext_names, copy_extractions=copy_extractions)
 
 

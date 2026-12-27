@@ -118,6 +118,8 @@ def _read_analysis_plan_1_1(data: Any) -> BaseModel:
 
 def _read_paper_1(data: Any) -> PaperFile:
     """Version 1 linked only the tracks. Leave their manifests and paper.json untouched."""
+    if isinstance(data, dict) and "extraction" in data:
+        raise ValueError("paper.json version 1 cannot contain 'extraction'")
     return PaperFile.model_validate({**data, "schema_version": "2", "extraction": None})
 
 

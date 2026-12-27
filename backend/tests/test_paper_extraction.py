@@ -211,5 +211,6 @@ def test_progress_failure_and_cancellation(client, tmp_path, monkeypatch):
     finally:
         ws.cancel_paper_extraction(root)
         thread.join(10)
+        assert not thread.is_alive()
     assert replies[0].json()["code"] == "llm_call_cancelled"
     assert ws.paper(root).extraction.status == "cancelled"
