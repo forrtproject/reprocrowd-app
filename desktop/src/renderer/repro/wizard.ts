@@ -3,7 +3,7 @@
 // - To prevent duplicate DOM IDs (#rp-log, #rp-events, #rp-profile, keyboard listeners), ONLY the active stage
 //   mounts its full interactive body (#rp-body); other stages display compact 1-line receipts with an Open action.
 // - The paper-scoped sidebar (#route) mirrors stage states and jumps straight to any stage smoothly.
-// - Loads package provenance and exposes confirmPureAiEdit() so step modules can guard Pure AI-voiding actions.
+// - Loads package provenance and exposes confirmPureAiEdit() so step modules can guard Full AI-voiding actions.
 import { isBackendDown, pkg, type Info } from "../api";
 import { reportProblem } from "../errors";
 import { confirmVoidPureAi } from "../pure-ai-guard";
@@ -158,7 +158,7 @@ export class Wizard {
   }
 
   /**
-   * Confirmation gate for any interactive edit, manual run, or manual revision that voids Pure AI provenance.
+   * Confirmation gate for any interactive edit, manual run, or manual revision that voids Full AI provenance.
    * Always fetches fresh provenance so a recent baseline restore or external change never bypasses the warning.
    */
   async confirmPureAiEdit(actionLabel: string): Promise<boolean> {

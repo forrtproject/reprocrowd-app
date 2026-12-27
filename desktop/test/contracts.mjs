@@ -1229,7 +1229,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   };
   const blocked = provenanceHtml(base, { baseline_id: 'b1', captured_at: '2026-12-23T00:00:00Z', added: [], modified: ['targets.json'], deleted: [], input_mismatches: ['inputs/data.csv'], by_component: {}, events_since_baseline: [], can_restore_baseline: false, restore_blockers: ['inputs/data.csv changed'] }, { open: true, notice: 'Cannot restore yet: inputs/data.csv changed.' });
   assert.match(blocked, /warn-badge.*Edited AI/);
-  for (const [label, status] of [['Inputs', 'Pure AI'], ['Extraction', 'Edited AI'], ['Code', 'Pure AI'], ['Run', 'Pure AI'], ['Report', 'Not run']]) {
+  for (const [label, status] of [['Inputs', 'Full AI'], ['Extraction', 'Edited AI'], ['Code', 'Full AI'], ['Run', 'Full AI'], ['Report', 'Not run']]) {
     assert.match(blocked, new RegExp(`<th scope="row">${label}</th><td><span class="badge[^"]*">${status}</span></td>`));
   }
   assert.match(blocked, /id="auto-restore-baseline" aria-disabled="true"/);
@@ -1243,7 +1243,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(busy, /class="spinner"/);
   assert.match(busy, /aria-busy="true"/);
   const pure = provenanceHtml({ ...base, mode: 'pure_ai', reasons: [] }, null);
-  assert.match(pure, /ok-badge.*Pure AI/);
+  assert.match(pure, /ok-badge.*Full AI/);
   assert.doesNotMatch(pure, /auto-restore-baseline/);
   const custom = provenanceHtml({ ...base, mode: 'custom', reasons: [] }, null);
   assert.match(custom, /<span class="badge ">Custom<\/span>/);
@@ -1327,7 +1327,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal('max_revisions' in extPanel.request('start', true), false);
   assert.equal('actions_recipe' in extPanel.request('start', true), false);
   const extHtml = extPanel.html();
-  assert.match(extHtml, /Automated extraction/);
+  assert.match(extHtml, /Extraction/);
   assert.doesNotMatch(extHtml, /auto-revisions|auto-template|auto-step-settings|auto-figures/);
 
   const { trackBadge } = await load('src/renderer/util.ts');

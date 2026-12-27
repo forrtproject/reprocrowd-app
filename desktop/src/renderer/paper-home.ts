@@ -297,7 +297,7 @@ export async function start(folder: string) {
         el?.scrollIntoView({ behavior: "smooth", block: "start" });
       },
     });
-    shell.mobileStatus.textContent = provenance === "pure_ai" ? "Pure AI" : provenance === "edited_ai" ? "Edited AI" : "";
+    shell.mobileStatus.textContent = provenance === "pure_ai" ? "Full AI" : provenance === "edited_ai" ? "Edited AI" : "";
 
     const materials = (role: "code" | "data", label: string, help: string) => {
       const hasPkg = !!paper.packages[role === "code" ? "original_code" : "recreation"];

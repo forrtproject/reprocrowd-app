@@ -134,7 +134,7 @@ function statusPill(g: PaperGroup): string {
 
 function provPill(g: PaperGroup): string {
   if (g.example) return `<span class="tag">Example</span>`;
-  if (g.provenance === "pure_ai") return `<span class="tag done">Pure AI</span>`;
+  if (g.provenance === "pure_ai") return `<span class="tag done">Full AI</span>`;
   if (g.provenance === "edited_ai") return `<span class="tag need">Edited AI</span>`;
   return "";
 }

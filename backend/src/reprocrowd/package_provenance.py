@@ -364,7 +364,7 @@ def _baseline_state(pkg: Package) -> PackageProvenance:
     except (ValueError, OSError) as exc:
         raise conflict("baseline_corrupt", "Cannot read the baseline safely") from exc
     if not state or not state.baseline:
-        raise conflict("baseline_missing", "This package has no pure AI baseline")
+        raise conflict("baseline_missing", "This package has no Full AI baseline")
     manifest = pkg.load()
     recreation = manifest.reprocrowd.track != "original_code"
     kinds = {Stage.key(r.path): r.reprocrowd.kind for r in manifest.resources}
@@ -396,7 +396,7 @@ def diff_from_baseline(pkg: Package) -> BaselineDiff:
         if locks.probe(locks.job_slot(pkg.root)):
             diff.restore_blockers.append("A job is running")
         if locks.probe(locks.automation_slot(pkg.root)) is not False:
-            diff.restore_blockers.append("The automated workflow may be running")
+            diff.restore_blockers.append("Full AI may be running")
         for path in diff.deleted:
             try:
                 _obstruction(pkg, path)
@@ -451,7 +451,7 @@ def restore_baseline(pkg: Package) -> PackageProvenance:
         versions.ensure_writable(pkg.root)
         jobs.ensure_idle(pkg)
         if locks.probe(locks.automation_slot(pkg.root)) is not False:
-            raise conflict("automation_running", "Wait for the automated workflow to finish before restoring")
+            raise conflict("automation_running", "Wait for the Full AI run to finish before restoring")
         with locks.provenance_lock(pkg.root), locks.history_lock(pkg.root):
             state = _baseline_state(pkg)
             baseline = state.baseline

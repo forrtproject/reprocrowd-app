@@ -197,7 +197,7 @@ export class RunStep implements Step {
     } : undefined;
     body.innerHTML = `
     <div class="card">
-      <div class="card-head"><h3>${original ? "Authors' scripts" : "Full run"}</h3><span class="spacer"></span>
+      <div class="card-head"><h3>${original ? "Authors' scripts" : "Run the analysis"}</h3><span class="spacer"></span>
         <label class="inline small" title="${original ? "Run in two independent staged workspaces and compare extracted claims" : "Run the master script twice sequentially and compare outputs/results.json and generated files"}"><input id="rp-twice" type="checkbox" ${twice ? "checked" : ""} ${running || (original && busy) ? "disabled" : ""} /> Check determinism (2 runs)</label>
         <button id="rp-run" class="primary" ${running || installing || (original ? busy || !this.isolation || !this.hasEntrypoints || (unconfined && !this.allowUnconfined) : !this.script?.template) ? "disabled" : ""}>${running ? "Running…" : original ? (twice ? "Run original code (2×)" : "Run original code") : twice ? "Run twice" : "Run master script"}</button>
         <button id="rp-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>

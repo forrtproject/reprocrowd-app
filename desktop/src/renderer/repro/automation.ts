@@ -11,7 +11,7 @@ import { failureHintsHtml } from "./run";
 import type { Wizard } from "./wizard";
 
 const PROV_LABELS: Record<ProvenanceMode | "not_run", [string, string]> = {
-  pure_ai: ["Pure AI", "ok-badge"],
+  pure_ai: ["Full AI", "ok-badge"],
   edited_ai: ["Edited AI", "warn-badge"],
   custom: ["Custom", ""],
   not_run: ["Not run", ""],
@@ -48,8 +48,8 @@ export function provenanceHtml(
     ? `<div class="prov-restore">
         ${changed.length ? `<p class="small"><b>Changes since AI run:</b> ${changed.slice(0, 6).map((f) => `<code>${esc(f)}</code>`).join(", ")}${changed.length > 6 ? ` and ${changed.length - 6} more` : ""}</p>` : ""}
         <div class="auto-actions">
-          <button type="button" id="auto-restore-baseline"${canRestore ? "" : ` aria-disabled="true"`}${opts.busy ? ` aria-busy="true"` : ""}>${opts.busy ? "Restoring…" : "Restore pure AI run"}</button>
-          ${opts.busy ? `<span role="status" class="small muted"><span class="spinner" aria-hidden="true"></span> Restoring pure AI baseline…</span>` : ""}
+          <button type="button" id="auto-restore-baseline"${canRestore ? "" : ` aria-disabled="true"`}${opts.busy ? ` aria-busy="true"` : ""}>${opts.busy ? "Restoring…" : "Restore the Full AI run"}</button>
+          ${opts.busy ? `<span role="status" class="small muted"><span class="spinner" aria-hidden="true"></span> Restoring the Full AI run…</span>` : ""}
           ${opts.notice ? `<span class="small warn-inline" id="auto-restore-notice" role="alert">${esc(opts.notice)}</span>` : ""}
         </div>
       </div>`
@@ -152,7 +152,7 @@ export class AutomationPanel {
     const p = this.provenance;
     if (!p || this.restoring) return;
     if (this.busy || this.running) {
-      this.restoreNotice = "Wait for the running workflow to finish before restoring the pure AI run.";
+      this.restoreNotice = "Wait for the running workflow to finish before restoring the Full AI run.";
       return this.w.draw();
     }
     const restorable = this.provenanceDiff ? this.provenanceDiff.can_restore_baseline : p.can_restore_baseline;
@@ -160,7 +160,7 @@ export class AutomationPanel {
     if (!restorable) {
       this.restoreNotice = blockers.length
         ? `Cannot restore yet: ${blockers.join("; ")}.`
-        : "No intact pure AI baseline is available to restore.";
+        : "No intact Full AI run is available to restore.";
       return this.w.draw();
     }
     this.restoreNotice = "";
@@ -171,10 +171,10 @@ export class AutomationPanel {
       this.provenanceDiff = null;
       this.w.provenance = this.provenance;
       this.w.app.onProvenance?.(this.provenance);
-      this.w.setStatus("Pure AI run restored. Earlier edits remain in the package history.", "info");
+      this.w.setStatus("Full AI run restored. Earlier edits remain in the package history.", "info");
       void this.w.refreshStates();
     } catch (e) {
-      showError("Restoring the pure AI run", e);
+      showError("Restoring the Full AI run", e);
       await this.loadProvenance();
     } finally {
       this.restoring = false;
@@ -207,7 +207,7 @@ export class AutomationPanel {
     const place = state.status === "completed" ? (state.mode === "extraction" ? "targets" : "report") : state.problem?.place;
     const step = state.status === "completed" || (state.status === "paused" && state.problem?.code !== "execution_consent_required")
       ? STEP[place ?? "inputs"] : undefined;
-    this.w.setStatus(state.status === "completed" ? (state.mode === "extraction" ? "Automated extraction: snapshot saved" : "Automated workflow: the report is ready") : `Automated workflow ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step ? " Resume it in step 1 (Inputs) when you're done." : ""}`,
+    this.w.setStatus(state.status === "completed" ? (state.mode === "extraction" ? "Extraction finished: snapshot saved" : "Full AI finished: the report is ready") : `Full AI ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step ? " Resume it in step 1 (Inputs) when you're done." : ""}`,
       state.status === "failed" || state.status === "interrupted" ? "error" : "info");
     if (step !== undefined && step !== currentStep) return this.w.go(step);
     return this.w.render();
@@ -260,7 +260,7 @@ export class AutomationPanel {
       ? `<p>The workflow is ready to run the analysis. It ${what}.</p>${install}${figures}<p>Only continue if you trust the inputs.</p>`
       : `<p>The workflow uses the configured profiles and ends with the local report. Sharing and deposits stay with you.</p>
          <p>When it reaches the analysis, it ${what}.</p>${install}${figures}<p>Allow that now, or have it stop there and ask you.</p>`;
-    const choice = await choose("Automated workflow", text, atRun
+    const choice = await choose("Full AI", text, atRun
       ? [["cancel", "Cancel"], ["run", "Allow and run", this.w.originalCode ? "primary llm-action" : "primary"]]
       : [["cancel", "Cancel"], ["ask", "Ask before running", "llm-action"], ["run", "Allow running", "primary llm-action"]]);
     return choice === "run" ? true : choice === "ask" ? false : null;
@@ -272,7 +272,7 @@ export class AutomationPanel {
     const allow = needsAsk ? await this.consent(atRun, action) : false;
     if (allow === null) return;
     this.pending = action;
-    await this.act(action === "start" ? "Starting the automated workflow" : "Resuming the automated workflow", async () => {
+    await this.act(action === "start" ? "Starting Full AI" : "Resuming Full AI", async () => {
       this.state = await pkg.post<AutomationState>("/automation", this.request(action, allow));
     });
   }
@@ -312,7 +312,7 @@ export class AutomationPanel {
     const original = this.w.originalCode;
     const extractionOnly = !!this.w.extractionOnly;
     const [label, cls] = s ? STATUS[s.status] : ["", ""];
-    const head = `<div class="card-head"><h3>${extractionOnly ? "Automated extraction" : "Automated workflow"}</h3>${s ? `<span class="badge ${cls}">${esc(label)}</span>` : ""}</div>`;
+    const head = `<div class="card-head"><h3>${extractionOnly ? "Extraction" : "Full AI"}</h3>${s ? `<span class="badge ${cls}">${esc(label)}</span>` : ""}</div>`;
     const provBlock = provenanceHtml(this.provenance, this.provenanceDiff, {
       open: this.provenanceOpen, busy: this.restoring, notice: this.restoreNotice, disabled: this.busy || this.running,
     });
@@ -434,13 +434,13 @@ export class AutomationPanel {
     });
     body.querySelector("#auto-start")?.addEventListener("click", () => {
       if (revisions && !revisions.reportValidity()) return;
-      this.submit("start").catch((e) => showError("Automated workflow", e));
+      this.submit("start").catch((e) => showError("Full AI", e));
     });
-    body.querySelector("#auto-resume")?.addEventListener("click", () => this.submit("resume").catch((e) => showError("Automated workflow", e)));
+    body.querySelector("#auto-resume")?.addEventListener("click", () => this.submit("resume").catch((e) => showError("Full AI", e)));
     body.querySelector("#auto-cancel")?.addEventListener("click", () =>
-      this.act("Cancelling the automated workflow", async () => { await pkg.post("/automation:cancel", {}); await this.load(); }));
+      this.act("Stopping Full AI", async () => { await pkg.post("/automation:cancel", {}); await this.load(); }));
     body.querySelector("#auto-discard")?.addEventListener("click", () =>
-      this.act("Discarding the automated workflow", async () => { await pkg.del("/automation"); await this.load(); }));
+      this.act("Discarding the Full AI run", async () => { await pkg.del("/automation"); await this.load(); }));
     body.querySelector<HTMLButtonElement>("#auto-go")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLButtonElement).dataset.step)));
     body.querySelector<HTMLElement>("#auto-show")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLElement).dataset.step)));
     body.querySelector("#auto-report")?.addEventListener("click", () => this.w.go(6));
@@ -448,7 +448,7 @@ export class AutomationPanel {
     const provDetails = body.querySelector<HTMLDetailsElement>("#auto-provenance");
     provDetails?.addEventListener("toggle", () => (this.provenanceOpen = provDetails.open));
     body.querySelector("#auto-restore-baseline")?.addEventListener("click", () => {
-      this.restoreBaseline().catch((e) => showError("Restoring the pure AI run", e));
+      this.restoreBaseline().catch((e) => showError("Restoring the Full AI run", e));
     });
   }
 }

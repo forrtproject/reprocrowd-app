@@ -1190,7 +1190,7 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 }
 @media (prefers-reduced-motion: reduce) { #side { transition: none !important; } }
 
-/* Pure AI void-badge warning dialog */
+/* Full AI void-badge warning dialog */
 .dlg-pure-ai-warn { width: min(500px, 94vw); }
 
 /* Missing sidebar card stays non-actionable while preserving the ⋯ Remove menu */

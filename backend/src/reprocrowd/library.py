@@ -833,7 +833,7 @@ class PackageHandle:
         end = None if timeout is None else time.monotonic() + timeout
         while (state := self.automation()) is not None and state.status == "running":
             if end is not None and time.monotonic() >= end:
-                raise TimeoutError(f"the automated workflow of {self.id} is still running after {timeout:g} s")
+                raise TimeoutError(f"the Full AI run of {self.id} is still running after {timeout:g} s")
             time.sleep(0.1)
         return state
 

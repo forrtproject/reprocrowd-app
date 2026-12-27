@@ -60,7 +60,7 @@ export function formatPaperMetaLine(info: Pick<PaperHeaderInfo, "authors" | "yea
 
 /** Read-only provenance pill (never interactive/toggleable). */
 export function provenancePillHtml(mode: ProvenanceMode | null | undefined): string {
-  if (mode === "pure_ai") return `<span class="tag done" data-provenance-badge="pure_ai">Pure AI</span>`;
+  if (mode === "pure_ai") return `<span class="tag done" data-provenance-badge="pure_ai">Full AI</span>`;
   if (mode === "edited_ai") return `<span class="tag need" data-provenance-badge="edited_ai">Edited AI</span>`;
   if (mode === "custom") return `<span class="tag" data-provenance-badge="custom">Custom</span>`;
   return "";

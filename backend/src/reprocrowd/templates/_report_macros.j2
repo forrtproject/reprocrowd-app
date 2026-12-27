@@ -65,7 +65,7 @@ for findings: their results would be apart. -#}
 {%- macro tid_links(ids) -%}{% set gone = ids|reject("in", targets)|list %}{% for r in ids|select("in", targets)|id_ranges %}<a href="#target-{{ r.split("–")[0] }}">{{ r }}</a>{{ ", " if not loop.last }}{% endfor %}{% if gone %}{{ ", " if gone|length < ids|length }}{{ gone|id_ranges|join(", ") }} <span class="sub">(no longer {{ "a target" if gone|length == 1 else "targets" }})</span>{% endif %}{%- endmacro -%}
 
 {% macro workflow_provenance(edits) %}
-{% set labels = dict(pure_ai="Pure AI", edited_ai="Edited AI", custom="Custom", not_run="Not run") %}
+{% set labels = dict(pure_ai="Full AI", edited_ai="Edited AI", custom="Custom", not_run="Not run") %}
 {% set names = ["inputs", "extraction", "code", "run", "report"] %}
 <div class="workflow-provenance">
 <h3>Workflow provenance <span class="workflow-mode">{{ labels[edits.mode] }}</span></h3>

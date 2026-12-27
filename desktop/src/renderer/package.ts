@@ -144,7 +144,7 @@ function renderHeader() {
   info.title = title;
   document.title = `ReproCrowd — ${title}`;
   shell.mobileTitle.textContent = title;
-  shell.mobileStatus.textContent = currentProvenance?.mode === "pure_ai" ? "Pure AI" : currentProvenance?.mode === "edited_ai" ? "Edited AI" : "";
+  shell.mobileStatus.textContent = currentProvenance?.mode === "pure_ai" ? "Full AI" : currentProvenance?.mode === "edited_ai" ? "Edited AI" : "";
 
   const metaFields = extractMetaFields(meta);
   const doi = metaFields.doi ?? summary?.identifiers?.doi ?? (summary?.identifier?.scheme === "doi" ? summary.identifier.value : null) ?? info.doi ?? null;

@@ -116,7 +116,7 @@ def _elsewhere(pkg: Package) -> bool:
 
 
 def _running_elsewhere(pkg: Package) -> ApiError:
-    return conflict("automation_running", "the automated workflow or an extraction is already running in this package; wait for it, or cancel it where it was started",
+    return conflict("automation_running", "a Full AI run or an extraction is already running in this package; wait for it, or cancel it where it was started",
                     {"automation": _dump(_load(pkg)), "elsewhere": True})
 
 
@@ -129,7 +129,7 @@ def status(pkg: Package) -> AutomationState | None:
         state = _load(pkg)  # its process may have saved the outcome before it let go of the slot
     if state and state.status == "running":
         state.status = "interrupted"
-        state.problem = AutomationProblem(code="automation_interrupted", detail="The process running the automated workflow stopped.",
+        state.problem = AutomationProblem(code="automation_interrupted", detail="The process running Full AI stopped.",
                                           hint="Resume it (rc automation resume) once you have checked the package.")
     return state
 
@@ -145,7 +145,7 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
             raise ApiError(503, "automation_stopping", "The service is stopping. Start or resume the workflow after it restarts.")
         key = _key(pkg)
         if key in _passes:
-            raise conflict("automation_running", "the automated workflow is already running in this package", {"automation": _dump(_load(pkg))})
+            raise conflict("automation_running", "Full AI is already running in this package", {"automation": _dump(_load(pkg))})
         slot = locks.hold(locks.automation_slot(pkg.root))
         if slot is None:
             raise _running_elsewhere(pkg)
@@ -163,11 +163,11 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
     if previous and previous.status == "running":
         previous.status = "interrupted"
     if req.action == "start" and previous and previous.status in ("paused", "interrupted"):
-        raise conflict("automation_paused", f"the automated workflow is {previous.status} "
+        raise conflict("automation_paused", f"the Full AI run is {previous.status} "
                        f"at {previous.stage}; resume it, or explicitly discard its record to start again",
                        {"automation": _dump(previous)})
     if req.action == "resume" and (previous is None or previous.status == "completed"):
-        raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled automated workflow to resume",
+        raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled Full AI run to resume",
                        {"automation": _dump(previous)})
     jobs.ensure_idle(pkg)
     track = pkg.load().reprocrowd.track
@@ -220,7 +220,7 @@ def cancel(pkg: Package) -> AutomationState | None:
             _save(pkg, state)
             return state.model_copy(deep=True)
     if _elsewhere(pkg):
-        raise conflict("automation_elsewhere", "the automated workflow runs in another process; cancel it there", {"automation": _dump(_load(pkg))})
+        raise conflict("automation_elsewhere", "Full AI runs in another process; cancel it there", {"automation": _dump(_load(pkg))})
     return status(pkg)
 
 
@@ -228,7 +228,7 @@ def discard(pkg: Package) -> None:
     """Forget a stopped pass without touching workflow artifacts."""
     with _lock:
         if _key(pkg) in _passes:
-            raise conflict("automation_running", "cancel the automated workflow and let it stop before discarding its record")
+            raise conflict("automation_running", "cancel the Full AI run and let it stop before discarding its record")
         slot = locks.hold(locks.automation_slot(pkg.root))  # held meanwhile: no process starts a pass whose record this would remove
         if slot is None:
             raise _running_elsewhere(pkg)
@@ -329,11 +329,11 @@ class _Pass:
             with self.pkg.locked(), _lock:  # capture_baseline also needs the package lock
                 if self.state.status != "completed" and self.interrupted:
                     self.state.status = "interrupted"
-                    self.state.problem = AutomationProblem(code="automation_interrupted", detail="The service stopped the automated workflow.",
+                    self.state.problem = AutomationProblem(code="automation_interrupted", detail="The service stopped the Full AI run.",
                                                            hint="Resume it (rc automation resume) once you have checked the package.")
                 elif self.cancelled.is_set() and self.state.status in ("paused", "failed"):
                     self.state.status = "cancelled"
-                    self.state.problem = AutomationProblem(code="automation_cancelled", detail="The automated workflow was cancelled.",
+                    self.state.problem = AutomationProblem(code="automation_cancelled", detail="The Full AI run was cancelled.",
                                                            hint="Resume it when you are ready (rc automation resume).")
                 try:
                     if self.state.mode != "extraction" and self.state.status in ("completed", "paused"):
@@ -879,7 +879,7 @@ class _Pass:
             hints = [h.model_dump() for h in (job.result.failure_hints if job.result and job.result.type == "run" else [])]
             return _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}" + (f": {job.error}" if job.error else "") + ".",
                          status="failed", place="run",
-                         hint="Look at the run log and the hints. Fix the script and run it yourself (step 6): the automated workflow doesn't run code edited by hand.", job=job.id, failure_hints=hints)
+                         hint="Look at the run log and the hints. Fix the script and run it yourself (step 6): Full AI doesn't run code edited by hand.", job=job.id, failure_hints=hints)
         res = job.result
         det = res.determinism if res and res.type == "run" else None
         if det and det.invalid_runs:
@@ -972,7 +972,7 @@ class _Pass:
             if self.state.options.max_revisions:
                 self.stage(stage)
             raise _pause("todo_remaining", f"The {stage} left unimplemented steps.", status="failed", place="codegen",
-                         hint="Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
+                         hint="Finish the script yourself and run it in step 6: Full AI doesn't run code edited by hand.")
 
     def code(self, tpl: scripts.Template, *, correction: str | None = None, revise: Job | None = None, refusal: str | None = None) -> str | None:
         if correction is None and revise is None and (author := self.script_author()) is not None:
@@ -1030,7 +1030,7 @@ class _Pass:
                          place="script", job=job.id, missing=missing)
         if left:
             raise _pause("todo_remaining", f"The coding agent left {left} TODO(LLM): marker(s); the analysis is not run with unimplemented steps.",
-                         status="failed", place="codegen", hint="The agent will not retry. Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand." if correction else
+                         status="failed", place="codegen", hint="The agent will not retry. Finish the script yourself and run it in step 6: Full AI doesn't run code edited by hand." if correction else
                          "Resume to let the agent try again, or implement them yourself and run the analysis in step 6.",
                          job=job.id, remaining=left)
 
@@ -1047,7 +1047,7 @@ class _Pass:
         if ended and ended[-1].scripts_after == code and not jobs.load(self.pkg, ended[-1].job).request.get("instructions"):
             return ended[-1]
         raise _pause("script_modified", "The analysis code is neither the generated template nor what a coding agent of this workflow "
-                     "wrote: it was edited since. The automated workflow runs only code it produced, so it neither runs nor overwrites it.",
+                     "wrote: it was edited since. Full AI runs only code it produced, so it neither runs nor overwrites it.",
                      place="script", hint="Run the edited code yourself (step 6), or undo the edits (or regenerate the script in step 5) "
                      "and resume.")
 
@@ -1055,7 +1055,7 @@ class _Pass:
     def correction_failed(job: Job) -> _Pause:
         return _pause("codegen_failed", f"The correction job {job.id} ended with status {job.status}.",
                       status="failed", place="codegen", job=job.id,
-                      hint="Review the job log. The agent will not retry. Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
+                      hint="Review the job log. The agent will not retry. Finish the script yourself and run it in step 6: Full AI doesn't run code edited by hand.")
 
     # ----- Computational check -----
 

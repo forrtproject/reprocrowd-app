@@ -120,7 +120,7 @@ def load(pkg: Package) -> FigureComparisons:
 def _ensure_idle(pkg: Package, in_workflow: bool) -> None:
     jobs.ensure_idle(pkg)
     if not in_workflow and locks.probe(locks.automation_slot(pkg.root)):
-        raise conflict("automation_running", "Wait for the automated workflow to finish before comparing figures.")
+        raise conflict("automation_running", "Wait for the Full AI run to finish before comparing figures.")
 
 
 def _save(pkg: Package, result: FigureComparison, in_workflow: bool) -> None:
