@@ -131,6 +131,7 @@ export class Wizard {
   };
   private statesSeq = 0;
   private statesTimer?: number;
+  private lastNavKey = "";
 
   constructor(readonly app: AppContext) {
     this.stagesRoot = app.stagesContainer ?? document.querySelector<HTMLElement>("#nb-stages") ?? document.querySelector<HTMLElement>("#rp-body")!;
@@ -162,8 +163,13 @@ export class Wizard {
    */
   async confirmPureAiEdit(actionLabel: string): Promise<boolean> {
     if (!this.provenance) {
-      this.provenance = await pkg.get<PackageProvenance>("/provenance").catch(() => null);
-      this.app.onProvenance?.(this.provenance);
+      try {
+        this.provenance = await pkg.get<PackageProvenance>("/provenance");
+        this.app.onProvenance?.(this.provenance);
+      } catch (e) {
+        showError("Checking workflow provenance", e);
+        return false;
+      }
     }
     return confirmVoidPureAi({
       provenanceMode: this.provenance?.mode,
@@ -205,7 +211,7 @@ export class Wizard {
     this.app.state.step = step;
     this.app.save();
     await this.render();
-    this.scrollToStage(step, "smooth");
+    if (this.step === step) this.scrollToStage(step, "smooth");
   }
 
   scrollToStage(step: number, behavior: ScrollBehavior = "smooth") {
@@ -369,18 +375,20 @@ export class Wizard {
     const sidebar = this.app.sidebar;
     if (!sidebar) return;
     const i = this.step;
-    sidebar.setStages(
-      this.steps.map((s, k) => {
-        const st = this.states[k];
-        return {
-          id: `stage-${k}`,
-          label: this.assessmentOnly ? s.title : `${k + 1}. ${s.title}`,
-          state: toSidebarStageState(st),
-          detail: k === i ? undefined : stageReceiptText(k, st, this.receiptFacts),
-          active: k === i,
-        };
-      }),
-    );
+    const stages = this.steps.map((s, k) => {
+      const st = this.states[k];
+      return {
+        id: `stage-${k}`,
+        label: this.assessmentOnly ? s.title : `${k + 1}. ${s.title}`,
+        state: toSidebarStageState(st),
+        detail: k === i ? undefined : stageReceiptText(k, st, this.receiptFacts),
+        active: k === i,
+      };
+    });
+    const navKey = JSON.stringify(stages);
+    if (navKey === this.lastNavKey) return;
+    this.lastNavKey = navKey;
+    sidebar.setStages(stages);
   }
 
   private managePolling() {

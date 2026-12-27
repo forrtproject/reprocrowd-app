@@ -30,11 +30,15 @@ let currentProvenance: PackageProvenance | null = null;
 let disposeHeader: (() => void) | null = null;
 const docs = new Map<string, { hash: string; doc: Document }>();
 
-const openPackageHash = (pkgId: string) => {
+const openPackageHash = async (pkgId: string) => {
+  if (!restoring) await host.saveState(state).catch(() => {});
+  leaving = true;
   location.hash = `pkg=${encodeURIComponent(pkgId)}`;
   location.reload();
 };
-const openPaperHash = (paperFolder: string) => {
+const openPaperHash = async (paperFolder: string) => {
+  if (!restoring) await host.saveState(state).catch(() => {});
+  leaving = true;
   location.hash = new URLSearchParams({ paper: paperFolder }).toString();
   location.reload();
 };
@@ -62,13 +66,13 @@ const shell = mountShell({
     location.hash = "new";
     location.reload();
   },
-  onOpenPaper: openPaperHash,
-  onOpenPackage: openPackageHash,
+  onOpenPaper: (p) => void openPaperHash(p),
+  onOpenPackage: (p) => void openPackageHash(p),
   onOpenFolder: async () => {
     try {
       const item = await host.adoptFolder();
-      if (typeof item === "string") openPackageHash(item);
-      else if (item) openPaperHash(item.paper);
+      if (typeof item === "string") await openPackageHash(item);
+      else if (item) await openPaperHash(item.paper);
     } catch (e) {
       showError("Opening the folder", e);
     }
@@ -77,7 +81,7 @@ const shell = mountShell({
     try {
       const examples = await host.listExamples().catch(() => []);
       if (!examples.length) return showError("Opening the example", "No bundled examples are available.");
-      openPackageHash(await host.openExample(examples[0].id));
+      await openPackageHash(await host.openExample(examples[0].id));
     } catch (e) {
       showError("Opening the example", e);
     }

@@ -1515,7 +1515,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.doesNotMatch(pkgSrc, /rp-foot|rp-back|rp-next/, 'Legacy Back/Next footer bar must be removed');
 
   const wizSrc = readFileSync('src/renderer/repro/wizard.ts', 'utf8');
-  assert.match(wizSrc, /confirmPureAiEdit\(/);
+  assert.match(wizSrc, /async confirmPureAiEdit\(actionLabel: string\): Promise<boolean>/);
   assert.match(wizSrc, /confirmVoidPureAi\(/);
   assert.match(wizSrc, /id="stage-\$\{k\}"/);
   assert.doesNotMatch(wizSrc, /rp-foot|rp-back|rp-next/);
