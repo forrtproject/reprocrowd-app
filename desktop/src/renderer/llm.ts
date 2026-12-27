@@ -91,14 +91,21 @@ export interface LlmSummary { level: Level; label: string; detail: string }
 export async function loadLlmSummary(refresh = false): Promise<LlmSummary> {
   const s = await load(refresh);
   const st = status(s);
-  const def = s.profiles?.find((p) => p.kind === "llm" && p.default) ?? s.profiles?.find((p) => p.default);
   if (st.level === "ok") {
-    const cli = def ? label(cliOf(def.argv)) : "AI CLI";
-    const model = def?.model ? cliModel(def.model) : def?.name ?? "Signed in";
+    const readyClis = new Set(cliStates(s).filter((c) => c.installed && !c.problem).map((c) => c.cli));
+    const isReadyProfile = (p: Profile) => p.available !== false && readyClis.has(cliOf(p.argv));
+    const profiles = s.profiles ?? [];
+    const chosen =
+      profiles.find((p) => p.kind === "llm" && p.default && isReadyProfile(p)) ??
+      profiles.find((p) => p.default && isReadyProfile(p)) ??
+      profiles.find((p) => p.kind === "llm" && isReadyProfile(p)) ??
+      profiles.find((p) => isReadyProfile(p));
+    const cli = chosen ? label(cliOf(chosen.argv)) : "AI CLI";
+    const model = chosen?.model ? cliModel(chosen.model) : chosen?.name ?? "Signed in";
     return { level: "ok", label: model, detail: `${cli}, signed in` };
   }
   if (st.level === "none") return { level: "none", label: "No AI CLI", detail: "Install a CLI to continue" };
-  return { level: "warn", label: "AI signed out", detail: st.text };
+  return { level: "warn", label: "AI needs attention", detail: st.text };
 }
 
 export async function llmDialog(closed: (changed: boolean) => void) {

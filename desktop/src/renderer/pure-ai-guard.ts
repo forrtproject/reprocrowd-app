@@ -38,7 +38,7 @@ export const PURE_AI_VOIDING_LABEL = {
  * Returns true to proceed, false to cancel. Respects and updates `warnVoidPureAi` in settings.json.
  */
 export async function confirmVoidPureAi(opts: PureAiGuardOptions): Promise<boolean> {
-  const warnEnabled = await host.getConfig().then((c) => c.warnVoidPureAi).catch(() => true);
+  const warnEnabled = await host.getSetup().then((s) => s.warnVoidPureAi ?? true).catch(() => true);
   if (!shouldWarnVoidPureAi(opts.provenanceMode, warnEnabled)) return true;
 
   const restoreNote = opts.canRestore

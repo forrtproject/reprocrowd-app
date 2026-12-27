@@ -13,6 +13,7 @@ export interface AppShell {
   updateBanner: HTMLElement;
   backendBanner: HTMLElement;
   offline: HTMLElement;
+  closeDrawer: () => void;
 }
 
 let currentShell: AppShell | null = null;
@@ -63,6 +64,7 @@ export function mountShell(cb: SidebarCallbacks): AppShell {
     updateBanner: root.querySelector<HTMLElement>("#update-banner")!,
     backendBanner: root.querySelector<HTMLElement>("#banner")!,
     offline: root.querySelector<HTMLElement>("#offline")!,
+    closeDrawer: () => syncDrawer(false),
   };
   return currentShell;
 }

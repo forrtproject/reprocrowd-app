@@ -708,10 +708,10 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
     const real = createRequire(import.meta.url);
     new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? electron : id === 'electron-updater' ? {} : real(id), module, module.exports);
     const api = module.exports.makeApi({ id: 1 });
-    assert.deepEqual(await api.getSetup(), { sandbox: true, hasName: false, name: '', hasToken: false });
-    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ zenodo: { sandbox: false, creator: { name: 'Doe, Jo' } } }));
+    assert.deepEqual(await api.getSetup(), { sandbox: true, hasName: false, name: '', hasToken: false, warnVoidPureAi: true });
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ zenodo: { sandbox: false, creator: { name: 'Doe, Jo' } }, warnVoidPureAi: false }));
     writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ 'zenodo-token:zenodo': 'c2VhbGVk' }));
-    assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, name: 'Doe, Jo', hasToken: true });
+    assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, name: 'Doe, Jo', hasToken: true, warnVoidPureAi: false });
     assert.equal((await api.zenodoAccount()).hasToken, true); // the report step
     delete process.env.REPROCROWD_UPDATES; // an inherited "off" would skip the check
     process.env.REPROCROWD_UPDATE_SERVER = 'http://127.0.0.1:9'; // the notify check on every system; net.fetch is replaced
@@ -725,6 +725,11 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const library = readFileSync('src/renderer/library.ts', 'utf8');
   assert.match(library, /host\.getSetup\(\)/);
   assert.doesNotMatch(library, /getConfig/, 'the start page asks getSetup, which leaves the keychain alone');
+  for (const file of ['src/renderer/home.ts', 'src/renderer/shell-chrome.ts', 'src/renderer/sidebar.ts', 'src/renderer/pure-ai-guard.ts']) {
+    const src = readFileSync(file, 'utf8');
+    assert.match(src, /host\.getSetup\(\)/, `${file} should read lightweight settings via getSetup()`);
+    assert.doesNotMatch(src, /getConfig/, `${file} must not call getConfig(), which can prompt the keychain on macOS`);
+  }
 }
 { // Once the app is quitting, nothing starts another backend, which would outlive the app.
   const bundled = await build({ entryPoints: ['src/main/backend.ts'], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron'] });
@@ -1412,4 +1417,43 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(groups[0].needsAttention, true);
   assert.equal(groups[0].provenance, 'pure_ai');
   console.log('Pure AI guard and sidebar pure contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const { newsFadeState } = await load('src/renderer/home.ts');
+  assert.deepEqual(newsFadeState(0, 400, 400), { up: false, down: false });
+  assert.deepEqual(newsFadeState(0, 800, 400), { up: false, down: true });
+  assert.deepEqual(newsFadeState(120, 800, 400), { up: true, down: true });
+  assert.deepEqual(newsFadeState(400, 800, 400), { up: true, down: false });
+
+  const newsSrc = readFileSync('src/renderer/news-data.ts', 'utf8');
+  assert.doesNotMatch(newsSrc, /sample text/i, 'News copy must not include placeholder sample labels');
+
+  const homeSrc = readFileSync('src/renderer/home.ts', 'utf8');
+  assert.match(homeSrc, /class="nwrap"/);
+  assert.match(homeSrc, /class="news"/);
+
+  const cssSrc = readFileSync('src/renderer/style.css', 'utf8');
+  assert.match(cssSrc, /body\.nav\s+#side-backdrop\s*\{[^}]*pointer-events:\s*auto/);
+
+  const sidebarSrc = readFileSync('src/renderer/sidebar.ts', 'utf8');
+  assert.match(sidebarSrc, /if\s*\(!g\s*\|\|\s*g\.missing\)\s*return;/);
+  assert.match(sidebarSrc, /\.then\(\(\)\s*=>\s*\{\s*this\.theme\s*=\s*next;/);
+  assert.match(sidebarSrc, /if\s*\(g\.failed\)\s*return\s*`<span class="tag bad">Failed<\/span>`/);
+
+  const llmSrc = readFileSync('src/renderer/llm.ts', 'utf8');
+  assert.match(llmSrc, /AI needs attention/);
+  assert.match(llmSrc, /isReadyProfile/);
+
+  const errSrc = readFileSync('src/renderer/errors.ts', 'utf8');
+  assert.match(errSrc, /#app\.rc-shell #main/);
+
+  const mainSrc = readFileSync('src/renderer/main.ts', 'utf8');
+  assert.match(mainSrc, /mountShell\(/);
+
+  const nrSrc = readFileSync('src/renderer/new-repro.ts', 'utf8');
+  assert.match(nrSrc, /name="runMode"/);
+  assert.match(nrSrc, /setRunIntent\(/);
+  assert.match(nrSrc, /aria-disabled/);
+  console.log('Home News, shell mounting, and PR 438 fix contracts passed.');
 }
