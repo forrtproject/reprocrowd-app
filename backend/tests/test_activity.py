@@ -1,6 +1,6 @@
 """The package list's `activity`: what the library sorts and filters by, read only from what is recorded."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from reprocrowd import jobs
 from reprocrowd.package import Registry
@@ -71,3 +71,56 @@ def test_unreadable_records_leave_the_fact_unknown(client, pkg):
     # the readable run still shows, flagged because an unreadable record may be a later one
     assert a["last_run"]["status"] == "succeeded" and a["runs_unreadable"] is True
     assert a["verdict"] is None and a["compared"] is None
+    assert a["automation_status"] is None and a["provenance_mode"] is None
+
+
+def test_last_activity_automation_and_provenance_are_read_only(client, pkg):
+    p = Registry().get(pkg)
+    base = p.load().reprocrowd.created_at
+    a0 = listed(client, pkg)
+    assert datetime.fromisoformat(a0["last_activity_at"].replace("Z", "+00:00")) == base
+    assert a0["automation_status"] is None and a0["provenance_mode"] is None
+
+    # Non-run job advances last_activity_at
+    t_job = base + timedelta(hours=1)
+    p.path("jobs/job-cg").mkdir(parents=True)
+    jobs.save(p, Job(id="job-cg", type="codegen", status="succeeded", argv=["x"], created_at=t_job, finished_at=t_job,
+                     stdout="jobs/job-cg/stdout.log", stderr="jobs/job-cg/stderr.log", events_format="text"))
+    assert datetime.fromisoformat(listed(client, pkg)["last_activity_at"].replace("Z", "+00:00")) == t_job
+
+    # automation.json updates status and last_activity_at
+    t_auto = base + timedelta(hours=2)
+    p.path("jobs/automation.json").write_text(json.dumps({
+        "status": "paused", "started_at": t_job.isoformat(), "updated_at": t_auto.isoformat(),
+    }))
+    a2 = listed(client, pkg)
+    assert a2["automation_status"] == "paused"
+    assert datetime.fromisoformat(a2["last_activity_at"].replace("Z", "+00:00")) == t_auto
+
+    # provenance.json exposes mode read-only
+    hist = p.path(".reprocrowd/history")
+    hist.mkdir(parents=True, exist_ok=True)
+    (hist / "provenance.json").write_text(json.dumps({"mode": "pure_ai"}))
+    assert listed(client, pkg)["provenance_mode"] == "pure_ai"
+
+    # events.jsonl tail ignores corrupt lines and picks latest valid timestamp
+    t_evt = base + timedelta(hours=3)
+    (hist / "events.jsonl").write_text(
+        json.dumps({"at": t_evt.isoformat()}) + "\n"
+        + "{corrupt json\n"
+        + json.dumps({"at": "not-a-date"}) + "\n"
+    )
+    a3 = listed(client, pkg)
+    assert datetime.fromisoformat(a3["last_activity_at"].replace("Z", "+00:00")) == t_evt
+
+    # Reading repeatedly never changes last_activity_at or provenance/automation files
+    before_files = sorted(str(x.relative_to(p.root)) for x in p.root.rglob("*"))
+    a4 = listed(client, pkg)
+    assert a4["last_activity_at"] == a3["last_activity_at"]
+    assert sorted(str(x.relative_to(p.root)) for x in p.root.rglob("*")) == before_files
+
+    # Corrupt automation/provenance JSON safely returns None
+    p.path("jobs/automation.json").write_text("{broken")
+    (hist / "provenance.json").write_text(json.dumps({"mode": "invalid_mode"}))
+    a5 = listed(client, pkg)
+    assert a5["automation_status"] is None and a5["provenance_mode"] is None

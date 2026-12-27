@@ -110,6 +110,7 @@ export interface PackageVersion {
 
 export interface PackageActivity {
   created_at: string;
+  last_activity_at?: string;
   last_run: { status: JobStatus; at: string } | null;
   /** Some job records couldn't be read: a later run may be missing from last_run. */
   runs_unreadable?: boolean;
@@ -118,6 +119,8 @@ export interface PackageActivity {
   verdict_headline: string | null;
   report_at: string | null;
   deposit: { status: "draft" | "published"; sandbox: boolean } | null;
+  automation_status?: AutomationState["status"] | null;
+  provenance_mode?: ProvenanceMode | null;
 }
 
 export interface Ref { extraction: string; id: string }

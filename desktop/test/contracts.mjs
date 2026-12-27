@@ -1344,3 +1344,37 @@ console.log('Activity log, problem reports and banner texts passed.');
   ]);
   console.log('Extraction stage desktop contracts passed.');
 }
+{
+  const { lastActivityTime, groupActivityTime, groupNeedsAttention, groupProvenanceMode, sortGroupsByActivity } = await load('src/renderer/library-list.ts');
+  const mk = (id, activity, track = 'recreation') => ({ id, path: `/p/${id}`, track, activity });
+  const a1 = { created_at: '2026-01-01T00:00:00Z', last_run: null, compared: null, verdict: null, verdict_headline: null, report_at: null, deposit: null };
+  assert.equal(lastActivityTime(mk('x', null)), NaN);
+  assert.equal(lastActivityTime(mk('x', { ...a1, report_at: '2026-01-02T00:00:00Z' })), Date.parse('2026-01-02T00:00:00Z'));
+  assert.equal(lastActivityTime(mk('x', { ...a1, report_at: '2026-01-02T00:00:00Z', last_run: { status: 'succeeded', at: '2026-01-03T00:00:00Z' } })), Date.parse('2026-01-03T00:00:00Z'));
+  assert.equal(lastActivityTime(mk('x', { ...a1, last_activity_at: '2026-01-05T00:00:00Z', last_run: { status: 'succeeded', at: '2026-01-03T00:00:00Z' } })), Date.parse('2026-01-05T00:00:00Z'));
+
+  assert.equal(groupActivityTime([mk('a', { ...a1, last_activity_at: '2026-01-02T00:00:00Z' }), mk('b', { ...a1, last_activity_at: '2026-01-04T00:00:00Z' })]), Date.parse('2026-01-04T00:00:00Z'));
+  assert.ok(Number.isNaN(groupActivityTime([mk('a', null)])));
+
+  assert.equal(groupNeedsAttention([mk('a', a1)]), false);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'paused' })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'failed' })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'interrupted' })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, last_run: { status: 'timeout', at: '2026-01-02T00:00:00Z' } })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'running', last_run: { status: 'succeeded', at: '2026-01-02T00:00:00Z' } })]), false);
+
+  assert.equal(groupProvenanceMode([mk('a', a1)]), null);
+  assert.equal(groupProvenanceMode([mk('ext', { ...a1, provenance_mode: 'edited_ai' }, null), mk('rec', { ...a1, provenance_mode: 'pure_ai' }, 'recreation')]), 'pure_ai');
+  assert.equal(groupProvenanceMode([mk('a', { ...a1, provenance_mode: 'pure_ai' }), mk('b', { ...a1, provenance_mode: 'edited_ai' })]), 'edited_ai');
+  assert.equal(groupProvenanceMode([mk('ext', { ...a1, provenance_mode: 'custom' }, null)]), 'custom');
+
+  const sorted = sortGroupsByActivity([
+    { key: 'unknown-b', members: [mk('ub', null)] },
+    { key: 'tie-b', members: [mk('tb', { ...a1, last_activity_at: '2026-02-01T00:00:00Z' })] },
+    { key: 'newest', members: [mk('n', { ...a1, last_activity_at: '2026-03-01T00:00:00Z' })] },
+    { key: 'tie-a', members: [mk('ta', { ...a1, last_activity_at: '2026-02-01T00:00:00Z' })] },
+    { key: 'unknown-a', members: [mk('ua', null)] },
+  ]);
+  assert.deepEqual(sorted.map((g) => g.key), ['newest', 'tie-a', 'tie-b', 'unknown-a', 'unknown-b']);
+  console.log('Activity sorting & provenance summary contracts passed.');
+}
