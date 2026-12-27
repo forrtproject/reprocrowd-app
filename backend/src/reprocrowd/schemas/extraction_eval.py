@@ -1,14 +1,15 @@
 """External reference and deterministic scoring schemas for standalone paper extraction."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .common import Model
 from .curation import TargetType
 
 _HASH = r"^sha256:[0-9a-f]{64}$"
+_NonNegInt = Annotated[int, Field(ge=0)]
 
 
 class ReferenceTarget(Model):
@@ -20,9 +21,26 @@ class ReferenceTarget(Model):
     unit: str | None = None
     refs: list[str] = Field(default_factory=list, description="passage IDs where this result is reported")
     table_label: str | None = Field(default=None, description="table label when referring to a table or table cell")
-    cell: tuple[int, int] | None = Field(default=None, description="(row, col) 0-based cell indices within the table")
+    cell: tuple[_NonNegInt, _NonNegInt] | None = Field(default=None, description="(row, col) 0-based cell indices within the table")
     bundle: str | None = None
     role: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_expected_for_type(self) -> ReferenceTarget:
+        exp = self.expected
+        if self.type == "number":
+            if isinstance(exp, bool) or not isinstance(exp, (int, float, str)) or (isinstance(exp, str) and not exp.strip()):
+                raise ValueError("number reference targets require a numeric or non-empty string expected value")
+        elif self.type == "categorical":
+            if not isinstance(exp, str) or not exp.strip():
+                raise ValueError("categorical reference targets require a non-empty string expected value")
+        elif self.type == "table":
+            if self.cell is not None:
+                if isinstance(exp, bool) or not isinstance(exp, (int, float, str)) or (isinstance(exp, str) and not exp.strip()):
+                    raise ValueError("table-cell reference targets require a scalar expected value")
+            elif not isinstance(exp, list) or not exp or not any(row for row in exp):
+                raise ValueError("table reference targets without cell require a non-empty 2D expected matrix")
+        return self
 
 
 class ReferenceBundle(Model):

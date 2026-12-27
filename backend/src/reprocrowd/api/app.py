@@ -1057,8 +1057,9 @@ def snapshot_ref(pkg: Pkg):
           summary="Evaluate an extraction stage against an external reference JSON",
           responses=errors("reference_invalid", "path_not_allowed", "invalid_number", "not_found",
                            "package_invalid", "package_version_unsupported", "package_version_newer"))
-def evaluate_extraction(pkg: Pkg, body: M.EvaluateExtractionRequest):
+def evaluate_extraction(pkg: AnyPkg, body: M.EvaluateExtractionRequest):
     """Score the live extraction or an immutable snapshot deterministically against an external reference."""
+    versions.ensure_readable(pkg.root)
     return extraction_eval.evaluate_package(pkg, body.reference_path, snapshot=body.snapshot)
 
 

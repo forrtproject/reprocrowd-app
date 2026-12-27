@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import deque
 from collections.abc import Iterable
 from itertools import combinations
 from pathlib import Path
@@ -37,7 +38,10 @@ def resolve_reference_path(raw: str | os.PathLike[str]) -> Path:
         raise invalid("reference_invalid", f"invalid reference path: {exc}") from exc
     if given.is_symlink():
         raise invalid("reference_invalid", "reference file must be a regular file (not a symlink)")
-    path = given.resolve()
+    try:
+        path = given.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise invalid("reference_invalid", f"invalid reference path: {exc}") from exc
     if not settings().path_allowed(path):
         raise ApiError(403, "path_not_allowed", f"{path} is outside the configured allowed_roots")
     if not path.is_file():
@@ -74,10 +78,19 @@ def _parse_num(value: Any, comparator: str | None = None) -> tuple[Any, str | No
     return (p.value, comp)
 
 
-def _table_labels(doc: Document | None) -> dict[str, str]:
-    if doc is None:
-        return {}
-    return {t.id: _norm_text(t.label) for t in doc.tables}
+def _cells_equal(pred_cell: Any, ref_cell: Any) -> bool:
+    pn, rn = _parse_num(pred_cell), _parse_num(ref_cell)
+    if pn is not None and rn is not None:
+        return pn == rn
+    return _norm_text(pred_cell) == _norm_text(ref_cell)
+
+
+def _table_labels(docs: Iterable[Document]) -> dict[str, str]:
+    labels: dict[str, str] = {}
+    for doc in docs:
+        for t in doc.tables:
+            labels.setdefault(t.id, _norm_text(t.label))
+    return labels
 
 
 def _place_overlap(pred: Target, ref: ReferenceTarget, table_labels: dict[str, str]) -> bool:
@@ -125,19 +138,19 @@ def _value_match(pred: Target, ref: ReferenceTarget) -> tuple[bool, bool]:
                 return False, False
             pred_cell = pred.expected[r][c]
             if isinstance(ref.expected, (str, int, float)):
-                pn, rn = _parse_num(pred_cell), _parse_num(ref.expected)
-                if pn is not None and rn is not None:
-                    ok = pn == rn
-                    return ok, ok
-                ok = _norm_text(pred_cell) == _norm_text(ref.expected)
+                ok = _cells_equal(pred_cell, ref.expected)
                 return ok, ok
-            return True, False
+            return False, False
         if isinstance(ref.expected, list):
-            norm_pred = [[_norm_text(x) for x in row] for row in pred.expected]
-            norm_ref = [[_norm_text(x) for x in row] for row in ref.expected]
-            ok = norm_pred == norm_ref
-            return ok, ok
-        return True, False
+            if len(pred.expected) != len(ref.expected):
+                return False, False
+            for pred_row, ref_row in zip(pred.expected, ref.expected):
+                if len(pred_row) != len(ref_row):
+                    return False, False
+                if not all(_cells_equal(pc, rc) for pc, rc in zip(pred_row, ref_row)):
+                    return False, False
+            return True, True
+        return False, False
     # figure
     return pred.type == "figure", pred.type == "figure"
 
@@ -147,45 +160,117 @@ def _match_targets(
     refs: list[ReferenceTarget],
     table_labels: dict[str, str],
 ) -> list[tuple[int, int, bool]]:
-    """Greedy 1-to-1 matching by place and value (never by ID). Returns list of ``(pred_idx, ref_idx, exact_value)``."""
-    candidates: list[tuple[int, int, int, bool]] = []  # (score, pred_idx, ref_idx, exact)
+    """Maximum-cardinality 1-to-1 matching by place and value (never by ID); score breaks ties.
+
+    Returns list of ``(pred_idx, ref_idx, exact_value)``.
+    """
+    n_pred = len(preds)
+    n_ref = len(refs)
+    if not n_pred or not n_ref:
+        return []
+
+    edge_meta: dict[tuple[int, int], tuple[int, bool]] = {}
     for pi, pred in enumerate(preds):
         for ri, ref in enumerate(refs):
-            place_ok = _place_overlap(pred, ref, table_labels)
-            if not place_ok:
+            if not _place_overlap(pred, ref, table_labels):
                 continue
             val_ok, exact = _value_match(pred, ref)
             if not val_ok:
                 continue
             score = (4 if exact else 2) + (1 if pred.type == ref.type else 0)
-            candidates.append((score, pi, ri, exact))
-    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
-    used_p: set[int] = set()
-    used_r: set[int] = set()
-    matched: list[tuple[int, int, bool]] = []
-    for _, pi, ri, exact in candidates:
-        if pi in used_p or ri in used_r:
-            continue
-        used_p.add(pi)
-        used_r.add(ri)
-        matched.append((pi, ri, exact))
-    return matched
+            edge_meta[(pi, ri)] = (score, exact)
+    if not edge_meta:
+        return []
+
+    # Successive shortest augmenting path (min-cost max-flow) on unit-capacity bipartite graph.
+    src = 0
+    pred_off = 1
+    ref_off = 1 + n_pred
+    sink = 1 + n_pred + n_ref
+    n_nodes = sink + 1
+    w_card = max(10, (n_pred + n_ref) * 10)
+
+    # graph[u] stores [to, rev_idx, cap, cost]
+    graph: list[list[list[int]]] = [[] for _ in range(n_nodes)]
+
+    def add_edge(u: int, v: int, cap: int, cost: int) -> tuple[int, int]:
+        graph[u].append([v, len(graph[v]), cap, cost])
+        graph[v].append([u, len(graph[u]) - 1, 0, -cost])
+        return u, len(graph[u]) - 1
+
+    for pi in range(n_pred):
+        add_edge(src, pred_off + pi, 1, 0)
+    for ri in range(n_ref):
+        add_edge(ref_off + ri, sink, 1, 0)
+
+    tracked: list[tuple[int, int, int, int, bool]] = []
+    for (pi, ri), (score, exact) in sorted(edge_meta.items()):
+        u, idx = add_edge(pred_off + pi, ref_off + ri, 1, -(w_card + score))
+        tracked.append((u, idx, pi, ri, exact))
+
+    inf = 10**18
+    while True:
+        dist = [inf] * n_nodes
+        in_q = [False] * n_nodes
+        parent: list[tuple[int, int] | None] = [None] * n_nodes
+        dist[src] = 0
+        q: deque[int] = deque([src])
+        in_q[src] = True
+        while q:
+            u = q.popleft()
+            in_q[u] = False
+            du = dist[u]
+            for ei, (v, _, cap, cost) in enumerate(graph[u]):
+                if cap > 0 and du + cost < dist[v]:
+                    dist[v] = du + cost
+                    parent[v] = (u, ei)
+                    if not in_q[v]:
+                        q.append(v)
+                        in_q[v] = True
+        if parent[sink] is None:
+            break
+        v = sink
+        while v != src:
+            par = parent[v]
+            assert par is not None
+            u, ei = par
+            edge = graph[u][ei]
+            rev = graph[v][edge[1]]
+            edge[2] -= 1
+            rev[2] += 1
+            v = u
+
+    return [(pi, ri, exact) for u, idx, pi, ri, exact in tracked if graph[u][idx][2] == 0]
 
 
-def _doc_chars(doc: Document | None) -> int:
-    if doc is None:
-        return 0
+def _doc_coverage(docs: Iterable[Document], shown_passages: set[str]) -> tuple[int, int]:
+    """Return ``(total_chars, covered_chars)`` across documents at leaf granularity (no double-counting chunks)."""
     total = 0
-    for sec in doc.sections:
-        total += len(sec.title)
-        for p in sec.paragraphs:
-            total += sum(len(s.text) for s in p.sentences)
-    for fig in doc.figures:
-        total += len(fig.label) + sum(len(s.text) for s in fig.caption)
-    for tbl in doc.tables:
-        total += len(tbl.label) + sum(len(s.text) for s in tbl.caption)
-        total += sum(len(cell) for row in tbl.rows for cell in row)
-    return total
+    covered = 0
+    for doc in docs:
+        for sec in doc.sections:
+            sec_len = len(sec.title)
+            total += sec_len
+            if sec.id in shown_passages:
+                covered += sec_len
+            for p in sec.paragraphs:
+                p_shown = sec.id in shown_passages or p.id in shown_passages
+                for s in p.sentences:
+                    s_len = len(s.text)
+                    total += s_len
+                    if p_shown or s.id in shown_passages:
+                        covered += s_len
+        for fig in doc.figures:
+            fig_len = len(fig.label) + sum(len(s.text) for s in fig.caption)
+            total += fig_len
+            if fig.id in shown_passages or any(s.id in shown_passages for s in fig.caption):
+                covered += fig_len
+        for tbl in doc.tables:
+            tbl_len = len(tbl.label) + sum(len(s.text) for s in tbl.caption) + sum(len(cell) for row in tbl.rows for cell in row)
+            total += tbl_len
+            if tbl.id in shown_passages or any(s.id in shown_passages for s in tbl.caption):
+                covered += tbl_len
+    return total, covered
 
 
 def _pairs(groups: Iterable[Iterable[str]]) -> set[tuple[str, str]]:
@@ -201,67 +286,84 @@ def _member_target_id(key: str) -> str:
     return key.split("[", 1)[0].split("#", 1)[0]
 
 
-def _extract_cost(pkg: Package) -> ExtractionCost:
+def _map_pred_key(key: str, pred_id_to_ref_id: dict[str, str]) -> str:
+    """Map a predicted target or table-cell key into the shared comparison namespace without dropping unmatched items."""
+    base = _member_target_id(key)
+    suffix = key[len(base):]
+    if base in pred_id_to_ref_id:
+        return f"ref:{pred_id_to_ref_id[base]}{suffix}"
+    return f"pred:{base}{suffix}"
+
+
+def _llm_call_files(pkg: Package) -> list[Path]:
     calls_dir = pkg.path("llm-calls")
     if not calls_dir.is_dir():
-        return ExtractionCost(calls=0, input_tokens=0, output_tokens=0, duration_s=0.0)
+        return []
+    out: list[Path] = []
+    for call_json in sorted(calls_dir.glob("*/call.json")):
+        if call_json.is_symlink() or not call_json.is_file():
+            continue
+        try:
+            if call_json.resolve() != call_json:
+                continue
+        except OSError:
+            continue
+        out.append(call_json)
+    return out
+
+
+def _extract_cost(pkg: Package) -> ExtractionCost:
+    call_files = _llm_call_files(pkg)
     calls = 0
     input_tokens = 0
     output_tokens = 0
     duration_ms = 0
-    for call_json in sorted(calls_dir.glob("*/call.json")):
-        if call_json.is_symlink() or not call_json.is_file():
-            continue
+    for call_json in call_files:
         try:
             data = json.loads(call_json.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         calls += 1
         duration_ms += int(data.get("duration_ms") or 0)
-        stdout = call_json.parent / "stdout.txt"
-        raw_out = stdout.read_text(encoding="utf-8", errors="replace") if stdout.is_file() and not stdout.is_symlink() else (data.get("output") or "")
-        fmt = data.get("output_format") or "text"
-        tokens = usage.parse_tokens(fmt, raw_out) if hasattr(usage, "parse_tokens") else None
-        if tokens is not None:
-            input_tokens += tokens.input_tokens
-            output_tokens += tokens.output_tokens
-        elif isinstance(data.get("usage"), dict):
+        if isinstance(data.get("usage"), dict):
             input_tokens += int(data["usage"].get("input_tokens") or 0)
             output_tokens += int(data["usage"].get("output_tokens") or 0)
     return ExtractionCost(calls=calls, input_tokens=input_tokens, output_tokens=output_tokens, duration_s=round(duration_ms / 1000.0, 3))
 
 
 def _load_usage_cost(pkg: Package) -> ExtractionCost:
+    call_files = _llm_call_files(pkg)
+    llm_call_ids = {p.parent.name for p in call_files}
+    duration_ms = 0
+    for call_json in call_files:
+        try:
+            duration_ms += int(json.loads(call_json.read_text(encoding="utf-8")).get("duration_ms") or 0)
+        except (OSError, ValueError):
+            pass
     try:
         rep = usage.report(pkg)
     except Exception:  # noqa: BLE001 - fall back to direct call.json scan
         return _extract_cost(pkg)
-    calls_dir = pkg.path("llm-calls")
-    duration_ms = 0
-    if calls_dir.is_dir():
-        for call_json in calls_dir.glob("*/call.json"):
-            if call_json.is_symlink() or not call_json.is_file():
-                continue
-            try:
-                duration_ms += int(json.loads(call_json.read_text(encoding="utf-8")).get("duration_ms") or 0)
-            except (OSError, ValueError):
-                pass
-    totals = rep.totals
+    # Restrict aggregation strictly to llm-calls records (exclude codegen/original_code_assist jobs).
+    llm_calls = [c for c in rep.calls if c.id in llm_call_ids]
+    input_tokens = sum(c.usage.input_tokens for c in llm_calls if c.usage is not None)
+    output_tokens = sum(c.usage.output_tokens for c in llm_calls if c.usage is not None)
     return ExtractionCost(
-        calls=len(rep.calls),
-        input_tokens=totals.input_tokens if totals else 0,
-        output_tokens=totals.output_tokens if totals else 0,
+        calls=len(llm_calls),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
         duration_s=round(duration_ms / 1000.0, 3),
     )
 
 
-def _snapshot_view(snap: ExtractionSnapshot) -> tuple[extraction_stage.PaperExtraction, Document | None]:
+def _snapshot_view(snap: ExtractionSnapshot) -> tuple[extraction_stage.PaperExtraction, list[Document]]:
     """Build a ``PaperExtraction`` view from an immutable snapshot (without mutating the package)."""
     import tempfile
 
-    from . import main_claims, same_results
+    from . import extractions, main_claims, same_results
     from .curation import Curation
-    from .package import dump_json, init_package
+    from .package import atomic_write, dump_json, init_package
+    from .schemas.common import now
     from .schemas.curation import TargetsFile
     from .schemas.manifest import ExtractionMeta
 
@@ -269,9 +371,6 @@ def _snapshot_view(snap: ExtractionSnapshot) -> tuple[extraction_stage.PaperExtr
         root = Path(tmpdir) / "pkg"
         init_package(root, "eval", None, track=None)
         scratch = Package("eval", root)
-        from . import extractions
-        from .package import atomic_write
-        from .schemas.common import now
 
         for doc in snap.documents:
             document = doc.document.model_copy(deep=True)
@@ -284,8 +383,10 @@ def _snapshot_view(snap: ExtractionSnapshot) -> tuple[extraction_stage.PaperExtr
             if value is not None:
                 atomic_write(scratch.path(rel), dump_json(value))
         view = extraction_stage.load(scratch)
-    first_doc = snap.documents[0].document if snap.documents else None
-    return view, first_doc
+
+    cited_names = {t.extraction for t in view.texts if t.cited}
+    docs = [d.document for d in snap.documents if d.name in cited_names] if cited_names else [d.document for d in snap.documents]
+    return view, docs
 
 
 def evaluate(
@@ -293,12 +394,14 @@ def evaluate(
     reference: ExtractionReference,
     *,
     document: Document | None = None,
+    documents: Iterable[Document] | None = None,
     cost: ExtractionCost | None = None,
     package_id: str | None = None,
     snapshot_number: int | None = None,
 ) -> ExtractionEvaluation:
     """Score a ``PaperExtraction`` deterministically against an ``ExtractionReference``."""
-    table_labels = _table_labels(document)
+    docs: list[Document] = list(documents) if documents is not None else ([document] if document is not None else [])
+    table_labels = _table_labels(docs)
     preds = list(extraction.targets)
     refs = list(reference.targets)
     matched = _match_targets(preds, refs, table_labels)
@@ -325,7 +428,7 @@ def evaluate(
         type_match_rate=type_rate,
     )
 
-    # Passage recall and excluded text fraction
+    # Passage recall and excluded text fraction (union across chunked calls)
     label_to_id = {label: tid for tid, label in table_labels.items()}
     ref_passages = {pid for r in refs for pid in r.refs}
     for r in refs:
@@ -343,16 +446,16 @@ def evaluate(
     if ref_passages and any_shown:
         recalled = len(ref_passages & shown_passages)
         p_recall: float | None = recalled / len(ref_passages)
-    elif ref_passages and not any_shown:
-        recalled = 0
-        p_recall = None
     else:
         recalled = 0
         p_recall = None
-    total_chars = _doc_chars(document)
-    if total_chars > 0 and shown_chars:
-        frac = 1.0 - (min(max(shown_chars), total_chars) / total_chars)
+    total_chars, covered_chars = _doc_coverage(docs, shown_passages)
+    if total_chars > 0 and shown_passages:
+        frac = 1.0 - (min(covered_chars, total_chars) / total_chars)
         excluded_frac: float | None = max(0.0, min(1.0, frac))
+    elif total_chars > 0 and shown_chars:
+        frac = 1.0 - (min(sum(shown_chars), total_chars) / total_chars)
+        excluded_frac = max(0.0, min(1.0, frac))
     else:
         excluded_frac = None
     passage_eval = PassageEval(
@@ -364,25 +467,24 @@ def evaluate(
 
     # Maps between matched predicted target IDs and reference target IDs
     pred_id_to_ref_id: dict[str, str] = {}
-    ref_id_to_pred_id: dict[str, str] = {}
     for pi, ri, _ in matched:
         rid = refs[ri].id
         if rid is not None:
             pred_id_to_ref_id[preds[pi].id] = rid
-            ref_id_to_pred_id[rid] = preds[pi].id
 
-    # Bundle pairwise P/R/F1 + role accuracy
+    # Bundle pairwise P/R/F1 + role accuracy (preserve unmatched predicted targets!)
     pred_bundles: dict[str, list[str]] = {}
     for t in preds:
-        if t.bundle and t.id in pred_id_to_ref_id:
-            pred_bundles.setdefault(t.bundle, []).append(pred_id_to_ref_id[t.id])
+        if t.bundle:
+            pred_bundles.setdefault(t.bundle, []).append(_map_pred_key(t.id, pred_id_to_ref_id))
     ref_bundles: dict[str, list[str]] = {}
     for r in refs:
         if r.bundle and r.id is not None:
-            ref_bundles.setdefault(r.bundle, []).append(r.id)
+            ref_bundles.setdefault(r.bundle, []).append(f"ref:{r.id}")
     for b in reference.bundles:
         if b.members:
-            ref_bundles[b.id] = list(dict.fromkeys([*ref_bundles.get(b.id, []), *b.members]))
+            mapped_members = [f"ref:{m}" for m in b.members]
+            ref_bundles[b.id] = list(dict.fromkeys([*ref_bundles.get(b.id, []), *mapped_members]))
     pred_bundle_pairs = _pairs(pred_bundles.values())
     ref_bundle_pairs = _pairs(ref_bundles.values())
     role_pairs = [(pi, ri) for pi, ri, _ in matched if refs[ri].role is not None]
@@ -392,18 +494,18 @@ def evaluate(
         role_accuracy=role_acc,
     )
 
-    # Same-result pairwise P/R/F1 (excluding ambiguous groups)
+    # Same-result pairwise P/R/F1 (preserve full result keys and unmatched predictions; exclude ambiguous groups)
     ambiguous_pairs: set[tuple[str, str]] = set()
     ref_sr_groups: list[list[str]] = []
     for g in reference.same_results:
-        mapped = [_member_target_id(m) for m in g.members]
+        mapped = [f"ref:{m}" for m in g.members]
         if g.ambiguous:
             ambiguous_pairs |= _pairs([mapped])
         else:
             ref_sr_groups.append(mapped)
     ref_sr_pairs = _pairs(ref_sr_groups) - ambiguous_pairs
     pred_sr_groups = [
-        [pred_id_to_ref_id[tid] for m in g.members if (tid := _member_target_id(m.key)) in pred_id_to_ref_id]
+        [_map_pred_key(m.key, pred_id_to_ref_id) for m in g.members]
         for g in extraction.same_results.linked
     ]
     pred_sr_pairs = _pairs(pred_sr_groups) - ambiguous_pairs
@@ -412,11 +514,11 @@ def evaluate(
         ambiguous_pairs_excluded=len(ambiguous_pairs),
     )
 
-    # Main claims: sentence P/R/F1 and direct estimate P/R/F1
+    # Main claims: sentence P/R/F1 and direct estimate P/R/F1 (preserve unmatched predictions!)
     pred_claim_sents = {q.id for c in extraction.main_claims.claims for q in c.quotes}
     ref_claim_sents = {sid for c in reference.main_claims for sid in c.sentences}
-    pred_direct = {pred_id_to_ref_id[tid] for c in extraction.main_claims.claims for e in c.direct if (tid := _member_target_id(e.key)) in pred_id_to_ref_id}
-    ref_direct = {tid for c in reference.main_claims for tid in c.direct_targets}
+    pred_direct = {_map_pred_key(_member_target_id(e.key), pred_id_to_ref_id) for c in extraction.main_claims.claims for e in c.direct}
+    ref_direct = {f"ref:{tid}" for c in reference.main_claims for tid in c.direct_targets}
     claims_eval = MainClaimsEval(
         sentences=_pr(len(pred_claim_sents & ref_claim_sents), len(pred_claim_sents), len(ref_claim_sents)),
         direct_estimates=_pr(len(pred_direct & ref_direct), len(pred_direct), len(ref_direct)),
@@ -444,28 +546,29 @@ def evaluate_package(pkg: Package, reference_path: Path | str, *, snapshot: int 
     except (OSError, ValueError) as exc:
         raise invalid("reference_invalid", f"invalid extraction reference JSON: {exc}") from exc
 
-    doc: Document | None = None
+    docs: list[Document] = []
     if snapshot is not None:
         snap = extraction_stage.get_snapshot(pkg, snapshot)
-        extraction, doc = _snapshot_view(snap)
+        extraction, docs = _snapshot_view(snap)
         snap_num: int | None = snap.number
     else:
         extraction = extraction_stage.load(pkg)
         snap_num = None
-        cited = next((t.extraction for t in extraction.texts if t.cited), None)
-        pick = cited or (extraction.texts[0].extraction if extraction.texts else None)
-        if pick is not None:
-            r = pkg.load().get(pick)
+        cited = [t.extraction for t in extraction.texts if t.cited]
+        picks = cited or [t.extraction for t in extraction.texts]
+        manifest = pkg.load()
+        for pick in picks:
+            r = manifest.get(pick)
             if r is not None and pkg.path(r.path).is_file():
                 try:
-                    doc = versions.read("document", json.loads(pkg.path(r.path).read_bytes()))
+                    docs.append(versions.read("document", json.loads(pkg.path(r.path).read_bytes())))
                 except (OSError, ValueError):
-                    doc = None
+                    continue
 
     return evaluate(
         extraction,
         reference,
-        document=doc,
+        documents=docs,
         cost=_load_usage_cost(pkg),
         package_id=pkg.id,
         snapshot_number=snap_num,

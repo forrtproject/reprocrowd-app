@@ -163,9 +163,11 @@
               "minItems": 2,
               "prefixItems": [
                 {
+                  "minimum": 0,
                   "type": "integer"
                 },
                 {
+                  "minimum": 0,
                   "type": "integer"
                 }
               ],
