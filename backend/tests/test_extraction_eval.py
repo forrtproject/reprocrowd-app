@@ -242,27 +242,28 @@ def test_chunked_passage_union_and_multi_document_table_labels():
     doc2 = Document(
         title="Supplement",
         source=DocumentSource(method="parse", format="jats", fulltexts=["ft-2"]),
-        sections=[Section(id="sec2", title="S1", level=1, paragraphs=[Paragraph(id="sec2.p1", sentences=[Sentence(id="sec2.p1.s1", text="Supplemental text.")])])],
-        tables=[Table(id="tab2", label="Table S1", section="sec2", caption=[Sentence(id="tab2.s1", text="Extra table.")], rows=[["A"], ["3.0"]])],
+        sections=[Section(id="sec1", title="S1", level=1, paragraphs=[Paragraph(id="sec1.p1", sentences=[Sentence(id="sec1.p1.s1", text="Supplemental text.")])])],
+        tables=[Table(id="tab1", label="Table S1", section="sec1", caption=[Sentence(id="tab1.s1", text="Extra table.")], rows=[["A"], ["3.0"]])],
     )
     ext = PaperExtraction(
         sha256="sha256:" + "b" * 64,
         texts=[],
-        targets=[Target(id="T001", type="table", description="Supp table", expected=[["A"], ["3.00"]], refs=[Ref(extraction="ex2", id="tab2")])],
+        targets=[Target(id="T001", type="table", description="Supp table", expected=[["A"], ["3.00"]], refs=[Ref(extraction="ex2", id="tab1")])],
         bundles=[],
         origins=[],
         calls=[
             ExtractionCall(run="r1", call="c1", recipe="targets/windy-russet-thicket", model="m1", shown={"passages": ["sec1", "tab1"], "characters": 20}),
-            ExtractionCall(run="r1", call="c2", recipe="targets/windy-russet-thicket", model="m1", shown={"passages": ["sec2", "tab2"], "characters": 20}),
+            ExtractionCall(run="r2", call="c2", recipe="targets/windy-russet-thicket", model="m1", shown={"passages": ["tab1"], "characters": 20}),
         ],
         same_results=SameResults(linked=[], unsure=[], separated=[], search=None, stale=False, changed_targets=[], numbers=0),
         main_claims=MainClaims(claims=[], removed=[], search=None, stale=False, changed_targets=[]),
     )
     ref = ExtractionReference(targets=[ReferenceTarget(id="R1", type="table", expected=[["A"], ["3"]], table_label="Table S1")])
-    ev = extraction_eval.evaluate(ext, ref, documents=[doc1, doc2])
+    # ex1 has sec1 + tab1 shown; ex2 has ONLY tab1 shown (NOT sec1, even though both reuse "sec1"!)
+    ev = extraction_eval.evaluate(ext, ref, documents={"ex1": doc1, "ex2": doc2}, call_extractions={"r1": "ex1", "r2": "ex2"})
     assert ev.targets.table.matched == 1
     assert ev.passages.recall == pytest.approx(1.0)
-    assert ev.passages.text_excluded_fraction == pytest.approx(0.0)
+    assert ev.passages.text_excluded_fraction is not None and 0.0 < ev.passages.text_excluded_fraction < 1.0
 
 
 def test_reference_validation_constraints():

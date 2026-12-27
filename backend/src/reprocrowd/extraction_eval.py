@@ -85,22 +85,26 @@ def _cells_equal(pred_cell: Any, ref_cell: Any) -> bool:
     return _norm_text(pred_cell) == _norm_text(ref_cell)
 
 
-def _table_labels(docs: Iterable[Document]) -> dict[str, str]:
-    labels: dict[str, str] = {}
-    for doc in docs:
+def _table_labels(docs: dict[str, Document]) -> dict[tuple[str, str], str]:
+    labels: dict[tuple[str, str], str] = {}
+    for ext_name, doc in docs.items():
         for t in doc.tables:
-            labels.setdefault(t.id, _norm_text(t.label))
+            labels[(ext_name, t.id)] = _norm_text(t.label)
     return labels
 
 
-def _place_overlap(pred: Target, ref: ReferenceTarget, table_labels: dict[str, str]) -> bool:
+def _place_overlap(pred: Target, ref: ReferenceTarget, table_labels: dict[tuple[str, str], str], *, single_doc_labels: dict[str, str] | None = None) -> bool:
     pred_refs = {r.id for r in pred.refs}
     if ref.refs and (pred_refs & set(ref.refs)):
         return True
     if ref.table_label is not None:
         want = _norm_text(ref.table_label)
-        if any(table_labels.get(rid) == want or _norm_text(rid) == want for rid in pred_refs):
-            return True
+        for r in pred.refs:
+            label = table_labels.get((r.extraction, r.id))
+            if label is None and single_doc_labels is not None:
+                label = single_doc_labels.get(r.id)
+            if label == want or _norm_text(r.id) == want:
+                return True
     return False
 
 
@@ -158,7 +162,9 @@ def _value_match(pred: Target, ref: ReferenceTarget) -> tuple[bool, bool]:
 def _match_targets(
     preds: list[Target],
     refs: list[ReferenceTarget],
-    table_labels: dict[str, str],
+    table_labels: dict[tuple[str, str], str],
+    *,
+    single_doc_labels: dict[str, str] | None = None,
 ) -> list[tuple[int, int, bool]]:
     """Maximum-cardinality 1-to-1 matching by place and value (never by ID); score breaks ties.
 
@@ -172,7 +178,7 @@ def _match_targets(
     edge_meta: dict[tuple[int, int], tuple[int, bool]] = {}
     for pi, pred in enumerate(preds):
         for ri, ref in enumerate(refs):
-            if not _place_overlap(pred, ref, table_labels):
+            if not _place_overlap(pred, ref, table_labels, single_doc_labels=single_doc_labels):
                 continue
             val_ok, exact = _value_match(pred, ref)
             if not val_ok:
@@ -243,11 +249,15 @@ def _match_targets(
     return [(pi, ri, exact) for u, idx, pi, ri, exact in tracked if graph[u][idx][2] == 0]
 
 
-def _doc_coverage(docs: Iterable[Document], shown_passages: set[str]) -> tuple[int, int]:
-    """Return ``(total_chars, covered_chars)`` across documents at leaf granularity (no double-counting chunks)."""
+def _doc_coverage(docs: dict[str, Document], shown_by_doc: dict[str | None, set[str]]) -> tuple[int, int]:
+    """Return ``(total_chars, covered_chars)`` across documents at leaf granularity, scoped per extraction."""
     total = 0
     covered = 0
-    for doc in docs:
+    single = len(docs) == 1
+    for ext_name, doc in docs.items():
+        shown_passages = set(shown_by_doc.get(ext_name, ()))
+        if single:
+            shown_passages.update(shown_by_doc.get(None, ()))
         for sec in doc.sections:
             sec_len = len(sec.title)
             total += sec_len
@@ -356,7 +366,7 @@ def _load_usage_cost(pkg: Package) -> ExtractionCost:
     )
 
 
-def _snapshot_view(snap: ExtractionSnapshot) -> tuple[extraction_stage.PaperExtraction, list[Document]]:
+def _snapshot_view(snap: ExtractionSnapshot) -> tuple[extraction_stage.PaperExtraction, dict[str, Document], dict[str, str]]:
     """Build a ``PaperExtraction`` view from an immutable snapshot (without mutating the package)."""
     import tempfile
 
@@ -385,8 +395,9 @@ def _snapshot_view(snap: ExtractionSnapshot) -> tuple[extraction_stage.PaperExtr
         view = extraction_stage.load(scratch)
 
     cited_names = {t.extraction for t in view.texts if t.cited}
-    docs = [d.document for d in snap.documents if d.name in cited_names] if cited_names else [d.document for d in snap.documents]
-    return view, docs
+    docs = {d.name: d.document for d in snap.documents if (d.name in cited_names if cited_names else True)}
+    call_exts = {r.id: r.request["extraction"] for r in snap.llm_runs if isinstance(r.request.get("extraction"), str)}
+    return view, docs, call_exts
 
 
 def evaluate(
@@ -394,17 +405,26 @@ def evaluate(
     reference: ExtractionReference,
     *,
     document: Document | None = None,
-    documents: Iterable[Document] | None = None,
+    documents: dict[str, Document] | Iterable[Document] | None = None,
+    call_extractions: dict[str, str] | None = None,
     cost: ExtractionCost | None = None,
     package_id: str | None = None,
     snapshot_number: int | None = None,
 ) -> ExtractionEvaluation:
     """Score a ``PaperExtraction`` deterministically against an ``ExtractionReference``."""
-    docs: list[Document] = list(documents) if documents is not None else ([document] if document is not None else [])
+    if isinstance(documents, dict):
+        docs = dict(documents)
+    elif documents is not None:
+        docs = {f"__doc{i}__": d for i, d in enumerate(documents)}
+    elif document is not None:
+        docs = {"__doc0__": document}
+    else:
+        docs = {}
     table_labels = _table_labels(docs)
+    single_doc_labels = {tid: label for (_, tid), label in table_labels.items()} if len(docs) == 1 else None
     preds = list(extraction.targets)
     refs = list(reference.targets)
-    matched = _match_targets(preds, refs, table_labels)
+    matched = _match_targets(preds, refs, table_labels, single_doc_labels=single_doc_labels)
 
     # Target metrics: overall, text, table
     text_pred = [i for i, t in enumerate(preds) if t.type != "table"]
@@ -428,28 +448,44 @@ def evaluate(
         type_match_rate=type_rate,
     )
 
-    # Passage recall and excluded text fraction (union across chunked calls)
-    label_to_id = {label: tid for tid, label in table_labels.items()}
-    ref_passages = {pid for r in refs for pid in r.refs}
-    for r in refs:
-        if r.table_label is not None:
-            ref_passages.add(label_to_id.get(_norm_text(r.table_label), r.table_label))
+    # Passage recall and excluded text fraction (union across chunked calls, scoped per extraction)
+    label_to_ids: dict[str, set[tuple[str, str]]] = {}
+    for key, label in table_labels.items():
+        label_to_ids.setdefault(label, set()).add(key)
+    shown_by_doc: dict[str | None, set[str]] = {}
     shown_passages: set[str] = set()
     shown_chars: list[int] = []
     any_shown = False
     for call in extraction.calls:
         if isinstance(call.shown, dict):
             any_shown = True
-            shown_passages.update(str(p) for p in (call.shown.get("passages") or ()))
+            call_ext = call_extractions.get(call.run) if call_extractions else None
+            passages_set = {str(p) for p in (call.shown.get("passages") or ())}
+            shown_passages.update(passages_set)
+            shown_by_doc.setdefault(call_ext, set()).update(passages_set)
             if isinstance(call.shown.get("characters"), int):
                 shown_chars.append(call.shown["characters"])
-    if ref_passages and any_shown:
+    ref_passages = {pid for r in refs for pid in r.refs}
+    ref_label_wants = [_norm_text(r.table_label) for r in refs if r.table_label is not None]
+    total_ref_passages = len(ref_passages) + len(set(ref_label_wants))
+    if total_ref_passages and any_shown:
         recalled = len(ref_passages & shown_passages)
-        p_recall: float | None = recalled / len(ref_passages)
+        for want in set(ref_label_wants):
+            keys = label_to_ids.get(want)
+            if keys:
+                if any(
+                    tid in shown_by_doc.get(ext_name, set())
+                    or (len(docs) == 1 and tid in shown_by_doc.get(None, set()))
+                    for ext_name, tid in keys
+                ):
+                    recalled += 1
+            elif want in {_norm_text(p) for p in shown_passages}:
+                recalled += 1
+        p_recall: float | None = recalled / total_ref_passages
     else:
         recalled = 0
         p_recall = None
-    total_chars, covered_chars = _doc_coverage(docs, shown_passages)
+    total_chars, covered_chars = _doc_coverage(docs, shown_by_doc)
     if total_chars > 0 and shown_passages:
         frac = 1.0 - (min(covered_chars, total_chars) / total_chars)
         excluded_frac: float | None = max(0.0, min(1.0, frac))
@@ -459,7 +495,7 @@ def evaluate(
     else:
         excluded_frac = None
     passage_eval = PassageEval(
-        reference_passages=len(ref_passages),
+        reference_passages=total_ref_passages,
         recalled_passages=recalled,
         recall=p_recall,
         text_excluded_fraction=excluded_frac,
@@ -546,12 +582,15 @@ def evaluate_package(pkg: Package, reference_path: Path | str, *, snapshot: int 
     except (OSError, ValueError) as exc:
         raise invalid("reference_invalid", f"invalid extraction reference JSON: {exc}") from exc
 
-    docs: list[Document] = []
+    docs: dict[str, Document] = {}
+    call_exts: dict[str, str] = {}
     if snapshot is not None:
         snap = extraction_stage.get_snapshot(pkg, snapshot)
-        extraction, docs = _snapshot_view(snap)
+        extraction, docs, call_exts = _snapshot_view(snap)
         snap_num: int | None = snap.number
     else:
+        from .curation import Curation
+
         extraction = extraction_stage.load(pkg)
         snap_num = None
         cited = [t.extraction for t in extraction.texts if t.cited]
@@ -561,14 +600,20 @@ def evaluate_package(pkg: Package, reference_path: Path | str, *, snapshot: int 
             r = manifest.get(pick)
             if r is not None and pkg.path(r.path).is_file():
                 try:
-                    docs.append(versions.read("document", json.loads(pkg.path(r.path).read_bytes())))
+                    docs[pick] = versions.read("document", json.loads(pkg.path(r.path).read_bytes()))
                 except (OSError, ValueError):
                     continue
+        try:
+            tf = Curation(pkg, "targets").load()
+            call_exts = {r.id: r.request["extraction"] for r in tf.llm_runs if isinstance(r.request.get("extraction"), str)}
+        except (OSError, ValueError):
+            call_exts = {}
 
     return evaluate(
         extraction,
         reference,
         documents=docs,
+        call_extractions=call_exts,
         cost=_load_usage_cost(pkg),
         package_id=pkg.id,
         snapshot_number=snap_num,
