@@ -2,7 +2,7 @@
 // found recorded (PackageActivity); a package whose activity is unknown (a folder that's gone, or an older backend)
 // is "unknown", never guessed into another stage, and a date that isn't recorded sorts last and fails a date range.
 import type { LibraryEntry } from "./api";
-import type { PackageActivity } from "./types";
+import type { PackageActivity, ProvenanceMode } from "./types";
 
 /** Most advanced first: the order of the status sort. */
 export const STAGES = ["published", "draft", "sandbox", "running", "failed", "reported", "ran", "not-run", "unknown"] as const;
@@ -112,4 +112,64 @@ export function sortLib(list: LibraryEntry[], sort: LibSort): LibraryEntry[] {
     case "status": return all.sort((a, b) => STAGES.indexOf(stageOf(a.activity)) - STAGES.indexOf(stageOf(b.activity)) || byDate("run", -1)(a, b));
     default: return all.sort(byDate("created", -1));
   }
+}
+
+/** Timestamp (ms) of the latest real recorded activity for a package, never updated by reading. */
+export function lastActivityTime(p: LibraryEntry): number {
+  const a = p.activity;
+  if (!a) return NaN;
+  for (const iso of [a.last_activity_at, a.last_run?.at, a.report_at, a.created_at]) {
+    const t = time(iso);
+    if (!Number.isNaN(t)) return t;
+  }
+  return NaN;
+}
+
+/** Latest real activity timestamp (ms) across all linked members of a paper/package group. */
+export function groupActivityTime(members: LibraryEntry[]): number {
+  let latest = NaN;
+  for (const m of members) {
+    const t = lastActivityTime(m);
+    if (!Number.isNaN(t) && (Number.isNaN(latest) || t > latest)) latest = t;
+  }
+  return latest;
+}
+
+/** True when any member of the group has a paused, failed, timed-out, or interrupted workflow/run needing attention. */
+export function groupNeedsAttention(members: LibraryEntry[]): boolean {
+  return members.some((m) => {
+    const a = m.activity;
+    if (!a) return false;
+    if (a.automation_status === "paused" || a.automation_status === "failed" || a.automation_status === "interrupted") return true;
+    const run = a.last_run?.status;
+    return run === "failed" || run === "timeout" || run === "interrupted";
+  });
+}
+
+/**
+ * Group-level provenance mode across linked packages.
+ * Trackless extraction packages alone don't override a computational/recreation track when one has a recorded mode.
+ * Precedence among considered members: edited_ai > pure_ai > custom > null.
+ */
+export function groupProvenanceMode(members: LibraryEntry[]): ProvenanceMode | null {
+  const tracks = members.filter((m) => m.track !== null && m.activity?.provenance_mode);
+  const pool = tracks.length ? tracks : members.filter((m) => m.activity?.provenance_mode);
+  if (!pool.length) return null;
+  const modes = new Set(pool.map((m) => m.activity!.provenance_mode!));
+  if (modes.has("edited_ai")) return "edited_ai";
+  if (modes.has("pure_ai")) return "pure_ai";
+  if (modes.has("custom")) return "custom";
+  return null;
+}
+
+/** Sort paper/package groups by most recent real activity descending (unrecorded last, deterministic tie-break on key). */
+export function sortGroupsByActivity<T extends { members: LibraryEntry[]; key: string }>(groups: T[]): T[] {
+  return [...groups].sort((a, b) => {
+    const x = groupActivityTime(a.members), y = groupActivityTime(b.members);
+    if (Number.isNaN(x) || Number.isNaN(y)) {
+      if (Number.isNaN(x) && Number.isNaN(y)) return a.key.localeCompare(b.key);
+      return Number.isNaN(x) ? 1 : -1;
+    }
+    return y - x || a.key.localeCompare(b.key);
+  });
 }
