@@ -1457,3 +1457,32 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(nrSrc, /aria-disabled/);
   console.log('Home News, shell mounting, and PR 438 fix contracts passed.');
 }
+{
+  const { readFileSync } = await import('node:fs');
+  const { extractMetaFields, formatPaperMetaLine, provenancePillHtml, paperHeaderHtml } = await load('src/renderer/paper-header.ts');
+  const fields = extractMetaFields({
+    authorships: [{ author: { display_name: 'A. Smith' } }, { author: { display_name: 'B. Jones' } }],
+    publication_year: 2024,
+    primary_location: { source: { display_name: 'Nature Methods' }, license: 'cc-by' },
+    doi: 'https://doi.org/10.1038/example',
+    open_access: { is_oa: true },
+  });
+  assert.equal(fields.doi, '10.1038/example');
+  assert.equal(fields.openAccess, true);
+  assert.equal(fields.license, 'cc-by');
+  assert.equal(formatPaperMetaLine(fields), 'A. Smith, B. Jones (2024) · Nature Methods');
+  assert.match(provenancePillHtml('pure_ai'), /data-provenance-badge="pure_ai"/);
+  assert.match(provenancePillHtml('edited_ai'), /Edited AI/);
+  const hdr = paperHeaderHtml({ title: 'Study Title', ...fields, provenance: 'pure_ai' });
+  assert.match(hdr, /<h1 class="pf-title">Study Title<\/h1>/);
+  assert.match(hdr, /data-ph-doi="10\.1038\/example"/);
+  assert.match(hdr, /Open access/);
+
+  const phSrc = readFileSync('src/renderer/paper-home.ts', 'utf8');
+  assert.match(phSrc, /mountShell\(/);
+  assert.match(phSrc, /sidebar\.setScope\(/);
+  assert.match(phSrc, /bindPaperHeader\(/);
+  assert.match(phSrc, /getRunIntent\(/);
+  assert.doesNotMatch(phSrc, /id="mode-toggle"|toggle-mode/i, 'Sidebar must not contain a Full AI / Step by step toggle');
+  console.log('Paper-first header and dossier shell contracts passed.');
+}
