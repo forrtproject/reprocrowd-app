@@ -2,6 +2,7 @@
 // backend's headless coding agent as a job: its messages and tool calls stream in while it works, the package's
 // files are listed (most recently changed first) with the TODO(LLM) markers left.
 import { stagedNote } from "../isolation";
+import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import { CLI_LABELS, cliModel, cliOf, host, pkg, modelCompatible, profileModelOption, RESTRICTION_LABELS } from "../api";
 import type { LlmModel, LlmModels } from "../api";
 import type { AgentProfile, AttemptsView, FileEntry, PromptPreview, ScriptState } from "../types";
@@ -140,6 +141,7 @@ export class CodegenStep implements Step {
     body.querySelector("#rp-login")?.addEventListener("click", () => host.cliLogin(cliOf(this.profiles.find((p) => p.name === prof.value)?.argv)).then((m) => this.w.setStatus(m), (e) => this.w.setStatus((e as Error).message, "error")));
     body.querySelector<HTMLInputElement>("#rp-blind")?.addEventListener("change", (e) => { this.blind = (e.target as HTMLInputElement).checked; });
     body.querySelector("#rp-revision")?.addEventListener("click", async () => {
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualRevision))) return;
       if (await openRevisionDialog(this.attempts)) {
         await this.loadAttempts();
         this.w.render();
@@ -244,6 +246,7 @@ export class CodegenStep implements Step {
       dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"));
     });
     if (!ok) return;
+    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualCodegen))) return;
     this.w.app.save();
     await this.w.busy("codegen-start", "Starting the coding agent", () => this.job.start(request));
     this.w.repoll();

@@ -1,5 +1,6 @@
 // Computational check, step 5. Keep reported values out of the editor and preserve advanced selectors on the server.
 import { ApiError, pkg } from "../api";
+import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type { ExtractionMapping, Job, OriginalCodeSpec, ReversedContrast, Target as FrozenTarget } from "../types";
 import { $, confirmDialog, esc, modal, showError } from "../util";
 import type { OriginalCodeStep } from "./script";
@@ -152,8 +153,10 @@ export class LookupMappingsStep implements Step {
     body.querySelectorAll<HTMLButtonElement>("[data-remove]").forEach(b => {
       const t = targets[Number(b.dataset.remove)];
       b.onclick = async () => {
-        if (await confirmDialog("Remove mapping?", `Keep ${esc(t.id)} and clear its output selection and confirmation?`, "Remove", true))
+        if (await confirmDialog("Remove mapping?", `Keep ${esc(t.id)} and clear its output selection and confirmation?`, "Remove", true)) {
+          if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.mappingEdit))) return;
           await this.w.busy("mapping", "Removing mapping", () => this.save(t, snapshot, null));
+        }
       };
     });
   }
@@ -216,6 +219,10 @@ export class LookupMappingsStep implements Step {
       if (submit.disabled) return;
       submit.disabled = true;
       try {
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.mappingEdit))) {
+          submit.disabled = false;
+          return;
+        }
         const reviewer = field("reviewer").value.trim();
         const axis = (key: string) => {
           const raw = field(key).value;
