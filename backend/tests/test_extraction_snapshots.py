@@ -172,10 +172,14 @@ def test_blinded_stage_and_shareable_zip(client, tmp_path):
         assert all(not (work.root / name).exists() for name in private)
     finally:
         staging.remove(work.root)
+    stale = client.put(url + "/archive")
+    assert stale.status_code == 409 and stale.json()["code"] == "report_stale"
+    assert client.put(url + "/report", json={}).status_code == 200
     result = client.put(url + "/archive")
     assert result.status_code == 200, result.text
     with zipfile.ZipFile(pkg.path(result.json()["path"])) as archive:
         assert private.isdisjoint(p.split("/")[0] for p in archive.namelist())
+        assert b"Extraction snapshot #1" in archive.read("report.html")
 
 
 def test_detached_snapshot_and_optional_records(client, source, tmp_path):

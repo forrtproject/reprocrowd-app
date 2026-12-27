@@ -73,7 +73,7 @@
         },
         "link_same_results": {
           "default": true,
-          "description": "Recreation: link numbers that report the same result",
+          "description": "Link numbers that report the same result",
           "title": "Link Same Results",
           "type": "boolean"
         },
@@ -149,6 +149,42 @@
     },
     "AutomationOutcome": {
       "properties": {
+        "extraction_snapshot": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extraction Snapshot"
+        },
+        "extraction_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extraction Sha256"
+        },
+        "target_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Count"
+        },
         "report": {
           "anyOf": [
             {
@@ -405,8 +441,8 @@
   },
   "properties": {
     "schema_version": {
-      "const": "11",
-      "default": "11",
+      "const": "12",
+      "default": "12",
       "title": "Schema Version",
       "type": "string"
     },
@@ -432,7 +468,8 @@
     "mode": {
       "enum": [
         "full",
-        "review_targets"
+        "review_targets",
+        "extraction"
       ],
       "title": "Mode",
       "type": "string"
@@ -452,7 +489,11 @@
     "stage": {
       "enum": [
         "prerequisites",
+        "passages",
         "targets",
+        "same_results",
+        "main_claims",
+        "snapshot",
         "review",
         "actions",
         "script",

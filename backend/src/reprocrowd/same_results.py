@@ -304,7 +304,7 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
             checked = [t for t, _ in Curation(pkg, "targets").effective()]
             paper_export.require_workflow_text(pkg, targets=checked, bundles=active_bundles(pkg, checked))
         else:
-            paper_export.require_workflow_text(pkg, targets=targets)
+            paper_export.require_target_text(pkg, targets)
         reading = Reading(pkg, targets)
         digests = {t.id: _digest(t) for t in targets}
         if len(reading.slots) < 2:

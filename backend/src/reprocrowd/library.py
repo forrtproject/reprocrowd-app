@@ -276,9 +276,10 @@ class Workspace:
             raise not_found("package", "no registered original_code package" if authors else paper.path)
         return added
 
-    def run_paper(self, path: PathLike, *, checks: list[BadgeKind] | None = None, allow_execution: bool = False,
-                  mode: Mode = "full", **options: str | None) -> dict[BadgeKind, dict]:
+    def run_paper(self, path: PathLike, *, checks: list[BadgeKind | Literal["extraction"]] | None = None, allow_execution: bool = False,
+                  mode: Literal["full", "review_targets"] = "full", **options: Any) -> dict[str, dict]:
         """Run explicit checks, or selected execution workflows. Only explicit 'descriptive' authorises its model call.
+        Fresh tracks share a first snapshot. Request "extraction" explicitly to save one independently.
         For this request only, ``allow_execution`` permits installation of required R and Python packages outside
         the sandbox, including those introduced by repairs or translations, and execution of the analysis.
         Wait for each pass and return each outcome independently, including pauses. Options are those of automate()."""
@@ -289,7 +290,11 @@ class Workspace:
             raise invalid("request_invalid", "No checks chosen yet. Choose them with select_checks() or pass checks.")
         if checks is None and paper.selected == ["descriptive"]:
             raise invalid("request_invalid", "Opt in with checks=['descriptive'] to run the model assessment.")
-        requested = papers.selection(checks if checks is not None else [k for k in paper.selected or () if k != "descriptive"])
+        explicit = checks is not None and "extraction" in checks
+        requested = papers.selection([k for k in checks if k != "extraction"] if checks is not None else
+                                     [k for k in paper.selected or () if k != "descriptive"], allow_none=explicit)
+        needs_snapshot = paper.extraction and paper.extraction.latest_snapshot is None and any(
+            k != "descriptive" and papers.CHECKS[k] in paper.fresh_tracks for k in requested)
 
         stop = threading.Event()
 
@@ -304,26 +309,33 @@ class Workspace:
                 stop.wait(0.1)
             return state
 
-        def run_check(kind: BadgeKind) -> dict:
-            record = paper.packages[papers.CHECKS[kind]]
-            if not record:
+        def run_check(kind: str) -> dict:
+            extracting = kind == "extraction"
+            record = None if extracting else paper.packages[papers.CHECKS[kind]]
+            if extracting:
+                pid = paper.extraction.package_id if paper.extraction else None
+            else:
+                pid = record.id if record else None
+            if pid is None:
                 return {"status": "missing"}
-            pkg = self.package(record.id)
             try:
+                pkg = self.package(pid)
                 if kind == "descriptive":
                     if record.descriptive:
                         return {"status": "current"}
                     pkg.describe(profile=options.get("llm_profile"), model=options.get("llm_model"))
                     return {"status": "completed"}
                 state = pkg.automation()
+                if extracting and state and state.status != "completed" and state.mode != "extraction":
+                    return {"status": "error", "problem": {"code": "automation_paused", "detail": "Another workflow occupies the extraction package."}}
                 if state and state.status == "running":
                     pass
                 elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
-                    pkg.automate("resume", allow_execution=allow_execution, **options)
-                elif record.current:
+                    pkg.automate("resume", allow_execution=allow_execution and not extracting, **options)
+                elif record and record.current:
                     return {"status": "current", "report": record.report}
                 else:
-                    pkg.automate(mode=mode, allow_execution=allow_execution, **options)
+                    pkg.automate(mode="extraction" if extracting else mode, allow_execution=allow_execution and not extracting, **options)
                 state = wait_package(pkg)
                 return state.model_dump(mode="json") if state else {"status": "discarded"}
             except ApiError as e:
@@ -331,7 +343,13 @@ class Workspace:
 
         track_a = [k for k in requested if papers.CHECKS[k] == "original_code"]
         track_b = [k for k in requested if papers.CHECKS[k] == "recreation"]
-        outcomes: dict[BadgeKind, dict] = {}
+        outcomes = {}
+        if explicit or needs_snapshot:
+            extraction = run_check("extraction")
+            if extraction["status"] != "completed":
+                return {"extraction": extraction}
+            if explicit:
+                outcomes["extraction"] = extraction
         if track_a and track_b:
             def run_lane(lane: list[BadgeKind]) -> list[tuple[BadgeKind, dict]]:
                 lane_out: list[tuple[BadgeKind, dict]] = []
@@ -362,7 +380,8 @@ class Workspace:
         else:
             for kind in requested:
                 outcomes[kind] = run_check(kind)
-        return {kind: outcomes[kind] for kind in requested}
+        order = ["extraction", *requested] if explicit else requested
+        return {k: outcomes[k] for k in order}
 
     def extract(self, document: Document | PathLike, out: PathLike, *, recipe: str | None = None, name: str | None = None,
                 sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "", prompt: str | None = None,
@@ -594,6 +613,10 @@ class PackageHandle:
     @_reads
     def snapshot_ref(self) -> extraction_stage.ExtractionSnapshotRef | None:
         return extraction_stage.snapshot_ref(self._pkg)
+
+    @_reads
+    def upstream_extraction(self) -> papers.UpstreamSnapshotStatus:
+        return papers.extraction_update_status(self._pkg)
 
     @_changes
     def apply_snapshot(self, source_package: str, number: int, *, overwrite: bool = False) -> extraction_stage.ExtractionSnapshotRef:

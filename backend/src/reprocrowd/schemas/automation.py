@@ -7,9 +7,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-Mode = Literal["full", "review_targets"]
+Mode = Literal["full", "review_targets", "extraction"]
 Status = Literal["running", "paused", "completed", "failed", "cancelled", "interrupted"]
-Stage = Literal["prerequisites", "targets", "review", "actions", "script", "codegen", "correction", "revision", "setup", "mappings", "consent", "dependencies", "run", "report", "figures", "done"]
+Stage = Literal["prerequisites", "passages", "targets", "same_results", "main_claims", "snapshot", "review", "actions", "script", "codegen", "correction", "revision", "setup", "mappings", "consent", "dependencies", "run", "report", "figures", "done"]
 #: Where a client takes the person to act on a pause.
 Place = Literal["inputs", "targets", "actions", "script", "codegen", "original_code", "run", "report", "settings"]
 
@@ -29,6 +29,9 @@ class MissingOutput(BaseModel):
 
 
 class AutomationOutcome(BaseModel):
+    extraction_snapshot: int | None = None
+    extraction_sha256: str | None = None
+    target_count: int | None = None
     report: str | None = None
     run_job: str | None = None
     run_status: str | None = Field(default=None, description="how the analysis run ended; a failed original-code attempt still gets a report")
@@ -54,7 +57,7 @@ class AutomationOptions(BaseModel):
     actions_recipe: str | None = Field(default=None, description="Recreation recipe for a fresh analysis plan. Existing steps are kept.")
     select_passages: bool = Field(default=True, description="ask a model first which passages the extraction of targets and of actions each need; "
                                                             "false: they read the whole document, as they do for a short one")
-    link_same_results: bool = Field(default=True, description="Recreation: link numbers that report the same result")
+    link_same_results: bool = Field(default=True, description="Link numbers that report the same result")
     find_step_settings: bool = Field(default=True, description="Recreation: find what the paper leaves open in each step")
     find_main_claims: bool = Field(default=True, description="Find the paper's main claims and the estimates behind them")
     compare_figures: bool = Field(default=False, description="after the report, ask the LLM profile what differs between each original and reproduced figure. "
@@ -66,7 +69,7 @@ class AutomationOptions(BaseModel):
 
 
 class AutomationState(BaseModel):
-    schema_version: Literal["11"] = "11"
+    schema_version: Literal["12"] = "12"
     revision_jobs: list[str] = Field(default_factory=list, description="Recreation: informed editing jobs launched by this pass, in order")
     installed_packages: dict[str, dict[str, str]] = Field(default_factory=dict, description="R and Python package versions installed by this workflow, including after setup")
     mode: Mode
