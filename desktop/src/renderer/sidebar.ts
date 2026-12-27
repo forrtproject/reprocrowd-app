@@ -125,7 +125,7 @@ function statusPill(g: PaperGroup): string {
   if (g.missing) return `<span class="tag bad">Missing</span>`;
   switch (g.status) {
     case "Running": return `<span class="tag run"><span class="spin" aria-hidden="true"></span> Running</span>`;
-    case "Interrupted": return `<span class="tag bad">Interrupted</span>`;
+    case "Failed": return `<span class="tag bad">Failed</span>`;
     case "Incomplete": return `<span class="tag need">Incomplete</span>`;
     case "Done": return `<span class="tag done">Done</span>`;
     case "Not run": return `<span class="tag">Not run</span>`;

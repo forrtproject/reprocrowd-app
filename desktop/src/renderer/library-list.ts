@@ -155,23 +155,28 @@ function processStatuses(a: PackageActivity) {
   return [a.extraction_status, a.automation_status, jobStatus];
 }
 
-function groupInterrupted(members: LibraryEntry[]): boolean {
+function groupFailed(members: LibraryEntry[]): boolean {
   return members.some(({ activity }) => activity && processStatuses(activity).some((s) =>
-    s === "failed" || s === "timeout" || s === "cancelled" || s === "interrupted"));
+    s === "failed" || s === "timeout"));
+}
+
+function groupStoppedOrPaused(members: LibraryEntry[]): boolean {
+  return members.some(({ activity }) => activity && processStatuses(activity).some((s) =>
+    s === "cancelled" || s === "interrupted" || s === "paused"));
 }
 
 export function groupNeedsAttention(members: LibraryEntry[]): boolean {
-  return groupInterrupted(members) || members.some(({ activity }) =>
-    activity && (processStatuses(activity).includes("paused") || unfinishedVerdict(activity)));
+  return groupFailed(members) || groupStoppedOrPaused(members) || members.some(({ activity }) =>
+    activity && unfinishedVerdict(activity));
 }
 
-export type GroupStatus = "Running" | "Interrupted" | "Incomplete" | "Done" | "Not run";
+export type GroupStatus = "Running" | "Failed" | "Incomplete" | "Done" | "Not run";
 
 export function groupStatus(members: LibraryEntry[]): GroupStatus {
   const active = members.flatMap((m) => m.activity ? [m.activity] : []);
   if (active.some((a) => processStatuses(a).includes("running"))) return "Running";
-  if (groupInterrupted(members)) return "Interrupted";
-  if (active.some((a) => processStatuses(a).includes("paused"))) return "Incomplete";
+  if (groupFailed(members)) return "Failed";
+  if (groupStoppedOrPaused(members)) return "Incomplete";
 
   // A finished extraction alone is only the first stage of a paper. A new job
   // also supersedes an older report until this track has a fresh result.

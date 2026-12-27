@@ -1427,19 +1427,24 @@ console.log('Activity log, problem reports and banner texts passed.');
   const job = (status, at = "2026-12-26T00:00:00Z") => ({ status, at });
   for (const field of ["extraction_status", "automation_status"]) {
     assert.equal(status({ [field]: "running" }, report), "Running");
+    const failedGroup = group({ [field]: "failed" }, report);
+    assert.equal(failedGroup.status, "Failed");
+    assert.equal(failedGroup.needsAttention, true);
     assert.equal(status({ [field]: "paused" }), "Incomplete");
-    for (const stopped of ["failed", "cancelled", "interrupted"]) {
-      assert.equal(status({ [field]: stopped }, report), "Interrupted");
+    for (const stopped of ["cancelled", "interrupted"]) {
+      const stoppedGroup = group({ [field]: stopped }, report);
+      assert.equal(stoppedGroup.status, "Incomplete");
+      assert.equal(stoppedGroup.needsAttention, true);
     }
   }
   for (const field of ["last_job", "last_run"]) {
     assert.equal(status({ [field]: job("running") }, { automation_status: "failed" }), "Running");
     assert.equal(status({ [field]: job("succeeded") }), "Incomplete");
     assert.equal(status({ ...report, [field]: job("succeeded") }), "Incomplete");
-    for (const stopped of ["failed", "timeout", "cancelled", "interrupted"]) {
-      assert.equal(status({ [field]: job(stopped) }), "Interrupted");
-    }
     for (const stopped of ["failed", "timeout"]) {
+      const failedGroup = group({ [field]: job(stopped) });
+      assert.equal(failedGroup.status, "Failed");
+      assert.equal(failedGroup.needsAttention, true);
       for (const at of ["2026-12-24T00:00:00Z", "2026-12-25T00:00:00Z"]) {
         const doneGroup = group({ ...report, automation_status: "completed", verdict: "failed_reproduction", [field]: job(stopped, at) });
         assert.equal(doneGroup.status, "Done");
@@ -1451,12 +1456,15 @@ console.log('Activity log, problem reports and banner texts passed.');
         }
       }
       const afterReport = group({ ...report, [field]: job(stopped, "2026-12-26T00:00:00Z") });
-      assert.equal(afterReport.status, "Interrupted");
+      assert.equal(afterReport.status, "Failed");
       assert.equal(afterReport.needsAttention, true);
     }
     for (const stopped of ["cancelled", "interrupted"]) {
+      const stoppedGroup = group({ [field]: job(stopped) });
+      assert.equal(stoppedGroup.status, "Incomplete");
+      assert.equal(stoppedGroup.needsAttention, true);
       const notSuperseded = group({ ...report, [field]: job(stopped, "2026-12-24T00:00:00Z") });
-      assert.equal(notSuperseded.status, "Interrupted");
+      assert.equal(notSuperseded.status, "Incomplete");
       assert.equal(notSuperseded.needsAttention, true);
     }
   }

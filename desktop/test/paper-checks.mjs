@@ -276,8 +276,8 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await shot("extraction-running");
   const cancelled = await win.evaluate((folder) => window.reprocrowd.call("cancelPaperExtraction", [folder]), second);
   assert.ok(cancelled.ok.cancelled);
-  await card.getByText("Interrupted", { exact: true }).waitFor({ timeout: 10000 });
-  await shot("extraction-interrupted");
+  await card.getByText("Incomplete", { exact: true }).waitFor({ timeout: 10000 });
+  await shot("extraction-cancelled");
   await win.click("#settings-btn");
   await go("#examples-btn");
   await win.waitForSelector("#route button");
