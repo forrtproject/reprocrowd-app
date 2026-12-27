@@ -205,7 +205,7 @@ export class AutomationPanel {
     const place = state.status === "completed" ? (state.mode === "extraction" ? "targets" : "report") : state.problem?.place;
     const step = state.status === "completed" || (state.status === "paused" && state.problem?.code !== "execution_consent_required")
       ? STEP[place ?? "inputs"] : undefined;
-    this.w.setStatus(state.status === "completed" ? "Automated workflow: the report is ready" : `Automated workflow ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step ? " Resume it in step 1 (Inputs) when you're done." : ""}`,
+    this.w.setStatus(state.status === "completed" ? (state.mode === "extraction" ? "Automated extraction: snapshot saved" : "Automated workflow: the report is ready") : `Automated workflow ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step ? " Resume it in step 1 (Inputs) when you're done." : ""}`,
       state.status === "failed" || state.status === "interrupted" ? "error" : "info");
     if (step !== undefined && step !== currentStep) return this.w.go(step);
     return this.w.render();

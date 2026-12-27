@@ -320,18 +320,21 @@ export class CurationStep implements Step {
     const sources = [this.w.app.jats()].filter(Boolean);
     const isT = this.kind === "targets";
     const view = this.state.curationView;
+    const snapBusy = this.w.running.has("snapshot");
+    const exportBusy = this.w.running.has("export-ext");
+    const applyBusy = this.w.running.has("apply-snapshot");
     const banner = isT && !this.w.extractionOnly ? upstreamBannerState(this.upstream) : null;
     const upstreamHtml = banner
       ? `<div class="upstream-banner" role="status">
           <span>Paper extraction snapshot <b>#${banner.number}</b> is available (${banner.targetCount} target${banner.targetCount === 1 ? "" : "s"}, <code>${esc(banner.shaShort)}</code>${banner.hasPersonEdits ? ", includes person edits" : ""}${banner.hasApplied ? `; currently on #${banner.appliedNumber}` : ""}).</span>
           <span class="spacer"></span>
-          <button type="button" id="rp-apply-snapshot" class="primary">Apply snapshot #${banner.number}</button>
+          <button type="button" id="rp-apply-snapshot" class="primary"${applyBusy ? ` disabled aria-busy="true"` : ""}>${applyBusy ? "Applying…" : `Apply snapshot #${banner.number}`}</button>
         </div>`
       : "";
     const snapBarHtml = isT && this.w.extractionOnly
       ? `<div class="snapshot-bar">
-          <button type="button" id="rp-take-snapshot" class="primary"${enabled ? "" : ` aria-disabled="true"`}>Take snapshot</button>
-          <button type="button" id="rp-export-extraction"${enabled ? "" : ` aria-disabled="true"`}>Export Extraction ZIP</button>
+          <button type="button" id="rp-take-snapshot" class="primary"${snapBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`}>${snapBusy ? "Saving…" : "Take snapshot"}</button>
+          <button type="button" id="rp-export-extraction"${exportBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`}>${exportBusy ? "Exporting…" : "Export Extraction ZIP"}</button>
           <span class="small muted">${this.snapshots.length ? `${this.snapshots.length} snapshot${this.snapshots.length === 1 ? "" : "s"} saved (latest #${this.snapshots[this.snapshots.length - 1].number})` : "No snapshots yet"}</span>
           <span class="small warn-inline" id="rp-snap-notice" role="alert"${this.snapNotice ? "" : " hidden"}>${esc(this.snapNotice)}</span>
           ${this.snapshots.length ? `<details class="snapshot-list"><summary>Snapshots</summary><ul>${[...this.snapshots].reverse().map((s) =>
@@ -366,6 +369,7 @@ export class CurationStep implements Step {
     body.querySelector("#rp-add")!.addEventListener("click", () => this.addDialog());
     body.querySelector("#rp-llm")!.addEventListener("click", () => this.generateDialog());
     body.querySelector("#rp-take-snapshot")?.addEventListener("click", () => {
+      if (this.w.running.has("snapshot")) return;
       if (!enabled) {
         this.snapNotice = "Add or extract at least one target before taking a snapshot.";
         const el = body.querySelector<HTMLElement>("#rp-snap-notice");
@@ -375,10 +379,11 @@ export class CurationStep implements Step {
       this.snapNotice = "";
       void this.w.busy("snapshot", "Saving extraction snapshot", async () => {
         const snap = await pkg.takeSnapshot(false);
-        this.w.setStatus(`Saved extraction snapshot #${snap.number} (${snap.target_count} targets).`);
+        this.w.setStatus(`Saved extraction snapshot #${snap.number} (${snap.targets.length} targets).`);
       });
     });
     body.querySelector("#rp-export-extraction")?.addEventListener("click", () => {
+      if (this.w.running.has("export-ext")) return;
       if (!enabled) {
         this.snapNotice = "Add or extract at least one target before exporting an Extraction ZIP.";
         const el = body.querySelector<HTMLElement>("#rp-snap-notice");
@@ -393,19 +398,26 @@ export class CurationStep implements Step {
       });
     });
     body.querySelector("#rp-apply-snapshot")?.addEventListener("click", async () => {
-      if (!banner) return;
-      const hasLocal = this.allRows().length > 0;
-      if (hasLocal) {
-        const ok = await confirmDialog(
-          `Apply snapshot #${banner.number}`,
-          `<p>This workflow already has targets. Applying paper extraction snapshot <b>#${banner.number}</b> (${banner.targetCount} target${banner.targetCount === 1 ? "" : "s"}) will replace local targets and may require re-freezing targets or re-running the workflow.</p>`,
-          "Replace targets",
-          true,
-        );
-        if (!ok) return;
-      }
+      if (!banner || this.w.running.has("apply-snapshot")) return;
+      const askOverwrite = () => confirmDialog(
+        `Apply snapshot #${banner.number}`,
+        `<p>This workflow already has targets or prior curation decisions. Applying paper extraction snapshot <b>#${banner.number}</b> (${banner.targetCount} target${banner.targetCount === 1 ? "" : "s"}) will replace local targets and may require re-freezing targets or re-running the workflow.</p>`,
+        "Replace targets",
+        true,
+      );
+      const hasLocal = this.allRows().length > 0 || !!this.upstream?.applied;
+      if (hasLocal && !(await askOverwrite())) return;
       await this.w.busy("apply-snapshot", `Applying snapshot #${banner.number}`, async () => {
-        await pkg.applySnapshot({ source_package: banner.sourcePackage, number: banner.number, overwrite: hasLocal });
+        try {
+          await pkg.applySnapshot({ source_package: banner.sourcePackage, number: banner.number, overwrite: hasLocal });
+        } catch (err) {
+          if (!hasLocal && err instanceof ApiError && err.code === "targets_exist") {
+            if (!(await askOverwrite())) return;
+            await pkg.applySnapshot({ source_package: banner.sourcePackage, number: banner.number, overwrite: true });
+          } else {
+            throw err;
+          }
+        }
         this.w.setStatus(`Applied paper extraction snapshot #${banner.number}.`);
       });
     });

@@ -1069,6 +1069,16 @@ export interface ExtractionStatus {
   latest_snapshot_sha256?: string | null;
   has_unsnapshotted_changes: boolean;
 }
+export interface ExtractionSnapshot {
+  schema_version: "1.0";
+  number: number;
+  taken_at: string;
+  sha256: string;
+  source_package: string;
+  has_person_edits: boolean;
+  targets: Target[];
+  bundles: TargetBundle[];
+}
 export interface ExtractionSnapshotSummary {
   number: number;
   taken_at: string;

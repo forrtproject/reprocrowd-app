@@ -1324,5 +1324,23 @@ console.log('Activity log, problem reports and banner texts passed.');
   const extHtml = extPanel.html();
   assert.match(extHtml, /Automated extraction/);
   assert.doesNotMatch(extHtml, /auto-revisions|auto-template|auto-step-settings|auto-figures/);
+
+  const { trackBadge } = await load('src/renderer/util.ts');
+  assert.doesNotMatch(trackBadge(null), /extraction/);
+  assert.match(trackBadge(null), /no track/);
+
+  const calls = [];
+  window.reprocrowd.call = async (method, args) => {
+    calls.push([method, ...args]);
+    return { ok: { data: { number: 1, targets: [] } } };
+  };
+  const { pkg } = await load('src/renderer/api.ts');
+  await pkg.takeSnapshot(true);
+  await pkg.exportExtractionArchive(false);
+  delete window.reprocrowd.call;
+  assert.deepEqual(calls, [
+    ['pkg', 'POST', '/extraction/snapshots', {}, { force: true }],
+    ['pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
+  ]);
   console.log('Extraction stage desktop contracts passed.');
 }

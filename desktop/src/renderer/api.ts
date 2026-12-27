@@ -2,7 +2,7 @@
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
 import type {
-  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, ExtractionArchiveInfo, ExtractionRun, ExtractionSnapshotRef, ExtractionSnapshotSummary, FigureAttestation,
+  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, ExtractionArchiveInfo, ExtractionRun, ExtractionSnapshot, ExtractionSnapshotRef, ExtractionSnapshotSummary, FigureAttestation,
   GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, Check, NewPaper, Paper, PaperExtraction, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
   BaselineDiff, HistoryEvent, HistoryList, PackageProvenance, UpstreamSnapshotStatus, ZenodoDeposit,
 } from "./types";
@@ -243,11 +243,11 @@ export const pkg = {
   setRationale: (attempt: number, rationale: string, changes: RevisionChange[]) => pkg.put(`/attempts/${attempt}/rationale`, { rationale, changes }),
   /** Extraction stage snapshots and standalone archive export. */
   listSnapshots: () => pkg.get<ExtractionSnapshotSummary[]>("/extraction/snapshots"),
-  takeSnapshot: (force = false) => pkg.post<ExtractionSnapshotSummary>(`/extraction/snapshots?force=${force ? "true" : "false"}`),
+  takeSnapshot: (force = false) => data(call<Reply<ExtractionSnapshot>>("pkg", "POST", "/extraction/snapshots", {}, { force })),
   applySnapshot: (body: { source_package: string; number: number; overwrite?: boolean }) => pkg.post<ExtractionSnapshotRef>("/extraction/snapshots:apply", body),
   upstreamExtraction: () => pkg.get<UpstreamSnapshotStatus>("/extraction/upstream"),
   snapshotRef: () => pkg.get<ExtractionSnapshotRef | null>("/extraction/snapshot-ref"),
-  exportExtractionArchive: (includePlan = false) => data(pkg.put<ExtractionArchiveInfo>(`/extraction-archive?include_plan=${includePlan ? "true" : "false"}`)),
+  exportExtractionArchive: (includePlan = false) => data(call<Reply<ExtractionArchiveInfo>>("pkg", "PUT", "/extraction-archive", {}, { include_plan: includePlan })),
 };
 
 export const host = {
@@ -266,7 +266,7 @@ export const host = {
   paperExtraction: (folder: string) => call<PaperExtraction>("paperExtraction", folder),
   runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}) => call<ExtractionRun>("runPaperExtraction", folder, opts),
   cancelPaperExtraction: (folder: string) => call<{ cancelled: boolean }>("cancelPaperExtraction", folder),
-  takePaperSnapshot: (folder: string, force = false) => call<ExtractionSnapshotSummary>("takePaperSnapshot", folder, force),
+  takePaperSnapshot: (folder: string, force = false) => call<ExtractionSnapshot>("takePaperSnapshot", folder, force),
   selectChecks: (folder: string, checks: Check[]) => call<Paper>("selectChecks", folder, checks),
   paperInputs: (folder: string, role: "code" | "data", directory: boolean) => call<string[]>("paperInputs", folder, role, directory),
   listPackages: () => call<LibraryEntry[]>("listPackages"),

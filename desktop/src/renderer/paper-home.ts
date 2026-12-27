@@ -1,5 +1,5 @@
 // The paper overview never opens a comparison. Only the chosen workflow binds the window to a package.
-import { host } from "./api";
+import { ApiError, host } from "./api";
 import { llmButton } from "./llm";
 import { settingsDialog } from "./settings";
 import { brandHtml } from "./brand";
@@ -183,7 +183,8 @@ export async function start(folder: string) {
     const schedulePoll = () => {
       stopPoll();
       pollTimer = window.setTimeout(() => {
-        if (extRunning || paper.extraction?.status === "running") void refresh().catch(() => {});
+        if (!extRunning && paper.extraction?.status !== "running") return;
+        void refresh().catch(() => schedulePoll());
       }, 1500);
     };
     if (extRunning || paper.extraction?.status === "running") schedulePoll();
@@ -206,6 +207,10 @@ export async function start(folder: string) {
         await refresh(msg);
       } catch (e) {
         extRunning = false;
+        if (e instanceof ApiError && e.code === "llm_call_cancelled") {
+          await refresh("Extraction cancelled.").catch(failed);
+          return;
+        }
         showError("Running paper extraction", e);
         await refresh().catch(failed);
       }
@@ -232,7 +237,7 @@ export async function start(folder: string) {
       }
       void update(async () => {
         const snap = await host.takePaperSnapshot(folder, false);
-        return `Saved extraction snapshot #${snap.number} (${snap.target_count} targets).`;
+        return `Saved extraction snapshot #${snap.number} (${snap.targets.length} targets).`;
       });
     });
     $("#choose-checks").onclick = () => {
