@@ -94,11 +94,24 @@ def test_full_extraction_stage_lifecycle_offline(client, tmp_path, monkeypatch, 
     assert summary.extraction.has_unsnapshotted_changes is False
 
     # 5. Evaluate snapshot #2 deterministically against an external synthetic reference JSON
+    live_view = ext_handle.extraction()
+    target_to_ref = {t.id: f"R{i}" for i, t in enumerate(snap2.targets, 1)}
+    ref_same_results = []
+    for grp in live_view.same_results.linked:
+        members = [target_to_ref[m.target] for m in grp.members if m.target in target_to_ref]
+        if len(members) >= 2:
+            ref_same_results.append(ReferenceSameResultGroup(members=members, ambiguous=False))
+    ref_claims = []
+    for cl in live_view.main_claims.claims:
+        sents = [q.id for q in cl.quotes]
+        direct = [target_to_ref[e.target] for e in cl.direct if e.target in target_to_ref]
+        if sents or direct:
+            ref_claims.append(ReferenceClaim(sentences=sents, direct_targets=direct))
     ref = ExtractionReference(
         paper_id="e2e-syn",
         targets=[
             ReferenceTarget(
-                id="R1",
+                id=target_to_ref[t.id],
                 type=t.type,
                 expected=t.printed if t.type == "number" else t.expected,
                 unit=t.unit,
@@ -106,8 +119,8 @@ def test_full_extraction_stage_lifecycle_offline(client, tmp_path, monkeypatch, 
             )
             for t in snap2.targets
         ],
-        same_results=[ReferenceSameResultGroup(members=["R1", "R2"], ambiguous=False)] if len(snap2.targets) >= 2 else [],
-        main_claims=[ReferenceClaim(sentences=[snap2.targets[0].refs[0].id], direct_targets=["R1"])] if snap2.targets[0].refs else [],
+        same_results=ref_same_results,
+        main_claims=ref_claims,
     )
     ref_file = tmp_path / "external-ref.json"
     ref_file.write_text(ref.model_dump_json(indent=2), encoding="utf-8")
@@ -118,6 +131,12 @@ def test_full_extraction_stage_lifecycle_offline(client, tmp_path, monkeypatch, 
     assert ev.extraction_sha256 == snap2.sha256
     assert ev.targets.overall.matched == len(snap2.targets)
     assert ev.targets.overall.f1 == pytest.approx(1.0)
+    if ref_same_results:
+        assert ev.same_results.pairwise.reference >= 1
+        assert ev.same_results.pairwise.f1 == pytest.approx(1.0)
+    if ref_claims:
+        assert ev.main_claims.sentences.reference >= 1
+        assert ev.main_claims.sentences.f1 == pytest.approx(1.0)
     assert ev.cost.calls >= 1
     assert package_provenance.get(ext_pkg).mode == prov_before
 
