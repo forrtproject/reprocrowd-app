@@ -189,19 +189,35 @@ def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, edit):
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
 
 
+def test_failed_editor_uses_revision_budget_on_resume(client, tmp_path):
+    url, state = start(client, tmp_path, "editor_failure", max_revisions=1)
+    assert state["problem"]["code"] == "codegen_failed" and len(state["revision_jobs"]) == 1
+    post(client, url, action="resume", allow_execution=True)
+    resumed = settle(client, url)
+    assert resumed["status"] == "completed" and resumed["revision_jobs"] == state["revision_jobs"]
+    assert client.get(url + "/report").is_success
+
+
 def test_failed_revision_after_a_valid_comparison_can_be_repaired(client, tmp_path):
     url, state = start(client, tmp_path, "regression")
     assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
     first, failed, final = client.get(url + "/attempts").json()["record"]["attempts"]
     assert first["outcome"]["statuses"] and final["outcome"]["matched"] == 3
     assert failed["frozen"] and failed["outcome"]["run_status"] == "run_failed" and not failed["outcome"]["statuses"]
-    assert state["outcome"]["headline"] in client.get(url + "/report").text
+    changes = client.get(url + "/attempts").json()["summary"]["changes"]
+    assert not any(c["lost_in"] for c in changes)
+    assert [(c["target"], c["changed_in"]) for c in changes if c["change"] == "gained"] == [("T002", 3)]
+    report = client.get(url + "/report").text
+    assert state["outcome"]["headline"] in report and "<td>failed</td>" in report
+    assert "Stopped matching in revision" not in report
 
 
 def test_failed_revision_retires_the_previous_report(client, tmp_path):
     url, state = start(client, tmp_path, "regression", max_revisions=1)
     assert state["status"] == "failed" and state["problem"]["code"] == "run_failed", state
     assert state["outcome"] is None and not (tmp_path / "pkg/report.html").exists()
+    summary = client.get(url + "/attempts").json()["summary"]
+    assert summary["latest"]["run_status"] == "run_failed" and not summary["changes"]
     assert (tmp_path / "pkg/comparison.json").is_file()
     response = client.get(url + "/report")
     assert response.status_code == 409 and response.json()["code"] == "report_missing"

@@ -440,9 +440,11 @@ def summarize(pkg: Package, f: AttemptsFile | None = None, descriptions: dict[st
         return None
     briefs = [_brief(a) for a in f.attempts]
     first = f.attempts[0]
-    scored = [a for a in f.attempts if a.outcome is not None]
-    latest = scored[-1] if scored else None
-    revisions = sum(a.kind == "revision" and a.outcome is not None for a in f.attempts)
+    finished = [a for a in f.attempts if a.outcome is not None]
+    latest = finished[-1] if finished else None
+    revisions = sum(a.kind == "revision" for a in finished)
+    # Failed runs count as attempts, but cannot establish a gain or loss.
+    scored = [a for a in finished if a.outcome.run_status == "succeeded" and (a.outcome.statuses or not a.outcome.targets)]
     fb = briefs[0]
     if not first.frozen:
         headline = f"First attempt ({_first_label(fb)}): in progress; the comparison has not been revealed."
@@ -463,7 +465,8 @@ def summarize(pkg: Package, f: AttemptsFile | None = None, descriptions: dict[st
             scope = f" (scope changed: {_scope_words(added, removed)})" if added or removed else ""
             headline += f" After {revisions} informed {noun}: {_result_words(lb)}{scope}."
             descriptions = descriptions or {}
-            for t in dict.fromkeys([*first_ids, *latest_ids]):
+            comparable = scored and scored[0] is first and scored[-1] is latest
+            for t in dict.fromkeys([*first_ids, *latest_ids]) if comparable else ():
                 a_st, b_st = first.outcome.statuses.get(t), latest.outcome.statuses.get(t)
                 if t in added:
                     kind = "added"

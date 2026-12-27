@@ -854,8 +854,8 @@ class _Pass:
         return job
 
     def needs_revision(self, counts: dict[str, int] | None) -> bool:
-        """Count accepted and refused proposals, including those from before a resume."""
-        if self.state.track != "recreation" or not self.state.options.max_revisions:
+        """Every launched editor job uses one slot, including jobs before a resume."""
+        if self.state.track != "recreation" or len(self.state.revision_jobs) >= self.state.options.max_revisions:
             return False
         if counts is not None and not any(counts.get(status) for status in revision.REVIEW_STATUSES):
             return False
@@ -863,8 +863,6 @@ class _Pass:
             return True
         history = attempts.load(self.pkg).attempts
         applied = {j.job for a in history for j in a.agent_jobs if j.job in self.state.revision_jobs}
-        if len(applied) + len(self.refusals) >= self.state.options.max_revisions:
-            return False
         if len(self.state.revision_jobs) >= 2 and all(j in self.refusals for j in self.state.revision_jobs[-2:]):
             return False  # the retry was also refused
         last = self.state.revision_jobs[-1]

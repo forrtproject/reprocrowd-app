@@ -433,7 +433,7 @@ export class AutomationPanel {
         <p id="auto-figures-help" class="hint">After the report, sends each original figure and its reproduction to the LLM profile's provider and asks what differs. The answers appear next to the figures in step 6. They are advice and never count as a match or a review. Needs a profile that runs the Codex CLI, otherwise it is skipped.</p>
         ${original ? "" : `${this.templateHtml(off)}
         <label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
-        <p id="auto-revisions-help" class="hint">After the first attempt, the agent can repair a failed analysis or investigate differences from the paper. Each revision starts a fresh pair of runs. Set 0 to disable revisions.</p>`}
+        <p id="auto-revisions-help" class="hint">After the first attempt, the agent can repair a failed analysis or investigate differences from the paper. The workflow runs accepted changes twice. Refused or unsuccessful revisions still count toward the limit. Set 0 to disable revisions.</p>`}
       </fieldset>
       <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : "Start"}</button></div>
       <p class="hint">Both modes can send paper text to your AI provider before you approve running code. Interpretation, sharing and deposits stay manual.</p>

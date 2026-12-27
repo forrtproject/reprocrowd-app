@@ -14,11 +14,13 @@ reversed_order = script.replace('means["A"] - means["B"]', 'means["B"] - means["
 alternate = script.replace('row["rt"]', 'row["other"]')
 if "# RC_REVISION:" not in prompt:
     assert "first, blinded attempt" in prompt
-    master.write_text(snakefile(reversed_order if mode in ("local", "declared", "coincidence") else alternate))
+    master.write_text(snakefile(reversed_order if mode in ("local", "declared", "coincidence", "regression") else alternate))
 else:
     assert "Bash" not in str(sys.argv) and "Welch" in prompt and "back-solve" in prompt
     assert "Computed group means" in Path(re.search(r"previous run log (jobs/\S+)\.", prompt)[1]).read_text()
     assert "Compute group means" in Path("extractions/ex-scenario-jats.json").read_text()
+    if mode == "editor_failure":
+        raise SystemExit(1)
     history = json.loads(Path("attempts.json").read_text())["attempts"]
     assert history[0]["frozen"]
     rows = json.loads(Path("comparison.json").read_text())["rows"]
@@ -27,15 +29,15 @@ else:
     if mode == "regression" and len(history) > 1:
         assert prompt.startswith("The previous analysis failed.") and "historical context" in prompt
         assert history[-1]["outcome"]["run_status"] == "run_failed"
+        assert pending == ["T002"] and "Step error: T002" in prompt
     else:
         assert json.dumps(pending) in prompt and pending
     change = {"basis": "ambiguity", "note": "The input has two measures. Only rt has the reported units.",
               "targets": ["T001", "T002", "T003"], "refs": [{"extraction": "ex-scenario-jats", "id": "sec2.p1.s1"}]}
     if mode == "regression":
+        change.update(basis="correction", targets=pending, note="Compute the group difference in the reported order.")
         if len(history) == 1:
-            script += "\nraise RuntimeError('failed diagnostic')\n"
-        else:
-            change.update(basis="correction", note="Remove the broken diagnostic after computing the group means.")
+            script = script.replace('"value": means["A"] - means["B"]', '"value": None, "note": "STEP_ERROR: failed contrast"')
     elif mode in ("local", "declared", "coincidence") or len(history) > 1:
         assert pending == ["T002"]
         change.update(basis="correction", targets=pending, note="The reported contrast names A first. Reverse the subtraction.")
