@@ -1,5 +1,9 @@
 // Fast checks of model scoping and the local profile settings transaction. No Electron, processes or settings writes.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { build } from 'esbuild';
 import { parse } from 'smol-toml';
 
@@ -8,6 +12,54 @@ async function load(file) {
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
 globalThis.window = { reprocrowd: {} };
+{
+  const { changedOutside, skipped, watchFolder } = await load('src/main/watch.ts');
+  assert.ok(skipped('recreation/.reprocrowd/libs/r/x') && skipped('inputs/renv/library/x') && skipped('.git'));
+  assert.ok(!skipped('recreation/.reprocrowd/history/events.jsonl') && !skipped('inputs/libs/a.R') && !skipped('renv/activate.R'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rc-watch-')));
+  const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
+  const hash = (text) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+  write('inputs/a.csv', 'a');
+  write('.reprocrowd/libs/r/pkg/x', '');
+  write('datapackage.json', JSON.stringify({ resources: [{ path: 'inputs/a.csv', bytes: 1, hash: hash('a') }] }));
+  const odd = new Set();
+  assert.equal(await changedOutside(root, ['inputs/a.csv', 'inputs', 'jobs/x/log', 'datapackage.json', 'inputs/.tmp1'], odd), false);
+  write('inputs/a.csv', 'b');
+  assert.equal(await changedOutside(root, ['inputs/a.csv'], odd), true);
+  write('inputs/a.csv', 'a');
+  assert.equal(await changedOutside(root, ['inputs/a.csv'], odd), true); // put back: also a change
+  assert.equal(await changedOutside(root, ['inputs/a.csv'], odd), false);
+  write('inputs/new.csv', 'n');
+  assert.equal(await changedOutside(root, ['inputs'], odd), true);
+  fs.rmSync(path.join(root, 'inputs/new.csv'));
+
+  const seen = new Set();
+  let batches = 0;
+  const until = async (rel) => {
+    for (let i = 0; i < 100 && !seen.has(rel); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(seen.has(rel), `no word of ${rel}`);
+  };
+  const stop = await watchFolder(root, (paths) => { batches++; paths.forEach((p) => seen.add(p)); }, { quietMs: 50, longestMs: 200 });
+  assert.equal(typeof stop, 'function');
+  write('inputs/a.csv', 'c');
+  await until('inputs/a.csv');
+  write('outputs/deep/b.txt', '1'); // a folder made while watching is watched too
+  await until('outputs');
+  await new Promise((r) => setTimeout(r, 300));
+  write('outputs/deep/b.txt', '2');
+  await until('outputs/deep/b.txt');
+  write('.reprocrowd/libs/r/pkg/y', '');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(![...seen].some((p) => p.includes('libs/')));
+  stop();
+  await new Promise((r) => setTimeout(r, 100));
+  const before = batches;
+  write('inputs/a.csv', 'd');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(batches, before);
+  assert.equal(await watchFolder(path.join(root, 'missing'), () => {}), false);
+  fs.rmSync(root, { recursive: true, force: true });
+}
 {
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
   const panel = new AutomationPanel({ originalCode: false, app: { state: {}, jats: () => null } });

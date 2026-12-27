@@ -206,6 +206,7 @@ export class StageHost {
     this.seen = undefined;
     this.draw(quiet);
     if (!quiet) void this.wizard.refreshStates();
+    else if (this.index >= 0) this.wizard.settle();
   }
 
   /** Redraw the stage from what it already loaded. */
@@ -286,6 +287,7 @@ export class Wizard {
   private readonly chosen = new Map<number, boolean>();
   private statesSeq = 0;
   private statesTimer?: number;
+  private settleTimer?: number;
   private lastNavKey = "";
   /** The stage somebody asked for: the outline stays on it until they scroll on. */
   private pinned: number | null = null;
@@ -442,6 +444,20 @@ export class Wizard {
     if (!this.started) return;
     await this.refreshStates();
     await Promise.all([this.assessmentOnly ? undefined : this.autoHost.render(true), ...this.stages.filter((s) => s.open).map((s) => s.render(true))]);
+  }
+
+  /** Once stages have loaded, note what they show, so that the next change is seen as one. */
+  settle() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => void this.refreshStates(), 500);
+  }
+
+  /** Files in the package changed (see main/watch.ts). What the app did itself shows in the stages' signatures; an edit
+   * from outside doesn't, so then every stage loads again. A running job reports its own progress. */
+  async filesChanged(outside: boolean) {
+    if (!this.started) return;
+    if (outside && !this.auto.active && !this.states.includes("running") && !this.stages.some((s) => s.running.size)) await this.render();
+    else await this.refreshStates();
   }
 
   /** Something was done in stage `index`: reload the stages below it, and how the package was made. */

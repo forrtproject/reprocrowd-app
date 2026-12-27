@@ -19,8 +19,6 @@ export interface PaperHeaderInfo {
   provenance?: ProvenanceMode | null;
   /** Optional extra chips placed inline with track/provenance/OA chips (kept clear of the corner ribbon). */
   extraChipsHtml?: string;
-  /** Optional right-aligned action buttons HTML (e.g. Refresh). */
-  actionsHtml?: string;
 }
 
 /** Extract normalized bibliographic fields from a raw OpenAlex metadata JSON object (if present). */
@@ -95,7 +93,6 @@ export function paperHeaderHtml(info: PaperHeaderInfo): string {
         ${metaLine ? `<p class="pf-authors">${esc(metaLine)}</p>` : ""}
         ${metaItems ? `<p class="pf-meta">${metaItems}</p>` : ""}
       </div>
-      ${info.actionsHtml ? `<div class="pf-actions">${info.actionsHtml}</div>` : ""}
     </div>
   </header>`;
 }

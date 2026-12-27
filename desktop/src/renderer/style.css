@@ -1306,8 +1306,6 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 .ph-doi { color: var(--accent); text-decoration: none; }
 .ph-doi:hover { text-decoration: underline; text-underline-offset: 2px; }
 .ph-dot { opacity: .6; }
-.pf-actions { flex: none; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-#main:has(#ribbon:not([hidden])) .pf-actions { padding-right: 64px; }
 .link-btn { background: none; border: 0; padding: 0; color: var(--muted); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .link-btn:hover { color: var(--accent); }
 .paper-mini-hd {

@@ -37,6 +37,7 @@ export const isBackendDown = (e: unknown) => e instanceof ApiError && BACKEND_DO
 
 interface Bridge {
   call(method: string, args: unknown[]): Promise<{ ok?: unknown; err?: string; problem?: Problem }>;
+  onFilesChanged(fn: (outside: boolean) => void): void;
   pathForFile(file: File): string | null;
 }
 const bridge = (window as unknown as { reprocrowd: Bridge }).reprocrowd;
@@ -264,6 +265,12 @@ export const host = {
   installUpdate: () => call<void>("installUpdate"),
   createPaper: (opts: NewPaper) => call<{ folder: string; notes: string[] }>("createPaper", opts),
   paper: (folder: string) => call<Paper>("paper", folder),
+  /** Hear of changed files in the paper's folder, or else in the open package's, until the page is left. `outside`: some
+   * of a package's files no longer are what the app recorded. Resolves to false when the folder can't be watched. */
+  watch: (paper: string | null, changed: (outside: boolean) => void) => {
+    bridge.onFilesChanged(changed);
+    return call<boolean>("watch", paper).catch(() => false);
+  },
   paperExtraction: (folder: string) => call<PaperExtraction>("paperExtraction", folder),
   runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}) => call<ExtractionRun>("runPaperExtraction", folder, opts),
   cancelPaperExtraction: (folder: string) => call<{ cancelled: boolean }>("cancelPaperExtraction", folder),

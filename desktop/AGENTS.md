@@ -12,6 +12,7 @@ Follow these in new desktop UI, and bring existing UI in line when you touch it.
 - **No pop-ups in the workflow.** Open a form, question or preview with `panel()` (`desktop/src/renderer/panel.ts`): inside a stage it opens in the page, below the control that was pressed, and outside the workflow it falls back to a dialog. Only the badge warning (`pure-ai-guard.ts`) is a `modal()` there. Call `confirmPureAiEdit()` before opening a form, not after it was filled in.
 - **Keep explanations off the page.** A control's explanation goes in a `tip()` beside it or in its `title`. Leave text on the page only if someone needs it to decide what to press.
 - **Every stage is on one page.** Query within the stage (`this.w.body`), never the document. After a change outside `busy()` that later stages build on, call `this.w.changed()`.
+- **Pages follow the files, so they have no Refresh button.** `src/main/watch.ts` watches the open paper's or package's folder until the page is left. A redraw nobody asked for must keep typed text, open forms and the scroll position, and reading a package must never write to it, or the page would reload forever.
 - **Unexpected errors go in the banner** under the header (`reportProblem()` in `desktop/src/renderer/errors.ts`; `showError()` in `util.ts` sends a backend failure there), never in a pop-up or as raw text in the page.
 
 ## Checking the UI

@@ -18,6 +18,7 @@ import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "
 import { get, post, request, ResponseType, ServiceError } from "./service";
 import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
+import { changedOutside, watchFolder } from "./watch";
 import type { Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
@@ -33,6 +34,13 @@ const stateFile = (id: string) => path.join(userData(), "ui-state", `${id.replac
 
 export const bindPackage = (wc: WebContents, id: string | null) => (id ? bound.set(wc.id, id) : bound.delete(wc.id));
 export const boundPackage = (wc: WebContents) => bound.get(wc.id);
+
+const watching = new Map<number, { stop?: () => void }>(); // webContents id → the folder its page watches
+/** Stop watching for the page a window showed. */
+export function unwatch(wc: WebContents) {
+  watching.get(wc.id)?.stop?.();
+  watching.delete(wc.id);
+}
 
 function pkgId(wc: WebContents): string {
   const id = bound.get(wc.id);
@@ -596,6 +604,22 @@ export function makeApi(wc: WebContents) {
       await summary(id); // exists
       bindPackage(wc, id);
       return id;
+    },
+    /** Watch the paper's folder, or else the package's, until the page is left. False when it can't be watched. */
+    watch: async (paper: string | null) => {
+      unwatch(wc);
+      const own: { stop?: () => void } = {};
+      watching.set(wc.id, own);
+      const root = paper ? (await get<Paper>("/v1/papers", { path: paper }, LONG)).path : (await summary()).path as string;
+      const odd = new Set<string>();
+      const stop = await watchFolder(root, async (paths) => {
+        const outside = !paper && await changedOutside(root, paths, odd);
+        if (watching.get(wc.id) === own && !wc.isDestroyed()) wc.send("files-changed", outside);
+      });
+      if (!stop) return false;
+      if (watching.get(wc.id) !== own) stop(); // the page was left meanwhile
+      else own.stop = stop;
+      return true;
     },
     openLibrary: async () => {
       if (running) running.cancelled = true; // an opening still under way stops at the end of its step

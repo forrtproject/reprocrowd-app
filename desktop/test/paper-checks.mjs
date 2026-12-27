@@ -232,11 +232,19 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   assert.equal(fs.readFileSync(history, "utf8"), before);
   assert(!fs.existsSync(path.join(recreation, "comparison.json")));
   fs.appendFileSync(path.join(author, "inputs", "means.py"), "# changed\n");
-  await win.click("#refresh-paper");
+  // The page follows the folder by itself.
   await status("descriptive", "stale");
   await status("recreation", "in progress");
   await shot("stale");
   await go("[data-work=recreation]");
+  // So does an open check: a description edited in the file, outside the app.
+  await win.waitForSelector("#stage-body-1 [data-cur-view], #stage-body-1 .li-row, #stage-body-1 button");
+  const targetsFile = path.join(recreation, "targets.json");
+  const targetsBefore = fs.readFileSync(targetsFile, "utf8");
+  fs.writeFileSync(targetsFile, targetsBefore.replace(/"description": "/, '"description": "Edited outside '));
+  await win.locator("#stage-body-1").getByText("Edited outside").first().waitFor();
+  fs.writeFileSync(targetsFile, targetsBefore);
+  await win.locator("#stage-body-1").getByText("Edited outside").first().waitFor({ state: "detached" });
   await win.click("#rp-reveal-cmp");
   await win.waitForSelector("#rp-reveal-cmp", { state: "detached" });
   assert.equal(JSON.parse(fs.readFileSync(history, "utf8")).attempts[0].frozen, true);

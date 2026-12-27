@@ -4,6 +4,7 @@
 import { ApiError, host } from "./api";
 import { groupProvenanceMode, libraryGroupKey } from "./library-list";
 import { bindPaperHeader, extractMetaFields, paperHeaderHtml, type PaperHeaderInfo } from "./paper-header";
+import { selectorOf } from "./panel";
 import { mountShell } from "./shell";
 import { startUpdateBanner, syncSandboxRibbon } from "./shell-chrome";
 import type { SidebarStage } from "./sidebar";
@@ -215,6 +216,8 @@ export async function start(folder: string) {
   let extRunning = false;
   let pollTimer: number | undefined;
   let gateNotice = "";
+  let loads = 0;
+  let shown = "";
   let disposeHeader: (() => void) | null = null;
   let sectionOrder: string[] = [];
 
@@ -237,15 +240,17 @@ export async function start(folder: string) {
   };
   shell.scroll.addEventListener("scroll", syncScrollSpy, { passive: true });
 
-  const refresh = async (notice = "", focus?: Check) => {
+  /** Load the paper and draw it. `quiet`: nobody asked, so it is drawn only if something differs, and never over an open form. */
+  const refresh = async (notice = "", focus?: Check, quiet = false) => {
+    if (!quiet) loads++;
+    const load = loads;
     stopPoll();
-    disposeHeader?.();
-    disposeHeader = null;
 
     const [paper, allEntries] = await Promise.all([
       host.paper(folder),
       host.listPackages().catch(() => []),
     ]);
+    if (load !== loads) return; // something else drew it meanwhile
     const title = paper.title || folder.split(/[\\/]/).pop()!;
     document.title = `ReproCrowd — ${title}`;
     shell.mobileTitle.textContent = title;
@@ -267,6 +272,16 @@ export async function start(folder: string) {
       }
     }
 
+    if (load !== loads) return;
+    const now = JSON.stringify([paper, groupMembers, metaFields, extRunning]);
+    if (quiet && (now === shown || formOpen())) return poll(paper);
+    shown = now;
+    disposeHeader?.();
+    disposeHeader = null;
+    const top = shell.scroll.scrollTop;
+    const focused = quiet && shell.thread.contains(document.activeElement) ? selectorOf(document.activeElement!, shell.thread) : "";
+    if (quiet) notice = shell.thread.querySelector("#paper-notice")?.textContent ?? "";
+
     const headerInfo: PaperHeaderInfo = {
       title,
       authors: metaFields.authors,
@@ -278,7 +293,6 @@ export async function start(folder: string) {
       path: paper.path,
       revealPackageId: anyPkg,
       provenance,
-      actionsHtml: `<button type="button" id="refresh-paper">Refresh</button>`,
     };
 
     const ext = paper.extraction;
@@ -369,16 +383,8 @@ export async function start(folder: string) {
       await host.selectChecks(folder, list);
       return "Checks saved. Existing evidence is unchanged.";
     }, key);
-    const schedulePoll = () => {
-      stopPoll();
-      pollTimer = window.setTimeout(() => {
-        if (!extRunning && paper.extraction?.status !== "running") return;
-        void refresh().catch(() => schedulePoll());
-      }, 1500);
-    };
-    if (extRunning || paper.extraction?.status === "running") schedulePoll();
+    poll(paper);
 
-    main.querySelector<HTMLButtonElement>("#refresh-paper")?.addEventListener("click", () => void update(async () => "Status refreshed."));
     main.querySelector<HTMLButtonElement>("#ext-open")?.addEventListener("click", () => {
       if (!ext) return;
       stopPoll();
@@ -433,14 +439,18 @@ export async function start(folder: string) {
     });
     main.querySelector<HTMLButtonElement>("#choose-checks")?.addEventListener("click", () => {
       const panel = main.querySelector<HTMLElement>("#checks-panel")!;
-      if (panel.childElementCount) return panel.replaceChildren();
+      const close = () => {
+        panel.replaceChildren();
+        void follow(); // what changed while it was open
+      };
+      if (panel.childElementCount) return close();
       panel.innerHTML = `<form class="ed-panel">${choices(paper.selected ?? [])}
         <div class="actions"><button class="primary" value="save">Save checks</button><button type="button" value="cancel">Cancel</button></div></form>`;
       const save = panel.querySelector<HTMLButtonElement>("[value=save]")!;
       const validate = () => { save.setAttribute("aria-disabled", String(!chosen(panel).length)); };
       validate();
       panel.onchange = validate;
-      panel.querySelector("[value=cancel]")!.addEventListener("click", () => panel.replaceChildren());
+      panel.querySelector("[value=cancel]")!.addEventListener("click", close);
       panel.querySelector("form")!.onsubmit = (e) => {
         e.preventDefault();
         const list = chosen(panel);
@@ -469,7 +479,35 @@ export async function start(folder: string) {
     main.querySelectorAll<HTMLButtonElement>("[data-work]").forEach((b) => (b.onclick = () => work(b.dataset.work as Check)));
     main.querySelectorAll<HTMLButtonElement>("[data-report]").forEach((b) => (b.onclick = () => work(b.dataset.report as Check, true)));
     if (focus) main.querySelector<HTMLButtonElement>(`[data-work="${focus}"]`)?.focus();
+    if (quiet) {
+      if (focused) shell.thread.querySelector<HTMLElement>(focused)?.focus({ preventScroll: true });
+      shell.scroll.scrollTop = top;
+    }
   };
+
+  const formOpen = () => !!shell.thread.querySelector("#checks-panel")?.childElementCount || !!document.querySelector("dialog[open]");
+
+  /** While something runs, look again: its status can change without a file changing, e.g. when it is killed. */
+  function poll(paper: Paper) {
+    stopPoll();
+    if (extRunning || paper.extraction?.status === "running" || Object.values(paper.checks).some((c) => c.status === "running"))
+      pollTimer = window.setTimeout(() => void follow(), 1500);
+  }
+
+  /** Follow changes made elsewhere: in the folder, by a running check, or while the window was in the background. */
+  let following = false;
+  let again = false;
+  async function follow() {
+    if (busy) return; // it loads the paper when it is done
+    again = true;
+    if (following) return;
+    following = true;
+    while (again) {
+      again = false;
+      await refresh("", undefined, true).catch(() => { pollTimer = window.setTimeout(() => void follow(), 5000); });
+    }
+    following = false;
+  }
 
   function failed(e: unknown) {
     stopPoll();
@@ -479,4 +517,6 @@ export async function start(folder: string) {
   }
 
   await refresh().catch(failed);
+  void host.watch(folder, () => void follow()).then(follow); // and what changed before it was watched
+  window.addEventListener("focus", () => void follow());
 }
