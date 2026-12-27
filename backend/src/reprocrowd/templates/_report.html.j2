@@ -51,7 +51,11 @@ reproducibility, recreation; a check the other track's package reports gets a sh
 <div class="headline"><div>
 {% if attempts and attempts.revisions %}<p class="verdict-line">{{ attempts.headline }}</p>
 {% set first = attempts_file.attempts[0] %}
-<p>{% if first.blinding_status == "blinded" and not first.edited_outside_agent %}The first attempt measures what the description alone supports.{% else %}The record does not establish that the first attempt was fully blinded.{% endif %} The comparison below uses the latest revision. <a href="#attempts">Review changes and departures.</a></p>
+<p>{% if first.outcome and first.outcome.run_status in ("run_failed", "outputs_invalid") %}The first attempt produced no valid comparison. Its failure alone cannot tell us whether the methods were clear enough.
+{% elif first.outcome and first.outcome.run_status == "no_run" %}No run was recorded for the first attempt.
+{% elif first.blinding_status == "blinded" and not first.edited_outside_agent %}The first attempt measures what the description alone supports.
+{% else %}The record does not establish that the first attempt was fully blinded.
+{% endif %} The comparison below uses the latest revision. <a href="#attempts">Review changes and departures.</a></p>
 {% endif %}<p class="{{ 'prose' if attempts and attempts.revisions else 'verdict-line' }}">{% if numeric %}{{ n_match }} of {{ numeric }} selected results compared automatically match the paper{% if cmp.table_cells and cmp.table_cells.total %} · {{ cmp.table_cells.matched }} of {{ cmp.table_cells.total }} table cells{% endif %}{% else %}No results to compare automatically{% endif %}</p>
 {{ cov.scope() }}
 <p class="prose">Numbers, text, and tables are compared automatically{% if n_fig %}; {{ n_fig }} figure{{ "s" if n_fig != 1 }} {{ "are" if n_fig != 1 else "is" }} compared visually (see <a href="#results">All results</a>){% endif %}. Numbers are compared {{ "at the precision printed in the paper" if settings.rounding == "reported" else "rounded to " ~ settings.rounding ~ " decimals" }}. Text comparisons ignore case and extra whitespace. {% if n_rounding %}{{ n_rounding }} of the matches {{ "is a rounding match" if n_rounding == 1 else "are rounding matches" }}: {{ rounding_rule }}. {% endif %}{% if n_partial %}Another {{ n_partial }} {{ "is" if n_partial == 1 else "are" }} partial: {{ partial_rule }}. {{ "It does" if n_partial == 1 else "They do" }} not count as {{ "a match" if n_partial == 1 else "matches" }}.{% endif %}</p>

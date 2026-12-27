@@ -8,6 +8,7 @@ import pytest
 
 from reprocrowd import automation, blinding, revision as informed
 from reprocrowd.config import settings
+from reprocrowd.errors import ApiError
 from test_automation import as_agent_output, client, job_types, new_package, post, settle
 
 
@@ -145,6 +146,8 @@ def test_revision_stopping_rules(client, tmp_path, mode, limit, edits, runs):
     assert state["status"] == "completed", state
     assert len(state["revision_jobs"]) == edits and len(job_types(client, url)) == 1 + edits + runs
     assert len(client.get(url + "/attempts").json()["record"]["attempts"]) == runs
+    if mode == "noop":
+        assert state["outcome"] and client.get(url + "/report").is_success
     if mode == "same":
         assert "Departs from a method" in (tmp_path / "pkg/report.html").read_text(encoding="utf-8")
 
@@ -161,7 +164,8 @@ def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, edit):
     with monkeypatch.context() as patch:
         patch.setattr(automation._Pass, "recreation_run", stop)
         url, state = start(client, tmp_path, "two", max_revisions=1)
-    assert state["status"] == "interrupted", state
+    assert state["status"] == "interrupted" and state["outcome"] is None, state
+    assert not (tmp_path / "pkg/report.html").exists()
     editor = state["jobs"]["revision"]
     if edit:
         master = tmp_path / "pkg/Snakefile"
@@ -185,6 +189,40 @@ def test_resume_after_editor_before_run(client, tmp_path, monkeypatch, edit):
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run"] * 2
 
 
+def test_failed_editor_uses_revision_budget_on_resume(client, tmp_path):
+    url, state = start(client, tmp_path, "editor_failure", max_revisions=1)
+    assert state["problem"]["code"] == "codegen_failed" and len(state["revision_jobs"]) == 1
+    post(client, url, action="resume", allow_execution=True)
+    resumed = settle(client, url)
+    assert resumed["status"] == "completed" and resumed["revision_jobs"] == state["revision_jobs"]
+    assert client.get(url + "/report").is_success
+
+
+def test_failed_revision_after_a_valid_comparison_can_be_repaired(client, tmp_path):
+    url, state = start(client, tmp_path, "regression")
+    assert state["status"] == "completed" and state["outcome"]["matched"] == 3, state
+    first, failed, final = client.get(url + "/attempts").json()["record"]["attempts"]
+    assert first["outcome"]["statuses"] and final["outcome"]["matched"] == 3
+    assert failed["frozen"] and failed["outcome"]["run_status"] == "run_failed" and not failed["outcome"]["statuses"]
+    changes = client.get(url + "/attempts").json()["summary"]["changes"]
+    assert not any(c["lost_in"] for c in changes)
+    assert [(c["target"], c["changed_in"]) for c in changes if c["change"] == "gained"] == [("T002", 3)]
+    report = client.get(url + "/report").text
+    assert state["outcome"]["headline"] in report and "<td>failed</td>" in report
+    assert "Stopped matching in revision" not in report
+
+
+def test_failed_revision_retires_the_previous_report(client, tmp_path):
+    url, state = start(client, tmp_path, "regression", max_revisions=1)
+    assert state["status"] == "failed" and state["problem"]["code"] == "run_failed", state
+    assert state["outcome"] is None and not (tmp_path / "pkg/report.html").exists()
+    summary = client.get(url + "/attempts").json()["summary"]
+    assert summary["latest"]["run_status"] == "run_failed" and not summary["changes"]
+    assert (tmp_path / "pkg/comparison.json").is_file()
+    response = client.get(url + "/report")
+    assert response.status_code == 409 and response.json()["code"] == "report_missing"
+
+
 def test_edit_during_revision_dependency_check_is_not_run(client, tmp_path, monkeypatch):
     dependencies = automation._Pass.dependencies
 
@@ -197,6 +235,17 @@ def test_edit_during_revision_dependency_check_is_not_run(client, tmp_path, monk
     url, state = start(client, tmp_path, "shared")
     assert (state["status"], state["problem"]["code"]) == ("paused", "script_modified"), state
     assert [t for t, _ in job_types(client, url)] == ["codegen", "run", "codegen"]
+
+
+def test_revision_baseline_ignores_legacy_notes_but_requires_a_snapshot(monkeypatch):
+    launched = {"Snakefile": "code", "inputs/README.md": "data"}
+    monkeypatch.setattr(informed.evidence, "snapshot", lambda pkg: launched)
+    result = SimpleNamespace(snapshot=launched | {"README.md": "old"}, output_errors=[], results_file=True, determinism=None)
+    job = SimpleNamespace(status="succeeded", result=result)
+    assert informed.baseline(None, job) == launched
+    result.snapshot = None
+    with pytest.raises(ApiError, match="no launch snapshot"):
+        informed.baseline(None, job)
 
 
 def test_python_documentation_is_not_a_literal_even_without_a_comparison():
