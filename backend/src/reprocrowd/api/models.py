@@ -16,7 +16,7 @@ from ..schemas.common import Identifier, Model
 from ..schemas.comparison import TableCellCounts
 from ..schemas.curation import Action, ActionFields, Comparator, Ref, Target, TargetFields, TargetType
 from ..schemas.descriptive import Descriptive
-from ..schemas.interpretation import Interpretation
+from ..schemas.interpretation import Interpretation, InterpretationAudience
 from ..schemas.manifest import DocumentRole
 from ..schemas.jobs import Job, TodoStatus
 from ..schemas.step_settings import Aspect, StatedIn
@@ -732,6 +732,7 @@ class LlmPassRequest(Req):
 class InterpretationRequest(LlmPassRequest):
     """Parameters for the opt-in LLM-assisted interpretive reporting pass."""
 
+    audience: InterpretationAudience | None = Field(default=None, description="Audience for the built-in prompt (default readers). Omit for a custom prompt.")
     prompt: str | None = Field(default=None, description="custom prompt template; placeholders $schema, $context, $instructions. Omit for the default")
 
 

@@ -1736,7 +1736,7 @@ def get_interpretation_prompt(pkg: Pkg):
           responses=errors("report_missing", "report_stale", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
 def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
     text, _, name, prof, argv, structured = interpretation.preview(
-        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+        pkg, audience=body.audience, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
     )
     return M.PromptPreview(
         prompt=text, argv=argv, profile=name, model=resolve_model(name, prof, body.model),
@@ -1753,7 +1753,7 @@ def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(defaul
                     **errors("verbatim_overlap", "paper_scan_failed", "report_missing", "report_stale", "interpretation_changed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})
 def put_interpretation(pkg: Pkg, response: Response, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
     saved, first = interpretation.generate(
-        pkg, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
+        pkg, audience=body.audience, instructions=body.instructions, prompt=body.prompt, profile=body.profile, model=body.model
     )
     if first:
         created(response, f"/v1/packages/{pkg.id}/interpretation")

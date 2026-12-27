@@ -47,6 +47,58 @@ def _track_b_with_report(client, pkg, partial_units: int = 5):
     return root, p
 
 
+def test_interpretation_audiences_share_evidence_and_save_preview(client, pkg, monkeypatch):
+    """The CLI, HTTP routes and saved request agree. Only the audience brief varies."""
+    from reprocrowd import interpretation
+
+    root, p = _track_b_with_report(client, pkg)
+    before = _sha(root / "comparison.json")
+
+    def call(method, path, body=None, **kwargs):
+        response = client.request(method, "/v1" + path, json=body)
+        assert response.is_success, response.text
+        return response.json()
+
+    monkeypatch.setattr(cli, "call", call)
+    runner = CliRunner()
+    instructions = "Check Study 2 and $context."
+    prompts = {}
+    for audience in ("readers", "authors", "reviewers"):
+        args = [pkg, "--audience", audience, "--instructions", instructions]
+        preview = runner.invoke(cli.app, ["interpret", "preview", *args])
+        assert preview.exit_code == 0, preview.exception
+        text = prompts[audience] = json.loads(preview.output)["prompt"]
+        assert f"## For {audience} " in text and text.count("## For ") == 1
+        assert text.count(instructions) == 1 and "$audience" not in text
+        assert "cmp=match" in text and "cmp=missing" in text
+        run = runner.invoke(cli.app, ["interpret", "run", *args])
+        assert run.exit_code == 0, run.exception
+        saved = client.get(p + "/interpretation/prompt").json()
+        assert saved["prompt"] == text and saved["instructions"] == instructions
+        assert json.loads(run.output)["interpretation"]["provenance"]["prompt_sha256"] == interpretation.prompt_digest(text)
+        assert _sha(root / "comparison.json") == before
+
+    assert len({s.split("## Reason from the evidence")[1] for s in prompts.values()}) == 1
+    default = client.post(p + "/interpretation:preview", json={"instructions": instructions}).json()
+    assert default["prompt"] == prompts["readers"]
+
+
+def test_interpretation_rejects_invalid_or_conflicting_audience(client, pkg):
+    from reprocrowd import ApiError, Workspace
+
+    root, p = _track_b_with_report(client, pkg)
+    handle = Workspace(settings()).package(pkg)
+    for body in ({"audience": "unknown"}, {"audience": "authors", "prompt": "Custom template"}):
+        problem(client.post(p + "/interpretation:preview", json=body), 422, "request_invalid")
+        problem(client.put(p + "/interpretation", json=body), 422, "request_invalid")
+        with pytest.raises(ApiError) as exc:
+            handle.interpret(**body)
+        assert exc.value.code == "request_invalid"
+    assert not (root / "interpretation.json").exists()
+    result = handle.interpret(audience="reviewers")
+    assert "## For reviewers " in (root / "llm-calls" / result.provenance.llm_call_id / "prompt.txt").read_text(encoding="utf-8")
+
+
 def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp_path, monkeypatch):
     _add_fake_profiles(monkeypatch)
     root, p = _track_b_with_report(client, pkg, partial_units=5)

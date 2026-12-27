@@ -4,7 +4,7 @@
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
 import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
-import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
+import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, vettingHtml, when } from "../util";
 import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { PaperSharingPanel } from "./paper-sharing";
@@ -368,7 +368,7 @@ export class ReportStep implements Step {
       : "";
     return `<section class="card">
       <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span></h3>
-      <p class="hint">Asks an LLM to explain discrepancies, flag potential false assurances, and weigh impact on the paper's conclusions. Advisory only; never modifies <code>comparison.json</code> or <code>verdict.json</code>.</p>
+      <p class="hint">Choose an assessment for readers, authors or reviewers. The model explains what the checks mean for the paper’s conclusions. The recorded results and verdict stay unchanged.</p>
       ${this.interpretationError ? `<p class="warn-inline small">${esc(this.interpretationError)}</p>` : ""}
       ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
       ${it && !view?.stale ? `<div class="original-note">
@@ -480,15 +480,15 @@ export class ReportStep implements Step {
   }
 
   private llmPassDialog(opts: {
+    kind: "interpretation" | "descriptive";
     title: string;
     description: string;
     placeholder: string;
     submitLabel: string;
     promptTitle: string;
-    busyKey: string;
     busyLabel: string;
-    preview: (req: DescriptiveRequest) => Promise<PromptPreview>;
-    run: (req: DescriptiveRequest) => Promise<unknown>;
+    preview: (req: InterpretationRequest | DescriptiveRequest) => Promise<PromptPreview>;
+    run: (req: InterpretationRequest | DescriptiveRequest) => Promise<unknown>;
     /** Configured default budgets: show per-run paper and code budget fields. */
     budgets?: DescriptiveBudgets;
   }) {
@@ -503,6 +503,13 @@ export class ReportStep implements Step {
         ${opts.budgets ? `<label title="How many characters of paper text are sent (default ${opts.budgets.paper.toLocaleString("en")}, set in the backend configuration under [descriptive]). Over it, small documents such as supplements and the methods and results are kept first and the rest is excerpted, so coverage is partial. A larger budget makes the call longer and more expensive.">Paper budget (characters) <input name="paper_budget" type="number" min="1000" max="5000000" step="1" value="${opts.budgets.paper}" style="width:8em" /></label>
         <label title="How many characters of the authors' scripts are sent in total (default ${opts.budgets.code.toLocaleString("en")}, set in the backend configuration under [descriptive]). Scripts that don't fit are left out whole and listed. A larger budget makes the call longer and more expensive.">Code budget (characters) <input name="code_budget" type="number" min="1000" max="5000000" step="1" value="${opts.budgets.code}" style="width:8em" /></label>` : ""}
       </div>
+      ${opts.kind === "interpretation" ? `<label>Audience
+        <select name="audience">
+          <option value="readers">Readers — what the checks mean for the main claims</option>
+          <option value="authors">Authors — what to clarify or correct</option>
+          <option value="reviewers">Reviewers — what to verify next</option>
+        </select>
+      </label>` : ""}
       <label>Additional instructions (optional) <textarea name="instructions" rows="3" placeholder="${esc(opts.placeholder)}"></textarea></label>
       <menu>
         <button type="button" class="show-prompt">Show prompt</button>
@@ -540,11 +547,18 @@ export class ReportStep implements Step {
       const value = (form.elements.namedItem(name) as HTMLInputElement | null)?.valueAsNumber;
       return value && Number.isFinite(value) && value !== configured ? Math.round(value) : undefined;
     };
-    const req = (): DescriptiveRequest => {
-      return {
+    const req = (): InterpretationRequest | DescriptiveRequest => {
+      const common = {
         profile: profileSel.value || undefined,
         model: modelSel.value ? cliModel(modelSel.value) : undefined,
         instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(),
+      };
+      if (opts.kind === "interpretation") {
+        const audience = (form.elements.namedItem("audience") as HTMLSelectElement).value as InterpretationRequest["audience"];
+        return { ...common, audience };
+      }
+      return {
+        ...common,
         paper_budget: override("paper_budget", opts.budgets?.paper),
         code_budget: override("code_budget", opts.budgets?.code),
       };
@@ -558,18 +572,18 @@ export class ReportStep implements Step {
       st.llmProfile = profileSel.value;
       st.llmModel = modelSel.value;
       this.w.app.save();
-      void this.w.busy(opts.busyKey, opts.busyLabel, () => opts.run(body));
+      void this.w.busy(opts.kind, opts.busyLabel, () => opts.run(body));
     });
   }
 
   private interpretationDialog() {
     this.llmPassDialog({
+      kind: "interpretation",
       title: "Opt-in interpretive assessment",
-      description: "Sends working evidence to the selected LLM, including paper excerpts and, for recreations, the generated script and run log (never authors' outputs or run logs). Click <b>Show prompt</b> to inspect what is sent. Writes <code>interpretation.json</code> and updates the working <code>report.html</code> without modifying deterministic files; stays local and is omitted from the shareable ZIP.",
+      description: "Use <b>Show prompt</b> to see what goes to the model. Each audience uses the same evidence, including paper excerpts and, for recreations, the generated script and run log. The request excludes the authors’ output files and run logs. Generating replaces any previous assessment in the local report. The shareable ZIP omits it.",
       placeholder: "e.g. Focus on Model 3 centring or Study 2 exclusions",
       submitLabel: "Generate",
       promptTitle: "Prompt for interpretive assessment",
-      busyKey: "interpretation",
       busyLabel: "Generating interpretive assessment",
       preview: (req) => pkg.previewInterpretation(req),
       run: (req) => pkg.runInterpretation(req),
@@ -580,12 +594,12 @@ export class ReportStep implements Step {
     const quotesIncluded = this.sourceLicense?.redistribution_allowed === "yes";
     const budgets = await host.service<DescriptiveBudgets>("/v1/descriptive-budgets").catch(() => undefined);
     this.llmPassDialog({
+      kind: "descriptive",
       title: "Opt-in descriptive reproducibility check",
       description: `Sends the paper text and the authors' scripts in <code>inputs/</code> to the selected LLM profile (never data files or run logs). Click <b>Show prompt</b> to inspect exactly what is sent. Writes <code>descriptive.json</code> (${quotesIncluded ? "code quotes included because source redistribution is allowed" : "author code quotes withheld because source redistribution is not marked yes"}) and updates the working <code>report.html</code> if current, without modifying deterministic files. The shareable ZIP includes it, labelled as advisory, without the paper quotes.`,
       placeholder: "e.g. Pay special attention to exclusion criteria and REML vs ML",
       submitLabel: "Run check",
       promptTitle: "Prompt for descriptive reproducibility check",
-      busyKey: "descriptive",
       busyLabel: "Running descriptive reproducibility check",
       preview: (req) => pkg.previewDescriptive(req),
       run: (req) => pkg.runDescriptive(req),

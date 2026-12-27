@@ -1879,18 +1879,20 @@ app.add_typer(interp, name="interpret")
 @interp.command("run")
 def interpret_run(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
                   model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                  audience: Optional[str] = typer.Option(None, help="readers (default), authors or reviewers. Omit with --prompt-file."),
                   instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
     """Generate or replace the opt-in interpretive assessment (interpretation.json) and refresh report.html."""
-    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    body = {"audience": audience, "profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
     out(call("PUT", f"/packages/{pkg}/interpretation", body, timeout=LLM_TIMEOUT))
 
 
 @interp.command("preview")
 def interpret_preview(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile (rc profiles)"),
                       model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                      audience: Optional[str] = typer.Option(None, help="readers (default), authors or reviewers. Omit with --prompt-file."),
                       instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
     """Show the prompt and command for the interpretive pass without calling an LLM."""
-    body = {"profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
+    body = {"audience": audience, "profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
     out(call("POST", f"/packages/{pkg}/interpretation:preview", body))
 
 

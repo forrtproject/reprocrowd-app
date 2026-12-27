@@ -19,13 +19,13 @@ import re
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from pydantic import ValidationError
 
 from . import attestations, evidence, jobs, lint, llm, original_code, paper_export, recreation, repairs, verdict, versions
 from .curation import canonical_sha256
-from .errors import ApiError, conflict, not_found, pydantic_errors
+from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages
 from .grounding import (
     atomic_package_update,
@@ -52,6 +52,7 @@ from .schemas.interpretation import (
     EvidenceExcerpt,
     FalseAssuranceFlag,
     Interpretation,
+    InterpretationAudience,
     InterpretationBasis,
     InterpretationLlmOutput,
     InterpretationProvenance,
@@ -730,24 +731,32 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
 # ---------- prompt rendering & preview ----------
 
 
-def _render(context_text: str, *, instructions: str = "", prompt: str | None = None) -> str:
-    tpl = prompt if prompt is not None else llm.load_prompt(PROMPT_NAME)
+def _render(context_text: str, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None) -> str:
     extra = f"\nAdditional instructions from the user:\n{instructions.strip()}\n" if instructions.strip() else ""
-    return llm.render(tpl, {"instructions": extra, "schema": json_schema_text(LLM_OUTPUT_SCHEMA), "context": context_text},
-                      required=("schema", "context"))
+    values = {"instructions": extra, "schema": json_schema_text(LLM_OUTPUT_SCHEMA), "context": context_text}
+    if prompt is None:
+        if audience is None:
+            audience = "readers"
+        if audience not in get_args(InterpretationAudience):
+            raise invalid("request_invalid", f"Unknown interpretation audience {audience!r}")
+        prompt = llm.load_prompt(PROMPT_NAME)
+        values["audience"] = llm.load_prompt(f"{PROMPT_NAME}_{audience}").strip()
+    elif audience is not None:
+        raise invalid("request_invalid", "Choose an interpretation audience or provide a custom prompt, not both.")
+    return llm.render(prompt, values, required=("schema", "context"))
 
 
-def render_prompt(pkg: Package, *, instructions: str = "", prompt: str | None = None) -> tuple[str, list[str]]:
+def render_prompt(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None) -> tuple[str, list[str]]:
     """Build the full interpretive prompt and the list of package-relative sources consulted."""
     cmp, v = _require_report(pkg)
     context_text, sources, _ = build_context(pkg, cmp, v)
-    return _render(context_text, instructions=instructions, prompt=prompt), sources
+    return _render(context_text, audience=audience, instructions=instructions, prompt=prompt), sources
 
 
-def preview(pkg: Package, *, instructions: str = "", prompt: str | None = None,
+def preview(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None,
             profile: str | None = None, model: str | None = None) -> tuple[str, list[str], str, Any, list[str], str | None]:
     """Build the prompt and resolved LLM command without running anything."""
-    text, sources = render_prompt(pkg, instructions=instructions, prompt=prompt)
+    text, sources = render_prompt(pkg, audience=audience, instructions=instructions, prompt=prompt)
     name, prof, argv, structured = llm.command(profile, read_files=False, schema=LLM_OUTPUT_SCHEMA, model=model)
     return text, sources, name, prof, argv, structured
 
@@ -950,7 +959,7 @@ def _dedup(seq: list[str]) -> list[str]:
 # ---------- generate / delete ----------
 
 
-def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
+def generate(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None,
              profile: str | None = None, model: str | None = None) -> tuple[Interpretation, bool]:
     """Run the opt-in interpretive LLM pass, check its grounding, save interpretation.json and refresh report.html.
     (interpretation, created): created if there was none before. The context is built once: the prompt, the checks of the
@@ -964,7 +973,7 @@ def generate(pkg: Package, *, instructions: str = "", prompt: str | None = None,
     valid_targets = {t.id for t in frozen_targets(pkg)}
     context_text, sources, parts = build_context(pkg, cmp, v)
     current_basis = basis(pkg, cmp=cmp, v=v, context=context_text)
-    prompt_text = _render(context_text, instructions=instructions, prompt=prompt)
+    prompt_text = _render(context_text, audience=audience, instructions=instructions, prompt=prompt)
     # The CLI starts in an empty folder, not the package: the package's files aren't its default working directory.
     # That is an exclusion, not confinement: a CLI that can read files may still open absolute paths.
     with tempfile.TemporaryDirectory(prefix="reprocrowd-interpretation-") as cwd:

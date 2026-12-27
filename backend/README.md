@@ -63,7 +63,8 @@ rc compare phacking                              # reproduced vs. expected, per 
 rc coordinates phacking                          # what each full text locates on the PDF
 rc figures phacking                              # original figures: as published, cropped, or full page
 rc report phacking --open                        # report.html with provenance of every target
-rc interpret run phacking                        # optional LLM-assisted interpretive assessment
+rc interpret preview phacking --audience authors  # inspect the request without calling a model
+rc interpret run phacking --audience authors      # optional assessment for authors (default readers, also reviewers)
 rc archive phacking --download phacking.zip      # shareable ZIP with passage hashes and an annotated PDF when available and licensed
 rc sharing show phacking                         # check the source, version and DOI match before sharing
 # Only if local files need a declaration and you have permission, give the actual version, for example

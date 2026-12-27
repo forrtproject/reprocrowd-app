@@ -15,6 +15,7 @@ from pydantic import Field, model_validator
 from .common import Model, Vetting
 from .curation import Ref
 
+InterpretationAudience = Literal["readers", "authors", "reviewers"]
 InterpretationPolicy = Literal["reprocrowd-interpretation/2", "reprocrowd-interpretation/1"]
 
 ADVISORY_NOTICE = (

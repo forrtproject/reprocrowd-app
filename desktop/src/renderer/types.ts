@@ -602,7 +602,8 @@ export interface Interpretation {
   paper_error_candidates: PaperErrorCandidate[];
   scope_and_limitations: ScopeNote[];
 }
-export interface InterpretationRequest { profile?: string; model?: string; instructions?: string; prompt?: string }
+interface LlmPassRequest { profile?: string; model?: string; instructions?: string; prompt?: string }
+export interface InterpretationRequest extends LlmPassRequest { audience?: "readers" | "authors" | "reviewers" }
 export interface InterpretationView { interpretation: Interpretation; stale: boolean; stale_reason: string | null }
 
 export type DescriptiveRowStatus = "consistent" | "differs" | "not_found_in_code" | "unclear";
@@ -634,7 +635,7 @@ export interface DescriptiveSummary {
 }
 /** Character budgets of the descriptive prompt (GET /v1/descriptive-budgets gives the configured defaults). */
 export interface DescriptiveBudgets { paper: number; code: number; script: number }
-export interface DescriptiveRequest extends InterpretationRequest { paper_budget?: number; code_budget?: number }
+export interface DescriptiveRequest extends LlmPassRequest { paper_budget?: number; code_budget?: number }
 export interface DescriptiveView { descriptive: DescriptiveSummary; stale: boolean; stale_reason: string | null; in_report: boolean }
 
 export type ProvenanceClass = "unmodified_author_code" | "technical_adaptation" | "approved_change" | "translated" | "translated_with_approved_change" | "reconstructed";
