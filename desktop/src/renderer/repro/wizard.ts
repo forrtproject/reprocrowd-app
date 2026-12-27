@@ -384,7 +384,7 @@ export class Wizard {
         id: `stage-${k}`,
         label: this.assessmentOnly ? s.title : `${k + 1}. ${s.title}`,
         state: toSidebarStageState(st),
-        detail: k === i ? undefined : stageReceiptText(k, st, this.receiptFacts),
+        detail: stageReceiptText(k, st, this.receiptFacts),
         active: k === i,
       };
     });

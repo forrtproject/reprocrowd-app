@@ -23,7 +23,8 @@ import { esc, showError } from "./util";
 export interface SidebarStage {
   id: string;
   label: string;
-  state: "done" | "running" | "need" | "bad" | "todo";
+  /** `part`: some of it is done; nothing runs. */
+  state: "done" | "running" | "part" | "need" | "bad" | "todo";
   detail?: string;
   disabled?: boolean;
   active?: boolean;
@@ -67,6 +68,7 @@ export interface PaperGroup {
 const STAGE_ICON: Record<SidebarStage["state"], string> = {
   done: "✓",
   running: "",
+  part: "",
   need: "!",
   bad: "✕",
   todo: "",

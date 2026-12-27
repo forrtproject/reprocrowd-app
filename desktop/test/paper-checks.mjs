@@ -153,11 +153,11 @@ try {
   await win.click("#choose-checks");
   await win.uncheck("[name=check][value=computational]");
   await win.uncheck("[name=check][value=descriptive]");
-  assert(await win.isDisabled("[value=save]"));
+  assert.equal(await win.getAttribute("#checks-panel [value=save]", "aria-disabled"), "true");
   await win.check("[name=check][value=computational]");
   await win.check("[name=check][value=descriptive]");
   await win.check("[name=check][value=recreation]");
-  await win.click("[value=save]");
+  await win.click("#checks-panel [value=save]");
   await status("recreation", "blocked");
   const mixed = path.join(temp, "mixed");
   fs.mkdirSync(mixed);

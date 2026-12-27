@@ -8,7 +8,7 @@ import { mountShell } from "./shell";
 import { startUpdateBanner, syncSandboxRibbon } from "./shell-chrome";
 import type { SidebarStage } from "./sidebar";
 import type { Check, ExtractionStatus, Paper, ProvenanceMode } from "./types";
-import { confirmDialog, esc, modal, showError } from "./util";
+import { confirmDialog, esc, plural, showError } from "./util";
 
 const checks: { key: Check; title: string; question: string; needs: string }[] = [
   { key: "computational", title: "Computational", question: "Do the authors’ scripts reproduce the results?", needs: "Scripts, required inputs and a suitable runtime. You approve execution separately." },
@@ -45,7 +45,6 @@ export function choices(selected: Check[]) {
     ${checks.map(({ key, title, question, needs }) => `<label class="inline"><input name="check" type="checkbox" value="${key}" aria-describedby="hint-${key}" ${selected.includes(key) ? "checked" : ""} />
       <b>${title}</b> · ${question}</label><p class="hint" id="hint-${key}">${needs}</p>`).join("")}
     <p role="alert" class="empty-choice warn-inline">Choose at least one check.</p>
-    <p class="hint">Choose one or more. You can change these later. Selecting checks starts no models or scripts.</p>
   </fieldset>`;
 }
 
@@ -56,18 +55,25 @@ export function openPaper(folder: string) {
   location.reload();
 }
 
+/** Pure helper: what an extraction holds, without the kinds it has none of. */
+export function extractionCounts(ext: ExtractionStatus): string {
+  return ([[ext.target_count, "target"], [ext.bundle_count, "bundle"], [ext.same_result_groups, "same-result link"], [ext.main_claims_count, "main claim"]] as const)
+    .filter(([n]) => n > 0).map(([n, noun]) => plural(n, noun)).join(" · ");
+}
+
 export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; gateNotice?: string } = {}): string {
   const ext = paper.extraction;
   if (!ext) {
     return `<section class="ed-section extraction-card extraction-legacy" aria-label="Extraction">
-      <div class="paper-header"><h2>Extraction</h2></div>
       <p class="small muted">This paper predates the shared extraction stage. Each workflow manages its own targets.</p>
     </section>`;
   }
   const running = opts.running || ext.status === "running";
   const badge = extractionBadge(running ? { ...ext, status: "running" } : ext);
   const gate = extractionSnapshotGate(running ? { ...ext, status: "running" } : ext);
-  const counts = `${ext.target_count} targets · ${ext.bundle_count} bundles · ${ext.same_result_groups} same-result links · ${ext.main_claims_count} main claims`;
+  const counts = extractionCounts(ext);
+  // One highlighted button: the step that comes next.
+  const next = running ? "" : !ext.target_count ? "run" : gate.allowed ? "snapshot" : "open";
   const snapHtml = ext.latest_snapshot != null
     ? `Snapshot #${ext.latest_snapshot}${ext.latest_snapshot_sha256 ? ` · <code>${esc(shortSha(ext.latest_snapshot_sha256))}</code>` : ""}`
     : "No snapshot yet";
@@ -79,27 +85,29 @@ export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; g
     : "";
   return `<section class="ed-section extraction-card" aria-label="Extraction">
     <div class="paper-header">
-      <div><h2>Extraction</h2>
+      <div>
         <p class="small"><span class="badge ${badge.cls}">${esc(badge.label)}</span> · ${snapHtml}</p>
+        ${counts ? `<p class="small muted">${esc(counts)}</p>` : ""}
       </div>
       <div class="actions">
         ${running
           ? `<button id="ext-cancel">Cancel</button>`
-          : `<button id="ext-run" class="primary llm-action">Run extraction</button>`}
-        <button id="ext-open">Open extraction</button>
-        <button id="ext-snapshot"${gate.allowed ? "" : ` aria-disabled="true"`}>Take snapshot</button>
+          : `<button id="ext-run" class="${next === "run" ? "primary " : ""}llm-action">${ext.target_count ? "Run again" : "Run extraction"}</button>`}
+        <button id="ext-open"${next === "open" ? ` class="primary"` : ""}>Open extraction</button>
+        <button id="ext-snapshot"${next === "snapshot" ? ` class="primary"` : ""}${gate.allowed ? "" : ` aria-disabled="true"`}>Take snapshot</button>
       </div>
     </div>
-    <p class="small muted">${esc(counts)}</p>
     ${ext.detail && !running ? `<p class="small">${esc(ext.detail)}</p>` : ""}
     ${wait}${unsnap}
     ${opts.gateNotice ? `<p class="small warn-inline" id="ext-gate-notice" role="alert">${esc(opts.gateNotice)}</p>` : `<p class="small warn-inline" id="ext-gate-notice" role="alert" hidden></p>`}
   </section>`;
 }
 
-function checkStateOf(status: Paper["checks"][Check]["status"]): SidebarStage["state"] {
-  if (status === "running" || status === "in_progress") return "running";
-  if (status === "completed" || status === "ready") return "done";
+/** Pure helper: a check's icon in the sidebar. A check that is ready hasn't run yet, so it isn't ticked. */
+export function checkStateOf(status: Paper["checks"][Check]["status"]): SidebarStage["state"] {
+  if (status === "running") return "running";
+  if (status === "in_progress") return "part";
+  if (status === "completed") return "done";
   if (status === "failed") return "bad";
   if (status === "blocked" || status === "paused" || status === "interrupted" || status === "stale" || status === "cancelled") return "need";
   return "todo";
@@ -122,13 +130,12 @@ function checkCard(paper: Paper, { key, title, question, needs }: typeof checks[
   const addScripts = key === "descriptive" && status === "blocked" && pkg && paper.checks[key].needs_scripts;
   const level = badge ? { earned: "Earned", partial: "Partial", not_earned: "Not earned", not_assessed: "Not assessed" }[badge.level] : "";
   return `<article class="check-row" data-check="${key}" id="section-check-${key}">
-    <div class="check-copy">
+    <div class="check-copy" title="${esc(needs)}">
       <h3>${title}</h3>
       <p>${question}</p>
-      <p class="hint">${needs}</p>
     </div>
     <div class="check-result">
-      <span class="badge ${WARN.has(status) ? "warn-badge" : status === "ready" || badge?.level === "earned" ? "ok-badge" : ""}">${status === "paused" ? "needs you" : status.replace("_", " ")}</span>
+      <span class="badge ${WARN.has(status) ? "warn-badge" : badge?.level === "earned" || (status === "completed" && !badge) ? "ok-badge" : ""}">${status === "paused" ? "needs you" : !selected && status === "skipped" ? "not added" : status.replaceAll("_", " ")}</span>
       ${level ? `<span class="small"> ${level}</span>` : ""}
       ${badge?.machine && key !== "computational" ? '<span class="small muted"> · Machine assessed</span>' : ""}
       ${badge ? `<p>${esc(badge.line)}</p>` : ""}
@@ -279,13 +286,13 @@ export async function start(folder: string) {
 
     // Paper-scoped sidebar: "← Home" + section outline ONLY (no repeated paper title, no mode toggle).
     const stages: SidebarStage[] = [
-      { id: "section-materials", label: "Paper & Materials", state: paper.scripts || paper.data_files ? "done" : "todo", detail: `${paper.scripts} scripts · ${paper.data_files} data` },
-      { id: "section-extraction", label: "Extraction", state: extractionStateOf(ext, extRunning), detail: ext ? `${ext.target_count} targets` : "Legacy" },
+      { id: "section-materials", label: "Paper & Materials", state: paper.scripts || paper.data_files ? "done" : "todo", detail: `${plural(paper.scripts, "script")} · ${plural(paper.data_files, "data file")}` },
+      { id: "section-extraction", label: "Extraction", state: extractionStateOf(ext, extRunning), detail: !ext ? "In each workflow" : ext.target_count ? plural(ext.target_count, "target") : extractionBadge(extRunning ? { ...ext, status: "running" } : ext).label },
       ...checks.map((c) => ({
         id: `section-check-${c.key}`,
         label: c.title,
         state: checkStateOf(paper.checks[c.key].status),
-        detail: paper.selected?.includes(c.key) ? paper.checks[c.key].status.replace("_", " ") : "Not added",
+        detail: paper.selected?.includes(c.key) ? paper.checks[c.key].status.replaceAll("_", " ") : "Not added",
       })),
     ];
     sectionOrder = stages.map((s) => s.id);
@@ -300,10 +307,10 @@ export async function start(folder: string) {
     shell.mobileStatus.textContent = provenance === "pure_ai" ? "Full AI" : provenance === "edited_ai" ? "Edited AI" : "";
 
     const materials = (role: "code" | "data", label: string, help: string) => {
+      const n = role === "code" ? paper.scripts : paper.data_files;
       const hasPkg = !!paper.packages[role === "code" ? "original_code" : "recreation"];
       return `<div class="mat-col">
-        <strong>${label}</strong> <span class="small muted">· ${role === "code" ? paper.scripts + " marked as code" : paper.data_files + " eligible for recreation"}</span>
-        <p class="hint">${help}</p>
+        <p class="mat-head" title="${esc(help)}"><strong>${label}</strong> <span class="small muted">${n ? plural(n, "file") : "none yet"}</span></p>
         <div class="mat-actions">
           <button data-input="${role}">Add ${role === "code" ? "scripts" : "data"}…</button>
           <button data-input="${role}" data-directory aria-label="Add folder of ${label.toLowerCase()}">Add folder…</button>
@@ -324,8 +331,8 @@ export async function start(folder: string) {
       <div class="sep" id="section-extraction">Extraction</div>
       ${extractionSectionHtml(paper, { running: extRunning, gateNotice })}
       <div class="sep" id="section-checks">Checks <button type="button" id="choose-checks" class="ghost small-btn sep-action">Change checks</button></div>
+      <div id="checks-panel"></div>
       <section class="check-list">${checks.map((c) => checkCard(paper, c)).join("")}</section>
-      <p class="hint">Choose individual results inside each workflow. See “What was not checked” in each report for omissions. Interpretation is a separate, optional assessment.</p>
     </div>`;
 
     disposeHeader = bindPaperHeader(shell.thread, shell.main, shell.scroll, headerInfo);
@@ -386,7 +393,7 @@ export async function start(folder: string) {
       try {
         const res = await host.runPaperExtraction(folder);
         extRunning = false;
-        const msg = res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${res.result.targets.length} targets).`;
+        const msg = res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${plural(res.result.targets.length, "target")}).`;
         await refresh(msg);
       } catch (e) {
         extRunning = false;
@@ -421,22 +428,25 @@ export async function start(folder: string) {
       }
       void update(async () => {
         const snap = await host.takePaperSnapshot(folder, false);
-        return `Saved extraction snapshot #${snap.number} (${snap.targets.length} targets).`;
+        return `Saved extraction snapshot #${snap.number} (${plural(snap.targets.length, "target")}).`;
       });
     });
     main.querySelector<HTMLButtonElement>("#choose-checks")?.addEventListener("click", () => {
-      const dlg = modal("dlg-new", `<form method="dialog">${choices(paper.selected ?? [])}
-        <menu><button value="cancel">Cancel</button><button class="primary" value="save">Save checks</button></menu></form>`);
-      const save = dlg.querySelector<HTMLButtonElement>("[value=save]")!;
-      const validate = () => { save.disabled = !chosen(dlg).length; };
+      const panel = main.querySelector<HTMLElement>("#checks-panel")!;
+      if (panel.childElementCount) return panel.replaceChildren();
+      panel.innerHTML = `<form class="ed-panel">${choices(paper.selected ?? [])}
+        <div class="actions"><button class="primary" value="save">Save checks</button><button type="button" value="cancel">Cancel</button></div></form>`;
+      const save = panel.querySelector<HTMLButtonElement>("[value=save]")!;
+      const validate = () => { save.setAttribute("aria-disabled", String(!chosen(panel).length)); };
       validate();
-      dlg.addEventListener("change", validate);
-      dlg.querySelector("form")!.onsubmit = (e) => {
-        if ((e.submitter as HTMLButtonElement)?.value !== "save") return;
-        const list = chosen(dlg);
-        if (!list.length) e.preventDefault();
-        else void select(list, list[0]);
+      panel.onchange = validate;
+      panel.querySelector("[value=cancel]")!.addEventListener("click", () => panel.replaceChildren());
+      panel.querySelector("form")!.onsubmit = (e) => {
+        e.preventDefault();
+        const list = chosen(panel);
+        if (list.length) void select(list, list[0]); // with none chosen, the form says to choose one
       };
+      panel.querySelector<HTMLInputElement>("[name=check]")?.focus({ preventScroll: true });
     });
     main.querySelectorAll<HTMLButtonElement>("[data-input]").forEach((b) => (b.onclick = () => void update(async () =>
       (await host.paperInputs(folder, b.dataset.input as "code" | "data", b.hasAttribute("data-directory"))).join(" · "))));

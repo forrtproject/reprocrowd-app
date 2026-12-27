@@ -94,7 +94,7 @@ if (id) {
   void syncSandboxRibbon(shell.ribbon);
   startUpdateBanner(shell.updateBanner);
 
-  const cleanupHome = renderHome(shell, () => void shell.sidebar.refreshAccount());
+  const cleanupHome = renderHome(shell);
   window.addEventListener("pagehide", cleanupHome, { once: true });
   const route = () => {
     const raw = location.hash.slice(1);

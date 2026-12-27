@@ -14,11 +14,6 @@ win.on("console", (m) => console.log("console:", m.type(), m.text()));
 win.on("pageerror", (e) => console.log("pageerror:", e.message));
 await win.setViewportSize({ width: 1400, height: 900 });
 await win.waitForSelector("#home-news-heading, .offline-card", { timeout: 120_000 });
-await win.waitForFunction(
-  () => !document.querySelector("#home-news-heading") || document.querySelector("#setup-badge")?.textContent !== "Checking…",
-  undefined,
-  { timeout: 120_000 },
-);
 await win.screenshot({ path: path.join(out, "home.png") });
 console.log("userData", userData);
 console.log(await win.locator(".rc-home, .offline-card").first().innerText());

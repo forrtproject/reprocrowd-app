@@ -80,7 +80,8 @@ try {
   assert.doesNotMatch(homeText, /sample text/i, "No placeholder sample text on Home");
   assert.equal(await win.locator("#thread #new, #thread #new-btn, #thread #examples-btn").count(), 0, "No duplicated New/Example hero buttons in canvas");
   assert.equal(await win.locator(".home-news-col .nwrap .news").count(), 1, "News uses .nwrap > .news fade scroll container");
-  assert.equal(await win.locator("#home-setup").count(), 1, "Collapsible Setup checklist present");
+  assert.equal(await win.locator("#home-setup [data-setup-act]").count(), 0, "Setup doesn't repeat the Account Bar");
+  assert.ok(await win.evaluate(() => { const s = document.querySelector("#scroll"); return s.scrollHeight <= s.clientHeight; }), "Only the news scrolls on Home");
   assert.equal(await win.locator('.home-links [data-ext-url="https://forrt.org/"]').count(), 0);
   assert.equal(await win.locator('.home-links [data-ext-url="https://forrt.org/reprocrowd/"]').count(), 1);
   await checkNoOverflow("home-light-1440");

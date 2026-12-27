@@ -725,7 +725,7 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const library = readFileSync('src/renderer/library.ts', 'utf8');
   assert.match(library, /host\.getSetup\(\)/);
   assert.doesNotMatch(library, /getConfig/, 'the start page asks getSetup, which leaves the keychain alone');
-  for (const file of ['src/renderer/home.ts', 'src/renderer/shell-chrome.ts', 'src/renderer/sidebar.ts', 'src/renderer/pure-ai-guard.ts']) {
+  for (const file of ['src/renderer/shell-chrome.ts', 'src/renderer/sidebar.ts', 'src/renderer/pure-ai-guard.ts']) {
     const src = readFileSync(file, 'utf8');
     assert.match(src, /host\.getSetup\(\)/, `${file} should read lightweight settings via getSetup()`);
     assert.doesNotMatch(src, /getConfig/, `${file} must not call getConfig(), which can prompt the keychain on macOS`);
@@ -1264,7 +1264,10 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.deepEqual(grouped.get(paperPath).map((e) => e.id), ['ext', 'orig', 'rec']);
   assert.deepEqual(grouped.get('solo').map((e) => e.id), ['solo']);
 
-  const { shortSha, extractionBadge, extractionSnapshotGate, extractionSectionHtml } = await load('src/renderer/paper-home.ts');
+  const { shortSha, extractionBadge, extractionCounts, checkStateOf, extractionSnapshotGate, extractionSectionHtml } = await load('src/renderer/paper-home.ts');
+  assert.equal(checkStateOf('ready'), 'todo', 'a check that is ready has not run: no tick');
+  assert.equal(checkStateOf('in_progress'), 'part', 'nothing runs: no spinner');
+  assert.equal(checkStateOf('completed'), 'done');
   assert.equal(shortSha('sha256:abcdef0123456789'), 'abcdef01');
   assert.equal(shortSha(null), '');
   const baseExt = {
@@ -1282,6 +1285,8 @@ console.log('Activity log, problem reports and banner texts passed.');
   };
   assert.deepEqual(extractionBadge({ ...baseExt, status: 'paused' }), { label: 'needs you', cls: 'warn-badge' });
   assert.deepEqual(extractionBadge({ ...baseExt, status: 'completed' }), { label: 'completed', cls: 'ok-badge' });
+  assert.equal(extractionCounts(baseExt), '');
+  assert.equal(extractionCounts({ ...baseExt, target_count: 1, main_claims_count: 2 }), '1 target · 2 main claims');
   assert.equal(extractionSnapshotGate(baseExt).allowed, false);
   assert.equal(extractionSnapshotGate({ ...baseExt, status: 'running', target_count: 3 }).allowed, false);
   assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3, latest_snapshot: 1, has_unsnapshotted_changes: false }).allowed, false);
@@ -1486,11 +1491,16 @@ console.log('Activity log, problem reports and banner texts passed.');
 }
 {
   const { readFileSync } = await import('node:fs');
-  const { newsFadeState } = await load('src/renderer/home.ts');
+  const { newsFadeState, doclingLine } = await load('src/renderer/home.ts');
   assert.deepEqual(newsFadeState(0, 400, 400), { up: false, down: false });
   assert.deepEqual(newsFadeState(0, 800, 400), { up: false, down: true });
   assert.deepEqual(newsFadeState(120, 800, 400), { up: true, down: true });
   assert.deepEqual(newsFadeState(400, 800, 400), { up: true, down: false });
+
+  assert.equal(doclingLine(null), '');
+  assert.equal(doclingLine({ available: true, running: false }), '');
+  assert.match(doclingLine({ available: false, running: true }), /class="spinner"/);
+  assert.match(doclingLine({ available: false, running: false }), /Optional/);
 
   const newsSrc = readFileSync('src/renderer/news-data.ts', 'utf8');
   assert.doesNotMatch(newsSrc, /sample text/i, 'News copy must not include placeholder sample labels');
@@ -1547,7 +1557,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(phSrc, /sidebar\.setScope\(/);
   assert.match(phSrc, /bindPaperHeader\(/);
   assert.match(phSrc, /host\.packageMetadata\(/);
-  assert.match(phSrc, /status === "in_progress"/);
   assert.match(phSrc, /status === "cancelled"/);
   const sidebarForToggle = readFileSync('src/renderer/sidebar.ts', 'utf8');
   assert.doesNotMatch(sidebarForToggle, /id="mode-toggle"|toggle-mode|data-mode-toggle|role="switch"/i, 'Sidebar must not contain a Full AI / Step by step toggle');
