@@ -17,6 +17,8 @@ export interface PaperHeaderInfo {
   revealPackageId?: string | null;
   track?: PackageTrack | null;
   provenance?: ProvenanceMode | null;
+  /** Optional extra chips placed inline with track/provenance/OA chips (kept clear of the corner ribbon). */
+  extraChipsHtml?: string;
   /** Optional right-aligned action buttons HTML (e.g. Refresh). */
   actionsHtml?: string;
 }
@@ -82,7 +84,7 @@ export function paperHeaderHtml(info: PaperHeaderInfo): string {
     : info.path
       ? `<span class="mono sm m ph-path" title="${esc(info.path)}">${esc(info.path)}</span>`
       : "";
-  const chips = [track, prov, oaHtml, licHtml].filter(Boolean).join(" ");
+  const chips = [track, info.extraChipsHtml ?? "", prov, oaHtml, licHtml].filter(Boolean).join(" ");
   const metaItems = [doiHtml, folderHtml].filter(Boolean).join(`<span class="ph-dot" aria-hidden="true">·</span>`);
 
   return `<header class="paper-first" id="paper-first">

@@ -176,8 +176,8 @@ function renderHeader() {
     path: summary?.path ?? null,
     revealPackageId: info.key,
     track: extractionView || (paper && summary) ? undefined : summary?.track,
+    extraChipsHtml: `${extraLabel}${trackLabelChip}`.trim() || undefined,
     provenance: currentProvenance?.mode ?? null,
-    actionsHtml: `${extraLabel}${trackLabelChip}`.trim() || undefined,
   };
   pkgHeaderEl.innerHTML = paperHeaderHtml(headerInfo);
   disposeHeader = bindPaperHeader(pkgHeaderEl, shell.main, shell.scroll, headerInfo);

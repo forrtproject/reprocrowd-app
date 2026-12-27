@@ -266,7 +266,7 @@ export class Sidebar {
     const searchWrap = this.el.querySelector<HTMLElement>("#pk-search-wrap")!;
 
     newBtn.hidden = one;
-    newBtn.classList.toggle("active", this.activeNew && !one);
+    newBtn.classList.toggle("is-active", this.activeNew && !one);
     backBtn.hidden = !one;
     if (one) {
       const otherNeeds = countOtherNeedsAttention(this.groups, this.scope?.groupKey ?? null);

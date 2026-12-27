@@ -43,7 +43,7 @@ async function launch() {
   win.on("console", m => m.type() === "error" && !expected.test(m.text()) && errors.push(m.text()));
   win.setDefaultTimeout(60000);
   await win.setViewportSize({ width: 1240, height: 820 });
-  await win.waitForSelector("#lib-body h2", { timeout: 90000 });
+  await win.waitForSelector("#home-news-heading", { timeout: 90000 });
   if (process.argv.includes("--bundled")) {
     const status = await win.evaluate(async () => (await window.reprocrowd.call("backendStatus", [])).ok);
     assert.equal(status.kind, "bundled");
@@ -58,14 +58,15 @@ async function go(selector) {
   await Promise.all([win.waitForEvent("load"), win.click(selector)]);
 }
 async function create(folder, checks) {
-  await win.click("#file-btn");
-  await win.fill("[name=file]", paper);
-  await win.fill("[name=folder]", folder);
-  assert.equal(await win.locator("dialog [name=check]").count(), 0); // checks are chosen on the paper's page
+  await win.click("#new");
+  await win.click('[data-nr-tab="file"]');
+  await win.fill("#nr-file-pane [name=file]", paper);
+  await win.fill("#nr-form [name=folder]", folder);
+  assert.equal(await win.locator("#nr-form [name=check]").count(), 0); // checks are chosen on the paper's page
   await win.getByText("No DOI detected", { exact: false }).waitFor();
-  await win.locator("#nf-create").scrollIntoViewIfNeeded();
+  await win.locator("#nr-create").scrollIntoViewIfNeeded();
   await shot("create");
-  await go("#nf-create");
+  await go("#nr-create");
   await win.locator("#paper-notice").filter({ hasText: "Add the checks you want" }).waitFor();
   assert.equal(await win.locator("[data-add]").count(), 3);
   for (const key of checks) {
@@ -111,19 +112,22 @@ try {
   await win.getByText("Only in the scripts", {exact: false}).click();
   await win.getByText("Unreported sensitivity model").waitFor();
   assert(!fs.existsSync(path.join(author, "verdict.json")));
-  await go("#paper-btn");
+  await go("#paper-back");
   await status("descriptive", "completed");
   await win.click("[data-add=computational]");
   await status("computational", "blocked");
   await shot("blocked-computational");
   await app.close();
   await launch();
-  assert.equal(await win.locator(".pkg-card[data-id]").count(), 1);
-  await shot("library");
-  await win.click("[data-remove]");
+  await win.waitForSelector(".pk[data-group]");
+  assert.equal(await win.locator(".pk[data-group]").count(), 1);
+  await shot("home-sidebar");
+  await win.click(".pk-more");
+  await win.click('[data-gm="remove"]');
   await win.getByRole("button", { name: "Remove", exact: true }).last().click();
-  await win.waitForSelector("[data-open]", { state: "detached" });
+  await win.waitForSelector(".pk[data-group]", { state: "detached" });
   await pick(project);
+  await win.click("#settings-btn");
   await go("#adopt-btn");
   await status("descriptive", "completed");
   await win.click("#choose-checks");
@@ -179,7 +183,7 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   const history = path.join(recreation, "attempts.json");
   const before = fs.readFileSync(history, "utf8");
   assert.equal(JSON.parse(before).attempts[0].frozen, false);
-  await go("#paper-btn");
+  await go("#paper-back");
   await go("[data-work=computational]");
   await win.waitForSelector("#auto-start");
   // Exercise an actual blocked computational run without changing the previously assessed source.
@@ -196,13 +200,13 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await win.click("[data-step='6']");
   await win.click("#rp-report");
   await win.waitForSelector("#rp-report-show");
-  await go("#paper-btn");
+  await go("#paper-back");
   await status("computational", "blocked");
   await status("descriptive", "completed");
   await shot("blocked-run");
   await go("[data-work=descriptive]");
   await win.waitForSelector("#rp-desc-show");
-  await go("#paper-btn");
+  await go("#paper-back");
   await status("descriptive", "completed");
   assert.equal(fs.readFileSync(history, "utf8"), before);
   assert(!fs.existsSync(path.join(recreation, "comparison.json")));
@@ -218,15 +222,15 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await win.click("[data-step='6']");
   await win.click("#rp-report");
   await win.waitForSelector("#rp-report-show");
-  await go("#paper-btn");
+  await go("#paper-back");
   await status("recreation", "completed");
   await status("descriptive", "stale");
   await shot("report-coverage");
   await go("[data-report=recreation]");
   await win.waitForSelector("#rp-report-show");
-  await go("#paper-btn");
+  await go("#paper-back");
   await win.waitForSelector("#choose-checks");
-  await go("#library-btn");
+  await go("#back");
   await create(path.join(packagesRoot, "Independent analysis"), ["computational", "descriptive", "recreation"]);
   await add("data", data);
   await status("descriptive", "blocked");
@@ -236,12 +240,13 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await go("[data-manage=recreation]");
   await win.waitForSelector("#route button");
   await shot("review-inputs");
-  await go("#paper-btn");
+  await go("#paper-back");
   await win.waitForSelector("#choose-checks");
-  await go("#library-btn");
+  await go("#back");
+  await win.click("#settings-btn");
   await go("#examples-btn");
   await win.waitForSelector("#route button");
-  assert.equal(await win.locator("#paper-btn").count(), 0);
+  assert.ok(await win.locator("#paper-back").isHidden());
   await shot("standalone");
   assert.deepEqual(errors, []);
   fs.rmSync(path.join(shots, "failure.png"), { force: true });

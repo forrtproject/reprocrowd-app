@@ -203,7 +203,7 @@ export class Wizard {
     this.started = true;
     this.mountNotebookSkeleton();
     await this.render();
-    this.scrollToStage(this.step, "auto");
+    if (this.step > 0) this.scrollToStage(this.step, "auto");
   }
 
   async go(step: number) {
@@ -288,7 +288,7 @@ export class Wizard {
       const sec = this.stagesRoot.querySelector<HTMLElement>(`#stage-${k}`);
       if (!sec) continue;
       const isOn = k === active;
-      sec.classList.toggle("active", isOn);
+      sec.classList.toggle("is-active", isOn);
       const st = this.states[k];
       const badgeEl = sec.querySelector<HTMLElement>(`[data-stage-state="${k}"]`);
       if (badgeEl) {

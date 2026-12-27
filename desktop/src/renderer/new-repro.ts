@@ -173,7 +173,7 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
               <button type="button" id="nr-file">Choose…</button>
             </span>
           </label>
-          <label class="nr-field">Paper DOI <span class="m">(optional; auto-detected when present)</span>
+          <label class="nr-field"><span>Paper DOI <span class="m nr-opt">(optional; auto-detected when present)</span></span>
             <span class="row">
               <input name="file-doi" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" autocomplete="off" />
               <button type="button" id="nr-file-lookup">Look up</button>
