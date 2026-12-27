@@ -357,7 +357,7 @@ export class InputsStep implements Step {
       <p class="hint">${this.w.originalCode ? "Targets (step 2) are extracted from this text and linked to their source passages." : "Targets (step 2) and analysis steps (step 3) are extracted from this text and linked to their source passages."}</p>
     </div>
     <div class="card rp-drop">
-      ${document.querySelector("#paper-btn") ? '<p class="hint">Changes here apply only to this workflow. Use <b>← Paper</b> to add study data to both workflows.</p>' : ""}
+      ${(() => { const p = document.querySelector<HTMLElement>("#paper-back, #paper-btn"); return p && !p.hidden; })() ? '<p class="hint">Changes here apply only to this workflow. Use <b>← Paper</b> to add study data to both workflows.</p>' : ""}
       <div class="card-head"><h3>Input files</h3><span class="muted">${counts}</span><span class="spacer"></span>
         <button id="rp-fetch" ${busy ? "disabled" : ""} title="Find data/code repository links in the manuscript and download them here">Fetch supplemental materials…</button>
         <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" ${busy ? "disabled" : ""} /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>

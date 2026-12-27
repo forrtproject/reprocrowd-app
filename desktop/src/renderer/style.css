@@ -1376,3 +1376,50 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
   .check-row .actions { justify-content: flex-start; }
 }
 
+/* Override legacy horizontal #route header rules when rendered inside the vertical paper-scoped sidebar */
+#side.paper #route {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  overflow-x: visible;
+  gap: 0;
+  flex: 1 0 auto;
+}
+
+/* Continuous single-canvas workflow notebook */
+.nb-status { margin: -4px 0 0; color: var(--muted); }
+.nb-status.error { color: var(--warn); }
+.nb-stages { display: flex; flex-direction: column; gap: 10px; }
+.nb-stage { display: flex; flex-direction: column; gap: 8px; scroll-margin-top: 64px; }
+.nb-sep { margin-top: 10px; }
+.nb-sep-title { flex: none; }
+.nb-sep-state { flex: none; order: 2; }
+.nb-sep::after { order: 1; }
+.nb-sep-state .tag { text-transform: none; letter-spacing: 0; }
+.nb-receipt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--surface-2, var(--panel));
+  border: 1px solid var(--line-quiet);
+}
+.nb-receipt-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nb-stage-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 12px;
+}
+.rc-shell #rp-body {
+  flex: none;
+  min-height: auto;
+  overflow: visible;
+  padding: 4px 0 12px;
+  background: transparent;
+}
+.nb-stage:not(.active) .nb-sep-title { opacity: .82; }
+.nb-stage.active .nb-sep-title { color: var(--ink); }
+

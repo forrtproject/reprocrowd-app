@@ -1491,3 +1491,36 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.doesNotMatch(sidebarForToggle, /id="mode-toggle"|toggle-mode|data-mode-toggle|role="switch"/i, 'Sidebar must not contain a Full AI / Step by step toggle');
   console.log('Paper-first header and dossier shell contracts passed.');
 }
+{
+  const { readFileSync } = await import('node:fs');
+  const { stageReceiptText, toSidebarStageState } = await load('src/renderer/repro/wizard.ts');
+  assert.equal(toSidebarStageState('done'), 'done');
+  assert.equal(toSidebarStageState('running'), 'running');
+  assert.equal(toSidebarStageState('failed'), 'bad');
+  assert.equal(toSidebarStageState('stopped'), 'need');
+  assert.equal(toSidebarStageState('todo'), 'todo');
+
+  const baseFacts = { originalCode: false, extractionOnly: false, inputCount: 3, targets: 12, actions: 4, hasReport: true, hasScript: true, runStatus: 'succeeded', codegenStatus: 'succeeded' };
+  assert.equal(stageReceiptText(0, 'done', baseFacts), '3 input files');
+  assert.equal(stageReceiptText(1, 'done', baseFacts), '12 targets');
+  assert.equal(stageReceiptText(2, 'done', baseFacts), '4 analysis steps');
+  assert.equal(stageReceiptText(5, 'running', baseFacts), 'Running…');
+  assert.equal(stageReceiptText(6, 'done', baseFacts), 'Report generated');
+  assert.equal(stageReceiptText(1, 'done', { ...baseFacts, extractionOnly: true, targets: 1 }), '1 target extracted');
+
+  const pkgSrc = readFileSync('src/renderer/package.ts', 'utf8');
+  assert.match(pkgSrc, /mountShell\(/);
+  assert.match(pkgSrc, /paperHeaderHtml\(/);
+  assert.match(pkgSrc, /bindPaperHeader\(/);
+  assert.doesNotMatch(pkgSrc, /rp-foot|rp-back|rp-next/, 'Legacy Back/Next footer bar must be removed');
+
+  const wizSrc = readFileSync('src/renderer/repro/wizard.ts', 'utf8');
+  assert.match(wizSrc, /confirmPureAiEdit\(/);
+  assert.match(wizSrc, /confirmVoidPureAi\(/);
+  assert.match(wizSrc, /id="stage-\$\{k\}"/);
+  assert.doesNotMatch(wizSrc, /rp-foot|rp-back|rp-next/);
+
+  const inputsSrc = readFileSync('src/renderer/repro/inputs.ts', 'utf8');
+  assert.match(inputsSrc, /#paper-back, #paper-btn/);
+  console.log('Single-canvas workflow notebook contracts passed.');
+}
