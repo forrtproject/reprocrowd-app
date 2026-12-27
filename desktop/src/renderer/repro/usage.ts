@@ -1,9 +1,16 @@
 import { pkg } from "../api";
 import { reportProblem } from "../errors";
-import { plural } from "../util";
+import { esc, modelLabel, plural } from "../util";
 
 interface UsageReport {
-  calls: unknown[];
+  calls: {
+    id: string;
+    stage: string;
+    model: string;
+    model_used?: string | null;
+    status: string;
+    usage: { total_tokens: number } | null;
+  }[];
   unmeasured: number;
   totals: { input_tokens: number; output_tokens: number; total_tokens: number } | null;
 }
@@ -17,10 +24,21 @@ export function usageText({ calls, unmeasured, totals }: UsageReport): string {
   return `${counts} across ${plural(calls.length - unmeasured, "measured call")} in this package.${missing}`;
 }
 
+function callList(title: string, calls: UsageReport["calls"]): string {
+  if (!calls.length) return "";
+  const items = calls.map((call) => {
+    const model = call.status === "unreadable" ? "Unreadable record" : modelLabel(call.model, call.model_used);
+    const count = call.usage ? ` · ${call.usage.total_tokens.toLocaleString()} tokens` : "";
+    return `<li>${esc(call.stage)} · ${esc(model)}${count} · <code>${esc(call.id)}</code></li>`;
+  });
+  return `<details><summary>${title}</summary><ul>${items.join("")}</ul></details>`;
+}
+
 /** The backend reads each log to measure usage. Only request it when the user asks. */
 export function bindUsage(panel: HTMLDetailsElement) {
   const output = panel.querySelector<HTMLElement>('[role="status"]')!;
   const refresh = panel.querySelector("button")!;
+  const lists = panel.querySelector<HTMLElement>(".usage-calls")!;
   let request = 0;
   async function load() {
     const current = ++request;
@@ -29,10 +47,14 @@ export function bindUsage(panel: HTMLDetailsElement) {
       return;
     }
     refresh.setAttribute("aria-busy", "true");
+    lists.replaceChildren();
     output.innerHTML = '<span class="spinner" aria-hidden="true"></span> Reading model usage…';
     try {
       const report = await pkg.get<UsageReport>("/usage");
-      if (current === request) output.textContent = usageText(report);
+      if (current !== request) return;
+      output.textContent = usageText(report);
+      lists.innerHTML = callList("Calls without token counts", report.calls.filter((c) => !c.usage))
+        + callList("Measured calls", report.calls.filter((c) => c.usage));
     } catch (error) {
       if (current !== request) return;
       output.textContent = "Couldn’t read model usage. Try refreshing.";

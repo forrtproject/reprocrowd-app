@@ -32,7 +32,7 @@ export function automationStep(stage: AutomationStage, original: boolean): numbe
   const steps: Record<AutomationStage, number | undefined> = {
     prerequisites: 0, passages: 1, targets: 1, same_results: 1, main_claims: 1, snapshot: 1, review: 1,
     actions: 2, script: 3, setup: 3, mappings: 4, codegen: 4, correction: 4, revision: 4,
-    dependencies: original ? 3 : 5, consent: 0, run: 5, figures: 5, report: 6, done: undefined,
+    dependencies: original ? 3 : 5, consent: 0, run: 5, figures: 6, report: 6, done: undefined,
   };
   return steps[stage];
 }

@@ -928,6 +928,8 @@ assert.deepEqual({ ...parse(replaceProfile(inline, 'llm', 'other', profile)).llm
   assert.equal(automationStep('dependencies', true), 3);
   assert.equal(automationStep('dependencies', false), 5);
   assert.equal(automationStep('main_claims', false), 1);
+  assert.equal(automationStep('figures', false), 6);
+  assert.equal(automationStep('figures', true), 6);
   assert.equal(automationStep('done', false), undefined);
 }
 

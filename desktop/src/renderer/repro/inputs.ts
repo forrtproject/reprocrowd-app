@@ -379,9 +379,10 @@ export class InputsStep implements Step {
       if (locked || this.auto.active) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       await this.w.busy("upload", files.length > 1 ? "Adding files" : "Adding a file", async (progress) => {
+        if (files.length > 1) progress(0, files.length);
         for (const [index, file] of files.entries()) {
-          if (files.length > 1) progress(index, files.length);
           await pkg.upload("inputs", file);
+          if (files.length > 1) progress(index + 1, files.length);
         }
       });
     };

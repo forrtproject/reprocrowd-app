@@ -273,6 +273,7 @@ export class Wizard {
     this.stagesRoot.innerHTML = `<details class="model-usage sm">
       <summary>Model usage</summary>
       <div class="actions"><span role="status"></span><button type="button" class="ghost small-btn">Refresh</button></div>
+      <div class="usage-calls"></div>
     </details>` + this.steps
       .map(
         (s, k) => `<section class="nb-stage" id="stage-${k}" data-step="${k}">

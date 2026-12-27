@@ -1398,6 +1398,7 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 .nb-stages { display: flex; flex-direction: column; gap: 10px; }
 .nb-stage { display: flex; flex-direction: column; gap: 8px; scroll-margin-top: 64px; }
 /* Keep counts beside the work they describe, including on a collapsed stage. */
+.usage-calls { overflow-wrap: anywhere; }
 .model-usage summary { width: fit-content; color: var(--accent); cursor: pointer; }
 .model-usage summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .model-usage .actions, .stage-progress { font-variant-numeric: tabular-nums; }
