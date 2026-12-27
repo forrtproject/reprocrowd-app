@@ -182,12 +182,13 @@ export function groupStatus(members: LibraryEntry[]): GroupStatus {
   // also supersedes an older report until this track has a fresh result.
   let done = false;
   let started = false;
-  for (const { activity: a, track, paper_path, resources } of members) {
+  for (const { activity: a, track, resources } of members) {
     if (!a) continue;
     const job = a.last_job ?? a.last_run;
     if (job && a.report_at && time(job.at) > time(a.report_at)) return "Incomplete";
     if (unfinishedVerdict(a)) return "Incomplete";
-    if (a.report_at || a.deposit?.status === "published" || (a.automation_status === "completed" && !(paper_path && track === null))) {
+    if (a.runs_unreadable) return "Incomplete"; // the unreadable record may be a newer run, with any outcome
+    if (a.report_at || a.deposit?.status === "published" || (a.automation_status === "completed" && track !== null)) {
       done = true;
     } else if (job || a.compared || a.verdict) {
       return "Incomplete";

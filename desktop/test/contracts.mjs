@@ -1472,6 +1472,14 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(status({ has_target_history: true }), "Incomplete");
   assert.equal(status({ has_target_history: true }, report), "Done");
   assert.equal(status({ automation_status: "completed" }), "Done");
+  for (const paper_path of [undefined, "/p"]) { // a finished extraction, on its own or in a paper, is only the first stage
+    const [extraction] = buildPaperGroups([{ id: "ext", path: "/p/ext", paper_path, track: null, missing: false, activity: { ...base, automation_status: "completed" } }]);
+    assert.equal(extraction.status, "Incomplete");
+  }
+  for (const known of [{}, report, { automation_status: "completed" }, { deposit: { status: "published" } }])
+    assert.equal(status({ ...known, runs_unreadable: true }), "Incomplete");
+  assert.equal(status({ runs_unreadable: true, last_job: job("running") }), "Running");
+  assert.equal(status({ runs_unreadable: true, last_run: job("failed") }), "Failed");
   assert.equal(status({ deposit: { status: "published" } }), "Done");
   assert.equal(groups[0].provenance, 'pure_ai');
   console.log('Pure AI guard and sidebar pure contracts passed.');
