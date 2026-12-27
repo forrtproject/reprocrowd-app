@@ -1055,9 +1055,83 @@ export interface AutomationRequest extends AutomationOptions {
   allow_execution?: boolean;
 }
 
+export interface ExtractionStatus {
+  package_id: string;
+  path: string;
+  status: "not_started" | "running" | "completed" | "failed" | "paused" | "cancelled" | "interrupted";
+  stage?: string | null;
+  detail: string;
+  target_count: number;
+  bundle_count: number;
+  same_result_groups: number;
+  main_claims_count: number;
+  latest_snapshot?: number | null;
+  latest_snapshot_sha256?: string | null;
+  has_unsnapshotted_changes: boolean;
+}
+export interface ExtractionSnapshotSummary {
+  number: number;
+  taken_at: string;
+  sha256: string;
+  source_package: string;
+  has_person_edits: boolean;
+  target_count: number;
+  bundle_count: number;
+  document_hashes: Record<string, string>;
+  has_same_results: boolean;
+  has_main_claims: boolean;
+}
+export interface ExtractionSnapshotRef {
+  schema_version: "1.0";
+  source_package: string;
+  snapshot_number: number;
+  snapshot_sha256: string;
+  taken_at: string;
+  applied_at: string;
+  document_hashes: Record<string, string>;
+  has_person_edits: boolean;
+}
+export interface UpstreamSnapshotStatus {
+  applied: ExtractionSnapshotRef | null;
+  paper_extraction_package: string | null;
+  latest_snapshot: ExtractionSnapshotSummary | null;
+  newer_available: boolean;
+}
+export interface ExtractionArchiveInfo {
+  path: string;
+  bytes: number;
+  sha256: string;
+  manifest_sha256: string;
+  created_at: string;
+  files: number;
+  target_count: number;
+  target_set_sha256: string;
+  has_analysis_plan: boolean;
+  plan_step_count: number;
+  paper_access: "open" | "closed";
+  pdf_status: "annotated" | "no_licensed_pdf" | "pdf_unavailable";
+  annotated_passages: number;
+}
+export interface SourceText { extraction: string; sha256: string; cited: boolean }
+export interface ExtractionCallSummary { run: string; call: string; recipe: string | null; model: string; shown?: Record<string, unknown> | null }
+export interface PaperExtraction {
+  sha256: string;
+  texts: SourceText[];
+  targets: Target[];
+  bundles: TargetBundle[];
+  origins: unknown[];
+  calls: ExtractionCallSummary[];
+  same_results: SameResults;
+  main_claims: MainClaims;
+}
+export interface ExtractionRun { result: PaperExtraction; warnings: string[] }
+
 export type Check = "computational" | "descriptive" | "recreation";
 export interface NewPaper { folder: string; path?: string; doi?: string; startsOver?: string }
 export interface Paper {
+  fresh_tracks?: PackageTrack[];
+  extraction_folder?: string | null;
+  extraction?: ExtractionStatus | null;
   title?: string | null;
   folders: Partial<Record<PackageTrack, string>>;
   scripts: number;

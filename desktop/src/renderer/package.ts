@@ -7,7 +7,7 @@ import { startOver } from "./library";
 import { llmButton } from "./llm";
 import { withProgress } from "./progress";
 import { reportPreview } from "./repro/report";
-import { Wizard } from "./repro/wizard";
+import { isExtractionView, Wizard } from "./repro/wizard";
 import { reportProblem, summarise } from "./errors";
 import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
 import { loadUiState, UiState } from "./state";
@@ -269,8 +269,13 @@ export async function start(id: string) {
     body.innerHTML = `<div class="opening"><div class="opening-progress" hidden></div></div>`;
     summary = await withProgress($(".opening-progress", body), host.connect());
     const track = $("#package-track");
-    const assessment = summary.track === "original_code" && params.get("check") === "descriptive";
-    track.innerHTML = paper ? `<span class="badge track-badge${summary.track === "original_code" ? " original-track" : ""}">${assessment ? "Descriptive" : summary.track === "original_code" ? "Computational" : "Recreation"}</span>` : trackBadge(summary.track);
+    const extractionView = isExtractionView(summary.track, params);
+    const assessment = !extractionView && summary.track === "original_code" && params.get("check") === "descriptive";
+    track.innerHTML = extractionView
+      ? `<span class="badge track-badge">Extraction</span>`
+      : paper
+        ? `<span class="badge track-badge${summary.track === "original_code" ? " original-track" : ""}">${assessment ? "Descriptive" : summary.track === "original_code" ? "Computational" : "Recreation"}</span>`
+        : trackBadge(summary.track);
     track.hidden = false;
     if (summary.version && summary.version.access !== "writable") {
       restoring = false;
@@ -290,14 +295,19 @@ export async function start(id: string) {
       $("#paper-title")?.after(b);
     }
     restoring = false;
-    if (params.get("report")) state.step = 6;
-    if (params.get("inputs")) state.step = 0;
+    if (extractionView) {
+      if (params.get("inputs")) state.step = 0;
+      else state.step = Math.min(state.step, 1);
+    } else {
+      if (params.get("report")) state.step = 6;
+      if (params.get("inputs")) state.step = 0;
+    }
     if (params.has("report") || params.has("inputs")) {
       params.delete("inputs");
       params.delete("report");
       history.replaceState(null, "", "#" + params.toString());
     }
-    await wizard.start(assessment);
+    await wizard.start(assessment, extractionView);
   } catch (e) {
     restoring = false;
     offline(e);

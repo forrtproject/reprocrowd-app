@@ -68,6 +68,18 @@ function dayStart(day: string, end = false): number {
   return new Date(y, m - 1, d + (end ? 1 : 0)).getTime();
 }
 
+export const libraryGroupKey = (p: LibraryEntry) => p.paper_path || p.id;
+
+/** Group linked packages (including a v2 paper's trackless extraction/) under one entry per paper. */
+export function groupLibraryEntries(all: LibraryEntry[]): Map<string, LibraryEntry[]> {
+  const groups = new Map<string, LibraryEntry[]>();
+  for (const p of all) {
+    const key = libraryGroupKey(p);
+    groups.set(key, [...(groups.get(key) ?? []), p]);
+  }
+  return groups;
+}
+
 export function filterLib(list: LibraryEntry[], f: LibFilter): LibraryEntry[] {
   const q = f.query.trim().toLowerCase();
   const lo = f.from ? dayStart(f.from) : -Infinity, hi = f.to ? dayStart(f.to, true) : Infinity;

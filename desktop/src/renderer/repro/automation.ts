@@ -104,7 +104,9 @@ export class AutomationPanel {
   private restoring = false;
   private restoreNotice = "";
 
-  constructor(private w: Wizard) {}
+  constructor(private w: Wizard) {
+    if (w.extractionOnly) this.mode = "extraction";
+  }
 
   get running() {
     return this.state?.status === "running";
@@ -125,7 +127,7 @@ export class AutomationPanel {
     if (!this.recipes.some((r) => r.task === "actions" && r.name === this.actionsRecipe)) this.actionsRecipe = "";
     this.state = await pkg.get<AutomationState | null>("/automation");
     await this.loadProvenance();
-    if (this.w.originalCode) return;
+    if (this.w.originalCode || this.w.extractionOnly) return;
     [this.templates, this.scriptTemplate] = await Promise.all([
       host.service<TemplateView[]>("/v1/templates"),
       pkg.get<ScriptState>("/script").then((s) => s.template),
@@ -200,7 +202,7 @@ export class AutomationPanel {
     await this.loadProvenance().catch((e) => showError("Loading workflow provenance", e));
     void this.w.refreshStates(); // the route follows the workflow's stages and jobs
     if (!state || state.status === "running") return this.w.draw();
-    const place = state.status === "completed" ? "report" : state.problem?.place;
+    const place = state.status === "completed" ? (state.mode === "extraction" ? "targets" : "report") : state.problem?.place;
     const step = state.status === "completed" || (state.status === "paused" && state.problem?.code !== "execution_consent_required")
       ? STEP[place ?? "inputs"] : undefined;
     this.w.setStatus(state.status === "completed" ? "Automated workflow: the report is ready" : `Automated workflow ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step ? " Resume it in step 1 (Inputs) when you're done." : ""}`,
@@ -214,19 +216,25 @@ export class AutomationPanel {
     const problem = this.state?.problem?.code;
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
+    const extractionOnly = !!this.w.extractionOnly;
     return {
       action, ...(action === "start" ? {
-        mode: this.mode, template: (!this.scriptTemplate && this.template) || undefined, targets_recipe: this.targetsRecipe || null,
-        ...(!this.w.originalCode && this.actionsRecipe ? { actions_recipe: this.actionsRecipe } : {}),
-        select_passages: this.selectPassages, link_same_results: this.linkSameResults, find_step_settings: this.findStepSettings,
-        find_main_claims: this.findMainClaims, compare_figures: this.compareFigures,
-      } : {}), allow_execution: allow,
-      ...(action === "start" && !this.w.originalCode ? { max_revisions: this.maxRevisions } : {}),
+        mode: extractionOnly ? "extraction" : this.mode,
+        ...(!extractionOnly ? { template: (!this.scriptTemplate && this.template) || undefined } : {}),
+        targets_recipe: this.targetsRecipe || null,
+        ...(!this.w.originalCode && !extractionOnly && this.actionsRecipe ? { actions_recipe: this.actionsRecipe } : {}),
+        select_passages: this.selectPassages,
+        link_same_results: this.linkSameResults,
+        ...(!extractionOnly ? { find_step_settings: this.findStepSettings } : {}),
+        find_main_claims: this.findMainClaims,
+        ...(!extractionOnly ? { compare_figures: this.compareFigures } : {}),
+      } : {}), allow_execution: extractionOnly ? false : allow,
+      ...(action === "start" && !this.w.originalCode && !extractionOnly ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
         llm_profile: st.llmProfile || null, llm_model: st.llmModel ? cliModel(st.llmModel) : null,
       } : {}),
-      ...(replaceProfiles ? {
+      ...(replaceProfiles && !extractionOnly ? {
         agent_profile: st.agentProfile || null, agent_model: st.agentModel ? cliModel(st.agentModel) : null,
       } : {}),
     };
@@ -258,7 +266,7 @@ export class AutomationPanel {
 
   private async submit(action: AutomationRequest["action"]) {
     const atRun = action === "resume" && this.state?.problem?.code === "execution_consent_required";
-    const needsAsk = action === "start" ? this.mode === "full" : this.state?.mode !== "extraction";
+    const needsAsk = !this.w.extractionOnly && (action === "start" ? this.mode === "full" : this.state?.mode !== "extraction");
     const allow = needsAsk ? await this.consent(atRun, action) : false;
     if (allow === null) return;
     this.pending = action;
@@ -300,8 +308,9 @@ export class AutomationPanel {
   html(inputsBusy = false): string {
     const s = this.state;
     const original = this.w.originalCode;
+    const extractionOnly = !!this.w.extractionOnly;
     const [label, cls] = s ? STATUS[s.status] : ["", ""];
-    const head = `<div class="card-head"><h3>Automated workflow</h3>${s ? `<span class="badge ${cls}">${esc(label)}</span>` : ""}</div>`;
+    const head = `<div class="card-head"><h3>${extractionOnly ? "Automated extraction" : "Automated workflow"}</h3>${s ? `<span class="badge ${cls}">${esc(label)}</span>` : ""}</div>`;
     const provBlock = provenanceHtml(this.provenance, this.provenanceDiff, {
       open: this.provenanceOpen, busy: this.restoring, notice: this.restoreNotice, disabled: this.busy || this.running,
     });
@@ -311,7 +320,7 @@ export class AutomationPanel {
       // the installation shows in the Run step, or for the authors' code in the Original code step
       const where = s.stage === "codegen" || s.stage === "correction" || s.stage === "revision" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
       return `<div class="card auto-card" id="auto-card">${head}${provBlock}
-        <p role="status">⏳ ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
+        <p role="status"><span class="spinner" aria-hidden="true"></span> ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
         <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
       </div>`;
     }
@@ -338,7 +347,8 @@ export class AutomationPanel {
     const o = s?.outcome;
     const done = s?.mode === "extraction" && o
       ? `<p class="ok" role="status">Saved extraction snapshot #${esc(o.extraction_snapshot)} with ${esc(o.target_count)} targets.</p>
-         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}`
+         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
+         <div class="auto-actions"><button id="auto-extraction-step" class="primary">Open extraction</button></div>`
       : s && o ? `<p class="ok" role="status">✓ Local report written${o.headline ? ` · ${esc(o.headline)}` : o.reproduced ? ` · ${esc(o.reproduced)} reproduced` : ""}${o.run_status && o.run_status !== "succeeded" ? ` · the run ${esc(o.run_status)}` : ""}.</p>
       ${o.figures_pending.length ? `<p class="hint">Figures awaiting your visual check (step 6): ${o.figures_pending.map(esc).join(", ")}</p>` : ""}
       ${o.unmapped?.length ? `<p class="warn-inline small">No extraction mapping (step 5): ${o.unmapped.map(esc).join(", ")}</p>` : ""}
@@ -349,6 +359,24 @@ export class AutomationPanel {
       <div class="auto-actions"><button id="auto-report" class="primary">Open the report</button></div>` : "";
     const radio = (m: AutomationMode, title: string, hint: string) =>
       `<label><input type="radio" name="auto-mode" value="${m}" ${this.mode === m ? "checked" : ""} ${off} /> <b>${title}</b></label><p class="hint">${hint}</p>`;
+    if (extractionOnly) {
+      return `<div class="card auto-card" id="auto-card">${head}${provBlock}${done}
+        <fieldset class="track-choices auto-modes"><legend class="small">${s ? "Run extraction again" : "Extract targets, links and claims from the paper"}</legend>
+          ${recipePicker(this.recipes, "targets", this.targetsRecipe, true, off)}
+          <label class="inline"><input id="auto-passages" type="checkbox" ${this.selectPassages ? "checked" : ""} ${off} aria-describedby="auto-passages-help" /> Select passages first</label>
+          <p id="auto-passages-help" class="hint">For a long paper, one extra model call picks what target extraction needs to read.</p>
+          <details id="auto-searches" ${this.searchesOpen ? "open" : ""}>
+            <summary>Optional searches</summary>
+            <label class="inline"><input id="auto-same-results" type="checkbox" ${this.linkSameResults ? "checked" : ""} ${off} aria-describedby="auto-same-results-help" /> Link numbers that report the same result</label>
+            <p id="auto-same-results-help" class="hint">Links repeated values across text and tables without affecting numeric comparison.</p>
+            <label class="inline"><input id="auto-main-claims" type="checkbox" ${this.findMainClaims ? "checked" : ""} ${off} aria-describedby="auto-main-claims-help" /> Find the main claims</label>
+            <p id="auto-main-claims-help" class="hint">Links the paper's main claims to supporting targets.</p>
+          </details>
+        </fieldset>
+        <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : "Run extraction"}</button></div>
+        <p class="hint">Runs no study code and needs no data files. Saves an immutable snapshot when finished.</p>
+      </div>`;
+    }
     return `<div class="card auto-card" id="auto-card">${head}${provBlock}${done}
       <fieldset class="track-choices auto-modes"><legend class="small">${s ? "Run it again" : "Let ReproCrowd do the steps for you, up to the local report"}</legend>
         ${radio("full", "Full run", original
@@ -414,6 +442,7 @@ export class AutomationPanel {
     body.querySelector<HTMLButtonElement>("#auto-go")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLButtonElement).dataset.step)));
     body.querySelector<HTMLElement>("#auto-show")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLElement).dataset.step)));
     body.querySelector("#auto-report")?.addEventListener("click", () => this.w.go(6));
+    body.querySelector("#auto-extraction-step")?.addEventListener("click", () => this.w.go(1));
     const provDetails = body.querySelector<HTMLDetailsElement>("#auto-provenance");
     provDetails?.addEventListener("toggle", () => (this.provenanceOpen = provDetails.open));
     body.querySelector("#auto-restore-baseline")?.addEventListener("click", () => {
