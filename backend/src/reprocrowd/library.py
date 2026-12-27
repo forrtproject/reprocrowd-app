@@ -619,6 +619,13 @@ class PackageHandle:
         return extraction_stage.snapshot_ref(self._pkg)
 
     @_reads
+    def evaluate_extraction(self, reference_path: PathLike, *, snapshot: int | None = None):
+        """Score the live extraction or an immutable snapshot deterministically against an external reference JSON."""
+        from . import extraction_eval
+
+        return extraction_eval.evaluate_package(self._pkg, os.fspath(reference_path), snapshot=snapshot)
+
+    @_reads
     def upstream_extraction(self) -> papers.UpstreamSnapshotStatus:
         return papers.extraction_update_status(self._pkg)
 

@@ -36,7 +36,7 @@ from ..schemas.exports import ResultsSchema
 from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtraction
 from ..schemas.paper_index import PaperIndex
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import attempts, attestations, automation, evidence, extraction_archive, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
+from .. import attempts, attestations, automation, evidence, extraction_archive, extraction_eval, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_export, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
@@ -179,7 +179,7 @@ KEEPS_PURE_AI = {
     ("PUT", "/archive"), ("POST", "/submissions"), ("POST", "/deposits"), ("POST", "/deposits/{dep}:refresh"),
     ("POST", "/deposits/{dep}:publish"), ("POST", "/deposits/{dep}:discard"), ("POST", "/pilots"),
     ("POST", "/extraction/snapshots"), ("POST", "/extraction/snapshots:apply"),
-    ("POST", "/extraction"), ("POST", "/extraction:cancel"),
+    ("POST", "/extraction"), ("POST", "/extraction:cancel"), ("POST", "/extraction:evaluate"),
     ("PUT", "/extraction-archive"), ("POST", "/extraction-deposits:preview"), ("POST", "/extraction-deposits"),
 }
 
@@ -1051,6 +1051,15 @@ def upstream_extraction(pkg: Pkg):
 def snapshot_ref(pkg: Pkg):
     """Which snapshot was last applied, if any."""
     return extraction_stage.snapshot_ref(pkg)
+
+
+@api.post("/packages/{pkg}/extraction:evaluate", tags=["targets"], response_model=extraction_eval.ExtractionEvaluation,
+          summary="Evaluate an extraction stage against an external reference JSON",
+          responses=errors("reference_invalid", "path_not_allowed", "invalid_number", "not_found",
+                           "package_invalid", "package_version_unsupported", "package_version_newer"))
+def evaluate_extraction(pkg: Pkg, body: M.EvaluateExtractionRequest):
+    """Score the live extraction or an immutable snapshot deterministically against an external reference."""
+    return extraction_eval.evaluate_package(pkg, body.reference_path, snapshot=body.snapshot)
 
 
 @api.get("/packages/{pkg}/extraction", tags=["targets"], response_model=extraction_stage.PaperExtraction, summary="Everything extracted from the paper",

@@ -1046,6 +1046,11 @@ class ExtractionCancelled(BaseModel):
     cancelled: bool = Field(description="false: no extraction was running here")
 
 
+class EvaluateExtractionRequest(Req):
+    reference_path: str = Field(min_length=1, description="path to an external extraction reference JSON (inside allowed_roots, not a symlink)")
+    snapshot: int | None = Field(default=None, description="snapshot number to score; null evaluates the live extraction")
+
+
 # ---------- main claims ----------
 
 

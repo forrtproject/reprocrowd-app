@@ -29,6 +29,7 @@ from .common import LlmCallRecord
 from .curation import ActionFlatLlmOutput, ActionLlmOutput, ActionsFile, PassageSelectionLlmOutput, TargetLlmOutput, TargetNestedCompactLlmOutput, TargetNestedLlmOutput, TargetsFile
 from .document import Document, DocumentDraft
 from .exports import AnalysisPlan, ExcludedFiles, InputsList, LicenseMap, ReproducedOutput, ResultsSchema
+from .extraction_eval import ExtractionEvaluation, ExtractionReference
 from .extraction_package import ExtractionPackageMeta, UpstreamExtraction
 from .comparison import Comparison
 from .evidence import ExecutionEvidence
@@ -115,6 +116,8 @@ SCHEMAS: dict[str, Schema] = {
     "original-code-mapping-llm-output": Schema(OriginalCodeMappingLlmOutput, "output of a batched Computational target-mapping prompt", "prompt", "2"),
     "extraction-snapshot": Schema(ExtractionSnapshot, "snapshots/<number>.json (local only)", "state"),
     "extraction-snapshot-ref": Schema(ExtractionSnapshotRef, "extraction_snapshot.json (local only)", "state"),
+    "extraction-reference": Schema(ExtractionReference, "external reference JSON passed by path for extraction evaluation", "state"),
+    "extraction-evaluation": Schema(ExtractionEvaluation, "deterministic evaluation of an extraction stage against a reference", "state"),
     "same-results": Schema(SameResultsFile, "same_results.json (local only, never archived: which printed numbers report the same result)"),
     "same-results-llm-output": Schema(SameResultsLlmOutput, "output of the prompt that finds numbers reporting the same result", "prompt", "1"),
     "main-claims": Schema(MainClaimsFile, "main_claims.json (local only, never archived: the paper's main claims and the estimates behind them)"),

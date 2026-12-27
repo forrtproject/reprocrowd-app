@@ -85,6 +85,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "extraction_replaced": (409, "A cited extraction was replaced after the targets or the plan were frozen"),
     "invalid_number": (422, "Snapshot numbers start at 1"),
     "snapshot_exists": (409, "An extraction snapshot with this number already exists"),
+    "reference_invalid": (422, "The extraction reference file is missing, unsafe, or invalid"),
     "llm_output_invalid": (422, "The LLM call succeeded but its output is not valid (see stage and errors)"),
     # inputs
     "invalid_archive": (422, "The zip archive is corrupt or unsafe"),
