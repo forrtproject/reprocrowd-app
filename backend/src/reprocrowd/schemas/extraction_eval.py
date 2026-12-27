@@ -3,22 +3,55 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictFloat, StrictInt, model_validator
 
 from .common import Model
 from .curation import TargetType
 
 _HASH = r"^sha256:[0-9a-f]{64}$"
 _NonNegInt = Annotated[int, Field(ge=0)]
+_FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
+_RefExpected = _FiniteFloat | StrictInt | str | list[list[str]] | None
+
+_REF_TARGET_SCHEMA_EXTRA = {
+    "allOf": [
+        {
+            "if": {"properties": {"type": {"const": "number"}}},
+            "then": {"properties": {"expected": {"anyOf": [{"type": "number"}, {"type": "string", "pattern": r"\S"}]}}, "required": ["expected"]},
+        },
+        {
+            "if": {"properties": {"type": {"const": "categorical"}}},
+            "then": {"properties": {"expected": {"type": "string", "pattern": r"\S"}}, "required": ["expected"]},
+        },
+        {
+            "if": {"properties": {"type": {"const": "table"}, "cell": {"type": "array"}}},
+            "then": {"properties": {"expected": {"anyOf": [{"type": "number"}, {"type": "string", "pattern": r"\S"}]}}, "required": ["expected"]},
+        },
+        {
+            "if": {"properties": {"type": {"const": "table"}, "cell": {"type": "null"}}},
+            "then": {
+                "properties": {"expected": {"type": "array", "minItems": 1, "items": {"type": "array", "items": {"type": "string"}}}},
+                "required": ["expected"],
+            },
+        },
+        {
+            "if": {"properties": {"type": {"const": "figure"}}},
+            "then": {"properties": {"expected": {"type": "null"}}},
+        },
+    ]
+}
 
 
 class ReferenceTarget(Model):
     """One expected result in an external extraction reference (matched by place and value, never by id)."""
 
+    model_config = {"extra": "forbid", "json_schema_extra": _REF_TARGET_SCHEMA_EXTRA}
+
     id: str | None = None
     type: TargetType = "number"
-    expected: str | int | float | list[list[str]] | None = None
+    expected: _RefExpected = None
     unit: str | None = None
+    extraction: str | None = Field(default=None, description="extraction name to scope refs in multi-document packages")
     refs: list[str] = Field(default_factory=list, description="passage IDs where this result is reported")
     table_label: str | None = Field(default=None, description="table label when referring to a table or table cell")
     cell: tuple[_NonNegInt, _NonNegInt] | None = Field(default=None, description="(row, col) 0-based cell indices within the table")
@@ -40,6 +73,9 @@ class ReferenceTarget(Model):
                     raise ValueError("table-cell reference targets require a scalar expected value")
             elif not isinstance(exp, list) or not exp or not any(row for row in exp):
                 raise ValueError("table reference targets without cell require a non-empty 2D expected matrix")
+        elif self.type == "figure":
+            if exp is not None:
+                raise ValueError("figure reference targets must not specify an expected value")
         return self
 
 

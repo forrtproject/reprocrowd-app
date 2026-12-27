@@ -94,12 +94,18 @@ def _table_labels(docs: dict[str, Document]) -> dict[tuple[str, str], str]:
 
 
 def _place_overlap(pred: Target, ref: ReferenceTarget, table_labels: dict[tuple[str, str], str], *, single_doc_labels: dict[str, str] | None = None) -> bool:
-    pred_refs = {r.id for r in pred.refs}
-    if ref.refs and (pred_refs & set(ref.refs)):
-        return True
+    if ref.refs:
+        want_refs = set(ref.refs)
+        if ref.extraction is not None:
+            if any(r.extraction == ref.extraction and r.id in want_refs for r in pred.refs):
+                return True
+        elif any(r.id in want_refs for r in pred.refs):
+            return True
     if ref.table_label is not None:
         want = _norm_text(ref.table_label)
         for r in pred.refs:
+            if ref.extraction is not None and r.extraction != ref.extraction:
+                continue
             label = table_labels.get((r.extraction, r.id))
             if label is None and single_doc_labels is not None:
                 label = single_doc_labels.get(r.id)
@@ -322,13 +328,15 @@ def _llm_call_files(pkg: Package) -> list[Path]:
     return out
 
 
-def _extract_cost(pkg: Package) -> ExtractionCost:
+def _extract_cost(pkg: Package, call_ids: set[str] | None = None) -> ExtractionCost:
     call_files = _llm_call_files(pkg)
     calls = 0
     input_tokens = 0
     output_tokens = 0
     duration_ms = 0
     for call_json in call_files:
+        if call_ids is not None and call_json.parent.name not in call_ids:
+            continue
         try:
             data = json.loads(call_json.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -341,8 +349,8 @@ def _extract_cost(pkg: Package) -> ExtractionCost:
     return ExtractionCost(calls=calls, input_tokens=input_tokens, output_tokens=output_tokens, duration_s=round(duration_ms / 1000.0, 3))
 
 
-def _load_usage_cost(pkg: Package) -> ExtractionCost:
-    call_files = _llm_call_files(pkg)
+def _load_usage_cost(pkg: Package, call_ids: set[str] | None = None) -> ExtractionCost:
+    call_files = [p for p in _llm_call_files(pkg) if call_ids is None or p.parent.name in call_ids]
     llm_call_ids = {p.parent.name for p in call_files}
     duration_ms = 0
     for call_json in call_files:
@@ -353,8 +361,8 @@ def _load_usage_cost(pkg: Package) -> ExtractionCost:
     try:
         rep = usage.report(pkg)
     except Exception:  # noqa: BLE001 - fall back to direct call.json scan
-        return _extract_cost(pkg)
-    # Restrict aggregation strictly to llm-calls records (exclude codegen/original_code_assist jobs).
+        return _extract_cost(pkg, call_ids=call_ids)
+    # Restrict aggregation strictly to the evaluated extraction's llm-calls records.
     llm_calls = [c for c in rep.calls if c.id in llm_call_ids]
     input_tokens = sum(c.usage.input_tokens for c in llm_calls if c.usage is not None)
     output_tokens = sum(c.usage.output_tokens for c in llm_calls if c.usage is not None)
@@ -593,6 +601,10 @@ def evaluate(
 
 def evaluate_package(pkg: Package, reference_path: Path | str, *, snapshot: int | None = None) -> ExtractionEvaluation:
     """Evaluate a package's live extraction or immutable snapshot against an external reference JSON file."""
+    from .errors import conflict
+    from .package import sha256_file
+    from .schemas.curation import TargetsFile
+
     ref_file = resolve_reference_path(reference_path)
     try:
         reference = ExtractionReference.model_validate_json(ref_file.read_bytes())
@@ -601,9 +613,22 @@ def evaluate_package(pkg: Package, reference_path: Path | str, *, snapshot: int 
 
     docs: dict[str, Document] = {}
     call_exts: dict[str, str] = {}
+    call_ids: set[str] | None = None
     if snapshot is not None:
         snap = extraction_stage.get_snapshot(pkg, snapshot)
+        tf_snap = TargetsFile(manual=snap.manual, bundles=snap.bundles, llm_runs=snap.llm_runs,
+                              last_item=snap.last_item, last_run=snap.last_run, last_bundle=snap.last_bundle)
+        extraction_stage._verify_snapshot_hash(snap, tf_snap)
         extraction, docs, call_exts = _snapshot_view(snap)
+        if extraction.sha256 != snap.sha256:
+            raise conflict("package_invalid", f"snapshot #{snap.number} hash mismatch")
+        call_ids = {c.call for c in snap.calls}
+        if snap.passages_selection and isinstance(snap.passages_selection.get("call"), str):
+            call_ids.add(snap.passages_selection["call"])
+        if snap.same_results and snap.same_results.run and snap.same_results.run.call:
+            call_ids.add(snap.same_results.run.call)
+        if snap.main_claims and snap.main_claims.run and snap.main_claims.run.call:
+            call_ids.add(snap.main_claims.run.call)
         snap_num: int | None = snap.number
     else:
         from .curation import Curation
@@ -615,23 +640,58 @@ def evaluate_package(pkg: Package, reference_path: Path | str, *, snapshot: int 
         manifest = pkg.load()
         for pick in picks:
             r = manifest.get(pick)
-            if r is not None and pkg.path(r.path).is_file():
-                try:
-                    docs[pick] = versions.read("document", json.loads(pkg.path(r.path).read_bytes()))
-                except (OSError, ValueError):
-                    continue
+            if r is None:
+                continue
+            path = extraction_stage._local_path(pkg, r.path)
+            if not path.is_file():
+                continue
+            if f"sha256:{sha256_file(path)}" != r.hash:
+                raise conflict("package_invalid", f"extraction {pick!r} changed since it was recorded")
+            try:
+                docs[pick] = versions.read("document", json.loads(path.read_bytes()))
+            except (OSError, ValueError) as exc:
+                raise conflict("package_invalid", f"extraction {pick!r} is unreadable: {exc}") from exc
+        call_ids = {c.call for c in extraction.calls}
+        if extraction.same_results.search and extraction.same_results.search.call:
+            call_ids.add(extraction.same_results.search.call)
+        if extraction.main_claims.search and extraction.main_claims.search.call:
+            call_ids.add(extraction.main_claims.search.call)
         try:
             tf = Curation(pkg, "targets").load()
             call_exts = {r.id: r.request["extraction"] for r in tf.llm_runs if isinstance(r.request.get("extraction"), str)}
         except (OSError, ValueError):
             call_exts = {}
 
+    # Reject ambiguous unnamespaced reference passages when multiple documents share local IDs.
+    if len(docs) > 1:
+        id_counts: dict[str, int] = {}
+        for doc in docs.values():
+            seen: set[str] = set()
+            for sec in doc.sections:
+                seen.add(sec.id)
+                for p in sec.paragraphs:
+                    seen.add(p.id)
+                    seen.update(s.id for s in p.sentences)
+            for fig in doc.figures:
+                seen.add(fig.id)
+                seen.update(s.id for s in fig.caption)
+            for tbl in doc.tables:
+                seen.add(tbl.id)
+                seen.update(s.id for s in tbl.caption)
+            for pid in seen:
+                id_counts[pid] = id_counts.get(pid, 0) + 1
+        for r in reference.targets:
+            if r.extraction is None:
+                for pid in r.refs:
+                    if id_counts.get(pid, 0) > 1:
+                        raise invalid("reference_invalid", f"ambiguous reference passage {pid!r} across multiple documents; specify extraction")
+
     return evaluate(
         extraction,
         reference,
         documents=docs,
         call_extractions=call_exts,
-        cost=_load_usage_cost(pkg),
+        cost=_load_usage_cost(pkg, call_ids=call_ids),
         package_id=pkg.id,
         snapshot_number=snap_num,
     )

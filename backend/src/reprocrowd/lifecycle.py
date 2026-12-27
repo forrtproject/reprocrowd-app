@@ -20,8 +20,8 @@ def start_accepting() -> None:
 def stop_all() -> None:
     """End this process's running work, recorded as interrupted. Passes first: one would start its next job otherwise."""
     try:
-        extraction_stage.stop_all()
         automation.stop_all()
+        extraction_stage.stop_all()
     finally:
         try:
             converters.stop_all()

@@ -590,7 +590,23 @@ def _apply_documents(pkg: Package, snap: ExtractionSnapshot, src: Package | None
         document.source.fulltexts = names
         meta = ExtractionMeta(added_at=now(), method=doc.method, fulltexts=names, llm_call=document.source.llm_call)
         if existing:
-            # Explicit overwrite replaces the citing curation too. Register the
+            if existing.hash == doc.sha256:
+                continue
+            # Never replace an existing extraction whose passage IDs are still cited by actions.
+            actions_file = Curation(pkg, "actions").load()
+            action_refs = {
+                ref.extraction
+                for item in actions_file.manual
+                for ref in item.refs
+            } | {
+                ref.extraction
+                for run in actions_file.llm_runs
+                for entry in run.entries
+                for ref in entry.base.refs
+            }
+            if doc.name in action_refs:
+                raise conflict("in_use", f"Extraction {doc.name!r} is cited by analysis actions; cannot overwrite it with different content.")
+            # Explicit overwrite replaces the citing targets curation too. Register the
             # new text after any frozen products so replaced_after_freezing sees it.
             with pkg.edit() as m:
                 pkg.write_json(m, doc.name, existing.path, document, schema="document", meta=meta)

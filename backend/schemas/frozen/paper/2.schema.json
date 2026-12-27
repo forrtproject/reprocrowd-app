@@ -59,6 +59,8 @@
     },
     "packages": {
       "additionalProperties": {
+        "minLength": 1,
+        "pattern": "^([^./\\\\:\\x00]|\\.[^./\\\\:\\x00]|\\.\\.[^/\\\\:\\x00])[^/\\\\:\\x00]*$",
         "type": "string"
       },
       "description": "track → the sub-folder (one path component) that holds its package",
@@ -75,6 +77,8 @@
     "extraction": {
       "anyOf": [
         {
+          "minLength": 1,
+          "pattern": "^([^./\\\\:\\x00]|\\.[^./\\\\:\\x00]|\\.\\.[^/\\\\:\\x00])[^/\\\\:\\x00]*$",
           "type": "string"
         },
         {

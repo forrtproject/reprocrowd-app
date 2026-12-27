@@ -1076,8 +1076,19 @@ export interface ExtractionSnapshot {
   sha256: string;
   source_package: string;
   has_person_edits: boolean;
+  documents: { name: string; sha256: string; method: "parse" | "reconcile"; fulltexts: string[]; document: Document }[];
   targets: Target[];
   bundles: TargetBundle[];
+  llm_runs: LlmRun<Target>[];
+  manual: Target[];
+  origins: unknown[];
+  calls: ExtractionCallSummary[];
+  same_results?: Record<string, unknown> | null;
+  main_claims?: Record<string, unknown> | null;
+  passages_selection?: Record<string, unknown> | null;
+  last_item: number;
+  last_run: number;
+  last_bundle: number;
 }
 export interface ExtractionSnapshotSummary {
   number: number;

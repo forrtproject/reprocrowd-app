@@ -106,8 +106,14 @@ export class CurationStep implements Step {
       this.refresh(),
       this.kind === "actions" ? pkg.get<Resource[]>("/inputs") : Promise.resolve([]),
       this.kind === "actions" ? pkg.get<{ item: Target }[]>("/targets").then((v) => v.map((x) => x.item)) : Promise.resolve([]),
-      this.kind === "targets" && this.w.extractionOnly ? pkg.listSnapshots().catch(() => []) : Promise.resolve([]),
-      this.kind === "targets" && !this.w.extractionOnly ? pkg.upstreamExtraction().catch(() => null) : Promise.resolve(null),
+      this.kind === "targets" && this.w.extractionOnly ? pkg.listSnapshots().catch((e) => {
+        showError("Loading extraction snapshots", e);
+        return [];
+      }) : Promise.resolve([]),
+      this.kind === "targets" && !this.w.extractionOnly ? pkg.upstreamExtraction().catch((e) => {
+        showError("Checking paper extraction snapshot", e);
+        return null;
+      }) : Promise.resolve(null),
     ]);
     this.inputs = inputs;
     this.targets = targets;

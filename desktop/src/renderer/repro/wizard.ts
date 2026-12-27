@@ -172,10 +172,17 @@ export class Wizard {
       if (seq !== this.statesSeq) return;
       automating = auto?.status === "running";
       const resources = (manifest.resources ?? []).map((r) => ({ path: r.path, kind: r.reprocrowd?.kind ?? "" }));
+      const autoState: StepState | undefined = auto?.status === "running"
+        ? "running"
+        : auto?.status === "failed"
+          ? "failed"
+          : auto?.status === "paused" || auto?.status === "cancelled" || auto?.status === "interrupted"
+            ? "stopped"
+            : undefined;
       const next = this.extractionOnly
         ? [
           resources.some((r) => r.kind === "extraction") ? "done" : "todo",
-          targets === undefined ? undefined : targets > 0 ? "done" : "todo",
+          autoState ?? (targets === undefined ? undefined : targets > 0 ? "done" : "todo"),
         ] as (StepState | undefined)[]
         : stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions });
       if (next.join() !== this.states.join()) {

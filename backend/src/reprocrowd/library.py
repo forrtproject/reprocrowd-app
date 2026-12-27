@@ -203,7 +203,7 @@ class Workspace:
             for record in paper.packages.values():
                 if record:
                     versions.ensure_writable(Path(record.path))
-            if not any(paper.packages.values()):
+            if not any(paper.packages.values()) and not paper.extraction_folder:
                 raise not_found("package", paper.path)
             if paper.extraction_folder:
                 source = self._paper_source(path)
@@ -336,6 +336,8 @@ class Workspace:
                     pass
                 elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
                     pkg.automate("resume", allow_execution=allow_execution and not extracting, **options)
+                elif extracting and paper.extraction and paper.extraction.latest_snapshot is not None and not paper.extraction.has_unsnapshotted_changes:
+                    return {"status": "current", "snapshot": paper.extraction.latest_snapshot}
                 elif record and record.current:
                     return {"status": "current", "report": record.report}
                 else:

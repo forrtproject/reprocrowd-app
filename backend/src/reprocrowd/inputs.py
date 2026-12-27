@@ -86,6 +86,9 @@ def check_study_inputs(source: Path) -> None:
             raise invalid("invalid_archive", f"{rel}: {e}") from e
 
     if source.is_dir():
+        reserved = {"outputs", "repairs", "llm-calls", "jobs", "snapshots"}
+        if source.name.lower() in reserved:
+            raise invalid("request_invalid", f"{source.name} is a reserved generated folder and cannot be imported as study data.")
         for rel in _directory_files(source):
             check_file(source / rel, rel)
     else:

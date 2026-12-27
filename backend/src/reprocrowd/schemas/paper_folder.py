@@ -3,13 +3,16 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 from .badges import BadgeKind
 from .common import Identifier
 from .manifest import unsafe_parts
+
+# Single safe path component (no slashes, colon, NUL, ".", ".."); lookahead-free for Rust regex / JSON Schema.
+FolderName = Annotated[str, Field(min_length=1, pattern=r"^([^./\\:\x00]|\.[^./\\:\x00]|\.\.[^/\\:\x00])[^/\\:\x00]*$")]
 
 
 class PaperFile(BaseModel):
@@ -20,9 +23,9 @@ class PaperFile(BaseModel):
     schema_version: Literal["2"] = "2"
     identifier: Identifier | None = None
     created_at: datetime
-    packages: dict[Literal["recreation", "original_code"], str] = Field(description="track → the sub-folder (one path component) that "
-                                                                                    "holds its package", min_length=1)
-    extraction: str | None = Field(default=None, description="sub-folder (one path component) holding the paper's extraction package; null in version 1 folders")
+    packages: dict[Literal["recreation", "original_code"], FolderName] = Field(description="track → the sub-folder (one path component) that "
+                                                                                            "holds its package", min_length=1)
+    extraction: FolderName | None = Field(default=None, description="sub-folder (one path component) holding the paper's extraction package; null in version 1 folders")
 
     def folder(self, root: Path, track: str) -> Path | None:
         return self._folder(root, self.packages.get(track))  # type: ignore[call-overload]

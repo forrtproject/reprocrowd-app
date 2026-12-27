@@ -1592,8 +1592,13 @@ def _paper_track(pid: str, current: dict | None, body: dict, *, stop: threading.
     recorded result is current."""
     try:
         state = call("GET", f"/packages/{pid}/automation")
-        if body.get("mode") == "extraction" and state and state["status"] != "completed" and state["mode"] != "extraction":
-            return {"package": pid, "status": "error", "problem": {"code": "automation_paused", "detail": "Another workflow occupies the extraction package."}}
+        if state and state["status"] != "completed" and (
+            (body.get("mode") == "extraction" and state["mode"] != "extraction")
+            or (body.get("mode") != "extraction" and state["mode"] == "extraction")
+        ):
+            detail = ("Another workflow occupies the extraction package." if body.get("mode") == "extraction"
+                      else "An extraction workflow occupies this track package.")
+            return {"package": pid, "status": "error", "problem": {"code": "automation_paused", "detail": detail}}
         if state and state["status"] == "running":
             state = _auto_drive(pid, body | {"action": "resume", "mode": None}, state, stop=stop)
         elif state and state["status"] in ("paused", "failed", "cancelled", "interrupted"):

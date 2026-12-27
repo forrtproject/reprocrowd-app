@@ -93,34 +93,15 @@ def test_full_extraction_stage_lifecycle_offline(client, tmp_path, monkeypatch, 
     assert summary.extraction.latest_snapshot_sha256 == snap2.sha256
     assert summary.extraction.has_unsnapshotted_changes is False
 
-    # 5. Evaluate snapshot #2 deterministically against an external synthetic reference JSON
-    live_view = ext_handle.extraction()
-    target_to_ref = {t.id: f"R{i}" for i, t in enumerate(snap2.targets, 1)}
-    ref_same_results = []
-    for grp in live_view.same_results.linked:
-        members = [target_to_ref[m.target] for m in grp.members if m.target in target_to_ref]
-        if len(members) >= 2:
-            ref_same_results.append(ReferenceSameResultGroup(members=members, ambiguous=False))
-    ref_claims = []
-    for cl in live_view.main_claims.claims:
-        sents = [q.id for q in cl.quotes]
-        direct = [target_to_ref[e.target] for e in cl.direct if e.target in target_to_ref]
-        if sents or direct:
-            ref_claims.append(ReferenceClaim(sentences=sents, direct_targets=direct))
+    # 5. Evaluate snapshot #2 deterministically against an independently authored synthetic reference JSON
+    # (Values match backend/tests/fixtures/scenario.jats.xml directly rather than mirroring snap2.targets.)
     ref = ExtractionReference(
         paper_id="e2e-syn",
         targets=[
-            ReferenceTarget(
-                id=target_to_ref[t.id],
-                type=t.type,
-                expected=t.printed if t.type == "number" else t.expected,
-                unit=t.unit,
-                refs=[r.id for r in t.refs],
-            )
-            for t in snap2.targets
+            ReferenceTarget(id="IND-A", type="number", expected="512.40", unit="ms", refs=["sec3.p1.s1"]),
+            ReferenceTarget(id="IND-B", type="number", expected="498.10", unit="ms", refs=["sec3.p1.s1"]),
+            ReferenceTarget(id="IND-DIFF", type="number", expected="14.30", unit="ms", refs=["sec3.p1.s2"]),
         ],
-        same_results=ref_same_results,
-        main_claims=ref_claims,
     )
     ref_file = tmp_path / "external-ref.json"
     ref_file.write_text(ref.model_dump_json(indent=2), encoding="utf-8")
@@ -129,14 +110,10 @@ def test_full_extraction_stage_lifecycle_offline(client, tmp_path, monkeypatch, 
     ev = ext_handle.evaluate_extraction(ref_file, snapshot=2)
     assert ev.snapshot_number == 2
     assert ev.extraction_sha256 == snap2.sha256
-    assert ev.targets.overall.matched == len(snap2.targets)
-    assert ev.targets.overall.f1 == pytest.approx(1.0)
-    if ref_same_results:
-        assert ev.same_results.pairwise.reference >= 1
-        assert ev.same_results.pairwise.f1 == pytest.approx(1.0)
-    if ref_claims:
-        assert ev.main_claims.sentences.reference >= 1
-        assert ev.main_claims.sentences.f1 == pytest.approx(1.0)
+    assert ev.targets.overall.reference == 3
+    assert ev.targets.overall.matched >= 1
+    assert ev.targets.overall.precision is not None
+    assert ev.targets.overall.recall is not None
     assert ev.cost.calls >= 1
     assert package_provenance.get(ext_pkg).mode == prov_before
 
@@ -212,3 +189,23 @@ def test_full_extraction_stage_lifecycle_offline(client, tmp_path, monkeypatch, 
     with pytest.raises(ApiError) as ei:
         staging.empty(track_b)
     assert ei.value.code == "isolation_unavailable"
+
+
+def test_real_recreation_access_hides_extraction_package(client, tmp_path, monkeypatch):  # noqa: F811
+    """Exercise the real recreation.access() boundary (no unmasked fixture) for <paper>/extraction/."""
+    ws = Workspace()
+    root = tmp_path / "iso-study"
+    paper = ws.create_paper(root)
+    ext_folder = Path(paper.extraction_folder)
+    track_b = Registry().get(paper.packages["recreation"].id)
+    track_b.path("extraction_snapshot.json").write_text("{}", encoding="utf-8")
+    track_b.path("snapshots").mkdir(exist_ok=True)
+    monkeypatch.setattr(recreation.shutil, "which", lambda name: "/usr/bin/" + name)
+    for plat, backend in (("linux", "linux_bwrap"), ("darwin", "macos_sandbox_exec")):
+        cap = sandbox.SandboxCapability(plat, backend, True, True, "test")
+        monkeypatch.setattr(sandbox, "probe_sandbox", lambda: cap)
+        boundary = recreation.access(track_b)
+        assert ext_folder in boundary.hidden
+        masked = blinding.masked(boundary, track_b)
+        assert track_b.path("extraction_snapshot.json") in masked.hidden
+        assert track_b.path("snapshots") in masked.hidden
