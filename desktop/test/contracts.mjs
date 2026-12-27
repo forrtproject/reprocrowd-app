@@ -708,10 +708,10 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
     const real = createRequire(import.meta.url);
     new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? electron : id === 'electron-updater' ? {} : real(id), module, module.exports);
     const api = module.exports.makeApi({ id: 1 });
-    assert.deepEqual(await api.getSetup(), { sandbox: true, hasName: false, hasToken: false });
+    assert.deepEqual(await api.getSetup(), { sandbox: true, hasName: false, name: '', hasToken: false });
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ zenodo: { sandbox: false, creator: { name: 'Doe, Jo' } } }));
     writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ 'zenodo-token:zenodo': 'c2VhbGVk' }));
-    assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, hasToken: true });
+    assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, name: 'Doe, Jo', hasToken: true });
     assert.equal((await api.zenodoAccount()).hasToken, true); // the report step
     delete process.env.REPROCROWD_UPDATES; // an inherited "off" would skip the check
     process.env.REPROCROWD_UPDATE_SERVER = 'http://127.0.0.1:9'; // the notify check on every system; net.fetch is replaced
@@ -1377,4 +1377,39 @@ console.log('Activity log, problem reports and banner texts passed.');
   ]);
   assert.deepEqual(sorted.map((g) => g.key), ['newest', 'tie-a', 'tie-b', 'unknown-a', 'unknown-b']);
   console.log('Activity sorting & provenance summary contracts passed.');
+}
+{
+  const { shouldWarnVoidPureAi, PURE_AI_VOIDING_LABEL } = await load('src/renderer/pure-ai-guard.ts');
+  assert.equal(shouldWarnVoidPureAi('pure_ai', true), true);
+  assert.equal(shouldWarnVoidPureAi('pure_ai', false), false);
+  assert.equal(shouldWarnVoidPureAi('edited_ai', true), false);
+  assert.equal(shouldWarnVoidPureAi('custom', true), false);
+  assert.equal(shouldWarnVoidPureAi(null, true), false);
+  assert.ok(PURE_AI_VOIDING_LABEL.targetEdit && PURE_AI_VOIDING_LABEL.manualRevision);
+
+  const { formatRelativeActivity, countOtherNeedsAttention, buildPaperGroups } = await load('src/renderer/sidebar.ts');
+  const now = Date.parse('2026-12-27T12:00:00Z');
+  assert.equal(formatRelativeActivity(NaN, now), 'No recorded activity');
+  assert.equal(formatRelativeActivity(now - 10_000, now), 'Active just now');
+  assert.equal(formatRelativeActivity(now - 5 * 60_000, now), 'Active 5 min ago');
+  assert.equal(formatRelativeActivity(now - 3600_000, now), 'Active 1 hour ago');
+  assert.equal(formatRelativeActivity(now - 3 * 86400_000, now), 'Active 3 days ago');
+
+  assert.equal(countOtherNeedsAttention([
+    { key: 'a', needsAttention: true },
+    { key: 'b', needsAttention: true },
+    { key: 'c', needsAttention: false },
+  ], 'a'), 1);
+
+  const base = { created_at: '2026-12-20T00:00:00Z', last_run: null, compared: null, verdict: null, verdict_headline: null, report_at: null, deposit: null };
+  const groups = buildPaperGroups([
+    { id: 'old', path: '/p/old', title: 'Old', track: 'recreation', missing: false, activity: { ...base, last_activity_at: '2026-12-21T00:00:00Z' } },
+    { id: 'new-ext', path: '/p/new/extraction', paper_path: '/p/new', title: 'New', track: null, missing: false, activity: { ...base, last_activity_at: '2026-12-26T00:00:00Z', automation_status: 'paused' } },
+    { id: 'new-rec', path: '/p/new/recreation', paper_path: '/p/new', title: 'New', track: 'recreation', missing: false, activity: { ...base, last_activity_at: '2026-12-25T00:00:00Z', provenance_mode: 'pure_ai' } },
+  ]);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].key, '/p/new');
+  assert.equal(groups[0].needsAttention, true);
+  assert.equal(groups[0].provenance, 'pure_ai');
+  console.log('Pure AI guard and sidebar pure contracts passed.');
 }
