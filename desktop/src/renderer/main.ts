@@ -1,5 +1,4 @@
-// Entry: Home / New reproduction run inside the persistent editorial shell (#app.rc-shell);
-// paper dossiers (#paper=) and package workflows (#pkg=) transition into the shell in the next PRs.
+// Entry for Home, paper dossiers and package workflows.
 import "@fontsource/source-sans-3/400.css";
 import "@fontsource/source-sans-3/600.css";
 import "@fontsource/source-sans-3/700.css";
@@ -11,7 +10,7 @@ import "./style.css";
 import { host } from "./api";
 import { installErrorCatcher } from "./errors";
 import { renderHome } from "./home";
-import { renderNewRepro } from "./new-repro";
+import { newReproDialog } from "./new-repro";
 import { mountShell } from "./shell";
 import { startUpdateBanner, syncSandboxRibbon } from "./shell-chrome";
 import { confirmDialog, showError } from "./util";
@@ -50,9 +49,6 @@ if (id) {
   const shell = mountShell({
     onHome: () => {
       location.hash = "";
-    },
-    onNew: () => {
-      location.hash = "new";
     },
     onOpenPaper: openPaperHash,
     onOpenPackage: openPackageHash,
@@ -98,7 +94,8 @@ if (id) {
   void syncSandboxRibbon(shell.ribbon);
   startUpdateBanner(shell.updateBanner);
 
-  let cleanupView: (() => void) | null = null;
+  const cleanupHome = renderHome(shell, () => void shell.sidebar.refreshAccount());
+  window.addEventListener("pagehide", cleanupHome, { once: true });
   const route = () => {
     const raw = location.hash.slice(1);
     const p = new URLSearchParams(raw);
@@ -106,20 +103,13 @@ if (id) {
       location.reload();
       return;
     }
-    cleanupView?.();
-    cleanupView = null;
-    shell.scroll.scrollTop = 0;
     if (raw === "new" || p.get("view") === "new") {
-      cleanupView = renderNewRepro(shell, {
+      history.replaceState(null, "", location.pathname + location.search);
+      newReproDialog({
         initialDoi: p.get("doi") ?? undefined,
         initialMode: p.get("mode") === "file" ? "file" : undefined,
-        onCancel: () => {
-          location.hash = "";
-        },
         onCreated: openPaperHash,
       });
-    } else {
-      cleanupView = renderHome(shell, () => void shell.sidebar.refreshAccount());
     }
   };
   window.addEventListener("hashchange", route);

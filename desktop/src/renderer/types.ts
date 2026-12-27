@@ -112,6 +112,9 @@ export interface PackageActivity {
   created_at: string;
   last_activity_at?: string;
   last_run: { status: JobStatus; at: string } | null;
+  last_job?: { status: JobStatus; at: string } | null;
+  extraction_status?: AutomationStatus | null;
+  has_target_history?: boolean;
   /** Some job records couldn't be read: a later run may be missing from last_run. */
   runs_unreadable?: boolean;
   compared: { matched: number; total: number } | null;

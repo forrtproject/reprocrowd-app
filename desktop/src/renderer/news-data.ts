@@ -51,5 +51,4 @@ export const HOME_LINKS: HomeLink[] = [
   { label: "About ReproCrowd", hint: "FORRT project overview", url: "https://forrt.org/reprocrowd/" },
   { label: "Pilot Gallery", hint: "Browse community reproductions", url: "https://github.com/forrtproject/reprocrowd-pilots" },
   { label: "Source & Issues", hint: "forrtproject/reprocrowd-app", url: "https://github.com/forrtproject/reprocrowd-app" },
-  { label: "FORRT", hint: "Framework for Open and Reproducible Research Training", url: "https://forrt.org/" },
 ];

@@ -60,13 +60,6 @@ const goPaper = async () => {
 
 const shell = mountShell({
   onHome: () => void goHome(),
-  onNew: async () => {
-    if (!restoring) await host.saveState(state).catch(() => {});
-    leaving = true;
-    await host.openLibrary().catch(() => {});
-    location.hash = "new";
-    location.reload();
-  },
   onOpenPaper: (p) => void openPaperHash(p),
   onOpenPackage: (p) => void openPackageHash(p),
   onOpenFolder: async () => {

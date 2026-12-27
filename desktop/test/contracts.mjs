@@ -1415,6 +1415,72 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(groups.length, 2);
   assert.equal(groups[0].key, '/p/new');
   assert.equal(groups[0].needsAttention, true);
+  assert.equal(groups[0].status, "Incomplete");
+  assert.equal(groups[1].status, "Not run");
+
+  const group = (...activities) => buildPaperGroups(activities.map((activity, i) => ({
+    id: String(i), path: "/p/" + i, paper_path: "/p", track: i ? "recreation" : "original_code",
+    missing: false, activity: { ...base, ...activity },
+  })))[0];
+  const status = (...activities) => group(...activities).status;
+  const report = { report_at: "2026-12-25T00:00:00Z" };
+  const job = (status, at = "2026-12-26T00:00:00Z") => ({ status, at });
+  for (const field of ["extraction_status", "automation_status"]) {
+    assert.equal(status({ [field]: "running" }, report), "Running");
+    const failedGroup = group({ [field]: "failed" }, report);
+    assert.equal(failedGroup.status, "Failed");
+    assert.equal(failedGroup.needsAttention, true);
+    assert.equal(status({ [field]: "paused" }), "Incomplete");
+    for (const stopped of ["cancelled", "interrupted"]) {
+      const stoppedGroup = group({ [field]: stopped }, report);
+      assert.equal(stoppedGroup.status, "Incomplete");
+      assert.equal(stoppedGroup.needsAttention, true);
+    }
+  }
+  for (const field of ["last_job", "last_run"]) {
+    assert.equal(status({ [field]: job("running") }, { automation_status: "failed" }), "Running");
+    assert.equal(status({ [field]: job("succeeded") }), "Incomplete");
+    assert.equal(status({ ...report, [field]: job("succeeded") }), "Incomplete");
+    for (const stopped of ["failed", "timeout"]) {
+      const failedGroup = group({ [field]: job(stopped) });
+      assert.equal(failedGroup.status, "Failed");
+      assert.equal(failedGroup.needsAttention, true);
+      for (const at of ["2026-12-24T00:00:00Z", "2026-12-25T00:00:00Z"]) {
+        const doneGroup = group({ ...report, automation_status: "completed", verdict: "failed_reproduction", [field]: job(stopped, at) });
+        assert.equal(doneGroup.status, "Done");
+        assert.equal(doneGroup.needsAttention, false);
+        for (const verdict of ["blocked", "stale_or_invalid"]) {
+          const unfinished = group({ ...report, automation_status: "completed", verdict, [field]: job(stopped, at) });
+          assert.equal(unfinished.status, "Incomplete");
+          assert.equal(unfinished.needsAttention, true);
+        }
+      }
+      const afterReport = group({ ...report, [field]: job(stopped, "2026-12-26T00:00:00Z") });
+      assert.equal(afterReport.status, "Failed");
+      assert.equal(afterReport.needsAttention, true);
+    }
+    for (const stopped of ["cancelled", "interrupted"]) {
+      const stoppedGroup = group({ [field]: job(stopped) });
+      assert.equal(stoppedGroup.status, "Incomplete");
+      assert.equal(stoppedGroup.needsAttention, true);
+      const notSuperseded = group({ ...report, [field]: job(stopped, "2026-12-24T00:00:00Z") });
+      assert.equal(notSuperseded.status, "Incomplete");
+      assert.equal(notSuperseded.needsAttention, true);
+    }
+  }
+  assert.equal(status({ compared: { matched: 1, total: 2 } }), "Incomplete");
+  assert.equal(status({ has_target_history: true }), "Incomplete");
+  assert.equal(status({ has_target_history: true }, report), "Done");
+  assert.equal(status({ automation_status: "completed" }), "Done");
+  for (const paper_path of [undefined, "/p"]) { // a finished extraction, on its own or in a paper, is only the first stage
+    const [extraction] = buildPaperGroups([{ id: "ext", path: "/p/ext", paper_path, track: null, missing: false, activity: { ...base, automation_status: "completed" } }]);
+    assert.equal(extraction.status, "Incomplete");
+  }
+  for (const known of [{}, report, { automation_status: "completed" }, { deposit: { status: "published" } }])
+    assert.equal(status({ ...known, runs_unreadable: true }), "Incomplete");
+  assert.equal(status({ runs_unreadable: true, last_job: job("running") }), "Running");
+  assert.equal(status({ runs_unreadable: true, last_run: job("failed") }), "Failed");
+  assert.equal(status({ deposit: { status: "published" } }), "Done");
   assert.equal(groups[0].provenance, 'pure_ai');
   console.log('Pure AI guard and sidebar pure contracts passed.');
 }
@@ -1439,7 +1505,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   const sidebarSrc = readFileSync('src/renderer/sidebar.ts', 'utf8');
   assert.match(sidebarSrc, /if\s*\(!g\s*\|\|\s*g\.missing\)\s*return;/);
   assert.match(sidebarSrc, /\.then\(\(\)\s*=>\s*\{\s*this\.theme\s*=\s*next;/);
-  assert.match(sidebarSrc, /if\s*\(g\.failed\)\s*return\s*`<span class="tag bad">Failed<\/span>`/);
 
   const llmSrc = readFileSync('src/renderer/llm.ts', 'utf8');
   assert.match(llmSrc, /AI needs attention/);
@@ -1452,8 +1517,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(mainSrc, /mountShell\(/);
 
   const nrSrc = readFileSync('src/renderer/new-repro.ts', 'utf8');
-  assert.match(nrSrc, /name="runMode"/);
-  assert.match(nrSrc, /setRunIntent\(/);
+  assert.doesNotMatch(nrSrc, /name="runMode"/);
   assert.match(nrSrc, /aria-disabled/);
   console.log('Home News, shell mounting, and PR 438 fix contracts passed.');
 }
@@ -1483,8 +1547,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(phSrc, /sidebar\.setScope\(/);
   assert.match(phSrc, /bindPaperHeader\(/);
   assert.match(phSrc, /host\.packageMetadata\(/);
-  assert.match(phSrc, /getRunIntent\(/);
-  assert.match(phSrc, /runIntent === "auto".*mode: "auto"/s, 'Opening a workflow honors the upfront Full AI run intent');
   assert.match(phSrc, /status === "in_progress"/);
   assert.match(phSrc, /status === "cancelled"/);
   const sidebarForToggle = readFileSync('src/renderer/sidebar.ts', 'utf8');
@@ -1527,9 +1589,8 @@ console.log('Activity log, problem reports and banner texts passed.');
 {
   const { readFileSync } = await import('node:fs');
   const autoSrc = readFileSync('src/renderer/repro/automation.ts', 'utf8');
-  assert.match(autoSrc, /getRunIntent\(/);
   assert.match(autoSrc, /Interrupt \/ Stop/);
-  assert.match(autoSrc, /auto-intent-banner/);
+  assert.doesNotMatch(autoSrc, /auto-intent-banner/);
 
   // Every Pure AI-voiding step module must gate mutations via confirmPureAiEdit.
   for (const rel of [
@@ -1565,5 +1626,5 @@ console.log('Activity log, problem reports and banner texts passed.');
 
   // Tabular numerals applied to comparison numeric columns.
   assert.match(runSrc, /<td class="num">/);
-  console.log('Upfront Full AI, Pure AI guard wiring, and evidence polish contracts passed.');
+  console.log('Pure AI guard wiring, and evidence polish contracts passed.');
 }

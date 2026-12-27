@@ -1,7 +1,7 @@
 // Offline Electron verification for the editorial UI redesign:
 //   1. Home News layout (light + dark, responsive 1440x900 / 1024x768 / 760x700 drawer closed & open, zero overflow)
-//   2. In-canvas New reproduction (#new) with aria-disabled Create gate & upfront Step by step / Full AI selector
-//   3. Paper-First header + sticky mini-header + explicit Extraction stage + upfront Full AI run intent banner
+//   2. New reproduction dialog with source, folder and aria-disabled Create gate
+//   3. Paper-First header + sticky mini-header + explicit Extraction stage
 //   4. Paper-scoped sidebar (no repeated title, no other packages, no mode toggle) & real-activity home sorting
 //   5. Pure AI void-badge warning dialog (Cancel aborts, Continue + Don't show again persists warnVoidPureAi: false,
 //      subsequent edit skips warning, Settings -> Packages re-enables it)
@@ -81,6 +81,8 @@ try {
   assert.equal(await win.locator("#thread #new, #thread #new-btn, #thread #examples-btn").count(), 0, "No duplicated New/Example hero buttons in canvas");
   assert.equal(await win.locator(".home-news-col .nwrap .news").count(), 1, "News uses .nwrap > .news fade scroll container");
   assert.equal(await win.locator("#home-setup").count(), 1, "Collapsible Setup checklist present");
+  assert.equal(await win.locator('.home-links [data-ext-url="https://forrt.org/"]').count(), 0);
+  assert.equal(await win.locator('.home-links [data-ext-url="https://forrt.org/reprocrowd/"]').count(), 1);
   await checkNoOverflow("home-light-1440");
   await shot("01-home-light-1440");
 
@@ -110,10 +112,23 @@ try {
   await win.waitForTimeout(200);
   assert.ok(!(await win.evaluate(() => document.body.classList.contains("nav"))), "Backdrop closes mobile drawer");
 
-  // 2. In-canvas New reproduction (#new) + aria-disabled Create gate + upfront Full AI selector.
+  // 2. New reproduction stays over Home and can be dismissed without losing Home state.
+  await win.click("#burger");
+  await win.click("#new");
+  await win.waitForSelector("dialog:modal #nr-form");
+  assert.ok(await win.locator("#home-news-heading").isVisible());
+  assert.equal(await win.locator("#nr-form input[name=runMode]").count(), 0);
+  assert.ok(await win.locator("#nr-doi-pane input").evaluate((el) => document.activeElement === el));
+  await shot("05-new-repro-narrow");
+  await win.keyboard.press("Escape");
+  await win.waitForSelector("#nr-form", { state: "detached" });
   await win.setViewportSize({ width: 1440, height: 900 });
   await win.click("#new");
-  await win.waitForSelector("#nr-form");
+  await win.waitForSelector("dialog:modal #nr-form");
+  await win.click("#nr-cancel");
+  await win.waitForSelector("#nr-form", { state: "detached" });
+  assert.equal(await win.evaluate(() => location.hash), "");
+  await win.click("#new");
   assert.equal(await win.locator("#nr-create").getAttribute("aria-disabled"), "true");
   await win.click("#nr-create", { force: true });
   assert.match(await win.locator("#nr-form .nd-error").innerText(), /DOI|file/i);
@@ -122,14 +137,12 @@ try {
   const folderA = path.join(packagesRoot, "paper-a");
   await win.fill("#nr-form [name=folder]", folderA);
   await win.getByText("No DOI detected", { exact: false }).waitFor();
-  await win.click('[data-mode-card="auto"]');
-  assert.ok(await win.locator('input[name="runMode"][value="auto"]').isChecked(), "Full AI upfront choice selectable");
   await checkNoOverflow("new-repro-1440");
-  await shot("05-new-repro-full-ai");
+  await shot("05-new-repro-file");
 
   await Promise.all([win.waitForEvent("load"), win.click("#nr-create")]);
   await win.waitForSelector("#paper-first", { timeout: 60_000 });
-  assert.equal(await win.locator("#run-intent-notice").count(), 1, "Paper dossier shows upfront Full AI run intent notice");
+  assert.equal(await win.locator("#run-intent-notice").count(), 0);
 
   // 3. Paper-First header, Extraction stage, paper-scoped sidebar (no repeated title, no mode toggle).
   const sideHtml = await win.locator("#side").innerHTML();
@@ -151,13 +164,14 @@ try {
   await win.waitForTimeout(250);
   assert.ok(!(await win.locator("#paper-mini-hd").isHidden()), "Sticky mini-header appears once h1 scrolls out of view");
 
-  // Add Recreation check and open workflow notebook; verify upfront Full AI banner inside #auto-card.
+  // Add Recreation check and open workflow notebook; verify automation options remain available in the workflow.
   await win.evaluate(() => { document.querySelector("#scroll").scrollTop = 0; });
   await win.click('[data-add="recreation"]');
   await win.waitForSelector('[data-work="recreation"]');
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#nb-stages", { timeout: 60_000 });
-  await win.waitForSelector("#auto-intent-banner", { timeout: 30_000 });
+  await win.waitForSelector("#auto-card input[name=auto-mode]", { state: "attached" });
+  assert.equal(await win.locator("#auto-intent-banner").count(), 0);
   assert.equal(await win.locator("#rp-foot").count(), 0, "Legacy #rp-foot Back/Next bar removed");
   assert.equal(await win.locator(".nb-stage").count(), 7, "All 7 workflow stages shown vertically in notebook");
   await checkNoOverflow("workflow-notebook-1440");
@@ -176,6 +190,7 @@ try {
   await Promise.all([win.waitForEvent("load"), win.click("#back")]);
   await win.waitForSelector(".pk[data-group]", { timeout: 30_000 });
   assert.equal(await win.locator(".pk[data-group]").count(), 2, "Both papers listed in Home sidebar");
+  assert.deepEqual(await win.locator(".pk-tags .tag:first-child").allInnerTexts(), ["Not run", "Not run"]);
   const initialOrder = await win.locator(".pk[data-group] b").allInnerTexts();
   // Opening the second paper without mutating it must NOT reorder the sidebar.
   await Promise.all([win.waitForEvent("load"), win.locator(".pk[data-group] .pk-main").nth(1).click()]);
