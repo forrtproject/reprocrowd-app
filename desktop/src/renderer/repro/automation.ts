@@ -1,14 +1,15 @@
-// The automated workflow, shown on the Inputs step: the same backend coordinator as `rc automation` (POST/GET/DELETE
-// …/automation). It runs the existing steps in the backend up to the local report and pauses where a person is needed;
-// this card starts it, shows its progress, takes the person to the step where they can act, and resumes it. Consent to
-// run the analysis is asked for each start or resume and never stored. (The problem's `hint` names rc commands, for the
-// CLI; here the step button stands in for it.)
+// How the reproduction runs, at the top of the page: Full AI (the backend coordinator behind `rc automation`) or step by
+// step. Full AI runs the stages up to the local report and pauses where a person is needed; this panel starts it, shows
+// its progress, takes the person to the stage where they can act, and resumes it. Consent to run the analysis is asked for
+// each start or resume and never stored. (The problem's `hint` names rc commands, for the CLI; here the stage's button
+// stands in for it.)
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, cliModel, host, pkg } from "../api";
 import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, BaselineDiff, FailureHint, PackageProvenance, ProvenanceComponent, ProvenanceMode, ScriptState, TemplateView } from "../types";
-import { choose, esc, showError } from "../util";
+import { choose, esc, showError, tip } from "../util";
 import { failureHintsHtml } from "./run";
-import type { Wizard } from "./wizard";
+import type { RunMode } from "../state";
+import type { StageHost, Step } from "./wizard";
 
 const PROV_LABELS: Record<ProvenanceMode | "not_run", [string, string]> = {
   pure_ai: ["Full AI", "ok-badge"],
@@ -56,7 +57,7 @@ export function provenanceHtml(
     : "";
   return `<div class="prov-panel" id="auto-provenance-panel">
     <details id="auto-provenance"${opts.open ? " open" : ""}>
-      <summary>Workflow provenance <span class="badge ${modeCls}">${esc(modeLabel)}</span></summary>
+      <summary>How it was made <span class="badge ${modeCls}">${esc(modeLabel)}</span></summary>
       <table class="prov-table"><thead><tr><th>Component</th><th>Status</th><th>Changes</th></tr></thead><tbody>${rows}</tbody></table>
       ${restoreArea}
     </details>
@@ -74,13 +75,16 @@ const STAGES: Record<AutomationState["stage"], string> = {
   run: "running the analysis", report: "writing the report", figures: "comparing the figures (advice)", done: "done",
 };
 const STATUS: Record<AutomationState["status"], [string, string]> = {
-  running: ["running", "job-running"], paused: ["needs you", "warn-badge"], completed: ["completed", "ok-badge"],
-  failed: ["failed", "warn-badge"], cancelled: ["cancelled", ""], interrupted: ["interrupted", "warn-badge"],
+  running: ["running", "run"], paused: ["needs you", "need"], completed: ["completed", "done"],
+  failed: ["failed", "bad"], cancelled: ["cancelled", ""], interrupted: ["interrupted", "need"],
 };
 
-export class AutomationPanel {
+export class AutomationPanel implements Step {
+  title = "Full AI";
   state: AutomationState | null = null;
   private mode: AutomationMode = "full";
+  private settingsOpen = false;
+  private againOpen = false;
   private maxRevisions = 2;
   private actionsRecipe = "";
   private targetsRecipe = "";
@@ -104,7 +108,7 @@ export class AutomationPanel {
   private restoring = false;
   private restoreNotice = "";
 
-  constructor(private w: Wizard) {
+  constructor(private w: StageHost) {
     if (w.extractionOnly) this.mode = "extraction";
   }
 
@@ -169,8 +173,7 @@ export class AutomationPanel {
     try {
       this.provenance = await pkg.restorePureAiBaseline();
       this.provenanceDiff = null;
-      this.w.provenance = this.provenance;
-      this.w.app.onProvenance?.(this.provenance);
+      this.w.setProvenance(this.provenance);
       this.w.setStatus("Full AI run restored. Earlier edits remain in the package history.", "info");
       void this.w.refreshStates();
     } catch (e) {
@@ -182,18 +185,20 @@ export class AutomationPanel {
     }
   }
 
+  /** Fast while Full AI runs; slower when idle, so that passes started from the command line still appear. */
+  pollMs = () => (this.running ? 1500 : 10000);
+
   /** While a pass runs: refresh, and when it stops, take the person to where they can act (or to the report). */
   async poll() {
     if (this.busy) return;
     const before = this.state;
     const beforeProv = JSON.stringify([this.provenance, this.provenanceDiff]);
-    const currentStep = this.w.step;
     const state = await pkg.get<AutomationState | null>("/automation");
-    if (this.busy || this.state !== before || this.w.step !== currentStep) return;
+    if (this.busy || this.state !== before) return;
     if (JSON.stringify(before) === JSON.stringify(state)) {
       if (!state || state.status !== "running") {
         await this.loadProvenance().catch(() => {});
-        if (!this.busy && this.state === before && this.w.step === currentStep
+        if (!this.busy && this.state === before
             && JSON.stringify([this.provenance, this.provenanceDiff]) !== beforeProv) {
           this.w.draw();
         }
@@ -203,14 +208,17 @@ export class AutomationPanel {
     this.state = state;
     await this.loadProvenance().catch((e) => showError("Loading workflow provenance", e));
     void this.w.refreshStates(); // the route follows the workflow's stages and jobs
+    this.w.automationChanged();
     if (!state || state.status === "running") return this.w.draw();
     const place = state.status === "completed" ? (state.mode === "extraction" ? "targets" : "report") : state.problem?.place;
     const step = state.status === "completed" || (state.status === "paused" && state.problem?.code !== "execution_consent_required")
       ? STEP[place ?? "inputs"] : undefined;
-    this.w.setStatus(state.status === "completed" ? (state.mode === "extraction" ? "Extraction finished: snapshot saved" : "Full AI finished: the report is ready") : `Full AI ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step ? " Resume it in step 1 (Inputs) when you're done." : ""}`,
+    // Stopped without a stage to go to: the panel is where the person is, and says it itself.
+    if (state.status !== "completed" && !step) this.w.setStatus("");
+    else this.w.setStatus(state.status === "completed" ? (state.mode === "extraction" ? "Extraction finished: snapshot saved" : "Full AI finished: the report is ready") : `Full AI ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step ? " Resume it at the top when you're done." : ""}`,
       state.status === "failed" || state.status === "interrupted" ? "error" : "info");
-    if (step !== undefined && step !== currentStep) return this.w.go(step);
-    return this.w.render();
+    await this.w.render();
+    if (step) await this.w.go(step);
   }
 
   private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
@@ -245,22 +253,25 @@ export class AutomationPanel {
   /** Consent for this pass: run when the workflow reaches the analysis, or stop there and ask again. null: not started. */
   private async consent(atRun: boolean, action: AutomationRequest["action"]): Promise<boolean | null> {
     const limit = action === "start" ? this.maxRevisions : this.state?.options.max_revisions ?? 2;
-    const informed = limit ? ` The agent may use reported values and any comparison to revise the analysis, including repairs to a failed run. This pass allows at most ${limit} revision${limit === 1 ? "" : "s"} in total. The workflow applies these revisions without human review.` : "";
-    const what = this.w.originalCode
-      ? "may call the setup assistant three times, install additional packages outside the sandbox for its repairs or translations and run the code twice per attempt without human review. It enforces available OS isolation. Otherwise, a staged copy can still access other files on this computer"
-      : `runs the generated script twice. It may ask the agent for one blinded correction.${informed} After each change it can install new dependencies outside the sandbox and repeat both runs. The script can access files outside the package`;
+    const runs = this.w.originalCode
+      ? ["It may call the setup assistant three times, install additional packages outside the sandbox for its repairs or translations, and run the code twice per attempt, without human review.",
+        "It enforces available OS isolation. Otherwise, a staged copy can still access other files on this computer."]
+      : ["It runs the generated script twice, and again after each change. The script can access files outside the package.",
+        "It may ask the agent for one blinded correction.",
+        ...(limit ? [`After the comparison, the agent may use reported values to revise the analysis, including repairs to a failed run: at most ${limit} informed revision${limit === 1 ? "" : "s"} in total, applied without human review.`] : [])];
     const need = (this.state?.problem?.data.packages ?? {}) as Partial<Record<"r" | "python", string[]>>;
     const names = [...(need.r ?? []), ...(need.python ?? [])];
     const install = atRun && names.length
-      ? `<p>First it installs what the scripts need and this computer doesn't have: ${names.map((n) => `<code>${esc(n)}</code>`).join(", ")}. They are downloaded from CRAN or PyPI and installed outside the sandbox, into the package's own library unless ⚙ Settings say otherwise.</p>`
-      : atRun ? "" : "<p>Before that, it installs any packages the scripts need and this computer doesn't have (downloaded from CRAN or PyPI, outside the sandbox).</p>";
+      ? [`First it installs what the scripts need and this computer doesn't have: ${names.map((n) => `<code>${esc(n)}</code>`).join(", ")}. They are downloaded from CRAN or PyPI and installed outside the sandbox, into the package's own library unless ⚙ Settings say otherwise.`]
+      : atRun ? [] : ["It first installs any packages the scripts need and this computer doesn't have (downloaded from CRAN or PyPI, outside the sandbox)."];
     const figures = (action === "start" ? this.compareFigures : this.state?.options.compare_figures)
-      ? "<p>After the report, it sends the original and the reproduced figures to the provider of the LLM profile for advice on what differs.</p>" : "";
+      ? ["After the report, it sends the original and the reproduced figures to the provider of the LLM profile for advice on what differs."] : [];
+    const points = `<ul>${[...install, ...runs, ...figures].map((x) => `<li>${x}</li>`).join("")}</ul>`;
     const text = atRun
-      ? `<p>The workflow is ready to run the analysis. It ${what}.</p>${install}${figures}<p>Only continue if you trust the inputs.</p>`
-      : `<p>The workflow uses the configured profiles and ends with the local report. Sharing and deposits stay with you.</p>
-         <p>When it reaches the analysis, it ${what}.</p>${install}${figures}<p>Allow that now, or have it stop there and ask you.</p>`;
-    const choice = await choose("Full AI", text, atRun
+      ? `<p>The analysis is ready to run on this computer.</p>${points}<p>Only continue if you trust the inputs.</p>`
+      : `<p>Full AI uses the configured profiles and goes up to the local report. Sharing and deposits stay with you. When it reaches the analysis:</p>${points}
+         <p>Allow that now, or have it stop there and ask you.</p>`;
+    const choice = await choose(atRun ? "Run the analysis?" : "Before it starts", text, atRun
       ? [["cancel", "Cancel"], ["run", "Allow and run", this.w.originalCode ? "primary llm-action" : "primary"]]
       : [["cancel", "Cancel"], ["ask", "Ask before running", "llm-action"], ["run", "Allow running", "primary llm-action"]]);
     return choice === "run" ? true : choice === "ask" ? false : null;
@@ -280,6 +291,7 @@ export class AutomationPanel {
   private async act(label: string, fn: () => Promise<void>) {
     this.busy = true;
     this.w.draw();
+    this.w.automationChanged();
     try {
       await fn();
     } catch (e) {
@@ -289,7 +301,7 @@ export class AutomationPanel {
       this.busy = false;
       this.pending = undefined;
       this.w.draw();
-      this.w.repoll();
+      this.w.automationChanged();
       void this.w.refreshStates();
     }
   }
@@ -300,31 +312,80 @@ export class AutomationPanel {
     const chosen = kept?.id ?? (this.template || this.templates.find((t) => t.automatic)?.id);
     const options = [...this.templates].sort((a, b) => Number(b.id === "targets") - Number(a.id === "targets"));
     const hint = kept
-      ? "This package already has an analysis script, so the workflow keeps it. To use another form, switch the template in step 4."
+      ? "This package already has an analysis script, so the workflow keeps it. To use another form, switch the template in 4. Master script."
       : "The form of the analysis script that the coding agent writes. Packages it needs are installed before the run.";
-    return `<label>Analysis code <select id="auto-template" ${kept ? "disabled" : off} aria-describedby="auto-template-help">${options.map((t) =>
-      `<option value="${esc(t.id)}" ${t.id === chosen ? "selected" : ""} ${t.usable ? "" : "disabled"}>${esc(t.label)}${t.usable ? "" : ` (${esc(t.command.split(" ")[0])} not found)`}</option>`).join("")}</select></label>
-        <p id="auto-template-help" class="hint">${hint}</p>`;
+    return `<div class="set-row"><label>Analysis code <select id="auto-template" ${kept ? "disabled" : off} aria-describedby="auto-template-help">${options.map((t) =>
+      `<option value="${esc(t.id)}" ${t.id === chosen ? "selected" : ""} ${t.usable ? "" : "disabled"}>${esc(t.label)}${t.usable ? "" : ` (${esc(t.command.split(" ")[0])} not found)`}</option>`).join("")}</select></label>${tip(hint, "auto-template-help")}</div>`;
+  }
+
+  draw(body: HTMLElement) {
+    body.innerHTML = this.html(this.w.inputsBusy);
+    body.classList.toggle("is-running", this.running);
+    this.bind(body);
+  }
+
+  /** What was chosen at the top. Packages from before the choice existed: Full AI if it ran here, step by step if the
+   * person did the work, and otherwise not chosen yet. */
+  private get runMode(): RunMode | null {
+    if (this.w.extractionOnly || this.state) return "full";
+    return this.w.app?.state?.runMode ?? (this.w.begun ? "steps" : null);
+  }
+
+  private setRunMode(mode: RunMode) {
+    this.w.app.state.runMode = mode;
+    this.w.app.save();
+    this.w.draw();
+  }
+
+  private check(id: string, on: boolean, off: string, label: string, help: string) {
+    return `<div class="set-row"><label class="inline"><input id="${id}" type="checkbox" ${on ? "checked" : ""} ${off} aria-describedby="${id}-help" /> ${label}</label>${tip(help, `${id}-help`)}</div>`;
+  }
+
+  /** The settings of a new pass. Everything has a default, so they stay folded away. */
+  private settingsHtml(off: string): string {
+    const original = this.w.originalCode;
+    const extractionOnly = !!this.w.extractionOnly;
+    const same = this.check("auto-same-results", this.linkSameResults, off, "Link numbers that report the same result",
+      extractionOnly ? "Links repeated values across text and tables without affecting numeric comparison." : "Without links, the analysis may compute a result that the paper prints in several places more than once.");
+    const claims = this.check("auto-main-claims", this.findMainClaims, off, "Find the main claims",
+      extractionOnly ? "Links the paper's main claims to supporting targets." : "Without this search, the report won't automatically link the paper's main claims to the numbers that support them.");
+    return `<details class="auto-settings" id="auto-settings" ${this.settingsOpen ? "open" : ""}><summary>Settings</summary>
+      ${extractionOnly ? "" : this.check("auto-review-targets", this.mode === "review_targets", off, "Pause after the targets", "Stops once the targets are found, so you can check and edit them, and goes on when you resume. The reproduction then counts as custom, not as Full AI.")}
+      ${recipePicker(this.recipes, "targets", this.targetsRecipe, true, off, extractionOnly ? "" : `Automatic reuses the other workflow’s targets when available. Choosing a recipe limits reuse to targets made with that recipe. Each value is checked separately. A package that already has targets${original ? "" : " or analysis steps"} keeps them.`)}
+      ${original || extractionOnly ? "" : recipePicker(this.recipes, "actions", this.actionsRecipe, false, off)}
+      ${this.check("auto-passages", this.selectPassages, off, "Select passages first", extractionOnly
+        ? "For a long paper, one extra model call picks what target extraction needs to read."
+        : `For a long paper, one extra model call picks what the extraction of targets${original ? "" : " and of analysis steps"} needs to read. Passages left out that print numbers are checked for missed results afterwards. The details of each LLM run show what was left out and why.`)}
+      <details id="auto-searches" ${this.searchesOpen ? "open" : ""}><summary>Optional searches</summary>
+        ${original ? "" : same}
+        ${original || extractionOnly ? "" : this.check("auto-step-settings", this.findStepSettings, off, "Find what the paper leaves open in each step", "Takes about five minutes per paper. Without it, the coding agent gets no list of the choices it has to name.")}
+        ${claims}
+      </details>
+      ${extractionOnly ? "" : this.check("auto-figures", this.compareFigures, off, "Compare figures with AI (experimental)", "After the report, sends each original figure and its reproduction to the LLM profile's provider and asks what differs. The answers appear next to the figures in 6. Run & compare. They are advice and never count as a match or a review. Needs a profile that runs the Codex CLI, otherwise it is skipped.")}
+      ${original || extractionOnly ? "" : `${this.templateHtml(off)}
+      <div class="set-row"><label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>${tip("After the first attempt, the agent can repair a failed analysis or investigate differences from the paper. Accepted changes are run twice. Refused or unsuccessful revisions still count toward the limit. Set 0 to disable revisions.", "auto-revisions-help")}</div>`}
+    </details>`;
+  }
+
+  private startHtml(off: string, label: string): string {
+    return `<button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : label}</button>`;
   }
 
   html(inputsBusy = false): string {
     const s = this.state;
     const original = this.w.originalCode;
     const extractionOnly = !!this.w.extractionOnly;
-    const [label, cls] = s ? STATUS[s.status] : ["", ""];
-    const head = `<div class="card-head"><h3>${extractionOnly ? "Extraction" : "Full AI"}</h3>${s ? `<span class="badge ${cls}">${esc(label)}</span>` : ""}</div>`;
-    const provBlock = provenanceHtml(this.provenance, this.provenanceDiff, {
+    const name = extractionOnly ? "Extraction" : "Full AI";
+    const provBlock = s || this.provenance?.mode === "edited_ai" ? provenanceHtml(this.provenance, this.provenanceDiff, {
       open: this.provenanceOpen, busy: this.restoring, notice: this.restoreNotice, disabled: this.busy || this.running,
-    });
+    }) : "";
     const off = this.busy || inputsBusy ? "disabled" : "";
+    const box = (cls: string, html: string) => `<section class="auto ${cls}" id="auto-card" aria-label="${extractionOnly ? "Extraction" : "How it runs"}">${html}</section>`;
     if (s?.status === "running") {
-      const job = s.job ? ` <span class="muted small">job ${esc(s.job)}</span>` : "";
-      // the installation shows in the Run step, or for the authors' code in the Original code step
+      // the installation shows in the Run stage, or for the authors' code in the Original code stage
       const where = s.stage === "codegen" || s.stage === "correction" || s.stage === "revision" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
-      return `<div class="card auto-card" id="auto-card">${head}${provBlock}
-        <p role="status"><span class="spinner" aria-hidden="true"></span> ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
-        <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Interrupt / Stop</button></div>
-      </div>`;
+      return box("auto-live", `<p role="status"><span class="spinner" aria-hidden="true"></span> <b>${name}</b> ${esc(STAGES[s.stage])}…${s.cancel_requested ? " <b>Stopping</b>" : ""}</p>
+        <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Interrupt / Stop</button></div>`);
     }
     if (s && s.status !== "completed") {
       const p = s.problem;
@@ -334,85 +395,63 @@ export class AutomationPanel {
       // A failed model command: what it printed (a sandboxed CLI that couldn't start says why there). One that never started
       // has no output; its detail names the cause.
       const output = [p?.data.stderr, p?.data.stdout].filter((x): x is string => typeof x === "string" && !!x.trim()).join("\n").trim();
-      return `<div class="card auto-card" id="auto-card">${head}${provBlock}
-        <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the profile is the cause, change" : "Change"} the profile in step 2 or 5, or in ⚙ Settings, then resume.</p>` : ""}</div>
+      const [label, cls] = STATUS[s.status];
+      return box("", `<div class="auto-head"><h2>${name}</h2><span class="tag ${cls}">${esc(label)}</span></div>
+        <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the profile is the cause, change" : "Change"} the profile where you generate targets or code, or in ⚙ Settings, then resume.</p>` : ""}</div>
         ${hints.length ? failureHintsHtml(hints) : ""}
         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
         <div class="auto-actions">
-          ${step !== undefined && step !== 0 ? `<button id="auto-go" data-step="${step}">Go to ${esc(this.w.steps[step].title)}</button>` : ""}
-          <button id="auto-resume" class="primary${consent ? "" : " llm-action"}" ${off} ${this.pending === "resume" ? `aria-busy="true"` : ""}>${this.pending === "resume" ? "Resuming…" : consent ? "Allow and run…" : "Resume"}</button>
-          <button id="auto-discard" ${off} title="Forget this paused workflow (the package's files stay as they are)">Discard</button>
-        </div>
-        <p class="hint">Resuming uses the package as it is now, including your edits.</p>
-      </div>`;
+          <button id="auto-resume" class="primary${consent ? "" : " llm-action"}" ${off} ${this.pending === "resume" ? `aria-busy="true"` : ""} title="Goes on with the package as it is now, including your edits">${this.pending === "resume" ? "Resuming…" : consent ? "Allow and run…" : "Resume"}</button>
+          ${step !== undefined && (step !== 0 || p?.place === "inputs") ? `<button id="auto-go" data-step="${step}">Go to ${esc(this.w.titles?.[step] ?? "the stage")}</button>` : ""}
+          <button id="auto-discard" ${off} title="Forget this Full AI run and go on step by step. The package's files stay as they are.">Discard</button>
+        </div>${provBlock}`);
     }
     const o = s?.outcome;
-    const done = s?.mode === "extraction" && o
-      ? `<p class="ok" role="status">Saved extraction snapshot #${esc(o.extraction_snapshot)} with ${esc(o.target_count)} targets.</p>
-         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
-         <div class="auto-actions"><button id="auto-extraction-step" class="primary">Open extraction</button></div>`
-      : s && o ? `<p class="ok" role="status">✓ Local report written${o.headline ? ` · ${esc(o.headline)}` : o.reproduced ? ` · ${esc(o.reproduced)} reproduced` : ""}${o.run_status && o.run_status !== "succeeded" ? ` · the run ${esc(o.run_status)}` : ""}.</p>
-      ${o.figures_pending.length ? `<p class="hint">Figures awaiting your visual check (step 6): ${o.figures_pending.map(esc).join(", ")}</p>` : ""}
-      ${o.unmapped?.length ? `<p class="warn-inline small">No extraction mapping (step 5): ${o.unmapped.map(esc).join(", ")}</p>` : ""}
-      ${o.not_extracted?.length ? `<p class="warn-inline small">The run produced nothing for: ${o.not_extracted.map((x) =>
-        `${esc(x.target_id)}${x.artifact_relpath ? ` (expected <code>${esc(x.artifact_relpath)}</code>${x.entrypoint ? ` from ${esc(x.entrypoint)}` : ""})` : " (a file its mapping reads; see the report)"}`).join(", ")}</p>` : ""}
-      ${o.hint ? `<p class="hint">Fix the scripts (step 4) or the mappings (step 5), then run the workflow again; targets without results can't be checked until the run extracts them.</p>` : ""}
-      ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
-      <div class="auto-actions"><button id="auto-report" class="primary">Open the report</button></div>` : "";
-    const radio = (m: AutomationMode, title: string, hint: string) =>
-      `<label><input type="radio" name="auto-mode" value="${m}" ${this.mode === m ? "checked" : ""} ${off} /> <b>${title}</b></label><p class="hint">${hint}</p>`;
+    const warnings = s?.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("") ?? "";
     if (extractionOnly) {
-      return `<div class="card auto-card" id="auto-card">${head}${provBlock}${done}
-        <fieldset class="track-choices auto-modes"><legend class="small">${s ? "Run extraction again" : "Extract targets, links and claims from the paper"}</legend>
-          ${recipePicker(this.recipes, "targets", this.targetsRecipe, true, off)}
-          <label class="inline"><input id="auto-passages" type="checkbox" ${this.selectPassages ? "checked" : ""} ${off} aria-describedby="auto-passages-help" /> Select passages first</label>
-          <p id="auto-passages-help" class="hint">For a long paper, one extra model call picks what target extraction needs to read.</p>
-          <details id="auto-searches" ${this.searchesOpen ? "open" : ""}>
-            <summary>Optional searches</summary>
-            <label class="inline"><input id="auto-same-results" type="checkbox" ${this.linkSameResults ? "checked" : ""} ${off} aria-describedby="auto-same-results-help" /> Link numbers that report the same result</label>
-            <p id="auto-same-results-help" class="hint">Links repeated values across text and tables without affecting numeric comparison.</p>
-            <label class="inline"><input id="auto-main-claims" type="checkbox" ${this.findMainClaims ? "checked" : ""} ${off} aria-describedby="auto-main-claims-help" /> Find the main claims</label>
-            <p id="auto-main-claims-help" class="hint">Links the paper's main claims to supporting targets.</p>
-          </details>
-        </fieldset>
-        <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : "Run extraction"}</button></div>
-        <p class="hint">Runs no study code and needs no data files. Saves an immutable snapshot when finished.</p>
-      </div>`;
+      const done = s && o ? `<p role="status"><span class="ok">✓</span> Saved extraction snapshot #${esc(o.extraction_snapshot)} with ${esc(o.target_count)} targets.</p>${warnings}` : "";
+      return box("", `${done || `<p>Extracts targets, links and claims from the paper, and saves them as a snapshot.</p>`}
+        <div class="auto-actions">${this.startHtml(off, s ? "Run extraction again" : "Run extraction")}${done ? `<button id="auto-extraction-step">Go to the targets</button>` : ""}</div>
+        ${this.settingsHtml(off)}${provBlock}`);
     }
-    return `<div class="card auto-card" id="auto-card">${head}${provBlock}${done}
-      <fieldset class="track-choices auto-modes"><legend class="small">${s ? "Run it again" : "Let ReproCrowd do the steps for you, up to the local report"}</legend>
-        ${radio("full", "Full run", original
-          ? "Extracts and freezes targets, sets up the authors' code, checks mappings against actual outputs and retries failed steps before writing the report. AI repairs and translations can run without human review."
-          : "Extracts the targets and the analysis plan, writes the master script, lets the coding agent implement it (editing only), runs it twice and writes the report. The agent can fix failed or incomplete runs once before seeing any comparison.")}
-        ${radio("review_targets", "Review targets first", "Stops after the targets so you can check and edit them in step 2; then resume here.")}
-        ${recipePicker(this.recipes, "targets", this.targetsRecipe, true, off)}
-        <p class="hint">Automatic reuses the other workflow’s targets when available. Choosing a recipe limits reuse to targets made with that recipe. Each value is checked separately.</p>
-        ${original ? "" : recipePicker(this.recipes, "actions", this.actionsRecipe, false, off)}
-        <p class="hint">This package keeps its existing targets${original ? "" : " and analysis steps"}.</p>
-        <label class="inline"><input id="auto-passages" type="checkbox" ${this.selectPassages ? "checked" : ""} ${off} aria-describedby="auto-passages-help" /> Select passages first</label>
-        <p id="auto-passages-help" class="hint">For a long paper, one extra model call picks what the extraction of targets${original ? "" : " and of actions"} needs to read. Passages left out that print numbers are checked for missed results afterwards. The details of each LLM run show what was left out and why.</p>
-        <details id="auto-searches" ${this.searchesOpen ? "open" : ""}>
-          <summary>Optional searches</summary>
-          ${original ? "" : `<label class="inline"><input id="auto-same-results" type="checkbox" ${this.linkSameResults ? "checked" : ""} ${off} aria-describedby="auto-same-results-help" /> Link numbers that report the same result</label>
-          <p id="auto-same-results-help" class="hint">Without links, the analysis may compute a result that the paper prints in several places more than once.</p>
-          <label class="inline"><input id="auto-step-settings" type="checkbox" ${this.findStepSettings ? "checked" : ""} ${off} aria-describedby="auto-step-settings-help" /> Find what the paper leaves open in each step</label>
-          <p id="auto-step-settings-help" class="hint">Takes about five minutes per paper. Without it, the coding agent gets no list of the choices it has to name.</p>`}
-          <label class="inline"><input id="auto-main-claims" type="checkbox" ${this.findMainClaims ? "checked" : ""} ${off} aria-describedby="auto-main-claims-help" /> Find the main claims</label>
-          <p id="auto-main-claims-help" class="hint">Without this search, the report won't automatically link the paper's main claims to the numbers that support them.</p>
-        </details>
-        <label class="inline"><input id="auto-figures" type="checkbox" ${this.compareFigures ? "checked" : ""} ${off} aria-describedby="auto-figures-help" /> Compare figures with AI (experimental)</label>
-        <p id="auto-figures-help" class="hint">After the report, sends each original figure and its reproduction to the LLM profile's provider and asks what differs. The answers appear next to the figures in step 6. They are advice and never count as a match or a review. Needs a profile that runs the Codex CLI, otherwise it is skipped.</p>
-        ${original ? "" : `${this.templateHtml(off)}
-        <label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
-        <p id="auto-revisions-help" class="hint">After the first attempt, the agent can repair a failed analysis or investigate differences from the paper. The workflow runs accepted changes twice. Refused or unsuccessful revisions still count toward the limit. Set 0 to disable revisions.</p>`}
-      </fieldset>
-      <div class="auto-actions"><button id="auto-start" class="primary llm-action" ${off} ${this.pending === "start" ? `aria-busy="true"` : ""}>${this.pending === "start" ? "Starting…" : "Start"}</button></div>
-      <p class="hint">Both modes can send paper text to your AI provider before you approve running code. Interpretation, sharing and deposits stay manual.</p>
-    </div>`;
+    if (s && o) {
+      return box("", `<p role="status"><span class="ok">✓</span> <b>Full AI</b> finished${o.headline ? ` · ${esc(o.headline.replace(/\.$/, ""))}` : o.reproduced ? ` · ${esc(o.reproduced)} reproduced` : ""}${o.run_status && o.run_status !== "succeeded" ? ` · the run ${esc(o.run_status)}` : ""}.</p>
+        ${o.figures_pending.length ? `<p class="hint">Figures awaiting your visual check (6. Run & compare): ${o.figures_pending.map(esc).join(", ")}</p>` : ""}
+        ${o.unmapped?.length ? `<p class="warn-inline small">No extraction mapping (5. Lookup mappings): ${o.unmapped.map(esc).join(", ")}</p>` : ""}
+        ${o.not_extracted?.length ? `<p class="warn-inline small">The run produced nothing for: ${o.not_extracted.map((x) =>
+        `${esc(x.target_id)}${x.artifact_relpath ? ` (expected <code>${esc(x.artifact_relpath)}</code>${x.entrypoint ? ` from ${esc(x.entrypoint)}` : ""})` : " (a file its mapping reads; see the report)"}`).join(", ")}</p>` : ""}
+        ${o.hint ? `<p class="hint">Fix the scripts (4) or the mappings (5), then run it again; targets without results can't be checked until the run extracts them.</p>` : ""}
+        ${warnings}
+        <div class="auto-actions"><button id="auto-report" class="primary">Go to the report</button></div>
+        <details class="auto-again" id="auto-again" ${this.againOpen ? "open" : ""}><summary>Run it again</summary>${this.settingsHtml(off)}<div class="auto-actions">${this.startHtml(off, "Start Full AI")}</div></details>${provBlock}`);
+    }
+    const mode = this.runMode;
+    if (mode === "steps") {
+      return box("auto-line", `<p><b>Step by step</b> <span class="muted">You decide at each stage below.</span></p>
+        <button type="button" class="link-btn" data-run-mode="full" title="AI does the stages that are left, up to the report.${this.w.begun ? " As you started by hand, the reproduction isn't marked Full AI." : ""}">Switch to Full AI</button>${provBlock}`);
+    }
+    const pick = (m: RunMode, title: string, text: string) =>
+      `<button type="button" class="pick" data-run-mode="${m}" aria-pressed="${mode === m}"><b>${title}</b><span>${text}</span></button>`;
+    return box("", `<h2>How should it run?</h2>
+      <div class="picks" role="group" aria-label="How should it run?">
+        ${pick("full", "Full AI", "Asks for permission once, then runs through to the report. You can interrupt it.")}
+        ${pick("steps", "Step by step", "Stops for your decisions: targets, open questions, running code and the comparison.")}
+      </div>
+      <div class="auto-full" ${mode === "full" ? "" : "hidden"}>
+        <div class="auto-actions">${this.startHtml(off, "Start Full AI")}<span class="hint">${this.w.inputCount ? "" : original ? "Add the data and the authors' scripts below first. " : "Add the study's data below first. "}Paper text goes to your AI provider.</span></div>
+        ${this.settingsHtml(off)}
+      </div>${provBlock}`);
   }
 
   bind(body: HTMLElement) {
-    body.querySelectorAll<HTMLInputElement>('input[name="auto-mode"]').forEach((r) => r.addEventListener("change", () => (this.mode = r.value as AutomationMode)));
+    body.querySelectorAll<HTMLButtonElement>("[data-run-mode]").forEach((b) => b.addEventListener("click", () => this.setRunMode(b.dataset.runMode as RunMode)));
+    const review = body.querySelector<HTMLInputElement>("#auto-review-targets");
+    review?.addEventListener("change", () => (this.mode = review.checked ? "review_targets" : "full"));
+    const folds: [string, (open: boolean) => void][] = [["#auto-settings", (o) => (this.settingsOpen = o)], ["#auto-again", (o) => (this.againOpen = o)]];
+    for (const [id, set] of folds) {
+      const d = body.querySelector<HTMLDetailsElement>(id);
+      d?.addEventListener("toggle", (e) => { if (e.target === d) set(d.open); });
+    }
     bindRecipe(body, this.recipes, "targets", (name) => this.targetsRecipe = name);
     bindRecipe(body, this.recipes, "actions", (name) => this.actionsRecipe = name);
     const select = body.querySelector<HTMLInputElement>("#auto-passages");
@@ -440,7 +479,12 @@ export class AutomationPanel {
     body.querySelector("#auto-cancel")?.addEventListener("click", () =>
       this.act("Stopping Full AI", async () => { await pkg.post("/automation:cancel", {}); await this.load(); }));
     body.querySelector("#auto-discard")?.addEventListener("click", () =>
-      this.act("Discarding the Full AI run", async () => { await pkg.del("/automation"); await this.load(); }));
+      this.act("Discarding the Full AI run", async () => {
+        await pkg.del("/automation");
+        this.w.app.state.runMode = "steps";
+        this.w.app.save();
+        await this.load();
+      }));
     body.querySelector<HTMLButtonElement>("#auto-go")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLButtonElement).dataset.step)));
     body.querySelector<HTMLElement>("#auto-show")?.addEventListener("click", (e) => this.w.go(Number((e.currentTarget as HTMLElement).dataset.step)));
     body.querySelector("#auto-report")?.addEventListener("click", () => this.w.go(6));

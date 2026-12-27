@@ -256,13 +256,15 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
 
   step("targets: the reader with the cards aligned");
   await win.locator("#route button").nth(1).click();
-  await win.waitForSelector(".al-cards .al-card");
-  assert.equal(await win.locator(".al-cards .al-card").count(), 3);
+  assert.equal(await win.locator("#stage-1 .li-row").count(), 4, "one line per target to start with");
+  await win.click("#targets-view [data-view=reader]");
+  await win.waitForSelector("#stage-1 .al-cards .al-card");
+  assert.equal(await win.locator("#stage-1 .al-cards .al-card").count(), 3);
   assert.equal(await win.locator(".al-unlinked .al-card").count(), 1, "T004 has no passage");
   // Each card is level with its passage, or below the card above it; never above its passage.
   const geo = await win.evaluate(() =>
-    [...document.querySelectorAll(".al-cards .al-card")].map((c) => {
-      const ref = document.querySelectorAll(".al-text .sent.ref");
+    [...document.querySelectorAll("#stage-1 .al-cards .al-card")].map((c) => {
+      const ref = document.querySelectorAll("#stage-1 .al-text .sent.ref");
       return { id: c.dataset.id, top: c.getBoundingClientRect().top };
     }),
   );
@@ -277,6 +279,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
 
   step("targets: mark a sentence and add a target from it");
   const free = sents.find((id) => !picks.includes(id));
+  await win.click("#targets-text [data-text=full]"); // it starts with the passages the targets refer to
   await win.locator(`.al-text .sent[data-hid="${free}"]`).scrollIntoViewIfNeeded();
   await win.locator(`.al-text .sent[data-hid="${free}"]`).click();
   await win.waitForSelector(".al-bar:not([hidden])");
@@ -291,7 +294,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.fill(".dlg-wide [name=description]", "a result marked in the reader");
   await win.fill(".dlg-wide [name=expected]", "3");
   await win.click(".dlg-wide button[value=ok]");
-  await win.waitForFunction(() => document.querySelectorAll(".al-cards .al-card").length === 4);
+  await win.waitForFunction(() => document.querySelectorAll("#stage-1 .al-cards .al-card").length === 4);
   const added = (await P("/targets")).data.find((x) => x.item.description === "a result marked in the reader").item;
   assert.deepEqual(added.refs, [{ extraction: jats, id: free }]);
   assert.ok(await win.locator(".al-bar").isHidden(), "the marks are cleared once used");
@@ -304,15 +307,16 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.waitForTimeout(500);
   await win.click(".dlg-edit button.primary");
   await win.waitForFunction((id) => document.querySelector(`.al-card[data-id="${id}"] .al-desc`)?.textContent?.includes("edited"), added.id);
-  await win.click("#rp-view [data-view=table]");
-  await win.waitForSelector(".rp-items tbody tr[data-id]");
-  assert.equal(await win.locator(".rp-items tbody tr[data-id]").count(), 5);
-  await win.click("#rp-view [data-view=reader]");
-  await win.waitForSelector(".al-cards .al-card");
+  await win.click("#targets-view [data-view=table]");
+  await win.waitForSelector("#stage-1 .rp-items tbody tr[data-id]");
+  assert.equal(await win.locator("#stage-1 .rp-items tbody tr[data-id]").count(), 5);
+  await win.click("#targets-view [data-view=reader]");
+  await win.waitForSelector("#stage-1 .al-cards .al-card");
   await P(`/targets/${added.id}`, "DELETE");
 
   step("analysis plan: the reader too");
   await win.locator("#route button").nth(2).click();
+  await win.click("#actions-view [data-view=reader]");
   await win.waitForSelector(".al-cards .al-card[data-id=A01]");
   await shot("04c-plan-reader");
 
@@ -329,7 +333,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await pilotCard.screenshot({ path: path.join(OUT, "04b-pilot-card.png") });
   const groups = await win.locator("[data-group]").evaluateAll((els) => els.map((e) => [e.dataset.group, e.checked]));
   assert.deepEqual(Object.fromEntries(groups), {}, "Paper sharing is decided when the archive is built; there are no inputs");
-  const archiveCard = win.locator(".card", { hasText: "Package archive" });
+  const archiveCard = win.locator(".card", { has: win.locator("h3", { hasText: /^Archive/ }) });
   assert.match(await archiveCard.innerText(), /Open-access package/);
   await archiveCard.screenshot({ path: path.join(OUT, "04a-archive-access.png") });
   await win.fill("#rp-note", "Checked by the end-to-end test.");
@@ -375,7 +379,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.reload();
   await win.waitForSelector("#rp-report");
   await win.waitForSelector("text=changed since this report was generated", { timeout: 60_000 });
-  assert.match(await win.locator(".card", { hasText: "Package archive" }).innerText(), /regenerate it first, then recreate the ZIP/);
+  assert.match(await win.locator(".card", { has: win.locator("h3", { hasText: /^Archive/ }) }).innerText(), /regenerate it first, then recreate the ZIP/);
   await shot("06a-report-stale");
   await win.click("#rp-report");
   await win.waitForSelector("text=The package changed since the ZIP was made", { timeout: 60_000 });
@@ -449,7 +453,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.equal(checklists.length, 2, "the Zenodo and the GitHub pilot checklists");
   for (const t of checklists) assert.match(t, /Your declaration for the paper file/);
   assert.match(await win.locator(".submit-card", { hasText: "Paper source" }).innerText(), /permission to share this reproduction's results/);
-  assert.equal(await win.locator("#rp-deposit:not([disabled]), #rp-pilot").count(), 0);
+  assert.equal(await win.locator("#rp-deposit:not([disabled]), #rp-pilot:not([disabled])").count(), 0);
   await assert.rejects(call("depositPreview", { note: "" }), /paper_sharing_undeclared/);
   await shot("09-local-file-needs-declaration");
 

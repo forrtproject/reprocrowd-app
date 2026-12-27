@@ -3,8 +3,8 @@
 // nor the inputs, which keep their licences). The paper is identified by its DOI, checked against the file, or, if it has
 // none, by a source and version the submitter confirms. A missing DOI can be looked up by title, with the user's consent.
 import { host, pkg, PaperSharingStatus, WorkCandidate } from "../api";
-import { esc } from "../util";
-import type { Wizard } from "./wizard";
+import { esc, tip } from "../util";
+import type { StageHost } from "./wizard";
 
 const CHECK_TEXT = {
   match: "The file matches the DOI",
@@ -29,7 +29,7 @@ export class PaperSharingPanel {
   private draft?: Record<string, string>;
   private version?: string;
 
-  constructor(private w: Wizard) {}
+  constructor(private w: StageHost) {}
 
   async load() {
     [this.status, this.error] = await pkg.get<PaperSharingStatus>("/paper-sharing").then((s) => [s, undefined] as const, (e) => [undefined, (e as Error).message] as const);
@@ -71,8 +71,8 @@ export class PaperSharingPanel {
          <label class="inline"><input type="checkbox" id="ps-nodoi" ${this.noDoi ? "checked" : ""} /> The paper has no DOI (confirmed)</label>
          ${this.noDoi ? this.sourceForm(title) : ""}`;
     return `<section class="card submit-card paper-sharing">
-      <h3>Paper source</h3>
-      <p class="hint">The paper's text comes from a file on your computer. Local work needs nothing more. To publish on Zenodo or as a GitHub pilot, declare that you may share this reproduction's results. The paper file itself is never uploaded; the inputs follow their own licences, and you choose below whether to include them.</p>
+      <h3>Paper source ${tip("The paper file itself is never uploaded. The inputs follow their own licences, and you choose below whether to include them.")}</h3>
+      <p>The paper's text comes from a file on your computer. To publish, declare that you may share this reproduction's results. Local work needs nothing more.</p>
       ${doiPart}
       ${d ? `<p class="ok small">✓ You declared permission to share the results ${d.doi ? `for DOI <code>${esc(d.doi)}</code>` : `for “${esc(d.source?.title ?? "")}” (${esc(d.source?.version ?? "")})`}${d.version ? ` (your file: ${esc(d.version)})` : ""}${d.mismatch_confirmed ? ", confirming the file is this paper although the check disagreed" : ""}.</p>
         <div class="actions"><button id="ps-withdraw" ${busy}>Withdraw</button></div>`

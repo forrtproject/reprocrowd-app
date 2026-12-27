@@ -1,5 +1,5 @@
 import { ApiError, host } from "../api";
-import { esc, modal } from "../util";
+import { esc, panel, tip } from "../util";
 
 export interface Recipe {
   name: string;
@@ -35,7 +35,7 @@ function description(r: Recipe, automatic: boolean) {
   return (automatic ? "For new targets, the default recipe is " + r.name.split("/")[1] + ". " : "") + r.description;
 }
 
-export function recipePicker(list: Recipe[], task: Task, name: string, automatic = false, off = "") {
+export function recipePicker(list: Recipe[], task: Task, name: string, automatic = false, off = "", help = "") {
   const active = selected(list, task, name);
   if (!active) return '<p class="hint">Update the backend to browse recipes. The workflow will use its usual defaults.</p>';
   const id = "recipe-" + task;
@@ -44,7 +44,7 @@ export function recipePicker(list: Recipe[], task: Task, name: string, automatic
   return `<div class="recipe-picker" data-task="${task}">
     <div class="auto-actions"><label for="${id}">${task === "targets" ? "Targets" : "Analysis plan"} recipe</label>
       <select id="${id}" aria-describedby="${id}-description" ${off}>${automatic ? '<option value="">Automatic</option>' : ""}${options}</select>
-      <button type="button" class="view-recipe">View definition</button></div>
+      ${help ? tip(help) : ""}<button type="button" class="link-btn view-recipe">View definition</button></div>
     <p class="hint" aria-live="polite" id="${id}-description">${esc(description(active, automatic && !name))}</p></div>`;
 }
 
@@ -58,7 +58,7 @@ export function bindRecipe(body: HTMLElement, list: Recipe[], task: Task, change
   });
   root.querySelector("button")!.addEventListener("click", () => {
     const current = selected(list, task, select.value)!;
-    const dlg = modal("dlg-wide", `<form method="dialog"><h3>Recipe definitions</h3>
+    const dlg = panel("dlg-wide", `<form method="dialog"><h3>Recipe definitions</h3>
       <label>Inspect recipe <select>${list.map((r) => `<option ${r === current ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>
       <p class="hint">Browsing here leaves your workflow choices unchanged.</p>
       <div class="recipe-files"></div><menu><button>Close</button></menu></form>`);

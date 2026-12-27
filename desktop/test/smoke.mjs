@@ -176,7 +176,7 @@ print("analysis ran")`));
   for (let k = 0; k < steps; k++) {
     await win.locator("#route button").nth(k).click();
     await win.waitForFunction((n) => document.querySelectorAll("#route button")[n]?.classList.contains("on"), k);
-    await win.waitForFunction(() => !document.querySelector("#rp-body > p.muted.pad .spinner"), { timeout: 30_000 });
+    await win.waitForFunction((n) => { const body = document.querySelector(`#stage-body-${n}`); return body && !body.hidden && body.children.length && !body.querySelector(":scope > p.muted .spinner"); }, k, { timeout: 30_000 });
     await win.waitForTimeout(300);
     await shot(`2-step-${k + 1}`);
   }

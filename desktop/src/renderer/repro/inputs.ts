@@ -5,9 +5,8 @@ import { ApiError, host, pkg, type Work } from "../api";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import { countSentences } from "../doc";
 import { ROLES, type AcquireFailure, type AcquireFile, type AcquireLink, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
-import { confirmDialog, esc, modal, plural, sizeText } from "../util";
-import { AutomationPanel } from "./automation";
-import type { Step, Wizard } from "./wizard";
+import { confirmDialog, esc, panel, plural, sizeText, tip } from "../util";
+import type { StageHost, Step } from "./wizard";
 
 const REPOSITORIES = "Zenodo, OSF, GitHub, GitLab, Figshare";
 /** The failure code of a file left out because it didn't fit in the download limit. */
@@ -111,7 +110,7 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
       : !fresh.length ? `${found}. All of them are already in the package, so there is nothing new to download.`
       : `${found}${present ? `, ${present} already in the package. The ${fresh.length} new ${fresh.length === 1 ? "file takes" : "files take"}` : ","} <b>${sizeText(p.total_bytes)}</b> in total${unknown ? ` (plus ${plural(unknown, "file")} of unknown size)` : ""}.
         Files beyond the ${sizeText(p.limit_bytes)} download limit per link are skipped.${bigStart ? ` ${plural(bigStart, "file")} larger than ${sizeText(warn)} ${bigStart === 1 ? "starts" : "start"} unticked.` : ""}${conflicts ? ` ${plural(conflicts, "file")} would be saved under another name because a file in the package already has the name; ${conflicts === 1 ? "it starts" : "they start"} unticked.` : ""} Choose what to download:`;
-    const dlg = modal("dlg-fetch", `
+    const dlg = panel("dlg-fetch", `
       <h3>Fetch supplemental materials</h3>
       <p>${summary}</p>
       ${fresh.length ? `<div class="rp-fetch-tools"><label class="rp-file"><input type="checkbox" id="rp-fetch-every" /> Select all ${fresh.length}${present ? " new" : ""} ${fresh.length === 1 ? "file" : "files"}</label>
@@ -205,22 +204,10 @@ export class InputsStep implements Step {
   /** Links ("repo:id") the user chose no files from in the last fetch, so the list doesn't call them empty. */
   private unchosen = new Map<string, string>();
 
-  private auto: AutomationPanel;
-
-  constructor(private w: Wizard) {
-    this.auto = new AutomationPanel(w);
-  }
-
-  pollMs = () => (this.auto.running ? 1500 : 10000);
-
-  /** Fast while the automated workflow runs; slower when idle so CLI-started passes still appear. */
-  poll() {
-    return this.auto.poll();
-  }
+  constructor(private w: StageHost) {}
 
   async load() {
     this.inputs = this.w.extractionOnly ? [] : ((await pkg.get<Resource[]>("/inputs")) as InputRes[]);
-    await this.auto.load();
     const name = this.w.app.jats();
     if (!(this.docs.get(name) && !(this.docs.get(name) instanceof Error))) this.docs.set(name, await this.w.app.loadDoc(name).catch((e) => e as Error));
   }
@@ -291,11 +278,11 @@ export class InputsStep implements Step {
     const app = this.w.app;
     const d = this.docs.get(app.jats());
     const ids = app.summary().identifiers ?? {};
-    const contents = d instanceof Error ? `<span class="warn-inline">${esc(d.message)}</span>` : d ? `${d.sections.length} sections · ${countSentences(d)} sentences · ${d.figures.length} figures · ${d.tables.length} tables` : "";
+    const contents = d instanceof Error ? `<span class="warn-inline">${esc(d.message)}</span>` : d ? `${plural(d.sections.length, "section")} · ${plural(countSentences(d), "sentence")} · ${plural(d.figures.length, "figure")} · ${plural(d.tables.length, "table")}` : "";
     const archives = this.inputs.filter((r) => this.inputs.some((m) => m.reprocrowd.archive === r.name));
     const loose = this.inputs.filter((r) => !r.reprocrowd.archive && !archives.includes(r));
     const inputsBusy = ["upload", "fetch", "delete"].some((k) => this.w.running.has(k));
-    const locked = inputsBusy || this.auto.active;
+    const locked = inputsBusy || this.w.automating;
     const roleSel = (r: InputRes) => `<select data-f="role" ${locked || !r.reprocrowd.used ? "disabled" : ""}>${ROLES.map((x) => `<option ${x === r.reprocrowd.role ? "selected" : ""}>${x}</option>`).join("")}</select>`;
     const row = (r: InputRes, nested: string) => `<tr data-name="${esc(r.name)}" class="${nested} ${r.reprocrowd.used ? "" : "rp-disabled"}">
         <td><input type="checkbox" data-f="used" ${r.reprocrowd.used ? "checked" : ""} ${locked ? "disabled" : ""} title="Use this file in the reproduction" /></td>
@@ -309,7 +296,7 @@ export class InputsStep implements Step {
       rows += `<tr class="rp-archive" data-name="${esc(a.name)}"><td></td><td colspan="3"><span class="badge">zip</span> <b>${esc(a.path.replace(/^inputs\//, ""))}</b> <span class="muted">${members.length} files unpacked${off ? `, ${off} not used` : ""}</span></td><td class="nowrap">${sizeText(a.bytes)}</td><td><button data-act="del" title="Remove the archive and all its files" ${locked ? "disabled" : ""}>✕</button></td></tr>`;
       rows += members.map((m) => row(m, "rp-nested")).join("");
     }
-    const counts = ROLES.map((r) => `${this.inputs.filter((i) => i.reprocrowd.used && i.reprocrowd.role === r && !archives.includes(i)).length} ${r}`).join(" · ");
+    const counts = ROLES.map((r) => `${this.inputs.filter((i) => i.reprocrowd.used && i.reprocrowd.role === r && !archives.includes(i)).length} ${r}`).filter((x) => !x.startsWith("0 ")).join(" · ");
     const busy = locked;
 
     // Bulk deletion. "Unselected" matches the backend: loose files not used, and archives none of whose files is
@@ -340,9 +327,7 @@ export class InputsStep implements Step {
         <div class="card-head"><h3>The paper's text</h3><span class="ok small">✓ ${ids.pmcid ? `JATS XML from Europe PMC (${esc(ids.pmcid)})` : "Text extracted"}</span></div>
         <p class="small">${contents}</p>
         ${doiLine}
-        <p class="hint">Shared extraction reads only the paper's text (no study data or author code). Results extracted here are saved as immutable snapshots for both tracks.</p>
-      </div>${this.auto.html(false)}`;
-      this.auto.bind(body);
+      </div>`;
       body.querySelector("#rp-link-doi")?.addEventListener("click", (e) => {
         e.preventDefault();
         this.openLinkDoiDialog(doi, d instanceof Error ? undefined : d);
@@ -355,28 +340,25 @@ export class InputsStep implements Step {
       <div class="card-head"><h3>The paper's text</h3><span class="ok small">✓ ${ids.pmcid ? `JATS XML from Europe PMC (${esc(ids.pmcid)})` : "Text extracted"}</span></div>
       <p class="small">${contents}</p>
       ${doiLine}
-      <p class="hint">${this.w.originalCode ? "Targets (step 2) are extracted from this text and linked to their source passages." : "Targets (step 2) and analysis steps (step 3) are extracted from this text and linked to their source passages."}</p>
     </div>
     <div class="card rp-drop">
       ${(() => { const p = document.querySelector<HTMLElement>("#paper-back, #paper-btn"); return p && !p.hidden; })() ? '<p class="hint">Changes here apply only to this workflow. Use <b>← Paper</b> to add study data to both workflows.</p>' : ""}
-      <div class="card-head"><h3>Input files</h3><span class="muted">${counts}</span><span class="spacer"></span>
+      <div class="card-head"><h3>Input files</h3>${tip(`${this.w.originalCode ? "Add the study's data and the authors' analysis scripts, leaving files needed for execution ticked so Original code can scan them." : "Add published data and supporting documents. Recreation excludes author scripts and ZIP files, even if ticked. Select unpacked data files instead."} Roles are guessed from file types; your notes are passed on to the LLM and the report. ZIP archives unpack automatically (untick files to exclude them without altering the archive).`)}<span class="muted">${this.inputs.length ? counts : ""}</span><span class="spacer"></span>
         <button id="rp-fetch" ${busy ? "disabled" : ""} title="Find data/code repository links in the manuscript and download them here">Fetch supplemental materials…</button>
         <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" ${busy ? "disabled" : ""} /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>
-      <p class="hint">${this.w.originalCode ? "Add the study's data and the authors' analysis scripts, leaving files needed for execution ticked so Original code (step 4) can scan them." : "Add published data and supporting documents. Recreation excludes author scripts and ZIP files, even if ticked. Select unpacked data files instead."} Roles are guessed from file types; your notes are passed on to the LLM and the report. ZIP archives unpack automatically (untick files to exclude them without altering the archive). Drag files here or use <b>Fetch supplemental materials…</b> to pull from Zenodo, OSF, GitHub, GitLab, or Figshare.</p>
       ${this.w.originalCode ? `<div class="original-note">${authorCode.length ? `<details><summary>${authorCode.length} file${authorCode.length === 1 ? "" : "s"} marked as code · ${authorCode.filter((r) => r.reprocrowd.used).length} in use</summary>
         <ul class="original-findings">${authorCode.map((r) => `<li><code>${esc(r.path)}</code>${r.reprocrowd.used ? "" : " (unticked)"}</li>`).join("")}</ul></details>` : "No files marked as code yet."}</div>` : ""}
       ${toolbar}
-      <table class="tbl-list rp-inputs"><thead><tr><th title="Used">Use</th><th>File</th><th>Role</th><th>Note</th><th>Size</th><th></th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="6" class="muted">No input files yet.</td></tr>`}</tbody></table>
-    </div>${this.auto.html(inputsBusy)}${this.fetchList()}`;
-    this.auto.bind(body);
+      ${rows ? `<table class="tbl-list rp-inputs"><thead><tr><th title="Used">Use</th><th>File</th><th>Role</th><th>Note</th><th>Size</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table>` : `<p class="muted drop-hint">Drop the study's files here, or let ReproCrowd look for them in the repositories the paper links to (Zenodo, OSF, GitHub, GitLab, Figshare).</p>`}
+    </div>${this.fetchList()}`;
 
     body.querySelector("#rp-link-doi")?.addEventListener("click", (e) => {
       e.preventDefault();
       this.openLinkDoiDialog(doi, d instanceof Error ? undefined : d);
     });
     const add = async (files: File[]) => {
-      if (locked || this.auto.active) return;
+      if (locked || this.w.automating) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       await this.w.busy("upload", `Adding ${plural(files.length, "file")}`, async () => {
         for (const f of files) await pkg.upload("inputs", f);
@@ -404,7 +386,7 @@ export class InputsStep implements Step {
         return;
       }
       const choice = await fetchDialog(preview);
-      if (!choice || this.auto.active) return;
+      if (!choice || this.w.automating) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       const chosen = new Set(choice.keys);
       this.unchosen = new Map(preview.links.map(linkKey).flatMap((k) => {
@@ -433,7 +415,7 @@ export class InputsStep implements Step {
         if (!(await confirmDialog("Delete unselected inputs", `Delete the ${plural(unusedCount, "file")} not ticked as used?${shortList(unusedTops)}${kept}`, "Delete", true))) return;
       }
       const label = which === "all" ? "Deleting all inputs" : "Deleting unselected inputs";
-      if (this.auto.active) return;
+      if (this.w.automating) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       const r = await this.w.busy("delete", label, async () => {
         try {
@@ -450,7 +432,7 @@ export class InputsStep implements Step {
     const card = body.querySelector<HTMLElement>(".rp-drop")!;
     card.addEventListener("dragover", (e) => {
       e.preventDefault();
-      if (!locked && !this.auto.active) card.classList.add("over");
+      if (!locked && !this.w.automating) card.classList.add("over");
     });
     card.addEventListener("dragleave", () => card.classList.remove("over"));
     card.addEventListener("drop", (e) => {
@@ -460,12 +442,13 @@ export class InputsStep implements Step {
       if (files.length) add(files);
     });
 
-    const table = body.querySelector<HTMLElement>(".rp-inputs")!;
+    const table = body.querySelector<HTMLElement>(".rp-inputs");
+    if (!table) return;
     table.addEventListener("change", async (e) => {
       const el = e.target as HTMLInputElement | HTMLSelectElement;
       const name = el.closest<HTMLElement>("tr[data-name]")?.dataset.name;
       const f = el.dataset.f;
-      if (!name || !f || this.auto.active) return;
+      if (!name || !f || this.w.automating) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) {
         this.w.draw();
         return;
@@ -487,7 +470,7 @@ export class InputsStep implements Step {
       const n = this.inputs.filter((m) => m.reprocrowd.archive === name).length;
       const what = n ? `the archive <code>${esc(this.shown(name))}</code> and all ${n} files unpacked from it` : `<code>${esc(this.shown(name))}</code>`;
       if (!(await confirmDialog("Delete input", `Delete ${what} from the package?`, "Delete", true))) return;
-      if (this.auto.active) return;
+      if (this.w.automating) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       await this.w.busy("delete", `Deleting ${this.shown(name)}`, async () => {
         try {
@@ -530,7 +513,7 @@ export class InputsStep implements Step {
 
   private openLinkDoiDialog(currentDoi: string, doc?: Document) {
     const suggested = currentDoi ? "" : this.detectDoiInDoc(doc);
-    const dlg = modal("dlg-new", `<form method="dialog">
+    const dlg = panel("dlg-new", `<form method="dialog">
       <h3>${currentDoi ? "Change linked DOI" : "Link paper DOI"}</h3>
       <p class="hint">Linking the paper's DOI fetches its title, authors, venue, and bibliographic metadata from OpenAlex.</p>
       <label>DOI of the paper <span class="row"><input name="doi" value="${esc(currentDoi || suggested)}" placeholder="10.1371/journal.pbio.1002106 or https://doi.org/…" spellcheck="false" autofocus /><button type="button" id="ld-lookup">Look up</button></span></label>

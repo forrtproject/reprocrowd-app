@@ -1,5 +1,5 @@
 // Package workflow view inside the unified editorial shell (#pkg=<id>).
-// Renders the Paper-First header (with sticky mini-header), continuous vertical notebook (#nb-stages),
+// Renders the Paper-First header (with sticky mini-header), the Full AI / Step by step choice (#nb-auto), all stages in one page (#nb-stages),
 // and paper-scoped sidebar (← Home, optional ← Paper, stage outline only — no repeated title, no mode toggle).
 import { ApiError, host, Info, isBackendDown, pkg } from "./api";
 import { backendProblem, TITLES } from "./backend";
@@ -107,6 +107,7 @@ startUpdateBanner(shell.updateBanner);
 // Build notebook skeleton inside shell.thread: Paper-First header, subtle status line, vertical stages.
 shell.thread.innerHTML = `
   <div id="pkg-header"></div>
+  <div id="nb-auto"></div>
   <p id="status" class="nb-status sm" role="status" hidden></p>
   <div id="nb-stages" class="nb-stages"></div>`;
 
@@ -204,6 +205,7 @@ const wizard = new Wizard({
   loadDoc,
   status,
   sidebar: shell.sidebar,
+  autoContainer: shell.thread.querySelector<HTMLElement>("#nb-auto")!,
   stagesContainer: stagesEl,
   scrollContainer: shell.scroll,
   onProvenance: (prov) => {

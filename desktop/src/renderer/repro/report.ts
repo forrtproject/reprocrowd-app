@@ -5,12 +5,12 @@
 import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
-import { choose, confirmDialog, dataUrl, esc, modal, modelLabel, orcidProblem, pilotLabel, showError, showPrompt, sizeText, vettingHtml, when } from "../util";
+import { choose, confirmDialog, dataUrl, esc, modelLabel, orcidProblem, panel, pilotLabel, showError, showPrompt, sizeText, tip, vettingHtml, when } from "../util";
 import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { PaperSharingPanel } from "./paper-sharing";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
 import { scriptFreeReport } from "./report-preview";
-import type { Step, Wizard } from "./wizard";
+import type { StageHost, Step } from "./wizard";
 
 const dimensionLabel = (dim: string) => esc(dim === "parameter_model" ? "Parameter / model" : dim[0].toUpperCase() + dim.slice(1));
 
@@ -100,7 +100,7 @@ export class ReportStep implements Step {
   /** A paper from a local file: the declaration publishing needs, and the file's check against its DOI. */
   private sharing: PaperSharingPanel;
 
-  constructor(private w: Wizard, private assessmentOnly = false) {
+  constructor(private w: StageHost, private assessmentOnly = false) {
     this.sharing = new PaperSharingPanel(w);
   }
 
@@ -173,7 +173,7 @@ export class ReportStep implements Step {
     const pv = await host.pilotPreview({ note: "", exclude: this.excludeList() }).catch((e) => e as Error);
     if (seq !== this.pilotSeq) return;
     [this.pilotPreview, this.pilotPending] = [pv, false];
-    if (this.w.steps[this.w.step] === this) this.w.draw();
+    this.w.draw();
   }
 
   private doi(): string {
@@ -211,8 +211,8 @@ export class ReportStep implements Step {
         ? this.sharing.check("zenodo")
         : [!!doi, doi ? `DOI ${doi}` : "The paper has a DOI (the record links to it, and OpenAlex provides its metadata)"],
       [this.lastRun?.status === "succeeded" && !runStale, runStale ? "The last run used the current analysis code and inputs (run it again in step 6)" : runCheck],
-      [!!this.report, "Report created"],
-      [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "ZIP created"],
+      [!!this.report, this.report ? "Report created" : "Create the report above"],
+      [!!archive, archive ? `ZIP created ${when(archive.created_at)}` : "Create the ZIP above"],
       [!!a?.creator.name, a?.creator.name ? `Responsible submitter ${a.creator.name}${a.creator.orcid ? ` (ORCID iD ${a.creator.orcid}, entered by you)` : " (no ORCID iD: enough for a draft; publishing needs one)"}` : "Your name for the record (Settings)", "you"],
       [!!a?.hasToken, a?.hasToken ? `Zenodo token for ${a.sandbox ? "the sandbox" : "zenodo.org"}` : `A Zenodo token for ${a?.sandbox ? "the sandbox" : "zenodo.org"} (Settings)`, "zenodo"],
     ];
@@ -239,12 +239,11 @@ export class ReportStep implements Step {
     const groups = pv ? Object.entries(pv.contents.groups).filter(([, g]) => g.resources.length) : [];
     const lic = pv?.contents.paper_license;
     body.innerHTML = `
-    <div class="cols cols-report">
+    <div class="cols ${this.report ? "cols-report" : ""}">
       <div class="col-flex">
         <section class="card">
-          <h3>Working report</h3>
-          <p class="hint">${original ? "Builds report.html with the Computational verdict, provenance, blockers and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, partial up to ±${c.partial_units} in the last digit${c.partial_units > 1 ? ", ±1 if only one significant digit is printed" : ""}), target provenance, plan, and file hashes.`}</p>
-          <div class="actions"><button id="rp-report" class="primary" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
+          <h3>Report ${tip(original ? "Builds report.html with the Computational verdict, provenance, blockers and exploratory comparison." : `Builds report.html with the comparison (rounding ${c.rounding === "reported" ? "as reported" : `${c.rounding} decimals`}, partial up to ±${c.partial_units} in the last digit${c.partial_units > 1 ? ", ±1 if only one significant digit is printed" : ""}), target provenance, plan, and file hashes.`)}</h3>
+          <div class="actions"><button id="rp-report" class="${this.report && !reportStale ? "" : "primary"}" ${this.w.running.has("report") ? "disabled" : ""}>${this.report ? "Regenerate report" : "Create report"}</button>${this.report ? `<button id="rp-report-show">Show file</button>` : ""}</div>
           ${runStale ? `<p class="warn-inline">The analysis code or inputs changed since the last run (${esc(runStale.message.split(";")[0])}). Run the analysis again (step 6), then regenerate the report and recreate the ZIP, before depositing or submitting a pilot.</p>` : interpStale ? `<p class="warn-inline">The interpretive assessment is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : descStale ? `<p class="warn-inline">The descriptive reproducibility check is out of date (${esc(reportStale!.message.split(";")[0])}). Regenerate or remove it, then recreate the ZIP, before depositing or submitting a pilot.</p>` : reportStale ? `<p class="warn-inline">The package or its results changed since this report was generated (${esc(reportStale.message.split(";")[0])}). Regenerate the report, then recreate the ZIP, before depositing or submitting a pilot.</p>` : ""}
           ${original && packageStatus ? `<div class="original-note">${verdictBadge(packageStatus)}
             ${judge ? `<strong>${esc(judge)}</strong>` : ""}
@@ -259,22 +258,21 @@ export class ReportStep implements Step {
         ${this.interpretationCard()}
         ${original ? this.descriptiveCard() : ""}
         <section class="card">
-          <h3>Package archive</h3>
-          <p class="hint">The shareable ZIP includes hashes for cited passages. When OpenAlex confirms an eligible licence for an available PDF, the ZIP adds the annotated PDF and machine-readable quotes verified against it.</p>
+          <h3>Archive ${tip("The shareable ZIP is a Frictionless data package: datapackage.json and every file it lists, with hashes for cited passages. When OpenAlex confirms an eligible licence for an available PDF, the ZIP adds the annotated PDF and machine-readable quotes verified against it.")}</h3>
           ${errs.length ? `<details class="warn" open><summary>The package doesn't validate (${errs.length} problem${errs.length > 1 ? "s" : ""}); the ZIP needs a valid package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : this.validation ? `<p class="ok">✓ The package validates (manifest, file hashes, schemas, references).</p>` : ""}
           ${warns.length ? `<details class="warn-soft"><summary>${warns.length} advisory warning${warns.length === 1 ? "" : "s"} (do not block archiving)</summary><ul>${warns.slice(0, 40).map((w) => `<li><code>${esc(w.stage)}</code> ${esc(w.resource ?? "")} ${esc(w.message)}</li>`).join("")}</ul></details>` : ""}
           <div class="actions"><button id="rp-zip" ${this.report && !this.w.running.has("zip") ? "" : "disabled"}>${archive ? "Recreate ZIP" : "Create ZIP"}</button>${archive?.paper_access && !stale && !reportStale && !runStale ? `<button id="rp-zip-show">Show file</button>` : ""}</div>
           ${archive?.paper_access === "open" ? `<p class="small"><strong>Open-access package</strong> · Annotated PDF · ${archive.annotated_passages ?? 0} located passages</p>`
             : archive?.paper_access === "closed" ? `<p class="small"><strong>Closed-access package</strong> · ${archive.pdf_status === "pdf_unavailable" ? "Licensed PDF unavailable" : "Passage hashes only"}</p>`
             : archive ? `<p class="warn-inline small">Recreate this ZIP to apply the paper access policy before sharing.</p>` : ""}
-          ${archive ? `<p class="small"><code>${esc(archive.path)}</code> · ${sizeText(archive.bytes)} · ${archive.files} files · SHA-256 <code title="${esc(archive.sha256)}">${esc(archive.sha256.slice(0, 12))}…</code></p>` : `<p class="hint">A Frictionless zipped data package: <code>datapackage.json</code> and every file it lists.</p>`}
+          ${archive ? `<p class="small"><code>${esc(archive.path)}</code> · ${sizeText(archive.bytes)} · ${archive.files} files · SHA-256 <code title="${esc(archive.sha256)}">${esc(archive.sha256.slice(0, 12))}…</code></p>` : ""}
           ${original ? this.licenseHint() : ""}
           ${runStale ? `<p class="warn-inline small">The analysis code or inputs changed since the last run: run it again, regenerate the report, then recreate the ZIP.</p>` : interpStale ? `<p class="warn-inline small">The interpretive assessment is out of date: regenerate or remove it, then recreate the ZIP.</p>` : descStale ? `<p class="warn-inline small">The descriptive reproducibility check is out of date: regenerate or remove it, then recreate the ZIP.</p>` : reportStale ? `<p class="warn-inline small">The report is out of date: regenerate it first, then recreate the ZIP.</p>` : stale ? `<p class="warn-inline small">The package changed since the ZIP was made; recreate it before depositing.</p>` : ""}
         </section>
         ${this.sharing.html()}
         <section class="card submit-card">
           <h3>Deposit on Zenodo ${a?.sandbox ? `<span class="badge sandbox" title="sandbox.zenodo.org: for testing, DOIs aren't real">Sandbox</span>` : `<span class="badge live">zenodo.org</span>`}</h3>
-          <ul class="checklist">${checks.map(([ok, label, fix]) => `<li class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(label)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
+          <ul class="checklist">${checks.map(([ok, label, fix]) => `<li class="${ok ? "ok" : "todo"}">${ok ? "✓" : "○"} ${esc(label)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
           ${pv ? `
           <h4>What is uploaded</h4>
           <p class="hint">A Zenodo record is public and permanent. ${original ? "The ZIP includes the targets, verdict and report, with outputs and comparison when available." : "The ZIP always holds the targets, plan, script, outputs, comparison and report."}</p>
@@ -291,9 +289,10 @@ export class ReportStep implements Step {
         </section>
         ${this.pilotCard([local ? this.sharing.check("github") : checks[0], ...checks.slice(1, 4)], exNow)}
       </div>
-      <iframe id="rp-preview" class="preview" sandbox="allow-popups" title="Report preview"></iframe>
+      ${this.report ? `<iframe id="rp-preview" class="preview" sandbox="allow-popups" title="Report preview"></iframe>` : ""}
     </div>`;
-    body.querySelector<HTMLIFrameElement>("#rp-preview")!.srcdoc = this.report ?? `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">No report yet.</p>`;
+    const preview = body.querySelector<HTMLIFrameElement>("#rp-preview");
+    if (preview) preview.srcdoc = this.report!;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
       this.recordedVerdict = undefined;
       const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, partial_units: c.partial_units }));
@@ -367,8 +366,7 @@ export class ReportStep implements Step {
         ].filter(Boolean).join(" · ")
       : "";
     return `<section class="card">
-      <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span></h3>
-      <p class="hint">Asks an LLM to explain discrepancies, flag potential false assurances, and weigh impact on the paper's conclusions. Advisory only; never modifies <code>comparison.json</code> or <code>verdict.json</code>.</p>
+      <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span> ${tip("Asks an LLM to explain discrepancies, flag potential false assurances, and weigh impact on the paper's conclusions. Advisory only; never modifies comparison.json or verdict.json.")}</h3>
       ${this.interpretationError ? `<p class="warn-inline small">${esc(this.interpretationError)}</p>` : ""}
       ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
       ${it && !view?.stale ? `<div class="original-note">
@@ -430,7 +428,7 @@ export class ReportStep implements Step {
               : ["sandbox", "No reported analyses listed"];
     return `<section class="card">
       <h3>Descriptive reproducibility <span class="badge sandbox" title="Opt-in LLM-assisted check; never alters comparison.json, verdict.json, or interpretation.json">Opt-in · LLM-assisted</span></h3>
-      <p class="hint">Checks whether the authors' scripts in <code>inputs/</code> implement what the paper reports. Uses the seven dimensions of <a href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)</a> and draws on Jamie Cummins’s <a href="https://github.com/JamieCummins/codebot">CodeBot</a>. Does not require running the code and never modifies <code>comparison.json</code>, <code>verdict.json</code>, or <code>interpretation.json</code>.</p>
+      <p class="hint">Checks whether the authors' scripts implement what the paper reports. Uses the seven dimensions of <a href="https://doi.org/10.31222/osf.io/5439n_v1">Cummins, Elson &amp; DeVito (2026)</a> and draws on Jamie Cummins’s <a href="https://github.com/JamieCummins/codebot">CodeBot</a>.</p>
       ${this.descriptiveError ? `<p class="warn-inline small">${esc(this.descriptiveError)}</p>` : ""}
       ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored descriptive check is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
       ${d && !view?.stale && !view?.in_report && !this.assessmentOnly ? `<p class="hint">${this.report ? "Not yet included in <code>report.html</code>: regenerate the report to show this check in it." : "Create the report when ready to include this check in <code>report.html</code>."}</p>` : ""}
@@ -494,7 +492,7 @@ export class ReportStep implements Step {
   }) {
     const st = this.w.app.state;
     const defProfile = this.llmProfiles.find((p) => p.name === st.llmProfile)?.name ?? this.llmProfiles.find((p) => p.default)?.name ?? this.llmProfiles[0]?.name ?? "";
-    const dlg = modal("dlg-wide", `<form method="dialog">
+    const dlg = panel("dlg-wide", `<form method="dialog">
       <h3>${esc(opts.title)}</h3>
       <p class="hint">${opts.description}</p>
       <div class="form-row">
@@ -601,7 +599,7 @@ export class ReportStep implements Step {
     } catch (e) {
       return showError("Showing the prompt used", e);
     }
-    modal("dlg-wide", `<h3>Prompt used for this interpretive assessment</h3>
+    panel("dlg-wide", `<h3>Prompt used for this interpretive assessment</h3>
     <p class="hint">Saved on this computer with the assessment's LLM call. It stays out of the shareable ZIP.</p>
     <div class="kv">
       <span>Call</span><span><code>${esc(p.call_id)}</code> · ${esc(when(p.started_at))}</span>
@@ -660,7 +658,8 @@ export class ReportStep implements Step {
     const acct = this.pilotAccount;
     const archive = this.manifest?.reprocrowd.archive;
     const pv = this.pilotPreview instanceof Error ? undefined : this.pilotPreview;
-    const checks: [boolean, string, string?][] = [...base, [!!acct?.hasToken, acct?.hasToken ? `GitHub CLI login (submits to ${acct.repo})` : "A GitHub login: run “gh auth login” (Settings)", "github"]];
+    // What the deposit above already ticks off isn't repeated; what is missing is.
+    const checks: [boolean, string, string?][] = [...base.filter(([ok]) => !ok), [!!acct?.hasToken, acct?.hasToken ? `GitHub CLI login (submits to ${acct.repo})` : "A GitHub login: run “gh auth login” (Settings)", "github"]];
     const same = archive && this.pilots.find((p) => p.repo === acct?.repo && p.archive_sha256 === archive.sha256 && [...p.exclude].sort().join() === exNow);
     const busy = this.w.running.has("pilot");
     const ready = checks.every(([ok]) => ok) && !!pv && !this.pilotPending && (!same || same.status === "partial") && !this.pilotsError && !busy;
@@ -668,8 +667,8 @@ export class ReportStep implements Step {
     const label = busy ? "Submitting…" : same?.status === "partial" ? "Resume the submission" : "Submit this run as a GitHub pilot";
     return `<section class="card submit-card">
       <h3>Pilot on GitHub <span class="badge sandbox" title="public, unreviewed; not a certificate">Unreviewed</span></h3>
-      <p class="hint">${this.w.originalCode ? `One public issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and an immutable release with SHA-256 hashes for each run (ZIP, verdict, report, evidence, licences, and comparison if available; the exclusions above apply).` : `One public issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and an immutable release with SHA-256 hashes for each run (the exclusions above apply). A numeric match is not a scientific certificate.`}</p>
-      <ul class="checklist">${checks.map(([ok, l, fix]) => `<li class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${esc(l)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
+      <p class="hint">${this.w.originalCode ? `One public issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and an immutable release with SHA-256 hashes for each run (ZIP, verdict, report, evidence, licences, and comparison if available; the exclusions above apply).` : `One public issue per reproduction in <code>${esc(acct?.repo ?? "")}</code>, and an immutable release with SHA-256 hashes for each run. The exclusions above apply.`}</p>
+      <ul class="checklist">${checks.map(([ok, l, fix]) => `<li class="${ok ? "ok" : "todo"}">${ok ? "✓" : "○"} ${esc(l)}${!ok && fix ? ` <a href="#" data-settings="${fix}">Settings…</a>` : ""}</li>`).join("")}</ul>
       ${this.pilotPending ? `<p class="hint">Checking the files for this choice…</p>` : pv ? `<p class="small">${esc(pv.summary)}. Licences: metadata ${esc(pv.licenses.metadata)}, report and outputs ${esc(pv.licenses.outputs)}, new code ${esc(pv.licenses.code)}; third-party material keeps its own (<code>licenses.json</code>).</p>` : this.pilotPreview instanceof Error && !explainedAbove(this.pilotPreview) ? `<p class="hint">${esc(this.pilotPreview.message)}</p>` : ""}
       ${this.pilotsError ? `<p class="warn-inline small">Couldn't read this package's pilot records: ${esc(this.pilotsError.message)}</p>` : ""}
       <div class="actions"><button id="rp-pilot" class="primary" ${ready ? "" : "disabled"}>${label}</button></div>
@@ -709,7 +708,7 @@ export class ReportStep implements Step {
       const p = await host.pilotSubmit({ note: this.note.trim(), exclude: this.excludeList() });
       const title = p.status === "published" ? `Pilot run v${p.version}` : "Pilot run submitted";
       this.w.setStatus(`${title} on GitHub`);
-      modal("dlg-confirm", `<form method="dialog"><h3>${title}</h3><p>${p.status === "published" ? "The files are in the pilots repository." : "The files and the run's comment are up. The pilots repository checks them and copies the files into its own release, usually within minutes; its reply appears on the issue."}</p>
+      panel("dlg-confirm", `<form method="dialog"><h3>${title}</h3><p>${p.status === "published" ? "The files are in the pilots repository." : "The files and the run's comment are up. The pilots repository checks them and copies the files into its own release, usually within minutes; its reply appears on the issue."}</p>
         <menu><button value="close">Close</button><button value="view" class="primary">Open the issue</button></menu></form>`).addEventListener("close", function (this: HTMLDialogElement) {
         if (this.returnValue === "view" && p.issue_url) host.openUrl(p.issue_url);
       });
@@ -756,7 +755,7 @@ export class ReportStep implements Step {
   private async showMetadata() {
     try {
       const pv = await host.depositPreview({ note: this.note.trim(), exclude: this.excludeList() });
-      modal("dlg-wide", `<h3>What the deposit sends to Zenodo</h3>
+      panel("dlg-wide", `<h3>What the deposit sends to Zenodo</h3>
         <p class="hint">Nothing has been sent. Bibliographic details come from the paper's OpenAlex record; you are the creator.</p>
         <textarea class="mono big" readonly>${esc(JSON.stringify(pv.metadata, null, 2))}</textarea>
         <form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
@@ -781,7 +780,7 @@ export class ReportStep implements Step {
     try {
       const d = await host.deposit({ note: this.note.trim(), exclude: this.excludeList(), publish: false });
       this.w.setStatus("Uploaded as a draft on Zenodo");
-      modal("dlg-confirm", `<form method="dialog"><h3>Draft on Zenodo</h3>
+      panel("dlg-confirm", `<form method="dialog"><h3>Draft on Zenodo</h3>
         <p>The draft is on ${d.sandbox ? "the Zenodo sandbox" : "Zenodo"}${d.doi ? `, with the reserved DOI <code>${esc(d.doi)}</code>` : ""}. Review it there; publish it there or with <b>Publish…</b> in this step.</p>
         <menu><button value="close">Close</button><button value="view" class="primary">Review on Zenodo</button></menu></form>`).addEventListener("close", function (this: HTMLDialogElement) {
         if (this.returnValue === "view") host.openUrl(d.url);
@@ -790,7 +789,7 @@ export class ReportStep implements Step {
       this.w.setStatus("Not uploaded", "error");
       if (e instanceof ApiError && e.code === "duplicate_submission") {
         const d = e.problem?.existing as ZenodoDeposit | undefined;
-        modal("dlg-confirm", `<form method="dialog"><h3>Already on Zenodo</h3><p>${esc(e.message)}</p>
+        panel("dlg-confirm", `<form method="dialog"><h3>Already on Zenodo</h3><p>${esc(e.message)}</p>
           <p class="hint">Any change to the package (for example a new run or report, then a new ZIP), or a different choice of files, makes it a new deposit.</p>
           <menu><button value="close">Close</button>${d?.url ? `<button value="view" class="primary">Open on Zenodo</button>` : ""}</menu></form>`).addEventListener("close", function (this: HTMLDialogElement) {
           if (this.returnValue === "view" && d?.url) host.openUrl(d.url);

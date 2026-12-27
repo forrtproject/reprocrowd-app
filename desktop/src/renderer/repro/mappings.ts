@@ -2,9 +2,9 @@
 import { ApiError, pkg } from "../api";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type { ExtractionMapping, Job, OriginalCodeSpec, ReversedContrast, Target as FrozenTarget } from "../types";
-import { $, confirmDialog, esc, modal, showError } from "../util";
+import { $, confirmDialog, esc, panel, showError, tip } from "../util";
 import type { OriginalCodeStep } from "./script";
-import type { Step, Wizard } from "./wizard";
+import type { StageHost, Step } from "./wizard";
 
 const formats = {
   csv_cell: "CSV cell", tsv_cell: "TSV cell", json_pointer: "JSON pointer",
@@ -99,7 +99,7 @@ export class LookupMappingsStep implements Step {
   private artifacts = new Map<string, string[]>();
   private hasRun = false;
 
-  constructor(private w: Wizard, private setup: OriginalCodeStep) {}
+  constructor(private w: StageHost, private setup: OriginalCodeStep) {}
 
   async load() {
     const [review, jobs] = await Promise.all([
@@ -119,7 +119,7 @@ export class LookupMappingsStep implements Step {
       !spec?.entrypoints.some(e => e.enabled) ? "Scan the inputs and save at least one enabled script in step 4." :
       !targets.length || !target_set_sha256 ? "Add targets in step 2 and freeze them in step 4." : "";
     if (reason || !spec || !spec_sha256 || !target_set_sha256) {
-      body.innerHTML = `<section class="card"><h3>Lookup mappings</h3><p>${reason}</p>
+      body.innerHTML = `<section class="card"><h3>Where each result is written ${tip("Choose where each script writes its result. Reported values are hidden during mapping. The run checks the selections against fresh outputs. Unmapped targets remain unverified.")}</h3><p>${reason}</p>
         <button class="primary">Go to original code</button></section>`;
       $("button", body).onclick = () => this.w.go(3);
       return;
@@ -143,18 +143,19 @@ export class LookupMappingsStep implements Step {
     });
     body.innerHTML = `<section class="card"><div class="card-head"><h3>Lookup mappings</h3>
       <b>${ready} of ${targets.length} ready to run</b></div>
-      <p class="hint">Choose where each script writes its result. Reported values are hidden during mapping.
-      Step 6 checks the selections against fresh outputs. Unmapped targets remain unverified.</p>
       ${rows.join("")}</section>`;
     body.querySelectorAll<HTMLButtonElement>("[data-map]").forEach(b => {
       const t = targets[Number(b.dataset.map)];
-      b.onclick = () => this.edit(t, mappings.get(t.id), snapshot);
+      b.onclick = async () => {
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.mappingEdit))) return;
+        this.edit(t, mappings.get(t.id), snapshot);
+      };
     });
     body.querySelectorAll<HTMLButtonElement>("[data-remove]").forEach(b => {
       const t = targets[Number(b.dataset.remove)];
       b.onclick = async () => {
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.mappingEdit))) return;
         if (await confirmDialog("Remove mapping?", `Keep ${esc(t.id)} and clear its output selection and confirmation?`, "Remove", true)) {
-          if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.mappingEdit))) return;
           await this.w.busy("mapping", "Removing mapping", () => this.save(t, snapshot, null));
         }
       };
@@ -169,7 +170,7 @@ export class LookupMappingsStep implements Step {
     const advanced = m && !t.incompatible && !simple(t, m);
     const steps = this.review.spec!.entrypoints.filter(e => e.enabled);
     const seen = this.hasRun || m?.outputs_seen;
-    const dlg = modal("dlg-mapping", `<h3>${advanced ? "Review mapping" : "Map output"} · ${esc(t.id)}</h3>
+    const dlg = panel("dlg-mapping", `<h3>${advanced ? "Review mapping" : "Map output"} · ${esc(t.id)}</h3>
       <p>${esc(t.description)}</p>
       ${t.incompatible && m ? `<p class="warn">${m.kind === "categorical_predicate" && t.type === "categorical"
         ? "The saved predicate can give an answer its output doesn't establish: its labels aren't among the target's answers, or it uses two labels for a target with more than two."
@@ -194,8 +195,8 @@ export class LookupMappingsStep implements Step {
       ${m?.author === "llm" ? "<b>Proposed by a model</b>" : ""}
       ${m?.uses_shipped_intermediate ? "<b>Starts from the authors’ processed data</b>" : ""}
       ${m?.specification_status === "different" ? `<b>Different specification · ${esc(m.specification_note)}</b>` : ""}
-      <label>Confirm this selection with your name${advanced ? "" : " (optional)"}<input name="reviewer" autocomplete="off" ${advanced ? "required" : ""}></label>
-      <div class="hint">Individual confirmation is optional. You can review the overall verdict in step 6. Confirming a mapping requires a new run.${m?.confirmed_by && !advanced ? " Saving clears the previous confirmation." : ""}</div>
+      <label title="Confirming each mapping is optional: you can review the overall verdict once, after the run. Confirming a mapping requires a new run.">Confirm this selection with your name${advanced ? "" : " (optional)"}<input name="reviewer" autocomplete="off" ${advanced ? "required" : ""}></label>
+      ${m?.confirmed_by && !advanced ? `<div class="hint">Saving clears the previous confirmation.</div>` : ""}
       <menu><button type="button">Cancel</button><button class="primary" type="submit">${advanced ? "Confirm" : "Save mapping"}</button></menu></form>`);
     const form = $("form", dlg) as HTMLFormElement;
     const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
@@ -219,10 +220,6 @@ export class LookupMappingsStep implements Step {
       if (submit.disabled) return;
       submit.disabled = true;
       try {
-        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.mappingEdit))) {
-          submit.disabled = false;
-          return;
-        }
         const reviewer = field("reviewer").value.trim();
         const axis = (key: string) => {
           const raw = field(key).value;
@@ -245,6 +242,7 @@ export class LookupMappingsStep implements Step {
         dlg.close();
         this.w.setStatus("Mapping saved for " + t.id);
         await this.w.render();
+        this.w.changed();
       } catch (err) {
         submit.disabled = false;
         if (err instanceof ApiError && err.code === "mapping_stale") {

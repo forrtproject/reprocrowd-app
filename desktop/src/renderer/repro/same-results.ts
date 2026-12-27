@@ -1,7 +1,7 @@
 // The numbers that report the same result, as the Targets step shows them: a foldable list with the contradictions first in each part,
 // and a line on each target's card. The links decide no comparison; the plan and the code compute a linked result once.
 import type { LinkedGroup, LinkedNumber, SameResults } from "../types";
-import { esc } from "../util";
+import { esc, tip } from "../util";
 
 const AGREEMENT = {
   same: ["", ""],
@@ -42,8 +42,7 @@ export function sameResultsHtml(r: SameResults, open: boolean, busy: boolean): s
   const first = (groups: LinkedGroup[]) => groups.map((g, i) => [g, i] as const).sort(([a], [b]) => Number(b.agreement === "conflict") - Number(a.agreement === "conflict"));
   const section = (title: string, html: string) => (html ? `<h4>${title}</h4>${html}` : "");
   return `<details class="same-results" ${open ? "open" : ""}><summary><b>Same results</b> <span class="muted">${esc(summaryText(r))}</span>${r.stale ? ` <span class="warn-inline">${r.changed_targets.length ? `${count(r.changed_targets.length, "target")} new or changed since the search` : "search again to use the current method"}</span>` : ""}</summary>
-    <p class="hint">A paper often prints one result in several places. Linked numbers are computed once, and each is still compared with the paper by itself. The model matches them by meaning, without seeing the values. Numbers it isn't sure about are linked only if you say so.</p>
-    <div class="form-row"><button type="button" data-sr="find" class="llm-action" ${busy ? `aria-busy="true" disabled` : ""}>${busy ? "Searching…" : r.search ? "Search again…" : "Find same results…"}</button><button type="button" data-sr="link">Link numbers…</button>${busy ? `<span role="status"><span class="spinner"></span> The model is reading the sentences and tables. This can take a few minutes.</span>` : ""}</div>
+    <div class="form-row"><button type="button" data-sr="find" class="llm-action" ${busy ? `aria-busy="true" disabled` : ""}>${busy ? "Searching…" : r.search ? "Search again…" : "Find same results…"}</button><button type="button" data-sr="link">Link numbers…</button>${busy ? `<span role="status"><span class="spinner"></span> The model is reading the sentences and tables. This can take a few minutes.</span>` : ""}${tip("A paper often prints one result in several places. Linked numbers are computed once, and each is still compared with the paper by itself. The model matches them by meaning, without seeing the values. Numbers it isn't sure about are linked only if you say so.")}</div>
     ${section("Uncertain", first(r.unsure).map(([g, i]) => groupHtml(g, i, true)).join(""))}
     ${section("Linked", first(r.linked).map(([g, i]) => groupHtml(g, i, false)).join(""))}
     ${section("Separated by you", r.separated.map(([a, b]) => `<div class="sr-group"><div class="sr-head"><span>${esc(a)} and ${esc(b)}</span><span class="spacer"></span><button type="button" data-sr="unseparate" data-key="${esc(a)}" data-other="${esc(b)}">Undo</button></div></div>`).join(""))}

@@ -6,12 +6,12 @@ import { sandboxControls, sandboxPlatform, stagedNote } from "../isolation";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type { AttemptsView, Cell, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureComparison, FigureComparisons, FigureOriginal, Blocker, PackageVerdict, Job, LlmProfile, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT, partialUnits } from "../state";
-import { blobUrl, confirmDialog, dataUrl, esc, showError, trunc, when } from "../util";
+import { blobUrl, confirmDialog, dataUrl, esc, showError, tip, trunc, when } from "../util";
 import { summaryHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import { installSummary } from "./script";
 import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
-import type { Step, Wizard } from "./wizard";
+import type { StageHost, Step } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
 
@@ -66,7 +66,7 @@ export class RunStep implements Step {
   private attemptsError: string | undefined;
   private revealed = false;
 
-  constructor(private w: Wizard) {}
+  constructor(private w: StageHost) {}
 
   async load() {
     const advice = ++this.adviceSeq;
@@ -74,7 +74,7 @@ export class RunStep implements Step {
       if (advice !== this.adviceSeq) return;
       const changed = JSON.stringify(r.figures) !== JSON.stringify(this.figureAdvice);
       this.figureAdvice = r.figures;
-      if (changed && this.w.steps[this.w.step] === this) this.w.draw();
+      if (changed) this.w.draw();
     }, () => { if (advice === this.adviceSeq) this.figureAdvice = []; });
     if (this.w.originalCode) {
       // Start following any active job before reading verdict and comparison, so its completion triggers a reload.
@@ -98,12 +98,12 @@ export class RunStep implements Step {
       (cc) => {
         if (seq !== this.codeChecksSeq) return;
         this.codeChecks = cc;
-        if (this.w.steps[this.w.step] === this) this.w.draw();
+        this.w.draw();
       },
       () => {
         if (seq !== this.codeChecksSeq) return;
         this.codeChecks = undefined;
-        if (this.w.steps[this.w.step] === this) this.w.draw();
+        this.w.draw();
       },
     );
     await this.loadAttempts();
@@ -168,13 +168,13 @@ export class RunStep implements Step {
     if (this.install.running) {
       await this.install.poll();
       if (!this.install.running) return this.w.render();
-      const log = document.querySelector<HTMLElement>("#rp-install-log");
+      const log = this.w.body.querySelector<HTMLElement>("#rp-install-log");
       if (log) appendEvents(log, this.install.events, false);
     }
     if (!this.job.running) return;
     await this.job.poll();
     if (!this.job.running) return this.w.render();
-    const log = document.querySelector<HTMLElement>("#rp-log");
+    const log = this.w.body.querySelector<HTMLElement>("#rp-log");
     if (log) appendEvents(log, this.job.events, true);
   }
 
@@ -197,11 +197,11 @@ export class RunStep implements Step {
     } : undefined;
     body.innerHTML = `
     <div class="card">
-      <div class="card-head"><h3>${original ? "Authors' scripts" : "Run the analysis"}</h3><span class="spacer"></span>
+      <div class="card-head"><h3>${original ? "Authors' scripts" : "Run the analysis"}</h3>${original ? "" : tip(`Runs ${this.script?.command ?? "the master script"} in the package folder (in a staged copy of it where no OS sandbox is available). Any previous outputs/results.json is cleared first.`)}<span class="spacer"></span>
         <label class="inline small" title="${original ? "Run in two independent staged workspaces and compare extracted claims" : "Run the master script twice sequentially and compare outputs/results.json and generated files"}"><input id="rp-twice" type="checkbox" ${twice ? "checked" : ""} ${running || (original && busy) ? "disabled" : ""} /> Check determinism (2 runs)</label>
         <button id="rp-run" class="primary" ${running || installing || (original ? busy || !this.isolation || !this.hasEntrypoints || (unconfined && !this.allowUnconfined) : !this.script?.template) ? "disabled" : ""}>${running ? "Running…" : original ? (twice ? "Run original code (2×)" : "Run original code") : twice ? "Run twice" : "Run master script"}</button>
-        <button id="rp-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>
-      ${original ? this.originalRunHint(unconfined, !!running || busy) : `<p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder (in a staged copy of it where no OS sandbox is available). Any previous <code>outputs/results.json</code> is cleared first.</p>`}
+        <button id="rp-run-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>
+      ${original ? this.originalRunHint(unconfined, !!running || busy) : ""}
       ${original ? "" : this.installHtml(!!running || installing || busy || !this.script?.template)}
       ${j ? `<p>${statusBadge(j)} · ${esc(when(j.created_at))}${res ? ` · results file ${res.results_file ? "✓" : "✗ missing"}` : ""}</p>` : ""}
       ${!original ? stagedNote(j, "run") : ""}
@@ -221,7 +221,7 @@ export class RunStep implements Step {
         <label title="A number off by 1 in its last decimal is a rounding match and counts as a match. Any other counts as partial if it is off by at most this many units of the last digit, or by 1 if the paper prints a single significant digit. Bounds such as p &lt; .05 are never partial. A partial result is not a match.">Partial up to ±<input id="rp-partial" type="number" min="0" max="9" step="1" value="${c.partial_units}" style="width:4em" /> in the last digit</label>
         <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF" ${original && (running || busy) ? "disabled" : ""}>Get original figures</button>
         ${this.originals.length && this.cmp?.rows.some((r) => r.status === "figure") ? `<button id="rp-figure-advice" class="llm-action" title="Ask a model what differs between each original and reproduced figure. Advice only." ${running || busy ? "disabled" : ""}>Compare figures with AI…</button>` : ""}</div>
-      ${!original && this.held ? `<div class="gen-row"><div><b>First attempt still open</b><div class="hint">Revealing the comparison freezes the first attempt: its code, runs and results stay on record, and later changes count as informed revisions. Run the analysis as often as you like before that; an unchanged rerun is a repeat run of the same attempt.</div>${this.attemptsError ? `<div class="hint warn-inline">The record of attempts could not be read (${esc(this.attemptsError)}); the comparison stays hidden until you reveal it.</div>` : ""}</div><button id="rp-reveal-cmp" class="primary" ${running || this.w.running.has("reveal") ? "disabled" : ""}>Reveal the comparison</button></div>` : ""}
+      ${!original && this.held ? `<div class="gen-row"><div><b>The results haven't been compared with the paper yet.</b><div>Comparing freezes the first attempt: its code, runs and results stay on record, and later changes count as informed revisions. This can't be undone. ${tip("Run the analysis as often as you like before that; an unchanged rerun is a repeat run of the same attempt.")}</div>${this.attemptsError ? `<div class="hint warn-inline">The record of attempts could not be read (${esc(this.attemptsError)}); the comparison stays hidden until you reveal it.</div>` : ""}</div><button id="rp-reveal-cmp" class="primary" ${running || this.w.running.has("reveal") ? "disabled" : ""}>Compare and freeze</button></div>` : ""}
       ${!original && !this.held && this.attempts?.summary ? summaryHtml(this.attempts.summary) : ""}
       ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals, attesting, this.figureAdvice, this.cmpSort) : ""}
     </div>`;
@@ -302,12 +302,12 @@ export class RunStep implements Step {
           <li>Judged by AI means a model contributed to the assessment and no one has endorsed it overall or reviewed all contributing decisions. A person can review the method and exceptions once for the package. Figures need their own visual check.</li>
         </ul>`);
     });
-    body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
+    body.querySelector("#rp-run-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
     const recompare = async () => {
       this.w.app.save();
       if (this.held) return;  // the settings apply once the comparison is revealed
       await this.loadComparison();
-      if (!original || this.w.steps[this.w.step] === this) this.w.draw();
+      this.w.draw();
     };
     // Moves the rows without a redraw, so that opened cell comparisons, loaded figures and the focus stay.
     body.querySelectorAll<HTMLButtonElement>(".tbl-compare th[data-sort] > button").forEach((b) => b.addEventListener("click", () => {

@@ -94,7 +94,7 @@ try {
   await firstScript.check();
   await shot("setup");
   await win.click("#oc-save");
-  await win.waitForSelector("#oc-save:enabled");
+  await win.locator("#oc-state").getByText("Saved", { exact: true }).waitFor();
   const spec = await api("GET", "/original-code");
   assert.equal(spec.entrypoints.length, 2);
   // A configuration from the advanced editor may select an entire table for a scalar.
@@ -103,11 +103,11 @@ try {
     artifact_relpath: "means.csv", kind: "csv_table", selector: {}, confirmed_by: "Previous reviewer",
   }] });
   await step(5);
-  await win.waitForSelector("[data-map]");
-  assert.match(await win.innerText("#rp-body"), /0 of 2 ready to run/);
+  await win.locator(".map-row").first().getByText(/incompatible output/i).waitFor(); // the stage was on the page: it reloads
+  assert.match(await win.innerText("#stage-4"), /0 of 2 ready to run/);
   assert.match(await win.locator(".map-row").first().innerText(), /incompatible output/i);
   assert.equal(await win.innerText('[data-map="0"]'), "Remap");
-  assert.doesNotMatch(await win.innerText("#rp-body"), /3\.00|1\.83/);
+  assert.doesNotMatch(await win.innerText("#stage-body-4"), /3\.00|1\.83/);
   const map = async (index, script, file, row, mode) => {
     await win.click(`[data-map="${index}"]`);
     const dlg = win.locator(".dlg-mapping");
@@ -200,6 +200,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await edit.locator("button.primary").click();
   await win.getByText("2 of 2 ready to run").waitFor();
   await step(6);
+  // The stage was on the page all along: the changed mapping makes the verdict it showed out of date.
+  await win.locator(".original-verdict").getByText("Identical in 2 runs").waitFor({ state: "detached" });
   await win.click("#rp-run:enabled");
   await win.locator(".original-verdict").getByText("Identical in 2 runs").waitFor({ timeout: 60000 });
   const failure = await api("GET", "/verdict");

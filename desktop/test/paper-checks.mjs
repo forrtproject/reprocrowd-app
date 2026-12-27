@@ -177,6 +177,7 @@ try {
   await win.setViewportSize({ width: 960, height: 700 });
   await shot("compact");
   await go("[data-work=recreation]");
+  await win.click("[data-run-mode=full]");
   await win.click("#auto-start");
   await win.getByText("Ask before running").waitFor();
   await shot("execution-consent");
@@ -205,7 +206,7 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   assert.equal(JSON.parse(before).attempts[0].frozen, false);
   await go("#paper-back");
   await go("[data-work=computational]");
-  await win.waitForSelector("#auto-start");
+  await win.waitForSelector("#nb-auto [data-run-mode=full]");
   // Exercise an actual blocked computational run without changing the previously assessed source.
   const claim = await prepare("POST", "/targets", { type: "number", description: "Mean", expected: "3.00", unreferenced: true, note: "Synthetic result" });
   await prepare("PUT", "/original-code", {

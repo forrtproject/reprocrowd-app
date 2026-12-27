@@ -188,7 +188,12 @@ assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_ver
   assert.deepEqual(titles('Abstract'), ['Abstract']);
   assert.deepEqual(readerDoc(undefined, meta).sections[0].paragraphs[0].sentences, [{ id: 'm-abs0', text: 'We asked.' }]); // also without a document
   const { loadUiState } = await load('src/renderer/state.ts');
-  assert.deepEqual([undefined, { readerText: 'focused' }, { readerText: 'x' }].map((s) => loadUiState(s).readerText), ['full', 'focused', 'full']);
+  const text = (s) => Object.values(loadUiState(s).readerText);
+  assert.deepEqual([undefined, { layout: 2, readerText: 'full' }, { layout: 3, readerText: { targets: 'full', actions: 'x' } }].map(text),
+    [['focused', 'focused'], ['focused', 'focused'], ['full', 'focused']]);
+  const views = (s) => Object.values(loadUiState(s).curationView);
+  assert.deepEqual([{ layout: 2, curationView: 'table' }, { layout: 2, curationView: 'reader' }, { layout: 3, curationView: { targets: 'reader' } }].map(views), [['table', 'table'], ['list', 'list'], ['reader', 'list']]);
+  assert.deepEqual([{}, { runMode: 'full' }, { runMode: 'x' }].map((s) => loadUiState(s).runMode), [null, 'full', null]);
 }
 
 // Focused view: every heading, the quoted passages with a sentence of context each side, and gaps for the rest.
@@ -1104,7 +1109,7 @@ for (const sandbox of [true, false]) {
     step.draw(body);
     assert.match(body.innerHTML, /The analysis code or inputs changed since the last run \(analysis code or inputs changed since the last run \(Snakefile\)\)\. Run the analysis again \(step 6\)/);
     assert.match(body.innerHTML, /run it again, regenerate the report, then recreate the ZIP/);
-    assert.match(body.innerHTML, /✗ The last run used the current analysis code and inputs/);
+    assert.match(body.innerHTML, /○ The last run used the current analysis code and inputs/);
     assert.doesNotMatch(body.innerHTML, /id="rp-zip-show"/);
     assert.doesNotMatch(body.innerHTML, /<p class="hint">analysis code or inputs changed/);  // no raw repeat in the deposit or pilot card
     assert.doesNotMatch(body.innerHTML, /The report is out of date/);
@@ -1636,4 +1641,24 @@ console.log('Activity log, problem reports and banner texts passed.');
   // Tabular numerals applied to comparison numeric columns.
   assert.match(runSrc, /<td class="num">/);
   console.log('Pure AI guard wiring, and evidence polish contracts passed.');
+}
+{
+  // One page: which stages are unfolded by themselves.
+  const { openStages } = await load('src/renderer/repro/wizard.ts');
+  const todo = Array(7).fill('todo');
+  assert.deepEqual(openStages(todo), [true, false, false, false, false, false, false], 'a new check starts with its inputs');
+  const reached = ['done', 'done', 'done', 'failed', 'todo', 'todo', 'todo'];
+  assert.deepEqual(openStages(reached), [true, true, true, true, true, false, false], 'everything up to the next thing to do');
+  assert.deepEqual(openStages(Array(7).fill('done')), Array(7).fill(true));
+  assert.equal(openStages(Array(7).fill('done'), { originalCode: true })[2], false, "the original-code track doesn't use the analysis plan");
+  const chosen = new Map([[0, false], [6, true]]);
+  assert.deepEqual(openStages(reached, { chosen }), [false, true, true, true, true, false, true], 'what the person folds or unfolds wins');
+
+  const { listCut, underHeading } = await load('src/renderer/repro/curation.ts');
+  assert.equal(listCut(16), 0);
+  assert.equal(listCut(17), 12);
+  assert.equal(underHeading('Change in weight, p-value', 'Change in weight'), 'P-value');
+  assert.equal(underHeading('Change in weight', 'Change in weight'), 'Change in weight');
+  assert.equal(underHeading('Mean age', ''), 'Mean age');
+  console.log('One-page workflow contracts passed.');
 }

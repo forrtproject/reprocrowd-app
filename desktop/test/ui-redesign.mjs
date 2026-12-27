@@ -3,8 +3,9 @@
 //   2. New reproduction dialog with source, folder and aria-disabled Create gate
 //   3. Paper-First header + sticky mini-header + explicit Extraction stage
 //   4. Paper-scoped sidebar (no repeated title, no other packages, no mode toggle) & real-activity home sorting
-//   5. Pure AI void-badge warning dialog (Cancel aborts, Continue + Don't show again persists warnVoidPureAi: false,
-//      subsequent edit skips warning, Settings -> Packages re-enables it)
+//   5. Full AI void-badge warning before a form opens (Cancel opens nothing, Continue + Don't show again persists
+//      warnVoidPureAi: false, a later edit skips it, Settings -> Packages re-enables it)
+//   6. Workflow page: forms open in the page and survive redraws, stages fold, the outline follows the page
 // Screenshots go to desktop/test-output/ui-redesign/ (never committed).
 import { _electron as electron } from "playwright-core";
 import assert from "node:assert/strict";
@@ -171,7 +172,10 @@ try {
   await win.waitForSelector('[data-work="recreation"]');
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#nb-stages", { timeout: 60_000 });
-  await win.waitForSelector("#auto-card input[name=auto-mode]", { state: "attached" });
+  // How the check runs is asked once, on top of the page, before any stage.
+  await win.waitForSelector("#nb-auto [data-run-mode=full]");
+  assert.equal(await win.locator("#nb-auto [data-run-mode]").count(), 2, "Full AI and Step by step are the two choices");
+  assert.ok(await win.evaluate(() => document.querySelector("#nb-auto").getBoundingClientRect().top < document.querySelector("#nb-stages").getBoundingClientRect().top));
   assert.equal(await win.locator("#auto-intent-banner").count(), 0);
   assert.equal(await win.locator("#rp-foot").count(), 0, "Legacy #rp-foot Back/Next bar removed");
   assert.equal(await win.locator(".nb-stage").count(), 7, "All 7 workflow stages shown vertically in notebook");
@@ -230,44 +234,71 @@ try {
   await Promise.all([win.waitForEvent("load"), win.evaluate((id) => { location.hash = `pkg=${encodeURIComponent(id)}`; location.reload(); }, recA.id)]);
   await win.waitForSelector("#nb-stages", { timeout: 60_000 });
   await win.locator("#route button").nth(1).click();
-  await win.waitForSelector("#rp-add", { timeout: 30_000 });
-  await win.click("#rp-add");
-  await win.waitForSelector(".dlg-wide [name=description]");
-  await win.fill(".dlg-wide [name=description]", "Guard test target");
-  await win.fill(".dlg-wide [name=expected]", "0.87");
-  await win.check(".dlg-wide [name=unreferenced]");
-  await win.fill(".dlg-wide [name=note]", "Test note");
-  await win.click(".dlg-wide button[value=ok]");
-  await win.waitForSelector(".dlg-pure-ai-warn", { timeout: 10_000 });
+  const targets = () => win.evaluate(async () => (await window.reprocrowd.call("pkg", ["GET", "/targets"])).ok.data);
+  await win.waitForSelector("#targets-add", { timeout: 30_000 });
+  // The warning comes before the form, not after it has been filled in; Cancel leaves the form closed.
+  await win.click("#targets-add");
+  await win.waitForSelector("dialog.dlg-pure-ai-warn:modal", { timeout: 10_000 });
+  assert.equal(await win.locator("dialog [name=description]").count(), 0, "No form behind the warning");
   await shot("08-pure-ai-warning");
-  // Cancel aborts mutation.
   await win.click('.dlg-pure-ai-warn button[value="cancel"]');
   await win.waitForSelector(".dlg-pure-ai-warn", { state: "detached" });
-  const afterCancel = await win.evaluate(async () => (await window.reprocrowd.call("pkg", ["GET", "/targets"])).ok.data);
-  assert.equal(afterCancel.length, 0, "Cancelling Pure AI warning aborts mutation");
+  await win.waitForTimeout(300);
+  assert.equal(await win.locator("dialog [name=description]").count(), 0, "Cancelling the warning opens no form");
+  assert.equal((await targets()).length, 0);
 
-  // Trigger again, tick "Don't show this warning again", click Continue.
-  await win.click(".dlg-wide button[value=ok]");
+  // Again, with "Don't show this warning again" and Continue: the form opens in the page, below its button.
+  await win.click("#targets-add");
   await win.waitForSelector(".dlg-pure-ai-warn", { timeout: 10_000 });
   await win.check('.dlg-pure-ai-warn [name="dontShowAgain"]');
   await win.click('.dlg-pure-ai-warn button[value="ok"]');
-  await win.waitForSelector(".dlg-wide", { state: "detached", timeout: 10_000 });
+  const form = win.locator("#stage-1 dialog.inline-panel");
+  const fill = async (description, expected) => {
+    await form.locator("[name=description]").fill(description);
+    await form.locator("[name=expected]").fill(expected);
+    await form.locator("[name=unreferenced]").check();
+    await form.locator("[name=note]").fill("Test note");
+  };
+  await form.locator("[name=description]").waitFor();
+  assert.equal(await win.locator("dialog:modal").count(), 0, "The form is not a pop-up");
+  assert.ok((await form.boundingBox()).y >= (await win.locator("#targets-add").boundingBox()).y, "The form opens below its button");
+  await fill("Guard test target", "0.87");
+  await shot("09-inline-form");
+  await form.locator("button[value=ok]").click();
+  await form.waitFor({ state: "detached", timeout: 10_000 });
   await win.waitForTimeout(300);
   const savedCfg = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
   assert.equal(savedCfg.warnVoidPureAi, false, "Don't show again persists warnVoidPureAi: false");
-  const afterAdd = await win.evaluate(async () => (await window.reprocrowd.call("pkg", ["GET", "/targets"])).ok.data);
-  assert.equal(afterAdd.length, 1, "Target saved after confirming Pure AI warning");
+  assert.equal((await targets()).length, 1, "Target saved after confirming the warning");
+  // The new target is one line, which unfolds and folds.
+  const line = win.locator("#stage-1 .li-open").first();
+  await line.click();
+  await win.waitForSelector("#stage-1 .li-more");
+  await win.locator("#stage-1 .li-open").first().click();
+  await win.waitForSelector("#stage-1 .li-more", { state: "detached" });
 
-  // Subsequent edit skips the warning dialog because warnVoidPureAi is false.
-  await win.click("#rp-add");
-  await win.waitForSelector(".dlg-wide [name=description]");
-  await win.fill(".dlg-wide [name=description]", "Second target skips warning");
-  await win.fill(".dlg-wide [name=expected]", "0.91");
-  await win.check(".dlg-wide [name=unreferenced]");
-  await win.fill(".dlg-wide [name=note]", "Second test note");
-  await win.click(".dlg-wide button[value=ok]");
-  await win.waitForSelector(".dlg-wide", { state: "detached", timeout: 10_000 });
-  assert.equal(await win.locator(".dlg-pure-ai-warn").count(), 0, "Subsequent edit skips warning when disabled");
+  // A second edit skips the warning. What is typed survives a redraw of the page and folding another stage.
+  await win.click("#targets-add");
+  await form.locator("[name=description]").waitFor();
+  assert.equal(await win.locator(".dlg-pure-ai-warn").count(), 0, "Later edits skip the warning when disabled");
+  await fill("Second target skips warning", "0.91");
+  await win.click("#stage-0 [data-toggle]");
+  await win.waitForTimeout(400);
+  assert.equal(await win.locator("#stage-body-0").isVisible(), false, "A stage folds");
+  assert.equal(await form.locator("[name=description]").inputValue(), "Second target skips warning");
+  await form.locator("button[value=ok]").click();
+  await form.waitFor({ state: "detached", timeout: 10_000 });
+  assert.equal((await targets()).length, 2);
+
+  // The outline goes to a stage on the same page, and follows the page when it is scrolled.
+  await win.evaluate(() => { window.samePage = true; });
+  await win.locator("#route button").nth(3).click();
+  await win.waitForFunction(() => document.querySelectorAll("#route button")[3].classList.contains("on"));
+  assert.ok(await win.evaluate(() => window.samePage));
+  assert.ok(await win.locator("#stage-body-1").isVisible(), "The other stages stay on the page");
+  await win.waitForTimeout(700);
+  await win.evaluate(() => { const s = document.querySelector("#scroll"); s.dispatchEvent(new WheelEvent("wheel")); s.scrollTop = 0; });
+  await win.waitForFunction(() => document.querySelectorAll("#route button")[0].classList.contains("on"));
 
   // Open Settings -> Packages and verify the checkbox reflects false and can re-enable it.
   await win.click("#settings-btn");

@@ -1,7 +1,7 @@
 // The paper's main claims, as the Targets step shows them: a foldable list, a card next to each quote in the reader, and a badge on
 // the targets that directly support one. Advice: no comparison or verdict depends on them.
 import type { ClaimEstimate, ClaimPassage, MainClaim, MainClaims, Ref } from "../types";
-import { esc, trunc } from "../util";
+import { esc, trunc, tip } from "../util";
 import type { AlignedFlag, AlignedItem } from "./aligned";
 import { parseKeys } from "./same-results";
 
@@ -43,8 +43,7 @@ export function mainClaimsHtml(r: MainClaims, open: boolean, busy: boolean): str
     ${c.quotes.map(quoteHtml).join("")}${supportHtml(c)}</div>`;
   const removed = r.removed.map((c) => `<div class="sr-group" data-claim="${esc(c.id)}"><div class="sr-head"><span class="muted">${esc(trunc(c.quotes.map((q) => q.text).join(" "), 160))}</span><span class="spacer"></span><button type="button" data-mc="restore">Undo</button></div></div>`).join("");
   return `<details class="same-results main-claims" ${open ? "open" : ""}><summary><b>Main claims</b> <span class="muted">${esc(claimsSummary(r))}</span>${r.stale ? ` <span class="warn-inline">${r.changed_targets.length ? `${count(r.changed_targets.length, "target")} new or changed since the search` : "something they rest on changed, so search again"}</span>` : ""}</summary>
-    <p class="hint">What the paper mainly concludes, in its own words, and the targets that state the numbers behind it. A model picks at most five claims and can be wrong. They change no comparison or verdict.</p>
-    <div class="form-row"><button type="button" data-mc="find" class="llm-action" ${busy ? `aria-busy="true" disabled` : ""}>${busy ? "Searching…" : r.search ? "Search again…" : "Find main claims…"}</button><button type="button" data-mc="add">+ Add claim…</button>${busy ? `<span role="status"><span class="spinner"></span> The model is reading the paper. This can take a few minutes.</span>` : ""}</div>
+    <div class="form-row"><button type="button" data-mc="find" class="llm-action" ${busy ? `aria-busy="true" disabled` : ""}>${busy ? "Searching…" : r.search ? "Search again…" : "Find main claims…"}</button><button type="button" data-mc="add">+ Add claim…</button>${busy ? `<span role="status"><span class="spinner"></span> The model is reading the paper. This can take a few minutes.</span>` : ""}${tip("What the paper mainly concludes, in its own words, and the targets that state the numbers behind it. A model picks at most five claims and can be wrong. They change no comparison or verdict.")}</div>
     ${r.claims.map(claim).join("")}
     ${removed ? `<h4>Removed by you</h4>${removed}` : ""}
   </details>`;
