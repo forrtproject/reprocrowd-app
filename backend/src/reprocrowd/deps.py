@@ -311,7 +311,8 @@ for (spec in specs) tryCatch({
     stop("the archive does not contain ", name, " version ", version)
   }
   package_version(dcf[1, "Version"])
-  src[[spec]] <- list(dir = dirs[[1]], pkg = pkg, version = unname(dcf[1, "Version"]), deps = deps_of(dcf))
+  src[[spec]] <- list(dir = dirs[[1]], pkg = pkg, version = unname(dcf[1, "Version"]), deps = deps_of(dcf),
+                      sha = if (source == "github") parts[[2]])
 }, error = function(e) fail(spec, paste("can't be read:", conditionMessage(e))))
 pkg_names <- vapply(src, function(s) s$pkg, "")
 for (sp in names(src)) {
@@ -342,12 +343,15 @@ repeat {
       lacking <- Filter(lacks, names(s$deps))
       if (length(lacking)) stop(paste0("needs ", paste(sprintf("%s%s", lacking, ifelse(nzchar(s$deps[lacking]), paste0(" (>= ", s$deps[lacking], ")"), "")), collapse = ", "),
                                        ", which can't be installed"))
+      old <- suppressWarnings(utils::packageDescription(s$pkg, lib.loc = lib))
+      had <- is.list(old) && identical(old$Version, s$version) && identical(old$RemoteSha, s$sha)
       out <- suppressWarnings(system2(r_bin, c("CMD", "INSTALL", "-l", shQuote(lib), shQuote(s$dir)), stdout = TRUE, stderr = TRUE))
       cat(paste0("  | ", out), sep = "\n")
       status <- if (is.null(attr(out, "status"))) 0L else attr(out, "status")
       if (status != 0) stop(paste("R CMD INSTALL ended with status", status))
       v <- suppressWarnings(utils::packageDescription(s$pkg, lib.loc = lib, fields = "Version"))
       if (!identical(v, s$version)) stop(paste("after the installation,", lib, "doesn't have", s$pkg, s$version))
+      if (had) record("RC-SOURCE-HAD", sp)
       record("RC-SOURCE-OK", sp, s$pkg, v)
       done <- c(done, s$pkg)
     }, error = function(e) fail(sp, conditionMessage(e)))
@@ -415,7 +419,7 @@ def install_r(program: list[str], names: list[str], lib: Path | None, env: dict[
     if lib:
         report.libs["r"] = str(lib)
     before = state()
-    report.already["r"] = [n for n in names if n in before]
+    report.already["r"] += [n for n in names if n in before]
     wanted = [n for n in names if n not in before]
     if not wanted:
         # Nothing to install: the library is where the packages already are (the first one's, if they are spread out).
@@ -444,6 +448,7 @@ def install_r_sources(program: list[str], specs: list[str], lib: Path | None, en
     if not _lines(out, "RC-LIB"):
         raise InstallerFailed(f"R ended with status {code} before installing R packages from source")
     ok = {x[0]: (x[1], x[2]) for x in _lines(out, "RC-SOURCE-OK") if len(x) == 3}
+    had = {x[0] for x in _lines(out, "RC-SOURCE-HAD") if x}  # built again, but the library had this version (and commit) before
     failed = {x[0]: x[1] for x in _lines(out, "RC-SOURCE-FAIL") if len(x) >= 2}
     github_names = {x[0]: x[1] for x in _lines(out, "RC-GITHUB-PACKAGE") if len(x) == 2}
     reserved = set(github_names.values()) - set(cran)
@@ -456,7 +461,10 @@ def install_r_sources(program: list[str], specs: list[str], lib: Path | None, en
             report.missing("r", request, failed.get(spec) or f"the installer ended (status {code}) before this package; see the job's log")
         else:
             name, version = ok[spec]
-            report.installed["r"][name] = version
+            if spec in had:
+                report.already["r"].append(name)
+            else:
+                report.installed["r"][name] = version
             if source == "github":
                 report.github[name] = request
     return reserved, unidentified_github
@@ -538,6 +546,8 @@ def install_python(program: list[str], specs: list[str], lib: Path | None, env: 
     for n, s in wanted.items():
         if n in failed or n not in after:
             report.missing("python", s, "pip found no package that satisfies this on PyPI, or couldn't install it; see the job's log")
+        elif before.get(n) == after[n]:
+            report.already["python"].append(s)  # the pin was met before
         else:
             report.installed["python"][n] = after[n]
 
