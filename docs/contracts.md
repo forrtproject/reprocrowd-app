@@ -31,6 +31,8 @@ Use `rc extraction snapshot take PKG` to save a numbered, immutable local copy i
 
 Use `rc extraction snapshot apply DEST SOURCE NUMBER` in either track. The destination keeps the target and bundle IDs and what each model saw. It reuses matching documents and copies available source full texts with hash checks. Existing targets, frozen results, hand decisions or changed documents require explicit `--overwrite`. Frozen results stay in place for stale checks. Review and freeze again after a change. The local `extraction_snapshot.json` records the source, number, original hashes and times. Applying person edits records `copied_edits` in extraction provenance. Taking a snapshot or copying a model-only extraction preserves pure-AI attribution. Both the snapshot directory and the reference are hidden during blinded work and excluded from shareable archives.
 
+In the desktop app, version 2 reproduction folders group `<paper>/extraction/` under the paper's single library entry, parse the article once in `<paper>/extraction/` before copying verified text into both tracks, and show an explicit **Extraction** stage section above **Checks** with status, counts, latest snapshot hash, unsnapshotted-changes notice, **Run extraction** / **Cancel**, **Open extraction**, and `aria-disabled`-gated **Take snapshot**. Opening extraction launches a focused 2-step workflow (**Paper & Text** + **Extraction**) with a **Snapshots & Export** bar; Track A and Track B Targets show an inline banner whenever a newer paper extraction snapshot is available.
+
 ### One paper, both tracks (reproduction folders)
 
 A new reproduction folder holds three packages for one paper. `POST /papers` (`rc paper create PATH --id DOI`) creates this layout.
