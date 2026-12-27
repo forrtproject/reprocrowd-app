@@ -681,7 +681,8 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
     # 7. Paper excerpts
     paper_text, paper_sources = _collect_paper_excerpts(pkg, targets, priority_ids)
     sources.extend(paper_sources)
-    section("### Paper excerpts (cite using `[extraction:passage_id]`)", ("paper", paper_text))
+    # Keep the absence notice in the context without offering it as a paper to cite.
+    section("### Paper excerpts (cite using `[extraction:passage_id]`)", ("paper" if paper_sources else "", paper_text))
 
     unique_sources = list(dict.fromkeys(sources))
     full = "\n\n".join(sections)
@@ -731,9 +732,11 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
 # ---------- prompt rendering & preview ----------
 
 
-def _render(context_text: str, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None) -> str:
+def _render(context_text: str, citation_sources: Iterable[str], *, audience: InterpretationAudience | None = None,
+            instructions: str = "", prompt: str | None = None) -> str:
     extra = f"\nAdditional instructions from the user:\n{instructions.strip()}\n" if instructions.strip() else ""
-    values = {"instructions": extra, "schema": json_schema_text(LLM_OUTPUT_SCHEMA), "context": context_text}
+    values = {"instructions": extra, "schema": json_schema_text(LLM_OUTPUT_SCHEMA), "context": context_text,
+              "citation_sources": ", ".join(sorted(citation_sources))}
     if prompt is None:
         if audience is None:
             audience = "readers"
@@ -749,8 +752,8 @@ def _render(context_text: str, *, audience: InterpretationAudience | None = None
 def render_prompt(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None) -> tuple[str, list[str]]:
     """Build the full interpretive prompt and the list of package-relative sources consulted."""
     cmp, v = _require_report(pkg)
-    context_text, sources, _ = build_context(pkg, cmp, v)
-    return _render(context_text, audience=audience, instructions=instructions, prompt=prompt), sources
+    context_text, sources, parts = build_context(pkg, cmp, v)
+    return _render(context_text, parts, audience=audience, instructions=instructions, prompt=prompt), sources
 
 
 def preview(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None,
@@ -973,7 +976,7 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
     valid_targets = {t.id for t in frozen_targets(pkg)}
     context_text, sources, parts = build_context(pkg, cmp, v)
     current_basis = basis(pkg, cmp=cmp, v=v, context=context_text)
-    prompt_text = _render(context_text, audience=audience, instructions=instructions, prompt=prompt)
+    prompt_text = _render(context_text, parts, audience=audience, instructions=instructions, prompt=prompt)
     # The CLI starts in an empty folder, not the package: the package's files aren't its default working directory.
     # That is an exclusion, not confinement: a CLI that can read files may still open absolute paths.
     with tempfile.TemporaryDirectory(prefix="reprocrowd-interpretation-") as cwd:

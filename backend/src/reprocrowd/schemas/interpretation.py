@@ -186,11 +186,11 @@ class InterpretationLlmOutput(Model):
     """Structured JSON returned by the interpretive-reporting LLM prompt."""
 
     overall_assessment: OverallAssessment
-    executive_summary: str = Field(min_length=1, max_length=3000, description="2-6 sentence synthesis: what reproduced, what did not and why, and whether deviations alter the scientific conclusions")
+    executive_summary: str = Field(min_length=1, max_length=3000, description="one paragraph of 2–4 short sentences giving the audience the main takeaway and the decisive evidence")
     claim_assessments: list[ClaimAssessmentLlm] = Field(default_factory=list, description="assessments of non-reproducible, deviating, partial, blocked, failed, or caveated claims")
     false_assurance_flags: list[FalseAssuranceFlagLlm] = Field(default_factory=list, description="numeric matches or partial rows that hide unit, estimator, variable-swap, contrast-label, or scope caveats")
     paper_error_candidates: list[PaperErrorCandidateLlm] = Field(default_factory=list, description="suspected reporting errors or internal inconsistencies in the paper itself (include only with strong concrete evidence)")
-    scope_and_limitations: list[ScopeNoteLlm] = Field(default_factory=list, description="scope boundaries (e.g. recreation vs original code, supplied workbook vs external cohorts, repairs/ports, missing raw data, confinement/determinism caveats)")
+    scope_and_limitations: list[ScopeNoteLlm] = Field(default_factory=list, description="uncovered central claims and consequential limits not already explained elsewhere. Leave empty if none apply")
 
 
 # ---------- Stored artifact models (interpretation.json) ----------

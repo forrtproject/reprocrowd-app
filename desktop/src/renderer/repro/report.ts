@@ -368,7 +368,7 @@ export class ReportStep implements Step {
       : "";
     return `<section class="card">
       <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span></h3>
-      <p class="hint">Choose an assessment for readers, authors or reviewers. The model explains what the checks mean for the paper’s conclusions. The recorded results and verdict stay unchanged.</p>
+      <p class="hint">Choose an assessment for readers, authors or reviewers. Each uses the same evidence. The recorded results and verdict stay unchanged.</p>
       ${this.interpretationError ? `<p class="warn-inline small">${esc(this.interpretationError)}</p>` : ""}
       ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
       ${it && !view?.stale ? `<div class="original-note">
@@ -506,8 +506,8 @@ export class ReportStep implements Step {
       ${opts.kind === "interpretation" ? `<label>Audience
         <select name="audience">
           <option value="readers">Readers — what the checks mean for the main claims</option>
-          <option value="authors">Authors — what to clarify or correct</option>
-          <option value="reviewers">Reviewers — what to verify next</option>
+          <option value="authors">Authors — whether anything needs clarification or correction</option>
+          <option value="reviewers">Reviewers — what the evidence verifies and where gaps remain</option>
         </select>
       </label>` : ""}
       <label>Additional instructions (optional) <textarea name="instructions" rows="3" placeholder="${esc(opts.placeholder)}"></textarea></label>

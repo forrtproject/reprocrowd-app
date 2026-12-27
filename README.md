@@ -173,8 +173,9 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     model’s mapping, blocker, translation or result-affecting repair and the assessment
     remains unreviewed. Attribution appears once in the summary. Each result keeps its provenance in the underlying records.
     For an optional **Interpretive assessment**, choose an audience. **Readers** get the
-    implications for the main claims, **Authors** get suggestions for clarifying the paper
-    or materials, and **Reviewers** see what to verify first and why.
+    implications for the main claims, **Authors** learn whether anything needs
+    clarification or correction, and **Reviewers** see what the evidence verifies and
+    which questions still need checking.
     **Show prompt** previews the request. Generating again replaces the assessment in
     the local report. It leaves the results and verdict unchanged.
     Open **Descriptive** directly from the paper or from the computational report to compare the

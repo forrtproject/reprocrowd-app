@@ -381,7 +381,7 @@
       "type": "string"
     },
     "executive_summary": {
-      "description": "2-6 sentence synthesis: what reproduced, what did not and why, and whether deviations alter the scientific conclusions",
+      "description": "one paragraph of 2–4 short sentences giving the audience the main takeaway and the decisive evidence",
       "maxLength": 3000,
       "minLength": 1,
       "title": "Executive Summary",
@@ -412,7 +412,7 @@
       "type": "array"
     },
     "scope_and_limitations": {
-      "description": "scope boundaries (e.g. recreation vs original code, supplied workbook vs external cohorts, repairs/ports, missing raw data, confinement/determinism caveats)",
+      "description": "uncovered central claims and consequential limits not already explained elsewhere. Leave empty if none apply",
       "items": {
         "$ref": "#/$defs/ScopeNoteLlm"
       },

@@ -71,6 +71,7 @@ def test_interpretation_audiences_share_evidence_and_save_preview(client, pkg, m
         assert f"## For {audience} " in text and text.count("## For ") == 1
         assert text.count(instructions) == 1 and "$audience" not in text
         assert "cmp=match" in text and "cmp=missing" in text
+        assert "For evidence.source choose only from comparison, evidence, paper, run_log, script." in text
         run = runner.invoke(cli.app, ["interpret", "run", *args])
         assert run.exit_code == 0, run.exception
         saved = client.get(p + "/interpretation/prompt").json()
@@ -266,6 +267,9 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
     rep = confined.put(bp + "/report", json={})
     assert rep.status_code == 201 and rep.json()["package_status"] == "blocked" and rep.json()["comparison"] is None
 
+    # No comparison ran, and neither an author-code specification nor a paper was supplied.
+    preview = confined.post(bp + "/interpretation:preview", json={"audience": "reviewers"}).json()["prompt"]
+    assert "For evidence.source choose only from evidence, verdict." in preview
     br = confined.put(bp + "/interpretation", json={})
     assert br.status_code == 201, br.text
     bit = br.json()["interpretation"]
