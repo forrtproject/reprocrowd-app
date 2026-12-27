@@ -274,6 +274,7 @@ export const host = {
   listExamples: () => call<{ id: string; name: string; description?: string; source?: string }[]>("listExamples"),
   openExample: (id: string) => call<string>("openExample", id),
   packageDeposits: (id: string) => call<ZenodoDeposit[]>("packageDeposits", id),
+  packageMetadata: (id: string) => call<Record<string, any>>("packageMetadata", id),
   lookupDoi: (doi: string) => call<Work>("lookupDoi", doi),
   searchWorks: (opts: { title: string; year?: number; author?: string }) => call<WorkCandidate[]>("searchWorks", opts),
   zenodoRecords: (doi: string) => call<ZenodoRecord[]>("zenodoRecords", doi),

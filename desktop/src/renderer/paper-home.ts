@@ -99,10 +99,10 @@ export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; g
 }
 
 function checkStateOf(status: Paper["checks"][Check]["status"]): SidebarStage["state"] {
-  if (status === "running") return "running";
+  if (status === "running" || status === "in_progress") return "running";
   if (status === "completed" || status === "ready") return "done";
   if (status === "failed" || status === "blocked") return "bad";
-  if (status === "paused" || status === "interrupted" || status === "stale") return "need";
+  if (status === "paused" || status === "interrupted" || status === "stale" || status === "cancelled") return "need";
   return "todo";
 }
 
@@ -255,7 +255,7 @@ export async function start(folder: string) {
     let metaFields: ReturnType<typeof extractMetaFields> = {};
     if (anyPkg) {
       try {
-        const rawMeta = await host.service<Record<string, any>>(`/v1/packages/${encodeURIComponent(anyPkg)}/metadata`);
+        const rawMeta = await host.packageMetadata(anyPkg);
         metaFields = extractMetaFields(rawMeta);
       } catch {
         /* metadata optional */
@@ -301,16 +301,18 @@ export async function start(folder: string) {
     });
     shell.mobileStatus.textContent = provenance === "pure_ai" ? "Pure AI" : provenance === "edited_ai" ? "Edited AI" : "";
 
-    const materials = (role: "code" | "data", label: string, help: string) =>
-      `<div class="mat-col">
+    const materials = (role: "code" | "data", label: string, help: string) => {
+      const hasPkg = !!paper.packages[role === "code" ? "original_code" : "recreation"];
+      return `<div class="mat-col">
         <strong>${label}</strong> <span class="small muted">· ${role === "code" ? paper.scripts + " marked as code" : paper.data_files + " eligible for recreation"}</span>
         <p class="hint">${help}</p>
         <div class="mat-actions">
           <button data-input="${role}">Add ${role === "code" ? "scripts" : "data"}…</button>
           <button data-input="${role}" data-directory aria-label="Add folder of ${label.toLowerCase()}">Add folder…</button>
-          <button class="ghost" data-manage="${role === "code" ? "computational" : "recreation"}" ${paper.packages[role === "code" ? "original_code" : "recreation"] ? "" : "disabled"}>Review files</button>
+          <button class="ghost" data-manage="${role === "code" ? "computational" : "recreation"}"${hasPkg ? "" : ` aria-disabled="true"`}>Review files</button>
         </div>
       </div>`;
+    };
 
     const autoIntentNotice = runIntent === "auto"
       ? `<p class="notice small" id="run-intent-notice"><b>Full AI mode selected</b> when this reproduction was created. Add materials, select checks below, and open a workflow to approve and start the automated run.</p>`
@@ -446,7 +448,18 @@ export async function start(folder: string) {
     });
     main.querySelectorAll<HTMLButtonElement>("[data-input]").forEach((b) => (b.onclick = () => void update(async () =>
       (await host.paperInputs(folder, b.dataset.input as "code" | "data", b.hasAttribute("data-directory"))).join(" · "))));
-    main.querySelectorAll<HTMLButtonElement>("[data-manage]").forEach((b) => (b.onclick = () => work(b.dataset.manage as Check, false, true)));
+    main.querySelectorAll<HTMLButtonElement>("[data-manage]").forEach((b) => (b.onclick = () => {
+      const key = b.dataset.manage as Check;
+      const pkg = paper.packages[key === "recreation" ? "recreation" : "original_code"];
+      if (!pkg) {
+        const noticeEl = main.querySelector<HTMLElement>("#paper-notice");
+        if (noticeEl) {
+          noticeEl.textContent = `Add ${key === "recreation" ? "study data" : "author scripts"} first to create the workflow folder before reviewing files.`;
+        }
+        return;
+      }
+      work(key, false, true);
+    }));
     main.querySelectorAll<HTMLButtonElement>("[data-add]").forEach((b) => (b.onclick = () => {
       const key = b.dataset.add as Check;
       void select([...paper.selected ?? [], key], key);
@@ -458,7 +471,8 @@ export async function start(folder: string) {
 
   function failed(e: unknown) {
     stopPoll();
-    shell.thread.innerHTML = `<div class="paper-home dossier"><p class="warn-inline" role="alert">${esc((e as Error).message)}</p><button type="button" id="paper-retry">Retry</button></div>`;
+    showError("Opening the paper", e);
+    shell.thread.innerHTML = `<div class="paper-home dossier"><p class="small muted" role="status">Couldn’t load this paper. See the details above or try again.</p><button type="button" id="paper-retry">Retry</button></div>`;
     shell.thread.querySelector("#paper-retry")?.addEventListener("click", () => void refresh().catch(failed));
   }
 

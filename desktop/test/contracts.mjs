@@ -1482,7 +1482,12 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(phSrc, /mountShell\(/);
   assert.match(phSrc, /sidebar\.setScope\(/);
   assert.match(phSrc, /bindPaperHeader\(/);
+  assert.match(phSrc, /host\.packageMetadata\(/);
   assert.match(phSrc, /getRunIntent\(/);
-  assert.doesNotMatch(phSrc, /id="mode-toggle"|toggle-mode/i, 'Sidebar must not contain a Full AI / Step by step toggle');
+  assert.match(phSrc, /runIntent === "auto".*mode: "auto"/s, 'Opening a workflow honors the upfront Full AI run intent');
+  assert.match(phSrc, /status === "in_progress"/);
+  assert.match(phSrc, /status === "cancelled"/);
+  const sidebarForToggle = readFileSync('src/renderer/sidebar.ts', 'utf8');
+  assert.doesNotMatch(sidebarForToggle, /id="mode-toggle"|toggle-mode|data-mode-toggle|role="switch"/i, 'Sidebar must not contain a Full AI / Step by step toggle');
   console.log('Paper-first header and dossier shell contracts passed.');
 }
