@@ -2,6 +2,7 @@
 //   The paper's text: its JATS XML from Europe PMC or PLOS, parsed (retrieved by the app; shown here, nothing to choose).
 //   Input files:      the study's published data (POST …/inputs; zip archives are unpacked).
 import { ApiError, host, pkg, type Work } from "../api";
+import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import { countSentences } from "../doc";
 import { ROLES, type AcquireFailure, type AcquireFile, type AcquireLink, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
 import { confirmDialog, esc, modal, plural, sizeText } from "../util";
@@ -376,16 +377,19 @@ export class InputsStep implements Step {
     });
     const add = async (files: File[]) => {
       if (locked || this.auto.active) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       await this.w.busy("upload", `Adding ${plural(files.length, "file")}`, async () => {
         for (const f of files) await pkg.upload("inputs", f);
       });
     };
     body.querySelector<HTMLInputElement>("#rp-add-files")!.addEventListener("change", (e) => {
       const files = Array.from((e.target as HTMLInputElement).files ?? []);
-      if (files.length) add(files);
+      if (files.length) void add(files);
     });
-    body.querySelector("#rp-add-dir")?.addEventListener("click", async () =>
-      this.w.busy("upload", "Adding a folder", () => host.addFiles("inputs", true)));
+    body.querySelector("#rp-add-dir")?.addEventListener("click", async () => {
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
+      await this.w.busy("upload", "Adding a folder", () => host.addFiles("inputs", true));
+    });
     body.querySelector("#rp-fetch")?.addEventListener("click", async () => {
       // busy() reports errors itself and returns undefined.
       const preview = await this.w.busy("fetch", "Checking supplemental materials", () => pkg.acquirePreview({}));
@@ -399,6 +403,7 @@ export class InputsStep implements Step {
       }
       const choice = await fetchDialog(preview);
       if (!choice || this.auto.active) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       const chosen = new Set(choice.keys);
       this.unchosen = new Map(preview.links.map(linkKey).flatMap((k) => {
         const files = preview.files.filter((f) => linkKey(f) === k);
@@ -427,6 +432,7 @@ export class InputsStep implements Step {
       }
       const label = which === "all" ? "Deleting all inputs" : "Deleting unselected inputs";
       if (this.auto.active) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       const r = await this.w.busy("delete", label, async () => {
         try {
           return await pkg.post<{ deleted: string[] }>("/inputs:delete", { which });
@@ -458,6 +464,10 @@ export class InputsStep implements Step {
       const name = el.closest<HTMLElement>("tr[data-name]")?.dataset.name;
       const f = el.dataset.f;
       if (!name || !f || this.auto.active) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) {
+        this.w.draw();
+        return;
+      }
       const value = f === "used" ? (el as HTMLInputElement).checked : f === "role" ? (el.value as Role) : el.value.trim();
       try {
         const r = (await pkg.patch<Resource>(`/inputs/${encodeURIComponent(name)}`, { [f]: value })) as InputRes;
@@ -476,6 +486,7 @@ export class InputsStep implements Step {
       const what = n ? `the archive <code>${esc(this.shown(name))}</code> and all ${n} files unpacked from it` : `<code>${esc(this.shown(name))}</code>`;
       if (!(await confirmDialog("Delete input", `Delete ${what} from the package?`, "Delete", true))) return;
       if (this.auto.active) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       await this.w.busy("delete", `Deleting ${this.shown(name)}`, async () => {
         try {
           await pkg.del(`/inputs/${encodeURIComponent(name)}`);

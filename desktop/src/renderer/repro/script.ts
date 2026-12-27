@@ -2,6 +2,7 @@
 // templates added to the backend show up here without changes to the plugin. Creating the script writes the
 // resolved plan (load steps → actions → results step), results_schema.json and the template's files.
 import { ApiError, cliModel, host, pkg, RESTRICTION_LABELS, type LlmModels } from "../api";
+import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type {
   AgentProfile, Blocker, DiscoveryReport, EntrypointSpec, InstallDepsJobCreate, InstallDepsResult, Job, OriginalCodeAssistJobCreate,
   OriginalCodeAssistResult, OriginalCodeSpec, PromptPreview, RepairPatch, ResultsSchema, ScriptState, TemplateView, ValidationReport,
@@ -100,6 +101,7 @@ export class ScriptStep implements Step {
   }
 
   private async write(template: string) {
+    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.scriptEdit))) return;
     const put = (on_modified: string) => pkg.put("/script", { template, on_modified });
     await this.w.busy("script", "Writing the master script", async () => {
       try {
@@ -375,17 +377,25 @@ export class OriginalCodeStep implements Step {
         await this.w.render();
       }
     };
-    $("#oc-save", body).addEventListener("click", () => this.w.busy("original-code", "Saving original code", async () => {
-      this.spec = await pkg.saveOriginalCode(this.readDraft(editor.value));
-      this.draft = undefined;
-    }));
-    body.querySelectorAll<HTMLButtonElement>("[data-repair]").forEach((b) => b.addEventListener("click", () => {
+    $("#oc-save", body).addEventListener("click", async () => {
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
+      await this.w.busy("original-code", "Saving original code", async () => {
+        this.spec = await pkg.saveOriginalCode(this.readDraft(editor.value));
+        this.draft = undefined;
+      });
+    });
+    body.querySelectorAll<HTMLButtonElement>("[data-repair]").forEach((b) => b.addEventListener("click", async () => {
       const patch = this.patches.find((p) => p.id === b.dataset.repair)!;
       if (b.dataset.action === "approve") void this.approve(patch);
-      else void this.w.busy("original-code", "Rejecting repair", () => pkg.rejectRepair(patch.id));
+      else {
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
+        await this.w.busy("original-code", "Rejecting repair", () => pkg.rejectRepair(patch.id));
+      }
     }));
-    body.querySelectorAll<HTMLButtonElement>("[data-port]").forEach((b) => b.addEventListener("click", () =>
-      this.w.busy("original-code", "Reviewing translation", () => this.approvePort(b.dataset.port!))));
+    body.querySelectorAll<HTMLButtonElement>("[data-port]").forEach((b) => b.addEventListener("click", async () => {
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
+      await this.w.busy("original-code", "Reviewing translation", () => this.approvePort(b.dataset.port!));
+    }));
     body.querySelectorAll<HTMLButtonElement>("[data-suggestion]").forEach((b) => b.addEventListener("click", () =>
       void this.decideSuggestion(Number(b.dataset.suggestion), b.dataset.action as "accept" | "dismiss")));
   }
@@ -416,6 +426,7 @@ export class OriginalCodeStep implements Step {
       if (!decision) return;
       reviewer = decision.name;
     }
+    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
     await this.w.busy("original-code", action === "accept" ? "Declaring blocker" : "Dismissing suggestion", async () => {
       // Decide on the suggestion as shown: find it again in the current configuration, which the hash then pins.
       const review = await pkg.get<{ spec: OriginalCodeSpec | null; spec_sha256: string | null }>("/original-code/mappings");
@@ -560,7 +571,10 @@ export class OriginalCodeStep implements Step {
             <span>Command</span><code>${esc(commandLine(p.argv))}</code>
             <span>Permissions</span><span>${esc(access)}</span>
           </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
-        if (ok) await this.assist.start(req);
+        if (ok) {
+          if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
+          await this.assist.start(req);
+        }
       });
     });
     $("#oc-agent-stop", body).addEventListener("click", () => this.w.busy("original-code", "Stopping the assistant", () => this.assist.cancel()));
@@ -578,6 +592,7 @@ export class OriginalCodeStep implements Step {
     const reviewer = await reviewDecision(`Approve ${patch.output_changing ? "change that may affect results" : "technical adaptation"} ${patch.id}`, patchDetails(patch),
       [["approve", patch.output_changing ? "Approve change" : "Approve technical adaptation"]]);
     if (!reviewer) return;
+    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
     await this.w.busy("original-code", "Approving repair", () => pkg.approveRepair(patch.id, {
       expected_plan_fingerprint: patch.plan_fingerprint,
       expected_composed_plan_fingerprint: composed,

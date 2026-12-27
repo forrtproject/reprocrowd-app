@@ -131,10 +131,10 @@ globalThis.window = { reprocrowd: {} };
   const table = compareHtml({ rows, settings: { rounding: 'reported', partial_units: 5 }, summary: {}, output_errors: [] }, [], undefined, [], { key: 'units_off', dir: 'descending' });
   assert.deepEqual([...table.matchAll(/<tbody data-row="(\w+)">/g)].map((m) => m[1]), ['T003', 'T004', 'T001', 'T002']);
   assert.match(table, /<th data-sort="units_off" aria-sort="descending"><button type="button"/);
-  assert.ok(table.includes('<td>1,235</td>'));  // as absolute_text() in the backend
-  assert.ok(table.includes('<td>0.02</td><td>—</td>'));  // no % error when the paper prints 0
+  assert.ok(table.includes('<td class="num">1,235</td>'));  // as absolute_text() in the backend
+  assert.ok(table.includes('<td class="num">0.02</td><td class="num">—</td>'));  // no % error when the paper prints 0
   assert.equal(table.match(/aria-sort/g).length, 1);
-  assert.match(table, /<td>1,235<\/td><td>1.00%<\/td>/);
+  assert.match(table, /<td class="num">1,235<\/td><td class="num">1.00%<\/td>/);
 }
 const { statusBadge } = await load('src/renderer/repro/jobs.ts');
 const agent = { type: 'original_code_assist', status: 'succeeded', request: { model: 'sonnet' } };
@@ -1523,4 +1523,37 @@ console.log('Activity log, problem reports and banner texts passed.');
   const inputsSrc = readFileSync('src/renderer/repro/inputs.ts', 'utf8');
   assert.match(inputsSrc, /#paper-back, #paper-btn/);
   console.log('Single-canvas workflow notebook contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const autoSrc = readFileSync('src/renderer/repro/automation.ts', 'utf8');
+  assert.match(autoSrc, /getRunIntent\(/);
+  assert.match(autoSrc, /Interrupt \/ Stop/);
+  assert.match(autoSrc, /auto-intent-banner/);
+
+  // Every Pure AI-voiding step module must gate mutations via confirmPureAiEdit.
+  for (const rel of [
+    'src/renderer/repro/inputs.ts',
+    'src/renderer/repro/curation.ts',
+    'src/renderer/repro/script.ts',
+    'src/renderer/repro/codegen.ts',
+    'src/renderer/repro/mappings.ts',
+    'src/renderer/repro/run.ts',
+  ]) {
+    const src = readFileSync(rel, 'utf8');
+    assert.match(src, /confirmPureAiEdit\(/, `${rel} must guard Pure AI-voiding actions`);
+  }
+
+  // Applying an upstream snapshot warns only when it contains person edits.
+  const curSrc = readFileSync('src/renderer/repro/curation.ts', 'utf8');
+  assert.match(curSrc, /banner\.hasPersonEdits && !\(await this\.w\.confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)\)/);
+
+  // Advisory/report actions that keep Pure AI provenance must not trigger the void-badge warning.
+  const reportSrc = readFileSync('src/renderer/repro/report.ts', 'utf8');
+  assert.doesNotMatch(reportSrc, /confirmPureAiEdit|confirmVoidPureAi/);
+
+  // Tabular numerals applied to comparison numeric columns.
+  const runSrc = readFileSync('src/renderer/repro/run.ts', 'utf8');
+  assert.match(runSrc, /<td class="num">/);
+  console.log('Upfront Full AI, Pure AI guard wiring, and evidence polish contracts passed.');
 }

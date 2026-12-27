@@ -5,6 +5,7 @@
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
 import { refText } from "../doc";
+import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import { COMPARATORS, type Action, type CurationFile, type Document, type ExtractionSnapshotSummary, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile, type UpstreamSnapshotStatus, type VerbatimFinding } from "../types";
 import { choose, commandLine, confirmDialog, esc, list, modal, modelLabel, seconds, showError, showPrompt, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
@@ -412,6 +413,7 @@ export class CurationStep implements Step {
         true,
       );
       const hasLocal = this.allRows().length > 0 || !!this.upstream?.applied;
+      if (banner.hasPersonEdits && !(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.applyEditedSnapshot))) return;
       if (hasLocal && !(await askOverwrite())) return;
       await this.w.busy("apply-snapshot", `Applying snapshot #${banner.number}`, async () => {
         try {
@@ -591,7 +593,10 @@ export class CurationStep implements Step {
 
   /** A button in the list of same results. */
   private async sameAction(b: HTMLButtonElement) {
-    const decide = (label: string, body: object) => this.w.busy("same-decision", label, () => pkg.post("/same-results/decisions", body));
+    const decide = async (label: string, body: object) => {
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+      return this.w.busy("same-decision", label, () => pkg.post("/same-results/decisions", body));
+    };
     if (b.dataset.sr === "find") {
       const st = this.state;
       const profile = this.profiles.find((p) => p.name === st.llmProfile) ?? this.profiles.find((p) => p.default) ?? this.profiles[0];
@@ -629,10 +634,14 @@ export class CurationStep implements Step {
     if (act === "add") return this.claimDialog();
     const claim = this.claims?.claims.find((c) => c.id === id);
     if (act === "edit" && claim) return this.claimDialog(claim);
-    if (act === "restore") return void this.w.busy("main-claim", "Restoring the claim", () => pkg.post(`${path}/restore`));
+    if (act === "restore") {
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+      return void this.w.busy("main-claim", "Restoring the claim", () => pkg.post(`${path}/restore`));
+    }
     if (act === "remove" && claim) {
       const own = claim.by_person && !claim.corrected;
       if (own && !await confirmDialog("Delete claim", "<p>Delete this claim, which you added by hand?</p>", "Delete", true)) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
       return void this.w.busy("main-claim", "Removing the claim", () => pkg.post(`${path}/remove`));
     }
   }
@@ -808,17 +817,22 @@ export class CurationStep implements Step {
       const use = (el as HTMLInputElement).checked;
       const body = await this.togglePatch(use, id);
       if (!body) return this.w.draw(); // cancelled: show it as used again
+      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return this.w.draw();
       return void this.w.busy("edit", `${use ? "Using" : "Leaving out"} ${id}`, () => pkg.patch(`${P}/${encodeURIComponent(id)}`, body));
     }
     if (act === "edit") return this.editDialog(r);
     if (act === "claims") return this.showClaims(id);
     if (act === "settings") return this.showSettings(id);
-    if (act === "restore") return void this.w.busy("edit", `Restoring ${id}`, () => pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
+    if (act === "restore") {
+      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+      return void this.w.busy("edit", `Restoring ${id}`, () => pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
+    }
     if (act === "remove") return this.remove(id);
   }
 
   private async remove(id: string) {
     if (!(await confirmDialog(`Delete ${NOUN[this.kind]}`, `Delete <b>${esc(id)}</b>?`, "Delete", true))) return;
+    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
     await this.w.busy("edit", `Deleting ${id}`, async () => {
       try {
         await pkg.del(`/${this.kind}/${encodeURIComponent(id)}`);
@@ -832,6 +846,7 @@ export class CurationStep implements Step {
   private async deleteRun(run: LlmRun<Item>, runId: string) {
     const n = run.entries.length;
     if (!(await confirmDialog(`Delete LLM ${runId}`, `<p>Delete this LLM run and its <b>${n}</b> ${NOUN[this.kind]}${n === 1 ? "" : "s"}? This can't be undone.</p>`, "Delete", true))) return;
+    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
     await this.w.busy("edit", `Deleting ${runId}`, async () => {
       try {
         await pkg.del(`/${this.kind}/runs/${encodeURIComponent(runId)}`);
@@ -862,6 +877,10 @@ export class CurationStep implements Step {
       if (focused) box.querySelector<HTMLElement>(`[data-f="${focused}"]`)?.focus();
     };
     const save = async (patch: Record<string, unknown>, before: Item, saved?: { el: HTMLElement; raw: string }) => {
+      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) {
+        redraw(before);
+        return;
+      }
       try {
         await pkg.patch(`/${this.kind}/${encodeURIComponent(id)}`, patch);
         await this.refresh();
@@ -941,6 +960,7 @@ export class CurationStep implements Step {
         }
       }
       if (!patch) return;
+      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return this.w.draw();
       try {
         await pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
         await this.refresh();
@@ -982,7 +1002,10 @@ export class CurationStep implements Step {
             reason = await askReason(`Leave out ${runId}`, `None of the targets of <b>${esc(runId)}</b> will be checked. The report lists them under “What was not checked”, with the reason you give.`);
             if (reason === null) return;
           }
-          return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, () => pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled, disabled_reason: reason || null }));
+          return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, async () => {
+            if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+            await pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled, disabled_reason: reason || null });
+          });
         }
         if (act === "run-delete") return this.deleteRun(run, runId);
       }
@@ -990,10 +1013,16 @@ export class CurationStep implements Step {
       if (act === "rows") {
         const r = this.find(id);
         const rows = r && (await expectedDialog("table", id, r.value as Target));
-        if (rows !== undefined) return void this.w.busy("edit", `Changing ${id}`, () => pkg.patch(`${P}/${encodeURIComponent(id)}`, { expected: rows }));
+        if (rows !== undefined) {
+          if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+          return void this.w.busy("edit", `Changing ${id}`, () => pkg.patch(`${P}/${encodeURIComponent(id)}`, { expected: rows }));
+        }
         return;
       }
-      if (act === "restore") return void this.w.busy("edit", `Restoring ${id}`, () => pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
+      if (act === "restore") {
+        if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+        return void this.w.busy("edit", `Restoring ${id}`, () => pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
+      }
       if (act === "remove") return this.remove(id);
     });
   }
@@ -1087,6 +1116,7 @@ export class CurationStep implements Step {
         });
       } else Object.assign(body, { kind: v("kind"), summary: v("summary"), inputs: list(v("inputs")), produces: list(v("produces")) });
       try {
+        if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
         await pkg.post(`/${this.kind}`, body);
         // Once added, the marks have served their purpose; cleared before the redraw, which shows them.
         if (marked.length) this.marked.clear();
@@ -1118,7 +1148,10 @@ export class CurationStep implements Step {
       if ((event.submitter as HTMLButtonElement | null)?.value !== "ok") return;
       const values = new FormData(form);
       const patch = Object.fromEntries(fields.map((field) => [field, String(values.get(field)).trim() || null]));
-      void this.w.busy("edit", `Editing finding ${id}`, () => pkg.patch(`/target-bundles/${encodeURIComponent(id)}`, patch));
+      void (async () => {
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+        await this.w.busy("edit", `Editing finding ${id}`, () => pkg.patch(`/target-bundles/${encodeURIComponent(id)}`, patch));
+      })();
     });
   }
 
