@@ -159,17 +159,15 @@ export class Wizard {
 
   /**
    * Confirmation gate for any interactive edit, manual run, or manual revision that voids Pure AI provenance.
-   * Refreshes provenance first only when missing so stale state never silently skips the warning.
+   * Always fetches fresh provenance so a recent baseline restore or external change never bypasses the warning.
    */
   async confirmPureAiEdit(actionLabel: string): Promise<boolean> {
-    if (!this.provenance) {
-      try {
-        this.provenance = await pkg.get<PackageProvenance>("/provenance");
-        this.app.onProvenance?.(this.provenance);
-      } catch (e) {
-        showError("Checking workflow provenance", e);
-        return false;
-      }
+    try {
+      this.provenance = await pkg.get<PackageProvenance>("/provenance");
+      this.app.onProvenance?.(this.provenance);
+    } catch (e) {
+      showError("Checking workflow provenance", e);
+      return false;
     }
     return confirmVoidPureAi({
       provenanceMode: this.provenance?.mode,

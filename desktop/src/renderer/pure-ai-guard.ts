@@ -1,7 +1,7 @@
 // Confirmation gate before any interactive edit or manual revision that voids a package's Pure AI badge.
 import { host } from "./api";
 import type { ProvenanceMode } from "./types";
-import { esc, modal } from "./util";
+import { esc, modal, showError } from "./util";
 
 export interface PureAiGuardOptions {
   provenanceMode: ProvenanceMode | null | undefined;
@@ -28,7 +28,6 @@ export const PURE_AI_VOIDING_LABEL = {
   mappingEdit: "edit extraction mappings",
   manualCodegen: "run code generation by hand",
   manualRun: "run the analysis by hand",
-  installPackages: "install missing packages",
   originalCodeAssistant: "run the original-code assistant",
   manualRevision: "open a manual revision",
   inputsEdit: "change study inputs",
@@ -67,7 +66,7 @@ export async function confirmVoidPureAi(opts: PureAiGuardOptions): Promise<boole
     dlg.addEventListener("close", () => {
       const accepted = dlg.returnValue === "ok";
       if (accepted && checkbox.checked) {
-        void host.setConfig({ warnVoidPureAi: false }).catch(() => {});
+        void host.setConfig({ warnVoidPureAi: false }).catch((e) => showError("Saving Pure AI warning preference", e));
       }
       resolve(accepted);
     });

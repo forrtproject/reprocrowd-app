@@ -31,7 +31,7 @@ export function mountShell(cb: SidebarCallbacks): AppShell {
       <div id="update-banner" class="update-banner" hidden></div>
       <div id="banner" class="banner" hidden></div>
       <header id="hd">
-        <button type="button" class="rb" id="burger" aria-label="Show sidebar">☰</button>
+        <button type="button" class="rb" id="burger" aria-controls="side" aria-expanded="false" aria-label="Show sidebar">☰</button>
         <h1 id="ttl"></h1>
         <span id="hst"></span>
       </header>
@@ -49,9 +49,15 @@ export function mountShell(cb: SidebarCallbacks): AppShell {
   const syncDrawer = (open: boolean) => {
     document.body.classList.toggle("nav", open);
     backdrop.hidden = !open;
+    burger.setAttribute("aria-expanded", String(open));
+    burger.setAttribute("aria-label", open ? "Hide sidebar" : "Show sidebar");
   };
   burger.addEventListener("click", () => syncDrawer(!document.body.classList.contains("nav")));
   backdrop.addEventListener("click", () => syncDrawer(false));
+  const desktopMq = window.matchMedia?.("(min-width: 821px)");
+  desktopMq?.addEventListener?.("change", (ev) => {
+    if (ev.matches) syncDrawer(false);
+  });
 
   const sidebar = new Sidebar(sideEl, menuEl, cb);
   currentShell = {

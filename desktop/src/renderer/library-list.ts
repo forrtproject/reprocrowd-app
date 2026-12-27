@@ -118,11 +118,14 @@ export function sortLib(list: LibraryEntry[], sort: LibSort): LibraryEntry[] {
 export function lastActivityTime(p: LibraryEntry): number {
   const a = p.activity;
   if (!a) return NaN;
-  for (const iso of [a.last_activity_at, a.last_run?.at, a.report_at, a.created_at]) {
+  const direct = time(a.last_activity_at);
+  if (!Number.isNaN(direct)) return direct;
+  let latest = NaN;
+  for (const iso of [a.last_run?.at, a.report_at, a.created_at]) {
     const t = time(iso);
-    if (!Number.isNaN(t)) return t;
+    if (!Number.isNaN(t) && (Number.isNaN(latest) || t > latest)) latest = t;
   }
-  return NaN;
+  return latest;
 }
 
 /** Latest real activity timestamp (ms) across all linked members of a paper/package group. */
@@ -135,14 +138,14 @@ export function groupActivityTime(members: LibraryEntry[]): number {
   return latest;
 }
 
-/** True when any member of the group has a paused, failed, timed-out, or interrupted workflow/run needing attention. */
+/** True when any member of the group has a paused, failed, timed-out, cancelled, or interrupted workflow/run needing attention. */
 export function groupNeedsAttention(members: LibraryEntry[]): boolean {
   return members.some((m) => {
     const a = m.activity;
     if (!a) return false;
-    if (a.automation_status === "paused" || a.automation_status === "failed" || a.automation_status === "interrupted") return true;
+    if (a.automation_status === "paused" || a.automation_status === "failed" || a.automation_status === "cancelled" || a.automation_status === "interrupted") return true;
     const run = a.last_run?.status;
-    return run === "failed" || run === "timeout" || run === "interrupted";
+    return run === "failed" || run === "timeout" || run === "cancelled" || run === "interrupted";
   });
 }
 
@@ -167,9 +170,9 @@ export function sortGroupsByActivity<T extends { members: LibraryEntry[]; key: s
   return [...groups].sort((a, b) => {
     const x = groupActivityTime(a.members), y = groupActivityTime(b.members);
     if (Number.isNaN(x) || Number.isNaN(y)) {
-      if (Number.isNaN(x) && Number.isNaN(y)) return a.key.localeCompare(b.key);
+      if (Number.isNaN(x) && Number.isNaN(y)) return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
       return Number.isNaN(x) ? 1 : -1;
     }
-    return y - x || a.key.localeCompare(b.key);
+    return y - x || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   });
 }

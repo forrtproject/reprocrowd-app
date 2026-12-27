@@ -13,7 +13,7 @@ const RUN_INTENT_PREFIX = "reprocrowd.runIntent.";
 /** Persist the upfront run mode choice for a newly created paper folder so the paper/workflow honours it on open. */
 export function setRunIntent(folder: string, mode: RunIntent): void {
   try {
-    sessionStorage.setItem(RUN_INTENT_PREFIX + folder, mode);
+    localStorage.setItem(RUN_INTENT_PREFIX + folder, mode);
   } catch {
     /* ignore storage errors */
   }
@@ -21,7 +21,7 @@ export function setRunIntent(folder: string, mode: RunIntent): void {
 
 export function getRunIntent(folder: string): RunIntent | null {
   try {
-    const v = sessionStorage.getItem(RUN_INTENT_PREFIX + folder);
+    const v = localStorage.getItem(RUN_INTENT_PREFIX + folder);
     return v === "auto" || v === "step" ? v : null;
   } catch {
     return null;
@@ -30,7 +30,7 @@ export function getRunIntent(folder: string): RunIntent | null {
 
 export function clearRunIntent(folder: string): void {
   try {
-    sessionStorage.removeItem(RUN_INTENT_PREFIX + folder);
+    localStorage.removeItem(RUN_INTENT_PREFIX + folder);
   } catch {
     /* ignore */
   }
@@ -253,6 +253,7 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
   let seq = 0;
   let detectSeq = 0;
   let looking = false;
+  let detecting = false;
   let busy = false;
 
   const activeDoiInput = () => (mode === "doi" ? doiIn : fileDoiIn);
@@ -275,6 +276,7 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
       if (!jats.available) return "No JATS XML is available for this DOI. Switch to From local file to use a PDF, DOCX, or Markdown file.";
     } else {
       if (!fileIn.value.trim()) return "Choose the paper file first.";
+      if (detecting) return "Still checking this file for a DOI. Create works once the check finishes.";
     }
     if (!folderIn.value.trim()) return "Choose a folder for the reproduction.";
     return "";
@@ -335,24 +337,35 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
       <br><span class="small muted">${w.open_access ? "Open access" : "Not open access"}${w.license ? ` · licence ${esc(w.license)}` : ""}</span>`;
   };
 
+  const clearLookupState = () => {
+    seq++;
+    detectSeq++;
+    looking = false;
+    detecting = false;
+    lookedUpDoi = "";
+    work = jats = undefined;
+    workBox.hidden = jatsBox.hidden = recBox.hidden = true;
+    setDoiNote("");
+  };
+
   const switchMode = (next: "doi" | "file", carryDoi?: string) => {
+    clearLookupState();
     mode = next;
     doiPane.hidden = next !== "doi";
     filePane.hidden = next !== "file";
     form.querySelectorAll<HTMLButtonElement>("[data-nr-tab]").forEach((t) => {
       t.setAttribute("aria-selected", String(t.dataset.nrTab === next));
     });
-    if (carryDoi) {
-      fileDoiIn.value = carryDoi;
-      doiTouched = true;
-    }
-    jatsBox.hidden = next !== "doi" || !jatsBox.innerHTML;
     if (next === "file") {
       q(".nf-pdf-wrap").hidden = !/\.pdf$/i.test(fileIn.value.trim());
-      if (work && fileDoiIn.value.trim() !== work.doi && !fileDoiIn.value.trim()) {
-        work = undefined;
-        workBox.hidden = recBox.hidden = true;
+      if (carryDoi) {
+        fileDoiIn.value = carryDoi;
+        autoDetectedDoi = "";
+        doiTouched = true;
+        void lookupDoi();
       }
+    } else if (doiIn.value.trim()) {
+      void lookupDoi();
     }
     gate.recheck();
   };
@@ -430,11 +443,32 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
     }
   }
 
+  const clearAutoDoi = () => {
+    if (autoDetectedDoi && fileDoiIn.value.trim() === autoDetectedDoi) fileDoiIn.value = "";
+    autoDetectedDoi = "";
+    if (!doiTouched) {
+      seq++;
+      looking = false;
+      lookedUpDoi = "";
+      work = undefined;
+      workBox.hidden = recBox.hidden = true;
+    }
+  };
+
   async function detectFromFile(filePath: string) {
     const p = filePath.trim();
-    if (!p || doiTouched) return;
+    if (doiTouched) return;
+    clearAutoDoi();
     const n = ++detectSeq;
+    if (!p) {
+      detecting = false;
+      setDoiNote("");
+      gate.recheck();
+      return;
+    }
+    detecting = true;
     setDoiNote("Checking the file for a DOI…", true);
+    gate.recheck();
     try {
       const res = await host.detectDoi(p);
       if (ac.signal.aborted || n !== detectSeq || doiTouched) return;
@@ -447,17 +481,14 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
         lookedUpDoi = "";
         void lookupDoi();
       } else {
-        if (autoDetectedDoi && fileDoiIn.value.trim() === autoDetectedDoi) {
-          fileDoiIn.value = "";
-          lookedUpDoi = "";
-          work = undefined;
-          workBox.hidden = recBox.hidden = true;
-        }
         autoDetectedDoi = "";
         setDoiNote("No DOI detected in this file. Add one above if this is a published paper, or leave blank for a draft.");
       }
     } catch {
       if (!ac.signal.aborted && n === detectSeq && !doiTouched) setDoiNote("");
+    } finally {
+      if (n === detectSeq) detecting = false;
+      gate.recheck();
     }
   }
 
@@ -496,7 +527,14 @@ export function renderNewRepro(shell: AppShell, opts: NewReproOptions): () => vo
     if (!f || ac.signal.aborted) return;
     fileIn.value = f;
     q(".nf-pdf-wrap").hidden = !/\.pdf$/i.test(f);
-    if (!fileDoiIn.value.trim() || fileDoiIn.value.trim() === autoDetectedDoi) doiTouched = false;
+    if (!fileDoiIn.value.trim() || fileDoiIn.value.trim() === autoDetectedDoi) {
+      doiTouched = false;
+      clearAutoDoi();
+      detectSeq++;
+      detecting = true;
+      setDoiNote("Checking the file for a DOI…", true);
+    }
+    gate.recheck();
     await suggestFolder((doiTouched ? work?.doi : undefined) || f.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "paper");
     gate.recheck();
     void detectFromFile(f);

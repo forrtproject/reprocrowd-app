@@ -511,6 +511,7 @@ export class CurationStep implements Step {
       const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
       if (!await confirmDialog("Find open decisions", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the paper without its results, the steps, the targets without their values, and an outline of the data: column names, types and the values of columns with few distinct ones, but no rows. This can take several minutes.</p>
         <p class="hint">Replaces what the last search found. What you settled, added or removed stays.</p>`, "Search")) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.actionEdit))) return;
       this.settingsOpen = true;
       return void this.w.busy("step-settings", "Finding open decisions", () => pkg.post("/step-settings", { llm_profile: profile.name, llm_model: model }));
     }
@@ -604,6 +605,7 @@ export class CurationStep implements Step {
       const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
       if (!await confirmDialog("Find same results", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the sentences and tables that the targets come from, with the targets' values hidden.</p>
         <p class="hint">Replaces what the last search found. What you linked or separated stays.</p>`, "Search")) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
       this.sameOpen = true;
       return void this.w.busy("same-results", "Finding same results", () => pkg.post("/same-results", { llm_profile: profile.name, llm_model: model }));
     }
@@ -628,6 +630,7 @@ export class CurationStep implements Step {
       const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
       if (!await confirmDialog("Find main claims", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the paper's text and tables and the targets.</p>
         <p class="hint">Replaces what the last search found. What you added, corrected or removed stays.</p>`, "Search")) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
       this.claimsOpen = true;
       return void this.w.busy("main-claims", "Finding main claims", () => pkg.post("/main-claims", { llm_profile: profile.name, llm_model: model }));
     }
@@ -1248,20 +1251,29 @@ export class CurationStep implements Step {
       const request = runRequest();
       if (request) showPrompt(`Prompt for ${NOUN[this.kind]} generation`, () => pkg.post<PromptPreview>(`/${this.kind}/runs:preview`, request));
     });
+    let submitting = false;
     form.addEventListener("submit", (e) => {
       if ((e.submitter as HTMLButtonElement | null)?.value !== "ok") return;
+      e.preventDefault();
+      if (submitting) return;
       const request = runRequest();
-      if (!request) return e.preventDefault(); // still loading the text source
-      st.scopes[`${this.kind}:${request.extraction}`] = request.scope;
-      st.llmProfile = profileSel.value;
-      st.llmModel = modelSel.value;
-      this.w.app.save();
-      this.w
-        .busy(`llm-${this.kind}`, `Generating ${NOUN[this.kind]}s with ${profileSel.value}`, () => pkg.post<LlmRun<Item>>(`/${this.kind}/runs`, request))
-        .then((run) => {
+      if (!request) return; // still loading the text source
+      submitting = true;
+      void (async () => {
+        try {
+          if (!(await this.w.confirmPureAiEdit(isT ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+          st.scopes[`${this.kind}:${request.extraction}`] = request.scope;
+          st.llmProfile = profileSel.value;
+          st.llmModel = modelSel.value;
+          this.w.app.save();
+          dlg.close("ok");
+          const run = await this.w.busy(`llm-${this.kind}`, `Generating ${NOUN[this.kind]}s with ${profileSel.value}`, () => pkg.post<LlmRun<Item>>(`/${this.kind}/runs`, request));
           if (run?.rejected?.length)
             choose("Some items were rejected", `<p>${run.entries.length} ${NOUN[this.kind]}s were added; ${run.rejected.length} ${run.rejected.length === 1 ? "item" : "items"} of the LLM's answer didn't validate and were left out:</p>${rejectedHtml(run)}`, [["ok", "OK", "primary"]]);
-        });
+        } finally {
+          submitting = false;
+        }
+      })();
     });
     picker = await this.sourcePicker(dlg.querySelector(".picker")!, { floats: isT, presets: isT ? TARGET_PRESETS : ACTION_PRESETS, initial: (name) => marked ?? st.scopes[`${this.kind}:${name}`] });
   }

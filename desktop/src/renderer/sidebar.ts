@@ -46,7 +46,7 @@ export interface SidebarCallbacks {
   onOpenExample: () => void;
   onRevealPackage: (id: string) => void;
   onRemoveGroup: (members: LibraryEntry[]) => Promise<void>;
-  onConfigChanged?: (reconnect: boolean) => void;
+  onConfigChanged?: (reconnect: boolean, source?: "settings" | "llm") => void;
 }
 
 export interface PaperGroup {
@@ -230,7 +230,7 @@ export class Sidebar {
     } catch {
       /* backend offline banner handles this */
     }
-    this.render();
+    this.render(true);
   }
 
   async refreshAccount() {
@@ -255,7 +255,7 @@ export class Sidebar {
     this.renderAccount();
   }
 
-  private render() {
+  private render(forceList = false) {
     const one = !!this.scope;
     this.el.classList.toggle("paper", one);
     this.el.setAttribute("aria-label", one ? "Stages" : "Paper list");
@@ -283,7 +283,7 @@ export class Sidebar {
     } else {
       paperBackBtn.hidden = true;
       searchWrap.hidden = this.groups.length <= 5;
-      this.renderList(false);
+      this.renderList(forceList);
     }
     this.renderAccount();
   }
@@ -386,7 +386,7 @@ export class Sidebar {
     foot.querySelector("#llm-btn")!.addEventListener("click", () => {
       llmDialog((changed) => {
         void this.refreshAccount();
-        if (changed) this.cb.onConfigChanged?.(false);
+        if (changed) this.cb.onConfigChanged?.(false, "llm");
       });
     });
     foot.querySelector("#settings-btn")!.addEventListener("click", (e) => {
@@ -432,7 +432,7 @@ export class Sidebar {
       this.closeMenu();
       settingsDialog((reconnect) => {
         void this.refreshAccount();
-        this.cb.onConfigChanged?.(reconnect);
+        this.cb.onConfigChanged?.(reconnect, "settings");
       });
     });
     this.renderAccount();

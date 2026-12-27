@@ -22,6 +22,7 @@ export class ScriptStep implements Step {
   private master = "";
   private counts = { targets: 0, actions: 0 };
   private validation?: ValidationReport;
+  private writing = false;
 
   constructor(private w: Wizard) {}
 
@@ -101,24 +102,30 @@ export class ScriptStep implements Step {
   }
 
   private async write(template: string) {
-    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.scriptEdit))) return;
-    const put = (on_modified: string) => pkg.put("/script", { template, on_modified });
-    await this.w.busy("script", "Writing the master script", async () => {
-      try {
-        await put("refuse");
-      } catch (e) {
-        if (!(e instanceof ApiError && e.code === "script_modified")) throw e;
-        const files = (e.problem?.files as string[] | undefined) ?? [];
-        const choice = await choose(
-          "Files were edited",
-          `<p>${esc(e.message)}</p>${files.length ? `<ul>${files.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul>` : ""}
-           <p><b>Keep</b> leaves the edited files as they are and regenerates everything else (e.g. after targets changed). <b>Overwrite</b> replaces them with the template's placeholders. Copy any edits you want to keep first. They may be lost.</p>`,
-          [["cancel", "Cancel"], ["overwrite", "Overwrite", "danger"], ["keep", "Keep edited files", "primary"]],
-        );
-        if (choice !== "keep" && choice !== "overwrite") return;
-        await put(choice);
-      }
-    });
+    if (this.writing || this.w.running.has("script")) return;
+    this.writing = true;
+    try {
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.scriptEdit))) return;
+      const put = (on_modified: string) => pkg.put("/script", { template, on_modified });
+      await this.w.busy("script", "Writing the master script", async () => {
+        try {
+          await put("refuse");
+        } catch (e) {
+          if (!(e instanceof ApiError && e.code === "script_modified")) throw e;
+          const files = (e.problem?.files as string[] | undefined) ?? [];
+          const choice = await choose(
+            "Files were edited",
+            `<p>${esc(e.message)}</p>${files.length ? `<ul>${files.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul>` : ""}
+             <p><b>Keep</b> leaves the edited files as they are and regenerates everything else (e.g. after targets changed). <b>Overwrite</b> replaces them with the template's placeholders. Copy any edits you want to keep first. They may be lost.</p>`,
+            [["cancel", "Cancel"], ["overwrite", "Overwrite", "danger"], ["keep", "Keep edited files", "primary"]],
+          );
+          if (choice !== "keep" && choice !== "overwrite") return;
+          await put(choice);
+        }
+      });
+    } finally {
+      this.writing = false;
+    }
   }
 }
 
@@ -147,7 +154,6 @@ export class OriginalCodeStep implements Step {
   private notes?: string;
   private portDigests = new Map<string, string | undefined>();
   private install = new JobFollower("install_deps");
-  private installPending = false;
   private rPackageSpecs = { r: "", r_forge: "", r_github: "" };
   private assist = new JobFollower("original_code_assist");
   private assistPending = false;
@@ -327,16 +333,9 @@ export class OriginalCodeStep implements Step {
       editor.dispatchEvent(new Event("input"));
     };
     $("#oc-discover", body).addEventListener("click", () => this.w.busy("original-code", "Scanning inputs", () => this.discover()));
-    body.querySelector("#oc-install")?.addEventListener("click", async () => {
-      if (this.installPending) return;
-      this.installPending = true;
-      try {
-        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.installPackages))) return;
-        const request: InstallDepsJobCreate = { type: "install_deps", from_discovery: true };
-        await this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
-      } finally {
-        this.installPending = false;
-      }
+    body.querySelector("#oc-install")?.addEventListener("click", () => {
+      const request: InstallDepsJobCreate = { type: "install_deps", from_discovery: true };
+      void this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
     });
     const form = $<HTMLFormElement>("#oc-install-specific", body);
     const fields = ["r", "r_forge", "r_github"] as const;
@@ -350,7 +349,7 @@ export class OriginalCodeStep implements Step {
       optIn.checked = false;
       optIn.required = Boolean(github.value.trim());
     });
-    form.addEventListener("submit", async (e) => {
+    form.addEventListener("submit", (e) => {
       e.preventDefault();
       const request: InstallDepsJobCreate = { type: "install_deps", allow_github: optIn.checked };
       for (const field of fields) {
@@ -360,14 +359,7 @@ export class OriginalCodeStep implements Step {
         showError("Starting package installation", new Error("Enter at least one R package."));
         return;
       }
-      if (this.installPending) return;
-      this.installPending = true;
-      try {
-        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.installPackages))) return;
-        await this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
-      } finally {
-        this.installPending = false;
-      }
+      void this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
     });
     $("#oc-prefill", body).addEventListener("click", () => this.w.busy("original-code", "Checking scanned inputs", async () => {
       const d = await this.currentDiscovery();

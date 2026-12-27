@@ -1349,9 +1349,8 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
   justify-content: space-between;
   gap: 12px;
   padding: 9px 36px;
-  background: color-mix(in srgb, var(--bg) 92%, var(--panel));
+  background: var(--bg-warm);
   border-bottom: 1px solid var(--line-quiet);
-  backdrop-filter: blur(6px);
   z-index: 5;
 }
 .pm-title { font-family: var(--serif); font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }

@@ -5,6 +5,7 @@ import { ApiError, host, Info, isBackendDown, pkg } from "./api";
 import { backendProblem, TITLES } from "./backend";
 import { reportProblem, summarise } from "./errors";
 import { startOver } from "./library";
+import { libraryGroupKey } from "./library-list";
 import { bindPaperHeader, extractMetaFields, paperHeaderHtml, type PaperHeaderInfo } from "./paper-header";
 import { withProgress } from "./progress";
 import { reportPreview } from "./repro/report";
@@ -99,8 +100,8 @@ const shell = mountShell({
     for (const item of members) await host.removePackage(item.id).catch((e) => showError("Removing the package", e));
     void goHome();
   },
-  onConfigChanged: (reconnect) => {
-    if (reconnect) return void saveAndReload();
+  onConfigChanged: (reconnect, source) => {
+    if (reconnect || source === "llm") return void saveAndReload();
     void syncSandboxRibbon(shell.ribbon);
     void shell.sidebar.refreshAccount();
     if (summary?.track === "original_code" && (!summary.version || summary.version.access === "writable")) void wizard.render();
@@ -356,8 +357,14 @@ export async function start(id: string) {
     info = await host.info();
     document.title = `ReproCrowd — ${info.title}`;
     shell.mobileTitle.textContent = info.title;
+    const resolvedGroupKey = paper ?? await host.listPackages()
+      .then((all) => {
+        const entry = all.find((e) => e.id === id);
+        return entry ? libraryGroupKey(entry) : id;
+      })
+      .catch(() => id);
     shell.sidebar.setScope({
-      groupKey: paper || id,
+      groupKey: resolvedGroupKey,
       paperBackLabel: paper ? "Paper" : undefined,
       onPaperBack: paper ? () => void goPaper() : undefined,
       stages: [],

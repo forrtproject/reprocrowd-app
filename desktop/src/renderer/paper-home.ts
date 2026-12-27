@@ -101,8 +101,8 @@ export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; g
 function checkStateOf(status: Paper["checks"][Check]["status"]): SidebarStage["state"] {
   if (status === "running" || status === "in_progress") return "running";
   if (status === "completed" || status === "ready") return "done";
-  if (status === "failed" || status === "blocked") return "bad";
-  if (status === "paused" || status === "interrupted" || status === "stale" || status === "cancelled") return "need";
+  if (status === "failed") return "bad";
+  if (status === "blocked" || status === "paused" || status === "interrupted" || status === "stale" || status === "cancelled") return "need";
   return "todo";
 }
 
@@ -111,7 +111,7 @@ function extractionStateOf(ext: ExtractionStatus | null | undefined, running: bo
   if (running || ext.status === "running") return "running";
   if (ext.status === "completed") return "done";
   if (ext.status === "failed") return "bad";
-  if (ext.status === "paused" || ext.status === "interrupted" || ext.has_unsnapshotted_changes) return "need";
+  if (ext.status === "paused" || ext.status === "interrupted" || ext.status === "cancelled" || ext.has_unsnapshotted_changes) return "need";
   return "todo";
 }
 
@@ -194,7 +194,11 @@ export async function start(folder: string) {
       for (const item of members) await host.removePackage(item.id).catch((e) => showError("Removing the package", e));
       goHome();
     },
-    onConfigChanged: () => {
+    onConfigChanged: (reconnect) => {
+      if (reconnect) {
+        location.reload();
+        return;
+      }
       void syncSandboxRibbon(shell.ribbon);
       void shell.sidebar.refreshAccount();
     },

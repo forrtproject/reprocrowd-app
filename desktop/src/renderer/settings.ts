@@ -434,12 +434,13 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
         await host.saveBackendConfig(becfg);
         configSaved = true;
       }
+      const nextWarnVoidPureAi = q<HTMLInputElement>("[name=warnVoidPureAi]").checked;
       await host.setConfig({
         packagesRoot: q<HTMLInputElement>("[name=root]").value.trim(),
         ...commands,
         checkUpdates: q<HTMLInputElement>("[name=checkupd]").checked,
         autoUpdate: q<HTMLInputElement>("[name=autoupd]").checked,
-        warnVoidPureAi: q<HTMLInputElement>("[name=warnVoidPureAi]").checked,
+        ...(nextWarnVoidPureAi !== cfg.warnVoidPureAi ? { warnVoidPureAi: nextWarnVoidPureAi } : {}),
         github: { repo },
         zenodo: {
           sandbox: server() === "sandbox",

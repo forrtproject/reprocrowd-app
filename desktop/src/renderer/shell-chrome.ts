@@ -30,14 +30,14 @@ export function startUpdateBanner(el: HTMLElement): () => void {
       updateTimer = window.setTimeout(() => void tick(), s.state === "downloading" ? 1000 : 2000);
     }
     const version = "version" in s ? s.version : "";
-    const key = version || s.state;
+    const key = s.state === "error" ? `error:${version}:${s.message}` : (version || s.state);
     const shown =
       s.state === "available" ||
       s.state === "downloading" ||
       s.state === "ready" ||
       s.state === "manual" ||
       (s.state === "error" && s.during === "download");
-    if (!shown || sessionStorage.getItem(DISMISSED) === key) {
+    if (!shown || (s.state !== "error" && sessionStorage.getItem(DISMISSED) === key)) {
       el.hidden = true;
       return;
     }
@@ -75,7 +75,7 @@ export function startUpdateBanner(el: HTMLElement): () => void {
           return;
         }
         if (act === "dismiss") {
-          sessionStorage.setItem(DISMISSED, key);
+          if (s.state !== "error") sessionStorage.setItem(DISMISSED, key);
           window.clearTimeout(updateTimer);
           el.hidden = true;
           return;

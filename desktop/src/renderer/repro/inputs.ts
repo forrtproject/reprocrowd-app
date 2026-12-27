@@ -383,7 +383,9 @@ export class InputsStep implements Step {
       });
     };
     body.querySelector<HTMLInputElement>("#rp-add-files")!.addEventListener("change", (e) => {
-      const files = Array.from((e.target as HTMLInputElement).files ?? []);
+      const input = e.target as HTMLInputElement;
+      const files = Array.from(input.files ?? []);
+      input.value = "";
       if (files.length) void add(files);
     });
     body.querySelector("#rp-add-dir")?.addEventListener("click", async () => {

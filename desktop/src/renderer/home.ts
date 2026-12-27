@@ -65,7 +65,7 @@ export function renderHome(shell: AppShell, onRefreshAccount: () => void): () =>
           <details class="home-setup" id="home-setup">
             <summary><span class="setup-summary-text">Setup</span><span class="tag" id="setup-badge">Checking…</span></summary>
             <ul class="setup-list" id="setup-list">
-              <li class="sm m">Checking local environment…</li>
+              <li class="sm m busy-line"><span class="spinner" aria-hidden="true"></span> Checking local environment…</li>
             </ul>
           </details>
         </aside>
@@ -95,13 +95,19 @@ export function renderHome(shell: AppShell, onRefreshAccount: () => void): () =>
 
   // Load collapsible Setup checklist using keychain-safe getSetup(), LLM summary, and Docling status.
   let disposed = false;
+  let doclingTimer: number | undefined;
   const loadSetup = async () => {
+    window.clearTimeout(doclingTimer);
+    doclingTimer = undefined;
     const [setup, llm, docling] = await Promise.all([
       host.getSetup().catch(() => ({ sandbox: true, hasName: false, name: "", hasToken: false })),
       loadLlmSummary().catch(() => ({ level: "warn" as const, label: "AI unavailable", detail: "Could not check CLIs" })),
       host.doclingStatus().catch(() => null),
     ]);
     if (disposed) return;
+    if (docling?.running) {
+      doclingTimer = window.setTimeout(() => void loadSetup(), 2000);
+    }
     const rows: { ok: boolean; label: string; detail: string; action?: string }[] = [
       { ok: llm.level === "ok", label: "AI CLI", detail: llm.level === "ok" ? llm.label : llm.detail, action: "llm" },
       { ok: setup.hasName, label: "Creator name", detail: setup.hasName ? (setup.name || "Configured") : "Needed for Zenodo deposits", action: "zenodo" },
@@ -150,6 +156,7 @@ export function renderHome(shell: AppShell, onRefreshAccount: () => void): () =>
 
   return () => {
     disposed = true;
+    window.clearTimeout(doclingTimer);
     ro.disconnect();
     news.removeEventListener("scroll", syncFade);
   };

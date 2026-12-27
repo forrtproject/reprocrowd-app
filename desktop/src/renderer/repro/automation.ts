@@ -191,6 +191,8 @@ export class AutomationPanel {
     try {
       this.provenance = await pkg.restorePureAiBaseline();
       this.provenanceDiff = null;
+      this.w.provenance = this.provenance;
+      this.w.app.onProvenance?.(this.provenance);
       this.w.setStatus("Pure AI run restored. Earlier edits remain in the package history.", "info");
       void this.w.refreshStates();
     } catch (e) {

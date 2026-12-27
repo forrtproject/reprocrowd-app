@@ -1544,11 +1544,14 @@ console.log('Activity log, problem reports and banner texts passed.');
     assert.match(src, /confirmPureAiEdit\(/, `${rel} must guard Pure AI-voiding actions`);
   }
 
-  // Verify specific install handlers in script.ts and run.ts use the installPackages label.
+  // Dependency installation preserves Pure AI provenance and must not trigger the void-badge warning.
   const scriptSrc = readFileSync('src/renderer/repro/script.ts', 'utf8');
-  assert.equal((scriptSrc.match(/confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.installPackages\)/g) ?? []).length, 2, 'Both script.ts install handlers must be guarded');
+  const runSrc = readFileSync('src/renderer/repro/run.ts', 'utf8');
+  assert.doesNotMatch(readFileSync('src/renderer/pure-ai-guard.ts', 'utf8'), /installPackages/);
+  assert.doesNotMatch(scriptSrc, /installPackages/);
+  assert.doesNotMatch(runSrc, /installPackages/);
   assert.match(scriptSrc, /PURE_AI_VOIDING_LABEL\.originalCodeAssistant/);
-  assert.match(readFileSync('src/renderer/repro/run.ts', 'utf8'), /PURE_AI_VOIDING_LABEL\.installPackages/);
+  assert.match(runSrc, /PURE_AI_VOIDING_LABEL\.manualRun/);
 
   // Applying an upstream snapshot warns only when it contains person edits.
   const curSrc = readFileSync('src/renderer/repro/curation.ts', 'utf8');
@@ -1561,7 +1564,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.doesNotMatch(reportSrc, /confirmPureAiEdit|confirmVoidPureAi/);
 
   // Tabular numerals applied to comparison numeric columns.
-  const runSrc = readFileSync('src/renderer/repro/run.ts', 'utf8');
   assert.match(runSrc, /<td class="num">/);
   console.log('Upfront Full AI, Pure AI guard wiring, and evidence polish contracts passed.');
 }
