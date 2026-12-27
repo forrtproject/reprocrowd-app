@@ -9,6 +9,13 @@
     </sec>
     <sec><title>Results</title>
       <p>Across the 18 studies in the meta-analysis, mean reading time was 36.20 seconds.</p>
+      <table-wrap><label>Table 1</label><caption><p>Study selection and pooled results.</p></caption><table>
+        <thead><tr><th>Measure</th><th>Value</th></tr></thead>
+        <tbody>
+          <tr><td>Full texts excluded during screening</td><td>88</td></tr>
+          <tr><td>Pooled standard deviation of reading time (seconds)</td><td>4.25</td></tr>
+        </tbody>
+      </table></table-wrap>
       <fig><label>Figure 3</label><caption><p>Forest plot of observed reading times by study and the pooled estimate.</p></caption></fig>
     </sec>
   </body>

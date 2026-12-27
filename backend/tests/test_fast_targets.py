@@ -91,13 +91,18 @@ def _make_call(root: Path, task: str, prompt_text: str, out: str, *, profile_nam
     return call
 
 
-def test_default_distinguishes_result_plots_from_illustrations_and_screening_counts():
+def test_default_prompt_instructs_how_to_handle_figures_and_mixed_tables():
     prompt, shown = extract.prompt(recipes.default("targets"), parse("result-figures.jats.xml"))
-    assert {"fig1", "fig2", "fig3", "sec1.p1.s1", "sec2.p1.s1"} <= shown
-    guidelines = prompt.split("Guidelines:", 1)[1]
-    assert "PRISMA" in guidelines and "screening counts" in guidelines
-    assert "illustrative" in guidelines and "forest plot" in guidelines
-    assert "analysed sample size" in guidelines
+    assert {"fig1", "fig2", "fig3", "tab1", "sec1.p1.s1", "sec2.p1.s1"} <= shown
+    document, guidelines = prompt.split("Guidelines:", 1)
+    assert "88" in document and "4.25" in document
+    assert "Exclude explanatory diagrams, illustrative examples, and PRISMA or other process flowcharts." in guidelines
+    assert "Skip their hypothetical values and screening counts even when repeated in prose, captions or tables." in guidelines
+    assert ("Keep the analysed sample size (e.g. studies contributing to a pooled estimate) and any actual findings "
+            "reported alongside them.") in guidelines
+    assert '"figure": only for plots of results that can be regenerated from the study data and analysis' in guidelines
+    assert ('If a table mixes results with screening counts or illustrative examples, omit the whole-table target. '
+            'Extract only its actual findings as individual "number" or "categorical" items citing the table id.') in guidelines
 
 
 def test_compact_targets_recipe_has_document_first_and_resolves_table_rows(ws, tmp_path, monkeypatch):
