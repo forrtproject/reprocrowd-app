@@ -16,6 +16,7 @@
     "test:e2e": "node test/e2e.mjs",
     "test:paper-checks": "node test/paper-checks.mjs",
     "test:track-a": "node test/track-a.mjs",
+    "test:ui-redesign": "node test/ui-redesign.mjs",
     "test:backend": "cd ../backend && uv run pytest -q -n auto --dist worksteal",
     "schemas": "cd ../backend && uv run reprocrowd-schemas export",
     "test:contracts": "node test/contracts.mjs && node test/ensure-text.mjs && node test/docling-version.mjs",

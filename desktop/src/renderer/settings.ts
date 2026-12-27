@@ -68,6 +68,8 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
     <fieldset><legend>Packages</legend>
       <label>Folder for new reproductions <span class="row"><input name="root" value="${esc(cfg.packagesRoot)}" spellcheck="false" /><button type="button" id="root-choose">Choose…</button></span></label>
       <label>Code editor command <input name="editor" value="${esc(cfg.editorCmd)}" placeholder="auto: code, codium, cursor, zed, subl, xdg-open" spellcheck="false" /></label>
+      <label class="inline"><input type="checkbox" name="warnVoidPureAi" ${cfg.warnVoidPureAi ? "checked" : ""} /> Warn before editing a Pure AI run</label>
+      <p class="hint">Shows a confirmation dialog before an edit or manual revision that voids the Pure AI badge. Turn this back on here after ticking “Don’t show this again”.</p>
     </fieldset>
     <fieldset id="set-backend"><legend>Backend</legend>
       <p class="backend-line small"></p>
@@ -432,11 +434,13 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
         await host.saveBackendConfig(becfg);
         configSaved = true;
       }
+      const nextWarnVoidPureAi = q<HTMLInputElement>("[name=warnVoidPureAi]").checked;
       await host.setConfig({
         packagesRoot: q<HTMLInputElement>("[name=root]").value.trim(),
         ...commands,
         checkUpdates: q<HTMLInputElement>("[name=checkupd]").checked,
         autoUpdate: q<HTMLInputElement>("[name=autoupd]").checked,
+        ...(nextWarnVoidPureAi !== cfg.warnVoidPureAi ? { warnVoidPureAi: nextWarnVoidPureAi } : {}),
         github: { repo },
         zenodo: {
           sandbox: server() === "sandbox",

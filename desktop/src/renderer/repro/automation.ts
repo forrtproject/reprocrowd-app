@@ -5,6 +5,7 @@
 // CLI; here the step button stands in for it.)
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, cliModel, host, pkg } from "../api";
+import { clearRunIntent, getRunIntent } from "../new-repro";
 import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, BaselineDiff, FailureHint, PackageProvenance, ProvenanceComponent, ProvenanceMode, ScriptState, TemplateView } from "../types";
 import { choose, esc, showError } from "../util";
 import { failureHintsHtml } from "./run";
@@ -103,9 +104,30 @@ export class AutomationPanel {
   private provenanceOpen = false;
   private restoring = false;
   private restoreNotice = "";
+  private upfrontAutoIntent = false;
 
   constructor(private w: Wizard) {
-    if (w.extractionOnly) this.mode = "extraction";
+    if (w.extractionOnly) {
+      this.mode = "extraction";
+    } else if (typeof location !== "undefined") {
+      const p = new URLSearchParams(location.hash.slice(1));
+      const paper = p.get("paper");
+      if (p.get("mode") === "auto" || (paper && getRunIntent(paper) === "auto")) {
+        this.upfrontAutoIntent = true;
+        this.mode = "full";
+      }
+    }
+  }
+
+  private clearAutoIntent() {
+    this.upfrontAutoIntent = false;
+    const p = new URLSearchParams(location.hash.slice(1));
+    const paper = p.get("paper");
+    if (paper) clearRunIntent(paper);
+    if (p.has("mode")) {
+      p.delete("mode");
+      history.replaceState(null, "", "#" + p.toString());
+    }
   }
 
   get running() {
@@ -169,6 +191,8 @@ export class AutomationPanel {
     try {
       this.provenance = await pkg.restorePureAiBaseline();
       this.provenanceDiff = null;
+      this.w.provenance = this.provenance;
+      this.w.app.onProvenance?.(this.provenance);
       this.w.setStatus("Pure AI run restored. Earlier edits remain in the package history.", "info");
       void this.w.refreshStates();
     } catch (e) {
@@ -270,6 +294,7 @@ export class AutomationPanel {
     const allow = needsAsk ? await this.consent(atRun, action) : false;
     if (allow === null) return;
     this.pending = action;
+    if (action === "start" && this.upfrontAutoIntent) this.clearAutoIntent();
     await this.act(action === "start" ? "Starting the automated workflow" : "Resuming the automated workflow", async () => {
       this.state = await pkg.post<AutomationState>("/automation", this.request(action, allow));
     });
@@ -321,7 +346,7 @@ export class AutomationPanel {
       const where = s.stage === "codegen" || s.stage === "correction" || s.stage === "revision" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
       return `<div class="card auto-card" id="auto-card">${head}${provBlock}
         <p role="status"><span class="spinner" aria-hidden="true"></span> ${esc(STAGES[s.stage])}…${job}${s.cancel_requested ? " <b>Cancelling</b>" : ""}</p>
-        <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Cancel</button></div>
+        <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Interrupt / Stop</button></div>
       </div>`;
     }
     if (s && s.status !== "completed") {
@@ -360,7 +385,10 @@ export class AutomationPanel {
     const radio = (m: AutomationMode, title: string, hint: string) =>
       `<label><input type="radio" name="auto-mode" value="${m}" ${this.mode === m ? "checked" : ""} ${off} /> <b>${title}</b></label><p class="hint">${hint}</p>`;
     if (extractionOnly) {
-      return `<div class="card auto-card" id="auto-card">${head}${provBlock}${done}
+      const intentBanner = this.upfrontAutoIntent && !s
+      ? `<p class="notice small" id="auto-intent-banner"><b>Full AI run selected upfront.</b> Review options if needed, then press <b>Start</b> to approve execution and run end-to-end. <button type="button" class="ghost small-btn" id="auto-intent-dismiss">Dismiss</button></p>`
+      : "";
+    return `<div class="card auto-card" id="auto-card">${head}${provBlock}${intentBanner}${done}
         <fieldset class="track-choices auto-modes"><legend class="small">${s ? "Run extraction again" : "Extract targets, links and claims from the paper"}</legend>
           ${recipePicker(this.recipes, "targets", this.targetsRecipe, true, off)}
           <label class="inline"><input id="auto-passages" type="checkbox" ${this.selectPassages ? "checked" : ""} ${off} aria-describedby="auto-passages-help" /> Select passages first</label>
@@ -377,7 +405,10 @@ export class AutomationPanel {
         <p class="hint">Runs no study code and needs no data files. Saves an immutable snapshot when finished.</p>
       </div>`;
     }
-    return `<div class="card auto-card" id="auto-card">${head}${provBlock}${done}
+    const intentBanner = this.upfrontAutoIntent && !s
+      ? `<p class="notice small" id="auto-intent-banner"><b>Full AI run selected upfront.</b> Review options if needed, then press <b>Start</b> to approve execution and run end-to-end. <button type="button" class="ghost small-btn" id="auto-intent-dismiss">Dismiss</button></p>`
+      : "";
+    return `<div class="card auto-card" id="auto-card">${head}${provBlock}${intentBanner}${done}
       <fieldset class="track-choices auto-modes"><legend class="small">${s ? "Run it again" : "Let ReproCrowd do the steps for you, up to the local report"}</legend>
         ${radio("full", "Full run", original
           ? "Extracts and freezes targets, sets up the authors' code, checks mappings against actual outputs and retries failed steps before writing the report. AI repairs and translations can run without human review."
@@ -429,6 +460,10 @@ export class AutomationPanel {
     const revisions = body.querySelector<HTMLInputElement>("#auto-revisions");
     revisions?.addEventListener("input", () => {
       if (revisions.validity.valid) this.maxRevisions = revisions.valueAsNumber;
+    });
+    body.querySelector("#auto-intent-dismiss")?.addEventListener("click", () => {
+      this.clearAutoIntent();
+      this.w.draw();
     });
     body.querySelector("#auto-start")?.addEventListener("click", () => {
       if (revisions && !revisions.reportValidity()) return;

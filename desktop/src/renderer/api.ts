@@ -100,6 +100,7 @@ export interface Config {
   checkUpdates: boolean;
   autoUpdate: boolean;
   theme: "system" | "light" | "dark";
+  warnVoidPureAi: boolean;
   tokens: { zenodo: boolean; sandbox: boolean };
   /** The GitHub CLI, whose login submits pilots: logged in, logged out, or not installed. */
   ghLogin: "ok" | "logged-out" | "missing";
@@ -273,6 +274,7 @@ export const host = {
   listExamples: () => call<{ id: string; name: string; description?: string; source?: string }[]>("listExamples"),
   openExample: (id: string) => call<string>("openExample", id),
   packageDeposits: (id: string) => call<ZenodoDeposit[]>("packageDeposits", id),
+  packageMetadata: (id: string) => call<Record<string, any>>("packageMetadata", id),
   lookupDoi: (doi: string) => call<Work>("lookupDoi", doi),
   searchWorks: (opts: { title: string; year?: number; author?: string }) => call<WorkCandidate[]>("searchWorks", opts),
   zenodoRecords: (doi: string) => call<ZenodoRecord[]>("zenodoRecords", doi),
@@ -295,10 +297,10 @@ export const host = {
   openUrl: (url: string) => call<void>("openUrl", url),
   // settings and backend
   getConfig: () => call<Config>("getConfig"),
-  getSetup: () => call<{ sandbox: boolean; hasName: boolean; hasToken: boolean }>("getSetup"),
+  getSetup: () => call<{ sandbox: boolean; hasName: boolean; name?: string; hasToken: boolean; warnVoidPureAi?: boolean }>("getSetup"),
   getTheme: () => call<Config["theme"]>("getTheme"),
     confirmSettings: (patch: { editorCmd?: string; backendCmd?: string }, backendConfig?: string) => call<void>("confirmSettings", patch, backendConfig),
-    setConfig: (patch: { packagesRoot?: string; editorCmd?: string; backendCmd?: string; checkUpdates?: boolean; autoUpdate?: boolean; theme?: Config["theme"]; zenodo?: { sandbox?: boolean; community?: string; creator?: Partial<Creator> }; github?: { repo?: string } }) => call<void>("setConfig", patch),
+    setConfig: (patch: { packagesRoot?: string; editorCmd?: string; backendCmd?: string; checkUpdates?: boolean; autoUpdate?: boolean; theme?: Config["theme"]; warnVoidPureAi?: boolean; zenodo?: { sandbox?: boolean; community?: string; creator?: Partial<Creator> }; github?: { repo?: string } }) => call<void>("setConfig", patch),
     llmModels: (refresh?: boolean) => call<LlmModels>("llmModels", refresh),
     claudeLogin: () => call<string>("claudeLogin"),
     cliLogin: (cli: string) => call<string>("cliLogin", cli),

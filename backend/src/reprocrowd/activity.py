@@ -3,20 +3,84 @@ report and the latest Zenodo deposit. Only what is on disk is reported; a fact t
 file that can't be read counts as not recorded rather than failing the listing."""
 from __future__ import annotations
 
+import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal, get_args
 
 from pydantic import BaseModel, Field
 
-from . import jobs
+from . import history, jobs, versions
 from .package import Package
+from .schemas.automation import Status as AutomationStatus
 from .schemas.comparison import MATCHING
 from .schemas.jobs import JobStatus
 from .schemas.original_code import PackageStatus, PackageVerdict
+from .schemas.package_provenance import ProvenanceMode
 from .verdict import headline
 
 log = logging.getLogger(__name__)
+_EVENTS_TAIL_BYTES = 64 * 1024
+_AUTOMATION_STATUSES = set(get_args(AutomationStatus))
+_PROVENANCE_MODES = set(get_args(ProvenanceMode))
+
+
+def _utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _parse_dt(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return _utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def _read_regular_json(pkg: Package, rel: str) -> dict | None:
+    path = pkg.path(rel)
+    if versions.regular_stat(pkg.root.resolve(), path) is None:
+        return None
+    try:
+        data = json.loads(path.read_bytes())
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _latest_history_event_at(pkg: Package) -> datetime | None:
+    path = pkg.path(f"{history.FOLDER}/events.jsonl")
+    st = versions.regular_stat(pkg.root.resolve(), path)
+    if st is None or st.st_size <= 0:
+        return None
+    try:
+        with path.open("rb") as f:
+            start = max(0, st.st_size - _EVENTS_TAIL_BYTES)
+            starts_at_boundary = True
+            if start:
+                f.seek(start - 1)
+                starts_at_boundary = f.read(1) == b"\n"
+            chunk = f.read()
+    except OSError:
+        return None
+    lines = chunk.splitlines()
+    if start and not starts_at_boundary and lines:
+        lines = lines[1:]  # skip partial first line when seeking mid-record
+    latest: datetime | None = None
+    for raw in reversed(lines):
+        if not raw.strip():
+            continue
+        try:
+            event = json.loads(raw)
+        except Exception:
+            continue
+        if isinstance(event, dict) and (ts := _parse_dt(event.get("at"))) is not None:
+            if latest is None or ts > latest:
+                latest = ts
+    return latest
 
 
 class LastRun(BaseModel):
@@ -36,6 +100,7 @@ class LatestDeposit(BaseModel):
 
 class PackageActivity(BaseModel):
     created_at: datetime
+    last_activity_at: datetime = Field(description="latest recorded activity across creation, resources, jobs, automation, deposits, and local history; reading never changes it")
     last_run: LastRun | None = Field(default=None, description="the latest readable run job; None if there is none (see runs_unreadable)")
     runs_unreadable: bool = Field(default=False, description="some job records couldn't be read, so a later run may be missing from last_run")
     compared: ComparedCounts | None = Field(default=None, description="from the recorded comparison.json; None without one")
@@ -45,6 +110,8 @@ class PackageActivity(BaseModel):
                                        "written with it; report.html alone is rewritten when opt-in sections change); None without a report")
     deposit: LatestDeposit | None = Field(default=None, description="the most significant live Zenodo deposit: published on zenodo.org, else a zenodo.org draft, "
                                           "else the latest on the sandbox (published or draft)")
+    automation_status: AutomationStatus | None = Field(default=None, description="status recorded in jobs/automation.json, read-only; None when absent or unreadable")
+    provenance_mode: ProvenanceMode | None = Field(default=None, description="mode recorded in .reprocrowd/history/provenance.json, read-only; None when absent or unreadable")
 
 
 def _recorded(m, path: str):
@@ -53,7 +120,17 @@ def _recorded(m, path: str):
 
 def activity(pkg: Package) -> PackageActivity:
     m = pkg.load()
-    out = PackageActivity(created_at=m.reprocrowd.created_at)
+    latest = _utc(m.reprocrowd.created_at) or datetime.min.replace(tzinfo=timezone.utc)
+
+    def bump(dt: datetime | None) -> None:
+        nonlocal latest
+        u = _utc(dt)
+        if u is not None and u > latest:
+            latest = u
+
+    for r in m.resources:
+        bump(getattr(r.reprocrowd, "added_at", None))
+    out = PackageActivity(created_at=m.reprocrowd.created_at, last_activity_at=latest)
     runs = []
     for f in sorted(pkg.path("jobs").glob("job-*.json")) if pkg.path("jobs").is_dir() else []:
         try:
@@ -62,11 +139,23 @@ def activity(pkg: Package) -> PackageActivity:
             log.warning("could not read %s", f, exc_info=True)
             out.runs_unreadable = True
             continue
+        bump(job.finished_at or job.created_at)
         if job.type == "run":
             runs.append(job)
     if runs:
         run = max(runs, key=lambda j: j.created_at)
         out.last_run = LastRun(status=run.status, at=run.finished_at or run.created_at)
+    if (auto := _read_regular_json(pkg, "jobs/automation.json")) is not None:
+        st = auto.get("status")
+        if isinstance(st, str) and st in _AUTOMATION_STATUSES:
+            out.automation_status = st  # type: ignore[assignment]
+        bump(_parse_dt(auto.get("updated_at")))
+        bump(_parse_dt(auto.get("started_at")))
+    if (prov := _read_regular_json(pkg, f"{history.FOLDER}/provenance.json")) is not None:
+        mode = prov.get("mode")
+        if isinstance(mode, str) and mode in _PROVENANCE_MODES:
+            out.provenance_mode = mode  # type: ignore[assignment]
+    bump(_latest_history_event_at(pkg))
     if comparison := _recorded(m, "comparison.json"):
         try:
             data = pkg.read_json("comparison.json")
@@ -90,9 +179,13 @@ def activity(pkg: Package) -> PackageActivity:
         times = [getattr(x.reprocrowd, "added_at", None) for x in (report, comparison, verdict_rec) if x]
         out.report_at = min((t for t in times if t), default=None)
     live = [d for d in m.reprocrowd.deposits if d.status in ("draft", "published")]
+    for d in m.reprocrowd.deposits:
+        bump(d.created_at)
+        bump(d.published_at)
     # A record on zenodo.org outranks anything on the sandbox (a test instance), and a published one a draft.
     rank = {(False, "published"): 3, (False, "draft"): 2, (True, "published"): 1, (True, "draft"): 1}
     if live:
         best = max(reversed(live), key=lambda d: rank[(d.sandbox, d.status)])  # ties: the latest
         out.deposit = LatestDeposit(status=best.status, sandbox=best.sandbox)  # type: ignore[arg-type]
+    out.last_activity_at = latest
     return out

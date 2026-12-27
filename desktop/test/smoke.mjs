@@ -76,9 +76,25 @@ win.on("pageerror", (e) => errors.push(e.message));
 // The report preview is a sandboxed frame without scripts: its own scripts being blocked is expected.
 win.on("console", (m) => m.type() === "error" && !/Failed to load resource|about:srcdoc|inline event handler/.test(m.text()) && errors.push(m.text()));
 await win.setViewportSize({ width: 1440, height: 900 });
+await win.emulateMedia({ reducedMotion: "reduce" });
 
 const tag = [process.platform, process.env.SMOKE_LABEL].filter(Boolean).join("-");
-const shot = (name) => win.screenshot({ path: path.join(OUT, `smoke-${tag}-${name}.png`) });
+const waitFrames = (n = 2) => win.evaluate((count) => new Promise((resolve) => {
+  const step = (left) => left <= 0 ? resolve() : requestAnimationFrame(() => step(left - 1));
+  step(count);
+}), n).catch(() => {});
+const shot = async (name) => {
+  const out = path.join(OUT, `smoke-${tag}-${name}.png`);
+  await waitFrames(2);
+  try {
+    await win.screenshot({ path: out, animations: "disabled", timeout: 25_000 });
+  } catch (e) {
+    if (!/Timeout/i.test(String(e))) throw e;
+    console.log(`  retrying screenshot ${name} after timeout`);
+    await waitFrames(1);
+    await win.screenshot({ path: out, animations: "disabled", timeout: 25_000 });
+  }
+};
 const call = (method, ...args) =>
   win.evaluate(async ([m, a]) => {
     const r = await window.reprocrowd.call(m, a);
@@ -94,20 +110,36 @@ let failed;
 let pid;
 try {
   step("the app starts and the backend answers");
-  // "Your reproductions" / "How it works": the library came from the backend. Without it the page shows an offline card.
-  await win.waitForSelector("#lib-body h2.section-title", { timeout: 180_000 });
-  console.log(`  library loaded after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  // The Home News view confirms the shell mounted; checkBackend confirms the bundled backend answered.
+  await win.waitForSelector("#home-news-heading", { timeout: 180_000 });
+  let ready;
+  const deadline = t0 + 180_000;
+  while (Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    let timer;
+    ready = await Promise.race([
+      call("checkBackend").catch(() => undefined),
+      new Promise((r) => { timer = setTimeout(() => r(undefined), remaining); }),
+    ]).finally(() => clearTimeout(timer));
+    if (ready?.ok) break;
+    if (Date.now() >= deadline) break;
+    await sleep(Math.min(250, Math.max(0, deadline - Date.now())));
+  }
+  assert.equal(ready?.ok, true, `backend did not answer: ${JSON.stringify(ready)}`);
+  console.log(`  home loaded after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   const pidFile = path.join(userData, "backend", "pid");
   pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : undefined;
-  await shot("1-library");
+  await shot("1-home");
 
   step("new from file: a local Markdown paper is parsed");
   const paperMd = path.join(userData, "local-paper.md");
   fs.writeFileSync(paperMd, "# A Local Manuscript\n\n## Methods\n\nWe ran a t-test on 40 participants.\n\n## Results\n\nThe effect was 2.31, and it was significant.\n\nGroup A had a mean RT of 512.4 ms.\n");
-  await win.click("#file-btn");
-  await win.fill(".dlg-new [name=file]", paperMd);
-  await win.fill(".dlg-new [name=folder]", path.join(packagesRoot, "local-paper"));
-  await Promise.all([win.waitForEvent("load"), win.click("#nf-create")]);
+  await win.click("#new");
+  await win.click('[data-nr-tab="file"]');
+  await win.fill("#nr-file-pane [name=file]", paperMd);
+  await win.fill("#nr-form [name=folder]", path.join(packagesRoot, "local-paper"));
+  await Promise.all([win.waitForEvent("load"), win.click("#nr-create")]);
   await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });
@@ -144,7 +176,8 @@ print("analysis ran")`));
   for (let k = 0; k < steps; k++) {
     await win.locator("#route button").nth(k).click();
     await win.waitForFunction((n) => document.querySelectorAll("#route button")[n]?.classList.contains("on"), k);
-    await win.waitForTimeout(500);
+    await win.waitForFunction(() => !document.querySelector("#rp-body > p.muted.pad .spinner"), { timeout: 30_000 });
+    await win.waitForTimeout(300);
     await shot(`2-step-${k + 1}`);
   }
 

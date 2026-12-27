@@ -131,10 +131,10 @@ globalThis.window = { reprocrowd: {} };
   const table = compareHtml({ rows, settings: { rounding: 'reported', partial_units: 5 }, summary: {}, output_errors: [] }, [], undefined, [], { key: 'units_off', dir: 'descending' });
   assert.deepEqual([...table.matchAll(/<tbody data-row="(\w+)">/g)].map((m) => m[1]), ['T003', 'T004', 'T001', 'T002']);
   assert.match(table, /<th data-sort="units_off" aria-sort="descending"><button type="button"/);
-  assert.ok(table.includes('<td>1,235</td>'));  // as absolute_text() in the backend
-  assert.ok(table.includes('<td>0.02</td><td>—</td>'));  // no % error when the paper prints 0
+  assert.ok(table.includes('<td class="num">1,235</td>'));  // as absolute_text() in the backend
+  assert.ok(table.includes('<td class="num">0.02</td><td class="num">—</td>'));  // no % error when the paper prints 0
   assert.equal(table.match(/aria-sort/g).length, 1);
-  assert.match(table, /<td>1,235<\/td><td>1.00%<\/td>/);
+  assert.match(table, /<td class="num">1,235<\/td><td class="num">1.00%<\/td>/);
 }
 const { statusBadge } = await load('src/renderer/repro/jobs.ts');
 const agent = { type: 'original_code_assist', status: 'succeeded', request: { model: 'sonnet' } };
@@ -708,10 +708,10 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
     const real = createRequire(import.meta.url);
     new Function('require', 'module', 'exports', bundled.outputFiles[0].text)((id) => id === 'electron' ? electron : id === 'electron-updater' ? {} : real(id), module, module.exports);
     const api = module.exports.makeApi({ id: 1 });
-    assert.deepEqual(await api.getSetup(), { sandbox: true, hasName: false, hasToken: false });
-    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ zenodo: { sandbox: false, creator: { name: 'Doe, Jo' } } }));
+    assert.deepEqual(await api.getSetup(), { sandbox: true, hasName: false, name: '', hasToken: false, warnVoidPureAi: true });
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ zenodo: { sandbox: false, creator: { name: 'Doe, Jo' } }, warnVoidPureAi: false }));
     writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ 'zenodo-token:zenodo': 'c2VhbGVk' }));
-    assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, hasToken: true });
+    assert.deepEqual(await api.getSetup(), { sandbox: false, hasName: true, name: 'Doe, Jo', hasToken: true, warnVoidPureAi: false });
     assert.equal((await api.zenodoAccount()).hasToken, true); // the report step
     delete process.env.REPROCROWD_UPDATES; // an inherited "off" would skip the check
     process.env.REPROCROWD_UPDATE_SERVER = 'http://127.0.0.1:9'; // the notify check on every system; net.fetch is replaced
@@ -725,6 +725,11 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const library = readFileSync('src/renderer/library.ts', 'utf8');
   assert.match(library, /host\.getSetup\(\)/);
   assert.doesNotMatch(library, /getConfig/, 'the start page asks getSetup, which leaves the keychain alone');
+  for (const file of ['src/renderer/home.ts', 'src/renderer/shell-chrome.ts', 'src/renderer/sidebar.ts', 'src/renderer/pure-ai-guard.ts']) {
+    const src = readFileSync(file, 'utf8');
+    assert.match(src, /host\.getSetup\(\)/, `${file} should read lightweight settings via getSetup()`);
+    assert.doesNotMatch(src, /getConfig/, `${file} must not call getConfig(), which can prompt the keychain on macOS`);
+  }
 }
 { // Once the app is quitting, nothing starts another backend, which would outlive the app.
   const bundled = await build({ entryPoints: ['src/main/backend.ts'], bundle: true, write: false, loader: { '.toml': 'text' }, format: 'cjs', platform: 'node', external: ['electron'] });
@@ -1343,4 +1348,222 @@ console.log('Activity log, problem reports and banner texts passed.');
     ['pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
   ]);
   console.log('Extraction stage desktop contracts passed.');
+}
+{
+  const { lastActivityTime, groupActivityTime, groupNeedsAttention, groupProvenanceMode, sortGroupsByActivity } = await load('src/renderer/library-list.ts');
+  const mk = (id, activity, track = 'recreation') => ({ id, path: `/p/${id}`, track, activity });
+  const a1 = { created_at: '2026-01-01T00:00:00Z', last_run: null, compared: null, verdict: null, verdict_headline: null, report_at: null, deposit: null };
+  assert.equal(lastActivityTime(mk('x', null)), NaN);
+  assert.equal(lastActivityTime(mk('x', { ...a1, report_at: '2026-01-02T00:00:00Z' })), Date.parse('2026-01-02T00:00:00Z'));
+  assert.equal(lastActivityTime(mk('x', { ...a1, report_at: '2026-01-02T00:00:00Z', last_run: { status: 'succeeded', at: '2026-01-03T00:00:00Z' } })), Date.parse('2026-01-03T00:00:00Z'));
+  assert.equal(lastActivityTime(mk('x', { ...a1, last_activity_at: '2026-01-05T00:00:00Z', last_run: { status: 'succeeded', at: '2026-01-03T00:00:00Z' } })), Date.parse('2026-01-05T00:00:00Z'));
+
+  assert.equal(groupActivityTime([mk('a', { ...a1, last_activity_at: '2026-01-02T00:00:00Z' }), mk('b', { ...a1, last_activity_at: '2026-01-04T00:00:00Z' })]), Date.parse('2026-01-04T00:00:00Z'));
+  assert.ok(Number.isNaN(groupActivityTime([mk('a', null)])));
+
+  assert.equal(groupNeedsAttention([mk('a', a1)]), false);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'paused' })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'failed' })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'interrupted' })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, last_run: { status: 'timeout', at: '2026-01-02T00:00:00Z' } })]), true);
+  assert.equal(groupNeedsAttention([mk('a', { ...a1, automation_status: 'running', last_run: { status: 'succeeded', at: '2026-01-02T00:00:00Z' } })]), false);
+
+  assert.equal(groupProvenanceMode([mk('a', a1)]), null);
+  assert.equal(groupProvenanceMode([mk('ext', { ...a1, provenance_mode: 'edited_ai' }, null), mk('rec', { ...a1, provenance_mode: 'pure_ai' }, 'recreation')]), 'pure_ai');
+  assert.equal(groupProvenanceMode([mk('a', { ...a1, provenance_mode: 'pure_ai' }), mk('b', { ...a1, provenance_mode: 'edited_ai' })]), 'edited_ai');
+  assert.equal(groupProvenanceMode([mk('ext', { ...a1, provenance_mode: 'custom' }, null)]), 'custom');
+
+  const sorted = sortGroupsByActivity([
+    { key: 'unknown-b', members: [mk('ub', null)] },
+    { key: 'tie-b', members: [mk('tb', { ...a1, last_activity_at: '2026-02-01T00:00:00Z' })] },
+    { key: 'newest', members: [mk('n', { ...a1, last_activity_at: '2026-03-01T00:00:00Z' })] },
+    { key: 'tie-a', members: [mk('ta', { ...a1, last_activity_at: '2026-02-01T00:00:00Z' })] },
+    { key: 'unknown-a', members: [mk('ua', null)] },
+  ]);
+  assert.deepEqual(sorted.map((g) => g.key), ['newest', 'tie-a', 'tie-b', 'unknown-a', 'unknown-b']);
+  console.log('Activity sorting & provenance summary contracts passed.');
+}
+{
+  const { shouldWarnVoidPureAi, PURE_AI_VOIDING_LABEL } = await load('src/renderer/pure-ai-guard.ts');
+  assert.equal(shouldWarnVoidPureAi('pure_ai', true), true);
+  assert.equal(shouldWarnVoidPureAi('pure_ai', false), false);
+  assert.equal(shouldWarnVoidPureAi('edited_ai', true), false);
+  assert.equal(shouldWarnVoidPureAi('custom', true), false);
+  assert.equal(shouldWarnVoidPureAi(null, true), false);
+  assert.ok(PURE_AI_VOIDING_LABEL.targetEdit && PURE_AI_VOIDING_LABEL.manualRevision);
+
+  const { formatRelativeActivity, countOtherNeedsAttention, buildPaperGroups } = await load('src/renderer/sidebar.ts');
+  const now = Date.parse('2026-12-27T12:00:00Z');
+  assert.equal(formatRelativeActivity(NaN, now), 'No recorded activity');
+  assert.equal(formatRelativeActivity(now - 10_000, now), 'Active just now');
+  assert.equal(formatRelativeActivity(now - 5 * 60_000, now), 'Active 5 min ago');
+  assert.equal(formatRelativeActivity(now - 3600_000, now), 'Active 1 hour ago');
+  assert.equal(formatRelativeActivity(now - 3 * 86400_000, now), 'Active 3 days ago');
+
+  assert.equal(countOtherNeedsAttention([
+    { key: 'a', needsAttention: true },
+    { key: 'b', needsAttention: true },
+    { key: 'c', needsAttention: false },
+  ], 'a'), 1);
+
+  const base = { created_at: '2026-12-20T00:00:00Z', last_run: null, compared: null, verdict: null, verdict_headline: null, report_at: null, deposit: null };
+  const groups = buildPaperGroups([
+    { id: 'old', path: '/p/old', title: 'Old', track: 'recreation', missing: false, activity: { ...base, last_activity_at: '2026-12-21T00:00:00Z' } },
+    { id: 'new-ext', path: '/p/new/extraction', paper_path: '/p/new', title: 'New', track: null, missing: false, activity: { ...base, last_activity_at: '2026-12-26T00:00:00Z', automation_status: 'paused' } },
+    { id: 'new-rec', path: '/p/new/recreation', paper_path: '/p/new', title: 'New', track: 'recreation', missing: false, activity: { ...base, last_activity_at: '2026-12-25T00:00:00Z', provenance_mode: 'pure_ai' } },
+  ]);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].key, '/p/new');
+  assert.equal(groups[0].needsAttention, true);
+  assert.equal(groups[0].provenance, 'pure_ai');
+  console.log('Pure AI guard and sidebar pure contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const { newsFadeState } = await load('src/renderer/home.ts');
+  assert.deepEqual(newsFadeState(0, 400, 400), { up: false, down: false });
+  assert.deepEqual(newsFadeState(0, 800, 400), { up: false, down: true });
+  assert.deepEqual(newsFadeState(120, 800, 400), { up: true, down: true });
+  assert.deepEqual(newsFadeState(400, 800, 400), { up: true, down: false });
+
+  const newsSrc = readFileSync('src/renderer/news-data.ts', 'utf8');
+  assert.doesNotMatch(newsSrc, /sample text/i, 'News copy must not include placeholder sample labels');
+
+  const homeSrc = readFileSync('src/renderer/home.ts', 'utf8');
+  assert.match(homeSrc, /class="nwrap"/);
+  assert.match(homeSrc, /class="news"/);
+
+  const cssSrc = readFileSync('src/renderer/style.css', 'utf8');
+  assert.match(cssSrc, /body\.nav\s+#side-backdrop\s*\{[^}]*pointer-events:\s*auto/);
+
+  const sidebarSrc = readFileSync('src/renderer/sidebar.ts', 'utf8');
+  assert.match(sidebarSrc, /if\s*\(!g\s*\|\|\s*g\.missing\)\s*return;/);
+  assert.match(sidebarSrc, /\.then\(\(\)\s*=>\s*\{\s*this\.theme\s*=\s*next;/);
+  assert.match(sidebarSrc, /if\s*\(g\.failed\)\s*return\s*`<span class="tag bad">Failed<\/span>`/);
+
+  const llmSrc = readFileSync('src/renderer/llm.ts', 'utf8');
+  assert.match(llmSrc, /AI needs attention/);
+  assert.match(llmSrc, /isReadyProfile/);
+
+  const errSrc = readFileSync('src/renderer/errors.ts', 'utf8');
+  assert.match(errSrc, /#app\.rc-shell #main/);
+
+  const mainSrc = readFileSync('src/renderer/main.ts', 'utf8');
+  assert.match(mainSrc, /mountShell\(/);
+
+  const nrSrc = readFileSync('src/renderer/new-repro.ts', 'utf8');
+  assert.match(nrSrc, /name="runMode"/);
+  assert.match(nrSrc, /setRunIntent\(/);
+  assert.match(nrSrc, /aria-disabled/);
+  console.log('Home News, shell mounting, and PR 438 fix contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const { extractMetaFields, formatPaperMetaLine, provenancePillHtml, paperHeaderHtml } = await load('src/renderer/paper-header.ts');
+  const fields = extractMetaFields({
+    authorships: [{ author: { display_name: 'A. Smith' } }, { author: { display_name: 'B. Jones' } }],
+    publication_year: 2024,
+    primary_location: { source: { display_name: 'Nature Methods' }, license: 'cc-by' },
+    doi: 'https://doi.org/10.1038/example',
+    open_access: { is_oa: true },
+  });
+  assert.equal(fields.doi, '10.1038/example');
+  assert.equal(fields.openAccess, true);
+  assert.equal(fields.license, 'cc-by');
+  assert.equal(formatPaperMetaLine(fields), 'A. Smith, B. Jones (2024) · Nature Methods');
+  assert.match(provenancePillHtml('pure_ai'), /data-provenance-badge="pure_ai"/);
+  assert.match(provenancePillHtml('edited_ai'), /Edited AI/);
+  const hdr = paperHeaderHtml({ title: 'Study Title', ...fields, provenance: 'pure_ai' });
+  assert.match(hdr, /<h1 class="pf-title">Study Title<\/h1>/);
+  assert.match(hdr, /data-ph-doi="10\.1038\/example"/);
+  assert.match(hdr, /Open access/);
+
+  const phSrc = readFileSync('src/renderer/paper-home.ts', 'utf8');
+  assert.match(phSrc, /mountShell\(/);
+  assert.match(phSrc, /sidebar\.setScope\(/);
+  assert.match(phSrc, /bindPaperHeader\(/);
+  assert.match(phSrc, /host\.packageMetadata\(/);
+  assert.match(phSrc, /getRunIntent\(/);
+  assert.match(phSrc, /runIntent === "auto".*mode: "auto"/s, 'Opening a workflow honors the upfront Full AI run intent');
+  assert.match(phSrc, /status === "in_progress"/);
+  assert.match(phSrc, /status === "cancelled"/);
+  const sidebarForToggle = readFileSync('src/renderer/sidebar.ts', 'utf8');
+  assert.doesNotMatch(sidebarForToggle, /id="mode-toggle"|toggle-mode|data-mode-toggle|role="switch"/i, 'Sidebar must not contain a Full AI / Step by step toggle');
+  console.log('Paper-first header and dossier shell contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const { stageReceiptText, toSidebarStageState } = await load('src/renderer/repro/wizard.ts');
+  assert.equal(toSidebarStageState('done'), 'done');
+  assert.equal(toSidebarStageState('running'), 'running');
+  assert.equal(toSidebarStageState('failed'), 'bad');
+  assert.equal(toSidebarStageState('stopped'), 'need');
+  assert.equal(toSidebarStageState('todo'), 'todo');
+
+  const baseFacts = { originalCode: false, extractionOnly: false, inputCount: 3, targets: 12, actions: 4, hasReport: true, hasScript: true, runStatus: 'succeeded', codegenStatus: 'succeeded' };
+  assert.equal(stageReceiptText(0, 'done', baseFacts), '3 input files');
+  assert.equal(stageReceiptText(1, 'done', baseFacts), '12 targets');
+  assert.equal(stageReceiptText(2, 'done', baseFacts), '4 analysis steps');
+  assert.equal(stageReceiptText(5, 'running', baseFacts), 'Running…');
+  assert.equal(stageReceiptText(6, 'done', baseFacts), 'Report generated');
+  assert.equal(stageReceiptText(1, 'done', { ...baseFacts, extractionOnly: true, targets: 1 }), '1 target extracted');
+
+  const pkgSrc = readFileSync('src/renderer/package.ts', 'utf8');
+  assert.match(pkgSrc, /mountShell\(/);
+  assert.match(pkgSrc, /paperHeaderHtml\(/);
+  assert.match(pkgSrc, /bindPaperHeader\(/);
+  assert.doesNotMatch(pkgSrc, /rp-foot|rp-back|rp-next/, 'Legacy Back/Next footer bar must be removed');
+
+  const wizSrc = readFileSync('src/renderer/repro/wizard.ts', 'utf8');
+  assert.match(wizSrc, /async confirmPureAiEdit\(actionLabel: string\): Promise<boolean>/);
+  assert.match(wizSrc, /confirmVoidPureAi\(/);
+  assert.match(wizSrc, /id="stage-\$\{k\}"/);
+  assert.doesNotMatch(wizSrc, /rp-foot|rp-back|rp-next/);
+
+  const inputsSrc = readFileSync('src/renderer/repro/inputs.ts', 'utf8');
+  assert.match(inputsSrc, /#paper-back, #paper-btn/);
+  console.log('Single-canvas workflow notebook contracts passed.');
+}
+{
+  const { readFileSync } = await import('node:fs');
+  const autoSrc = readFileSync('src/renderer/repro/automation.ts', 'utf8');
+  assert.match(autoSrc, /getRunIntent\(/);
+  assert.match(autoSrc, /Interrupt \/ Stop/);
+  assert.match(autoSrc, /auto-intent-banner/);
+
+  // Every Pure AI-voiding step module must gate mutations via confirmPureAiEdit.
+  for (const rel of [
+    'src/renderer/repro/inputs.ts',
+    'src/renderer/repro/curation.ts',
+    'src/renderer/repro/script.ts',
+    'src/renderer/repro/codegen.ts',
+    'src/renderer/repro/mappings.ts',
+    'src/renderer/repro/run.ts',
+  ]) {
+    const src = readFileSync(rel, 'utf8');
+    assert.match(src, /confirmPureAiEdit\(/, `${rel} must guard Pure AI-voiding actions`);
+  }
+
+  // Dependency installation preserves Pure AI provenance and must not trigger the void-badge warning.
+  const scriptSrc = readFileSync('src/renderer/repro/script.ts', 'utf8');
+  const runSrc = readFileSync('src/renderer/repro/run.ts', 'utf8');
+  assert.doesNotMatch(readFileSync('src/renderer/pure-ai-guard.ts', 'utf8'), /installPackages/);
+  assert.doesNotMatch(scriptSrc, /installPackages/);
+  assert.doesNotMatch(runSrc, /installPackages/);
+  assert.match(scriptSrc, /PURE_AI_VOIDING_LABEL\.originalCodeAssistant/);
+  assert.match(runSrc, /PURE_AI_VOIDING_LABEL\.manualRun/);
+
+  // Applying an upstream snapshot warns only when it contains person edits.
+  const curSrc = readFileSync('src/renderer/repro/curation.ts', 'utf8');
+  assert.match(curSrc, /banner\.hasPersonEdits && !\(await this\.w\.confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)\)/);
+  assert.doesNotMatch(curSrc, /busy\("edit",[\s\S]{0,160}confirmPureAiEdit/, 'Guard must run before busy() so cancel is not reported as done');
+  assert.match(curSrc, /confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)[\s\S]{0,240}busy\("apply-snapshot"/, 'Guard must run before apply-snapshot busy()');
+
+  // Advisory/report actions that keep Pure AI provenance must not trigger the void-badge warning.
+  const reportSrc = readFileSync('src/renderer/repro/report.ts', 'utf8');
+  assert.doesNotMatch(reportSrc, /confirmPureAiEdit|confirmVoidPureAi/);
+
+  // Tabular numerals applied to comparison numeric columns.
+  assert.match(runSrc, /<td class="num">/);
+  console.log('Upfront Full AI, Pure AI guard wiring, and evidence polish contracts passed.');
 }

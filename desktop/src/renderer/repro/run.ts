@@ -3,6 +3,7 @@
 // side with crops of the originals.
 import { ApiError, cliOf, host, pkg } from "../api";
 import { sandboxControls, sandboxPlatform, stagedNote } from "../isolation";
+import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type { AttemptsView, Cell, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureComparison, FigureComparisons, FigureOriginal, Blocker, PackageVerdict, Job, LlmProfile, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT, partialUnits } from "../state";
 import { blobUrl, confirmDialog, dataUrl, esc, showError, trunc, when } from "../util";
@@ -237,6 +238,7 @@ export class RunStep implements Step {
       this.w.draw();
     });
     body.querySelector("#rp-run")!.addEventListener("click", async () => {
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualRun))) return;
       const options = {
         runs: twice ? 2 : 1,
         ...(original ? { allow_unconfined: unconfined && this.allowUnconfined } : {}),
@@ -558,9 +560,9 @@ export function unitsText(x: CompareRow | Cell, rounding: "reported" | number): 
 
 function rowHtml(r: CompareRow, rounding: "reported" | number, original?: FigureOriginal, review?: FigureReview, advice?: FigureComparison): string {
   const offBy = unitsText(r, rounding);
-  const main = `<tr><td><b>${esc(r.target)}</b></td><td>${esc(trunc(r.description, 200))}</td><td>${esc(r.expected_text)}</td>
-    <td>${esc(trunc(r.reproduced_text, 60))}${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td>
-    <td>${absoluteText(r.absolute_error)}</td><td>${r.relative_error != null ? `${r.relative_error.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%` : "—"}</td><td><span class="st st-${r.status}">${STATUS_LABEL[r.status]}</span>${offBy ? `<div class="muted small">${offBy}</div>` : ""}</td></tr>`;
+  const main = `<tr><td><b>${esc(r.target)}</b></td><td>${esc(trunc(r.description, 200))}</td><td class="num">${esc(r.expected_text)}</td>
+    <td class="num">${esc(trunc(r.reproduced_text, 60))}${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td>
+    <td class="num">${absoluteText(r.absolute_error)}</td><td class="num">${r.relative_error != null ? `${r.relative_error.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%` : "—"}</td><td><span class="st st-${r.status}">${STATUS_LABEL[r.status]}</span>${offBy ? `<div class="muted small">${offBy}</div>` : ""}</td></tr>`;
   if (r.type === "figure") {
     const rep = r.status === "figure" ? `<img data-src="/files/${r.reproduced_text.split("/").map(encodeURIComponent).join("/")}" alt="(reproduced figure not readable)" />` : `<span class="muted">not produced</span>`;
     const kind = original?.method === "published" ? "published image" : original?.method === "page" ? `full page ${original.page}, no exact crop` : "";

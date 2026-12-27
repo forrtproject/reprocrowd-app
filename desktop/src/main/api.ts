@@ -411,6 +411,7 @@ export function makeApi(wc: WebContents) {
       return ((await request("POST", "/v1/packages", { json: { path: dest, adopt: true } })).data as any).id as string;
     },
     packageDeposits: async (id: string) => get<any[]>(`/v1/packages/${enc(id)}/deposits`),
+    packageMetadata: async (id: string) => get<Record<string, any>>(`/v1/packages/${enc(id)}/metadata`),
     lookupDoi,
     /** Works in OpenAlex that may be a paper without a known DOI: only the title and year are sent (the author only ranks). */
     searchWorks: async (opts: { title: string; year?: number; author?: string }) =>
@@ -607,8 +608,15 @@ export function makeApi(wc: WebContents) {
     getTheme: async () => loadSettings().theme,
     /** What the start page's setup note needs. It loads at every start, so it must not use the keychain (see hasSecret). */
     getSetup: async () => {
-      const { sandbox, creator } = loadSettings().zenodo;
-      return { sandbox, hasName: !!creator.name, hasToken: hasSecret(zenodoKey(serverOf(sandbox))) };
+      const s = loadSettings();
+      const { sandbox, creator } = s.zenodo;
+      return {
+        sandbox,
+        hasName: !!creator.name.trim(),
+        name: creator.name.trim(),
+        hasToken: hasSecret(zenodoKey(serverOf(sandbox))),
+        warnVoidPureAi: s.warnVoidPureAi,
+      };
     },
     getConfig: async () => {
       const s = loadSettings();
