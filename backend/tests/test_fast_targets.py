@@ -16,6 +16,7 @@ from reprocrowd.recipes import extract
 from reprocrowd.schemas.common import LlmCall, LlmCallRecord, now
 from reprocrowd.schemas.document import Document
 from reprocrowd.schemas.manifest import ExtractionMeta
+from test_formats import parse
 from test_library import _no_user_file, ready, settings, ws  # noqa: F401
 
 
@@ -90,10 +91,18 @@ def _make_call(root: Path, task: str, prompt_text: str, out: str, *, profile_nam
     return call
 
 
+def test_default_distinguishes_result_plots_from_illustrations_and_screening_counts():
+    prompt, shown = extract.prompt(recipes.default("targets"), parse("result-figures.jats.xml"))
+    assert {"fig1", "fig2", "fig3", "sec1.p1.s1", "sec2.p1.s1"} <= shown
+    guidelines = prompt.split("Guidelines:", 1)[1]
+    assert "PRISMA" in guidelines and "screening counts" in guidelines
+    assert "illustrative" in guidelines and "forest plot" in guidelines
+    assert "analysed sample size" in guidelines
+
+
 def test_compact_targets_recipe_has_document_first_and_resolves_table_rows(ws, tmp_path, monkeypatch):
     recipe = recipes.default("targets")
-    assert recipe.name == "targets/windy-russet-thicket"
-    assert recipe.derived_from == "targets/linen-lantern"
+    assert recipe.derived_from == "targets/windy-russet-thicket"
     assert recipe.prompt.index("$document") < recipe.prompt.index("Guidelines:") < recipe.prompt.index("$schema")
     assert 'Set "expected" to null' in recipe.prompt
 

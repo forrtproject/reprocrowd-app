@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<article article-type="research-article">
+  <front><article-meta><title-group><article-title>Synthetic review of reading time</article-title></title-group></article-meta></front>
+  <body>
+    <sec><title>Study selection</title>
+      <p>Our PRISMA flow diagram shows how we screened 831 records and excluded 725 at the title stage.</p>
+      <fig><label>Figure 1</label><caption><p>PRISMA flow diagram. After deduplication, 831 records entered screening and 106 full texts were assessed.</p></caption></fig>
+      <fig><label>Figure 2</label><caption><p>Illustration of the scoring procedure using a hypothetical reader who takes 42 seconds.</p></caption></fig>
+    </sec>
+    <sec><title>Results</title>
+      <p>Across the 18 studies in the meta-analysis, mean reading time was 36.20 seconds.</p>
+      <fig><label>Figure 3</label><caption><p>Forest plot of observed reading times by study and the pooled estimate.</p></caption></fig>
+    </sec>
+  </body>
+</article>
