@@ -63,12 +63,15 @@ Candidates came from the #2 comments and from a [PLOS search API](https://api.pl
 
 The parser test uses João Vieira, São Luís Castro and Alessandra S. Souza (2023), [Psychological barriers moderate the attitude-behavior gap for climate change](https://doi.org/10.1371/journal.pone.0287404), *PLOS ONE*, 18(7), e0287404. The publisher's [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) manuscript XML retrieved on 27 December 2026 uses JATS 1.1d3. The [test](../../backend/tests/test_sentence_ids.py) pins the exact file by SHA-256 and checks sentence IDs in the abstract, methods, results and conclusions, including the captions of Table 4 and Figure 6.
 
-Run from the project root. The download stays outside the checkout. Without the environment variable the offline suite skips this case and still checks the synthetic fixture.
+Run from the project root. The command removes the temporary download when it finishes. Without the environment variable the offline suite skips this case and still checks the synthetic fixture.
 
 ```sh
-paper_dir=$(mktemp -d) &&
-curl -fsSL 'https://journals.plos.org/plosone/article/file?id=10.1371/journal.pone.0287404&type=manuscript' -o "$paper_dir/vieira.jats.xml" &&
-REPROCROWD_VIEIRA_JATS="$paper_dir/vieira.jats.xml" uv run --project backend pytest backend/tests/test_sentence_ids.py -k vieira
+(
+  paper_dir=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$paper_dir"' EXIT
+  curl -fsSL 'https://journals.plos.org/plosone/article/file?id=10.1371/journal.pone.0287404&type=manuscript' -o "$paper_dir/vieira.jats.xml" &&
+  REPROCROWD_VIEIRA_JATS="$paper_dir/vieira.jats.xml" uv run --project backend pytest backend/tests/test_sentence_ids.py -k vieira
+)
 ```
 
 ## Redistribution
