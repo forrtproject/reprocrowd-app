@@ -94,20 +94,21 @@ let failed;
 let pid;
 try {
   step("the app starts and the backend answers");
-  // "Your reproductions" / "How it works": the library came from the backend. Without it the page shows an offline card.
-  await win.waitForSelector("#lib-body h2.section-title", { timeout: 180_000 });
-  console.log(`  library loaded after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  // The Home News view confirms the shell mounted and the backend answered (otherwise an offline card appears).
+  await win.waitForSelector("#home-news-heading", { timeout: 180_000 });
+  console.log(`  home loaded after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   const pidFile = path.join(userData, "backend", "pid");
   pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : undefined;
-  await shot("1-library");
+  await shot("1-home");
 
   step("new from file: a local Markdown paper is parsed");
   const paperMd = path.join(userData, "local-paper.md");
   fs.writeFileSync(paperMd, "# A Local Manuscript\n\n## Methods\n\nWe ran a t-test on 40 participants.\n\n## Results\n\nThe effect was 2.31, and it was significant.\n\nGroup A had a mean RT of 512.4 ms.\n");
-  await win.click("#file-btn");
-  await win.fill(".dlg-new [name=file]", paperMd);
-  await win.fill(".dlg-new [name=folder]", path.join(packagesRoot, "local-paper"));
-  await Promise.all([win.waitForEvent("load"), win.click("#nf-create")]);
+  await win.click("#new");
+  await win.click('[data-nr-tab="file"]');
+  await win.fill("#nr-file-pane [name=file]", paperMd);
+  await win.fill("#nr-form [name=folder]", path.join(packagesRoot, "local-paper"));
+  await Promise.all([win.waitForEvent("load"), win.click("#nr-create")]);
   await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
   await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
   await win.waitForSelector("#route button", { timeout: 120_000 });

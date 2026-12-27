@@ -22,6 +22,7 @@ let currentShell: AppShell | null = null;
 export function mountShell(cb: SidebarCallbacks): AppShell {
   if (currentShell) return currentShell;
   const root = document.querySelector<HTMLElement>("#app")!;
+  document.body.classList.add("view-shell");
   root.className = "rc-shell";
   root.innerHTML = `
     <aside id="side" aria-label="Paper list"></aside>
