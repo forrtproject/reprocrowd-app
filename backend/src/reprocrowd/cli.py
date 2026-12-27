@@ -2339,6 +2339,33 @@ extraction_cli = typer.Typer(help="Run, show or cancel paper-only extraction. Ex
 app.add_typer(extraction_cli, name="extraction")
 
 
+snapshot_cli = typer.Typer(help="Freeze and reuse local paper extractions.", no_args_is_help=True)
+extraction_cli.add_typer(snapshot_cli, name="snapshot")
+
+
+@snapshot_cli.command("take")
+def snapshot_take(pkg: str, force: bool = typer.Option(False, "--force", help="Issue a new number even for unchanged content.")):
+    out(call("POST", f"/packages/{pkg}/extraction/snapshots", params={"force": force}))
+
+
+@snapshot_cli.command("list")
+def snapshot_list(pkg: str):
+    out(call("GET", f"/packages/{pkg}/extraction/snapshots"))
+
+
+@snapshot_cli.command("show")
+def snapshot_show(pkg: str, number: int):
+    out(call("GET", f"/packages/{pkg}/extraction/snapshots/{number}"))
+
+
+@snapshot_cli.command("apply")
+def snapshot_apply(pkg: str, source_package: str, number: int,
+                   overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets and hand edits.")):
+    """Apply snapshot NUMBER from SOURCE_PACKAGE to PKG."""
+    out(call("POST", f"/packages/{pkg}/extraction/snapshots:apply",
+             {"source_package": source_package, "number": number, "overwrite": overwrite}))
+
+
 @extraction_cli.command("run")
 def extraction_run(pkg: str, extraction: Optional[str] = typer.Option(None, help="the parsed text to read, when there are several"),
                    targets_recipe: Optional[str] = typer.Option(None, help="the recipe that extracts the targets"),

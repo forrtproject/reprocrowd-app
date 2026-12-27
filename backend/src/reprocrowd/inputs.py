@@ -56,12 +56,12 @@ def _directory_files(src: Path) -> Iterator[Path]:
 def check_study_inputs(source: Path) -> None:
     """Fail before importing a mixed deposit. File types cannot tell study data from author output in it."""
     generated = {"datapackage.json", "repairs.json", "same_results.json", "main_claims.json", "descriptive.json", "verdict.json", "original_code.json",
-                 "comparison.json", "provisional.json", "interpretation.json", "report.html", "other_track.json"}
+                 "comparison.json", "provisional.json", "interpretation.json", "report.html", "other_track.json", "extraction_snapshot.json"}
 
     def check(rel: Path) -> None:
         if rel.suffix.lower() in ARCHIVE_SUFFIXES:
             raise invalid("request_invalid", f"Add {rel} separately to check its contents before sharing study data.")
-        folder = next((p for p in rel.parts[:-1] if p.lower() in {"outputs", "repairs", "llm-calls", "jobs"}), None)
+        folder = next((p for p in rel.parts[:-1] if p.lower() in {"outputs", "repairs", "llm-calls", "jobs", "snapshots"}), None)
         if folder or guess_role(str(rel)) == "code" or rel.name.lower() in generated:
             reason = f"is in a potential results folder ({folder})" if folder else "looks like author code or results"
             raise invalid("request_invalid", f"{rel} {reason}. Add the project under Author scripts "

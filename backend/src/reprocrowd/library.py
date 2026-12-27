@@ -534,6 +534,27 @@ class PackageHandle:
         """Everything extracted from the paper, as it holds now, with a hash of its content."""
         return extraction_stage.load(self._pkg)
 
+    @_changes
+    def take_snapshot(self, *, force: bool = False) -> extraction_stage.ExtractionSnapshot:
+        return extraction_stage.take_snapshot(self._pkg, force=force)
+
+    @_reads
+    def snapshots(self) -> list[extraction_stage.ExtractionSnapshotSummary]:
+        return extraction_stage.list_snapshots(self._pkg)
+
+    @_reads
+    def snapshot(self, number: int) -> extraction_stage.ExtractionSnapshot:
+        return extraction_stage.get_snapshot(self._pkg, number)
+
+    @_reads
+    def snapshot_ref(self) -> extraction_stage.ExtractionSnapshotRef | None:
+        return extraction_stage.snapshot_ref(self._pkg)
+
+    @_changes
+    def apply_snapshot(self, source_package: str, number: int, *, overwrite: bool = False) -> extraction_stage.ExtractionSnapshotRef:
+        src = self.workspace.package(source_package)
+        return extraction_stage.apply_snapshot(self._pkg, src.snapshot(number), src_pkg=src._pkg, overwrite=overwrite)
+
     @_reads
     def cancel_extraction(self) -> bool:
         """Stop a running ``extract`` in this process. False: none is running."""

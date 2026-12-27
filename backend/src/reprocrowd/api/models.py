@@ -1032,6 +1032,12 @@ class SameResultsDecision(Req):
 # ---------- extraction ----------
 
 
+class ApplySnapshotRequest(Req):
+    source_package: str
+    number: int = Field(ge=1)
+    overwrite: bool = False
+
+
 class ExtractionRunRequest(Req, extraction_stage.Options):
     """What to extract from the paper, and with which model."""
 

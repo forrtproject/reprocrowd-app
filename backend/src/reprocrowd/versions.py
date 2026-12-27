@@ -397,6 +397,11 @@ def _stored_files(root: Path, manifest: Any) -> list[tuple[str, str]]:
     out.setdefault("same_results.json", "same-results")
     out.setdefault("main_claims.json", "main-claims")
     out.setdefault("step_settings.json", "step-settings")
+    out.setdefault("extraction_snapshot.json", "extraction-snapshot-ref")
+    snapshots = root / "snapshots"
+    if _plain_directory(snapshots):
+        for f in snapshots.glob("*.json"):
+            out.setdefault(f"snapshots/{f.name}", "extraction-snapshot")
     jobs = root / "jobs"
     if _plain_directory(jobs):
         for f in jobs.glob("*.json"):

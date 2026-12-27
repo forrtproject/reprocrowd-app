@@ -20,7 +20,7 @@ from .schemas.manifest import Manifest, OtherMeta, Resource, unsafe_parts
 
 REFRESHABLE = {"script", "code", "output"}
 # Top-level folders that are bookkeeping, and folder names that are tool caches.
-SKIP_TOP = {"jobs", "llm-calls", "archive"}
+SKIP_TOP = {"jobs", "llm-calls", "archive", "snapshots"}
 SKIP_ANY = {"__pycache__", "_targets", "node_modules"}
 
 
@@ -44,7 +44,7 @@ def _local_only(pkg: Package) -> set[str]:
     """Files kept on this machine: never registered, so never archived. repairs.json quotes the authors' code; what is
     disclosed instead is REPRODUCTION-NOTES.txt. Elsewhere than in original-code packages the name has no meaning.
     same_results.json, main_claims.json and step_settings.json only help while working on the package."""
-    return {"same_results.json", "main_claims.json", "step_settings.json"} | ({"repairs.json"} if pkg.load().reprocrowd.track == "original_code" else set())
+    return {"same_results.json", "main_claims.json", "step_settings.json", "extraction_snapshot.json"} | ({"repairs.json"} if pkg.load().reprocrowd.track == "original_code" else set())
 
 
 def disk_files(pkg: Package) -> list[Path]:
@@ -159,7 +159,7 @@ def sync(pkg: Package, *, restored: dict[str, bytes | None] | None = None) -> di
             # packages made by older versions may lack the copy results.json is checked against, or hold one without a newer field
             pkg.ensure_schema(m, "results-output")
         new = untracked(pkg, m) if restored is None else [
-            p for p, data in pending.values() if data is not None and Stage.key(p) not in local_keys
+            p for p, data in pending.values() if data is not None and Stage.key(p) not in local_keys and not _skipped(p)
         ]
         for rel in new:
             kind = "output" if rel.startswith("outputs/") else "code"
