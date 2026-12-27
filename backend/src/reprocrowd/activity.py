@@ -59,14 +59,16 @@ def _latest_history_event_at(pkg: Package) -> datetime | None:
     try:
         with path.open("rb") as f:
             start = max(0, st.st_size - _EVENTS_TAIL_BYTES)
+            starts_at_boundary = True
             if start:
-                f.seek(start)
+                f.seek(start - 1)
+                starts_at_boundary = f.read(1) == b"\n"
             chunk = f.read()
     except OSError:
         return None
     lines = chunk.splitlines()
-    if start and lines:
-        lines = lines[1:]  # skip partial first line when seeking mid-file
+    if start and not starts_at_boundary and lines:
+        lines = lines[1:]  # skip partial first line when seeking mid-record
     latest: datetime | None = None
     for raw in reversed(lines):
         if not raw.strip():

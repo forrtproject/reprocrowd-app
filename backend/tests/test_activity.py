@@ -113,11 +113,12 @@ def test_last_activity_automation_and_provenance_are_read_only(client, pkg):
     a3 = listed(client, pkg)
     assert datetime.fromisoformat(a3["last_activity_at"].replace("Z", "+00:00")) == t_evt
 
-    # Reading repeatedly never changes last_activity_at or provenance/automation files
-    before_files = sorted(str(x.relative_to(p.root)) for x in p.root.rglob("*"))
+    # Reading repeatedly never changes last_activity_at or rewrites any package file
+    before_files = {str(x.relative_to(p.root)): x.read_bytes() for x in p.root.rglob("*") if x.is_file()}
     a4 = listed(client, pkg)
     assert a4["last_activity_at"] == a3["last_activity_at"]
-    assert sorted(str(x.relative_to(p.root)) for x in p.root.rglob("*")) == before_files
+    after_files = {str(x.relative_to(p.root)): x.read_bytes() for x in p.root.rglob("*") if x.is_file()}
+    assert after_files == before_files
 
     # Corrupt automation/provenance JSON safely returns None
     p.path("jobs/automation.json").write_text("{broken")
