@@ -1424,9 +1424,9 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 .nb-stage.active .nb-sep-title { color: var(--ink); }
 
 /* Editorial evidence polish: tabular numerals, calm border-light tables, deterministic verdict centerpiece */
-.rc-shell .tbl-list th { font-size: 12px; text-transform: uppercase; letter-spacing: .035em; color: var(--muted); border-bottom: 1px solid var(--line); }
+.rc-shell .tbl-list th { font-size: 12px; text-transform: uppercase; letter-spacing: .035em; color: var(--muted); border-bottom: 1px solid var(--line-quiet); }
 .rc-shell .tbl-list td { border-bottom: 1px solid var(--line-quiet); }
-.rc-shell .tbl-compare td.num { text-align: right; white-space: nowrap; }
+.rc-shell .tbl-compare td.num { text-align: right; }
 .rc-shell .original-verdict {
   border: 1px solid var(--accent-line);
   border-left: 4px solid var(--accent);

@@ -684,6 +684,7 @@ export class CurationStep implements Step {
       const { problem, body } = read();
       note.textContent = problem;
       if (problem || ok.getAttribute("aria-busy") === "true") return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
       ok.setAttribute("aria-busy", "true");
       try {
         await (c ? pkg.put(`/main-claims/items/${encodeURIComponent(c.id)}`, body) : pkg.post("/main-claims/items", body));
@@ -1002,10 +1003,8 @@ export class CurationStep implements Step {
             reason = await askReason(`Leave out ${runId}`, `None of the targets of <b>${esc(runId)}</b> will be checked. The report lists them under “What was not checked”, with the reason you give.`);
             if (reason === null) return;
           }
-          return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, async () => {
-            if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
-            await pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled, disabled_reason: reason || null });
-          });
+          if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+          return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, () => pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled, disabled_reason: reason || null }));
         }
         if (act === "run-delete") return this.deleteRun(run, runId);
       }

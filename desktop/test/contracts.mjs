@@ -1544,9 +1544,16 @@ console.log('Activity log, problem reports and banner texts passed.');
     assert.match(src, /confirmPureAiEdit\(/, `${rel} must guard Pure AI-voiding actions`);
   }
 
+  // Verify specific install handlers in script.ts and run.ts use the installPackages label.
+  const scriptSrc = readFileSync('src/renderer/repro/script.ts', 'utf8');
+  assert.equal((scriptSrc.match(/confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.installPackages\)/g) ?? []).length, 2, 'Both script.ts install handlers must be guarded');
+  assert.match(scriptSrc, /PURE_AI_VOIDING_LABEL\.originalCodeAssistant/);
+  assert.match(readFileSync('src/renderer/repro/run.ts', 'utf8'), /PURE_AI_VOIDING_LABEL\.installPackages/);
+
   // Applying an upstream snapshot warns only when it contains person edits.
   const curSrc = readFileSync('src/renderer/repro/curation.ts', 'utf8');
   assert.match(curSrc, /banner\.hasPersonEdits && !\(await this\.w\.confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)\)/);
+  assert.doesNotMatch(curSrc, /busy\("edit",[\s\S]{0,160}confirmPureAiEdit/, 'Guard must run before busy() so cancel is not reported as done');
 
   // Advisory/report actions that keep Pure AI provenance must not trigger the void-badge warning.
   const reportSrc = readFileSync('src/renderer/repro/report.ts', 'utf8');

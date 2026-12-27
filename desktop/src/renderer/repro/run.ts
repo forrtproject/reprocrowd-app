@@ -231,7 +231,7 @@ export class RunStep implements Step {
     if (installLog) appendEvents(installLog, this.install.events, false);
     body.querySelector("#rp-install")?.addEventListener("click", async () => {
       if (!await confirmDialog("Install missing packages", `<p>Installs the packages the scripts load, or <code>install.R</code> / <code>requirements.txt</code> list, that this computer doesn't have. They are downloaded from CRAN or PyPI and installed outside the sandbox, into the package's own library unless ⚙ Settings say otherwise.</p><p>None of the package's scripts runs, and <code>install.R</code> is only read for its package names.</p>`, "Install")) return;
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualRun))) return;
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.installPackages))) return;
       await this.w.busy("run-start", "Starting package installation", () => this.install.start({ from_discovery: true }));
     });
     body.querySelector<HTMLInputElement>("#rp-twice")!.addEventListener("change", (e) => {

@@ -325,9 +325,10 @@ export class OriginalCodeStep implements Step {
       editor.dispatchEvent(new Event("input"));
     };
     $("#oc-discover", body).addEventListener("click", () => this.w.busy("original-code", "Scanning inputs", () => this.discover()));
-    body.querySelector("#oc-install")?.addEventListener("click", () => {
+    body.querySelector("#oc-install")?.addEventListener("click", async () => {
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.installPackages))) return;
       const request: InstallDepsJobCreate = { type: "install_deps", from_discovery: true };
-      return this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
+      await this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
     });
     const form = $<HTMLFormElement>("#oc-install-specific", body);
     const fields = ["r", "r_forge", "r_github"] as const;
@@ -341,7 +342,7 @@ export class OriginalCodeStep implements Step {
       optIn.checked = false;
       optIn.required = Boolean(github.value.trim());
     });
-    form.addEventListener("submit", (e) => {
+    form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const request: InstallDepsJobCreate = { type: "install_deps", allow_github: optIn.checked };
       for (const field of fields) {
@@ -351,7 +352,8 @@ export class OriginalCodeStep implements Step {
         showError("Starting package installation", new Error("Enter at least one R package."));
         return;
       }
-      return this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
+      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.installPackages))) return;
+      await this.w.busy("original-code", "Starting package installation", () => this.install.start(request));
     });
     $("#oc-prefill", body).addEventListener("click", () => this.w.busy("original-code", "Checking scanned inputs", async () => {
       const d = await this.currentDiscovery();
@@ -572,7 +574,7 @@ export class OriginalCodeStep implements Step {
             <span>Permissions</span><span>${esc(access)}</span>
           </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
         if (ok) {
-          if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
+          if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeAssistant))) return;
           await this.assist.start(req);
         }
       });

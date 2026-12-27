@@ -28,6 +28,8 @@ export const PURE_AI_VOIDING_LABEL = {
   mappingEdit: "edit extraction mappings",
   manualCodegen: "run code generation by hand",
   manualRun: "run the analysis by hand",
+  installPackages: "install missing packages",
+  originalCodeAssistant: "run the original-code assistant",
   manualRevision: "open a manual revision",
   inputsEdit: "change study inputs",
   applyEditedSnapshot: "apply a snapshot that contains person edits",
