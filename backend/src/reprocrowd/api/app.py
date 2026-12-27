@@ -1039,6 +1039,13 @@ def apply_snapshot(pkg: Pkg, body: M.ApplySnapshotRequest):
     return extraction_stage.apply_snapshot(pkg, extraction_stage.get_snapshot(src, body.number), src_pkg=src, overwrite=body.overwrite)
 
 
+@api.get("/packages/{pkg}/extraction/upstream", tags=["targets"], response_model=papers.UpstreamSnapshotStatus,
+         responses=errors("package_invalid", "package_version_unsupported", "package_version_newer"))
+def upstream_extraction(pkg: Pkg):
+    """Compare this package's applied snapshot with the latest one from its paper."""
+    return papers.extraction_update_status(pkg)
+
+
 @api.get("/packages/{pkg}/extraction/snapshot-ref", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef | None,
          responses=errors("package_invalid", "package_version_unsupported", "package_version_newer"))
 def snapshot_ref(pkg: Pkg):
@@ -1482,7 +1489,7 @@ def get_automation(pkg: Pkg):
                       "after the first report (default 2, 0 to disable), for Computational the setup assistant, automatic repairs "
                       "and translations, and bounded retries with run logs. Runs use the OS sandbox when available and staged copies otherwise. "
                       "`allow_execution` includes installing dependencies outside the sandbox, including after setup. The workflow ends with the report. Targets and actions are extracted only in a package that never had any. `mode: "
-                      "review_targets` stops after the targets for review. Nothing is run without `allow_execution: true` in this request (never "
+                      "review_targets` stops after the targets for review. `mode: extraction` saves a snapshot without running an analysis. Nothing is run without `allow_execution: true` in this request (never "
                       "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
           responses=errors("automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running", "unknown_template"))
 def post_automation(pkg: Pkg, body: automation.AutomationRequest):

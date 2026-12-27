@@ -1249,6 +1249,9 @@ def _auto_report(state: dict | None) -> None:
         typer.echo(f"running: {state['stage']}" + (f" (job {state['job']})" if state.get("job") else ""), err=True)
     elif (p := state.get("problem")):
         typer.echo(f"{state['status']} at {state['stage']}: [{p['code']}] {p['detail']}" + (f"\nnext: {p['hint']}" if p.get("hint") else ""), err=True)
+    elif state["status"] == "completed" and state.get("mode") == "extraction":
+        o = state["outcome"]
+        typer.echo(f"Saved extraction snapshot {o['extraction_snapshot']} with {o['target_count']} targets.", err=True)
     elif state and state["status"] == "completed":
         o = state.get("outcome") or {}
         typer.echo(f"completed: {o.get('report')}" + (f"; {o['headline']}" if o.get("headline") else f"; {o.get('reproduced')} reproduced")
@@ -1306,14 +1309,14 @@ def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extracti
 
 _PASSAGES_HELP = ("Ask the model first which passages each extraction needs (default for new passes; a short paper is always read whole), "
                   "or let both read the whole paper.")
-_SAME_RESULTS_HELP = "Recreation: link numbers that report the same result (default yes)."
+_SAME_RESULTS_HELP = "Extraction and recreation: link numbers that report the same result (default yes)."
 _STEP_SETTINGS_HELP = "Recreation: find what the paper leaves open in each step (default yes; about five minutes per paper)."
 _MAIN_CLAIMS_HELP = "Find the paper's main claims and the estimates behind them (default yes)."
 _FIGURES_HELP = ("After the report, send each original figure and its reproduction to the LLM profile and ask what differs (default no). "
                  "Advice only. Needs a profile that runs codex exec.")
 _REVISION_HELP = "Recreation only. Maximum informed revisions after the first report (default 2 for new passes, 0 to disable)."
 _RECIPE_HELP = ("Recipe to extract the targets with, e.g. targets/inland-slate-thistle to group values by finding. "
-                "Used only while the package has no targets. The other track's targets are then reused only if this recipe made them. "
+                "Used only while the package has no targets. Shared targets are then reused only if this recipe made them. "
                 "Without this option they are reused in any case, and the default recipe is used if there are none.")
 _TEMPLATE_HELP = "Recreation only. Template for a new master script (rc script templates; default targets where R is installed, otherwise snakemake)."
 _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run the analysis twice per attempt. "
@@ -1323,7 +1326,7 @@ _EXEC_HELP = ("Install missing R and Python packages outside the sandbox and run
 
 
 @auto.command("start")
-def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to the local report) or review-targets (stop after the targets)"),
+def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to the local report), review-targets (stop after the targets) or extraction (save a snapshot)"),
                      allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
                      extraction: Optional[str] = typer.Option(None, help="extraction to extract targets and actions from, if there are several"),
                      template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP),
@@ -1338,8 +1341,8 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Start the automated workflow on a package that has its paper (parsed) and inputs."""
-    if mode not in ("full", "review-targets"):
-        raise typer.BadParameter("mode is full or review-targets")
+    if mode not in ("full", "review-targets", "extraction"):
+        raise typer.BadParameter("mode is full, review-targets or extraction")
     body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, actions_recipe,
                       llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                       select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures)
@@ -1589,6 +1592,8 @@ def _paper_track(pid: str, current: dict | None, body: dict, *, stop: threading.
     recorded result is current."""
     try:
         state = call("GET", f"/packages/{pid}/automation")
+        if body.get("mode") == "extraction" and state and state["status"] != "completed" and state["mode"] != "extraction":
+            return {"package": pid, "status": "error", "problem": {"code": "automation_paused", "detail": "Another workflow occupies the extraction package."}}
         if state and state["status"] == "running":
             state = _auto_drive(pid, body | {"action": "resume", "mode": None}, state, stop=stop)
         elif state and state["status"] in ("paused", "failed", "cancelled", "interrupted"):
@@ -1601,6 +1606,8 @@ def _paper_track(pid: str, current: dict | None, body: dict, *, stop: threading.
         return {"package": pid, "status": "error", "problem": e.problem}
     if state is None:
         return {"package": pid, "status": "discarded", "detail": "the workflow's record was discarded while it ran"}
+    if body.get("mode") == "extraction":
+        return {"package": pid} | state
     return {"package": pid} | {k: state.get(k) for k in ("status", "stage", "problem", "outcome", "warnings")}
 
 
@@ -1628,6 +1635,16 @@ def _paper_run(path: str, body: dict, tracks: tuple[str, ...] | None, descriptiv
         return out_ | {"error": {"code": "choose_checks", "detail": "No checks chosen yet. Use paper select or pass --check."}}
     if not tracks and not descriptive:
         return out_ | {"error": {"code": "choose_checks", "detail": "Use --check descriptive to opt in to the model call."}}
+    explicit = "extraction" in tracks
+    tracks = tuple(t for t in tracks if t != "extraction")
+    source = paper.get("extraction")
+    if explicit or (source and source["latest_snapshot"] is None and set(tracks).intersection(paper["fresh_tracks"])):
+        extraction = (_paper_track(source["package_id"], None, body | {"mode": "extraction", "allow_execution": False})
+                      if source else {"status": "missing"})
+        if extraction["status"] != "completed":
+            return out_ | {"extraction": extraction}
+        if explicit:
+            out_["extraction"] = extraction
     track_a = [t for t in tracks if t == "original_code"]
     track_b = [t for t in tracks if t == "recreation"]
 
@@ -1698,7 +1715,7 @@ def _paper_exit(result: dict) -> int:
 def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduction folders"),
               allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
               descriptive: bool = typer.Option(False, "--descriptive", help="also run the opt-in descriptive check (an LLM call) on Track A"),
-              check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + ". Naming descriptive opts in to its model call."),
+              check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + " or extraction (save a snapshot). Naming descriptive opts in to its model call."),
               only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
               extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
@@ -1717,8 +1734,8 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
         raise typer.BadParameter("use --check on its own to name all checks")
     if only not in (None, *PAPER_TRACKS):
         raise typer.BadParameter("only is original_code or recreation")
-    if check and set(check) - {"computational", "descriptive", "recreation"}:
-        raise typer.BadParameter(CHECK_HELP)
+    if check and set(check) - {"computational", "descriptive", "recreation", "extraction"}:
+        raise typer.BadParameter(CHECK_HELP + " or extraction")
     if mode not in ("full", "review-targets"):
         raise typer.BadParameter("mode is full or review-targets")
     body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, actions_recipe,
@@ -1727,7 +1744,7 @@ def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduct
     tracks = (only,) if only else None
     if check:
         descriptive = "descriptive" in check
-        tracks = tuple(t for k, t in (("computational", "original_code"), ("recreation", "recreation")) if k in check)
+        tracks = tuple(t for k, t in (("extraction", "extraction"), ("computational", "original_code"), ("recreation", "recreation")) if k in check)
     results = []
     for path in paths:
         r = _paper_run(path, body, tracks, descriptive, llm_profile, llm_model)

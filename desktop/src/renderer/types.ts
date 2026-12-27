@@ -1002,11 +1002,13 @@ export interface GithubPilot {
 }
 
 // The automated workflow (GET/POST/DELETE …/automation; backend/src/reprocrowd/automation.py).
-export type AutomationMode = "full" | "review_targets";
+export type AutomationMode = "full" | "review_targets" | "extraction";
+export type AutomationStage = "prerequisites" | "passages" | "targets" | "same_results" | "main_claims" | "snapshot" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "figures" | "done";
 export type AutomationStatus = "running" | "paused" | "completed" | "failed" | "cancelled" | "interrupted";
 export type AutomationPlace = "inputs" | "targets" | "actions" | "script" | "codegen" | "original_code" | "run" | "report" | "settings";
 export interface AutomationProblem { code: string; detail: string; data: Record<string, unknown>; place: AutomationPlace | null; hint: string | null }
 export interface AutomationOutcome {
+  extraction_snapshot: number | null; extraction_sha256: string | null; target_count: number | null;
   report: string | null; run_job: string | null; run_status: string | null; matched: number | null; reproduced: string | null;
   judged_by: Judgement | null; headline: string | null;
   package_status: string | null; claim_counts: Record<string, number> | null; figures_pending: string[];
@@ -1029,12 +1031,12 @@ export interface AutomationOptions {
   agent_model?: string | null;
 }
 export interface AutomationState {
-  schema_version: "11";
+  schema_version: "12";
   revision_jobs: string[];
   installed_packages: Record<string, Record<string, string>>;
   mode: AutomationMode;
   status: AutomationStatus;
-  stage: "prerequisites" | "targets" | "review" | "actions" | "script" | "codegen" | "correction" | "revision" | "setup" | "mappings" | "consent" | "dependencies" | "run" | "report" | "figures" | "done";
+  stage: AutomationStage;
   track: PackageTrack | null;
   options: AutomationOptions;
   job: string | null;

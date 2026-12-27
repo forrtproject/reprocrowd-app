@@ -66,6 +66,7 @@ export function provenanceHtml(
 /** The wizard step where the person acts on a pause (the steps are the same for both tracks; step 3 is Original code there). */
 const STEP: Partial<Record<AutomationPlace, number>> = { inputs: 0, targets: 1, actions: 2, script: 3, original_code: 3, codegen: 4, run: 5, report: 6 };
 const STAGES: Record<AutomationState["stage"], string> = {
+  passages: "selecting passages", same_results: "linking repeated results", main_claims: "finding main claims", snapshot: "saving the extraction snapshot",
   prerequisites: "checking the package", targets: "extracting targets", review: "targets ready", actions: "extracting the analysis plan",
   script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "preparing the authors' code and checking mappings",
   revision: "revising the analysis after comparison (editing only)",
@@ -257,7 +258,7 @@ export class AutomationPanel {
 
   private async submit(action: AutomationRequest["action"]) {
     const atRun = action === "resume" && this.state?.problem?.code === "execution_consent_required";
-    const needsAsk = !(action === "start" && this.mode === "review_targets");
+    const needsAsk = action === "start" ? this.mode === "full" : this.state?.mode !== "extraction";
     const allow = needsAsk ? await this.consent(atRun, action) : false;
     if (allow === null) return;
     this.pending = action;
@@ -335,7 +336,10 @@ export class AutomationPanel {
       </div>`;
     }
     const o = s?.outcome;
-    const done = s && o ? `<p class="ok" role="status">✓ Local report written${o.headline ? ` · ${esc(o.headline)}` : o.reproduced ? ` · ${esc(o.reproduced)} reproduced` : ""}${o.run_status && o.run_status !== "succeeded" ? ` · the run ${esc(o.run_status)}` : ""}.</p>
+    const done = s?.mode === "extraction" && o
+      ? `<p class="ok" role="status">Saved extraction snapshot #${esc(o.extraction_snapshot)} with ${esc(o.target_count)} targets.</p>
+         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}`
+      : s && o ? `<p class="ok" role="status">✓ Local report written${o.headline ? ` · ${esc(o.headline)}` : o.reproduced ? ` · ${esc(o.reproduced)} reproduced` : ""}${o.run_status && o.run_status !== "succeeded" ? ` · the run ${esc(o.run_status)}` : ""}.</p>
       ${o.figures_pending.length ? `<p class="hint">Figures awaiting your visual check (step 6): ${o.figures_pending.map(esc).join(", ")}</p>` : ""}
       ${o.unmapped?.length ? `<p class="warn-inline small">No extraction mapping (step 5): ${o.unmapped.map(esc).join(", ")}</p>` : ""}
       ${o.not_extracted?.length ? `<p class="warn-inline small">The run produced nothing for: ${o.not_extracted.map((x) =>

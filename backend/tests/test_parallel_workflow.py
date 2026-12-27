@@ -428,6 +428,8 @@ def test_library_run_paper_propagates_unexpected_exception_without_hanging(ws, t
     code.write_text("print(1)\n")
     ws.add_paper_input(root, code)
 
+    # This test times the two execution lanes, after their shared prerequisite.
+    assert ws.run_paper(root, checks=["extraction"])["extraction"]["status"] == "completed"
     from reprocrowd.library import PackageHandle
 
     def boom_describe(self, **kw):

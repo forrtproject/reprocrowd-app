@@ -36,6 +36,7 @@ from .schemas.badges import Badge, BadgeKind, OtherTrack
 from .schemas.common import Identifier, now
 from .schemas.comparison import Comparison
 from .schemas.exports import ResultsSchema
+from .schemas.extraction_snapshot import ExtractionSnapshotRef, ExtractionSnapshotSummary
 from .schemas.original_code import PackageVerdict
 from .schemas.paper_folder import PaperChecks, PaperFile
 
@@ -94,6 +95,7 @@ class ExtractionStatus(BaseModel):
 
 
 class PaperSummary(BaseModel):
+    fresh_tracks: list[Track] = Field(default_factory=list, description="registered tracks that have never had targets")
     extraction_folder: str | None = None
     extraction: ExtractionStatus | None = None
     title: str | None = None
@@ -246,11 +248,53 @@ def sibling_package(pkg: Package) -> Package | None:
     return _sibling(pkg)
 
 
+class UpstreamSnapshotStatus(BaseModel):
+    applied: ExtractionSnapshotRef | None
+    paper_extraction_package: str | None
+    latest_snapshot: ExtractionSnapshotSummary | None
+    newer_available: bool
+
+
+def extraction_update_status(pkg: Package) -> UpstreamSnapshotStatus:
+    from . import extraction_stage
+
+    applied = extraction_stage.snapshot_ref(pkg)
+    source = extraction_for(pkg)
+    latest = extraction_stage.latest_snapshot(source) if source else None
+    newer = latest is not None and (applied is None or latest.number > applied.snapshot_number or latest.sha256 != applied.snapshot_sha256)
+    return UpstreamSnapshotStatus(applied=applied, paper_extraction_package=source.id if source else None,
+                                  latest_snapshot=extraction_stage.snapshot_summary(latest) if latest else None, newer_available=newer)
+
+
+def _matches_recipe(runs, recipe: str) -> bool:
+    from .curation import ran_recipe
+
+    used = [r for r in runs if not r.disabled and any(not e.disabled for e in r.entries)]
+    return bool(used) and all(ran_recipe(r, recipe) for r in used)
+
+
+def apply_latest_snapshot(pkg: Package, *, recipe: str | None = None) -> ExtractionSnapshotRef | None:
+    """Seed a fresh track from its paper, preserving the snapshot's IDs and decisions."""
+    from . import extraction_stage
+    from .curation import Curation
+
+    cur = Curation(pkg, "targets")
+    if not extraction_stage.is_fresh(cur) or cur.load().bundles:
+        return None
+    source = extraction_for(pkg)
+    if source is None:
+        return None
+    latest = extraction_stage.latest_snapshot(source)
+    if latest is None or (recipe is not None and not _matches_recipe(latest.llm_runs, recipe)):
+        return None
+    return extraction_stage.apply_snapshot(pkg, latest, src_pkg=source)
+
+
 def copy_matching_targets(pkg: Package, extraction: str, *, recipe: str | None = None) -> bool:
     """Copy curated targets from the sibling track when its referenced extraction has the exact same content SHA-256
     as ``extraction`` in ``pkg``. ``recipe``: the recipe someone chose for the targets; the targets are
     copied then only if every enabled one that a model extracted comes from it, so that the choice isn't passed over. None: whatever recipe they come from. Runs at curation time before Track B blinding/codegen/run. Returns True when copied."""
-    from .curation import Curation, ran_recipe
+    from .curation import Curation
     from .schemas.curation import Ref, TargetsFile, with_ancestors
 
     cur = Curation(pkg, "targets")
@@ -292,10 +336,8 @@ def copy_matching_targets(pkg: Package, extraction: str, *, recipe: str | None =
         for item, _ in effective:
             if not item.refs or any(ref.extraction not in matching for ref in item.refs):
                 return False
-        if recipe is not None:
-            used = {origin["run"] for _, origin in effective if origin["source"] == "llm"}
-            if not used or not all(ran_recipe(r, recipe) for r in sib_f.llm_runs if r.id in used):
-                return False
+        if recipe is not None and not _matches_recipe(sib_f.llm_runs, recipe):
+            return False
         active_bundle_ids = {item.bundle for item, _ in effective if item.bundle is not None}
         active_bundles = with_ancestors(sib_f.bundles, active_bundle_ids)
         if any(ref.extraction not in matching for b in active_bundles for ref in b.refs):
@@ -975,8 +1017,9 @@ def summary(root: Path) -> PaperSummary:
     except (OSError, ValueError):
         # Never choose execution workflows on the strength of unreadable state.
         selected = None
-    from . import automation, recreation
+    from . import automation, curation, extraction_stage, recreation
 
+    fresh_tracks = []
     title = None
     scripts = data_files = 0
     packages: dict[Track, TrackResult | None] = {}
@@ -1009,6 +1052,11 @@ def summary(root: Path) -> PaperSummary:
             else:
                 data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
             record, cur_cmp, cur_v = _result(pkg)
+            try:
+                if (not version or version.access == "writable") and extraction_stage.is_fresh(curation.Curation(pkg, "targets")):
+                    fresh_tracks.append(track)
+            except (ApiError, OSError, ValueError):
+                pass  # unreadable targets never authorise fresh extraction
             packages[track] = record
             for kind in kinds:
                 check = _status(pkg, record, kind, kind in (selected or ()), state, cmp=cur_cmp, v=cur_v)
@@ -1020,7 +1068,7 @@ def summary(root: Path) -> PaperSummary:
                 checks[kind] = check
     folder = paper.extraction_folder(root)
     source = _listed_package(paper, root, None, by_root)
-    return PaperSummary(extraction_folder=str(folder) if folder and folder.resolve() == folder else None,
+    return PaperSummary(fresh_tracks=fresh_tracks, extraction_folder=str(folder) if folder and folder.resolve() == folder else None,
                         extraction=_extraction_status(source) if source else None,
                         path=str(root), folders=folders, title=title, identifier=paper.identifier, packages=packages, selected=selected, checks=checks,
                         scripts=scripts, data_files=data_files)

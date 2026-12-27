@@ -19,7 +19,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from pydantic import Field
 
@@ -243,7 +243,7 @@ def run(pkg: Package, options: Options, cancel: Event | None = None) -> Extracti
         _progress[pkg.root] = ("running", "starting", "")
     try:
         jobs.ensure_idle(pkg)
-        warnings = _run(pkg, options, Asking(options.llm_profile, options.llm_model, stop))
+        warnings = run_steps(pkg, options, Asking(options.llm_profile, options.llm_model, stop), lambda stage: _stage(pkg, stage))
         result = ExtractionRun(result=load(pkg), warnings=warnings)
         with _lock:
             _progress.pop(pkg.root, None)
@@ -266,7 +266,9 @@ def run(pkg: Package, options: Options, cancel: Event | None = None) -> Extracti
             _lock.notify_all()
 
 
-def _run(pkg: Package, options: Options, ask: Asking) -> list[str]:
+def run_steps(pkg: Package, options: Options, ask: Asking,
+              stage: Callable[[Literal["passages", "targets", "same_results", "main_claims"]], None]) -> list[str]:
+    """Run inside the caller's automation slot, reporting progress to that caller."""
     def go_on() -> None:
         if ask.cancel is not None and ask.cancel.is_set():
             raise conflict("llm_call_cancelled", "The extraction was cancelled. Finished parts are kept; run it again to go on.")
@@ -274,14 +276,14 @@ def _run(pkg: Package, options: Options, ask: Asking) -> list[str]:
     warnings: list[str | None] = []
     cur = Curation(pkg, "targets")
     go_on()
-    _stage(pkg, "targets")
-    if fresh := is_fresh(cur):
+    fresh = is_fresh(cur)
+    stage("passages" if fresh and options.select_passages else "targets")
+    if fresh:
         extraction = source(pkg, options.extraction)
         chosen = None
         if options.select_passages:
-            _stage(pkg, "passages")
             chosen = select_passages(pkg, extraction, ask)
-            _stage(pkg, "targets")
+            stage("targets")
         warnings.append(chosen.warning if chosen else None)
         go_on()
         warnings += extract(cur, extraction, chosen, ask, recipe=options.targets_recipe)
@@ -290,11 +292,11 @@ def _run(pkg: Package, options: Options, ask: Asking) -> list[str]:
     require_items(cur, fresh=fresh)
     go_on()
     if options.link_same_results:
-        _stage(pkg, "same_results")
+        stage("same_results")
         warnings.append(link_same_results(pkg, ask, catch_up=True))
         go_on()
     if options.find_main_claims:
-        _stage(pkg, "main_claims")
+        stage("main_claims")
         warnings.append(find_main_claims(pkg, ask))
         go_on()
     return [w for w in warnings if w]
@@ -416,15 +418,15 @@ def snapshot_ref(pkg: Package) -> ExtractionSnapshotRef | None:
 
 def list_snapshots(pkg: Package) -> list[ExtractionSnapshotSummary]:
     with pkg.locked():
-        summaries = []
-        for number in _numbers(pkg):
-            snap = get_snapshot(pkg, number)
-            summaries.append(ExtractionSnapshotSummary(
-                number=number, taken_at=snap.taken_at, sha256=snap.sha256, source_package=snap.source_package,
-                has_person_edits=snap.has_person_edits, target_count=len(snap.targets), bundle_count=len(snap.bundles),
-                document_hashes={d.name: d.sha256 for d in snap.documents},
-                has_same_results=snap.same_results is not None, has_main_claims=snap.main_claims is not None))
-        return summaries
+        return [snapshot_summary(get_snapshot(pkg, number)) for number in _numbers(pkg)]
+
+
+def snapshot_summary(snap: ExtractionSnapshot) -> ExtractionSnapshotSummary:
+    return ExtractionSnapshotSummary(
+        number=snap.number, taken_at=snap.taken_at, sha256=snap.sha256, source_package=snap.source_package,
+        has_person_edits=snap.has_person_edits, target_count=len(snap.targets), bundle_count=len(snap.bundles),
+        document_hashes={d.name: d.sha256 for d in snap.documents},
+        has_same_results=snap.same_results is not None, has_main_claims=snap.main_claims is not None)
 
 
 def _person_edits(tf: TargetsFile, links: SameResultsFile | None, claims: MainClaimsFile | None) -> bool:

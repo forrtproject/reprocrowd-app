@@ -1350,7 +1350,7 @@ def test_version_9_resumes_with_all_searches_on(client, tmp_path):
     assert all(client.get(url + "/automation").json()["options"][name] for name in _SEARCHES)
     post(client, url, action="resume", allow_execution=True)
     state = settle(client, url)
-    assert state["status"] == "completed" and state["schema_version"] == "11"
+    assert state["status"] == "completed" and state["schema_version"] == "12"
     assert all(state["options"][name] for name in _SEARCHES)
 
 

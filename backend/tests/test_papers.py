@@ -772,6 +772,8 @@ def test_a_report_written_before_the_other_track_has_one_links_nothing(client, t
 def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(client, tmp_path, rc):
     paper = make_paper(client, tmp_path)
     root = paper["path"]
+    # Supply the shared prerequisite so the two independent checks can start.
+    assert rc("paper", "fulltext", root, str(FIXTURES / "scenario.jats.xml")).exit_code == 0
     r = rc("paper", "run", root, "--only", "recreation", "--descriptive")
     assert r.exit_code == 1
     [out] = json.loads(r.stdout)

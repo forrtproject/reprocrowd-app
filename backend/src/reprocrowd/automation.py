@@ -54,7 +54,7 @@ class AutomationRequest(AutomationOptions):
 
     action: Literal["start", "resume"] = Field(description="start: a new pass (refused while one is running or paused); resume: continue a paused, "
                                                            "interrupted, failed or cancelled pass")
-    mode: Mode = Field(default="full", description="start only. full: up to the local report; review_targets: prepare the targets and stop for review")
+    mode: Mode = Field(default="full", description="start only. full: up to the local report; review_targets: prepare the targets and stop for review; extraction: save a paper snapshot")
     allow_execution: bool = Field(default=False, description="consent to install missing packages outside the sandbox and run the analysis in this pass (never stored); without it the pass "
                                                              "pauses before the run")
 
@@ -183,7 +183,7 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
                                             "options": previous.options.model_copy(update=overrides)})
         if previous.stage == "review" and previous.problem and previous.problem.code == "targets_review":
             state.review_resumed_at = t  # the explicit resume after the review pause, nothing more
-    if track != "original_code":  # now, not at the script stage: by then the extractions have been paid for
+    if state.mode != "extraction" and track != "original_code":  # now, not at the script stage: by then the extractions have been paid for
         if state.options.template is None and req.action == "start" and scripts.current_template(pkg) is None:
             state.options.template = scripts.default_template()  # stored, so it holds and shows from here on
         if req.action == "resume" and "template" not in overrides and previous.options.template in _REMOVED_TEMPLATES:
@@ -196,7 +196,8 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
             scripts.require_template(state.options.template)
     resumes = req.action == "resume" and (
         previous.status == "interrupted" or bool(previous.problem and previous.problem.code == "execution_consent_required"))
-    package_provenance.begin_auto(pkg, full=state.mode == "full", resumes=resumes, automation_id=state.started_at.isoformat())
+    if state.mode != "extraction":
+        package_provenance.begin_auto(pkg, full=state.mode == "full", resumes=resumes, automation_id=state.started_at.isoformat())
     _save(pkg, state)
     p = _Pass(pkg, state, req.allow_execution, key, slot)
     _passes[key] = p
@@ -293,16 +294,21 @@ class _Pass:
 
     def drive(self) -> None:
         try:
-            if self.state.track == "original_code":
-                self.original_code()
+            if self.state.mode == "extraction":
+                self.extraction_only()
             else:
-                self.recreation()
-            self.compare_figures()
+                if self.state.track == "original_code":
+                    self.original_code()
+                else:
+                    self.recreation()
+                self.compare_figures()
             self.state.status, self.state.stage, self.state.job = "completed", "done", None
         except _Pause as p:
             self.state.status, self.state.problem = p.status, p.problem
         except ApiError as e:
             self.state.status = "failed" if e.status >= 500 or e.code == "llm_output_invalid" else "paused"
+            if e.code == "llm_call_cancelled":
+                self.state.status = "cancelled"
             place = "actions" if e.code == "llm_output_invalid" and self.state.stage == "actions" else PLACES.get(e.code)
             if e.code == "verbatim_overlap" and isinstance(e.details, dict):
                 field = e.details.get("file", "").split(" ", 1)[0]
@@ -330,7 +336,7 @@ class _Pass:
                     self.state.problem = AutomationProblem(code="automation_cancelled", detail="The automated workflow was cancelled.",
                                                            hint="Resume it when you are ready (rc automation resume).")
                 try:
-                    if self.state.status in ("completed", "paused"):
+                    if self.state.mode != "extraction" and self.state.status in ("completed", "paused"):
                         package_provenance.capture_baseline(self.pkg, automation_id=self.state.started_at.isoformat())
                     history.note(self.pkg, "automation_" + self.state.status, "package")
                     _save(self.pkg, self.state)
@@ -366,6 +372,20 @@ class _Pass:
     def asking(self) -> extraction_stage.Asking:
         return extraction_stage.Asking(self.state.options.llm_profile, self.state.options.llm_model, self.cancelled)
 
+    def extraction_only(self) -> None:
+        options = extraction_stage.Options(**self.state.options.model_dump(include=set(extraction_stage.Options.model_fields)))
+        with self.phase_lock:
+            try:
+                self.state.warnings.extend(extraction_stage.run_steps(self.pkg, options, self.asking, self.stage))
+            except extraction_stage.Stopped as e:
+                place = "targets" if e.code == "targets_empty" else "inputs"
+                raise _pause(e.code, e.message, place=place, hint=e.hint, **e.details)
+            self.stage("snapshot")
+            self.check_cancel()
+            snap = extraction_stage.take_snapshot(self.pkg)
+            self.state.outcome = AutomationOutcome(extraction_snapshot=snap.number, extraction_sha256=snap.sha256,
+                                                   target_count=len(snap.targets))
+
     def extraction(self, kind: Literal["targets", "actions"]) -> str:
         try:
             return extraction_stage.source(self.pkg, self.state.options.extraction, kind)
@@ -398,6 +418,7 @@ class _Pass:
         if not self.state.options.link_same_results:
             paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
             return
+        catch_up = catch_up or bool(extraction_stage.snapshot_ref(self.pkg))
         warning = extraction_stage.link_same_results(self.pkg, self.asking, catch_up=catch_up, workflow_preflight=True, targets=targets)
         if warning:
             self.state.warnings.append(warning)
@@ -458,16 +479,25 @@ class _Pass:
             self.state.warnings.append(f"The search for what the paper leaves open in each step failed: {e.message}")
         self.check_cancel()
 
+    def fresh_source(self, kind: Literal["targets", "actions"], recipe: str | None) -> str | None:
+        """Return the text to read, or None when shared targets already filled this step."""
+        self.stage(kind)
+        self.check_cancel()
+        if kind == "targets" and papers.apply_latest_snapshot(self.pkg, recipe=recipe):
+            return None
+        source = self.extraction(kind)
+        if kind == "targets" and papers.copy_matching_targets(self.pkg, source, recipe=recipe):
+            return None
+        return source
+
     def items(self, kind: Literal["targets", "actions"]) -> list:
         """Extract with an LLM only in a package that never had any: a retry, or a set someone emptied or disabled, is kept."""
         cur = Curation(self.pkg, kind)
         fresh = extraction_stage.is_fresh(cur)
         recipe = self.state.options.targets_recipe if kind == "targets" else self.state.options.actions_recipe
         if fresh:
-            source = self.extraction(kind)
-            self.stage(kind)
-            reused = kind == "targets" and papers.copy_matching_targets(self.pkg, source, recipe=recipe)
-            if not reused:
+            source = self.fresh_source(kind, recipe)
+            if source is not None:
                 with self.phase_lock:
                     self.check_cancel()
                     self.state.warnings.extend(extraction_stage.extract(cur, source, self.passages(source), self.asking, recipe=recipe))
@@ -496,9 +526,8 @@ class _Pass:
     def targets_and_actions_concurrent(self) -> None:
         """Run fresh targets and actions extractions concurrently in full recreation mode, then link produces."""
         cur_t, cur_a = Curation(self.pkg, "targets"), Curation(self.pkg, "actions")
-        source = self.extraction("targets")
-        self.stage("targets")
-        if papers.copy_matching_targets(self.pkg, source, recipe=self.state.options.targets_recipe):
+        source = self.fresh_source("targets", self.state.options.targets_recipe)
+        if source is None:
             self.check_cancel()
             targets = self._require_items(cur_t, "targets", fresh=True)
             self.same_results(targets)

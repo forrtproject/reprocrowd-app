@@ -296,7 +296,15 @@ def require_workflow_text(pkg: Package, *, targets: Iterable[Target] = (),
                           actions: Iterable[Action | ActionFlatLlmItem | PlanStep] = (),
                           bundles: Iterable[TargetBundle] = (), inputs: Iterable[Resource] = (),
                           left_out: Iterable[tuple[str, str]] = ()) -> None:
-    findings = workflow_text_findings(pkg, targets=targets, actions=actions, bundles=bundles, inputs=inputs, left_out=left_out)
+    _reject_overlap(workflow_text_findings(pkg, targets=targets, actions=actions, bundles=bundles, inputs=inputs, left_out=left_out))
+
+
+def require_target_text(pkg: Package, targets: Iterable[Target]) -> None:
+    """Check only the targets a paper-only search is about to send to a model."""
+    _reject_overlap(workflow_text_findings(pkg, targets=targets))
+
+
+def _reject_overlap(findings: list[VerbatimFinding]) -> None:
     if findings:
         first = findings[0]
         raise conflict("verbatim_overlap", f"{first.location} repeats a passage of the paper. Edit the wording to continue.",
