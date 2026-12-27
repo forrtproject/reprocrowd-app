@@ -1030,7 +1030,7 @@ def get_snapshot(pkg: Pkg, number: int):
 
 
 @api.post("/packages/{pkg}/extraction/snapshots:apply", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef,
-          responses=errors("invalid_number", "not_found", "targets_exist", "extraction_changed", "name_taken", "job_running",
+          responses=errors("invalid_number", "not_found", "targets_exist", "extraction_changed", "in_use", "name_taken", "job_running",
                            "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
 def apply_snapshot(pkg: Pkg, body: M.ApplySnapshotRequest):
     """Copy a registered package's snapshot into this package."""

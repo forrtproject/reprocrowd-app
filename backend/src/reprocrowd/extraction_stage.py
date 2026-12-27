@@ -551,6 +551,24 @@ def _apply_documents(pkg: Package, snap: ExtractionSnapshot, src: Package | None
     pending = []
     needed = set()
     source = src.load() if src else None
+    # Preflight every document (and action citation) before copying full texts or writing anything.
+    actions_file = Curation(pkg, "actions").load()
+    action_refs = {
+        ref.extraction
+        for item in actions_file.manual
+        for ref in item.refs
+    } | {
+        ref.extraction
+        for run in actions_file.llm_runs
+        for entry in run.entries
+        for ref in entry.base.refs
+    } | {
+        er["extraction"]
+        for run in actions_file.llm_runs
+        for entry in run.entries
+        for er in ((entry.edit or {}).get("refs") or ())
+        if isinstance(er, dict) and isinstance(er.get("extraction"), str)
+    }
     for doc in snap.documents:
         if (not re.fullmatch(RESOURCE_NAME, doc.name) or doc.method != doc.document.source.method
                 or doc.fulltexts != doc.document.source.fulltexts
@@ -567,6 +585,8 @@ def _apply_documents(pkg: Package, snap: ExtractionSnapshot, src: Package | None
                 continue
             if not overwrite:
                 raise conflict("extraction_changed", f"{doc.name} differs from the snapshot")
+            if doc.name in action_refs:
+                raise conflict("in_use", f"Extraction {doc.name!r} is cited by analysis actions; cannot overwrite it with different content.")
         else:
             _local_path(pkg, f"extractions/{doc.name}.json")
         original = source.get(doc.name) if source else None
@@ -590,22 +610,6 @@ def _apply_documents(pkg: Package, snap: ExtractionSnapshot, src: Package | None
         document.source.fulltexts = names
         meta = ExtractionMeta(added_at=now(), method=doc.method, fulltexts=names, llm_call=document.source.llm_call)
         if existing:
-            if existing.hash == doc.sha256:
-                continue
-            # Never replace an existing extraction whose passage IDs are still cited by actions.
-            actions_file = Curation(pkg, "actions").load()
-            action_refs = {
-                ref.extraction
-                for item in actions_file.manual
-                for ref in item.refs
-            } | {
-                ref.extraction
-                for run in actions_file.llm_runs
-                for entry in run.entries
-                for ref in entry.base.refs
-            }
-            if doc.name in action_refs:
-                raise conflict("in_use", f"Extraction {doc.name!r} is cited by analysis actions; cannot overwrite it with different content.")
             # Explicit overwrite replaces the citing targets curation too. Register the
             # new text after any frozen products so replaced_after_freezing sees it.
             with pkg.edit() as m:

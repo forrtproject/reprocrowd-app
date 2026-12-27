@@ -352,7 +352,7 @@ class Workspace:
         outcomes = {}
         if explicit or needs_snapshot:
             extraction = run_check("extraction")
-            if extraction["status"] != "completed":
+            if extraction["status"] not in ("completed", "current"):
                 return {"extraction": extraction}
             if explicit:
                 outcomes["extraction"] = extraction
