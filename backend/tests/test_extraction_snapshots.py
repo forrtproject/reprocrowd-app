@@ -171,7 +171,7 @@ def test_blinded_stage_and_shareable_zip(client, tmp_path):
     try:
         assert all(not (work.root / name).exists() for name in private)
     finally:
-        staging.remove(work.root)
+        staging.cleanup(work)
     stale = client.put(url + "/archive")
     assert stale.status_code == 409 and stale.json()["code"] == "report_stale"
     assert client.put(url + "/report", json={}).status_code == 200
