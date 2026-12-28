@@ -263,6 +263,12 @@ packaged); else, in a development checkout, `uv run --project backend`. The app'
 package registry, per-package UI state, the activity log) lives in Electron's userData folder
 (`~/.config/ReproCrowd` on Linux; `REPROCROWD_USER_DATA` overrides).
 
+When using the development backend through `uv`, opening or reloading a window
+checks for changes to the backend source and dependencies. The app restarts that
+backend automatically once requests, jobs and automated workflows finish. Changes
+to Electron’s main process still require quitting and reopening the app. Bundled
+backends and custom start commands keep their usual restart behaviour.
+
 ## Build
 
 Run these commands in `desktop/`. If you are updating a checkout from before the directory

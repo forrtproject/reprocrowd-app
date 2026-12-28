@@ -421,6 +421,8 @@ def test_etag_and_auth(client, pkg, tmp_path, monkeypatch):
     settings().token = "s3cret"
     try:
         problem(client.get("/v1/packages"), 401, "unauthorized")
+        problem(client.get("/v1/idle"), 401, "unauthorized")
+        assert client.get("/v1/idle", headers={"Authorization": "Bearer s3cret"}).json() is True
         assert client.get("/v1/packages", headers={"Authorization": "Bearer s3cret"}).status_code == 200
         assert client.get("/v1/health").status_code == 200
     finally:

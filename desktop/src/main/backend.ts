@@ -48,7 +48,7 @@ interface Running {
   token: string;
   argv: string[];
   kind: BackendStatus["kind"];
-  ready: Promise<void>;
+  source?: string;
   exited?: number | null;
   ending?: Promise<void>;
 }
@@ -311,6 +311,7 @@ async function start(): Promise<Running> {
   log.length = 0;
   if (stale) remember(stale);
   remember(`$ ${argv.join(" ")}`);
+  const source = kind === "development" ? sourceDigest() : undefined;
   const proc = spawn(exe, argv.slice(1), {
     cwd: userData(),
     env: { ...process.env, ...env, PATH: searchPath(), REPROCROWD_CONFIG: configFile(), PYTHONUNBUFFERED: "1" },
@@ -325,7 +326,7 @@ async function start(): Promise<Running> {
     identityRecorded = rememberIdentity(proc.pid, port, kind ?? "custom");
   }
   const base = `http://${host}:${port}`;
-  const me: Running = { proc, base, token, argv, kind, ready: Promise.resolve() };
+  const me: Running = { proc, base, token, argv, kind, source };
   if (proc.pid) live.add(me);
   drain(proc.stdout);
   drain(proc.stderr);
@@ -389,6 +390,93 @@ export async function ensure(): Promise<{ base: string; token: string }> {
   }
 }
 
+// A new route needn't change API_VERSION. A reloaded window can use it while the old
+// Python process still has the previous code in memory. Compare contents, so a rebuild
+// or touching a file alone doesn't restart anything. Only the uv checkout is mutable.
+function sourceDigest(): string | undefined {
+  const root = devProject();
+  try {
+    const hash = crypto.createHash("sha256");
+    function add(rel: string) {
+      const bytes = fs.readFileSync(path.join(root, rel));
+      hash.update(rel).update(`\0${bytes.length}\0`).update(bytes);
+    }
+    function visit(dir: string) {
+      const entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
+      for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (entry.name.startsWith(".") || entry.name === "__pycache__") continue;
+        const rel = path.join(dir, entry.name);
+        if (entry.isDirectory()) visit(rel);
+        else if (entry.isFile() && !entry.name.endsWith(".pyc")) add(rel);
+      }
+    }
+    add("pyproject.toml");
+    add("uv.lock");
+    visit(path.join("src", "reprocrowd"));
+    return hash.digest("hex");
+  } catch (e) {
+    remember(`Couldn't check the development backend source: ${e}`);
+    return undefined;
+  }
+}
+
+let requests = 0;
+let checking: Promise<void> | undefined;
+let retry: NodeJS.Timeout | undefined;
+
+/** Hold new requests across the idle check and restart. Never replay a request. */
+export async function duringRequest<T>(send: () => Promise<T>): Promise<T> {
+  while (checking) await checking;
+  requests++;
+  try {
+    return await send();
+  } finally {
+    requests--;
+  }
+}
+
+/** Called when serving a new renderer, before it can request data. */
+export function checkForChanges() {
+  const r = running;
+  if (!r?.source || checking || closing) return;
+  clearTimeout(retry);
+  if (sourceChanged(r)) checkIdle(r);
+}
+
+function sourceChanged(r: Running) {
+  const source = sourceDigest();
+  return source !== undefined && source !== r.source;
+}
+
+function checkIdle(r: Running) {
+  checking = restartWhenIdle(r).finally(() => { checking = undefined; });
+}
+
+async function restartWhenIdle(r: Running) {
+  // Let any last polls from the previous page finish. A long operation must still
+  // be reachable (e.g. to cancel it), so release queued requests and retry later.
+  for (let i = 0; requests && i < 10; i++) await sleep(25);
+  if (running !== r || closing) return;
+  let idle = false;
+  if (!requests) {
+    try {
+      const res = await fetch(r.base + "/v1/idle", {
+        headers: { Authorization: `Bearer ${r.token}` }, signal: AbortSignal.timeout(2000),
+      });
+      idle = res.ok && await res.json() === true;
+    } catch { /* No answer isn't permission to stop a job. */ }
+  }
+  if (running !== r || closing) return;
+  if (!idle) {
+    retry = setTimeout(() => { if (running === r) checkIdle(r); }, 3000);
+    return;
+  }
+  if (!sourceChanged(r)) return; // the change may have been undone while a job ran
+  remember("The development backend source changed. Restarting now that it is idle.");
+  // ensure() records a failure for the waiting requests and the usual startup error banner.
+  await restart().catch(() => {});
+}
+
 export class StartError extends Error {}
 
 export function status(): BackendStatus {
@@ -422,6 +510,7 @@ function end(r: Running): Promise<void> {
 /** Stop the backend, and wait for any that is already being stopped (a restart). One that is still starting is stopped
  * too, and its start() gives up. */
 export async function stop(): Promise<void> {
+  clearTimeout(retry);
   generation++;
   starting = undefined;
   running = undefined;

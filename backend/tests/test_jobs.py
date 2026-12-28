@@ -43,6 +43,7 @@ def test_service_shutdown_ends_running_jobs(client, pkg):
     job = client.post(P + "/jobs", json={"type": "codegen", "profile": "slow"}).json()
     with jobs._guard:
         proc = next(p for k, p in jobs._procs.items() if k.endswith(job["id"]))
+    assert client.get("/v1/idle").json() is False
     jobs.stop_all(grace=2)
     assert proc.poll() is not None  # the agent's process group is gone, not orphaned
     done = client.get(f"{P}/jobs/{job['id']}").json()

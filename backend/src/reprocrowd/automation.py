@@ -76,6 +76,12 @@ _passes: dict[str, "_Pass"] = {}  # automation slot (its lock file, so every spe
 _stopping = False
 
 
+def running() -> bool:
+    """A pass in this process, including time between jobs."""
+    with _lock:
+        return bool(_passes)
+
+
 def start_accepting() -> None:
     global _stopping
     with _lock:

@@ -209,8 +209,24 @@ def _record_person(request: Request) -> None:
         package_provenance.record_person_change(pkg, "extraction", "rerun_by_person" if rerun else "changed_by_person")
 
 
+# A synchronous operation such as extraction can keep working after the client timed out.
+# Count through the last provenance write, including on errors.
+_writes = 0
+
+
 @app.middleware("http")
 async def _headers(request: Request, call_next):
+    global _writes
+    if request.method in SAFE:
+        return await _respond(request, call_next)
+    _writes += 1
+    try:
+        return await _respond(request, call_next)
+    finally:
+        _writes -= 1
+
+
+async def _respond(request: Request, call_next):
     rid = request.headers.get("x-request-id") or uuid.uuid4().hex
     request.state.request_id = rid
     response = await call_next(request)
@@ -381,6 +397,12 @@ async def front_end(reprocrowd_front_end: Annotated[str | None, Header(alias=wri
 
 
 api = APIRouter(prefix="/v1", dependencies=[Security(auth), Depends(front_end)], responses=errors("unauthorized", "request_invalid"))
+
+
+@api.get("/idle", tags=["service"], response_model=bool, summary="Whether the service has no writes, automated workflows or jobs in progress")
+def idle():
+    """A snapshot for the desktop app while it holds new requests before restarting its development backend."""
+    return not _writes and not automation.running() and not jobs.running()
 
 
 @api.get("/llm-profiles", tags=["service"], response_model=list[M.LlmProfileView], summary="Configured LLM profiles")

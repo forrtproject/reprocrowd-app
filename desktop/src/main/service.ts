@@ -4,7 +4,7 @@
 //   backend_unreachable    it was running, but stopped answering (crashed, or being restarted)
 //   backend_timeout        it accepted the request but didn't answer in time
 import { app } from "electron";
-import { ensure, StartError } from "./backend";
+import { duringRequest, ensure, StartError } from "./backend";
 
 export interface Problem {
   type?: string;
@@ -45,7 +45,11 @@ const fail = (code: string, message: string, extra: Record<string, unknown> = {}
   throw new ServiceError(message, { status: 0, code, ...extra });
 };
 
-export async function request(method: string, path: string, opts: RequestOptions = {}): Promise<Reply> {
+export function request(method: string, path: string, opts: RequestOptions = {}): Promise<Reply> {
+  return duringRequest(() => send(method, path, opts));
+}
+
+async function send(method: string, path: string, opts: RequestOptions): Promise<Reply> {
   if (!path.startsWith("/v1/")) throw new Error(`not a backend path: ${path}`);
   let base: string, token: string;
   try {

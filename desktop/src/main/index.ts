@@ -107,6 +107,7 @@ function serveUi() {
     const u = new URL(req.url);
     if (u.host !== "ui") return new Response("not found", { status: 404 });
     const rel = decodeURIComponent(u.pathname).replace(/^\/+/, "") || "index.html";
+    if (rel === "index.html") backend.checkForChanges();
     const file = path.resolve(root, rel);
     if (!file.startsWith(root + path.sep)) return new Response("forbidden", { status: 403 });
     return net.fetch(pathToFileURL(file).toString());

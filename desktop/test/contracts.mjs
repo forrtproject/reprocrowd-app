@@ -767,7 +767,7 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
 }
 { // Quitting waits for every process: a backend a restart is already stopping, one still starting, and a Docling install.
   const { createRequire } = await import('node:module');
-  const { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } = await import('node:fs');
+  const { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } = await import('node:fs');
   const { join, delimiter } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { BACKEND_API } = await load('src/main/compat.ts');
@@ -810,8 +810,60 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
     await starting;
     rmSync(started);
     if (process.platform !== 'win32' && !(process.platform === 'darwin' && process.arch === 'x64')) { // uv is a shell script here
-      writeFileSync(join(dir, 'uv'), `#!/bin/sh\n[ "$1" = python ] && { echo /usr/bin/true; exit; }\necho $$ >> '${started}'\nexec sleep 60\n`, { mode: 0o755 });
+      // A reloaded renderer needs the new Python code even though its API version hasn't changed.
+      electron.app.getAppPath = () => join(dir, 'desktop');
+      rmSync(join(dir, 'settings.json'));
+      const project = join(dir, 'backend');
+      const api = join(project, 'src', 'reprocrowd', 'api');
+      mkdirSync(join(api, '__pycache__'), { recursive: true });
+      for (const file of ['pyproject.toml', 'uv.lock']) writeFileSync(join(project, file), '');
+      writeFileSync(join(api, 'app.py'), 'old');
+      const idle = join(dir, 'idle');
+      writeFileSync(idle, 'true');
+      writeFileSync(fake, `const fs = require('node:fs');
+        require('node:http').createServer((q, r) => {
+          if (q.url === '/v1/idle' && q.headers.authorization) return r.end(fs.readFileSync(${JSON.stringify(idle)}));
+          r.end(JSON.stringify({ api_version: ${BACKEND_API} }));
+        }).listen(Number(process.argv.at(-1)), '127.0.0.1', () => fs.appendFileSync(${JSON.stringify(started)}, process.pid + '\\n'));`);
+      writeFileSync(join(dir, 'uv'), `#!/bin/sh\nexec '${process.execPath}' '${fake}' "$@"\n`, { mode: 0o755 });
       process.env.PATH = `${dir}${delimiter}${PATH}`;
+      const dev = await fresh('src/main/backend.ts');
+      try {
+        const original = await dev.ensure();
+        const request = () => dev.duringRequest(dev.ensure);
+        assert.equal(dev.status().kind, 'development');
+        writeFileSync(join(api, '__pycache__', 'app.pyc'), 'cache');
+        writeFileSync(join(api, 'app.py'), 'old');
+        dev.checkForChanges();
+        assert.equal(await request(), original);
+        writeFileSync(join(api, 'app.py'), 'new');
+        await dev.duringRequest(async () => {
+          dev.checkForChanges();
+          assert.equal(await request(), original, 'an in-flight request keeps its backend');
+        });
+        for (const answer of ['false', 'invalid']) {
+          writeFileSync(idle, answer);
+          dev.checkForChanges();
+          assert.equal(await request(), original, 'only a definite idle answer allows a restart');
+        }
+        writeFileSync(idle, 'true');
+        await until(() => pids().length > 1, 'a deferred restart happens automatically');
+        const next = await request();
+        assert.notEqual(next, original);
+        rmSync(join(api, 'app.py'));
+        dev.checkForChanges();
+        dev.checkForChanges();
+        const [one, two] = await Promise.all([request(), request()]);
+        assert.notEqual(one, next);
+        assert.equal(one, two, 'two windows share the restart');
+        dev.checkForChanges();
+        assert.equal(await request(), one);
+        assert.equal(pids().length, 3);
+      } finally {
+        await dev.shutdown();
+      }
+      rmSync(started);
+      writeFileSync(join(dir, 'uv'), `#!/bin/sh\n[ "$1" = python ] && { echo /usr/bin/true; exit; }\necho $$ >> '${started}'\nexec sleep 60\n`, { mode: 0o755 });
       const docling = await fresh('src/main/docling.ts');
       const early = assert.rejects(docling.install(), /Cancelled/);
       docling.cancel(); // before the first step has a process

@@ -470,6 +470,7 @@ def test_cancel_after_llm_exit_does_not_save_extracted_targets(client, tmp_path,
     post(client, url, action="start")
     try:
         assert responded.wait(10)
+        assert not jobs.running() and client.get("/v1/idle").json() is False
         assert client.post(url + "/automation:cancel").json()["cancel_requested"]
     finally:
         release.set()
