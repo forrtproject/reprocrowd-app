@@ -63,11 +63,14 @@ try {
   await saveTasks();
   await win.click(".provider-bar button");
   assert.equal(await win.inputValue(provider("extraction", "effort")), "medium");
-  assert.equal(await win.inputValue(provider("coding", "provider")), "");
   assert.equal(await win.inputValue(provider("interpretation", "model")), "vendor/model");
-  const state = await win.evaluate(async () => (await window.reprocrowd.call("package", [new URLSearchParams(location.hash.slice(1)).get("pkg"), "loadState"])).ok);
-  assert.equal(state.providers.coding, undefined);
-  assert.equal(state.providers.interpretation.model, "vendor/model");
+  // Kept in the reproduction by the backend, not in the window's own state. The task left alone has the default.
+  const id = await win.evaluate(() => new URLSearchParams(location.hash.slice(1)).get("pkg"));
+  const settingsOf = async () => (await win.evaluate(async (id) => (await window.reprocrowd.call("aiSettings", [id])).ok, id)).tasks;
+  const saved = await settingsOf();
+  assert.deepEqual([saved.coding.choice.profile, saved.interpretation.choice.model, saved.extraction.choice.effort], ["codex", "vendor/model", "medium"]);
+  const state = await win.evaluate(async (id) => (await window.reprocrowd.call("package", [id, "loadState"])).ok, id);
+  assert.equal(state?.providers, undefined);
   assert.equal(settings(), global);
   // One preview through the real backend checks the operation-specific template and effort.
   await win.selectOption(provider("coding", "provider"), "claude-opus");
@@ -85,8 +88,8 @@ try {
   await win.click(".provider-options .reset");
   await saveTasks();
   await win.click(".provider-bar button");
-  assert.equal(await win.inputValue(provider("extraction", "provider")), "");
   assert.equal(await win.inputValue(provider("extraction", "effort")), "high");
+  assert.deepEqual(Object.values(await settingsOf()).map((t) => t.choice.profile), Array(4).fill("codex"));
   assert.equal(settings(), global);
   assert.deepEqual(errors, []);
   console.log("Default provider, scoped overrides, reopening and reset passed.");

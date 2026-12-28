@@ -9,7 +9,7 @@ import type { Outline, OutlineItem } from "./outline";
 import { mountProviders } from "./profiles";
 import { reportPreview } from "./repro/report";
 import { type ViewKind, Wizard } from "./repro/wizard";
-import type { Task } from "./state";
+import type { Task } from "../provider-types";
 import type { ArchiveInfo, PackageVersion } from "./types";
 import { esc, when } from "./util";
 
@@ -29,6 +29,8 @@ export interface CheckViewOptions {
   onHeader(): void;
   /** Go to the extraction that the paper's checks share. */
   openExtraction?(): void;
+  /** The AI settings were changed here; those of the paper's other packages are the same ones. */
+  onAiChanged?(): Promise<unknown>;
 }
 
 const RECORD = "A reproduction is a record: it is never rewritten to fit a newer format. Its files stay exactly as they are.";
@@ -40,6 +42,8 @@ export class CheckView {
   private readonly statusEl: HTMLElement;
   private readonly stagesEl: HTMLElement;
   private readonly wizard: Wizard;
+  /** Draws the AI provider line again. */
+  private drawProviders?: () => void;
   /** Waits for the backend to come back, to start again at this stage. */
   private waiting?: { stop: AbortController; at?: number | "last" };
 
@@ -56,6 +60,9 @@ export class CheckView {
       refreshSummary: async () => { await data.refreshSummary(); o.onHeader(); },
       refreshMetadata: async () => { await data.refreshMetadata(); o.onHeader(); },
       meta: () => data.meta,
+      ai: () => data.ai,
+      refreshAi: () => data.refreshAi(),
+      onAi: () => this.drawProviders?.(),
       jats: () => data.summary.jats ?? "",
       loadDoc: (name) => data.loadDoc(name),
       status: (msg, kind = "info") => this.status(msg, kind),
@@ -94,16 +101,9 @@ export class CheckView {
       this.status(problems.join(" "), problems.length ? "error" : "info");
       const tasks: Task[] = this.o.kind === "extraction" ? ["extraction"] :
         this.o.kind === "assessment" ? ["descriptive"] : ["extraction", "coding", "interpretation"];
-      mountProviders(this.root.querySelector<HTMLElement>(".nb-providers")!, tasks, data.state.providers, async (providers) => {
-        const next = { ...data.state.providers };
-        // Computational and Descriptive can be open at once and share local state.
-        for (const task of tasks) {
-          if (providers[task]) next[task] = providers[task];
-          else delete next[task];
-        }
-        await data.pkg.saveState({ ...data.state, providers: next });
-        data.state.providers = next;
-        await this.wizard.render();
+      this.drawProviders = mountProviders(this.root.querySelector<HTMLElement>(".nb-providers")!, tasks, () => data.ai, async (changes, go) => {
+        data.ai = await data.pkg.changeAiSettings(changes, go);
+        await (this.o.onAiChanged ?? (() => this.follow()))();
       });
       await this.wizard.start(this.o.kind, at === "last" ? data.state.step || undefined : at);
     } catch (e) {
@@ -114,6 +114,8 @@ export class CheckView {
   go(stage: number) { return this.wizard.go(stage); }
   /** Load everything shown again. */
   render() { return this.wizard.render(); }
+  /** Look for changes, such as of the AI settings, and draw only what shows them. */
+  follow() { return this.wizard.refreshStates(); }
   filesChanged(paths: string[] | null) { return this.wizard.filesChanged(paths); }
   /** A closed check keeps what was typed in it, and stops asking the backend for news. */
   pause(paused: boolean) {

@@ -95,7 +95,7 @@ export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; o
   const badge = extractionBadge(running ? { ...ext, status: "running" } : ext);
   const counts = extractionCounts(ext);
   // One highlighted button: the step that comes next.
-  const next = running ? "" : !ext.target_count ? "run" : "open";
+  const next = running ? "" : !ext.target_count || ext.status === "stale" ? "run" : "open";
   const wait = running
     ? `<p class="small muted" role="status"><span class="spinner" aria-hidden="true"></span> ${esc(ext.stage ? `Running (${ext.stage.replaceAll("_", " ")})…` : "Running paper extraction…")}</p>`
     : "";
@@ -131,6 +131,7 @@ function extractionStateOf(ext: ExtractionStatus | null | undefined, running: bo
   if (!ext) return "done";
   if (running || ext.status === "running") return "running";
   if (ext.status === "completed") return "done";
+  if (ext.status === "stale") return "stale";
   if (ext.status === "failed") return "bad";
   if (ext.status === "paused" || ext.status === "interrupted" || ext.status === "cancelled") return "need";
   return "todo";
@@ -224,9 +225,10 @@ export async function start(folder: string) {
       goHome();
     },
     onConfigChanged: (reconnect, source) => {
-      if (reconnect || (source === "llm" && views.size)) return void reload();
+      if (reconnect) return void reload();
       void syncSandboxRibbon(shell.ribbon);
       void shell.sidebar.refreshAccount();
+      if (source === "llm") return void aiChanged();
       views.get("computational")?.render();
     },
   });
@@ -364,6 +366,7 @@ export async function start(folder: string) {
         outline.go(sectionId("extraction"));
         void openPlace("extraction", 1);
       },
+      onAiChanged: aiChanged,
     });
     views.set(p, view);
     draw();
@@ -463,9 +466,15 @@ export async function start(folder: string) {
     following = false;
   }
 
+  /** The paper's AI settings, or the default they follow, changed. */
+  function aiChanged() {
+    return Promise.all([follow(), ...[...views.values()].map((view) => view.follow())]);
+  }
+
   /** Changed files, by the package they are in. */
   const filesChanged = (paths: string[] | null) => {
-    void follow();
+    if (paths?.includes("paper-ai.json")) void aiChanged();
+    else void follow();
     const inExtraction = !!paths?.some((x) => x.startsWith("extraction/"));
     // Not its jobs and records, which change all the time while it runs.
     const extracted = !!paths?.some((x) => /^extraction\/(?!jobs(\/|$)|llm-calls(\/|$)|\.reprocrowd(\/|$)|datapackage\.json$)/.test(x));
@@ -536,10 +545,8 @@ export async function start(folder: string) {
       extRunning = true;
       await refresh("Running paper extraction…").catch(() => {});
       try {
-        const choice = await host.extractionProvider(ext.package_id);
-        const res = await host.runPaperExtraction(folder, choice ? {
-          llm_profile: choice.profile, llm_model: choice.model,
-        } : {}, go);
+        await host.aiSettings(ext.package_id); // takes over what an earlier version kept on this computer
+        const res = await host.runPaperExtraction(folder, {}, go);
         extRunning = false;
         await refresh(res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${plural(res.result.targets.length, "target")}).`);
       } catch (e) {

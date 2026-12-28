@@ -127,6 +127,30 @@ try {
   await win.click("dialog button[value=ok]");
   await win.waitForSelector("#rp-desc-show");
   await shot("assessment");
+  // The first run fixed the AI settings. Another choice asks first, in a pop-up, and then puts the check out of date until it is undone.
+  const providers = "[data-check=descriptive] .provider-options";
+  const choose = async (profile) => {
+    await win.click("[data-check=descriptive] .provider-bar button");
+    await win.selectOption(`${providers} [name=provider]`, "custom/" + profile);
+    await win.click(`${providers} .primary`);
+  };
+  const icon = (state) => win.waitForSelector(`#route [data-stage-id="section-check-descriptive"] .ic.${state}`);
+  await choose("slow");
+  await win.locator("dialog.dlg-invalidates:modal").getByText("This invalidates the Descriptive check").waitFor();
+  await shot("ai-settings-in-use");
+  await win.click(".dlg-invalidates button[value=cancel]");
+  await icon("done");
+  await win.click(`${providers} .primary`);
+  await win.click(".dlg-invalidates button[value=ok]");
+  await win.waitForSelector(providers, { state: "hidden" });
+  await status("descriptive", "stale");
+  await win.locator("[data-check=descriptive] .check-row").getByText("The AI settings for the descriptive check changed since this was made").waitFor();
+  await icon("stale");
+  await shot("ai-settings-changed");
+  await choose("offline"); // back again, so nothing to ask
+  await win.waitForSelector(providers, { state: "hidden" });
+  await status("descriptive", "completed");
+  await icon("done");
   await win.locator(".original-note details summary").first().click();
   await win.locator(".original-note blockquote").first().scrollIntoViewIfNeeded();
   await shot("citations");
@@ -336,10 +360,20 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   const card = win.locator(".pk").filter({ hasText: "Independent analysis" });
   await card.getByText("Running", { exact: true }).waitFor({ timeout: 10000 });
   await shot("extraction-running");
-  // An extraction isn't a job, but saving a provider restarts the backend and would end it all the same.
-  assert.deepEqual((await win.evaluate(() => window.reprocrowd.call("runningWork", []))).ok, ["extraction"]);
-  const refused = await win.evaluate(() => window.reprocrowd.call("saveProviders", [{ preset: "codex" }]));
-  assert.match(JSON.stringify(refused), /Wait for running work to finish first \(extraction\)/);
+  // A new default is taken without a restart, so the extraction goes on, with the settings it started with.
+  const call = (method, ...args) => win.evaluate(async ([method, args]) => {
+    const reply = await window.reprocrowd.call(method, args);
+    if (reply.err) throw new Error(reply.err);
+    return reply.ok;
+  }, [method, args]);
+  const { pid } = await call("backendStatus");
+  assert.deepEqual(await call("runningWork"), ["extraction"]);
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); }); // the codex command is new to this configuration
+  await call("saveProviders", { preset: "codex" });
+  assert.equal((await call("service", "/v1/llm-profiles")).find((p) => p.default).name, "codex");
+  assert.deepEqual([(await call("backendStatus")).pid, await call("runningWork")], [pid, ["extraction"]]);
+  const running = (await call("paper", second)).extraction.package_id;
+  assert.equal((await call("aiSettings", running)).tasks.extraction.choice.profile, "slow");
   const cancelled = await win.evaluate((folder) => window.reprocrowd.call("cancelPaperExtraction", [folder]), second);
   assert.ok(cancelled.ok.cancelled);
   await card.getByText("Incomplete", { exact: true }).waitFor({ timeout: 10000 });

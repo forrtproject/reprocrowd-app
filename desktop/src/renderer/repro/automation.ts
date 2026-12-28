@@ -223,12 +223,9 @@ export class AutomationPanel implements Step {
     if (step !== undefined) await this.w.go(step);
   }
 
+  /** It names no profiles: the backend uses the reproduction's AI settings. */
   private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
-    const st = this.w.app.state;
     const problem = this.state?.problem?.code;
-    const llm = st.providers?.extraction;
-    const agent = st.providers?.coding;
-    const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     const extractionOnly = !!this.w.extractionOnly;
     return {
@@ -245,12 +242,6 @@ export class AutomationPanel implements Step {
       } : {}), allow_execution: extractionOnly ? false : allow,
       ...(action === "start" && !this.w.originalCode && !extractionOnly ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
-      ...(replaceProfiles || problem === "llm_output_invalid" ? {
-        llm_profile: llm?.profile || null, llm_model: llm?.model || null,
-      } : {}),
-      ...(replaceProfiles && !extractionOnly ? {
-        agent_profile: agent?.profile || null, agent_model: agent?.model || null,
-      } : {}),
     };
   }
 

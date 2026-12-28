@@ -1,6 +1,4 @@
 // What the window remembers about a package between sessions (in the app's data folder, not in the package).
-import { taskProviders, type TaskProviders } from "../provider-types";
-export type { Task, TaskProviders } from "../provider-types";
 import type { CompareSettings } from "./types";
 
 export interface Scope { sections: string[]; items: string[] }
@@ -24,7 +22,6 @@ export interface UiState {
   readerText: PerKind<"full" | "focused">;
   /** Last scope per "<kind>:<extraction>" chosen in the LLM dialogs. */
   scopes: Record<string, Scope>;
-  providers: TaskProviders;
   allowExec: boolean;
   agentInstructions: string;
   template: string;
@@ -53,7 +50,6 @@ export function loadUiState(raw: any): UiState {
     curationView: perKind(s.curationView, (v) => (v === "table" || (now && v === "reader") ? v : "list")),
     readerText: perKind(s.readerText, (v) => (now && v === "full" ? "full" : "focused")),
     scopes: s.scopes && typeof s.scopes === "object" ? s.scopes : {},
-    providers: taskProviders(s),
     allowExec: s.allowExec !== false,
     agentInstructions: String(s.agentInstructions ?? ""),
     template: String(s.template ?? ""),

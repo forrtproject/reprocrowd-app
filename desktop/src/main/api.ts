@@ -12,7 +12,7 @@ import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
 import { changedCommands, confirmCommands, confirmToolSettings, preconfirmCommands } from "./confirm";
-import { taskProviders, type ProviderChange } from "../provider-types";
+import { savedProviders, type ProviderChange, type Task } from "../provider-types";
 import { runtimeProviders } from "./providers";
 import { DEFAULT_USER_CONFIG } from "./defaults";
 import { detectLlmModels, LlmModel } from "./models";
@@ -21,7 +21,7 @@ import { get, post, request, ResponseType, ServiceError } from "./service";
 import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
 import { notAsRecorded, watchFolder } from "./watch";
-import type { Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
+import type { AiSettings, Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
 const GLOBAL_GETS = new Set(["/v1/health", "/v1/templates", "/v1/recipes", "/v1/llm-profiles", "/v1/agent-profiles", "/v1/zenodo", "/v1/run-isolation", "/v1/descriptive-budgets"]);
@@ -846,11 +846,9 @@ export function makeApi(wc: WebContents) {
       return post("/v1/zenodo:verify-token", { zenodo_token: t, sandbox }, 20_000);
     },
     providerCatalog: async () => runtimeProviders(backend.readUserConfig()).catalog,
-    saveProviders: (change: ProviderChange) => backend.saveProviders(change, async (previous, next) => {
-      const work = await runningWork();
-      if (work.length) throw new Error(`Saving restarts the backend. Wait for running work to finish first (${work.join(", ")}).`);
-      await confirmCommands(win(), changedCommands(previous, next));
-    }),
+    /** Work that is running goes on: it keeps the profile it started with, and the backend isn't restarted. */
+    saveProviders: (change: ProviderChange) => backend.saveProviders(change, (previous, next) => confirmCommands(win(), changedCommands(previous, next)),
+      () => post("/v1/profiles:reload")),
     saveSandboxEnforcement: async (enforce: boolean) => {
       const isolation = await get<RunIsolationStatus>("/v1/run-isolation");
       if (!isolation.active_on_platform) throw new Error(`OS sandbox enforcement is inactive on ${isolation.platform}.`);
@@ -901,9 +899,21 @@ export function makeApi(wc: WebContents) {
       if (!GLOBAL_GETS.has(p)) throw new Error(`not allowed: ${p}`);
       return get<T>(p, query);
     },
-    extractionProvider: async (id: string) => {
+    /** The AI settings of a reproduction. Choices that an earlier version kept on this computer become its settings, unless it already ran. */
+    aiSettings: async (id: string) => {
+      const url = `/v1/packages/${enc(id)}/ai-settings`;
+      const settings = await get<AiSettings>(url);
       const file = stateFile(id);
-      if (fs.existsSync(file)) return taskProviders(JSON.parse(fs.readFileSync(file, "utf8"))).extraction;
+      const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+      const old = ["providers", "llmProfile", "llmModel", "agentProfile", "agentModel"];
+      if (!state || !old.some((k) => k in state)) return settings;
+      const tasks = Object.fromEntries(Object.entries(savedProviders(state)).filter(([t, choice]) => choice && settings.tasks[t as Task]?.source === "default"));
+      old.forEach((k) => delete state[k]);
+      fs.writeFileSync(file, JSON.stringify(state, null, 2)); // first: a choice that no longer works is reported once
+      if (!Object.keys(tasks).length) return settings;
+      return (await request("PATCH", url, { json: { tasks } }).catch((e: Error) => {
+        throw new Error(`The AI provider chosen for this reproduction can't be used any more, so it follows the app default now. ${e.message}`);
+      })).data as AiSettings;
     },
     /** Loads whenever the report step opens, so it must not use the keychain either; depositing reads the token. */
     zenodoAccount: async () => {

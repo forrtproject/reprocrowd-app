@@ -108,7 +108,7 @@ export class CurationStep implements Step {
     this.inputs = inputs;
     this.targets = targets;
     this.doc = await this.w.app.loadDoc(this.w.app.jats()).catch(() => undefined);
-    if (!this.profiles.length) this.profiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
+    this.profiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
   }
 
   /** The raw file (runs, entries, edit overlays) and the canonical effective items, disabled ones included. */
@@ -514,8 +514,7 @@ export class CurationStep implements Step {
       return body.querySelector<HTMLElement>(`[data-ss=only][data-label="${b.dataset.label}"]`)?.focus();
     }
     if (act === "find") {
-      const st = this.state;
-      const { selected: profile, request, text } = taskProvider(this.profiles, st.providers, "extraction");
+      const { selected: profile, request, text } = taskProvider(this.profiles, this.w.app.ai(), "extraction");
       if (!profile) return showError("Finding open decisions", new Error("Choose an available provider in Advanced."));
       if (!await confirmDialog("Find open decisions", `<p>One call to <b>${esc(text)}</b>. It sends the paper without its results, the steps, the targets without their values, and an outline of the data: column names, types and the values of columns with few distinct ones, but no rows. This can take several minutes.</p>
         <p class="hint">Replaces what the last search found. What you settled, added or removed stays.</p>`, "Search")) return;
@@ -608,8 +607,7 @@ export class CurationStep implements Step {
       return this.w.busy("same-decision", label, () => this.w.pkg.post("/same-results/decisions", body, go));
     };
     if (b.dataset.sr === "find") {
-      const st = this.state;
-      const { selected: profile, request, text } = taskProvider(this.profiles, st.providers, "extraction");
+      const { selected: profile, request, text } = taskProvider(this.profiles, this.w.app.ai(), "extraction");
       if (!profile) return showError("Finding same results", new Error("Choose an available provider in Advanced."));
       if (!await confirmDialog("Find same results", `<p>One call to <b>${esc(text)}</b>. It sends the sentences and tables that the targets come from, with the targets' values hidden.</p>
         <p class="hint">Replaces what the last search found. What you linked or separated stays.</p>`, "Search")) return;
@@ -633,8 +631,7 @@ export class CurationStep implements Step {
   private async claimAction(act: string, id?: string) {
     const path = `/main-claims/items/${encodeURIComponent(id ?? "")}`;
     if (act === "find") {
-      const st = this.state;
-      const { selected: profile, request, text } = taskProvider(this.profiles, st.providers, "extraction");
+      const { selected: profile, request, text } = taskProvider(this.profiles, this.w.app.ai(), "extraction");
       if (!profile) return showError("Finding main claims", new Error("Choose an available provider in Advanced."));
       if (!await confirmDialog("Find main claims", `<p>One call to <b>${esc(text)}</b>. It sends the paper's text and tables and the targets.</p>
         <p class="hint">Replaces what the last search found. What you added, corrected or removed stays.</p>`, "Search")) return;
@@ -1194,7 +1191,7 @@ export class CurationStep implements Step {
     });
     const isT = this.kind === "targets";
     const st = this.state;
-    const provider = taskProvider(this.profiles, st.providers, "extraction");
+    const provider = taskProvider(this.profiles, this.w.app.ai(), "extraction");
     const dlg = panel("dlg-wide", `<form method="dialog"><h3>Generate ${NOUN[this.kind]}s with an LLM</h3>
       <div class="grid2"><section class="picker"></section>
       <section>

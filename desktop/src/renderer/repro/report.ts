@@ -522,8 +522,7 @@ export class ReportStep implements Step {
     /** Configured default budgets: show per-run paper and code budget fields. */
     budgets?: DescriptiveBudgets;
   }) {
-    const st = this.w.app.state;
-    const provider = taskProvider(this.llmProfiles, st.providers, opts.kind);
+    const provider = taskProvider(this.llmProfiles, this.w.app.ai(), opts.kind);
     const dlg = panel("dlg-wide", `<form method="dialog">
       <h3>${esc(opts.title)}</h3>
       <p class="hint">${opts.description}</p>

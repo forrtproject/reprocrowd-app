@@ -14,7 +14,7 @@ import { confirmExtractionChange } from "../shared-extraction";
 import { keepPlace, type Outline, type OutlineItem } from "../outline";
 import type { SidebarStage } from "../sidebar";
 import type { UiState } from "../state";
-import type { AutomationState, Document, Go, Job, PackageProvenance, PackageSummary, SharedExtraction } from "../types";
+import type { AiSettings, AutomationState, Document, Go, Job, PackageProvenance, PackageSummary, SharedExtraction } from "../types";
 import { esc, isBackendFailure, showError } from "../util";
 import { AutomationPanel } from "./automation";
 import { CodegenStep } from "./codegen";
@@ -25,7 +25,7 @@ import { ReportStep } from "./report";
 import { RunStep } from "./run";
 import { OriginalCodeStep, ScriptStep } from "./script";
 import { bindUsage } from "./usage";
-import { automationStep, STATE_ICON, STATE_LABEL, StepState, stepStates, withExtraction } from "./step-states";
+import { automationStep, STATE_ICON, STATE_LABEL, StepState, stepStates, withAiSettings, withExtraction } from "./step-states";
 
 /** Which stages are unfolded: everything up to the last one with something in it, and the next one to do. The authors'
  * code track doesn't use the analysis plan, so that stays folded there. What the person folded or unfolded wins. */
@@ -103,6 +103,9 @@ export interface AppContext {
   refreshSummary(): Promise<void>;
   refreshMetadata(): Promise<void>;
   meta(): any;
+  /** The AI settings of the reproduction, as last read; `refreshAi` reads them again. null: they can't be read. */
+  ai(): AiSettings | null;
+  refreshAi(): Promise<AiSettings | null>;
   /** The extraction of the paper's JATS XML: the text everything is extracted from and points into. */
   jats(): string;
   loadDoc(name: string): Promise<Document>;
@@ -119,6 +122,8 @@ export interface AppContext {
   /** The stages for the page's outline, whenever they change. */
   onStages(stages: OutlineItem[]): void;
   onProvenance?(prov: PackageProvenance | null): void;
+  /** The AI settings are others than before. */
+  onAi?(): void;
   /** Go to the extraction that the paper's checks share. */
   openExtraction?(): void;
 }
@@ -351,6 +356,8 @@ export class Wizard {
   /** Stages the person folded or unfolded themselves. */
   private readonly chosen = new Map<number, boolean>();
   private followingFiles = false;
+  /** The AI settings that are shown. */
+  private seenAi?: string;
   private pendingFrom = Infinity;
   private refreshing?: Promise<void>;
   private again = false;
@@ -654,7 +661,7 @@ export class Wizard {
     clearTimeout(this.statesTimer);
     let running = false;
     try {
-      const [manifest, jobs, targetList, actionList, auto, prov, shared] = await Promise.all([
+      const [manifest, jobs, targetList, actionList, auto, prov, shared, ai] = await Promise.all([
         this.app.pkg.get<{ resources?: ManifestResource[] }>("/manifest"),
         this.app.pkg.get<Job[]>("/jobs"),
         this.app.pkg.get<unknown[]>("/targets").catch(() => undefined),
@@ -662,10 +669,17 @@ export class Wizard {
         this.app.pkg.get<AutomationState | null>("/automation").catch(() => null),
         this.app.pkg.get<PackageProvenance>("/provenance").catch(() => null),
         this.extractionOnly || this.assessmentOnly ? undefined : this.app.pkg.sharedExtraction().catch(() => undefined),
+        this.app.refreshAi(),
       ]);
       const saves = await this.app.pkg.saves(); // after the rest, so that a save in between counts
       running = auto?.status === "running" || jobs.some((j) => j.status === "running");
       if (prov !== null || this.provenance !== null) this.setProvenance(prov);
+      const shownAi = JSON.stringify(ai && Object.values(ai.tasks).map((t) => [t.choice, t.source, t.outdated]));
+      if (this.seenAi !== undefined && this.seenAi !== shownAi) {
+        this.app.onAi?.();
+        this.pendingFrom = 0; // the stages name the provider
+      }
+      this.seenAi = shownAi;
       const targets = targetList?.length;
       const actions = actionList?.length;
       const resources = (manifest.resources ?? []).map((r) => ({ path: r.path, kind: r.reprocrowd?.kind ?? "" }));
@@ -699,6 +713,9 @@ export class Wizard {
         : this.assessmentOnly
           ? [resources.some((r) => r.path === "report.html") ? "done" : "todo"]
           : withExtraction(stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions }), shared);
+      if (!this.assessmentOnly) {
+        this.states = withAiSettings(this.states, ai, this.extractionOnly ? "extraction" : this.originalCode ? "computational" : "recreation", !shared?.extraction);
+      }
       if (!this.assessmentOnly && !this.extractionOnly) {
         const step = auto?.status === "running" ? automationStep(auto.stage, this.originalCode) : undefined;
         if (step !== undefined) this.states[step] = "running";

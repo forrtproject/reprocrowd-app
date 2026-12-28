@@ -114,7 +114,9 @@ globalThis.window = { reprocrowd: {} };
   // invalidate the script preview, even if a run starts and stops in the meantime.
   const { Wizard } = await load('src/renderer/repro/wizard.ts');
   const { forPackage } = await load('src/renderer/api.ts');
-  const wizard = new Wizard({ pkg: forPackage('p1'), stagesContainer: { addEventListener() {} }, autoContainer: {}, onStages() {}, summary: () => ({ track: 'recreation' }) });
+  let ai = { tasks: { extraction: { choice: null, source: 'default', outdated: [] }, coding: { choice: null, source: 'default', outdated: [] } } }, bars = 0;
+  const wizard = new Wizard({ pkg: forPackage('p1'), stagesContainer: { addEventListener() {} }, autoContainer: {}, onStages() {}, summary: () => ({ track: 'recreation' }),
+    refreshAi: async () => ai, onAi: () => bars++ });
   const drawn = [];
   const stage = index => ({
     index, open: true, loaded: true, running: new Set(), saves: 0,
@@ -136,6 +138,12 @@ globalThis.window = { reprocrowd: {} };
   window.setTimeout = setTimeout;
   await wizard.refreshStates();
   assert.deepEqual(drawn, []);
+  // Other AI settings redraw the provider line and what names the provider, once.
+  ai = { tasks: { ...ai.tasks, coding: { choice: { profile: 'other', model: 'm', effort: 'high' }, source: 'fixed', outdated: [] } } };
+  await wizard.refreshStates();
+  await wizard.refreshStates();
+  assert.deepEqual(drawn.splice(0).sort(), [-1, 0, 1, 2, 3, 4, 5, 6].sort());
+  assert.equal(bars, 1);
   // A stage that was loading while the window saved something can't tell whether it shows it.
   saves = 1;
   stages[1].seen = undefined;
@@ -859,8 +867,8 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
 { // One default, both commands. Custom commands and unrelated configuration survive.
   const { runtimeProviders, providerChange } = await load('src/main/providers.ts');
   const { commonDefault } = await load('src/renderer/llm-status.ts');
-  const { taskProvider, taskChoice } = await load('src/renderer/profiles.ts');
-  const { taskProviders } = await load('src/provider-types.ts');
+  const { aiChangeHtml, madeWith, taskProvider, taskChoice } = await load('src/renderer/profiles.ts');
+  const { savedProviders } = await load('src/provider-types.ts');
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
   const recommended = JSON.parse((await import('node:fs')).readFileSync('../backend/src/reprocrowd/vetted-models.json')).recommendations.at(-1);
   const old = DEFAULT_USER_CONFIG.replace('argv = ["codex"', 'argv = ["my-wrapper"');
@@ -901,17 +909,24 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   assert.equal(extra.llm[choices.extraction.profile].effort, 'medium');
   assert.equal(extra.llm[choices.extraction.profile].output, 'claude-json');
   assert.deepEqual(extra.agent[choices.coding.profile].no_exec_argv, shippedProfile('agent', 'codex').no_exec_argv);
-  assert.equal(taskProvider([], choices, 'interpretation').request.model, 'codex/model');
-  assert.equal(taskProvider(defaults, choices, 'descriptive').selected.name, defaults[0].name);
-  assert.equal(taskProvider(defaults, choices, 'extraction').selected, undefined); // missing never silently falls back
-  const panel = new AutomationPanel({ originalCode: false, app: { state: { providers: choices }, jats: () => null } });
-  const start = panel.request('start', false);
-  assert.deepEqual([start.llm_profile, start.llm_model, start.agent_profile, start.agent_model],
-    [choices.extraction.profile, 'some-model', choices.coding.profile, 'code-model']);
-  assert.equal(panel.request('resume', false).agent_profile, undefined);
-  assert.deepEqual(taskProviders({ llmProfile: 'old', llmModel: 'claude/opus' }).interpretation, { profile: 'old', model: 'opus' });
-  assert.deepEqual(taskProviders({ providers: {}, llmProfile: 'old' }), {});
-  assert.equal(taskProvider(defaults, {}, 'extraction').selected, defaults[0]);
+  // One set of settings per reproduction, from the backend. Only what was made with the present ones is put out of date.
+  const task = (choice, used_by = [], outdated = []) => ({ choice: choice ?? null, source: choice ? 'fixed' : 'default', problem: null, used_by, outdated });
+  const ai = { started: true, outdated: ['interpretation'], tasks: {
+    extraction: task(choices.extraction, ['extraction', 'recreation']), coding: task(choices.coding, ['computational', 'recreation']),
+    interpretation: task(choices.interpretation, [], ['interpretation']), descriptive: task(undefined) } };
+  assert.equal(taskProvider([], ai, 'interpretation').request.model, 'codex/model');
+  assert.equal(taskProvider(defaults, ai, 'descriptive').selected.name, defaults[0].name);
+  assert.equal(taskProvider(defaults, ai, 'extraction').selected, undefined); // missing never silently falls back
+  assert.equal(taskProvider(defaults, null, 'extraction').selected, defaults[0]);
+  assert.deepEqual(madeWith(ai, { extraction: null, coding: choices.coding }), ['extraction', 'recreation', 'computational']);
+  assert.deepEqual(madeWith(ai, { interpretation: null, descriptive: null }), []);
+  assert.match(aiChangeHtml(['extraction', 'recreation', 'computational']), /This invalidates the extraction and the Recreation and Computational checks</);
+  assert.match(aiChangeHtml(['descriptive']), /This invalidates the Descriptive check<[^]*It was made [^]*it no longer counts/);
+  assert.match(aiChangeHtml(['extraction', 'computational', 'interpretation']), /the extraction, the Computational check and the interpretation</);
+  const panel = new AutomationPanel({ originalCode: false, app: { state: {}, jats: () => null } });
+  for (const action of ['start', 'resume']) assert(!Object.keys(panel.request(action, false)).some((k) => /profile|model/.test(k))); // the backend takes the settings
+  assert.deepEqual(savedProviders({ llmProfile: 'old', llmModel: 'claude/opus' }).interpretation, { profile: 'old', model: 'opus' });
+  assert.deepEqual(savedProviders({ providers: {}, llmProfile: 'old' }), {});
 }
 { // The start page, the report step and the update check never use the keychain: macOS may ask for a password there, and an unanswered prompt keeps the app from quitting.
   const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
@@ -1809,12 +1824,19 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(toSidebarStageState('failed'), 'bad');
   assert.equal(toSidebarStageState('stopped'), 'need');
   assert.equal(toSidebarStageState('outdated'), 'stale');
-  const { withExtraction } = await load('src/renderer/repro/step-states.ts');
+  const { withAiSettings, withExtraction } = await load('src/renderer/repro/step-states.ts');
   const ran = ['done', 'done', 'done', 'done', 'stopped', 'done', 'todo'];
   assert.deepEqual(withExtraction(ran, { use: 'outdated', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
   assert.deepEqual(withExtraction(ran, { use: 'current', rerun: true }), ['done', 'done', 'done', 'done', 'stopped', 'outdated', 'todo']);
   assert.deepEqual(withExtraction(ran, { use: 'current', rerun: false }), ran);
   assert.deepEqual(withExtraction(ran), ran);
+  const madeOtherwise = (extraction, coding) => ({ tasks: { extraction: { outdated: extraction }, coding: { outdated: coding } } });
+  assert.deepEqual(withAiSettings(ran, madeOtherwise(['recreation'], []), 'recreation'), ['done', 'done', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withAiSettings(ran, madeOtherwise(['recreation'], []), 'recreation', true)[1], 'outdated'); // its own targets
+  assert.deepEqual(withAiSettings(ran, madeOtherwise([], ['computational']), 'computational'), ['done', 'done', 'done', 'outdated', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withAiSettings(ran, madeOtherwise([], ['computational']), 'recreation'), ran); // another check's
+  assert.deepEqual(withAiSettings(['done', 'done'], madeOtherwise(['extraction'], []), 'extraction'), ['done', 'outdated']);
+  assert.deepEqual(withAiSettings(ran, null, 'recreation'), ran);
   assert.equal(toSidebarStageState('todo'), 'todo');
 
   const baseFacts = { originalCode: false, extractionOnly: false, inputCount: 3, targets: 12, actions: 4, hasReport: true, hasScript: true, runStatus: 'succeeded', codegenStatus: 'succeeded' };

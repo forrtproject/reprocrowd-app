@@ -1,9 +1,10 @@
 // A package a page works with: what it holds, and what this computer remembers about it. Two checks of a paper can show
 // the same package (Computational and Descriptive), so they share one of these.
-import { forPackage, host, type Info, type Pkg } from "./api";
+import { forPackage, host, isBackendDown, type Info, type Pkg } from "./api";
+import { reportProblem } from "./errors";
 import { withProgress } from "./progress";
 import { loadUiState, type UiState } from "./state";
-import type { Document, PackageProvenance, PackageSummary, Resource } from "./types";
+import type { AiSettings, Document, PackageProvenance, PackageSummary, Resource } from "./types";
 
 export type Summary = PackageSummary & { jats?: string; example?: boolean; metadata_error?: string; text_notes?: string[] };
 
@@ -18,6 +19,8 @@ export class OpenPackage {
   meta: any = null;
   provenance: PackageProvenance | null = null;
   state: UiState = loadUiState(null);
+  /** The AI settings it shares with the other packages of its paper. */
+  ai: AiSettings | null = null;
   private ready = false;
   private opening?: Promise<void>;
   private saveTimer?: number;
@@ -53,6 +56,11 @@ export class OpenPackage {
   private async load(progress: HTMLElement) {
     await host.openPackage(this.id);
     this.info = await this.pkg.info();
+    // Before this window saves its state: it takes over choices that an earlier version kept there.
+    this.ai = await host.aiSettings(this.id).catch((e) => {
+      if (!isBackendDown(e)) reportProblem("Reading the AI settings", e);
+      return null;
+    });
     this.state = loadUiState(await this.pkg.loadState().catch(() => null));
     this.summary = await withProgress(progress, this.pkg.connect());
     this.ready = true;
@@ -82,6 +90,10 @@ export class OpenPackage {
     const doc = await this.pkg.get<Document>(`/extractions/${encodeURIComponent(name)}`);
     this.docs.set(name, { hash: res.hash, doc });
     return doc;
+  }
+
+  async refreshAi() {
+    return (this.ai = await host.aiSettings(this.id).catch(() => this.ai));
   }
 
   async refreshSummary() {

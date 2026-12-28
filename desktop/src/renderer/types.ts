@@ -1,5 +1,6 @@
 // Shapes of the ReproCrowd backend's JSON (see backend/schemas and the live /openapi.json).
 
+import type { Task } from "../provider-types";
 export interface Box { page: number; x0: number; y0: number; x1: number; y1: number; origin: "top" | "bottom" }
 export interface Sentence { id: string; text: string; boxes?: Box[] | null }
 export interface Paragraph { id: string; sentences: Sentence[]; boxes?: Box[] | null }
@@ -1066,7 +1067,7 @@ export interface AutomationRequest extends AutomationOptions {
 export interface ExtractionStatus {
   package_id: string;
   path: string;
-  status: "not_started" | "running" | "completed" | "failed" | "paused" | "cancelled" | "interrupted";
+  status: "not_started" | "running" | "completed" | "stale" | "failed" | "paused" | "cancelled" | "interrupted";
   stage?: string | null;
   detail: string;
   target_count: number;
@@ -1087,6 +1088,23 @@ export interface ExtractionSnapshotRef {
 /** What goes along with a change that was allowed, as its query. `breaking`: it puts the checks that use the extraction out of date,
  * and the person agreed to that. */
 export type Go = { breaking?: true };
+/** What was made with a task's AI settings. */
+export type AiSection = "extraction" | "computational" | "recreation" | "descriptive" | "interpretation";
+/** One set of AI settings for a paper and all its checks. They follow the app default until something runs. */
+export interface AiSettings {
+  started: boolean;
+  tasks: Record<Task, {
+    choice: { profile: string; model: string; effort: string } | null;
+    /** default: follows the app default; chosen: picked before the first run; fixed: since the first run. */
+    source: "default" | "chosen" | "fixed";
+    problem: string | null;
+    /** Made with this choice, so another one puts it out of date. */
+    used_by: AiSection[];
+    /** Made with another choice. */
+    outdated: AiSection[];
+  }>;
+  outdated: AiSection[];
+}
 /** How a check stands to the extraction that all checks of its paper share. */
 export interface SharedExtraction {
   /** The extraction's package; null when this package keeps its own targets. */

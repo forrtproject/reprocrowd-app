@@ -26,7 +26,7 @@ export class CodegenStep implements Step {
   constructor(private w: StageHost) {}
 
   async load() {
-    if (!this.profiles.length) this.profiles = await host.service<AgentProfile[]>("/v1/agent-profiles").catch(() => []);
+    this.profiles = await host.service<AgentProfile[]>("/v1/agent-profiles").catch(() => []);
     this.models = await host.llmModels().catch(() => undefined);
     await Promise.all([this.job.load(), this.loadFiles(), this.loadAttempts()]);
   }
@@ -58,7 +58,7 @@ export class CodegenStep implements Step {
     const j = this.job.job;
     const running = this.job.running;
     const ready = !!s?.template;
-    const provider = taskProvider(this.profiles, st.providers, "coding");
+    const provider = taskProvider(this.profiles, this.w.app.ai(), "coding");
     const profile = provider.selected;
     const unsupported = profile?.exec_restriction === "unsupported";
     const res = j?.result?.type === "codegen" ? j.result : undefined;
@@ -127,7 +127,7 @@ export class CodegenStep implements Step {
       showPrompt("Prompt for the coding agent", () =>
         this.w.pkg.post<PromptPreview>("/jobs:preview", {
           type: "codegen",
-          ...provider.request,
+          ...taskProvider(this.profiles, this.w.app.ai(), "coding").request, // as it is now, not as drawn
           allow_exec: st.allowExec,
           instructions: body.querySelector<HTMLTextAreaElement>("#rp-instr")!.value.trim(),
           blind: this.blind,
@@ -187,7 +187,7 @@ export class CodegenStep implements Step {
 
   private async confirmAndStart() {
     const st = this.w.app.state;
-    const provider = taskProvider(this.profiles, st.providers, "coding");
+    const provider = taskProvider(this.profiles, this.w.app.ai(), "coding");
     st.agentInstructions = this.w.body.querySelector<HTMLTextAreaElement>("#rp-instr")?.value.trim() ?? "";
     if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualCodegen))) return;
     // One snapshot for the preview, the confirmation and the start, so a toggle meanwhile can't change what runs.

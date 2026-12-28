@@ -71,9 +71,10 @@ export async function start(id: string) {
       goHome();
     },
     onConfigChanged: (reconnect, source) => {
-      if (reconnect || source === "llm") return void reload();
+      if (reconnect) return void reload();
       void syncSandboxRibbon(shell.ribbon);
       void shell.sidebar.refreshAccount();
+      if (source === "llm") return void view.follow();
       if (data.summary?.track === "original_code" && data.writable) void view.render();
     },
   });
