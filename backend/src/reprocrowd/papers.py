@@ -476,7 +476,7 @@ def _refresh_other_track(target: Package) -> None:
     fresh = snapshot(target)  # reads the sibling; outside target's lock, as write_report takes it
     if fresh is None:
         return
-    with target.locked():
+    with report.lock_for_update(target):
         jobs.ensure_idle(target)
         stored = report.stored_other_track(target)
         if stored is not None and stored.taken_at > fresh.taken_at:
@@ -506,9 +506,10 @@ def update_other(pkg: Package) -> None:
                 log.info("the other track's report of %s was left as it is: %s", pkg.id, e.message)
             except Exception:
                 log.warning("could not update the other track's report of %s", pkg.id, exc_info=True)
-            # If both tracks finished concurrently, pkg's own report may have snapshotted the sibling before its report landed.
-            if pkg.path(report.REPORT).is_file():
-                _refresh_other_track(pkg)
+        # The sibling may have finished a check since we took its snapshot. A Descriptive
+        # check can change the badges here even when the sibling has no report of its own.
+        if pkg.path(report.REPORT).is_file():
+            _refresh_other_track(pkg)
     except ApiError as e:
         log.info("the other track's report of %s was left as it is: %s", pkg.id, e.message)
     except Exception:

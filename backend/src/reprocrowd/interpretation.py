@@ -124,6 +124,8 @@ def _context_of(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) 
     """The context the model would be sent now; None if it can't be built (the basis then differs from any saved one)."""
     try:
         return build_context(pkg, cmp, v)[0]
+    except interpretation_checks.ChecksBusy:
+        raise
     except (ApiError, ValueError, OSError):
         return None
 
@@ -194,6 +196,8 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
     if cmp is None and v is None and not (saved.basis.comparison_content_sha256 or saved.basis.verdict_content_sha256):
         try:
             cmp, v = _available_results(pkg)
+        except interpretation_checks.ChecksBusy:
+            raise
         except ApiError as e:
             return True, e.message
     else:
@@ -233,6 +237,8 @@ def status(pkg: Package, saved: Interpretation) -> tuple[bool, str | None]:
     try:
         if _available_results(pkg) == (None, None):
             return True, "the deterministic report is out of date"
+    except interpretation_checks.ChecksBusy:
+        raise
     except ApiError as e:
         return True, f"the deterministic report is out of date ({e.message})"
     return False, None
@@ -1080,7 +1086,7 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
     )
 
     # Hold both snapshots stable from the last basis check through the local commit.
-    with interpretation_checks.locked_checks(pkg):
+    with interpretation_checks.locked_checks(pkg, saving=True):
         jobs.ensure_idle(pkg)
         if revision(pkg) != before:
             raise conflict("interpretation_changed", "the interpretive assessment was removed or replaced while this one was being generated; nothing was saved")

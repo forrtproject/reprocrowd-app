@@ -246,7 +246,7 @@ def delete_opt_in(
     bump its revision counter, and refresh report.html if deterministic outputs are current."""
     from . import jobs, report
 
-    with pkg.locked():
+    with report.lock_for_update(pkg) if block == "descriptive" else pkg.locked():
         jobs.ensure_idle(pkg)
         m = pkg.load()
         if not m.get(resource) and not pkg.path(file).exists():

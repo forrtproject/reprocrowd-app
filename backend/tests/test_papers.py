@@ -296,6 +296,17 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     assert 'id="descriptive" class="check-stub"' not in html_b and summary.count("Machine assessed") == 1
 
 
+def test_recheck_badges_after_writing_the_only_report(client, tmp_path, monkeypatch):
+    """A simultaneous methods check can finish after the report took its snapshot."""
+    paper = make_paper(client, tmp_path)
+    pkg = Registry().get(paper["packages"]["recreation"]["id"])
+    pkg.path("report.html").write_text("A report with the old badges.")
+    refreshed = []
+    monkeypatch.setattr(papers, "_refresh_other_track", lambda target: refreshed.append(target.id))
+    papers.update_other(pkg)
+    assert refreshed == [pkg.id]
+
+
 def test_a_new_paper_can_start_without_checks(client, tmp_path, rc):
     """The app creates papers with no checks and adds them on the paper's page; an unreadable choice is told apart (null)."""
     from reprocrowd import Workspace
@@ -804,7 +815,9 @@ def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(clie
 
 def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandboxed, unmasked, rc, monkeypatch):
     """Keep a target's original verdict and independent comparison separate even when they share an ID."""
-    from reprocrowd import interpretation, report
+    from concurrent.futures import ThreadPoolExecutor
+
+    from reprocrowd import descriptive, interpretation, interpretation_checks, report
     from test_descriptive import _custom_profile
 
     root = tmp_path / "combined"
@@ -858,6 +871,53 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
         _custom_profile(monkeypatch, "ambiguous", payload)
         assert client.put(p + "/interpretation", json={"profile": "ambiguous"}).status_code == 422
     assert before == [p.read_bytes() for p in fixed]
+
+    # The desktop asks for both tracks in parallel. A busy check is not a change in either basis.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reads = [pool.submit(client.get, f"/v1/packages/{pkg.id}/interpretation") for pkg in (a, b)]
+        for read in reads:
+            response = read.result(timeout=30)
+            assert response.is_success and not response.json()["stale"], response.text
+        html = b.path(report.REPORT).read_bytes()
+        with monkeypatch.context() as patch, a.locked():
+            patch.setattr(interpretation_checks, "_READ_WAIT_SECONDS", 0)
+            for response in (client.get(p + "/interpretation"), client.get(p + "/report"), client.put(p + "/archive")):
+                assert response.status_code == 409 and response.json()["code"] == "checks_busy", response.text
+            pool.submit(report.reconcile, b).result(timeout=30)
+        assert b.path(report.REPORT).read_bytes() == html
+        assert report.shown_interpretation(client.get(p + "/report").text)
+
+    # A completed call gets a longer wait than a read. Simulate contention at the first
+    # save attempt, with the read deadline already expired, without sleeping for that deadline.
+    def check_save(url, request, sibling, module, method, generate):
+        lock = sibling._lock
+        acquire = lock.acquire
+        attempts = []
+
+        def once_busy(blocking=True):
+            if not blocking:
+                attempts.append(1)
+                if len(attempts) == 1:
+                    return False
+            return acquire(blocking)
+
+        with monkeypatch.context() as patch:
+            def completed(*args, **kwargs):
+                assert not attempts
+                result = generate(*args, **kwargs)
+                patch.setattr(interpretation_checks, "_READ_WAIT_SECONDS", 0)
+                patch.setattr(lock, "acquire", once_busy)
+                return result
+
+            patch.setattr(module, method, completed)
+            response = client.put(url, json=request)
+            assert response.is_success and len(attempts) >= 2, response.text
+
+    check_save(p + "/interpretation", req, a, interpretation.llm, "run", interpretation.llm.run)
+    # Return the same methods finding so both interpretations should still be current.
+    saved = descriptive.get(a)
+    check_save(f"/v1/packages/{a.id}/descriptive", {"profile": "joint"}, b, descriptive, "_generate_single", lambda *args, **kwargs: saved)
+    assert not client.get(p + "/interpretation").json()["stale"]
 
     # A stale execution result must disappear from the other prompt even while Descriptive stays current.
     original = a.path("comparison.json").read_bytes()

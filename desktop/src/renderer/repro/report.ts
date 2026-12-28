@@ -135,12 +135,19 @@ export class ReportStep implements Step {
   }
 
   async load() {
+    // A busy check may already have a saved interpretation. Let the page report the temporary error.
+    const optional = (e: unknown) => {
+      if (e instanceof ApiError && e.code === "checks_busy") throw e;
+      return undefined;
+    };
+    const interpretation = () => this.w.pkg.interpretation().catch((e) =>
+      e instanceof ApiError && e.code === "interpretation_invalid" ? e : optional(e));
     if (this.assessmentOnly) {
       const [view, profiles, spec, interp] = await Promise.all([
         this.w.pkg.descriptive().catch((e) => { if (e instanceof ApiError && e.code === "descriptive_invalid") return e; throw e; }),
         host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []),
         this.w.pkg.originalCode().catch(() => undefined),
-        this.w.pkg.interpretation().catch((e) => (e instanceof ApiError && e.code === "interpretation_invalid" ? e : undefined)),
+        interpretation(),
       ]);
       [this.descriptive, this.descriptiveError] = view instanceof ApiError ? [undefined, view.message] : [view, undefined];
       [this.interpretation, this.interpretationError] = interp instanceof ApiError ? [undefined, interp.message] : [interp, undefined];
@@ -154,9 +161,9 @@ export class ReportStep implements Step {
       this.w.pkg.get<GithubPilot[]>("/pilots").catch((e) => e as Error),
       this.w.pkg.get<Job[]>("/jobs"),
       this.w.pkg.get<ValidationReport>("/validation").catch(() => undefined),
-      this.w.pkg.text("/report").catch(() => undefined),
+      this.w.pkg.text("/report").catch(optional),
       this.w.originalCode ? this.w.pkg.originalCode() : undefined,
-      this.w.pkg.interpretation().catch((e) => (e instanceof ApiError && e.code === "interpretation_invalid" ? e : undefined)),
+      interpretation(),
       this.w.originalCode ? this.w.pkg.descriptive().catch((e) => (e instanceof ApiError && e.code === "descriptive_invalid" ? e : undefined)) : undefined,
     ]);
     this.manifest = manifest;

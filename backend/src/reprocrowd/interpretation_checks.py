@@ -5,43 +5,60 @@ log, paper, interpretation or model calls into the other package.
 """
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from random import uniform
 
 from . import descriptive, versions
-from .errors import ApiError, conflict
+from .errors import ApiError
 from .grounding import sanitize_paths
 from .locks import package_lock
 from .package import Package, sha256_file
 from .schemas.descriptive import Descriptive
 
 
-@contextmanager
-def _try_lock(other: Package | None) -> Iterator[None]:
+_READ_WAIT_SECONDS = 5.0
+_SAVE_WAIT_SECONDS = 120.0  # a large archive or staging copy can outlast an interactive read
+
+
+class ChecksBusy(ApiError):
+    """The evidence could not be read yet. Its freshness is unknown."""
+
+    def __init__(self) -> None:
+        super().__init__(409, "checks_busy", "Another operation is using this paper's checks. Please try again.")
+
+
+def _try_lock(stack: ExitStack, other: Package | None) -> bool:
     if other is None:
-        yield
-        return
+        return True
     lock = package_lock(other.root)
     if not lock.acquire(blocking=False):
-        raise conflict("report_stale", "The paper is being updated. Try again when it finishes.")
-    try:
-        yield
-    finally:
-        lock.release()
+        return False
+    stack.callback(lock.release)
+    return True
 
 
 @contextmanager
-def locked_checks(pkg: Package) -> Iterator[Package | None]:
-    """A report reader may hold its own lock already. Only try other locks, never wait for them.
-    Both extraction freshness checks re-enter the same extraction lock while this snapshot is held.
+def locked_checks(pkg: Package, *, saving: bool = False) -> Iterator[Package | None]:
+    """Read the checks and their shared extraction together. Readers can start at opposite tracks.
+    Drop all locks before retrying. A caller already holding its package lock cannot safely wait.
     """
     from . import papers
 
-    with pkg.locked():
-        other = papers.sibling_package(pkg)
-        with _try_lock(papers.extraction_for(pkg)), _try_lock(other):
-            yield other
+    nested = package_lock(pkg.root).held_by_current_thread()
+    deadline = time.monotonic() + (_SAVE_WAIT_SECONDS if saving else _READ_WAIT_SECONDS)
+    while True:
+        with ExitStack() as stack:
+            if _try_lock(stack, pkg):
+                other = papers.sibling_package(pkg)
+                if _try_lock(stack, papers.extraction_for(pkg)) and _try_lock(stack, other):
+                    yield other
+                    return
+        if nested or time.monotonic() >= deadline:
+            raise ChecksBusy()
+        time.sleep(uniform(0.01, 0.03))  # readers on opposite tracks should not retry in lockstep
 
 
 def current_descriptive(pkg: Package) -> Descriptive | None:
