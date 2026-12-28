@@ -169,11 +169,14 @@ def _code_origin(path: Path) -> str:
 
 
 def submit(pkg: Package, note: str = "", token: str | None = None) -> Submission:
+    from . import shared_extraction  # avoid import cycles
+
     url = base()
     if licensing.redistribution_restricted(pkg):
         raise conflict("redistribution_restricted", "the package database takes the whole archive, and the source's licence doesn't allow "
                        "redistributing the inputs in it; deposit on Zenodo or submit a pilot without them instead")
     paper_sharing.require(pkg, "database")
+    shared_extraction.require_current(pkg)
     Prepared(pkg, local_only=True)  # local refusals first, then OpenAlex (before the lock)
     looked_up = Prepared.lookup(pkg)
     snapshot = tempfile.TemporaryDirectory(prefix="reprocrowd-submit-")

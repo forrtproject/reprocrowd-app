@@ -253,7 +253,7 @@ def classify_failure(log_text: str, network_denied_by: str | None = None, declar
             return "Install the missing packages (Install missing packages… in the Original code step, or rc install-deps), then run again."
         listed = name in declared.get(lang, set()) or (lang == "python" and deps.python_name(lint._PY_IMPORT_TO_DIST.get(name, name)) in declared.get(lang, set()))
         return (f"`{file}` lists it, but nothing has installed it yet. " if listed else f"Add it to `{file}`. ") + \
-            "The automated workflow installs what the scripts need before it runs them; by hand: Install missing packages… in the Run step, or rc install-deps."
+            "Full AI installs what the scripts need before it runs them; by hand: Install missing packages… in the Run step, or rc install-deps."
 
     for m in _PY_MISSING_PKG.finditer(log_text):
         mod = m.group(1).split(".")[0]

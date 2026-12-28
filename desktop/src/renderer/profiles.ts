@@ -37,13 +37,14 @@ function taskRow(row: HTMLElement, task: Task, state: State, catalog: ProviderCa
   const presets = catalog.presets.filter((p) => installed.some((c) => c.cli === p.cli) ||
     p.preset === catalog[kind][current.selected?.name ?? ""]);
   const custom = profiles.filter((p) => !Object.hasOwn(catalog[kind], p.name) && (p.model || p.effort));
+  const listId = "models-" + crypto.randomUUID();
   row.innerHTML = `<strong>${titles[task]}</strong>
     <label>Provider<select name="provider">
       <option value="">App default${def ? ` · ${esc(label(cliOf(def.argv)))}` : ""}</option>
       ${presets.map((p) => `<option value="${esc(p.preset)}">${esc(label(p.cli))}</option>`).join("")}
       ${custom.map((p) => `<option value="custom/${esc(p.name)}">Custom · ${esc(p.name)}</option>`).join("")}
     </select></label>
-    <label>Model<input name="model" list="models-${task}" autocomplete="off" placeholder="Select or type a model"><datalist id="models-${task}"></datalist></label>
+    <label>Model<input name="model" list="${listId}" autocomplete="off" placeholder="Select or type a model"><datalist id="${listId}"></datalist></label>
     <label>Effort<select name="effort"></select></label>
     <span class="provider-warning hint warn-inline"></span>`;
   const provider = row.querySelector("select")!;

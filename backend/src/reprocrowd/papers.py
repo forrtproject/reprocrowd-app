@@ -36,7 +36,6 @@ from .schemas.badges import Badge, BadgeKind, OtherTrack
 from .schemas.common import Identifier, now
 from .schemas.comparison import Comparison
 from .schemas.exports import ResultsSchema
-from .schemas.extraction_snapshot import ExtractionSnapshotRef, ExtractionSnapshotSummary
 from .schemas.original_code import PackageVerdict
 from .schemas.paper_folder import PaperChecks, PaperFile
 
@@ -180,8 +179,9 @@ def _edited(pkg: Package, m) -> str | None:
     return None
 
 
-def _result(pkg: Package) -> tuple[TrackResult, Comparison | None, PackageVerdict | None]:
-    """What a package records now, plus the verified comparison/verdict when current. Never raises for stale/incomplete."""
+def _result(pkg: Package, outdated: str | None) -> tuple[TrackResult, Comparison | None, PackageVerdict | None]:
+    """What a package records now, plus the verified comparison/verdict when current. Never raises for stale/incomplete.
+    ``outdated``: ``_outdated(pkg)``, found before taking the package's lock."""
     m = pkg.load()
     track = m.reprocrowd.track
     if track not in TRACKS:
@@ -198,7 +198,7 @@ def _result(pkg: Package) -> tuple[TrackResult, Comparison | None, PackageVerdic
         reason = "there is no report yet"
     else:
         try:
-            reason = _edited(pkg, m)
+            reason = outdated or _edited(pkg, m)
             cmp, v = report.recorded(pkg)
         except ApiError as e:
             reason = reason or e.message
@@ -223,7 +223,19 @@ def _result(pkg: Package) -> tuple[TrackResult, Comparison | None, PackageVerdic
 
 def result(pkg: Package) -> TrackResult:
     """What a package records now. Read-only; never raises for a stale or incomplete package."""
-    return _result(pkg)[0]
+    return _result(pkg, _outdated(pkg))[0]
+
+
+def _outdated(pkg: Package) -> str | None:
+    """Why nothing the check made counts any more: the extraction it shares with the paper's other checks has changed. Reads the
+    extraction package too, so call it before taking this package's lock."""
+    from . import shared_extraction
+
+    try:
+        return shared_extraction.outdated(pkg)
+    except (ApiError, OSError, ValueError):
+        log.warning("the extraction that %s shares is unreadable", pkg.id, exc_info=True)
+        return "The paper's extraction can't be read, so it isn't known whether this check's results still count."
 
 
 def _sibling(pkg: Package) -> Package | None:
@@ -248,46 +260,11 @@ def sibling_package(pkg: Package) -> Package | None:
     return _sibling(pkg)
 
 
-class UpstreamSnapshotStatus(BaseModel):
-    applied: ExtractionSnapshotRef | None
-    paper_extraction_package: str | None
-    latest_snapshot: ExtractionSnapshotSummary | None
-    newer_available: bool
-
-
-def extraction_update_status(pkg: Package) -> UpstreamSnapshotStatus:
-    from . import extraction_stage
-
-    applied = extraction_stage.snapshot_ref(pkg)
-    source = extraction_for(pkg)
-    latest = extraction_stage.latest_snapshot(source) if source else None
-    newer = latest is not None and (applied is None or latest.number > applied.snapshot_number or latest.sha256 != applied.snapshot_sha256)
-    return UpstreamSnapshotStatus(applied=applied, paper_extraction_package=source.id if source else None,
-                                  latest_snapshot=extraction_stage.snapshot_summary(latest) if latest else None, newer_available=newer)
-
-
 def _matches_recipe(runs, recipe: str) -> bool:
     from .curation import ran_recipe
 
     used = [r for r in runs if not r.disabled and any(not e.disabled for e in r.entries)]
     return bool(used) and all(ran_recipe(r, recipe) for r in used)
-
-
-def apply_latest_snapshot(pkg: Package, *, recipe: str | None = None) -> ExtractionSnapshotRef | None:
-    """Seed a fresh track from its paper, preserving the snapshot's IDs and decisions."""
-    from . import extraction_stage
-    from .curation import Curation
-
-    cur = Curation(pkg, "targets")
-    if not extraction_stage.is_fresh(cur) or cur.load().bundles:
-        return None
-    source = extraction_for(pkg)
-    if source is None:
-        return None
-    latest = extraction_stage.latest_snapshot(source)
-    if latest is None or (recipe is not None and not _matches_recipe(latest.llm_runs, recipe)):
-        return None
-    return extraction_stage.apply_snapshot(pkg, latest, src_pkg=source)
 
 
 def copy_matching_targets(pkg: Package, extraction: str, *, recipe: str | None = None) -> bool:
@@ -452,9 +429,10 @@ def snapshot(pkg: Package) -> OtherTrack | None:
     sibling = _sibling(pkg)
     if sibling is None:
         return None
+    outdated = _outdated(sibling)
     with sibling.locked():  # its files read as one state
         try:
-            other = result(sibling)
+            other = _result(sibling, outdated)[0]
         except (ApiError, OSError, ValueError):  # removed or broken since it was found
             return None
         missing = "There is no report yet." if other.report is None else None
@@ -833,9 +811,9 @@ def copy_verified_text(src_pkg: Package, dst_pkg: Package, *, fulltext_names: li
 
 
 def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
-           *, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> CheckResult:
+           *, cmp: Comparison | None = None, v: PackageVerdict | None = None, outdated: str | None = None) -> CheckResult:
     # Never request a comparison or generate a report here. Either would reveal a blinded first attempt.
-    from . import original_code, recreation
+    from . import original_code, recreation, shared_extraction
 
     if kind == "descriptive":
         if record.descriptive_stale:
@@ -888,6 +866,8 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         return CheckResult(status="stale", detail=_sentence(reason))
     if not selected:
         return CheckResult(status="skipped")
+    if outdated == shared_extraction.CHANGED and not shared_extraction.reviewing(pkg, state):
+        return CheckResult(status="stale", detail=outdated)  # however its last run ended: that was with other targets
     if state and (state.problem or state.status in ("failed", "interrupted", "cancelled")):
         # Resume is still required even when the user has since fixed the prerequisite.
         if kind == "recreation" and state.problem and state.problem.code == "inputs_missing" and any(
@@ -897,6 +877,8 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
     from . import evidence
 
     latest = evidence.latest_run(pkg)
+    if latest and outdated:
+        return CheckResult(status="stale", detail=outdated)
     if latest or record.verdict or record.comparison:
         return CheckResult(status="in_progress", detail="Review the run and generate a report to record the outcome.")
     m = pkg.load()
@@ -938,11 +920,11 @@ def _stopped(state: AutomationState) -> CheckResult:
 
 
 def _status(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
-            *, cmp: Comparison | None = None, v: PackageVerdict | None = None) -> CheckResult:
+            *, cmp: Comparison | None = None, v: PackageVerdict | None = None, outdated: str | None = None) -> CheckResult:
     from . import attempts
 
     try:
-        check = _check(pkg, record, kind, selected, state, cmp=cmp, v=v)
+        check = _check(pkg, record, kind, selected, state, cmp=cmp, v=v, outdated=outdated)
         if kind == "recreation" and (history := attempts.summarize(pkg)):
             check.attempts = history.headline
             if history.stage == "first" and check.status in ("ready", "in_progress"):
@@ -1044,6 +1026,7 @@ def summary(root: Path) -> PaperSummary:
                 checks[kind] = CheckResult(status="blocked", detail=f"No registered {track} package. Open its folder from the library.")
             continue
         state = automation.status(pkg)  # automation takes its own lock before package operations
+        outdated = _outdated(pkg)
         with pkg.locked():
             m = pkg.load()
             title = title or m.title
@@ -1051,7 +1034,7 @@ def summary(root: Path) -> PaperSummary:
                 scripts = sum(r.reprocrowd.used and recreation.author_code(r) for r in m.by_kind("input"))
             else:
                 data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
-            record, cur_cmp, cur_v = _result(pkg)
+            record, cur_cmp, cur_v = _result(pkg, outdated)
             try:
                 if (not version or version.access == "writable") and extraction_stage.is_fresh(curation.Curation(pkg, "targets")):
                     fresh_tracks.append(track)
@@ -1059,7 +1042,7 @@ def summary(root: Path) -> PaperSummary:
                 pass  # unreadable targets never authorise fresh extraction
             packages[track] = record
             for kind in kinds:
-                check = _status(pkg, record, kind, kind in (selected or ()), state, cmp=cur_cmp, v=cur_v)
+                check = _status(pkg, record, kind, kind in (selected or ()), state, cmp=cur_cmp, v=cur_v, outdated=outdated)
                 if version and version.access == "read_only":
                     if check.status in ("completed", "stale", "blocked") and (check.evidence or check.status == "stale"):
                         check.detail = f"Read-only. {check.detail}".strip()

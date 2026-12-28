@@ -1,12 +1,12 @@
 // What the route in the header shows for each workflow step, from what the package records: files present, items
 // curated, and the last job of each kind. A step whose state isn't recorded anywhere (e.g. the lookup mappings of an
 // original-code package) shows none rather than a guess. Each state has an icon and a word, not only a colour.
-import type { AutomationStage, Job, JobStatus } from "../types";
+import type { AutomationStage, Job, JobStatus, SharedExtraction } from "../types";
 
-export type StepState = "done" | "running" | "failed" | "stopped" | "todo";
+export type StepState = "done" | "running" | "failed" | "stopped" | "outdated" | "todo";
 
-export const STATE_ICON: Record<StepState, string> = { done: "✓", running: "↻", failed: "✕", stopped: "■", todo: "○" };
-export const STATE_LABEL: Record<StepState, string> = { done: "done", running: "running", failed: "failed", stopped: "stopped before finishing", todo: "not started" };
+export const STATE_ICON: Record<StepState, string> = { done: "✓", running: "↻", failed: "✕", stopped: "■", outdated: "↻", todo: "○" };
+export const STATE_LABEL: Record<StepState, string> = { done: "done", running: "running", failed: "failed", stopped: "stopped before finishing", outdated: "out of date", todo: "not started" };
 
 export interface PackageFacts {
   originalCode: boolean;
@@ -23,6 +23,13 @@ const JOB_STATE: Record<JobStatus, StepState> = { running: "running", succeeded:
 function lastJob(jobs: Job[], type: Job["type"]): StepState {
   const j = [...jobs].reverse().find((x) => x.type === type);
   return j ? JOB_STATE[j.status] : "todo";
+}
+
+/** What a check made from the paper's extraction no longer counts once that changed: those stages lose their tick. After it was brought up to
+ * date, only its results are still from before (`rerun`). What failed, stopped or never ran stays as it is. */
+export function withExtraction(states: (StepState | undefined)[], shared?: Pick<SharedExtraction, "use" | "rerun">): (StepState | undefined)[] {
+  const from = shared?.use === "outdated" ? 1 : shared?.rerun ? 5 : Infinity;
+  return states.map((st, k) => (k >= from && (k === 1 || st === "done") ? "outdated" : st));
 }
 
 const count = (n: number | undefined): StepState | undefined => (n === undefined ? undefined : n > 0 ? "done" : "todo");

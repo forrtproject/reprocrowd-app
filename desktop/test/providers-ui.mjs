@@ -65,7 +65,7 @@ try {
   assert.equal(await win.inputValue(provider("extraction", "effort")), "medium");
   assert.equal(await win.inputValue(provider("coding", "provider")), "");
   assert.equal(await win.inputValue(provider("interpretation", "model")), "vendor/model");
-  const state = await win.evaluate(async () => (await window.reprocrowd.call("loadState", [])).ok);
+  const state = await win.evaluate(async () => (await window.reprocrowd.call("package", [new URLSearchParams(location.hash.slice(1)).get("pkg"), "loadState"])).ok);
   assert.equal(state.providers.coding, undefined);
   assert.equal(state.providers.interpretation.model, "vendor/model");
   assert.equal(settings(), global);
@@ -75,7 +75,7 @@ try {
   await win.fill(provider("coding", "model"), "preview-model");
   await win.click(".provider-options .primary");
   await win.waitForSelector(".provider-options", { state: "hidden" });
-  await win.locator("#route button").nth(4).click();
+  await win.click("#route [data-stage-id=stage-4]");
   await win.click("#rp-prompt");
   const preview = await win.locator("dialog .kv").innerText({ timeout: 5000 });
   assert.match(preview, /model preview-model · effort medium/);

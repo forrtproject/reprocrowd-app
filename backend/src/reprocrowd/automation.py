@@ -23,7 +23,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, extraction_stage, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts, step_settings
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, extraction_stage, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts, shared_extraction, step_settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from . import history, package_provenance, paper_export
@@ -115,8 +115,12 @@ def _elsewhere(pkg: Package) -> bool:
     return locks.held_elsewhere(locks.automation_slot(pkg.root))
 
 
+def _pass_name(state: AutomationState | None) -> str:
+    return "the extraction" if state and state.mode == "extraction" else "the Full AI run"
+
+
 def _running_elsewhere(pkg: Package) -> ApiError:
-    return conflict("automation_running", "the automated workflow or an extraction is already running in this package; wait for it, or cancel it where it was started",
+    return conflict("automation_running", "a Full AI run or an extraction is already running in this package; wait for it, or cancel it where it was started",
                     {"automation": _dump(_load(pkg)), "elsewhere": True})
 
 
@@ -129,7 +133,7 @@ def status(pkg: Package) -> AutomationState | None:
         state = _load(pkg)  # its process may have saved the outcome before it let go of the slot
     if state and state.status == "running":
         state.status = "interrupted"
-        state.problem = AutomationProblem(code="automation_interrupted", detail="The process running the automated workflow stopped.",
+        state.problem = AutomationProblem(code="automation_interrupted", detail=f"The process running {_pass_name(state)} stopped.",
                                           hint="Resume it (rc automation resume) once you have checked the package.")
     return state
 
@@ -145,7 +149,7 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
             raise ApiError(503, "automation_stopping", "The service is stopping. Start or resume the workflow after it restarts.")
         key = _key(pkg)
         if key in _passes:
-            raise conflict("automation_running", "the automated workflow is already running in this package", {"automation": _dump(_load(pkg))})
+            raise conflict("automation_running", f"{_pass_name(_passes[key].state)} is already running in this package", {"automation": _dump(_load(pkg))})
         slot = locks.hold(locks.automation_slot(pkg.root))
         if slot is None:
             raise _running_elsewhere(pkg)
@@ -163,13 +167,15 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
     if previous and previous.status == "running":
         previous.status = "interrupted"
     if req.action == "start" and previous and previous.status in ("paused", "interrupted"):
-        raise conflict("automation_paused", f"the automated workflow is {previous.status} "
+        raise conflict("automation_paused", f"{_pass_name(previous)} is {previous.status} "
                        f"at {previous.stage}; resume it, or explicitly discard its record to start again",
                        {"automation": _dump(previous)})
     if req.action == "resume" and (previous is None or previous.status == "completed"):
-        raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled automated workflow to resume",
+        raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled run to resume",
                        {"automation": _dump(previous)})
     jobs.ensure_idle(pkg)
+    if (req.mode if req.action == "start" else previous.mode) == "extraction":
+        shared_extraction.refuse_own(pkg)
     track = pkg.load().reprocrowd.track
     t = datetime.now(timezone.utc)  # also identifies the pass across resumes, including rapid restarts
     overrides = req.model_dump(include=set(AutomationOptions.model_fields), exclude_unset=True)
@@ -220,7 +226,7 @@ def cancel(pkg: Package) -> AutomationState | None:
             _save(pkg, state)
             return state.model_copy(deep=True)
     if _elsewhere(pkg):
-        raise conflict("automation_elsewhere", "the automated workflow runs in another process; cancel it there", {"automation": _dump(_load(pkg))})
+        raise conflict("automation_elsewhere", f"{_pass_name(_load(pkg))} is in another process; cancel it there", {"automation": _dump(_load(pkg))})
     return status(pkg)
 
 
@@ -228,7 +234,7 @@ def discard(pkg: Package) -> None:
     """Forget a stopped pass without touching workflow artifacts."""
     with _lock:
         if _key(pkg) in _passes:
-            raise conflict("automation_running", "cancel the automated workflow and let it stop before discarding its record")
+            raise conflict("automation_running", f"cancel {_pass_name(_passes[_key(pkg)].state)} and let it stop before discarding its record")
         slot = locks.hold(locks.automation_slot(pkg.root))  # held meanwhile: no process starts a pass whose record this would remove
         if slot is None:
             raise _running_elsewhere(pkg)
@@ -329,11 +335,11 @@ class _Pass:
             with self.pkg.locked(), _lock:  # capture_baseline also needs the package lock
                 if self.state.status != "completed" and self.interrupted:
                     self.state.status = "interrupted"
-                    self.state.problem = AutomationProblem(code="automation_interrupted", detail="The service stopped the automated workflow.",
+                    self.state.problem = AutomationProblem(code="automation_interrupted", detail=f"The service stopped {_pass_name(self.state)}.",
                                                            hint="Resume it (rc automation resume) once you have checked the package.")
                 elif self.cancelled.is_set() and self.state.status in ("paused", "failed"):
                     self.state.status = "cancelled"
-                    self.state.problem = AutomationProblem(code="automation_cancelled", detail="The automated workflow was cancelled.",
+                    self.state.problem = AutomationProblem(code="automation_cancelled", detail="The extraction was cancelled." if self.state.mode == "extraction" else "The Full AI run was cancelled.",
                                                            hint="Resume it when you are ready (rc automation resume).")
                 try:
                     if self.state.mode != "extraction" and self.state.status in ("completed", "paused"):
@@ -347,6 +353,8 @@ class _Pass:
     # ----- shared steps -----
 
     def start_job(self, stage: Stage, launch: Callable[[], Job]) -> Job:
+        if (why := shared_extraction.changed(self.pkg)) is not None:
+            raise _pause("extraction_outdated", why, place="targets", hint="Resume to use the paper's extraction as it is now and go on from there.")
         with self.phase_lock:
             self.check_cancel()
             job = launch()
@@ -418,7 +426,6 @@ class _Pass:
         if not self.state.options.link_same_results:
             paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
             return
-        catch_up = catch_up or bool(extraction_stage.snapshot_ref(self.pkg))
         warning = extraction_stage.link_same_results(self.pkg, self.asking, catch_up=catch_up, workflow_preflight=True, targets=targets)
         if warning:
             self.state.warnings.append(warning)
@@ -427,7 +434,7 @@ class _Pass:
     def start_main_claims(self) -> None:
         """Look for the paper's main claims, once, when the targets are settled: people and the report see which numbers matter most.
         Nothing in the workflow reads them, so the search runs beside the next steps. ``keep_main_claims`` waits for it."""
-        if not self.state.options.find_main_claims or self.claims is not None:
+        if not self.state.options.find_main_claims or self.claims is not None or self.shares_extraction:
             return
         try:
             if not extraction_stage.needs_main_claims(self.pkg):
@@ -480,18 +487,41 @@ class _Pass:
         self.check_cancel()
 
     def fresh_source(self, kind: Literal["targets", "actions"], recipe: str | None) -> str | None:
-        """Return the text to read, or None when shared targets already filled this step."""
+        """Return the text to read, or None when the other track's targets already filled this step."""
         self.stage(kind)
         self.check_cancel()
-        if kind == "targets" and papers.apply_latest_snapshot(self.pkg, recipe=recipe):
-            return None
         source = self.extraction(kind)
         if kind == "targets" and papers.copy_matching_targets(self.pkg, source, recipe=recipe):
             return None
         return source
 
+    @property
+    def shares_extraction(self) -> bool:
+        """The targets, links and main claims are the paper's: this check takes them and searches for none itself."""
+        return shared_extraction.source_of(self.pkg) is not None
+
+    def shared_targets(self) -> list[Target]:
+        """The targets of the paper's extraction as it is now, after extracting them if nobody has."""
+        self.stage("targets")
+        options = extraction_stage.Options(**self.state.options.model_dump(include=set(extraction_stage.Options.model_fields)))
+        with self.phase_lock:
+            self.check_cancel()
+            try:
+                for warning in shared_extraction.ensure(self.pkg, options, self.asking):
+                    if warning not in self.state.warnings:
+                        self.state.warnings.append(warning)
+            except extraction_stage.Stopped as e:
+                raise _pause(e.code, e.message, place="targets" if e.code == "targets_empty" else "inputs", hint=e.hint, **e.details)
+        self.check_cancel()
+        targets = self._require_items(Curation(self.pkg, "targets"), "targets", fresh=False)
+        if self.state.track != "original_code":  # _require_items checks theirs
+            paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
+        return targets
+
     def items(self, kind: Literal["targets", "actions"]) -> list:
         """Extract with an LLM only in a package that never had any: a retry, or a set someone emptied or disabled, is kept."""
+        if kind == "targets" and self.shares_extraction:
+            return self.shared_targets()
         cur = Curation(self.pkg, kind)
         fresh = extraction_stage.is_fresh(cur)
         recipe = self.state.options.targets_recipe if kind == "targets" else self.state.options.actions_recipe
@@ -766,7 +796,7 @@ class _Pass:
         if not any(recreation.selected(self.pkg, r) and r.reprocrowd.role == "data" for r in m.by_kind("input")):
             raise _pause("inputs_missing", "Add the study's data (inputs used with role data) before the analysis can be recreated.", place="inputs",
                          hint=f"rc input add {self.pkg.id} DATA_FILE")
-        if self.state.mode == "full" and extraction_stage.is_fresh(Curation(self.pkg, "targets")) and extraction_stage.is_fresh(Curation(self.pkg, "actions")):
+        if self.state.mode == "full" and not self.shares_extraction and extraction_stage.is_fresh(Curation(self.pkg, "targets")) and extraction_stage.is_fresh(Curation(self.pkg, "actions")):
             self.targets_and_actions_concurrent()
         else:
             self.items("targets")
@@ -879,7 +909,7 @@ class _Pass:
             hints = [h.model_dump() for h in (job.result.failure_hints if job.result and job.result.type == "run" else [])]
             return _pause("run_failed", f"The analysis run {job.id} ended with status {job.status}" + (f": {job.error}" if job.error else "") + ".",
                          status="failed", place="run",
-                         hint="Look at the run log and the hints. Fix the script and run it yourself (step 6): the automated workflow doesn't run code edited by hand.", job=job.id, failure_hints=hints)
+                         hint="Look at the run log and the hints. Fix the script and run it yourself (step 6): Full AI doesn't run code edited by hand.", job=job.id, failure_hints=hints)
         res = job.result
         det = res.determinism if res and res.type == "run" else None
         if det and det.invalid_runs:
@@ -972,7 +1002,7 @@ class _Pass:
             if self.state.options.max_revisions:
                 self.stage(stage)
             raise _pause("todo_remaining", f"The {stage} left unimplemented steps.", status="failed", place="codegen",
-                         hint="Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
+                         hint="Finish the script yourself and run it in step 6: Full AI doesn't run code edited by hand.")
 
     def code(self, tpl: scripts.Template, *, correction: str | None = None, revise: Job | None = None, refusal: str | None = None) -> str | None:
         if correction is None and revise is None and (author := self.script_author()) is not None:
@@ -1030,7 +1060,7 @@ class _Pass:
                          place="script", job=job.id, missing=missing)
         if left:
             raise _pause("todo_remaining", f"The coding agent left {left} TODO(LLM): marker(s); the analysis is not run with unimplemented steps.",
-                         status="failed", place="codegen", hint="The agent will not retry. Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand." if correction else
+                         status="failed", place="codegen", hint="The agent will not retry. Finish the script yourself and run it in step 6: Full AI doesn't run code edited by hand." if correction else
                          "Resume to let the agent try again, or implement them yourself and run the analysis in step 6.",
                          job=job.id, remaining=left)
 
@@ -1047,7 +1077,7 @@ class _Pass:
         if ended and ended[-1].scripts_after == code and not jobs.load(self.pkg, ended[-1].job).request.get("instructions"):
             return ended[-1]
         raise _pause("script_modified", "The analysis code is neither the generated template nor what a coding agent of this workflow "
-                     "wrote: it was edited since. The automated workflow runs only code it produced, so it neither runs nor overwrites it.",
+                     "wrote: it was edited since. Full AI runs only code it produced, so it neither runs nor overwrites it.",
                      place="script", hint="Run the edited code yourself (step 6), or undo the edits (or regenerate the script in step 5) "
                      "and resume.")
 
@@ -1055,7 +1085,7 @@ class _Pass:
     def correction_failed(job: Job) -> _Pause:
         return _pause("codegen_failed", f"The correction job {job.id} ended with status {job.status}.",
                       status="failed", place="codegen", job=job.id,
-                      hint="Review the job log. The agent will not retry. Finish the script yourself and run it in step 6: the automated workflow doesn't run code edited by hand.")
+                      hint="Review the job log. The agent will not retry. Finish the script yourself and run it in step 6: Full AI doesn't run code edited by hand.")
 
     # ----- Computational check -----
 
@@ -1246,6 +1276,6 @@ PLACES: dict[str, Place] = {
     "exec_restriction_unsupported": "settings", "unknown_profile": "settings", "model_missing": "settings", "model_not_passed": "settings", "effort_missing": "settings", "effort_not_passed": "settings", "script_missing": "script", "nothing_to_script": "actions",
     "unknown_template": "script", "program_not_found": "run", "original_code_blocked": "original_code", "port_unapproved": "original_code",
     "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "mapping_stale": "original_code", "isolation_unavailable": "run",
-    "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
+    "extraction_outdated": "targets", "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
     "blinding_leak": "codegen", "run_required": "run",
 }

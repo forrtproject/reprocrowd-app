@@ -931,8 +931,17 @@ def _reporting_mark(repeated: int, inconsistent: list) -> str:
     return f"{repeated}: " + "; ".join(" = ".join(f"{s.ref.key} {s.comparator or ''}{s.printed}" for s in g) for g in inconsistent) if inconsistent else ""
 
 
+def shown_snapshot(html: str) -> tuple[str, str] | None:
+    """The number and hash of the extraction snapshot a report was written from."""
+    shown = re.search(r"<!--rc:extraction (\S+) (\S+)-->", html)
+    return (shown[1], shown[2]) if shown else None
+
+
 def write_archive(pkg: Package) -> ArchiveInfo:
+    from . import shared_extraction  # avoid import cycles
+
     jobs.ensure_idle(pkg)
+    shared_extraction.require_current(pkg)
     # one lock from the checks to the archive's record: a resource registered meanwhile (another request) would be in the
     # ZIP but not in licenses.json. The lock is re-entrant, so the edits inside take it again.
     with pkg.locked():
@@ -966,8 +975,7 @@ def write_archive(pkg: Package) -> ArchiveInfo:
         from . import extraction_stage
 
         ref = extraction_stage.snapshot_ref(pkg)
-        shown_snapshot = re.search(r"<!--rc:extraction (.*?)-->", html_on_disk)
-        if (shown_snapshot[1] if shown_snapshot else None) != (f"{ref.snapshot_number} {ref.snapshot_sha256}" if ref else None):
+        if shown_snapshot(html_on_disk) != ((str(ref.snapshot_number), ref.snapshot_sha256) if ref else None):
             raise conflict("report_stale", "The applied extraction snapshot changed. Regenerate the report before archiving.")
         shown_mark = re.search(r"<!--rc:reporting (.*?)-->", html_on_disk)
         if (shown_mark[1] if shown_mark else "") != str(escape(_reporting_mark(*same_results.for_report(pkg, targets)))):

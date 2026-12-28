@@ -1,4 +1,4 @@
-import { pkg } from "../api";
+import type { Pkg } from "../api";
 import { reportProblem } from "../errors";
 import { esc, modelLabel, plural } from "../util";
 
@@ -24,47 +24,45 @@ export function usageText({ calls, unmeasured, totals }: UsageReport): string {
   return `${counts} across ${plural(calls.length - unmeasured, "measured call")} in this package.${missing}`;
 }
 
-function callList(title: string, calls: UsageReport["calls"]): string {
+function callList(key: string, title: string, calls: UsageReport["calls"]): string {
   if (!calls.length) return "";
   const items = calls.map((call) => {
     const model = call.status === "unreadable" ? "Unreadable record" : modelLabel(call.model, call.model_used);
     const count = call.usage ? ` · ${call.usage.total_tokens.toLocaleString()} tokens` : "";
     return `<li>${esc(call.stage)} · ${esc(model)}${count} · <code>${esc(call.id)}</code></li>`;
   });
-  return `<details><summary>${title}</summary><ul>${items.join("")}</ul></details>`;
+  return `<details data-calls="${key}"><summary>${title}</summary><ul>${items.join("")}</ul></details>`;
 }
 
-/** The backend reads each log to measure usage. Only request it when the user asks. */
-export function bindUsage(panel: HTMLDetailsElement) {
+/** The backend reads each log to measure usage, so it is only asked while the panel is open. `follow`: calls may have been added. */
+export function bindUsage(panel: HTMLDetailsElement, pkg: Pkg) {
   const output = panel.querySelector<HTMLElement>('[role="status"]')!;
-  const refresh = panel.querySelector("button")!;
   const lists = panel.querySelector<HTMLElement>(".usage-calls")!;
-  let request = 0;
-  async function load() {
-    const current = ++request;
-    if (!panel.open) {
-      refresh.removeAttribute("aria-busy");
-      return;
-    }
-    refresh.setAttribute("aria-busy", "true");
-    lists.replaceChildren();
-    output.innerHTML = '<span class="spinner" aria-hidden="true"></span> Reading model usage…';
+  let loading = false;
+  let again = false;
+  async function follow() {
+    again = panel.open;
+    if (loading || !again) return;
+    loading = true;
+    if (!output.textContent) output.innerHTML = '<span class="spinner" aria-hidden="true"></span> Reading model usage…';
     try {
-      const report = await pkg.get<UsageReport>("/usage");
-      if (current !== request) return;
-      output.textContent = usageText(report);
-      lists.innerHTML = callList("Calls without token counts", report.calls.filter((c) => !c.usage))
-        + callList("Measured calls", report.calls.filter((c) => c.usage));
+      while (again) {
+        again = false;
+        const report = await pkg.get<UsageReport>("/usage");
+        const text = usageText(report);
+        if (output.textContent !== text) output.textContent = text;
+        const open = [...lists.querySelectorAll("details")].filter((d) => d.open).map((d) => d.dataset.calls);
+        lists.innerHTML = callList("missing", "Calls without token counts", report.calls.filter((c) => !c.usage))
+          + callList("measured", "Measured calls", report.calls.filter((c) => c.usage));
+        for (const d of lists.querySelectorAll("details")) d.open = open.includes(d.dataset.calls);
+      }
     } catch (error) {
-      if (current !== request) return;
-      output.textContent = "Couldn’t read model usage. Try refreshing.";
+      output.textContent = "Couldn’t read model usage. Close and open this to try again.";
       reportProblem("Reading model usage", error);
     } finally {
-      if (current === request) refresh.removeAttribute("aria-busy");
+      loading = false;
     }
   }
-  panel.addEventListener("toggle", load);
-  refresh.addEventListener("click", () => {
-    if (!refresh.hasAttribute("aria-busy")) void load();
-  });
+  panel.addEventListener("toggle", (e) => { if (e.target === panel) void follow(); });
+  return { follow: () => void follow() };
 }

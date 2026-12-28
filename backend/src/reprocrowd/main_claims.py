@@ -219,6 +219,9 @@ def citing(pkg: Package, extraction: str) -> list[str]:
 
 
 def _save(pkg: Package, f: MainClaimsFile) -> None:
+    from . import shared_extraction  # avoid import cycles
+
+    shared_extraction.refuse_own(pkg)
     atomic_write(pkg.path(FILE), dump_json(f))
     history.local_saved(pkg, FILE)
 
@@ -383,6 +386,9 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
 def search(pkg: Package, *, profile: str | None = None, model: str | None = None, cancel: Event | None = None) -> MainClaimsRun:
     """The model's answer, not saved yet: what it says about results must not appear in the package while a blinded agent works there."""
     recipe = recipes.default("main-claims")
+    from . import shared_extraction  # avoid import cycles
+
+    shared_extraction.refuse_own(pkg)
     with pkg.locked():
         _load(pkg)  # an unreadable file is refused before the call, not after it
         targets = _targets(pkg)

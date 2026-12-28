@@ -2,20 +2,21 @@
 // templates added to the backend show up here without changes to the plugin. Creating the script writes the
 // resolved plan (load steps → actions → results step), results_schema.json and the template's files.
 import { taskProvider } from "../profiles";
-import { ApiError, host, pkg, RESTRICTION_LABELS } from "../api";
+import { ApiError, host, RESTRICTION_LABELS } from "../api";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type {
   AgentProfile, Blocker, DiscoveryReport, EntrypointSpec, InstallDepsJobCreate, InstallDepsResult, Job, OriginalCodeAssistJobCreate,
   OriginalCodeAssistResult, OriginalCodeSpec, PromptPreview, RepairPatch, ResultsSchema, ScriptState, TemplateView, ValidationReport,
 } from "../types";
-import { $, choose, commandLine, confirmDialog, esc, plural, showError, showPrompt, when } from "../util";
+import { $, choose, commandLine, confirmDialog, esc, plural, showError, showPrompt, tip, when } from "../util";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import { blockersHtml, hazardLabel, infoPopup, reviewDecision, runnerLabel } from "./original-code";
-import type { Step, Wizard } from "./wizard";
+import type { StageHost, Step } from "./wizard";
 
 const TODO_LINE = /TODO\(LLM\):/;
 
 export class ScriptStep implements Step {
+  private codeOpen = false;
   title = "Master script";
   private templates: TemplateView[] = [];
   private script?: ScriptState;
@@ -24,20 +25,20 @@ export class ScriptStep implements Step {
   private validation?: ValidationReport;
   private writing = false;
 
-  constructor(private w: Wizard) {}
+  constructor(private w: StageHost) {}
 
   async load() {
     const [templates, script, targets, actions] = await Promise.all([
       this.templates.length ? Promise.resolve(this.templates) : host.service<TemplateView[]>("/v1/templates"),
-      pkg.get<ScriptState>("/script"),
-      pkg.get<unknown[]>("/targets"),
-      pkg.get<unknown[]>("/actions"),
+      this.w.pkg.get<ScriptState>("/script"),
+      this.w.pkg.get<unknown[]>("/targets"),
+      this.w.pkg.get<unknown[]>("/actions"),
     ]);
     this.templates = templates;
     this.script = script;
     this.counts = { targets: targets.length, actions: actions.length };
-    this.master = script.master ? await pkg.text(`/files/${script.master.split("/").map(encodeURIComponent).join("/")}`).catch(() => "") : "";
-    this.validation = await pkg.get<ValidationReport>("/validation").catch(() => undefined);
+    this.master = script.master ? await this.w.pkg.text(`/files/${script.master.split("/").map(encodeURIComponent).join("/")}`).catch(() => "") : "";
+    this.validation = await this.w.pkg.get<ValidationReport>("/validation").catch(() => undefined);
   }
 
   private get chosen(): string {
@@ -59,36 +60,30 @@ export class ScriptStep implements Step {
           .map((line, i) => `<span class="ln${TODO_LINE.test(line) ? " todo" : ""}" data-n="${i + 1}">${esc(line) || " "}</span>`)
           .join("")
       : "";
+    // Once there is a script, the choice of its form steps back: one line, with the rest folded away.
+    const tpl = this.templates.find((t) => t.id === current);
     body.innerHTML = `
-    <div class="cols cols-script">
       <section class="card">
-        <h3>Template</h3>
-        <p class="hint">Choose the language and structure of the generated analysis pipeline.</p>
-        <div class="tpl-list">${this.templates
+        ${tpl ? `<p><b>${esc(tpl.label)}</b> <span class="muted">runs <code>${esc(tpl.command)}</code></span> ${s.todo ? `<span class="tag ${s.todo.remaining ? "need" : "done"}">${s.todo.remaining ? `${s.todo.remaining} × TODO(LLM) left` : "✓ implemented"}</span>` : ""}</p>` : ""}
+        <${tpl ? "details" : "div"} class="tpl-choice" ${tpl && chosen !== current ? "open" : ""}>${tpl ? `<summary>Change the template</summary>` : `<h3>Template ${tip("The language and structure of the generated analysis.")}</h3>`}<div class="tpl-list">${this.templates
           .map(
             (t) => `<label class="tpl ${t.id === chosen ? "on" : ""}"><input type="radio" name="tpl" value="${esc(t.id)}" ${t.id === chosen ? "checked" : ""} />
               <span class="tpl-main"><span class="tpl-title"><b>${esc(t.label)}</b> <span class="badge">${esc(t.language)}</span>${t.id === current ? ` <span class="badge on">current</span>` : ""}</span>
               <span class="tpl-meta">master <code>${esc(t.master)}</code> · runs <code>${esc(t.command)}</code></span></span></label>`,
           )
-          .join("")}</div>
-        <h3>Package</h3>
+          .join("")}</div></${tpl ? "details" : "div"}>
         ${issues.length ? `<div class="warn">${issues.map((i) => `⚠ ${esc(i)}`).join("<br>")}</div>` : ""}
-        ${errs.length ? `<details class="warn-soft"><summary>${plural(errs.length, "validation problem")} in the package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : this.validation ? `<p class="ok">✓ Package valid.</p>` : ""}
-        <p>Folder: <code class="path">${esc(this.w.app.summary().path)}</code></p>
+        ${errs.length ? `<details class="warn-soft"><summary>${plural(errs.length, "validation problem")} in the package</summary><ul>${errs.slice(0, 40).map((e) => `<li><code>${esc(e.stage)}</code> ${esc(e.resource ?? "")} ${esc(e.message)}</li>`).join("")}</ul></details>` : ""}
         <div class="actions">
-          <button id="rp-script" class="primary" ${busy || !this.counts.targets || !this.counts.actions || !chosen ? "disabled" : ""}>${current ? (current === chosen ? "Update master script" : "Switch template") : "Create master script"}</button>
+          <button id="rp-script" class="${current && current === chosen ? "" : "primary"}" ${busy || !this.counts.targets || !this.counts.actions || !chosen ? "disabled" : ""}>${current ? (current === chosen ? "Update master script" : "Switch template") : "Create master script"}</button>
           <button id="rp-editor">Open in editor</button><button id="rp-reveal">Show folder</button>
+          ${tip("Also writes analysis_plan.json, results_schema.json, README.md and AGENT_PROMPT.md. Files edited after generation are protected: you'll be asked whether to keep or overwrite them.")}
         </div>
-        <p class="hint">Also writes <code>analysis_plan.json</code>, <code>results_schema.json</code>, <code>README.md</code>, and <code>AGENT_PROMPT.md</code>. Files edited after generation are protected (you'll be asked whether to keep or overwrite them).</p>
         ${s.files.length ? `<details><summary>${plural(s.files.length, "generated file")}</summary><ul class="small">${s.files.map((f) => `<li><code>${esc(f.path)}</code></li>`).join("")}</ul></details>` : ""}
-      </section>
-      <section class="card editor">
-        <div class="card-head"><h3>${esc(s.master ?? "Master script")}</h3>
-          ${s.todo ? `<span class="badge ${s.todo.remaining ? "warn-badge" : "ok-badge"}">${s.todo.remaining} × TODO(LLM)</span>` : ""}<span class="spacer"></span>
-          ${s.master ? `<span class="muted small">read-only preview; edit in your editor or implement in step 5</span>` : ""}</div>
-        ${this.master ? `<pre class="code-view"><code>${masterHtml}</code></pre>` : `<p class="muted">No master script yet. Choose a template and create it.</p>`}
-      </section>
-    </div>`;
+        ${this.master ? `<details class="code-fold" id="rp-master" ${this.codeOpen ? "open" : ""}><summary><code>${esc(s.master ?? "")}</code> <span class="muted">${plural(this.master.split("\n").length, "line")}, read-only here</span></summary><pre class="code-view"><code>${masterHtml}</code></pre></details>` : ""}
+      </section>`;
+    const fold = body.querySelector<HTMLDetailsElement>("#rp-master");
+    fold?.addEventListener("toggle", () => (this.codeOpen = fold.open));
     body.querySelectorAll<HTMLInputElement>("input[name=tpl]").forEach((r) =>
       r.addEventListener("change", () => {
         this.w.app.state.template = r.value;
@@ -97,8 +92,8 @@ export class ScriptStep implements Step {
       }),
     );
     body.querySelector("#rp-script")!.addEventListener("click", () => this.write(chosen));
-    body.querySelector("#rp-editor")!.addEventListener("click", () => host.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
-    body.querySelector("#rp-reveal")!.addEventListener("click", () => host.reveal());
+    body.querySelector("#rp-editor")!.addEventListener("click", () => this.w.pkg.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
+    body.querySelector("#rp-reveal")!.addEventListener("click", () => this.w.pkg.reveal());
   }
 
   private async write(template: string) {
@@ -106,7 +101,7 @@ export class ScriptStep implements Step {
     this.writing = true;
     try {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.scriptEdit))) return;
-      const put = (on_modified: string) => pkg.put("/script", { template, on_modified });
+      const put = (on_modified: string) => this.w.pkg.put("/script", { template, on_modified });
       await this.w.busy("script", "Writing the master script", async () => {
         try {
           await put("refuse");
@@ -146,16 +141,23 @@ function optionalFile<T>(request: Promise<T>) {
 export class OriginalCodeStep implements Step {
   title = "Original code";
   private spec?: OriginalCodeSpec;
-  private draft?: string;
+  private edits?: string;
+  /** The unsaved configuration. The mappings below wait for it, so they redraw when it comes or goes. */
+  private get draft() { return this.edits; }
+  private set draft(text: string | undefined) {
+    const changed = (text === undefined) !== (this.edits === undefined);
+    this.edits = text;
+    if (changed) this.w.changed();
+  }
   get hasDraft() { return this.draft !== undefined; }
   private discovery?: DiscoveryReport;
   private frozen?: ResultsSchema;
   private patches: RepairPatch[] = [];
   private notes?: string;
   private portDigests = new Map<string, string | undefined>();
-  private install = new JobFollower("install_deps");
+  private install = new JobFollower(() => this.w.pkg, "install_deps");
   private rPackageSpecs = { r: "", r_forge: "", r_github: "" };
-  private assist = new JobFollower("original_code_assist");
+  private assist = new JobFollower(() => this.w.pkg, "original_code_assist");
   private assistPending = false;
   private discoveryJobs = "";
   private discoveryError?: string;
@@ -164,10 +166,10 @@ export class OriginalCodeStep implements Step {
   private allowInstall = false;
   private polling = false;
 
-  constructor(private w: Wizard) {}
+  constructor(private w: StageHost) {}
 
   async load() {
-    const jobs = await pkg.get<Job[]>("/jobs");
+    const jobs = await this.w.pkg.get<Job[]>("/jobs");
     const [, , profiles] = await Promise.all([
       this.install.load(jobs), this.assist.load(jobs),
       host.service<AgentProfile[]>("/v1/agent-profiles").catch(() => []),
@@ -176,9 +178,9 @@ export class OriginalCodeStep implements Step {
     // The assistant may be writing proposals and the specification. Keep the last snapshot until its checks finish.
     if (this.assist.running) return;
     const [spec, repairs, frozen, notes] = await Promise.all([
-      pkg.originalCode(), pkg.repairs(),
-      optionalFile(pkg.get<ResultsSchema>("/files/results_schema.json")),
-      optionalFile(pkg.text("/files/REPRODUCTION-NOTES.txt")), this.currentDiscovery(),
+      this.w.pkg.originalCode(), this.w.pkg.repairs(),
+      optionalFile(this.w.pkg.get<ResultsSchema>("/files/results_schema.json")),
+      optionalFile(this.w.pkg.text("/files/REPRODUCTION-NOTES.txt")), this.currentDiscovery(),
     ]);
     this.spec = spec;
     this.patches = repairs.patches.filter((p) => p.status === "proposed" || p.status === "approved");
@@ -187,7 +189,7 @@ export class OriginalCodeStep implements Step {
     const approved = this.ports.filter((e) => e.port_approved_by);
     const paths = new Set(approved.flatMap((e) => [e.path, e.ported_from!]));
     this.portDigests = new Map(await Promise.all([...paths].map(async (path) =>
-      [path, await optionalFile(pkg.bytes(fileUrl(path)).then(sha256))] as const)));
+      [path, await optionalFile(this.w.pkg.bytes(fileUrl(path)).then(sha256))] as const)));
     const completed = [this.install.job, this.assist.job].flatMap((job) => job && job.status !== "running" ? [job.id] : []).join("/");
     if (completed && completed !== this.discoveryJobs) {
       this.discoveryJobs = completed;
@@ -215,7 +217,6 @@ export class OriginalCodeStep implements Step {
     try {
       const active = [this.install, this.assist].filter((f) => f.running);
       await Promise.all(active.map((f) => f.poll()));
-      if (this.w.steps[this.w.step] !== this) return;
       if (active.some((f) => !f.running)) await this.w.render();
       else this.drawJobEvents();
     } finally {
@@ -226,7 +227,7 @@ export class OriginalCodeStep implements Step {
   private async currentDiscovery() {
     const scan = this.discovery;
     if (!scan) return;
-    const fingerprint = await pkg.get<string>("/original-code/bundle-fingerprint");
+    const fingerprint = await this.w.pkg.get<string>("/original-code/bundle-fingerprint");
     if (this.discovery !== scan) return;
     if (fingerprint === scan.bundle_fingerprint) return scan;
     this.discovery = undefined;
@@ -234,7 +235,7 @@ export class OriginalCodeStep implements Step {
   }
 
   private async discover() {
-    this.discovery = await pkg.discoverOriginalCode();
+    this.discovery = await this.w.pkg.discoverOriginalCode();
     this.discoveryError = undefined;
   }
 
@@ -246,8 +247,7 @@ export class OriginalCodeStep implements Step {
     body.innerHTML = `
       <div class="cols cols-script original-code-cols">
         <section class="card">
-          <div class="card-head"><h3>Discover the authors' scripts</h3></div>
-          <p class="hint">Find scripts, missing packages, and pre-existing outputs without running any code.</p>
+          <div class="card-head"><h3>The authors' scripts</h3>${tip("Scanning finds scripts, missing packages and existing outputs without running any code.")}</div>
           <div class="actions"><button id="oc-discover" ${busy}>Scan inputs</button>
             <button id="oc-prefill" ${busy || !this.discovery ? "disabled" : ""}>Prefill configuration</button></div>
           ${this.discoveryError ? `<p class="warn">${esc(this.discoveryError)}</p>` : ""}
@@ -271,8 +271,7 @@ export class OriginalCodeStep implements Step {
             ${installed ? installSummary(installed) : ""}` : ""}
         </section>
         <section class="card">
-          <div class="card-head"><h3>Configuration <code class="muted">original_code.json</code></h3><span id="oc-state" class="badge">${this.draft !== undefined ? "Unsaved edits" : this.spec ? "Saved" : "Draft"}</span></div>
-          <p class="hint">Scan and prefill the configuration, then check the scripts and quarantined outputs. Saving freezes the targets the first time. Connect outputs in step 5.</p>
+          <div class="card-head"><h3>Configuration</h3>${tip("Saved as original_code.json. Scan and prefill it, then check the scripts and quarantined outputs. Saving freezes the targets the first time.")}<span class="spacer"></span><span id="oc-state" class="badge">${this.draft !== undefined ? "Unsaved edits" : this.spec ? "Saved" : "Draft"}</span></div>
           <div class="actions"><button id="oc-freeze" ${busy}>Freeze targets</button>
             <span class="small muted">${this.frozen ? `${this.frozen.results.length} frozen` : "Freeze targets before running"} · <a href="#" id="oc-freeze-info">Why freeze?</a></span></div>
           ${this.frozen?.results.length ? `<details><summary>Frozen targets (${this.frozen.results.length})</summary><ul class="original-findings">${this.frozen.results.map((t) =>
@@ -288,15 +287,15 @@ export class OriginalCodeStep implements Step {
             <button id="oc-discard" ${busy} ${this.hasDraft ? "" : "hidden"}>Discard edits</button></div>
         </section>
       </div>
-      <section class="card">
+      ${this.patches.length || this.notes ? `<section class="card">
         <h3>Repairs to the authors' code</h3>
-        ${this.patches.length ? this.patches.map((p) => patchHtml(p, busy)).join("") : `<p class="hint">No proposed or applied repairs.</p>`}
+        ${this.patches.map((p) => patchHtml(p, busy)).join("")}
         ${this.notes ? `<details><summary><code>REPRODUCTION-NOTES.txt</code></summary><pre class="code-view">${esc(this.notes)}</pre></details>` : ""}
-      </section>
-      <section class="card">
+      </section>` : ""}
+      ${this.ports.length ? `<section class="card">
         <h3>Translated scripts</h3>
-        ${this.ports.length ? this.ports.map((e) => this.portHtml(e, busy)).join("") : `<p class="hint">No translations configured.</p>`}
-      </section>
+        ${this.ports.map((e) => this.portHtml(e, busy)).join("")}
+      </section>` : ""}
       ${this.suggestedBlockersHtml(busy)}
       ${this.assistHtml(busy, updating)}`;
     this.drawJobEvents();
@@ -367,7 +366,7 @@ export class OriginalCodeStep implements Step {
         quarantine_preexisting: [...new Set([...(draft.quarantine_preexisting ?? []), ...d.preexisting_outputs])],
       });
     }));
-    $("#oc-freeze", body).addEventListener("click", () => this.w.busy("original-code", "Freezing targets", () => pkg.freezeTargets()));
+    $("#oc-freeze", body).addEventListener("click", () => this.w.busy("original-code", "Freezing targets", () => this.w.pkg.freezeTargets()));
     body.querySelector("#oc-freeze-info")?.addEventListener("click", (e) => {
       e.preventDefault();
       infoPopup("Freezing targets", `
@@ -383,7 +382,7 @@ export class OriginalCodeStep implements Step {
     $("#oc-save", body).addEventListener("click", async () => {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
       await this.w.busy("original-code", "Saving original code", async () => {
-        this.spec = await pkg.saveOriginalCode(this.readDraft(editor.value));
+        this.spec = await this.w.pkg.saveOriginalCode(this.readDraft(editor.value));
         this.draft = undefined;
       });
     });
@@ -392,7 +391,7 @@ export class OriginalCodeStep implements Step {
       if (b.dataset.action === "approve") void this.approve(patch);
       else {
         if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
-        await this.w.busy("original-code", "Rejecting repair", () => pkg.rejectRepair(patch.id));
+        await this.w.busy("original-code", "Rejecting repair", () => this.w.pkg.rejectRepair(patch.id));
       }
     }));
     body.querySelectorAll<HTMLButtonElement>("[data-port]").forEach((b) => b.addEventListener("click", async () => {
@@ -407,8 +406,7 @@ export class OriginalCodeStep implements Step {
     const suggested = this.spec?.suggested_blockers ?? [];
     if (!suggested.length) return "";
     return `<section class="card">
-      <h3>Suggested blockers</h3>
-      <p class="hint">The Computational check counts eligible suggestions for unmapped results. Accept a blocker only if it prevents verification of every result it covers, including any mapped results. After either decision, regenerate the report. Older runs may need repeating if marked stale.</p>
+      <h3>Suggested blockers ${tip("The Computational check counts eligible suggestions for unmapped results. Accept a blocker only if it prevents verification of every result it covers, including any mapped results. After either decision, regenerate the report. Older runs may need repeating if marked stale.")}</h3>
       ${suggested.map((b, i) => `<div class="map-row"><div>${blockersHtml([b])}</div><div class="actions">
         <button data-suggestion="${i}" data-action="accept" ${busy}>Accept…</button>
         <button data-suggestion="${i}" data-action="dismiss" ${busy}>Dismiss</button></div></div>`).join("")}
@@ -423,28 +421,28 @@ export class OriginalCodeStep implements Step {
       await this.w.busy("original-code", "Checking configuration", async () => { throw new Error("Save or discard the unsaved configuration edits first."); });
       return;
     }
+    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
     let reviewer = "";
     if (action === "accept") {
       const decision = await reviewDecision("Accept suggested blocker", blockersHtml([shown]), [["accept", "Declare blocker"]]);
       if (!decision) return;
       reviewer = decision.name;
     }
-    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
     await this.w.busy("original-code", action === "accept" ? "Declaring blocker" : "Dismissing suggestion", async () => {
       // Decide on the suggestion as shown: find it again in the current configuration, which the hash then pins.
-      const review = await pkg.get<{ spec: OriginalCodeSpec | null; spec_sha256: string | null }>("/original-code/mappings");
+      const review = await this.w.pkg.get<{ spec: OriginalCodeSpec | null; spec_sha256: string | null }>("/original-code/mappings");
       const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.entrypoint, b.target_ids]);
       const current = review.spec?.suggested_blockers?.findIndex((b) => key(b) === key(shown)) ?? -1;
       if (current < 0 || !review.spec_sha256) throw new Error("The suggestion changed. Review it again.");
       const expected_spec_sha256 = review.spec_sha256;
-      this.spec = await pkg.decideSuggestedBlocker(current, action === "accept" ? { action, expected_spec_sha256, accepted_by: reviewer } : { action, expected_spec_sha256 });
+      this.spec = await this.w.pkg.decideSuggestedBlocker(current, action === "accept" ? { action, expected_spec_sha256, accepted_by: reviewer } : { action, expected_spec_sha256 });
     });
   }
 
   private drawJobEvents() {
-    const install = document.querySelector<HTMLElement>("#oc-install-events");
+    const install = this.w.body.querySelector<HTMLElement>("#oc-install-events");
     if (install) appendEvents(install, this.install.events, false);
-    const assist = document.querySelector<HTMLElement>("#oc-assist-events");
+    const assist = this.w.body.querySelector<HTMLElement>("#oc-assist-events");
     if (assist) appendEvents(assist, this.assist.events, false);
   }
 
@@ -462,23 +460,23 @@ export class OriginalCodeStep implements Step {
   }
 
   private async approvePort(id: string) {
-    const entrypoint = async () => (await pkg.originalCode())?.entrypoints.find((e) => e.id === id);
+    const entrypoint = async () => (await this.w.pkg.originalCode())?.entrypoints.find((e) => e.id === id);
     const e = await entrypoint();
     if (!e?.ported_from) throw new Error("This translated entrypoint is no longer configured.");
     const url = fileUrl(e.path);
-    const [translation, source, text] = await Promise.all([pkg.bytes(url), pkg.bytes(fileUrl(e.ported_from)), pkg.text(url)]);
+    const [translation, source, text] = await Promise.all([this.w.pkg.bytes(url), this.w.pkg.bytes(fileUrl(e.ported_from)), this.w.pkg.text(url)]);
     const [portHash, sourceHash] = await Promise.all([sha256(translation), sha256(source)]);
     if (new TextDecoder().decode(translation) !== text) throw new Error("The translation changed while it was loading. Open the review again.");
 
     type Manifest = { resources: { path: string; hash?: string | null }[] };
-    const manifest = () => pkg.get<Manifest>("/manifest");
+    const manifest = () => this.w.pkg.get<Manifest>("/manifest");
     const digest = (m: Manifest, path: string) => m.resources.find((r) => r.path === path)?.hash;
     let m = await manifest();
     if (digest(m, e.ported_from) !== sourceHash) {
       throw new Error("The source file differs from the package manifest. Restore the registered input before approving its translation.");
     }
     if (digest(m, e.path) !== portHash) {
-      await pkg.post(":sync"); // register a new port or refresh one edited outside the app
+      await this.w.pkg.post(":sync"); // register a new port or refresh one edited outside the app
       m = await manifest();
     }
     const expectedPort = digest(m, e.path);
@@ -496,7 +494,7 @@ export class OriginalCodeStep implements Step {
     if (current?.path !== e.path || current.ported_from !== e.ported_from || current.port_rationale !== e.port_rationale) {
       throw new Error("The translation settings changed during review. Open the review again.");
     }
-    await pkg.approvePort(id, { expected_port_sha256: expectedPort, expected_source_sha256: expectedSource, attested_by: reviewer.name });
+    await this.w.pkg.approvePort(id, { expected_port_sha256: expectedPort, expected_source_sha256: expectedSource, attested_by: reviewer.name });
   }
 
   private assistHtml(disabled: string, updating: boolean) {
@@ -525,7 +523,7 @@ export class OriginalCodeStep implements Step {
       </div>
       ${j ? `<div class="log-head"><h4>Agent activity</h4><span class="muted small">${statusBadge(j)}</span></div>
         ${j.error ? `<p class="warn">${esc(j.error)}</p>` : ""}
-        <ul id="oc-assist-events" class="events original-events"></ul>
+        <details ${this.assist.running ? "open" : ""}><summary>Log</summary><ul id="oc-assist-events" class="events original-events"></ul></details>
         ${res ? assistSummary(res) : ""}` : ""}
     </section>`;
   }
@@ -546,7 +544,7 @@ export class OriginalCodeStep implements Step {
     const request = (): OriginalCodeAssistJobCreate => ({
       type: "original_code_assist", ...provider.request, allow_install: allow.checked, instructions: instructions.value.trim(),
     });
-    const preview = (req: OriginalCodeAssistJobCreate) => pkg.post<PromptPreview>("/jobs:preview", req);
+    const preview = (req: OriginalCodeAssistJobCreate) => this.w.pkg.post<PromptPreview>("/jobs:preview", req);
     const commandAccess = "Command access to install packages and inspect availability (outside the sandbox)";
     $("#oc-agent-prompt", body).addEventListener("click", () => {
       const req = request();
@@ -556,6 +554,7 @@ export class OriginalCodeStep implements Step {
       if (this.assistPending) return;
       this.assistPending = true;
       try {
+        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeAssistant))) return;
         const req = request();
         let p: PromptPreview;
         try {
@@ -571,7 +570,6 @@ export class OriginalCodeStep implements Step {
             <span>Permissions</span><span>${esc(access)}</span>
           </div>`, [["cancel", "Cancel"], ["ok", "Run agent", "primary llm-action"]])) === "ok";
         if (!ok) return;
-        if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeAssistant))) return;
         await this.w.busy("original-code", "Starting the original-code assistant", () => this.assist.start(req));
       } finally {
         this.assistPending = false;
@@ -589,11 +587,11 @@ export class OriginalCodeStep implements Step {
   private async approve(patch: RepairPatch) {
     const composed = patch.composed_plan_fingerprint;
     if (!composed) return;
+    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
     const reviewer = await reviewDecision(`Approve ${patch.output_changing ? "change that may affect results" : "technical adaptation"} ${patch.id}`, patchDetails(patch),
       [["approve", patch.output_changing ? "Approve change" : "Approve technical adaptation"]]);
     if (!reviewer) return;
-    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
-    await this.w.busy("original-code", "Approving repair", () => pkg.approveRepair(patch.id, {
+    await this.w.busy("original-code", "Approving repair", () => this.w.pkg.approveRepair(patch.id, {
       expected_plan_fingerprint: patch.plan_fingerprint,
       expected_composed_plan_fingerprint: composed,
       attested_by: reviewer.name,

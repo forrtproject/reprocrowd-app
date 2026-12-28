@@ -1,7 +1,7 @@
 // What the UI may ask of the main process (renderer → preload → ipc "call"). Two scopes:
 //   library   listing, creating and opening packages, settings, the backend, Zenodo account
-//   package   requests to the one package the window shows (bound by openPackage), like a Zotero tab of the plugin
-// Package requests are restricted to that package and a few read-only backend endpoints. The Zenodo token is added
+//   package   requests to a package the window has opened (openPackage), each naming it
+// Package requests are restricted to those packages and a few read-only backend endpoints. The Zenodo token is added
 // here, never handed to the renderer.
 import { app, BrowserWindow, dialog, shell, WebContents } from "electron";
 import { execFile } from "node:child_process";
@@ -20,6 +20,7 @@ import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "
 import { get, post, request, ResponseType, ServiceError } from "./service";
 import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
+import { notAsRecorded, watchFolder } from "./watch";
 import type { Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
@@ -28,18 +29,22 @@ export const JATS_ONLY = "Starting from a DOI requires JATS XML full text from E
 const EDITORS = ["code", "codium", "cursor", "zed", "subl", "xdg-open"];
 const LONG = 3 * 3600_000; // LLM calls and conversions are synchronous requests bounded by the backend's own timeouts
 
-const bound = new Map<number, string>(); // webContents id → package id
+const opened = new Map<number, Set<string>>(); // webContents id → the packages it opened
 const enc = encodeURIComponent;
 const norm = (p: string) => path.resolve(p).replace(/[\\/]+$/, "");
 const stateFile = (id: string) => path.join(userData(), "ui-state", `${id.replace(/[^\w.-]/g, "_")}.json`);
 
-export const bindPackage = (wc: WebContents, id: string | null) => (id ? bound.set(wc.id, id) : bound.delete(wc.id));
-export const boundPackage = (wc: WebContents) => bound.get(wc.id);
+/** Forget the packages a window opened. */
+export const closePackages = (wc: WebContents) => void opened.delete(wc.id);
+function mustBeOpen(wc: WebContents, id: string) {
+  if (!opened.get(wc.id)?.has(id)) throw new Error("This window hasn't opened that package.");
+}
 
-function pkgId(wc: WebContents): string {
-  const id = bound.get(wc.id);
-  if (!id) throw new Error("This window shows no package.");
-  return id;
+const watching = new Map<number, { stop?: () => void }>(); // webContents id → the folder its page watches
+/** Stop watching for the page a window showed. */
+export function unwatch(wc: WebContents) {
+  watching.get(wc.id)?.stop?.();
+  watching.delete(wc.id);
 }
 
 export function slug(s: string): string {
@@ -310,7 +315,6 @@ function settingsCommands(before: ReturnType<typeof loadSettings>, patch: Parame
 
 export function makeApi(wc: WebContents) {
   const win = () => BrowserWindow.fromWebContents(wc)!;
-  const base = () => `/v1/packages/${enc(pkgId(wc))}`;
   // The window's creation or opening of a package in progress, if any (one at a time per window).
   let running: Progress | null = null;
   async function track<T>(plan: Step[], work: (p: Progress) => Promise<T>): Promise<T> {
@@ -323,29 +327,177 @@ export function makeApi(wc: WebContents) {
     }
   }
 
-  async function pkg(method: string, sub: string, json?: unknown, query?: Record<string, string | number | boolean>, responseType: ResponseType = "json") {
-    if (!/^([/:][\w./:%-]*)?$/.test(sub) || sub.split("/").includes("..")) throw new Error(`invalid package path ${sub}`);
-    // Percent-encoded dot segments (%2e%2e) are resolved by the URL parser: check where the request really goes.
-    const scope = base(), target = new URL(scope + sub, "http://backend").pathname;
-    if (target !== scope && !target.startsWith(scope + "/") && !target.startsWith(scope + ":")) throw new Error(`invalid package path ${sub}`);
-    if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new Error(`invalid method ${method}`);
-    // On the path as the backend sees it: /%66ulltexts or /a/%2e%2e/fulltexts are /fulltexts too.
-    let rest: string;
-    try {
-      rest = decodeURIComponent(target.slice(scope.length));
-    } catch {
-      throw new Error(`invalid package path ${sub}`);
+  /** What this window is saving, by package: its page shows that already, so the watcher needn't report it. */
+  const saving = new Map<string, { root: string; running: number; ended: number; count: number }>();
+  const SAVES = new Set(["upload", "addFiles", "deposit", "depositAction", "pilotSubmit"]);
+  const JUST_NOW = 3000; // the watcher reports a change at most 2 s after it
+  async function withoutOwn(root: string, paths: string[]) {
+    for (const s of saving.values()) {
+      if (!s.running && Date.now() - s.ended > JUST_NOW) continue;
+      const below = path.relative(root, s.root).replaceAll("\\", "/");
+      if (below.startsWith("..")) continue;
+      const prefix = below && `${below}/`;
+      const inside = paths.filter((p) => p && p.startsWith(prefix));
+      const others = new Set((await notAsRecorded(s.root, inside.map((p) => p.slice(prefix.length)), s.running ? Infinity : s.ended)).map((p) => prefix + p));
+      paths = paths.filter((p) => !inside.includes(p) || others.has(p));
     }
-    if (method !== "GET" && /^\/(fulltexts|extractions)\b/.test(rest)) throw new Error("The paper's text is managed by ReproCrowd and cannot be edited directly here.");
-    return request(method, base() + sub, { json, query, responseType, timeout: method === "GET" ? 120_000 : LONG });
+    return paths;
   }
 
-  async function summary(id = pkgId(wc)) {
+  async function summary(id: string) {
     return get<any>(`/v1/packages/${enc(id)}`);
   }
 
-  async function folder() {
-    return (await summary()).path as string;
+  /** What a page may do with one package. */
+  function packageApi(id: string) {
+    const base = `/v1/packages/${enc(id)}`;
+    const folder = async () => (await summary(id)).path as string;
+    async function pkg(method: string, sub: string, json?: unknown, query?: Record<string, string | number | boolean>, responseType: ResponseType = "json") {
+      if (!/^([/:][\w./:%-]*)?$/.test(sub) || sub.split("/").includes("..")) throw new Error(`invalid package path ${sub}`);
+      // Percent-encoded dot segments (%2e%2e) are resolved by the URL parser: check where the request really goes.
+      const scope = base, target = new URL(scope + sub, "http://backend").pathname;
+      if (target !== scope && !target.startsWith(scope + "/") && !target.startsWith(scope + ":")) throw new Error(`invalid package path ${sub}`);
+      if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new Error(`invalid method ${method}`);
+      // On the path as the backend sees it: /%66ulltexts or /a/%2e%2e/fulltexts are /fulltexts too.
+      let rest: string;
+      try {
+        rest = decodeURIComponent(target.slice(scope.length));
+      } catch {
+        throw new Error(`invalid package path ${sub}`);
+      }
+      if (method !== "GET" && /^\/(fulltexts|extractions)\b/.test(rest)) throw new Error("The paper's text is managed by ReproCrowd and cannot be edited directly here.");
+      return request(method, base + sub, { json, query, responseType, timeout: method === "GET" ? 120_000 : LONG });
+    }
+
+    return {
+      info: async () => {
+        const s = await summary(id);
+        const doi = s.identifiers?.doi ?? (s.identifier?.scheme === "doi" ? s.identifier.value : "");
+        return { key: s.id, title: s.title ?? path.basename(s.paper_path ?? s.path), doi, folder: s.path, apiUrl: backend.status().url ?? "" };
+      },
+      connect: () => track(["open", "locate", "download", "parse", "metadata"], async (p) => {
+        p.to("open");
+        let s = await summary(id);
+        // A package at another version is never written to (#245): no text or metadata is fetched; the window says why.
+        if (s.version && s.version.access !== "writable") return { ...s, text_notes: [], jats: "", example: !!exampleOf(s.path) };
+        const notes: string[] = [];
+        const jats = await ensureText(s.id, p, (msg) => notes.push(msg));
+        let metadata_error: string | undefined;
+        const doi = s.identifier?.scheme === "doi" ? s.identifier.value : "";
+        if (doi && !s.metadata_fetched_at) {
+          try {
+            p.to("metadata");
+            await pkg("POST", "/metadata", {});
+            s = await summary(id);
+          } catch (e) {
+            metadata_error = (e as Error).message;
+          }
+        }
+        return { ...s, metadata_error, text_notes: notes, jats, example: !!exampleOf(s.path) };
+      }),
+      pkg,
+      pkgBytes: async (sub: string) => (await pkg("GET", sub, undefined, undefined, "bytes")).data as ArrayBuffer,
+      /** A package file's bytes with the media type the backend serves it as (e.g. image/svg+xml for a figure). */
+      pkgFile: async (sub: string) => {
+        const r = await pkg("GET", sub, undefined, undefined, "bytes");
+        return { data: r.data as ArrayBuffer, type: r.type };
+      },
+      pkgText: async (sub: string) => (await pkg("GET", sub, undefined, undefined, "text")).data as string,
+      /** Input files from the renderer: by path on disk (the backend runs here), or their bytes. */
+      upload: async (kind: "inputs", file: { name: string; path?: string; data?: Uint8Array }, fields: Record<string, string | boolean | undefined> = {}) => {
+        if (kind !== "inputs") throw new Error("only input files are added from this computer");
+        const clean = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== ""));
+        if (file.path) return uploadPath(id, file.path, clean);
+        if (!file.data) throw new Error("no file content");
+        return (await request("POST", `${base}/inputs`, { form: { file: { name: file.name, data: file.data }, fields: clean }, timeout: LONG })).data;
+      },
+      addFiles: async (kind: "inputs", directory = false) => {
+        if (kind !== "inputs") throw new Error("only input files are added from this computer");
+        const r = await dialog.showOpenDialog(win(), { title: directory ? "Add a folder of input files" : "Add input files", properties: directory ? ["openDirectory"] : ["openFile", "multiSelections"] });
+        if (r.canceled) return [];
+        const out = [];
+        for (const p of r.filePaths) out.push(await uploadPath(id, p));
+        return out;
+      },
+      openInEditor: async () => {
+        let cmd = loadSettings().editorCmd.trim();
+        if (!cmd) cmd = EDITORS.find((c) => which(c)) ?? "";
+        if (!cmd) throw new Error("No code editor found; set one in Settings.");
+        const argv = splitCommand(cmd);
+        const dir = await folder();
+        spawnDetached([...argv, dir], dir);
+        return argv[0];
+      },
+      reveal: async (rel = "") => {
+        const parts = rel.split("/").filter(Boolean);
+        if (parts.some((p) => p === ".." || p.includes("\\"))) throw new Error(`invalid path ${rel}`);
+        const dir = await folder();
+        if (parts.length) shell.showItemInFolder(path.join(dir, ...parts));
+        else shell.openPath(dir);
+      },
+      loadState: async () => {
+        try {
+          return JSON.parse(fs.readFileSync(stateFile(id), "utf8"));
+        } catch {
+          return null;
+        }
+      },
+      saveState: async (state: unknown) => {
+        const f = stateFile(id);
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, JSON.stringify(state, null, 2));
+      },
+
+      // ---------- Zenodo ----------
+      depositPreview: async (opts: { note: string; exclude?: string[] }) =>
+        post(base + "/deposits:preview", { note: opts.note, exclude: opts.exclude, creators: creators(), community: loadSettings().zenodo.community }, 60_000),
+      deposit: async (opts: { note: string; exclude?: string[]; publish: boolean }) => {
+        const s = loadSettings();
+        const token = await zenodoToken(s.zenodo.sandbox);
+        if (!token) throw new ServiceError(`No Zenodo token for ${s.zenodo.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
+        const r = await request("POST", `${base}/deposits`, {
+          json: { zenodo_token: token, sandbox: s.zenodo.sandbox, note: opts.note, exclude: opts.exclude, creators: creators(), community: s.zenodo.community, publish: opts.publish },
+          timeout: LONG,
+        });
+        return r.data;
+      },
+      /** A deposit's page, only on the configured Zenodo server: the record's url comes from datapackage.json, which a shared
+       *  package fills in at will (a fake login page, say). */
+      openDeposit: async (dep: string) => {
+        if (!/^zen-[0-9a-f]+$/.test(dep)) throw new Error("invalid deposit");
+        const d = await get<any>(`${base}/deposits/${dep}`);
+        const { url: server } = await get<any>("/v1/zenodo", { sandbox: !!d.sandbox, probe: false }, 10_000);
+        let page: URL;
+        try {
+          page = new URL(d.url);
+        } catch {
+          throw new Error(`The deposit's address isn't a web address: ${d.url}`);
+        }
+        if (String(d.server).replace(/\/+$/, "") !== server || page.origin !== new URL(server).origin) {
+          throw new Error(`The deposit's page (${page.origin}) isn't on the configured ${d.sandbox ? "Zenodo sandbox" : "Zenodo"} server (${server}); not opening it.`);
+        }
+        await openOutside(page.href);
+      },
+      depositAction: async (dep: string, action: "refresh" | "publish" | "discard") => {
+        if (!["refresh", "publish", "discard"].includes(action) || !/^zen-[0-9a-f]+$/.test(dep)) throw new Error("invalid deposit action");
+        const d = await get<any>(`${base}/deposits/${dep}`);
+        const token = await zenodoToken(d.sandbox);
+        if (!token) throw new ServiceError(`No Zenodo token for ${d.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
+        // Publishing: the Settings' creator is the responsible submitter (the backend checks their ORCID iD).
+        const submitter = action === "publish" ? creators()?.[0] : undefined;
+        return post(`${base}/deposits/${dep}:${action}`, { zenodo_token: token, ...(submitter ? { submitter } : {}) }, 600_000);
+      },
+
+      // ---------- GitHub pilots (the token is added here) ----------
+      pilotPreview: async (opts: { note: string; exclude?: string[] }) =>
+        post(base + "/pilots:preview", { note: opts.note, exclude: opts.exclude, repo: loadSettings().github.repo }, 60_000),
+      pilotSubmit: async (opts: { note: string; exclude?: string[] }) => {
+        const { token } = await ghToken();
+        if (!token) throw new ServiceError(NO_GITHUB_TOKEN, { status: 400, code: "github_token_missing" });
+        const r = await request("POST", `${base}/pilots`, { json: { github_token: token, repo: loadSettings().github.repo, note: opts.note, exclude: opts.exclude }, timeout: LONG });
+        return r.data;
+      },
+    };
   }
 
   return {
@@ -450,12 +602,11 @@ export function makeApi(wc: WebContents) {
     detectDoi: async (filePath: string) => post<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("/v1/fulltexts:detect-doi", { path: filePath }, 15_000),
     paper: (folder: string) => get<Paper>("/v1/papers", { path: folder }, LONG),
     paperExtraction: (folder: string) => get<any>("/v1/papers/extraction", { path: folder }, LONG),
-    runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}) =>
-      request("POST", "/v1/papers/extraction", { query: { path: folder }, json: opts, timeout: LONG }).then((r) => r.data),
+    runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}, go: { breaking?: true } = {}) =>
+      request("POST", "/v1/papers/extraction", { query: { path: folder, ...go }, json: opts, timeout: LONG }).then((r) => r.data),
     cancelPaperExtraction: (folder: string) =>
       request("POST", "/v1/papers/extraction:cancel", { query: { path: folder }, json: {}, timeout: 30_000 }).then((r) => r.data),
-    takePaperSnapshot: (folder: string, force = false) =>
-      request("POST", "/v1/papers/extraction/snapshots", { query: { path: folder, force }, json: {}, timeout: LONG }).then((r) => r.data),
+    sharedExtraction: (id: string) => get<any>(`/v1/packages/${enc(id)}/extraction/shared`, undefined, LONG),
     selectChecks: async (folder: string, checks: Check[]) =>
       (await request("PUT", "/v1/papers/checks", { json: { path: folder, checks }, timeout: LONG })).data,
     paperInputs: async (folder: string, role: "code" | "data", directory: boolean) => {
@@ -595,13 +746,32 @@ export function makeApi(wc: WebContents) {
       shell.showItemInFolder(entry.paper_path ? path.join(entry.paper_path, "paper.json") : path.join(entry.path, "datapackage.json"));
     },
     openPackage: async (id: string) => {
-      await summary(id); // exists
-      bindPackage(wc, id);
-      return id;
+      const { path: root } = await summary(id);
+      if (!saving.has(id)) saving.set(id, { root, running: 0, ended: 0, count: 0 });
+      const ids = opened.get(wc.id);
+      if (ids) ids.add(id);
+      else opened.set(wc.id, new Set([id]));
+    },
+    /** Watch a folder the page shows, a paper's or a package's, until the page is left. False when it can't be watched. */
+    watch: async (of: { paper: string } | { package: string }) => {
+      if ("package" in of) mustBeOpen(wc, of.package);
+      unwatch(wc);
+      const own: { stop?: () => void } = {};
+      watching.set(wc.id, own);
+      const root = "paper" in of ? (await get<Paper>("/v1/papers", { path: of.paper }, LONG)).path : (await summary(of.package)).path as string;
+      if (watching.get(wc.id) !== own) return false;
+      const stop = await watchFolder(root, async (changed) => {
+        const paths = changed && await withoutOwn(root, changed);
+        if (watching.get(wc.id) === own && !wc.isDestroyed()) wc.send("files-changed", paths);
+      });
+      if (!stop) return false;
+      if (watching.get(wc.id) !== own) stop(); // the page was left meanwhile
+      else own.stop = stop;
+      return true;
     },
     openLibrary: async () => {
+      closePackages(wc); // a paper or package was left
       if (running) running.cancelled = true; // an opening still under way stops at the end of its step
-      bindPackage(wc, null);
     },
     openUrl: openOutside,
 
@@ -720,150 +890,41 @@ export function makeApi(wc: WebContents) {
     },
 
     // ---------- the window's package ----------
-    info: async () => {
-      const s = await summary();
-      const doi = s.identifiers?.doi ?? (s.identifier?.scheme === "doi" ? s.identifier.value : "");
-      return { key: s.id, title: s.title ?? path.basename(s.paper_path ?? s.path), doi, folder: s.path, apiUrl: backend.status().url ?? "" };
-    },
-    connect: () => track(["open", "locate", "download", "parse", "metadata"], async (p) => {
-      p.to("open");
-      let s = await summary();
-      // A package at another version is never written to (#245): no text or metadata is fetched; the window says why.
-      if (s.version && s.version.access !== "writable") return { ...s, text_notes: [], jats: "", example: !!exampleOf(s.path) };
-      const notes: string[] = [];
-      const jats = await ensureText(s.id, p, (msg) => notes.push(msg));
-      let metadata_error: string | undefined;
-      const doi = s.identifier?.scheme === "doi" ? s.identifier.value : "";
-      if (doi && !s.metadata_fetched_at) {
-        try {
-          p.to("metadata");
-          await pkg("POST", "/metadata", {});
-          s = await summary();
-        } catch (e) {
-          metadata_error = (e as Error).message;
-        }
-      }
-      return { ...s, metadata_error, text_notes: notes, jats, example: !!exampleOf(s.path) };
-    }),
-    pkg,
-    pkgBytes: async (sub: string) => (await pkg("GET", sub, undefined, undefined, "bytes")).data as ArrayBuffer,
-    /** A package file's bytes with the media type the backend serves it as (e.g. image/svg+xml for a figure). */
-    pkgFile: async (sub: string) => {
-      const r = await pkg("GET", sub, undefined, undefined, "bytes");
-      return { data: r.data as ArrayBuffer, type: r.type };
-    },
-    pkgText: async (sub: string) => (await pkg("GET", sub, undefined, undefined, "text")).data as string,
     service: async <T>(p: string, query?: Record<string, string>) => {
       if (!GLOBAL_GETS.has(p)) throw new Error(`not allowed: ${p}`);
       return get<T>(p, query);
-    },
-    /** A file from the renderer: by its path on disk (the backend runs here), or its bytes. */
-    /** Input files from the renderer: by path on disk (the backend runs here), or their bytes. */
-    upload: async (kind: "inputs", file: { name: string; path?: string; data?: Uint8Array }, fields: Record<string, string | boolean | undefined> = {}) => {
-      if (kind !== "inputs") throw new Error("only input files are added from this computer");
-      const clean = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== ""));
-      if (file.path) return uploadPath(pkgId(wc), file.path, clean);
-      if (!file.data) throw new Error("no file content");
-      return (await request("POST", `${base()}/inputs`, { form: { file: { name: file.name, data: file.data }, fields: clean }, timeout: LONG })).data;
-    },
-    addFiles: async (kind: "inputs", directory = false) => {
-      if (kind !== "inputs") throw new Error("only input files are added from this computer");
-      const r = await dialog.showOpenDialog(win(), { title: directory ? "Add a folder of input files" : "Add input files", properties: directory ? ["openDirectory"] : ["openFile", "multiSelections"] });
-      if (r.canceled) return [];
-      const out = [];
-      for (const p of r.filePaths) out.push(await uploadPath(pkgId(wc), p));
-      return out;
-    },
-    openInEditor: async () => {
-      let cmd = loadSettings().editorCmd.trim();
-      if (!cmd) cmd = EDITORS.find((c) => which(c)) ?? "";
-      if (!cmd) throw new Error("No code editor found; set one in Settings.");
-      const argv = splitCommand(cmd);
-      const dir = await folder();
-      spawnDetached([...argv, dir], dir);
-      return argv[0];
-    },
-    reveal: async (rel = "") => {
-      const parts = rel.split("/").filter(Boolean);
-      if (parts.some((p) => p === ".." || p.includes("\\"))) throw new Error(`invalid path ${rel}`);
-      const dir = await folder();
-      if (parts.length) shell.showItemInFolder(path.join(dir, ...parts));
-      else shell.openPath(dir);
     },
     extractionProvider: async (id: string) => {
       const file = stateFile(id);
       if (fs.existsSync(file)) return taskProviders(JSON.parse(fs.readFileSync(file, "utf8"))).extraction;
     },
-    loadState: async () => {
-      try {
-        return JSON.parse(fs.readFileSync(stateFile(pkgId(wc)), "utf8"));
-      } catch {
-        return null;
-      }
-    },
-    saveState: async (state: unknown) => {
-      const f = stateFile(pkgId(wc));
-      fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, JSON.stringify(state, null, 2));
-    },
-
-    // ---------- Zenodo, for the window's package ----------
     /** Loads whenever the report step opens, so it must not use the keychain either; depositing reads the token. */
     zenodoAccount: async () => {
       const s = loadSettings();
       return { sandbox: s.zenodo.sandbox, hasToken: hasSecret(zenodoKey(serverOf(s.zenodo.sandbox))), creator: s.zenodo.creator, community: s.zenodo.community };
     },
     zenodoStatus: async () => get<any>("/v1/zenodo", { sandbox: loadSettings().zenodo.sandbox }, 10_000),
-    depositPreview: async (opts: { note: string; exclude?: string[] }) =>
-      post("/v1/packages/" + enc(pkgId(wc)) + "/deposits:preview", { note: opts.note, exclude: opts.exclude, creators: creators(), community: loadSettings().zenodo.community }, 60_000),
-    deposit: async (opts: { note: string; exclude?: string[]; publish: boolean }) => {
-      const s = loadSettings();
-      const token = await zenodoToken(s.zenodo.sandbox);
-      if (!token) throw new ServiceError(`No Zenodo token for ${s.zenodo.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
-      const r = await request("POST", `${base()}/deposits`, {
-        json: { zenodo_token: token, sandbox: s.zenodo.sandbox, note: opts.note, exclude: opts.exclude, creators: creators(), community: s.zenodo.community, publish: opts.publish },
-        timeout: LONG,
-      });
-      return r.data;
-    },
-    /** A deposit's page, only on the configured Zenodo server: the record's url comes from datapackage.json, which a shared
-     *  package fills in at will (a fake login page, say). */
-    openDeposit: async (dep: string) => {
-      if (!/^zen-[0-9a-f]+$/.test(dep)) throw new Error("invalid deposit");
-      const d = await get<any>(`${base()}/deposits/${dep}`);
-      const { url: server } = await get<any>("/v1/zenodo", { sandbox: !!d.sandbox, probe: false }, 10_000);
-      let page: URL;
-      try {
-        page = new URL(d.url);
-      } catch {
-        throw new Error(`The deposit's address isn't a web address: ${d.url}`);
-      }
-      if (String(d.server).replace(/\/+$/, "") !== server || page.origin !== new URL(server).origin) {
-        throw new Error(`The deposit's page (${page.origin}) isn't on the configured ${d.sandbox ? "Zenodo sandbox" : "Zenodo"} server (${server}); not opening it.`);
-      }
-      await openOutside(page.href);
-    },
-    depositAction: async (dep: string, action: "refresh" | "publish" | "discard") => {
-      if (!["refresh", "publish", "discard"].includes(action) || !/^zen-[0-9a-f]+$/.test(dep)) throw new Error("invalid deposit action");
-      const d = await get<any>(`${base()}/deposits/${dep}`);
-      const token = await zenodoToken(d.sandbox);
-      if (!token) throw new ServiceError(`No Zenodo token for ${d.sandbox ? "the sandbox" : "zenodo.org"}; add one in Settings.`, { status: 400, code: "zenodo_token_missing" });
-      // Publishing: the Settings' creator is the responsible submitter (the backend checks their ORCID iD).
-      const submitter = action === "publish" ? creators()?.[0] : undefined;
-      return post(`${base()}/deposits/${dep}:${action}`, { zenodo_token: token, ...(submitter ? { submitter } : {}) }, 600_000);
-    },
-
-    // ---------- GitHub pilots, for the window's package (the token is added here) ----------
     pilotAccount: async () => {
       return { repo: loadSettings().github.repo, hasToken: !!(await ghToken()).token };
     },
-    pilotPreview: async (opts: { note: string; exclude?: string[] }) =>
-      post("/v1/packages/" + enc(pkgId(wc)) + "/pilots:preview", { note: opts.note, exclude: opts.exclude, repo: loadSettings().github.repo }, 60_000),
-    pilotSubmit: async (opts: { note: string; exclude?: string[] }) => {
-      const { token } = await ghToken();
-      if (!token) throw new ServiceError(NO_GITHUB_TOKEN, { status: 400, code: "github_token_missing" });
-      const r = await request("POST", `${base()}/pilots`, { json: { github_token: token, repo: loadSettings().github.repo, note: opts.note, exclude: opts.exclude }, timeout: LONG });
-      return r.data;
+    /** A request to a package the window has opened. */
+    package: async (id: string, method: string, ...args: unknown[]) => {
+      mustBeOpen(wc, id);
+      const api = packageApi(id) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+      if (method === "saves") return saving.get(id)!.count;
+      if (!Object.hasOwn(api, method)) throw new Error(`unknown package method ${method}`);
+      // What a job writes after it was started is news to the page.
+      const own = method === "pkg" ? args[0] !== "GET" && !/^\/(jobs|automation)\b/.test(String(args[1])) : SAVES.has(method);
+      if (!own) return api[method](...args);
+      const s = saving.get(id)!;
+      s.running++;
+      try {
+        return await api[method](...args);
+      } finally {
+        s.running--;
+        s.count++;
+        s.ended = Date.now();
+      }
     },
   };
 }

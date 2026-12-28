@@ -1,5 +1,5 @@
 import type { Blocker, ClaimCounts, ClaimStatus, PackageStatus, ProvenanceClass } from "../types";
-import { esc, modal } from "../util";
+import { esc, panel } from "../util";
 
 const CLAIM_LABELS: Record<ClaimStatus, string> = {
   verified: "Reproduced",
@@ -72,7 +72,7 @@ export const hazardLabel = (rule: string) => HAZARD_LABELS[rule] ?? rule.replace
 export const runnerLabel = (runner: string) => RUNNER_LABELS[runner] ?? runner.replaceAll("_", " ");
 
 export function infoPopup(title: string, bodyHtml: string) {
-  modal("dlg-info", `<form method="dialog">
+  panel("dlg-info", `<form method="dialog">
     <h3>${esc(title)}</h3>
     ${bodyHtml}
     <menu><button value="close" class="primary">Close</button></menu>
@@ -106,7 +106,7 @@ export function reviewDecision<T extends string>(
   title: string, preview: string, choices: [T, string][], withNote = false,
 ) {
   return new Promise<{ decision: T; name: string; note: string } | undefined>((resolve) => {
-    const dlg = modal("dlg-wide", `<form method="dialog">
+    const dlg = panel("dlg-wide", `<form method="dialog">
       <h3>${esc(title)}</h3>${preview}
       <label>Your name <input name="reviewer" required /></label>
       ${withNote ? `<label>Note (optional) <textarea name="note" rows="2"></textarea></label>` : ""}

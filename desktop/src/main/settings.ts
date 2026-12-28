@@ -31,7 +31,7 @@ export interface Settings {
   autoUpdate: boolean;
   /** Light or dark appearance, or follow the system's. */
   theme: Theme;
-  /** Warn before editing a Pure AI run in a way that voids its badge. */
+  /** Warn before editing a Full AI run in a way that voids its badge. */
   warnVoidPureAi: boolean;
 }
 

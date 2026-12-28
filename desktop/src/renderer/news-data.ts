@@ -12,13 +12,13 @@ export const HOME_NEWS: NewsItem[] = [
     date: "2026-12",
     tag: "Extraction",
     title: "Explicit paper extraction stage before checks",
-    body: "Papers now share a single extracted results stage with immutable snapshots. Computational, descriptive, and recreation checks all start from the same reviewed snapshot so target comparisons stay consistent across tracks.",
+    body: "A paper is extracted once, and its computational and recreation checks use the same targets. Before you change them, ReproCrowd says which checks that puts out of date.",
   },
   {
     date: "2026-12",
     tag: "Provenance",
-    title: "Pure AI and Edited AI run badges",
-    body: "Every automated run records a local provenance log showing whether results came straight from an AI workflow or included manual edits. Editing a Pure AI run now warns before changing its badge, with an option to remember your preference.",
+    title: "Full AI and Edited AI run badges",
+    body: "Every automated run records a local provenance log showing whether results came straight from an AI workflow or included manual edits. Editing a Full AI run now warns before changing its badge, with an option to remember your preference.",
   },
   {
     date: "2026-11",

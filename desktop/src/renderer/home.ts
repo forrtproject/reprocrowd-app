@@ -1,12 +1,11 @@
 // Editorial Home view rendered inside the unified shell canvas (#scroll > #thread):
-// Brand lockup + plain typographic News list with dynamic edge-Fade scroll + right Links & collapsible Setup column.
+// Brand lockup + plain typographic News list with dynamic edge-Fade scroll + right Links & collapsible Setup column. The news scrolls by itself.
 // Primary actions live in the left sidebar ("+ New reproduction" and Account Bar menu) so nothing is duplicated here.
 import logo from "../../resources/hex-sticker.gif";
 import { host } from "./api";
-import { loadLlmSummary } from "./llm";
+import { llmDialog, loadLlmSummary } from "./llm";
 import { HOME_LINKS, HOME_NEWS } from "./news-data";
 import { settingsDialog } from "./settings";
-import { llmDialog } from "./llm";
 import type { AppShell } from "./shell";
 import { esc, showError } from "./util";
 
@@ -34,7 +33,7 @@ export function renderHome(shell: AppShell, onRefreshAccount: () => void): () =>
       </header>
       <div class="home-grid">
         <section class="home-news-col" aria-labelledby="home-news-heading">
-          <div class="sep" id="home-news-heading">News</div>
+          <h2 id="home-news-heading">News</h2>
           <div class="nwrap" id="home-nwrap">
             <div class="news" id="home-news" tabindex="0" aria-label="ReproCrowd news">
               ${HOME_NEWS.map((item) => `
@@ -52,7 +51,7 @@ export function renderHome(shell: AppShell, onRefreshAccount: () => void): () =>
         </section>
         <aside class="home-side-col" aria-label="Links and setup">
           <section class="home-links">
-            <div class="sep">Links</div>
+            <h2>Links</h2>
             <ul class="link-list">
               ${HOME_LINKS.map((l) => `<li>
                 <a href="#" data-ext-url="${esc(l.url)}">
@@ -63,7 +62,7 @@ export function renderHome(shell: AppShell, onRefreshAccount: () => void): () =>
             </ul>
           </section>
           <details class="home-setup" id="home-setup">
-            <summary><span class="setup-summary-text">Setup</span><span class="tag" id="setup-badge">Checking…</span></summary>
+            <summary><h2>Setup</h2><span class="tag" id="setup-badge">Checking…</span></summary>
             <ul class="setup-list" id="setup-list">
               <li class="sm m busy-line"><span class="spinner" aria-hidden="true"></span> Checking local environment…</li>
             </ul>

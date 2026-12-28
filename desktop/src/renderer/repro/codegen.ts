@@ -4,17 +4,17 @@
 import { taskProvider } from "../profiles";
 import { stagedNote } from "../isolation";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
-import { CLI_LABELS, cliOf, host, pkg, RESTRICTION_LABELS } from "../api";
+import { CLI_LABELS, cliOf, host, RESTRICTION_LABELS } from "../api";
 import type { LlmModel, LlmModels } from "../api";
 import type { AgentProfile, AttemptsView, FileEntry, PromptPreview, ScriptState } from "../types";
-import { commandLine, esc, modal, showError, showPrompt, sizeText, when } from "../util";
-import { openRevisionDialog, stageHtml, summaryHtml } from "./attempts";
+import { commandLine, esc, panel, plural, showError, showPrompt, sizeText, tip, when } from "../util";
+import { openRevisionDialog, stageHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
-import type { Step, Wizard } from "./wizard";
+import type { StageHost, Step } from "./wizard";
 
 export class CodegenStep implements Step {
   title = "Code generation";
-  private job = new JobFollower("codegen");
+  private job = new JobFollower(() => this.w.pkg, "codegen");
   private profiles: AgentProfile[] = [];
   private models?: LlmModels;
   private files: FileEntry[] = [];
@@ -23,7 +23,7 @@ export class CodegenStep implements Step {
   /** First attempt only: withhold the expected values from the agent (the default; turning it off is recorded). */
   private blind = true;
 
-  constructor(private w: Wizard) {}
+  constructor(private w: StageHost) {}
 
   async load() {
     if (!this.profiles.length) this.profiles = await host.service<AgentProfile[]>("/v1/agent-profiles").catch(() => []);
@@ -32,11 +32,11 @@ export class CodegenStep implements Step {
   }
 
   private async loadAttempts() {
-    this.attempts = await pkg.attempts().catch(() => this.attempts);  // keep the last known stage
+    this.attempts = await this.w.pkg.attempts().catch(() => this.attempts);  // keep the last known stage
   }
 
   private async loadFiles() {
-    [this.files, this.script] = await Promise.all([pkg.get<FileEntry[]>("/files"), pkg.get<ScriptState>("/script")]);
+    [this.files, this.script] = await Promise.all([this.w.pkg.get<FileEntry[]>("/files"), this.w.pkg.get<ScriptState>("/script")]);
   }
 
   pollMs = () => (this.job.running ? 1200 : 0);
@@ -63,51 +63,50 @@ export class CodegenStep implements Step {
     const unsupported = profile?.exec_restriction === "unsupported";
     const res = j?.result?.type === "codegen" ? j.result : undefined;
     body.innerHTML = `
-    <div class="cols cols-codegen">
       <section class="card col-flex">
-        <h3>Implement the master script</h3>
-        ${ready ? "" : `<p class="warn">Create the master script in step 4 first.</p>`}
+        ${ready ? "" : `<p class="warn">Create the master script above first.</p>`}
         <div class="gen-row">
-          <div><b>Your own editor</b><div class="hint">External editors can read the whole folder, including author scripts. Use a data-only package for independent work outside ReproCrowd.</div></div>
-          <button id="rp-editor" ${ready ? "" : "disabled"}>Open in editor</button>
+          <div><div><b>Your own editor</b> ${tip("External editors can read the whole folder, including author scripts. Use a data-only package for independent work outside ReproCrowd.")}</div></div>
+          <button id="rp-code-editor" ${ready ? "" : "disabled"}>Open in editor</button>
           <button id="rp-copy" ${ready ? "" : "disabled"}>Copy agent prompt</button>
         </div>
         <div class="gen-row gen-agent">
-          <div><b>Headless coding agent</b><div class="hint">Implements the script using selected data and supporting files. Author scripts and archive containers are excluded even when execution is enabled.</div>
+          <div><div><b>Coding agent</b> ${tip("Implements the script using the selected data and supporting files. Author scripts and archive containers are excluded even when execution is enabled.")}</div>
             <div class="form-row">
               <span class="hint">${esc(provider.text)}</span>
-              <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> Allow running the analysis (R, Python, Snakemake)</label>
+              <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> Allow running the analysis (R, Python, Snakemake)</label>${profile && !unsupported ? tip(`When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.`) : ""}
             </div>
-            <p class="hint">${unsupported ? "Choose a provider that supports editing-only mode in Advanced. With execution enabled, the agent can edit files and run commands." : profile ? `When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.` : ""}${profile?.available === false ? " Install the provider or choose another in Advanced." : ""}</p>
+            ${unsupported || profile?.available === false ? `<p class="hint">${unsupported ? "Choose a provider that supports editing-only mode in Advanced. With execution enabled, the agent can edit files and run commands." : ""}${profile?.available === false ? " Install the provider or choose another in Advanced." : ""}</p>` : ""}
             ${stageHtml(this.attempts)}
-            ${!this.attempts ? "" : this.attempts.stage === "first" ? `<label class="inline" title="Turning blinding off lets the agent read the expected values; the attempt is then recorded as not blinded."><input type="checkbox" id="rp-blind" ${this.blind ? "checked" : ""} ${running ? "disabled" : ""} /> Withhold the expected values (blinded first attempt)</label>` : `<div class="form-row"><button id="rp-revision" type="button" ${running ? "disabled" : ""}>Record revision rationale…</button></div>${summaryHtml(this.attempts?.summary)}`}
+            ${!this.attempts ? "" : this.attempts.stage === "first" ? `<label class="inline" title="Turning blinding off lets the agent read the expected values; the attempt is then recorded as not blinded."><input type="checkbox" id="rp-blind" ${this.blind ? "checked" : ""} ${running ? "disabled" : ""} /> Withhold the expected values (blinded first attempt)</label>` : `<div class="form-row"><button id="rp-revision" type="button" ${running ? "disabled" : ""}>Record revision rationale…</button></div>`}
             ${this.models?.needsLogin?.includes(cliOf(profile?.argv) as LlmModel["cli"]) ? `<p class="hint warn-inline">${esc(CLI_LABELS[cliOf(profile?.argv)] ?? cliOf(profile?.argv))} is installed but not signed in. <button id="rp-login" type="button">Log in…</button> <button id="rp-login-check" type="button">Check again</button></p>` : ""}
             ${unsupported && !st.allowExec ? `<button id="rp-allow-exec" type="button">Allow running the analysis</button>` : ""}
             <div class="form-row"><button id="rp-prompt" ${ready ? "" : "disabled"}>Show prompt</button></div>
             <label>Extra instructions <textarea id="rp-instr" rows="2" ${running ? "disabled" : ""} placeholder="optional">${esc(st.agentInstructions)}</textarea></label>
           </div>
           <button id="rp-gen" class="primary llm-action" ${running ? `aria-busy="true"` : ""} ${running || !ready || (unsupported && !st.allowExec) ? "disabled" : ""}>${running ? "Working…" : "Run agent…"}</button>
-          <button id="rp-stop" ${running ? "" : "disabled"}>Stop</button>
+          <button id="rp-codegen-stop" ${running ? "" : "disabled"}>Stop</button>
         </div>
-        <div class="log-head"><h4>Agent activity</h4><span class="muted small">${j ? `${statusBadge(j)} · started ${esc(when(j.created_at))}` : ""}</span></div>${stagedNote(j, "agent")}
+        ${j ? `<p class="small">${statusBadge(j)} <span class="muted">started ${esc(when(j.created_at))}</span></p>` : ""}${stagedNote(j, "agent")}
         ${res ? `<p class="small">${res.todo.remaining ? `<span class="warn-inline">${res.todo.remaining} TODO(LLM) ${res.todo.remaining === 1 ? "marker" : "markers"} left</span>` : `<span class="ok">✓ all TODO(LLM) markers implemented</span>`} · ${res.changed_files === null ? "changed files unknown" : `${res.changed_files.length} ${res.changed_files.length === 1 ? "file" : "files"} changed`}</p>` : ""}
         ${j?.error ? `<p class="warn">${esc(j.error)}</p>` : ""}
-        ${j ? "" : `<p class="muted">No agent run yet.</p>`}
-        <ul id="rp-events" class="events" ${j ? "" : "hidden"}></ul>
-      </section>
-      <section class="card col-flex">
-        <div class="card-head"><h3>Package folder</h3>${running ? `<span class="muted small" title="Refreshed while the agent is running">● watching</span>` : ""}<span class="spacer"></span>${running ? "" : `<button id="rp-refresh" type="button" title="Refresh the package folder file list">Refresh</button>`}<button id="rp-reveal">Show folder</button></div>
-        <p id="rp-todo"></p>
-        <div id="rp-files" class="scroll"></div>
-      </section>
-    </div>`;
+        <p id="rp-todo" ${res && !running ? "hidden" : ""}></p>
+        ${j ? `<details id="rp-activity" ${this.activityOpen ?? running ? "open" : ""}><summary>Agent activity</summary><ul id="rp-events" class="events"></ul></details>` : ""}
+        <details id="rp-folder" ${this.folderOpen ? "open" : ""}><summary>Package folder <span class="muted">${plural(this.files.length, "file")}</span></summary>
+          <div class="actions"><button id="rp-code-reveal">Show folder</button></div>
+          <div id="rp-files" class="scroll"></div></details>
+      </section>`;
+    const activity = body.querySelector<HTMLDetailsElement>("#rp-activity");
+    activity?.querySelector("summary")!.addEventListener("click", () => (this.activityOpen = !activity.open));
+    const folder = body.querySelector<HTMLDetailsElement>("#rp-folder")!;
+    folder.addEventListener("toggle", () => (this.folderOpen = folder.open));
     this.drawLive();
     body.querySelector("#rp-login-check")?.addEventListener("click", async () => { this.models = await host.llmModels(true).catch(() => this.models); this.w.render(); });
     body.querySelector("#rp-login")?.addEventListener("click", () => host.cliLogin(cliOf(profile?.argv)).then((m) => this.w.setStatus(m), (e) => this.w.setStatus((e as Error).message, "error")));
     body.querySelector<HTMLInputElement>("#rp-blind")?.addEventListener("change", (e) => { this.blind = (e.target as HTMLInputElement).checked; });
     body.querySelector("#rp-revision")?.addEventListener("click", async () => {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualRevision))) return;
-      if (await openRevisionDialog(this.attempts)) {
+      if (await openRevisionDialog(this.w.pkg, this.attempts)) {
         await this.loadAttempts();
         this.w.render();
       }
@@ -121,13 +120,12 @@ export class CodegenStep implements Step {
       st.agentInstructions = (e.target as HTMLTextAreaElement).value.trim();
       this.w.app.save();
     });
-    body.querySelector("#rp-editor")!.addEventListener("click", () => host.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
-    body.querySelector("#rp-reveal")!.addEventListener("click", () => host.reveal());
-    body.querySelector("#rp-refresh")?.addEventListener("click", () => this.loadFiles().then(() => this.drawLive()).catch((e) => this.w.setStatus((e as Error).message, "error")));
+    body.querySelector("#rp-code-editor")!.addEventListener("click", () => this.w.pkg.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
+    body.querySelector("#rp-code-reveal")!.addEventListener("click", () => this.w.pkg.reveal());
     body.querySelector("#rp-copy")!.addEventListener("click", () => this.copyPrompt());
     body.querySelector("#rp-prompt")!.addEventListener("click", () =>
       showPrompt("Prompt for the coding agent", () =>
-        pkg.post<PromptPreview>("/jobs:preview", {
+        this.w.pkg.post<PromptPreview>("/jobs:preview", {
           type: "codegen",
           ...provider.request,
           allow_exec: st.allowExec,
@@ -138,17 +136,17 @@ export class CodegenStep implements Step {
       ),
     );
     body.querySelector("#rp-gen")!.addEventListener("click", () => this.start());
-    body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the agent", () => this.job.cancel()));
+    body.querySelector("#rp-codegen-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the agent", () => this.job.cancel()));
   }
 
   /** Parts that change while the step is open: events, TODO count, files. */
   private drawLive() {
-    const ev = document.querySelector<HTMLElement>("#rp-events");
+    const ev = this.w.body.querySelector<HTMLElement>("#rp-events");
     if (ev) appendEvents(ev, this.job.events, false);
-    const todo = document.querySelector("#rp-todo");
+    const todo = this.w.body.querySelector("#rp-todo");
     const s = this.script;
     if (todo) todo.innerHTML = s?.todo ? `<b>${esc(s.master ?? "")}</b>: ${s.todo.remaining ? `<span class="warn-inline">${s.todo.remaining} × TODO(LLM) left</span>` : `<span class="ok">✓ no TODO(LLM) markers left</span>`}${this.job.running ? ` · <span class="pulse">the agent is working…</span>` : ""}` : `<span class="muted">No master script yet.</span>`;
-    const filesEl = document.querySelector("#rp-files");
+    const filesEl = this.w.body.querySelector("#rp-files");
     if (!filesEl) return;
     const now = Date.now() / 1000;
     const age = (t: number) => {
@@ -162,17 +160,20 @@ export class CodegenStep implements Step {
 
   private async copyPrompt() {
     const path = this.script?.agent_prompt ?? "AGENT_PROMPT.md";
-    const prompt = await pkg.text(`/files/${encodeURIComponent(path)}`).catch((e) => `(could not read ${path}: ${(e as Error).message})`);
+    const prompt = await this.w.pkg.text(`/files/${encodeURIComponent(path)}`).catch((e) => `(could not read ${path}: ${(e as Error).message})`);
     try {
       await navigator.clipboard.writeText(prompt);
       this.w.setStatus("Agent prompt copied; paste it into the coding agent in your editor.");
     } catch {
-      const dlg = modal("dlg-wide", `<h3>Agent prompt</h3><p class="hint">Could not copy automatically. The prompt is selected below: press Ctrl+C (⌘C on macOS).</p><textarea class="mono big" readonly>${esc(prompt)}</textarea><form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
+      const dlg = panel("dlg-wide", `<h3>Agent prompt</h3><p class="hint">Could not copy automatically. The prompt is selected below: press Ctrl+C (⌘C on macOS).</p><textarea class="mono big" readonly>${esc(prompt)}</textarea><form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
       dlg.querySelector("textarea")!.select();
     }
   }
 
   private starting = false;
+  /** Whether the agent's log and the file list are unfolded; the log is by itself while the agent works. */
+  private activityOpen?: boolean;
+  private folderOpen = false;
 
   private async start() {
     if (this.starting) return; // a second click while the preview or confirmation is open
@@ -187,16 +188,17 @@ export class CodegenStep implements Step {
   private async confirmAndStart() {
     const st = this.w.app.state;
     const provider = taskProvider(this.profiles, st.providers, "coding");
-    st.agentInstructions = document.querySelector<HTMLTextAreaElement>("#rp-instr")?.value.trim() ?? "";
+    st.agentInstructions = this.w.body.querySelector<HTMLTextAreaElement>("#rp-instr")?.value.trim() ?? "";
+    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualCodegen))) return;
     // One snapshot for the preview, the confirmation and the start, so a toggle meanwhile can't change what runs.
     const allowExec = st.allowExec;
     // The exact command, added environment and restriction come from the backend's preview (the same as Show prompt).
     const request = { ...provider.request, allow_exec: allowExec, instructions: st.agentInstructions, blind: this.blind };
     let pv: PromptPreview;
-    try { pv = await pkg.post<PromptPreview>("/jobs:preview", { type: "codegen", ...request }); } catch (e) { return showError("Preparing the coding agent", e); }
+    try { pv = await this.w.pkg.post<PromptPreview>("/jobs:preview", { type: "codegen", ...request }); } catch (e) { return showError("Preparing the coding agent", e); }
     const env = Object.entries(pv.env ?? {}).map(([k, v]) => `${k}=${v}`).join(" ");
     const ok = await new Promise<boolean>((resolve) => {
-      const dlg = modal("dlg-wide", `<h3>Run the coding agent?</h3>
+      const dlg = panel("dlg-wide", `<h3>Run the coding agent?</h3>
         <p>The agent works in <code>${esc(this.w.app.summary().path)}</code> and may take minutes to hours. It can read and write files there${allowExec ? " and run the analysis" : ""}.</p>
         <div class="kv"><span>Profile</span><span>${esc(pv.profile)} · model ${esc(pv.model || "none")} · effort ${esc(pv.effort || "none")} · timeout ${Math.round(pv.timeout_s / 60)} min</span>
           <span>Command</span><code>${esc(commandLine(pv.argv))}</code>
@@ -207,7 +209,6 @@ export class CodegenStep implements Step {
       dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"));
     });
     if (!ok) return;
-    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualCodegen))) return;
     this.w.app.save();
     await this.w.busy("codegen-start", "Starting the coding agent", () => this.job.start(request));
     this.w.repoll();

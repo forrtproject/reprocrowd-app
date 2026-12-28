@@ -1,14 +1,22 @@
-// Paper dossier view inside the unified editorial shell (#paper=<folder>).
-// Shows Paper-First header (with sticky mini-header), Materials, explicit Extraction stage, and Checks.
-// The paper-scoped sidebar shows ONLY "← Home" + section outline (no repeated title, no mode toggle).
+// The paper's page (#paper=<folder>): its header, materials, extraction and checks. A check opens in place, below its own
+// heading (check-view.ts); several can be open at once. What describes the paper is redrawn part by part around them.
+// The sidebar shows "← Home" and the outline of the page, with an open check's stages under it.
 import { ApiError, host } from "./api";
+import { CheckView } from "./check-view";
+import { watchConnection } from "./connection";
 import { groupProvenanceMode, libraryGroupKey } from "./library-list";
-import { bindPaperHeader, extractMetaFields, paperHeaderHtml, type PaperHeaderInfo } from "./paper-header";
+import { OpenPackage } from "./open-package";
+import { keepPlace, Outline, type OutlineItem } from "./outline";
+import { bindPaperHeader, extractMetaFields, paperHeaderHtml, provenancePillHtml, type PaperHeaderInfo } from "./paper-header";
+import { INLINE, selectorOf } from "./panel";
+import { BACKEND_CONFIG_SAVED } from "./settings";
+import { confirmExtractionChange, RUN_AGAIN } from "./shared-extraction";
 import { mountShell } from "./shell";
 import { startUpdateBanner, syncSandboxRibbon } from "./shell-chrome";
 import type { SidebarStage } from "./sidebar";
-import type { Check, ExtractionStatus, Paper, ProvenanceMode } from "./types";
-import { confirmDialog, esc, modal, showError } from "./util";
+import type { ViewKind } from "./repro/wizard";
+import type { Check, ExtractionStatus, Go, Paper, ProvenanceMode } from "./types";
+import { confirmDialog, esc, plural, showError } from "./util";
 
 const checks: { key: Check; title: string; question: string; needs: string }[] = [
   { key: "computational", title: "Computational", question: "Do the authors’ scripts reproduce the results?", needs: "Scripts, required inputs and a suitable runtime. You approve execution separately." },
@@ -19,12 +27,6 @@ const checks: { key: Check; title: string; question: string; needs: string }[] =
 /** Statuses that ask the person to act (paused, failed and interrupted are the automated workflow's, named as its card names them). */
 const WARN = new Set(["blocked", "stale", "paused", "failed", "interrupted"]);
 
-/** Short digest suffix for display (e.g. "sha256:abcdef0123..." -> "abcdef01"). */
-export function shortSha(sha?: string | null): string {
-  if (!sha) return "";
-  return sha.replace(/^sha256:/, "").slice(0, 8);
-}
-
 /** Display metadata for the paper-level extraction stage badge. */
 export function extractionBadge(ext: ExtractionStatus): { label: string; cls: string } {
   const label = ext.status === "paused" ? "needs you" : ext.status.replaceAll("_", " ");
@@ -32,76 +34,96 @@ export function extractionBadge(ext: ExtractionStatus): { label: string; cls: st
   return { label, cls };
 }
 
-/** Gate for the paper-level Take snapshot button (`aria-disabled`, never `disabled`). */
-export function extractionSnapshotGate(ext: ExtractionStatus): { allowed: boolean; reason: string } {
-  if (ext.status === "running") return { allowed: false, reason: "Wait for the running extraction to finish before taking a snapshot." };
-  if (ext.target_count <= 0) return { allowed: false, reason: "Run extraction or add at least one target before taking a snapshot." };
-  if (ext.latest_snapshot != null && !ext.has_unsnapshotted_changes) return { allowed: false, reason: "No changes since the latest snapshot. Edit or re-run extraction first." };
-  return { allowed: true, reason: "" };
-}
-
 export function choices(selected: Check[]) {
   return `<fieldset class="track-choices"><legend>What would you like to check?</legend>
     ${checks.map(({ key, title, question, needs }) => `<label class="inline"><input name="check" type="checkbox" value="${key}" aria-describedby="hint-${key}" ${selected.includes(key) ? "checked" : ""} />
       <b>${title}</b> · ${question}</label><p class="hint" id="hint-${key}">${needs}</p>`).join("")}
     <p role="alert" class="empty-choice warn-inline">Choose at least one check.</p>
-    <p class="hint">Choose one or more. You can change these later. Selecting checks starts no models or scripts.</p>
   </fieldset>`;
 }
 
 export const chosen = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLInputElement>("[name=check]:checked"), (x) => x.value as Check);
+
+/** What opens in place on the paper's page. */
+export type Place = "extraction" | Check;
+const PLACES: Place[] = ["extraction", "computational", "descriptive", "recreation"];
+const KIND: Record<Place, ViewKind> = { extraction: "extraction", computational: "workflow", descriptive: "assessment", recreation: "workflow" };
+export const sectionId = (place: Place) => (place === "extraction" ? "section-extraction" : `section-check-${place}`);
+
+/** Which places of a paper are open is remembered on this computer. */
+const openKey = (folder: string) => `open:${folder}`;
+export function rememberOpen(folder: string, places: Place[]) {
+  try {
+    localStorage.setItem(openKey(folder), JSON.stringify(places));
+  } catch { /* it only saves a click */ }
+}
+function rememberedOpen(folder: string): Place[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(openKey(folder)) ?? "[]");
+    return PLACES.filter((p) => saved.includes(p));
+  } catch {
+    return [];
+  }
+}
+
+/** The package a place works on; none for a check whose files haven't been added yet. */
+export function packageOf(paper: Pick<Paper, "packages" | "extraction">, place: Place): string | null {
+  if (place === "extraction") return paper.extraction?.package_id ?? null;
+  return paper.packages[place === "recreation" ? "recreation" : "original_code"]?.id ?? null;
+}
 
 export function openPaper(folder: string) {
   location.hash = new URLSearchParams({ paper: folder }).toString();
   location.reload();
 }
 
-export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; gateNotice?: string } = {}): string {
+/** Pure helper: what an extraction holds, without the kinds it has none of. */
+export function extractionCounts(ext: ExtractionStatus): string {
+  return ([[ext.target_count, "target"], [ext.bundle_count, "bundle"], [ext.same_result_groups, "same-result link"], [ext.main_claims_count, "main claim"]] as const)
+    .filter(([n]) => n > 0).map(([n, noun]) => plural(n, noun)).join(" · ");
+}
+
+export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; open?: boolean } = {}): string {
   const ext = paper.extraction;
   if (!ext) {
     return `<section class="ed-section extraction-card extraction-legacy" aria-label="Extraction">
-      <div class="paper-header"><h2>Extraction</h2></div>
-      <p class="small muted">This paper predates the shared extraction stage. Each workflow manages its own targets.</p>
+      <p class="small muted">This paper was made before its checks shared one extraction. Each check has its own targets.</p>
     </section>`;
   }
   const running = opts.running || ext.status === "running";
+  // Open, its stages below have the other buttons.
   const badge = extractionBadge(running ? { ...ext, status: "running" } : ext);
-  const gate = extractionSnapshotGate(running ? { ...ext, status: "running" } : ext);
-  const counts = `${ext.target_count} targets · ${ext.bundle_count} bundles · ${ext.same_result_groups} same-result links · ${ext.main_claims_count} main claims`;
-  const snapHtml = ext.latest_snapshot != null
-    ? `Snapshot #${ext.latest_snapshot}${ext.latest_snapshot_sha256 ? ` · <code>${esc(shortSha(ext.latest_snapshot_sha256))}</code>` : ""}`
-    : "No snapshot yet";
+  const counts = extractionCounts(ext);
+  // One highlighted button: the step that comes next.
+  const next = running ? "" : !ext.target_count ? "run" : "open";
   const wait = running
     ? `<p class="small muted" role="status"><span class="spinner" aria-hidden="true"></span> ${esc(ext.stage ? `Running (${ext.stage.replaceAll("_", " ")})…` : "Running paper extraction…")}</p>`
     : "";
-  const unsnap = !running && ext.has_unsnapshotted_changes && ext.latest_snapshot != null
-    ? `<p class="small warn-inline">Unsnapshotted changes since snapshot #${ext.latest_snapshot}. Take a new snapshot before tracks run.</p>`
-    : "";
   return `<section class="ed-section extraction-card" aria-label="Extraction">
     <div class="paper-header">
-      <div><h2>Extraction</h2>
-        <p class="small"><span class="badge ${badge.cls}">${esc(badge.label)}</span> · ${snapHtml}</p>
+      <div>
+        <p class="small"><span class="badge ${badge.cls}">${esc(badge.label)}</span>${counts ? ` <span class="muted">${esc(counts)}</span>` : ""}</p>
       </div>
       <div class="actions">
         ${running
           ? `<button id="ext-cancel">Cancel</button>`
-          : `<button id="ext-run" class="primary llm-action">Run extraction</button>`}
-        <button id="ext-open">Open extraction</button>
-        <button id="ext-snapshot"${gate.allowed ? "" : ` aria-disabled="true"`}>Take snapshot</button>
+          : opts.open ? "" : `<button id="ext-run" class="${next === "run" ? "primary " : ""}llm-action">${ext.target_count ? "Run again" : "Run extraction"}</button>`}
+        <button id="ext-open" aria-expanded="${!!opts.open}"${next === "open" && !opts.open ? ` class="primary"` : ""}>${opts.open ? "Close" : "Open"} extraction</button>
       </div>
     </div>
-    <p class="small muted">${esc(counts)}</p>
     ${ext.detail && !running ? `<p class="small">${esc(ext.detail)}</p>` : ""}
-    ${wait}${unsnap}
-    ${opts.gateNotice ? `<p class="small warn-inline" id="ext-gate-notice" role="alert">${esc(opts.gateNotice)}</p>` : `<p class="small warn-inline" id="ext-gate-notice" role="alert" hidden></p>`}
+    ${wait}
   </section>`;
 }
 
-function checkStateOf(status: Paper["checks"][Check]["status"]): SidebarStage["state"] {
-  if (status === "running" || status === "in_progress") return "running";
-  if (status === "completed" || status === "ready") return "done";
+/** Pure helper: a check's icon in the sidebar. A check that is ready hasn't run yet, so it isn't ticked. */
+export function checkStateOf(status: Paper["checks"][Check]["status"]): SidebarStage["state"] {
+  if (status === "running") return "running";
+  if (status === "in_progress") return "part";
+  if (status === "completed") return "done";
   if (status === "failed") return "bad";
-  if (status === "blocked" || status === "paused" || status === "interrupted" || status === "stale" || status === "cancelled") return "need";
+  if (status === "blocked" || status === "paused" || status === "interrupted" || status === "cancelled") return "need";
+  if (status === "stale") return "stale";
   return "todo";
 }
 
@@ -110,59 +132,71 @@ function extractionStateOf(ext: ExtractionStatus | null | undefined, running: bo
   if (running || ext.status === "running") return "running";
   if (ext.status === "completed") return "done";
   if (ext.status === "failed") return "bad";
-  if (ext.status === "paused" || ext.status === "interrupted" || ext.status === "cancelled" || ext.has_unsnapshotted_changes) return "need";
+  if (ext.status === "paused" || ext.status === "interrupted" || ext.status === "cancelled") return "need";
   return "todo";
 }
 
-function checkCard(paper: Paper, { key, title, question, needs }: typeof checks[number]) {
+function checkHead(paper: Paper, { key, title, question, needs }: typeof checks[number], open: boolean, provenance: ProvenanceMode | null) {
   const { status, detail, badge, attempts, evidence, coverage } = paper.checks[key];
   const selected = !!paper.selected?.includes(key);
   const pkg = paper.packages[key === "recreation" ? "recreation" : "original_code"];
-  const action = key === "descriptive" ? evidence ? "Review assessment" : "Open assessment" : "Open workflow";
+  const action = open ? "Close" : key === "descriptive" ? evidence ? "Review assessment" : "Open assessment" : "Open workflow";
   const addScripts = key === "descriptive" && status === "blocked" && pkg && paper.checks[key].needs_scripts;
   const level = badge ? { earned: "Earned", partial: "Partial", not_earned: "Not earned", not_assessed: "Not assessed" }[badge.level] : "";
-  return `<article class="check-row" data-check="${key}" id="section-check-${key}">
-    <div class="check-copy">
-      <h3>${title}</h3>
+  return `<div class="check-row">
+    <div class="check-copy" title="${esc(needs)}">
+      <h2>${title}</h2>
       <p>${question}</p>
-      <p class="hint">${needs}</p>
     </div>
     <div class="check-result">
-      <span class="badge ${WARN.has(status) ? "warn-badge" : status === "ready" || badge?.level === "earned" ? "ok-badge" : ""}">${status === "paused" ? "needs you" : status.replace("_", " ")}</span>
+      <span class="badge ${WARN.has(status) ? "warn-badge" : badge?.level === "earned" || (status === "completed" && !badge) ? "ok-badge" : ""}">${status === "paused" ? "needs you" : !selected && status === "skipped" ? "not added" : status.replaceAll("_", " ")}</span>
+      ${provenance ? provenancePillHtml(provenance) : ""}
       ${level ? `<span class="small"> ${level}</span>` : ""}
       ${badge?.machine && key !== "computational" ? '<span class="small muted"> · Machine assessed</span>' : ""}
       ${badge ? `<p>${esc(badge.line)}</p>` : ""}
       ${detail && detail !== badge?.line ? `<p class="small">${esc(detail)}</p>` : ""}
       ${coverage ? `<p class="small">${esc(coverage)}</p>` : ""}
-      ${attempts ? `<p class="small">${esc(attempts)}</p>` : ""}
+      ${attempts && !open ? `<p class="small">${esc(attempts)}</p>` : ""}
     </div>
     <div class="actions">
       ${!selected ? `<button data-add="${key}">Add ${title}</button>` : ""}
       ${addScripts ? '<button data-input="code" class="primary">Add author scripts…</button>' :
-        selected || (key === "descriptive" && evidence) ? `<button class="primary" data-work="${key}" aria-label="${action} · ${title}" ${pkg ? "" : "disabled"}>${action}</button>` : ""}
-      ${evidence && key !== "descriptive" ? `<button data-report="${key}" aria-label="Report and coverage · ${title}">Report &amp; coverage</button>` : ""}
-    </div></article>`;
+        selected || open || (key === "descriptive" && evidence) ? `<button class="${open ? "" : "primary"}" data-work="${key}" aria-expanded="${open}" aria-label="${action} · ${title}" ${pkg ? "" : "disabled"}>${action}</button>` : ""}
+      ${evidence && key !== "descriptive" && !open ? `<button data-report="${key}" aria-label="Report and coverage · ${title}">Report &amp; coverage</button>` : ""}
+    </div></div>`;
 }
 
 export async function start(folder: string) {
-  const openPackageHash = (pkgId: string) => {
-    location.hash = `pkg=${encodeURIComponent(pkgId)}`;
+  let leaving = false;
+  const leave = async (hash: string) => {
+    leaving = true;
+    await OpenPackage.saveAll();
+    await host.openLibrary().catch(() => {});
+    location.hash = hash;
     location.reload();
   };
-  const goHome = () => {
-    location.hash = "";
+  const goHome = () => void leave("");
+  const goPackage = (id: string) => void leave(`pkg=${encodeURIComponent(id)}`);
+  const goPaper = (path: string) => void leave(new URLSearchParams({ paper: path }).toString());
+  /** Start again with new settings, at the same place. */
+  const AT = "at";
+  const reload = async () => {
+    if (leaving) return;
+    leaving = true;
+    await OpenPackage.saveAll();
+    sessionStorage.setItem(AT, JSON.stringify({ folder, id: outline.active }));
     location.reload();
   };
 
   const shell = mountShell({
     onHome: goHome,
-    onOpenPaper: openPaper,
-    onOpenPackage: openPackageHash,
+    onOpenPaper: goPaper,
+    onOpenPackage: goPackage,
     onOpenFolder: async () => {
       try {
         const item = await host.adoptFolder();
-        if (typeof item === "string") openPackageHash(item);
-        else if (item) openPaper(item.paper);
+        if (typeof item === "string") goPackage(item);
+        else if (item) goPaper(item.paper);
       } catch (e) {
         showError("Opening the folder", e);
       }
@@ -171,7 +205,7 @@ export async function start(folder: string) {
       try {
         const examples = await host.listExamples().catch(() => []);
         if (!examples.length) return showError("Opening the example", "No bundled examples are available.");
-        openPackageHash(await host.openExample(examples[0].id));
+        goPackage(await host.openExample(examples[0].id));
       } catch (e) {
         showError("Opening the example", e);
       }
@@ -189,121 +223,70 @@ export async function start(folder: string) {
       for (const item of members) await host.removePackage(item.id).catch((e) => showError("Removing the package", e));
       goHome();
     },
-    onConfigChanged: (reconnect) => {
-      if (reconnect) {
-        location.reload();
-        return;
-      }
+    onConfigChanged: (reconnect, source) => {
+      if (reconnect || (source === "llm" && views.size)) return void reload();
       void syncSandboxRibbon(shell.ribbon);
       void shell.sidebar.refreshAccount();
+      views.get("computational")?.render();
     },
   });
 
   void syncSandboxRibbon(shell.ribbon);
   startUpdateBanner(shell.updateBanner);
 
-  shell.thread.innerHTML = `<p class="muted" role="status"><span class="spinner" aria-hidden="true"></span> Opening paper…</p>`;
+  const outline = new Outline(shell.scroll, shell.sidebar);
+  shell.sidebar.setScope({ groupKey: folder, stages: [], onStageClick: (id) => outline.click(id) });
 
+  let paper!: Paper;
   let busy = false;
   let extRunning = false;
   let pollTimer: number | undefined;
-  let gateNotice = "";
+  let notice = "";
+  let loads = 0;
+  let shown = "";
   let disposeHeader: (() => void) | null = null;
-  let sectionOrder: string[] = [];
+  let headerInfo!: PaperHeaderInfo;
+  let provenances = new Map<string, ProvenanceMode | null>();
+  /** The places opened since the page was; a closed one keeps its view, so that nothing typed is lost. */
+  const views = new Map<Place, CheckView>();
+  const open = new Set<Place>();
 
-  const stopPoll = () => {
-    if (pollTimer !== undefined) {
-      clearTimeout(pollTimer);
-      pollTimer = undefined;
-    }
+  shell.thread.innerHTML = `<p class="muted" role="status"><span class="spinner" aria-hidden="true"></span> Opening paper…</p>`;
+  const drawSkeleton = () => {
+    const place = (p: Place) => `<section class="ph-place" id="${sectionId(p)}" data-place="${p}"${p === "extraction" ? "" : ` data-check="${p}"`}><div class="ph-part"${p === "extraction" ? ` ${INLINE}` : ""}></div><div class="wf" hidden></div></section>`;
+    shell.thread.innerHTML = `<div class="paper-home dossier">
+      <div class="ph-part" id="ph-header"></div>
+      <div class="ph-part" id="section-materials"></div>
+      ${place("extraction")}
+      <div class="ph-part" id="section-checks"></div>
+      ${checks.map((c) => place(c.key)).join("")}
+    </div>`;
   };
+  const part = (id: string) => shell.thread.querySelector<HTMLElement>(`#${id}`)!;
+  const placeEl = (p: Place) => part(sectionId(p));
+  const head = (p: Place) => placeEl(p).querySelector<HTMLElement>(":scope > .ph-part")!;
+  const isOpen = (p: Place) => open.has(p);
 
-  const syncScrollSpy = () => {
-    if (!sectionOrder.length) return;
-    const top = shell.scroll.getBoundingClientRect().top + 96;
-    let active = 0;
-    sectionOrder.forEach((id, i) => {
-      const el = shell.thread.querySelector<HTMLElement>(`#${id}`);
-      if (el && el.getBoundingClientRect().top <= top) active = i;
-    });
-    shell.sidebar.setActiveStage(active);
-  };
-  shell.scroll.addEventListener("scroll", syncScrollSpy, { passive: true });
+  // ---------- drawing ----------
 
-  const refresh = async (notice = "", focus?: Check) => {
-    stopPoll();
-    disposeHeader?.();
-    disposeHeader = null;
-
-    const [paper, allEntries] = await Promise.all([
-      host.paper(folder),
-      host.listPackages().catch(() => []),
-    ]);
-    const title = paper.title || folder.split(/[\\/]/).pop()!;
-    document.title = `ReproCrowd — ${title}`;
-    shell.mobileTitle.textContent = title;
-
-    // Resolve group metadata (DOI, provenance, reveal target) from library entries & package metadata.
-    const groupMembers = allEntries.filter((e) => libraryGroupKey(e) === folder || e.paper_path === folder);
-    const provenance: ProvenanceMode | null = groupProvenanceMode(groupMembers);
-    const anyPkg = paper.packages.original_code?.id ?? paper.packages.recreation?.id ?? paper.extraction?.package_id ?? groupMembers[0]?.id ?? null;
-    const doiFromList = groupMembers.map((m) => m.identifiers?.doi ?? (m.identifier?.scheme === "doi" ? m.identifier.value : "")).find(Boolean) ?? null;
-
-    // Opportunistically read bibliographic fields from the primary package's saved metadata.json.
-    let metaFields: ReturnType<typeof extractMetaFields> = {};
-    if (anyPkg) {
-      try {
-        const rawMeta = await host.packageMetadata(anyPkg);
-        metaFields = extractMetaFields(rawMeta);
-      } catch {
-        /* metadata optional */
-      }
-    }
-
-    const headerInfo: PaperHeaderInfo = {
-      title,
-      authors: metaFields.authors,
-      year: metaFields.year,
-      venue: metaFields.venue,
-      doi: metaFields.doi ?? doiFromList,
-      openAccess: metaFields.openAccess,
-      license: metaFields.license,
-      path: paper.path,
-      revealPackageId: anyPkg,
-      provenance,
-      actionsHtml: `<button type="button" id="refresh-paper">Refresh</button>`,
-    };
-
+  /** Draw what describes the paper. The open checks between these parts are left alone. */
+  const draw = () => {
+    if (!shell.thread.querySelector(".paper-home")) drawSkeleton();
     const ext = paper.extraction;
-    if (ext && extractionSnapshotGate(extRunning ? { ...ext, status: "running" } : ext).allowed) gateNotice = "";
 
-    // Paper-scoped sidebar: "← Home" + section outline ONLY (no repeated paper title, no mode toggle).
-    const stages: SidebarStage[] = [
-      { id: "section-materials", label: "Paper & Materials", state: paper.scripts || paper.data_files ? "done" : "todo", detail: `${paper.scripts} scripts · ${paper.data_files} data` },
-      { id: "section-extraction", label: "Extraction", state: extractionStateOf(ext, extRunning), detail: ext ? `${ext.target_count} targets` : "Legacy" },
-      ...checks.map((c) => ({
-        id: `section-check-${c.key}`,
-        label: c.title,
-        state: checkStateOf(paper.checks[c.key].status),
-        detail: paper.selected?.includes(c.key) ? paper.checks[c.key].status.replace("_", " ") : "Not added",
-      })),
-    ];
-    sectionOrder = stages.map((s) => s.id);
-    shell.sidebar.setScope({
-      groupKey: folder,
-      stages,
-      onStageClick: (id) => {
-        const el = shell.thread.querySelector<HTMLElement>(`#${id}`);
-        el?.scrollIntoView({ behavior: "smooth", block: "start" });
-      },
-    });
-    shell.mobileStatus.textContent = provenance === "pure_ai" ? "Pure AI" : provenance === "edited_ai" ? "Edited AI" : "";
+    const inParts = document.activeElement?.closest(".ph-part") && shell.thread.contains(document.activeElement);
+    const focused = inParts ? selectorOf(document.activeElement!, shell.thread) : "";
+    const put = (el: HTMLElement, html: string) => keepPlace(shell.scroll, el, () => { el.innerHTML = html; });
+
+    disposeHeader?.();
+    put(part("ph-header"), paperHeaderHtml(headerInfo));
+    disposeHeader = bindPaperHeader(part("ph-header"), shell.main, shell.scroll, headerInfo);
 
     const materials = (role: "code" | "data", label: string, help: string) => {
+      const n = role === "code" ? paper.scripts : paper.data_files;
       const hasPkg = !!paper.packages[role === "code" ? "original_code" : "recreation"];
       return `<div class="mat-col">
-        <strong>${label}</strong> <span class="small muted">· ${role === "code" ? paper.scripts + " marked as code" : paper.data_files + " eligible for recreation"}</span>
-        <p class="hint">${help}</p>
+        <p class="mat-head" title="${esc(help)}"><strong>${label}</strong> <span class="small muted">${n ? plural(n, "file") : "none yet"}</span></p>
         <div class="mat-actions">
           <button data-input="${role}">Add ${role === "code" ? "scripts" : "data"}…</button>
           <button data-input="${role}" data-directory aria-label="Add folder of ${label.toLowerCase()}">Add folder…</button>
@@ -311,86 +294,254 @@ export async function start(folder: string) {
         </div>
       </div>`;
     };
-
-    shell.thread.innerHTML = `<div class="paper-home dossier">
-      ${paperHeaderHtml(headerInfo)}
-      <div class="sep" id="section-materials">Paper &amp; Materials</div>
+    put(part("section-materials"), `<div class="sep">Paper &amp; Materials</div>
       <section class="ed-section materials" aria-label="Materials">
         ${materials("code", "Author scripts", "For computational and descriptive checks only. Include mixed projects here.")}
         ${materials("data", "Study data", "Shared between workflows. Add only study data here.")}
       </section>
       <p class="small" role="status" id="paper-notice">${esc(notice || (!paper.selected ? "Saved choices could not be read. Choose checks again."
-        : !paper.selected.length ? "Add the checks you want below. Adding one starts no models or scripts." : ""))}</p>
-      <div class="sep" id="section-extraction">Extraction</div>
-      ${extractionSectionHtml(paper, { running: extRunning, gateNotice })}
-      <div class="sep" id="section-checks">Checks <button type="button" id="choose-checks" class="ghost small-btn sep-action">Change checks</button></div>
-      <section class="check-list">${checks.map((c) => checkCard(paper, c)).join("")}</section>
-      <p class="hint">Choose individual results inside each workflow. See “What was not checked” in each report for omissions. Interpretation is a separate, optional assessment.</p>
-    </div>`;
+        : !paper.selected.length ? "Add the checks you want below. Adding one starts no models or scripts." : ""))}</p>`);
+    put(head("extraction"), `<div class="sep">Extraction</div>${extractionSectionHtml(paper, { running: extRunning, open: isOpen("extraction") })}`);
+    put(part("section-checks"), `<div class="sep">Checks <button type="button" id="choose-checks" class="ghost small-btn sep-action">Change checks</button></div><div id="checks-panel"></div>`);
+    for (const c of checks) {
+      const mode = provenances.get(packageOf(paper, c.key) ?? "") ?? null;
+      // The paper's header says how it was made; a check only repeats that when it differs.
+      put(head(c.key), checkHead(paper, c, isOpen(c.key), mode === headerInfo.provenance ? null : mode));
+    }
+    bind();
+    drawOutline();
+    if (focused) shell.thread.querySelector<HTMLElement>(focused)?.focus({ preventScroll: true });
+  };
 
-    disposeHeader = bindPaperHeader(shell.thread, shell.main, shell.scroll, headerInfo);
-    syncScrollSpy();
+  const drawOutline = () => {
+    const ext = paper.extraction;
+    const stagesOf = (p: Place): OutlineItem[] => (isOpen(p) ? (views.get(p)?.stages ?? []).map((s) => ({ ...s, sub: true })) : []);
+    outline.set([
+      { id: "section-materials", label: "Paper & Materials", state: paper.scripts || paper.data_files ? "done" : "todo", detail: `${plural(paper.scripts, "script")} · ${plural(paper.data_files, "data file")}` },
+      { id: sectionId("extraction"), label: "Extraction", state: extractionStateOf(ext, extRunning), detail: !ext ? "In each workflow" : ext.target_count ? plural(ext.target_count, "target") : extractionBadge(extRunning ? { ...ext, status: "running" } : ext).label },
+      ...stagesOf("extraction"),
+      ...checks.flatMap((c) => [{
+        id: sectionId(c.key),
+        label: c.title,
+        state: checkStateOf(paper.checks[c.key].status),
+        detail: paper.selected?.includes(c.key) ? paper.checks[c.key].status.replaceAll("_", " ") : "Not added",
+      }, ...stagesOf(c.key)]),
+    ]);
+  };
 
-    const main = shell.thread.querySelector<HTMLElement>(".paper-home")!;
-    const work = (key: Check, report = false, inputs = false) => {
-      const pkg = paper.packages[key === "recreation" ? "recreation" : "original_code"]!;
-      const q = new URLSearchParams({
-        paper: folder,
-        pkg: pkg.id,
-        check: key,
-        ...(report ? { report: "1" } : inputs ? { inputs: "1" } : {}),
-      });
-      location.hash = q.toString();
-      location.reload();
-    };
-    const update = async (task: () => Promise<string>, focusKey?: Check) => {
-      if (busy) return;
-      busy = true;
-      main.querySelectorAll("button").forEach((b) => (b.disabled = true));
-      const noticeEl = main.querySelector<HTMLElement>("#paper-notice");
-      if (noticeEl) noticeEl.textContent = "Updating paper…";
-      try {
-        await refresh(await task(), focusKey);
-      } catch (e) {
-        showError("Updating the paper", e);
-        await refresh().catch(failed);
-      } finally {
-        busy = false;
+  // ---------- opening a check in place ----------
+
+  /** Open a check (or the extraction) below its heading, and go to one of its stages if asked. */
+  const openPlace = async (p: Place, stage?: number) => {
+    const id = packageOf(paper, p);
+    if (!id) return;
+    const el = placeEl(p).querySelector<HTMLElement>(":scope > .wf")!;
+    const before = isOpen(p);
+    open.add(p);
+    el.hidden = false;
+    placeEl(p).classList.add("is-open");
+    if (!before) rememberOpen(folder, [...open]);
+    let view = views.get(p);
+    if (view && view.data.id === id) {
+      if (!before) {
+        view.pause(false);
+        draw();
       }
-    };
-    const select = (list: Check[], key?: Check) => update(async () => {
-      await host.selectChecks(folder, list);
-      return "Checks saved. Existing evidence is unchanged.";
-    }, key);
-    const schedulePoll = () => {
-      stopPoll();
-      pollTimer = window.setTimeout(() => {
-        if (!extRunning && paper.extraction?.status !== "running") return;
-        void refresh().catch(() => schedulePoll());
-      }, 1500);
-    };
-    if (extRunning || paper.extraction?.status === "running") schedulePoll();
-
-    main.querySelector<HTMLButtonElement>("#refresh-paper")?.addEventListener("click", () => void update(async () => "Status refreshed."));
-    main.querySelector<HTMLButtonElement>("#ext-open")?.addEventListener("click", () => {
-      if (!ext) return;
-      stopPoll();
-      location.hash = new URLSearchParams({ paper: folder, pkg: ext.package_id, stage: "extraction" }).toString();
-      location.reload();
+      if (stage !== undefined) await view.go(stage);
+      return;
+    }
+    view?.pause(true); // its package was replaced
+    view = new CheckView(el, OpenPackage.of(id), {
+      kind: KIND[p],
+      scroller: shell.scroll,
+      outline,
+      prefix: `${p}-`,
+      inPaper: true,
+      leave: { label: "Close", go: () => closePlace(p) },
+      onStages: drawOutline,
+      onHeader: () => void follow(),
+      openExtraction: () => {
+        outline.go(sectionId("extraction"));
+        void openPlace("extraction", 1);
+      },
     });
-    main.querySelector<HTMLButtonElement>("#ext-run")?.addEventListener("click", async () => {
+    views.set(p, view);
+    draw();
+    el.style.minHeight = `${shell.scroll.clientHeight}px`; // room to bring its heading to the top while it loads
+    await view.start(stage);
+    el.style.minHeight = "";
+  };
+  const closePlace = (p: Place) => {
+    open.delete(p);
+    rememberOpen(folder, [...open]);
+    views.get(p)?.pause(true);
+    placeEl(p).querySelector<HTMLElement>(":scope > .wf")!.hidden = true;
+    placeEl(p).classList.remove("is-open");
+    draw();
+  };
+  const toggle = (p: Place) => {
+    if (isOpen(p)) return closePlace(p);
+    void openPlace(p);
+    outline.go(sectionId(p));
+  };
+
+  // ---------- loading ----------
+
+  const stopPoll = () => {
+    clearTimeout(pollTimer);
+    pollTimer = undefined;
+  };
+
+  /** Load the paper and draw it. `quiet`: nobody asked, so it is drawn only if something differs, and never over an open form. */
+  const refresh = async (say = "", quiet = false) => {
+    if (!quiet) loads++;
+    const load = loads;
+    stopPoll();
+
+    const [fresh, allEntries] = await Promise.all([
+      host.paper(folder),
+      host.listPackages().catch(() => []),
+    ]);
+    if (load !== loads) return; // something else drew it meanwhile
+    const title = fresh.title || folder.split(/[\\/]/).pop()!;
+
+    const groupMembers = allEntries.filter((e) => libraryGroupKey(e) === folder || e.paper_path === folder);
+    const provenance: ProvenanceMode | null = groupProvenanceMode(groupMembers);
+    const anyPkg = fresh.packages.original_code?.id ?? fresh.packages.recreation?.id ?? fresh.extraction?.package_id ?? groupMembers[0]?.id ?? null;
+    const doiFromList = groupMembers.map((m) => m.identifiers?.doi ?? (m.identifier?.scheme === "doi" ? m.identifier.value : "")).find(Boolean) ?? null;
+    // The bibliographic fields are in the primary package's saved metadata.json, if there is one.
+    const meta = anyPkg ? extractMetaFields(await host.packageMetadata(anyPkg).catch(() => null)) : {};
+    if (load !== loads) return;
+
+    const now = JSON.stringify([fresh, groupMembers, meta, extRunning]);
+    if (quiet && (now === shown || formOpen())) return poll(fresh);
+    shown = now;
+    paper = fresh;
+    if (!quiet) notice = say;
+    document.title = `ReproCrowd — ${title}`;
+    shell.mobileTitle.textContent = title;
+    shell.mobileStatus.textContent = provenance === "pure_ai" ? "Full AI" : provenance === "edited_ai" ? "Edited AI" : "";
+    provenances = new Map(groupMembers.map((m) => [m.id, groupProvenanceMode([m])]));
+    headerInfo = {
+      title,
+      authors: meta.authors,
+      year: meta.year,
+      venue: meta.venue,
+      doi: meta.doi ?? doiFromList,
+      openAccess: meta.openAccess,
+      license: meta.license,
+      path: paper.path,
+      revealPackageId: anyPkg,
+      extraChipsHtml: groupMembers.some((m) => m.example) ? `<span class="tag" title="This is a bundled example reproduction">Example</span>` : undefined,
+      provenance,
+    };
+    draw();
+    poll(paper);
+  };
+
+  const formOpen = () => !!shell.thread.querySelector("#checks-panel")?.childElementCount || !!document.querySelector(".ph-part dialog[open]");
+
+  /** While something runs, look again: its status can change without a file changing, e.g. when it is killed. */
+  function poll(p: Paper) {
+    stopPoll();
+    if (extRunning || p.extraction?.status === "running" || Object.values(p.checks).some((c) => c.status === "running"))
+      pollTimer = window.setTimeout(() => void follow(), 1500);
+  }
+
+  /** Follow changes made elsewhere: in the folder, by a running check, or while the window was in the background. */
+  let following = false;
+  let again = false;
+  async function follow() {
+    if (busy) return; // it loads the paper when it is done
+    again = true;
+    if (following) return;
+    following = true;
+    while (again) {
+      again = false;
+      await refresh("", true).catch(() => { pollTimer = window.setTimeout(() => void follow(), 5000); });
+    }
+    following = false;
+  }
+
+  /** Changed files, by the package they are in. */
+  const filesChanged = (paths: string[] | null) => {
+    void follow();
+    const inExtraction = !!paths?.some((x) => x.startsWith("extraction/"));
+    // Not its jobs and records, which change all the time while it runs.
+    const extracted = !!paths?.some((x) => /^extraction\/(?!jobs(\/|$)|llm-calls(\/|$)|\.reprocrowd(\/|$)|datapackage\.json$)/.test(x));
+    for (const view of views.values()) {
+      if (paths === null || !paths.length || paths.includes("")) {
+        void view.filesChanged(paths === null ? null : paths);
+        continue;
+      }
+      const root = view.data.info?.folder.replaceAll("\\", "/"), base = paper.path.replaceAll("\\", "/");
+      if (!root?.startsWith(base)) continue;
+      const below = root.slice(base.length).replace(/^\/+|\/+$/g, "") + "/";
+      const own = paths.filter((x) => x.startsWith(below)).map((x) => x.slice(below.length));
+      if (extracted && below !== "extraction/") own.push("targets.json"); // the checks use the extraction
+      if (own.length || inExtraction) void view.filesChanged(own);
+    }
+  };
+
+  function failed(e: unknown) {
+    stopPoll();
+    showError("Opening the paper", e);
+    if (shell.thread.querySelector(".paper-home")) return; // what is shown stays
+    shell.thread.innerHTML = `<div class="dossier"><p class="small muted" role="status">Couldn’t load this paper. See the details above or try again.</p><button type="button" id="paper-retry">Retry</button></div>`;
+    shell.thread.querySelector("#paper-retry")!.addEventListener("click", () => void refresh().then(reopen).catch(failed));
+  }
+
+  // ---------- what the buttons do ----------
+
+  const say = (text: string) => {
+    notice = text;
+    const el = shell.thread.querySelector<HTMLElement>("#paper-notice");
+    if (el) el.textContent = text;
+  };
+  const update = async (task: () => Promise<string>) => {
+    if (busy) return;
+    busy = true;
+    shell.thread.querySelectorAll<HTMLButtonElement>(".ph-part button").forEach((b) => (b.disabled = true));
+    say("Updating paper…");
+    try {
+      await refresh(await task());
+    } catch (e) {
+      showError("Updating the paper", e);
+      await refresh().catch(failed);
+    } finally {
+      busy = false;
+    }
+  };
+  const select = (list: Check[], key?: Check) => update(async () => {
+    await host.selectChecks(folder, list);
+    return "Checks saved. Existing evidence is unchanged.";
+  }).then(() => { if (key) head(key).querySelector<HTMLButtonElement>("[data-work]")?.focus({ preventScroll: true }); });
+
+  const bind = () => {
+    const on = <T extends HTMLElement = HTMLButtonElement>(selector: string, fn: (el: T) => void) =>
+      shell.thread.querySelectorAll<T>(selector).forEach((el) => {
+        if (el.closest(".ph-part")) el.addEventListener("click", () => fn(el));
+      });
+    const ext = paper.extraction;
+    on("#ext-open", () => toggle("extraction"));
+    on("#ext-run", async () => {
       if (extRunning || !ext) return;
+      let go: Go | null;
+      try {
+        go = await confirmExtractionChange(await host.sharedExtraction(ext.package_id), RUN_AGAIN);
+      } catch (e) {
+        return showError("Checking which checks use the extraction", e);
+      }
+      if (!go || extRunning) return;
       extRunning = true;
-      gateNotice = "";
       await refresh("Running paper extraction…").catch(() => {});
       try {
         const choice = await host.extractionProvider(ext.package_id);
         const res = await host.runPaperExtraction(folder, choice ? {
           llm_profile: choice.profile, llm_model: choice.model,
-        } : {});
+        } : {}, go);
         extRunning = false;
-        const msg = res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${res.result.targets.length} targets).`;
-        await refresh(msg);
+        await refresh(res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${plural(res.result.targets.length, "target")}).`);
       } catch (e) {
         extRunning = false;
         if (e instanceof ApiError && e.code === "llm_call_cancelled") {
@@ -401,75 +552,64 @@ export async function start(folder: string) {
         await refresh().catch(failed);
       }
     });
-    main.querySelector<HTMLButtonElement>("#ext-cancel")?.addEventListener("click", async () => {
+    on("#ext-cancel", async () => {
       try {
         await host.cancelPaperExtraction(folder);
-        const noticeEl = main.querySelector<HTMLElement>("#paper-notice");
-        if (noticeEl) noticeEl.textContent = "Cancellation requested…";
+        say("Cancellation requested…");
       } catch (e) {
         showError("Cancelling extraction", e);
       }
     });
-    main.querySelector<HTMLButtonElement>("#ext-snapshot")?.addEventListener("click", () => {
-      if (!ext) return;
-      const gate = extractionSnapshotGate(extRunning ? { ...ext, status: "running" } : ext);
-      if (!gate.allowed) {
-        gateNotice = gate.reason;
-        const noticeEl = main.querySelector<HTMLElement>("#ext-gate-notice");
-        if (noticeEl) {
-          noticeEl.textContent = gate.reason;
-          noticeEl.hidden = false;
-        }
-        return;
-      }
-      void update(async () => {
-        const snap = await host.takePaperSnapshot(folder, false);
-        return `Saved extraction snapshot #${snap.number} (${snap.targets.length} targets).`;
-      });
-    });
-    main.querySelector<HTMLButtonElement>("#choose-checks")?.addEventListener("click", () => {
-      const dlg = modal("dlg-new", `<form method="dialog">${choices(paper.selected ?? [])}
-        <menu><button value="cancel">Cancel</button><button class="primary" value="save">Save checks</button></menu></form>`);
-      const save = dlg.querySelector<HTMLButtonElement>("[value=save]")!;
-      const validate = () => { save.disabled = !chosen(dlg).length; };
-      validate();
-      dlg.addEventListener("change", validate);
-      dlg.querySelector("form")!.onsubmit = (e) => {
-        if ((e.submitter as HTMLButtonElement)?.value !== "save") return;
-        const list = chosen(dlg);
-        if (!list.length) e.preventDefault();
-        else void select(list, list[0]);
+    on("#choose-checks", () => {
+      const panel = part("checks-panel");
+      const close = () => {
+        panel.replaceChildren();
+        void follow(); // what changed while it was open
       };
+      if (panel.childElementCount) return close();
+      panel.innerHTML = `<form class="ed-panel">${choices(paper.selected ?? [])}
+        <div class="actions"><button class="primary" value="save">Save checks</button><button type="button" value="cancel">Cancel</button></div></form>`;
+      const save = panel.querySelector<HTMLButtonElement>("[value=save]")!;
+      const validate = () => { save.setAttribute("aria-disabled", String(!chosen(panel).length)); };
+      validate();
+      panel.onchange = validate;
+      panel.querySelector("[value=cancel]")!.addEventListener("click", close);
+      panel.querySelector("form")!.onsubmit = (e) => {
+        e.preventDefault();
+        const list = chosen(panel);
+        if (list.length) void select(list, list[0]); // with none chosen, the form says to choose one
+      };
+      panel.querySelector<HTMLInputElement>("[name=check]")?.focus({ preventScroll: true });
     });
-    main.querySelectorAll<HTMLButtonElement>("[data-input]").forEach((b) => (b.onclick = () => void update(async () =>
-      (await host.paperInputs(folder, b.dataset.input as "code" | "data", b.hasAttribute("data-directory"))).join(" · "))));
-    main.querySelectorAll<HTMLButtonElement>("[data-manage]").forEach((b) => (b.onclick = () => {
+    on("[data-input]", (b) => void update(async () =>
+      (await host.paperInputs(folder, b.dataset.input as "code" | "data", b.hasAttribute("data-directory"))).join(" · ")));
+    on("[data-manage]", (b) => {
       const key = b.dataset.manage as Check;
-      const pkg = paper.packages[key === "recreation" ? "recreation" : "original_code"];
-      if (!pkg) {
-        const noticeEl = main.querySelector<HTMLElement>("#paper-notice");
-        if (noticeEl) {
-          noticeEl.textContent = `Add ${key === "recreation" ? "study data" : "author scripts"} first to create the workflow folder before reviewing files.`;
-        }
-        return;
-      }
-      work(key, false, true);
-    }));
-    main.querySelectorAll<HTMLButtonElement>("[data-add]").forEach((b) => (b.onclick = () => {
+      if (packageOf(paper, key)) return void openPlace(key, 0);
+      say(`Add ${key === "recreation" ? "study data" : "author scripts"} first to create the workflow folder before reviewing files.`);
+    });
+    on("[data-add]", (b) => {
       const key = b.dataset.add as Check;
       void select([...paper.selected ?? [], key], key);
-    }));
-    main.querySelectorAll<HTMLButtonElement>("[data-work]").forEach((b) => (b.onclick = () => work(b.dataset.work as Check)));
-    main.querySelectorAll<HTMLButtonElement>("[data-report]").forEach((b) => (b.onclick = () => work(b.dataset.report as Check, true)));
-    if (focus) main.querySelector<HTMLButtonElement>(`[data-work="${focus}"]`)?.focus();
+    });
+    on("[data-work]", (b) => toggle(b.dataset.work as Check));
+    on("[data-report]", (b) => void openPlace(b.dataset.report as Check, 6));
   };
 
-  function failed(e: unknown) {
-    stopPoll();
-    showError("Opening the paper", e);
-    shell.thread.innerHTML = `<div class="paper-home dossier"><p class="small muted" role="status">Couldn’t load this paper. See the details above or try again.</p><button type="button" id="paper-retry">Retry</button></div>`;
-    shell.thread.querySelector("#paper-retry")?.addEventListener("click", () => void refresh().catch(failed));
-  }
+  // ---------- start ----------
 
-  await refresh().catch(failed);
+  /** Open what was open the last time, and after new settings go back to where the person was. */
+  const reopen = async () => {
+    await Promise.all(rememberedOpen(folder).map((p) => openPlace(p)));
+    const at = JSON.parse(sessionStorage.getItem(AT) ?? "null") as { folder: string; id: string } | null;
+    sessionStorage.removeItem(AT);
+    if (at?.folder === folder && at.id) outline.go(at.id, "auto");
+  };
+  const renderViews = () => Promise.all([...views].filter(([p]) => isOpen(p)).map(([, v]) => v.render()));
+  watchConnection(shell, () => !!paper, () => Promise.all([follow(), renderViews()]));
+  window.addEventListener(BACKEND_CONFIG_SAVED, () => void reload());
+  window.addEventListener("beforeunload", () => { if (!leaving) void OpenPackage.saveAll(); });
+
+  await refresh().then(reopen).catch(failed);
+  void host.watch({ paper: folder }, filesChanged).then(() => filesChanged([])); // and what changed before it was watched
 }

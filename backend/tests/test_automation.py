@@ -1094,7 +1094,7 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     pid = url.rsplit("/", 1)[1]
     runner = CliRunner()
     r = runner.invoke(cli.app, ["automation", "status", pid])
-    assert r.exit_code == 1 and r.stdout.strip() == "null" and "no automated workflow" in r.stderr
+    assert r.exit_code == 1 and r.stdout.strip() == "null" and "Full AI has not run" in r.stderr
     r = runner.invoke(cli.app, ["automation", "start", pid, "--max-revisions", "6"])
     usage = re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─\s]", "", r.output)  # rich colours and wraps it in a terminal
     assert r.exit_code == 2 and "--max-revisions" in usage
