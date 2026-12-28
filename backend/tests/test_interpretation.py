@@ -674,6 +674,16 @@ def test_report_links_the_prompt_saved_with_its_own_assessment(client, pkg, monk
     assert {f: _sha(root / f) for f in deterministic} == before
 
 
+def test_report_groups_local_targets_separately_from_linked_targets():
+    from reprocrowd import report
+
+    template = report.template_env().get_template("_report_interpretation.html.j2")
+    macros = template.make_module({"interpretation": None, "interpretation_stale": None, "targets": {"T001", "T002", "T003"}})
+    html = macros.targets_line({"target_ids": ["T001", "recreation/T001", "T002", "T003"]}, show_status=False)
+    assert '<a href="#target-T001">T001–T003</a>, <code>recreation/T001</code>' in html
+    assert "no longer" not in html
+
+
 def test_comparison_digest_leaves_out_the_file_version():
     """Assessments saved before comparison.json had a schema_version recorded a digest without it; they stay current."""
     from reprocrowd.curation import canonical_sha256

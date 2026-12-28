@@ -8,7 +8,10 @@ Free text goes through the `prose` filter: paragraphs and "- " lists, everything
 {% if items %}<details><summary>Cited evidence ({{ items|length }})</summary><ol class="ev">{% for ev in items %}<li><span class="where">{{ ev.source|replace("_", " ")|capitalize }} · <code>{{ ev.locator }}</code>{% if not ev.verbatim %} · <i title="Not matched word for word in the source sent to the model">paraphrased</i>{% endif %}</span><q>{{ ev.quote }}</q></li>{% endfor %}</ol></details>{% endif %}
 {%- endmacro -%}
 {%- macro targets_line(item, show_status=true) -%}
-{% if item.target_ids %}<p class="tids">{{ item.target_ids|length }} target{{ "s" if item.target_ids|length != 1 }}: {% for tid in item.target_ids %}{% if "/" in tid %}<code>{{ tid }}</code>{% else %}{{ rm.tid_links([tid]) }}{% endif %}{{ ", " if not loop.last }}{% endfor %}{% if show_status and item.deterministic_statuses %} &nbsp;·&nbsp; deterministic: {% for k, label, c in item.deterministic_statuses|status_groups %}<span class="st st-{{ k }}">{{ label }} ({{ c }})</span>{{ " · " if not loop.last }}{% endfor %}{% endif %}</p>{% endif %}
+{% if item.target_ids %}
+{% set local, linked = [], [] %}
+{% for tid in item.target_ids %}{% set _ = (linked if "/" in tid else local).append(tid) %}{% endfor %}
+<p class="tids">{{ item.target_ids|length }} target{{ "s" if item.target_ids|length != 1 }}: {{ rm.tid_links(local) }}{% for tid in linked|id_ranges %}{{ ", " if local or not loop.first }}<code>{{ tid }}</code>{% endfor %}{% if show_status and item.deterministic_statuses %} &nbsp;·&nbsp; deterministic: {% for k, label, c in item.deterministic_statuses|status_groups %}<span class="st st-{{ k }}">{{ label }} ({{ c }})</span>{{ " · " if not loop.last }}{% endfor %}{% endif %}</p>{% endif %}
 {%- endmacro -%}
 {%- macro paper_refs(item) -%}
 {% if item.paper_refs %}<p class="tids">Paper: {% for ref in item.paper_refs %}{{ rm.passage_link(ref) }}{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
