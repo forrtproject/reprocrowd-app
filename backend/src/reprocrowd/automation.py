@@ -115,6 +115,10 @@ def _elsewhere(pkg: Package) -> bool:
     return locks.held_elsewhere(locks.automation_slot(pkg.root))
 
 
+def _pass_name(state: AutomationState | None) -> str:
+    return "the extraction" if state and state.mode == "extraction" else "the Full AI run"
+
+
 def _running_elsewhere(pkg: Package) -> ApiError:
     return conflict("automation_running", "a Full AI run or an extraction is already running in this package; wait for it, or cancel it where it was started",
                     {"automation": _dump(_load(pkg)), "elsewhere": True})
@@ -129,7 +133,7 @@ def status(pkg: Package) -> AutomationState | None:
         state = _load(pkg)  # its process may have saved the outcome before it let go of the slot
     if state and state.status == "running":
         state.status = "interrupted"
-        state.problem = AutomationProblem(code="automation_interrupted", detail="The process running Full AI stopped.",
+        state.problem = AutomationProblem(code="automation_interrupted", detail=f"The process running {_pass_name(state)} stopped.",
                                           hint="Resume it (rc automation resume) once you have checked the package.")
     return state
 
@@ -145,7 +149,7 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
             raise ApiError(503, "automation_stopping", "The service is stopping. Start or resume the workflow after it restarts.")
         key = _key(pkg)
         if key in _passes:
-            raise conflict("automation_running", "Full AI is already running in this package", {"automation": _dump(_load(pkg))})
+            raise conflict("automation_running", f"{_pass_name(_passes[key].state)} is already running in this package", {"automation": _dump(_load(pkg))})
         slot = locks.hold(locks.automation_slot(pkg.root))
         if slot is None:
             raise _running_elsewhere(pkg)
@@ -163,11 +167,11 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
     if previous and previous.status == "running":
         previous.status = "interrupted"
     if req.action == "start" and previous and previous.status in ("paused", "interrupted"):
-        raise conflict("automation_paused", f"the Full AI run is {previous.status} "
+        raise conflict("automation_paused", f"{_pass_name(previous)} is {previous.status} "
                        f"at {previous.stage}; resume it, or explicitly discard its record to start again",
                        {"automation": _dump(previous)})
     if req.action == "resume" and (previous is None or previous.status == "completed"):
-        raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled Full AI run to resume",
+        raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled run to resume",
                        {"automation": _dump(previous)})
     jobs.ensure_idle(pkg)
     track = pkg.load().reprocrowd.track
@@ -220,7 +224,7 @@ def cancel(pkg: Package) -> AutomationState | None:
             _save(pkg, state)
             return state.model_copy(deep=True)
     if _elsewhere(pkg):
-        raise conflict("automation_elsewhere", "Full AI runs in another process; cancel it there", {"automation": _dump(_load(pkg))})
+        raise conflict("automation_elsewhere", f"{_pass_name(_load(pkg))} is in another process; cancel it there", {"automation": _dump(_load(pkg))})
     return status(pkg)
 
 
@@ -228,7 +232,7 @@ def discard(pkg: Package) -> None:
     """Forget a stopped pass without touching workflow artifacts."""
     with _lock:
         if _key(pkg) in _passes:
-            raise conflict("automation_running", "cancel the Full AI run and let it stop before discarding its record")
+            raise conflict("automation_running", f"cancel {_pass_name(_passes[_key(pkg)].state)} and let it stop before discarding its record")
         slot = locks.hold(locks.automation_slot(pkg.root))  # held meanwhile: no process starts a pass whose record this would remove
         if slot is None:
             raise _running_elsewhere(pkg)
@@ -329,11 +333,11 @@ class _Pass:
             with self.pkg.locked(), _lock:  # capture_baseline also needs the package lock
                 if self.state.status != "completed" and self.interrupted:
                     self.state.status = "interrupted"
-                    self.state.problem = AutomationProblem(code="automation_interrupted", detail="The service stopped the Full AI run.",
+                    self.state.problem = AutomationProblem(code="automation_interrupted", detail=f"The service stopped {_pass_name(self.state)}.",
                                                            hint="Resume it (rc automation resume) once you have checked the package.")
                 elif self.cancelled.is_set() and self.state.status in ("paused", "failed"):
                     self.state.status = "cancelled"
-                    self.state.problem = AutomationProblem(code="automation_cancelled", detail="The Full AI run was cancelled.",
+                    self.state.problem = AutomationProblem(code="automation_cancelled", detail="The extraction was cancelled." if self.state.mode == "extraction" else "The Full AI run was cancelled.",
                                                            hint="Resume it when you are ready (rc automation resume).")
                 try:
                     if self.state.mode != "extraction" and self.state.status in ("completed", "paused"):

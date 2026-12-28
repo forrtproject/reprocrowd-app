@@ -200,3 +200,14 @@ def test_a_refused_or_failed_start_lets_go_of_the_automation_slot(client, pkg, m
             automation.submit(package, automation.AutomationRequest(action="start"))
     assert slot_is_free() and not automation._passes
     assert automation.status(package).status == "interrupted"
+
+
+def test_messages_about_an_extraction_do_not_call_it_full_ai(pkg):
+    package = Registry().get(pkg)
+    for mode, name in (("extraction", "the extraction"), ("full", "the Full AI run")):
+        stamp = automation.now()
+        automation._save(package, automation.AutomationState(mode=mode, status="running", stage="targets", started_at=stamp, updated_at=stamp))
+        assert automation.status(package).problem.detail == f"The process running {name} stopped."
+        with pytest.raises(ApiError) as e:
+            automation.submit(package, automation.AutomationRequest(action="start", mode=mode))
+        assert e.value.code == "automation_paused" and str(e.value).startswith(f"{name} is interrupted")
