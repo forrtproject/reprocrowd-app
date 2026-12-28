@@ -28,7 +28,7 @@ Judge the central claims on the reported methods, independently of audience or t
 - conclusions_not_supported if the check gives contrary evidence on the central conclusion.
 - conclusions_partially_supported if a genuine test supports only some central claims or parts of them.
 - conclusions_supported_with_caveats if the checks support the central conclusions with qualifications. For instance, if only direction is claimed and the same method recovers that direction but a different magnitude, quantify the discrepancy and explain why the directional claim holds. Use not_reproduced for an estimate that differs substantially even when the directional claim holds.
-- conclusions_supported if the relevant results reproduce cleanly.
+- conclusions_supported if the relevant results reproduce cleanly. Use this rating for a clean Computational match from unmodified author code with no conflicting evidence. Explain the limit of a match in the summary. Reserve conclusions_supported_with_caveats for a concrete qualification to the result.
 
 ## Give each finding a purpose
 

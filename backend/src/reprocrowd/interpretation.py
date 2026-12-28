@@ -996,8 +996,14 @@ def _cite(pkg: Package, items: list[EvidenceExcerpt], parts: dict[str, str]) -> 
     names within the cited source."""
     out = []
     for e in items:
+        entry = _cited_entry(e, _cited_text(e, parts))
+        verbatim = is_verbatim(e.quote, entry)
+        if not verbatim and e.source in ("script", "run_log"):
+            # The prompt adds line numbers. A continuous quote can omit them, but
+            # must still respect the cited range and any gaps left by _cited_entry.
+            verbatim = is_verbatim(e.quote, re.sub(r"^L\d+: ", "", entry, flags=re.MULTILINE))
         out.append(CitedEvidence(source=e.source, locator=verdict.public_text(pkg, e.locator)[:200], quote=verdict.public_text(pkg, e.quote),
-                                 verbatim=is_verbatim(e.quote, _cited_entry(e, _cited_text(e, parts)))))
+                                 verbatim=verbatim))
     return out
 
 

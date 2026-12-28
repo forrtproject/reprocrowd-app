@@ -277,6 +277,7 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
         assert "source=descriptive" not in text and "source=linked_check" not in text
         assert "A matching value or sign cannot establish which calculation produced it" in text
         assert "The match alone cannot show whether the code used" in text
+        assert "Use this rating for a clean Computational match from unmodified author code with no conflicting evidence" in text
         assert "Leave out any account of who inspected the code" in text
 
     r = confined.put(url + "/interpretation", json={})
@@ -469,6 +470,26 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
     errs = interp_mod._validate_references(Package(pkg, root), out, {"T001"}, sent_paper="")
     assert any("wasn't among the paper excerpts" in e for e in errs)
     assert "paraphrased" in (root / "report.html").read_text()
+
+
+@pytest.mark.parametrize("source", ["script", "run_log"])
+def test_continuous_quote_can_omit_prompt_line_numbers_only_within_cited_lines(tmp_path, source):
+    from reprocrowd import interpretation
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    parts = {source: "L8: first operation\nL9:     second operation\nL10: third operation\nL11: last operation"}
+
+    def verified(locator, quote):
+        item = EvidenceExcerpt(source=source, locator=locator, quote=quote)
+        return interpretation._cite(Package("example", tmp_path), [item], parts)[0].verbatim
+
+    assert verified("L8-L9", "first operation second operation")
+    assert verified("L8-L9", "first operation L9: second operation")
+    assert not verified("L8", "first operation second operation")
+    assert not verified("L8-L10", "first operation third operation")
+    assert not verified("L8, L10, L11", "first operation third operation")
+    assert verified("L8, L10, L11", "first operation … third operation")
 
 
 def test_publication_paths_refuse_an_assessment_that_is_not_current(client, pkg, monkeypatch):
