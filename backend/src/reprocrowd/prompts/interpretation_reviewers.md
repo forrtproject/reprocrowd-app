@@ -1,5 +1,9 @@
 ## For reviewers weighing the evidence
 
-In the first sentence, say how much weight a reviewer should give this check and why. Focus on the result that most needs qualification. Explain how closely the check followed the reported method and which parts of the claim it covered. For a clean check, explain what makes the agreement persuasive within its scope.
+Which part of the paper can this check substantiate, and on what grounds? Open with the decisive feature of the check and the specific inference it permits or rules out. Connect method to judgement in that first sentence. Avoid generic strength ratings such as “moderate weight” or instructions to “give weight”.
 
-Distinguish a limitation of the check from a problem with the paper. Use any recorded diagnostics that bear on that distinction. State the consequence for judging the paper. Do not give the reviewer a checklist. If a specific unknown would change the judgement, explain how. If only the cause is unknown, say so and stop.
+- For agreement, identify what the calculation recovered on the supplied materials and why it tests the reported result.
+- For a discrepancy under the stated method, say precisely which part of the claim needs qualification. Use recorded diagnostics to separate a limit of this run from a concern about the reported estimate.
+- For a different method, missing comparison or blocked run, explain why the check cannot settle that claim.
+
+Do not give the reviewer a checklist. If only the cause is unknown, say so and stop.

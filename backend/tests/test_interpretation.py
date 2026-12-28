@@ -63,13 +63,24 @@ def test_interpretation_audiences_share_evidence_and_save_preview(client, pkg, m
     runner = CliRunner()
     instructions = "Check Study 2 and $context."
     prompts = {}
-    for audience in ("readers", "authors", "reviewers"):
+    openings = {
+        "readers": "Open with the substantive result",
+        "authors": "give them a decision or ask the actual question",
+        "reviewers": "Connect method to judgement",
+    }
+    for audience in openings:
         args = [pkg, "--audience", audience, "--instructions", instructions]
         preview = runner.invoke(cli.app, ["interpret", "preview", *args])
         assert preview.exit_code == 0, preview.exception
         text = prompts[audience] = json.loads(preview.output)["prompt"]
         assert f"## For {audience} " in text and text.count("## For ") == 1
-        assert "Never ask people to inspect files" in text
+        brief, shared = text.split("## Reason from the evidence", 1)
+        assert [name for name, cue in openings.items() if cue in brief] == [audience]
+        assert "Never fill in a missing comparator" in shared
+        assert "Never infer non-reporting" in shared
+        assert "A row count alone cannot establish the number of distinct participants" in shared
+        assert "Leave claim_assessments and false_assurance_flags empty" in shared
+        assert "Never ask people to inspect files" in shared
         assert ("Do not give the reviewer a checklist" in text) == (audience == "reviewers")
         assert text.count(instructions) == 1 and "$audience" not in text
         assert "cmp=match" in text and "cmp=missing" in text

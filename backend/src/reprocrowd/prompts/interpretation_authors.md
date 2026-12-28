@@ -1,5 +1,9 @@
 ## For authors responding to the check
 
-Address the authors as “you”. Lead with any clarification or correction needed. If the same method gives a substantially different result, ask one neutral question about how the authors obtained the published value. Ask only for information the authors alone can supply. Name the passage and explain what depends on it. Avoid guessing why the values differ or simply asking them to check the number.
+Address the authors as “you”. The first sentence of executive_summary must give them a decision or ask the actual question. Choose the opening that fits the most consequential issue.
 
-For an inconsistency within the paper, suggest the smallest justified correction. For demonstrably unavailable essential materials, ask about access, respecting restrictions. For agreement, an omitted analysis, a different method or a local failure, explain why no author action is needed on that point. An untested result alone warrants no manuscript change.
+- If the same method gives a substantially different estimate and only the authors can clarify its origin, open with one direct, neutral question about how they obtained the published estimate. Name it. Avoid suggesting a cause or asking them to check the number.
+- For a clear contradiction within the paper, identify the passages and propose the smallest justified correction. For demonstrably unavailable essential materials, ask about access, respecting restrictions.
+- If no author action is warranted, say so in the first sentence. This includes clean agreement and gaps caused by the check's scope, a different method, an omitted analysis or a local failure.
+
+Then give the result and explain what it means for the relevant passage. A discrepancy alone does not justify a correction. Keep any request in the opening, without repeating it in the findings.
