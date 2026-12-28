@@ -1,6 +1,6 @@
 // All checks of a paper work from its one extraction. A check shows which it uses, and changing the extraction asks first
 // while a check uses it. The backend decides both (GET /extraction/shared), and refuses such a change without `breaking`.
-import { panel } from "./panel";
+import { modal } from "./panel";
 import type { Go, SharedExtraction } from "./types";
 import { esc, plural } from "./util";
 
@@ -23,11 +23,11 @@ export function changeWarningHtml(used: SharedExtraction["used_by"], action: str
     <menu><button type="button" value="cancel">Cancel</button><button type="button" value="ok" class="primary">${action === RUN_AGAIN ? "Run it anyway" : "Change anyway"}</button></menu>`;
 }
 
-/** Ask before `action` changes the extraction. The answer goes along with the change as its query: `breaking` only after a yes,
+/** Ask, in a pop-up, before `action` changes the extraction. The answer goes along with the change as its query: `breaking` only after a yes,
  * and nothing if no check uses it. null: cancelled. */
 export async function confirmExtractionChange({ used_by }: SharedExtraction, action: string, badge = false): Promise<Go | null> {
   if (!used_by.length) return {};
-  const dlg = panel("dlg-invalidates", changeWarningHtml(used_by, action, badge));
+  const dlg = modal("dlg-invalidates", changeWarningHtml(used_by, action, badge));
   dlg.querySelectorAll<HTMLButtonElement>("menu button").forEach((b) => b.addEventListener("click", () => dlg.close(b.value)));
   return new Promise((resolve) => dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok" ? { breaking: true } : null)));
 }

@@ -1187,7 +1187,7 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 @media (prefers-reduced-motion: reduce) { #side { transition: none !important; } }
 
 /* Full AI void-badge warning dialog */
-.dlg-pure-ai-warn { width: min(500px, 94vw); }
+.dlg-pure-ai-warn, .dlg-invalidates { width: min(500px, 94vw); }
 
 /* Missing sidebar card stays non-actionable while preserving the ⋯ Remove menu */
 .pk.missing .pk-main[aria-disabled="true"] { cursor: default; opacity: .72; }

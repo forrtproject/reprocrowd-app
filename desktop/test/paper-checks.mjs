@@ -267,10 +267,9 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await win.locator("#extraction-stage-1-body").getByText("Edited outside").first().waitFor({ state: "detached" });
   await win.waitForSelector("#recreation-stage-1-body #rp-use-extraction", { state: "detached" });
   await status("recreation", "in progress");
-  // Changing it here asks first, below the button, and says which checks that puts out of date.
+  // Changing it here asks first, in a pop-up, and says which checks that puts out of date.
   await win.click("#targets-add");
-  await win.locator(".dlg-invalidates").getByText("This invalidates the Computational and Recreation checks").waitFor();
-  assert.equal(await win.locator("dialog:modal").count(), 0);
+  await win.locator("dialog.dlg-invalidates:modal").getByText("This invalidates the Computational and Recreation checks").waitFor();
   await shot("extraction-in-use");
   await win.click(".dlg-invalidates button[value=cancel]");
   assert.equal(await win.locator("dialog [name=description]").count(), 0);
@@ -278,6 +277,7 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await assert.rejects(prepareIn(extraction)("POST", "/targets", { type: "number", unreferenced: true, note: "n", description: "d", expected: "1" }), /checks use this extraction[\s\S]*Nothing was changed/);
   await win.click("#targets-add");
   await win.click(".dlg-invalidates button[value=ok]");
+  assert.equal(await win.locator("dialog:modal").count(), 0); // the form itself opens in the page
   await win.fill("dialog [name=description]", "Added in the app");
   await win.fill("dialog [name=expected]", "1");
   await win.fill("dialog [name=note]", "by hand");

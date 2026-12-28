@@ -5,7 +5,7 @@
 // - Each stage has its own StageHost: it loads, draws and polls that stage only. Ids repeat between stages, so a stage
 //   looks things up below its own body, never in the document.
 // - The sidebar outline mirrors the stage states and follows the scroll position.
-// - Forms and questions open in the page (panel.ts); only the Full AI warning is a pop-up (confirmPureAiEdit).
+// - Forms and questions open in the page (panel.ts); only the warnings before an edit are pop-ups (confirmPureAiEdit).
 import { isBackendDown, type Info, type Pkg } from "../api";
 import { reportProblem } from "../errors";
 import { INLINE, keepPanels, selectorOf } from "../panel";
