@@ -51,9 +51,11 @@ requires (R, Python, Stata, etc.).
    **AI provider**. Select a provider for the task you want to change, then choose its model
    and effort. The model field suggests models from that provider and accepts a model ID
    you type, for example when using Claude Code with Bedrock or Vertex AI. Select
-   **Save for this reproduction**. Tasks left on **App default** follow future changes.
-3. To undo the overrides, choose **Reset to defaults** and save. For a paper's shared
-   extraction, use **Open extraction** to reach its own settings.
+   **Save for this reproduction**. The paper and all its checks share these settings.
+   Until something runs in a reproduction, tasks left on **App default** follow the default.
+   From then on it keeps its settings, so you can change the default at any time.
+3. You can still change the settings of a reproduction that ran. ReproCrowd first tells you
+   which of its results that puts out of date. Run those again, or change the settings back.
 4. Use **Show prompt** to inspect a command and prompt without running it. The coding
    agent's permission to run the analysis is separate from the model choice. See the
    [provider and execution rules](docs/contracts.md#providers-small-profiles-one-process-contract).
