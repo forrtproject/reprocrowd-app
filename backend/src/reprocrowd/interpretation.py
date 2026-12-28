@@ -187,6 +187,8 @@ def get(pkg: Package) -> Interpretation:
 def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Comparison | None = None,
               v: PackageVerdict | None = None) -> tuple[bool, str | None]:
     """(is_stale, reason). Returns (False, None) if no interpretation exists or it matches the current basis."""
+    from . import ai_settings
+
     if saved is None:
         try:
             saved = load(pkg)
@@ -206,7 +208,8 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
     current = basis(pkg, cmp=cmp, v=v, with_context=False)
     if same_basis(saved.basis, current, context=False):  # cheap part first; then the evidence that was sent
         if saved.basis.context_sha256 and saved.basis.context_sha256 == basis(pkg, cmp=cmp, v=v).context_sha256:
-            return False, None
+            why = ai_settings.outdated(pkg, ("interpretation",))
+            return bool(why), f"the stored interpretation is out of date ({why})" if why else None
         return True, "the stored interpretation is out of date (the evidence it was based on changed: paper, workflow, Descriptive findings or linked results)"
     reasons: list[str] = []
     if saved.basis.policy != current.policy:

@@ -10,6 +10,7 @@ from .. import deps, extraction_stage
 from ..package import Track
 from ..activity import PackageActivity
 from ..versions import PackageVersion
+from ..schemas.ai_settings import Task
 from ..schemas.badges import BadgeKind
 from ..schemas.attempts import AttemptsFile, AttemptsSummary, RevisionChange
 from ..schemas.common import Identifier, Model
@@ -46,6 +47,15 @@ class LlmProfileView(BaseModel):
     effort: str
     timeout_s: int
     output: str = Field(description="how stdout is read (text, claude-json, opencode-json, codex-json, agy-stream-json); whether the profile takes a chosen model")
+
+
+class AiChoiceRequest(Req):
+    profile: str | None = Field(default=None, description="an agent profile for coding, else an LLM profile; default: the one the task has now")
+    model: str | None = Field(default=None, description="override the profile's model")
+
+
+class AiSettingsPatch(Req):
+    tasks: dict[Task, AiChoiceRequest | None] = Field(min_length=1, description="only the tasks to change; null: the service's default")
 
 
 class PromptPreview(BaseModel):

@@ -34,7 +34,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 
 from pydantic import BaseModel, ValidationError
 
-from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extraction_stage, extractions, figure_check, fulltexts, inputs,
+from . import (activity, ai_settings, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extraction_stage, extractions, figure_check, fulltexts, inputs,
                interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, paper_index, papers, recipes, report, run, same_results, scripts, shared_extraction,
                step_settings, usage,
                validation, verdict, versions)
@@ -44,6 +44,7 @@ from .identifiers import parse_identifier
 from .package import MANIFEST, Package, Registry, Track
 from .papers import PaperSummary
 from .recipes.extract import Extracted, extract as run_recipe
+from .schemas.ai_settings import Task as AiTask
 from .schemas.badges import BadgeKind
 from .schemas.automation import AutomationState, Mode
 from .schemas.comparison import Comparison, CompareSettings
@@ -339,7 +340,8 @@ class Workspace:
                     pass
                 elif state and state.status in ("paused", "failed", "cancelled", "interrupted"):
                     pkg.automate("resume", allow_execution=allow_execution and not extracting, **options)
-                elif extracting and paper.extraction and paper.extraction.latest_snapshot is not None and not paper.extraction.has_unsnapshotted_changes:
+                elif (extracting and paper.extraction and paper.extraction.latest_snapshot is not None and not paper.extraction.has_unsnapshotted_changes
+                        and paper.extraction.status != "stale"):
                     return {"status": "current", "snapshot": paper.extraction.latest_snapshot}
                 elif record and record.current:
                     return {"status": "current", "report": record.report}
@@ -465,7 +467,8 @@ class PackageHandle:
     """One package of a workspace. Methods that call a model, run code or download say so; nothing else does.
 
     Methods that change a paper's extraction, or have a model do it, take ``breaking``. While checks use the extraction they are refused
-    (``extraction_in_use``) without ``breaking=True``, since the change puts those checks out of date."""
+    (``extraction_in_use``) without ``breaking=True``, since the change puts those checks out of date. The same argument allows a change of
+    the AI settings that results were made with (``ai_settings_in_use``), which naming another profile or model for a run also is."""
 
     def __init__(self, workspace: Workspace, pkg: Package):
         self.workspace, self._pkg = workspace, pkg
@@ -566,8 +569,10 @@ class PackageHandle:
     def reconcile_fulltexts(self, fulltexts: Sequence[str], *, instructions: str = "", prompt: str | None = None, profile: str | None = None,
                             model: str | None = None, name: str | None = None, replace: bool = False) -> Resource:
         """Merge several full texts into one extraction. Calls a model."""
-        return extractions.reconcile(self._pkg, list(fulltexts), prompt=prompt, instructions=instructions, profile=profile, name=name,
-                                     replace=replace, model=model)
+        with ai_settings.use(self._pkg, "extraction", profile, model, remakes=False) as choice:
+            profile, model = choice
+            return extractions.reconcile(self._pkg, list(fulltexts), prompt=prompt, instructions=instructions, profile=profile, name=name,
+                                         replace=replace, model=model)
 
     @_reads
     def document(self, extraction: str) -> Document:
@@ -609,7 +614,7 @@ class PackageHandle:
         """Extract targets from an extraction, or only some of its ``sections`` or passages (``items``). Calls a model. ``recipe``: a
         registered recipe (``recipes.RECIPES``), default the default; one that groups targets adds its bundles too."""
         shared_extraction.allow_change(self._pkg, breaking)
-        return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe)
+        return self._extract("targets", extraction, sections, items, instructions, prompt, profile, model, recipe, breaking)
 
     @_changes
     def extract(self, *, extraction: str | None = None, targets_recipe: str | None = None, select_passages: bool = True, link_same_results: bool = True,
@@ -619,9 +624,11 @@ class PackageHandle:
         paper's parsed text, but no track, data or code. Calls a model, and returns when it is done. What is there already and still
         fits is kept, so calling it again resumes a run that stopped. ``cancel`` stops it, as does ``cancel_extraction`` from another thread."""
         shared_extraction.allow_change(self._pkg, breaking)
-        return extraction_stage.run(self._pkg, extraction_stage.Options(
-            extraction=extraction, targets_recipe=targets_recipe, select_passages=select_passages, link_same_results=link_same_results,
-            find_main_claims=find_main_claims, llm_profile=profile, llm_model=model), cancel)
+        with ai_settings.use(self._pkg, "extraction", profile, model, breaking=breaking) as choice:
+            profile, model = choice
+            return extraction_stage.run(self._pkg, extraction_stage.Options(
+                extraction=extraction, targets_recipe=targets_recipe, select_passages=select_passages, link_same_results=link_same_results,
+                find_main_claims=find_main_claims, llm_profile=profile, llm_model=model), cancel)
 
     @_reads
     def extraction(self) -> extraction_stage.PaperExtraction:
@@ -652,6 +659,17 @@ class PackageHandle:
         return extraction_eval.evaluate_package(self._pkg, os.fspath(reference_path), snapshot=snapshot)
 
     @_reads
+    def ai_settings(self) -> ai_settings.AiSettings:
+        """The profile, model and effort of each kind of task, one set for a paper and all its checks. They follow the service's defaults
+        until something runs, which fixes them."""
+        return ai_settings.view(self._pkg)
+
+    @_changes
+    def set_ai_settings(self, task: AiTask, profile: str | None = None, model: str | None = None, *, breaking: bool = False) -> ai_settings.AiSettings:
+        """Change them for one task; without a profile and model, to the service's default."""
+        return ai_settings.change(self._pkg, {task: (profile, model)}, breaking=breaking)
+
+    @_reads
     def shared_extraction(self) -> shared_extraction.SharedExtraction:
         """All checks of a paper use its extraction. For a check: whether it uses the extraction as it is now. For the extraction: which
         checks a change would make out of date."""
@@ -679,7 +697,9 @@ class PackageHandle:
     def find_same_results(self, *, profile: str | None = None, model: str | None = None, breaking: bool = False) -> same_results.SameResults:
         """Ask a model which printed numbers report the same result, with every value hidden from it. Keeps what a person decided."""
         shared_extraction.allow_change(self._pkg, breaking)
-        return same_results.find(self._pkg, profile=profile, model=model)
+        with ai_settings.use(self._pkg, "extraction", profile, model, breaking=breaking, remakes=False) as choice:
+            profile, model = choice
+            return same_results.find(self._pkg, profile=profile, model=model)
 
     @_edit_extraction
     def decide_same_results(self, action: same_results.Action, members: Sequence[str], others: Sequence[str] = (), *,
@@ -699,7 +719,9 @@ class PackageHandle:
         """Ask a model for the paper's main claims, as quotes, and the targets and table cells that directly support each. Keeps what a
         person decided."""
         shared_extraction.allow_change(self._pkg, breaking)
-        return main_claims.find(self._pkg, profile=profile, model=model)
+        with ai_settings.use(self._pkg, "extraction", profile, model, breaking=breaking, remakes=False) as choice:
+            profile, model = choice
+            return main_claims.find(self._pkg, profile=profile, model=model)
 
     @_edit_extraction
     def add_main_claim(self, quotes: Sequence[Ref], *, direct: Sequence[str] = (), context: Sequence[str] = (),
@@ -735,10 +757,12 @@ class PackageHandle:
 
     @_rerun_extraction
     @_builds_on_targets
-    def find_step_settings(self, *, profile: str | None = None, model: str | None = None) -> step_settings.StepSettings:
+    def find_step_settings(self, *, profile: str | None = None, model: str | None = None, breaking: bool = False) -> step_settings.StepSettings:
         """Ask a model which decisions each analysis step needs and whether the paper settles them, with the paper's results hidden
         from it. Keeps what a person decided."""
-        return step_settings.find(self._pkg, profile=profile, model=model)
+        with ai_settings.use(self._pkg, "extraction", profile, model, breaking=breaking, remakes=False) as choice:
+            profile, model = choice
+            return step_settings.find(self._pkg, profile=profile, model=model)
 
     @_reads
     def step_settings(self) -> step_settings.StepSettings:
@@ -789,14 +813,17 @@ class PackageHandle:
     @_rerun_extraction
     @_builds_on_targets
     def extract_actions(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
-                        prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
+                        prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None,
+                        breaking: bool = False) -> LlmRun:
         """Extract the steps of the analysis, like ``extract_targets``. Calls a model."""
-        return self._extract("actions", extraction, sections, items, instructions, prompt, profile, model, recipe)
+        return self._extract("actions", extraction, sections, items, instructions, prompt, profile, model, recipe, breaking)
 
     def _extract(self, kind: str, extraction: str, sections: Sequence[str], items: Sequence[str], instructions: str, prompt: str | None,
-                 profile: str | None, model: str | None, recipe: str | None) -> LlmRun:
-        return curation.Curation(self._pkg, kind).generate(extraction, extractions.Scope(list(sections), list(items)), instructions=instructions,
-                                                           prompt=prompt, profile=profile, model=model, recipe=recipe)
+                 profile: str | None, model: str | None, recipe: str | None, breaking: bool) -> LlmRun:
+        with ai_settings.use(self._pkg, "extraction", profile, model, breaking=breaking) as choice:
+            profile, model = choice
+            return curation.Curation(self._pkg, kind).generate(extraction, extractions.Scope(list(sections), list(items)), instructions=instructions,
+                                                               prompt=prompt, profile=profile, model=model, recipe=recipe)
 
     # ---------- the analysis ----------
 
@@ -827,24 +854,29 @@ class PackageHandle:
     @_changes
     @_builds_on_targets
     def generate_code(self, *, instructions: str = "", allow_exec: bool = False, blind: bool = True, profile: str | None = None,
-                      model: str | None = None) -> JobHandle:
+                      model: str | None = None, breaking: bool = False) -> JobHandle:
         """Start the coding agent on the master script. Calls a model. ``allow_exec``: the agent may also run commands.
         ``blind``: keep the reported values from a first attempt."""
-        return self._started_job(codegen.start(self._pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model, blind=blind))
+        with ai_settings.use(self._pkg, "coding", profile, model, breaking=breaking) as choice:
+            profile, model = choice
+            return self._started_job(codegen.start(self._pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model, blind=blind))
 
     @_changes
     @_builds_on_targets
     def assist_original_code(self, *, instructions: str = "", allow_install: bool = False, profile: str | None = None,
-                             model: str | None = None) -> JobHandle:
+                             model: str | None = None, breaking: bool = False) -> JobHandle:
         """Start the agent that proposes how to run the authors' code. Calls a model."""
-        return self._started_job(original_code_agent.start(self._pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions))
+        with ai_settings.use(self._pkg, "coding", profile, model, breaking=breaking) as choice:
+            profile, model = choice
+            return self._started_job(original_code_agent.start(self._pkg, profile=profile, model=model, allow_install=allow_install, instructions=instructions))
 
     @_changes
     def install_dependencies(self, *, r: Sequence[str] = (), python: Sequence[str] = (), r_forge: Sequence[str] = (), r_github: Sequence[str] = (),
                              allow_github: bool = False, scope: deps.Scope | None = None, from_discovery: bool = False) -> JobHandle:
         """Install packages the authors' code needs. Downloads and runs their installers."""
-        return self._started_job(deps.start(self._pkg, r=list(r), python=list(python), r_forge=list(r_forge), r_github=list(r_github),
-                                    allow_github=allow_github, scope=scope, from_discovery=from_discovery))
+        with ai_settings.use(self._pkg):
+            return self._started_job(deps.start(self._pkg, r=list(r), python=list(python), r_forge=list(r_forge), r_github=list(r_github),
+                                                allow_github=allow_github, scope=scope, from_discovery=from_discovery))
 
     @_changes
     @_builds_on_targets
@@ -852,7 +884,8 @@ class PackageHandle:
         """Run the analysis (recreation: the master script; original code: the authors' scripts) on this computer. ``runs=2``
         checks that it gives the same results twice. ``allow_unconfined``: run the authors' code even where there is no
         sandbox."""
-        return self._started_job(run.start(self._pkg, runs=runs, allow_unconfined=allow_unconfined))
+        with ai_settings.use(self._pkg):
+            return self._started_job(run.start(self._pkg, runs=runs, allow_unconfined=allow_unconfined))
 
     def _started_job(self, job: Job) -> JobHandle:
         package_provenance.manual_job(self._pkg, job.type)
@@ -877,7 +910,7 @@ class PackageHandle:
         packages outside the sandbox and running the analysis. Renew consent on resume. ``options`` are those of
         ``schemas.automation.AutomationOptions``. Returns at once; see ``wait_for_automation``."""
         shared_extraction.allow_change(self._pkg, breaking)
-        return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, **options}))
+        return automation.submit(self._pkg, _valid(automation.AutomationRequest, {"action": action, "mode": mode, "allow_execution": allow_execution, **options}), breaking=breaking)
 
     @_reads
     def automation(self) -> AutomationState | None:
@@ -913,8 +946,11 @@ class PackageHandle:
     @_changes
     def compare_figures(self, targets: Sequence[str] | None = None, *, profile: str | None = None,
                         model: str | None = None) -> figure_check.FigureComparisons:
-        """Ask a model to compare new or changed figures. The advice stays local."""
-        return figure_check.compare(self._pkg, only=targets, profile=profile, model=model)
+        """Ask a model to compare new or changed figures. The advice stays local. Few profiles take images, so naming one here doesn't change
+        the reproduction's AI settings."""
+        with ai_settings.use_once(self._pkg, "extraction", profile, model) as choice:
+            profile, model = choice
+            return figure_check.compare(self._pkg, only=targets, profile=profile, model=model)
 
     @_reads
     def figure_comparison(self) -> figure_check.FigureComparisons:
@@ -944,16 +980,20 @@ class PackageHandle:
 
     @_changes
     def interpret(self, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None,
-                  profile: str | None = None, model: str | None = None) -> Interpretation:
+                  profile: str | None = None, model: str | None = None, breaking: bool = False) -> Interpretation:
         """Interpret the current local and linked checks, including Descriptive alone. Choose an audience or a custom prompt."""
-        return interpretation.generate(self._pkg, audience=audience, instructions=instructions, prompt=prompt, profile=profile, model=model)[0]
+        with ai_settings.use(self._pkg, "interpretation", profile, model, breaking=breaking) as choice:
+            profile, model = choice
+            return interpretation.generate(self._pkg, audience=audience, instructions=instructions, prompt=prompt, profile=profile, model=model)[0]
 
     @_changes
     def describe(self, *, instructions: str = "", prompt: str | None = None, profile: str | None = None, model: str | None = None,
-                 paper_budget: int | None = None, code_budget: int | None = None) -> Descriptive:
+                 paper_budget: int | None = None, code_budget: int | None = None, breaking: bool = False) -> Descriptive:
         """Write the optional descriptive check of the authors' code against the paper. Calls a model."""
-        return descriptive.generate(self._pkg, instructions=instructions, prompt=prompt, profile=profile, model=model,
-                                    paper_budget=paper_budget, code_budget=code_budget)[0]
+        with ai_settings.use(self._pkg, "descriptive", profile, model, breaking=breaking) as choice:
+            profile, model = choice
+            return descriptive.generate(self._pkg, instructions=instructions, prompt=prompt, profile=profile, model=model,
+                                        paper_budget=paper_budget, code_budget=code_budget)[0]
 
     @_changes
     def write_report(self, *, rounding: Literal["reported"] | int = "reported", partial_units: int = 5) -> Path:

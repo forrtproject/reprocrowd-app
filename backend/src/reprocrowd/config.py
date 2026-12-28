@@ -360,6 +360,18 @@ def file_settings() -> Settings:
     return load_settings()
 
 
+def reload_profiles() -> Settings:
+    """Read the LLM and agent profiles in the user's configuration file again, for the running process. Everything else keeps the values it
+    started with. Work under way goes on: it names its profiles, and a file that lacks one of the present profiles is refused."""
+    cfg, new = file_settings(), load_settings()
+    gone = [n for n in cfg.llm_profiles if n not in new.llm_profiles] + [n for n in cfg.agent_profiles if n not in new.agent_profiles]
+    if gone:
+        raise conflict("profiles_removed", f"The configuration no longer has {', '.join(gone)}. Restart the service to use it.", {"profiles": gone})
+    cfg.llm_profiles, cfg.agent_profiles = new.llm_profiles, new.agent_profiles  # before the defaults, which name one of them
+    cfg.llm_default_profile, cfg.agent_default_profile = new.llm_default_profile, new.agent_default_profile
+    return cfg
+
+
 #: The configuration of the work under way, when a caller gave one (``using``). Jobs and automated workflows run in a copy
 #: of the context that started them, so they keep their configuration after the caller has moved on to another.
 _current: ContextVar[Settings | None] = ContextVar("reprocrowd_settings", default=None)

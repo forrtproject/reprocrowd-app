@@ -74,7 +74,7 @@ def test_a_failed_search_is_a_warning_and_a_failed_target_extraction_an_error(cl
         raise ApiError(502, "llm_call_failed", "no luck")
     for module in (same_results, main_claims):
         monkeypatch.setattr(module, "find", fail)
-    warnings = client.post(paper + "/extraction").json()["warnings"]
+    warnings = client.post(paper + "/extraction", json={"llm_profile": "scenario"}).json()["warnings"]  # the failed call fixed the other one
     assert len(warnings) == 2 and all("no luck" in w for w in warnings) and client.get(paper + "/targets").json()
 
 
@@ -115,7 +115,7 @@ def test_cancel_stops_the_running_call_and_nothing_else_runs_meanwhile(client, p
     slot = locks.hold(locks.automation_slot(pkg.root))
     assert slot is not None
     slot.release()
-    assert client.post(paper + "/extraction").status_code == 200
+    assert client.post(paper + "/extraction", json={"llm_profile": "scenario"}).status_code == 200
 
 
 def test_what_is_missing_or_emptied_is_said_before_any_call(client, tmp_path, paper):  # noqa: F811

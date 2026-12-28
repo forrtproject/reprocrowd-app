@@ -21,6 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from .extraction_snapshot import ExtractionSnapshot, ExtractionSnapshotRef
+from .ai_settings import AiSettingsFile
 from .attempts import AttemptsFile
 from .automation import AutomationState
 from .history import HistoryEvent
@@ -106,6 +107,7 @@ SCHEMAS: dict[str, Schema] = {
     "job": Schema(Job, "jobs/<id>.json (including original-code entrypoint records)"),
     "llm-call": Schema(LlmCallRecord, "llm-calls/<id>/call.json (local only, never archived)"),
     "paper-checks": Schema(PaperChecks, "paper-checks.json (local check choices beside paper.json, never archived)", "state"),
+    "ai-settings": Schema(AiSettingsFile, "paper-ai.json beside paper.json, or jobs/ai/settings.json without a paper (local AI settings, never archived)", "state"),
     "automation": Schema(AutomationState, "jobs/automation.json (the automated workflow's state; local only, never archived)", "state"),
     "history-event": Schema(HistoryEvent, ".reprocrowd/history/events.jsonl (one local event per line)", "state"),
     "package-provenance": Schema(PackageProvenance, ".reprocrowd/history/provenance.json (local workflow attribution)", "state"),

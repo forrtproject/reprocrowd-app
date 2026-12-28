@@ -1428,7 +1428,7 @@ def test_a_pass_compares_figures_only_when_asked_and_never_fails_for_it(client, 
         assert run("resume") == [] and asked == []
     assert "codex exec" in run(compare_figures=True)[0]  # the test profile isn't a Codex one
     monkeypatch.setattr(figure_check, "compare", compare)
-    assert run(compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == [None]
+    assert run(compare_figures=True) == ["Figures not compared: T004 (No reproduced figure is available.)"] and asked == ["scenario"]
 
 
 @pytest.mark.parametrize("track", ["recreation", "original_code"])

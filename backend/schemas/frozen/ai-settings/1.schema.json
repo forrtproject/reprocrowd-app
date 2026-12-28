@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reprocrowd.example/schemas/ai-settings.schema.json",
+  "title": "AiSettingsFile (paper-ai.json beside paper.json, or jobs/ai/settings.json without a paper (local AI settings, never archived))",
+  "$defs": {
+    "AiChoice": {
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "description": "profile name in the service config: an agent profile for coding, else an LLM profile",
+          "minLength": 1,
+          "title": "Profile",
+          "type": "string"
+        },
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "effort": {
+          "description": "the profile's effort level when it was chosen",
+          "minLength": 1,
+          "title": "Effort",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile",
+        "model",
+        "effort"
+      ],
+      "title": "AiChoice",
+      "type": "object"
+    },
+    "EarlierResult": {
+      "additionalProperties": false,
+      "description": "A result from before the settings were kept, made with others than those its reproduction then took.",
+      "properties": {
+        "package": {
+          "description": "folder of the package that holds it",
+          "title": "Package",
+          "type": "string"
+        },
+        "task": {
+          "enum": [
+            "extraction",
+            "coding",
+            "interpretation",
+            "descriptive"
+          ],
+          "title": "Task",
+          "type": "string"
+        },
+        "choice": {
+          "$ref": "#/$defs/AiChoice"
+        }
+      },
+      "required": [
+        "package",
+        "task",
+        "choice"
+      ],
+      "title": "EarlierResult",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``paper-ai.json`` beside paper.json, or ``jobs/ai/settings.json`` in a package without a paper. Local state, never archived.",
+  "properties": {
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "when something first ran and the settings were fixed; null: tasks not listed follow the service's defaults",
+      "title": "Started At"
+    },
+    "tasks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/AiChoice"
+      },
+      "propertyNames": {
+        "enum": [
+          "extraction",
+          "coding",
+          "interpretation",
+          "descriptive"
+        ]
+      },
+      "title": "Tasks",
+      "type": "object"
+    },
+    "earlier": {
+      "description": "results that count as current although they were made with other settings, until the settings of their task change",
+      "items": {
+        "$ref": "#/$defs/EarlierResult"
+      },
+      "title": "Earlier",
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

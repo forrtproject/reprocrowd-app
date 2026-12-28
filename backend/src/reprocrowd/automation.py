@@ -24,7 +24,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, extraction_stage, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts, shared_extraction, step_settings
+from . import ai_settings, attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, extraction_stage, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts, shared_extraction, step_settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from . import history, package_provenance, paper_export
@@ -139,9 +139,9 @@ def status(pkg: Package) -> AutomationState | None:
     return state
 
 
-def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
+def submit(pkg: Package, req: AutomationRequest, *, breaking: bool = False) -> AutomationState:
     """Claim the package for one pass and start it in a thread. Atomic: a second submit while one runs, in this process or
-    another, is refused."""
+    another, is refused. ``breaking``: naming other profiles may put results out of date."""
     recipes.get(req.actions_recipe, "actions")
     recipes.get(req.targets_recipe, "targets")  # an unknown recipe is refused now, not after the pass has started
     # Match cancel(): provenance initialization re-enters the package lock.
@@ -155,14 +155,14 @@ def submit(pkg: Package, req: AutomationRequest) -> AutomationState:
         if slot is None:
             raise _running_elsewhere(pkg)
         try:
-            return _start(pkg, req, key, slot)
+            return _start(pkg, req, key, slot, breaking)
         except BaseException:
             _passes.pop(key, None)
             slot.release()
             raise
 
 
-def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> AutomationState:
+def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held, breaking: bool) -> AutomationState:
     """Under _lock and holding the package's automation slot, so a record that says ``running`` was left by a process that ended."""
     previous = _load(pkg)
     if previous and previous.status == "running":
@@ -201,6 +201,11 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
                                                     "and start a new one.")
         if state.options.template is not None:
             scripts.require_template(state.options.template)
+    # The pass keeps these whatever changes meanwhile. The profiles it runs with are the reproduction's; those in the request change them.
+    opts = state.options
+    opts.llm_profile, opts.llm_model = ai_settings.fix(pkg, "extraction", overrides.get("llm_profile"), overrides.get("llm_model"), breaking=breaking, remakes=False, required=False)
+    if state.mode != "extraction":
+        opts.agent_profile, opts.agent_model = ai_settings.fix(pkg, "coding", overrides.get("agent_profile"), overrides.get("agent_model"), breaking=breaking, remakes=False, required=False)
     resumes = req.action == "resume" and (
         previous.status == "interrupted" or bool(previous.problem and previous.problem.code == "execution_consent_required"))
     if state.mode != "extraction":
@@ -526,18 +531,20 @@ class _Pass:
         return targets
 
     def items(self, kind: Literal["targets", "actions"]) -> list:
-        """Extract with an LLM only in a package that never had any: a retry, or a set someone emptied or disabled, is kept."""
+        """Extract with an LLM only in a package that never had any, or whose AI settings changed since: a retry, or a set someone emptied
+        or disabled, is kept."""
         if kind == "targets" and self.shares_extraction:
             return self.shared_targets()
         cur = Curation(self.pkg, kind)
-        fresh = extraction_stage.is_fresh(cur)
+        old = ai_settings.superseded(self.pkg, kind, self.state.options.llm_profile, self.state.options.llm_model)
+        fresh = extraction_stage.is_fresh(cur) or bool(old)
         recipe = self.state.options.targets_recipe if kind == "targets" else self.state.options.actions_recipe
         if fresh:
             source = self.fresh_source(kind, recipe)
             if source is not None:
                 with self.phase_lock:
                     self.check_cancel()
-                    self.state.warnings.extend(extraction_stage.extract(cur, source, self.passages(source), self.asking, recipe=recipe))
+                    self.state.warnings.extend(extraction_stage.extract(cur, source, self.passages(source), self.asking, recipe=recipe, replaces=old))
             self.check_cancel()
         elif warning := extraction_stage.kept_targets_warning(cur, recipe):
             self.state.warnings.append(warning)
@@ -979,10 +986,11 @@ class _Pass:
         if (requested := self.state.options.template) and requested != tpl.id:
             self.state.warnings.append(f"kept the existing {tpl.id} script; template {requested} applies only to a new script")
         missing, stale_targets, stale_plan = self.template_drift(tpl)
-        if not (missing or stale_targets or stale_plan):
+        again = self.code_superseded() and self.script_author() is not None  # all of it an agent's, made with other AI settings
+        if not (missing or stale_targets or stale_plan or again):
             return tpl
         try:  # files nobody edited are simply rendered again; edited ones are never kept or overwritten silently
-            scripts.write(self.pkg, tpl.id, "refuse")
+            scripts.write(self.pkg, tpl.id, "overwrite" if again else "refuse")
         except ApiError as e:
             if e.code != "script_modified":
                 raise
@@ -1030,7 +1038,7 @@ class _Pass:
                     raise self.correction_failed(jobs.load(self.pkg, author.job))
                 self.check_finished_edit(tpl, "correction")
                 return
-            if author.status == "succeeded" and not scripts.todo_status(self.pkg, tpl).remaining:
+            if author.status == "succeeded" and not scripts.todo_status(self.pkg, tpl).remaining and not self.code_superseded():
                 return
             # a failed or unfinished job: the agent goes on from its own work
         stage = "revision" if revise else "correction" if correction is not None else "codegen"
@@ -1070,6 +1078,10 @@ class _Pass:
                          status="failed", place="codegen", hint="The agent will not retry. Finish the script yourself and run it in step 6: Full AI doesn't run code edited by hand." if correction else
                          "Resume to let the agent try again, or implement them yourself and run the analysis in step 6.",
                          job=job.id, remaining=left)
+
+    def code_superseded(self) -> bool:
+        """An agent worked on the code with other AI settings than this pass has."""
+        return bool(ai_settings.superseded(self.pkg, "coding", self.state.options.agent_profile, self.state.options.agent_model))
 
     def script_author(self) -> AgentJob | None:
         """Who wrote the analysis code: None while the template is as rendered, else the coding agent job whose output it is,
@@ -1154,7 +1166,7 @@ class _Pass:
         untranslated = translate - {e.ported_from for e in enabled}
         # When runnable native scripts exist and >= PARALLEL_MAPPING_MIN_TARGETS targets are unmapped, run the
         # scripts first so the parallel batched mapper can inspect real artifacts instead of guessing blindly.
-        need_setup = not enabled or bool(untranslated) or (bool(unmapped) and len(unmapped) < original_code_agent.PARALLEL_MAPPING_MIN_TARGETS)
+        need_setup = self.code_superseded() or not enabled or bool(untranslated) or (bool(unmapped) and len(unmapped) < original_code_agent.PARALLEL_MAPPING_MIN_TARGETS)
         feedback = original_code_agent.RunFeedback()
         setup_rounds = mapping_rounds = 0
         parallel_mapped = False

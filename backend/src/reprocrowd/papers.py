@@ -81,7 +81,7 @@ class CheckResult(BaseModel):
 class ExtractionStatus(BaseModel):
     package_id: str
     path: str
-    status: Literal["not_started", "running", "completed", "failed", "paused", "cancelled", "interrupted"]
+    status: Literal["not_started", "running", "completed", "stale", "failed", "paused", "cancelled", "interrupted"]
     stage: str | None = None
     detail: str = ""
     target_count: int = 0
@@ -235,12 +235,12 @@ def result(pkg: Package) -> TrackResult:
 
 
 def _outdated(pkg: Package) -> str | None:
-    """Why nothing the check made counts any more: the extraction it shares with the paper's other checks has changed. Reads the
-    extraction package too, so call it before taking this package's lock."""
-    from . import shared_extraction
+    """Why nothing the check made counts any more: the extraction it shares with the paper's other checks has changed, or the AI settings it
+    was made with. Reads the extraction package too, so call it before taking this package's lock."""
+    from . import ai_settings, shared_extraction
 
     try:
-        return shared_extraction.outdated(pkg)
+        return shared_extraction.outdated(pkg) or ai_settings.outdated(pkg)
     except (ApiError, OSError, ValueError):
         log.warning("the extraction that %s shares is unreadable", pkg.id, exc_info=True)
         return "The paper's extraction can't be read, so it isn't known whether this check's results still count."
@@ -825,11 +825,14 @@ def copy_verified_text(src_pkg: Package, dst_pkg: Package, *, fulltext_names: li
 def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
            *, cmp: Comparison | None = None, v: PackageVerdict | None = None, outdated: str | None = None) -> CheckResult:
     # Never request a comparison or generate a report here. Either would reveal a blinded first attempt.
-    from . import original_code, recreation, shared_extraction
+    from . import ai_settings, original_code, recreation, shared_extraction
 
     if kind == "descriptive":
         if record.descriptive_stale:
-            return CheckResult(status="stale", detail="The paper, scripts or assessment changed. Review the sources and regenerate.")
+            why = ai_settings.outdated(pkg, ("descriptive",))
+            if not why or why not in (descriptive.staleness(pkg)[1] or ""):  # the sources changed, whatever the settings are
+                why = "The paper, scripts or assessment changed. Review the sources and regenerate."
+            return CheckResult(status="stale", detail=why)
         if record.descriptive:
             saved = descriptive.get(pkg)
             c = saved.coverage
@@ -878,7 +881,7 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         return CheckResult(status="stale", detail=_sentence(reason))
     if not selected:
         return CheckResult(status="skipped")
-    if outdated == shared_extraction.CHANGED and not shared_extraction.reviewing(pkg, state):
+    if outdated and (outdated == shared_extraction.CHANGED or outdated == ai_settings.outdated(pkg)) and not shared_extraction.reviewing(pkg, state):
         return CheckResult(status="stale", detail=outdated)  # however its last run ended: that was with other targets
     if state and (state.problem or state.status in ("failed", "interrupted", "cancelled")):
         # Resume is still required even when the user has since fixed the prerequisite.
@@ -964,7 +967,7 @@ def _load(root: Path) -> PaperFile:
 
 
 def _extraction_status(pkg: Package) -> ExtractionStatus:
-    from . import extraction_stage
+    from . import ai_settings, extraction_stage
 
     status = ExtractionStatus(package_id=pkg.id, path=str(pkg.root), status="not_started")
     try:
@@ -980,6 +983,8 @@ def _extraction_status(pkg: Package) -> ExtractionStatus:
             progress = extraction_stage.progress(pkg)
             if progress:
                 status.status, status.stage, status.detail = progress
+            if status.status == "completed" and (why := ai_settings.outdated(pkg)):
+                status.status, status.detail = "stale", why
             latest = extraction_stage.latest_snapshot(pkg)
             if latest:
                 status.latest_snapshot = latest.number

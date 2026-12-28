@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from . import automation, curation, extraction_stage, locks, papers, report
+from . import ai_settings, automation, curation, extraction_stage, locks, papers, report
 from .curation import Curation
 from .errors import ApiError, conflict
 from .package import Package
@@ -97,6 +97,8 @@ def require_current(pkg: Package) -> None:
     """Before the results are shared."""
     if why := outdated(pkg):
         raise conflict("extraction_outdated", why)
+    if why := ai_settings.outdated(pkg):
+        raise conflict("ai_settings_changed", why)
 
 
 def targets_of(pkg: Package) -> Package:
@@ -216,6 +218,8 @@ def ensure(pkg: Package, options: extraction_stage.Options, ask: extraction_stag
                 warnings = extraction_stage.run(source, options, ask.cancel).warnings
             elif kept := extraction_stage.kept_targets_warning(Curation(source, "targets"), options.targets_recipe):
                 warnings = [kept]
+            if ai_settings.outdated(source):  # only a person decides to change it: that puts the paper's other checks out of date too
+                warnings = [*warnings, "The paper's extraction was made with other AI settings than are set now, and was used as it is. Run it again to replace it."]
             use(pkg, update=True)
             return warnings
         except ApiError as e:
