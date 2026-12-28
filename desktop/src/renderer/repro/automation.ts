@@ -5,7 +5,7 @@
 // CLI; here the step button stands in for it.)
 import { automationStep } from "./step-states";
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
-import { ApiError, cliModel, host, pkg } from "../api";
+import { ApiError, host, pkg } from "../api";
 import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, BaselineDiff, FailureHint, PackageProvenance, ProvenanceComponent, ProvenanceMode, ScriptState, TemplateView } from "../types";
 import { choose, esc, showError } from "../util";
 import { failureHintsHtml } from "./run";
@@ -217,6 +217,8 @@ export class AutomationPanel {
   private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
     const st = this.w.app.state;
     const problem = this.state?.problem?.code;
+    const llm = st.providers?.extraction;
+    const agent = st.providers?.coding;
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     const extractionOnly = !!this.w.extractionOnly;
@@ -235,10 +237,10 @@ export class AutomationPanel {
       ...(action === "start" && !this.w.originalCode && !extractionOnly ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
-        llm_profile: st.llmProfile || null, llm_model: st.llmModel ? cliModel(st.llmModel) : null,
+        llm_profile: llm?.profile || null, llm_model: llm?.model || null,
       } : {}),
       ...(replaceProfiles && !extractionOnly ? {
-        agent_profile: st.agentProfile || null, agent_model: st.agentModel ? cliModel(st.agentModel) : null,
+        agent_profile: agent?.profile || null, agent_model: agent?.model || null,
       } : {}),
     };
   }
@@ -256,10 +258,10 @@ export class AutomationPanel {
       ? `<p>First it installs what the scripts need and this computer doesn't have: ${names.map((n) => `<code>${esc(n)}</code>`).join(", ")}. They are downloaded from CRAN or PyPI and installed outside the sandbox, into the package's own library unless ⚙ Settings say otherwise.</p>`
       : atRun ? "" : "<p>Before that, it installs any packages the scripts need and this computer doesn't have (downloaded from CRAN or PyPI, outside the sandbox).</p>";
     const figures = (action === "start" ? this.compareFigures : this.state?.options.compare_figures)
-      ? "<p>After the report, it sends the original and the reproduced figures to the provider of the LLM profile for advice on what differs.</p>" : "";
+      ? "<p>After the report, it sends the original and the reproduced figures to the extraction provider for advice on what differs.</p>" : "";
     const text = atRun
       ? `<p>The workflow is ready to run the analysis. It ${what}.</p>${install}${figures}<p>Only continue if you trust the inputs.</p>`
-      : `<p>The workflow uses the configured profiles and ends with the local report. Sharing and deposits stay with you.</p>
+      : `<p>The workflow uses the selected providers and ends with the local report. Sharing and deposits stay with you.</p>
          <p>When it reaches the analysis, it ${what}.</p>${install}${figures}<p>Allow that now, or have it stop there and ask you.</p>`;
     const choice = await choose("Automated workflow", text, atRun
       ? [["cancel", "Cancel"], ["run", "Allow and run", this.w.originalCode ? "primary llm-action" : "primary"]]
@@ -337,7 +339,7 @@ export class AutomationPanel {
       // has no output; its detail names the cause.
       const output = [p?.data.stderr, p?.data.stdout].filter((x): x is string => typeof x === "string" && !!x.trim()).join("\n").trim();
       return `<div class="card auto-card" id="auto-card">${head}${provBlock}
-        <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the profile is the cause, change" : "Change"} the profile in step 2 or 5, or in ⚙ Settings, then resume.</p>` : ""}</div>
+        <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the provider is the cause, change" : "Change"} the provider in Advanced or select a new app default, then resume.</p>` : ""}</div>
         ${hints.length ? failureHintsHtml(hints) : ""}
         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
         <div class="auto-actions">
@@ -403,7 +405,7 @@ export class AutomationPanel {
           <p id="auto-main-claims-help" class="hint">Without this search, the report won't automatically link the paper's main claims to the numbers that support them.</p>
         </details>
         <label class="inline"><input id="auto-figures" type="checkbox" ${this.compareFigures ? "checked" : ""} ${off} aria-describedby="auto-figures-help" /> Compare figures with AI (experimental)</label>
-        <p id="auto-figures-help" class="hint">After the report, sends each original figure and its reproduction to the LLM profile's provider and asks what differs. The answers appear next to the figures in step 6. They are advice and never count as a match or a review. Needs a profile that runs the Codex CLI, otherwise it is skipped.</p>
+        <p id="auto-figures-help" class="hint">After the report, sends each original figure and its reproduction to the extraction provider and asks what differs. The answers appear next to the figures in step 6. They are advice and never count as a match or a review. Requires Codex.</p>
         ${original ? "" : `${this.templateHtml(off)}
         <label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>
         <p id="auto-revisions-help" class="hint">After the first attempt, the agent can repair a failed analysis or investigate differences from the paper. The workflow runs accepted changes twice. Refused or unsuccessful revisions still count toward the limit. Set 0 to disable revisions.</p>`}

@@ -46,24 +46,15 @@ export function status(s: State): { level: Level; text: string } {
   return { level: s.profiles && clis.some((c) => !c.problem) ? "ok" : "warn", text: lines.join("\n") };
 }
 
-
-/** One row per profile a CLI runs: one model and effort. A text-parsing (llm) and a code-generation (agent) profile
- * share a row only if they have the same name, model and effort; otherwise each gets its own. */
-export type ProfileRow = { name: string; model: string; effort: string; llm?: Profile; agent?: Profile };
-export function profileRows(profiles: Profile[], cli: string): ProfileRow[] {
-  const rows = new Map<string, ProfileRow>();
-  for (const p of profiles) {
-    if (cliOf(p.argv) !== cli || !p.kind) continue;
-    const key = JSON.stringify([p.name, p.model ?? "", p.effort ?? ""]);
-    const row = rows.get(key) ?? { name: p.name, model: p.model ?? "", effort: p.effort ?? "" };
-    row[p.kind] = p;
-    rows.set(key, row);
-  }
-  return [...rows.values()];
+/** A single default only when both operations actually use the same provider settings. */
+export function commonDefault(profiles: Profile[] | null) {
+  const text = profiles?.find((p) => p.kind === "llm" && p.default);
+  const code = profiles?.find((p) => p.kind === "agent" && p.default);
+  return text && code && cliOf(text.argv) === cliOf(code.argv) && text.model === code.model && text.effort === code.effort
+    ? text : undefined;
 }
 
-/** A name for a new profile of this CLI that neither task uses yet: claude, claude-2, … */
-export function freeName(profiles: Profile[], cli: string): string {
-  const taken = new Set(profiles.map((p) => p.name));
-  for (let i = 1; ; i++) if (!taken.has(i === 1 ? cli : `${cli}-${i}`)) return i === 1 ? cli : `${cli}-${i}`;
+export function providerText(p?: Profile, model?: string) {
+  if (!p) return "No provider selected";
+  return [label(cliOf(p.argv)), model || p.model, p.effort && `${p.effort} effort`].filter(Boolean).join(" · ");
 }

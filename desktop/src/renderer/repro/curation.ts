@@ -2,8 +2,9 @@
 // backend: items added by hand, plus LLM runs whose entries keep the LLM's version and store the user's changes on
 // top (restorable). Two views: Reader, the paper with each item as a card next to the passage it comes from (marking
 // sentences there leads to new items), and Table, manual items first, then one group per LLM run.
+import { taskProvider } from "../profiles";
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
-import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, pkg, profileModelOption } from "../api";
+import { ApiError, host, pkg } from "../api";
 import { refText } from "../doc";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import { COMPARATORS, type Action, type CurationFile, type Document, type ExtractionSnapshotSummary, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile, type UpstreamSnapshotStatus, type VerbatimFinding } from "../types";
@@ -506,14 +507,13 @@ export class CurationStep implements Step {
     }
     if (act === "find") {
       const st = this.state;
-      const profile = this.profiles.find((p) => p.name === st.llmProfile) ?? this.profiles.find((p) => p.default) ?? this.profiles[0];
-      if (!profile) return showError("Finding open decisions", new Error("No LLM profile is configured. Add one with the LLM button."));
-      const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
-      if (!await confirmDialog("Find open decisions", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the paper without its results, the steps, the targets without their values, and an outline of the data: column names, types and the values of columns with few distinct ones, but no rows. This can take several minutes.</p>
+      const { selected: profile, request, text } = taskProvider(this.profiles, st.providers, "extraction");
+      if (!profile) return showError("Finding open decisions", new Error("Choose an available provider in Advanced."));
+      if (!await confirmDialog("Find open decisions", `<p>One call to <b>${esc(text)}</b>. It sends the paper without its results, the steps, the targets without their values, and an outline of the data: column names, types and the values of columns with few distinct ones, but no rows. This can take several minutes.</p>
         <p class="hint">Replaces what the last search found. What you settled, added or removed stays.</p>`, "Search")) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.actionEdit))) return;
       this.settingsOpen = true;
-      return void this.w.busy("step-settings", "Finding open decisions", () => pkg.post("/step-settings", { llm_profile: profile.name, llm_model: model }));
+      return void this.w.busy("step-settings", "Finding open decisions", () => pkg.post("/step-settings", { llm_profile: profile.name, llm_model: request.model }));
     }
     if (act === "add") return void this.settingDialog();
     if (act === "restore") return void save("Restoring the decision", () => pkg.patch(path, { removed: false }));
@@ -600,14 +600,13 @@ export class CurationStep implements Step {
     };
     if (b.dataset.sr === "find") {
       const st = this.state;
-      const profile = this.profiles.find((p) => p.name === st.llmProfile) ?? this.profiles.find((p) => p.default) ?? this.profiles[0];
-      if (!profile) return showError("Finding same results", new Error("No LLM profile is configured. Add one with the LLM button."));
-      const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
-      if (!await confirmDialog("Find same results", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the sentences and tables that the targets come from, with the targets' values hidden.</p>
+      const { selected: profile, request, text } = taskProvider(this.profiles, st.providers, "extraction");
+      if (!profile) return showError("Finding same results", new Error("Choose an available provider in Advanced."));
+      if (!await confirmDialog("Find same results", `<p>One call to <b>${esc(text)}</b>. It sends the sentences and tables that the targets come from, with the targets' values hidden.</p>
         <p class="hint">Replaces what the last search found. What you linked or separated stays.</p>`, "Search")) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
       this.sameOpen = true;
-      return void this.w.busy("same-results", "Finding same results", () => pkg.post("/same-results", { llm_profile: profile.name, llm_model: model }));
+      return void this.w.busy("same-results", "Finding same results", () => pkg.post("/same-results", { llm_profile: profile.name, llm_model: request.model }));
     }
     if (b.dataset.sr === "link") {
       const members = await askKeys();
@@ -625,14 +624,13 @@ export class CurationStep implements Step {
     const path = `/main-claims/items/${encodeURIComponent(id ?? "")}`;
     if (act === "find") {
       const st = this.state;
-      const profile = this.profiles.find((p) => p.name === st.llmProfile) ?? this.profiles.find((p) => p.default) ?? this.profiles[0];
-      if (!profile) return showError("Finding main claims", new Error("No LLM profile is configured. Add one with the LLM button."));
-      const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
-      if (!await confirmDialog("Find main claims", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the paper's text and tables and the targets.</p>
+      const { selected: profile, request, text } = taskProvider(this.profiles, st.providers, "extraction");
+      if (!profile) return showError("Finding main claims", new Error("Choose an available provider in Advanced."));
+      if (!await confirmDialog("Find main claims", `<p>One call to <b>${esc(text)}</b>. It sends the paper's text and tables and the targets.</p>
         <p class="hint">Replaces what the last search found. What you added, corrected or removed stays.</p>`, "Search")) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
       this.claimsOpen = true;
-      return void this.w.busy("main-claims", "Finding main claims", () => pkg.post("/main-claims", { llm_profile: profile.name, llm_model: model }));
+      return void this.w.busy("main-claims", "Finding main claims", () => pkg.post("/main-claims", { llm_profile: profile.name, llm_model: request.model }));
     }
     if (act === "add") return this.claimDialog();
     const claim = this.claims?.claims.find((c) => c.id === id);
@@ -1164,18 +1162,13 @@ export class CurationStep implements Step {
     });
     const isT = this.kind === "targets";
     const st = this.state;
-    // The profile used last time, else the default; offer only models listed by its CLI.
-    const defaultProfile = (this.profiles.find((p) => p.name === st.llmProfile) ?? this.profiles.find((p) => p.default) ?? this.profiles[0])?.name;
+    const provider = taskProvider(this.profiles, st.providers, "extraction");
     const dlg = modal("dlg-wide", `<form method="dialog"><h3>Generate ${NOUN[this.kind]}s with an LLM</h3>
       <div class="grid2"><section class="picker"></section>
       <section>
         <p class="hint">${isT ? "The LLM reads the marked part of the text source (nothing marked: the whole document) and returns one target per reported result, with references to the sentences, tables and figures it comes from." : "The LLM turns the marked methods text (nothing marked: the whole document) into analysis steps, each linked to its passages, the input files of step 1 and the targets of step 2. Which step uses which is left to the analysis code."}</p>
         ${recipePicker(this.recipes, this.kind, "")}
-        <label>LLM profile <select name="profile">${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defaultProfile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "no model")}${p.effort ? `, effort ${esc(p.effort)}` : ", no effort"}</option>`).join("")}</select></label>
-        <label class="model-row" hidden>Model <select name="model"></select></label>
-        <p class="hint model-notice"></p>
-        <div class="claude-login" hidden><p class="hint"><span class="cli-name">Claude Code</span> is installed but not signed in.</p><button type="button" id="claude-login">Log in…</button><p class="hint login-msg"></p></div>
-        <p class="hint">Command (configured in the backend): <code class="argv"></code></p><p class="hint availability"></p>
+        <p><b>${esc(provider.text)}</b></p>
         <div class="form-row"><button type="button" class="show-prompt">Show prompt</button></div>
         <label>Extra instructions <textarea name="instructions" rows="4" placeholder="optional, e.g. only the main analyses"></textarea></label>
         <p class="hint">The selected provider receives the prompt, including paper text and source IDs. Check <b>Show prompt</b> before sending. You can review the prompt and answer later in Call details.</p>
@@ -1184,68 +1177,12 @@ export class CurationStep implements Step {
     const form = dlg.querySelector("form")!;
     let recipe: string | null = null;
     bindRecipe(form, this.recipes, this.kind, (name) => recipe = name);
-    const profileSel = form.querySelector<HTMLSelectElement>("[name=profile]")!;
-    const modelRow = form.querySelector<HTMLElement>(".model-row")!;
-    const modelSel = form.querySelector<HTMLSelectElement>("[name=model]")!;
-    const claudeLogin = form.querySelector<HTMLElement>(".claude-login")!;
-    const showArgv = () => {
-      const profile = this.profiles.find((p) => p.name === profileSel.value);
-      form.querySelector(".argv")!.textContent = profile ? commandLine(profile.argv) : "";
-      form.querySelector(".availability")!.textContent = profile?.available === false ? "Executable not found. Install and sign into the CLI, or update its command (LLM button → its CLI's row → Edit…)." : "";
-    };
-    let models: LlmModels | undefined;
-    const fillModels = () => {
-      const m = models;
-      if (!m) return;
-      form.querySelector<HTMLElement>(".model-notice")!.textContent = "";
-      const cli = cliOf(this.profiles.find((p) => p.name === profileSel.value)?.argv);
-      claudeLogin.hidden = !(m.needsLogin ?? (m.claudeNeedsLogin ? ["claude"] : [])).includes(cli as LlmModel["cli"]);
-      claudeLogin.querySelector(".cli-name")!.textContent = CLI_LABELS[cli] ?? cli;
-      const byProv = new Map<string, LlmModel[]>();
-      for (const x of m.available) if (modelCompatible(x, this.profiles.find((p) => p.name === profileSel.value)?.argv)) {
-        const a = byProv.get(x.provider) ?? [];
-        a.push(x);
-        byProv.set(x.provider, a);
-      }
-      const profileModel = this.profiles.find((p) => p.name === profileSel.value)?.model;
-      modelSel.required = !profileModel; // without a model of its own, the profile runs only with one picked here
-      modelSel.innerHTML = `${profileModelOption(profileModel)}${[...byProv.entries()]
-        .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
-        .join("")}`;
-      modelRow.hidden = false;
-      // The model chosen last time, if it's still offered and runs with the selected profile.
-      if (st.llmModel && [...modelSel.options].some((x) => x.value === st.llmModel)) modelSel.value = st.llmModel;
-      else if (st.llmModel) {
-        st.llmModel = "";
-        form.querySelector<HTMLElement>(".model-notice")!.textContent = "Saved model cleared: this profile's CLI doesn't offer it. Choose a model for this profile.";
-      }
-      showArgv();
-    };
-    profileSel.addEventListener("change", () => {
-      st.llmModel = modelSel.value;
-      fillModels();
-      showArgv();
-    });
-    modelSel.addEventListener("change", () => {
-      st.llmModel = modelSel.value;
-      form.querySelector<HTMLElement>(".model-notice")!.textContent = "";
-      showArgv();
-    });
-    claudeLogin.querySelector("button")!.addEventListener("click", async () => {
-      try {
-        claudeLogin.querySelector(".login-msg")!.textContent = `${await host.cliLogin(cliOf(this.profiles.find((p) => p.name === profileSel.value)?.argv))} Then reopen this dialog.`;
-      } catch (e) {
-        showError("Logging in", e);
-      }
-    });
-    showArgv();
-    host.llmModels().then((m) => { models = m; fillModels(); }).catch(() => {});
     let picker: Awaited<ReturnType<CurationStep["sourcePicker"]>> | undefined;
     /** The request, once the text source has loaded. */
     const runRequest = () => {
       const scope = picker?.tree?.scope;
       if (!picker || !scope) return undefined;
-      return { extraction: picker.name, scope, recipe, instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(), profile: profileSel.value || undefined, model: modelSel.value ? cliModel(modelSel.value) : undefined };
+      return { extraction: picker.name, scope, recipe, instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(), ...provider.request };
     };
     form.querySelector(".show-prompt")!.addEventListener("click", () => {
       const request = runRequest();
@@ -1263,11 +1200,9 @@ export class CurationStep implements Step {
         try {
           if (!(await this.w.confirmPureAiEdit(isT ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
           st.scopes[`${this.kind}:${request.extraction}`] = request.scope;
-          st.llmProfile = profileSel.value;
-          st.llmModel = modelSel.value;
           this.w.app.save();
           dlg.close("ok");
-          const run = await this.w.busy(`llm-${this.kind}`, `Generating ${NOUN[this.kind]}s with ${profileSel.value}`, () => pkg.post<LlmRun<Item>>(`/${this.kind}/runs`, request));
+          const run = await this.w.busy(`llm-${this.kind}`, `Generating ${NOUN[this.kind]}s with ${provider.text}`, () => pkg.post<LlmRun<Item>>(`/${this.kind}/runs`, request));
           if (run?.rejected?.length)
             choose("Some items were rejected", `<p>${run.entries.length} ${NOUN[this.kind]}s were added; ${run.rejected.length} ${run.rejected.length === 1 ? "item" : "items"} of the LLM's answer didn't validate and were left out:</p>${rejectedHtml(run)}`, [["ok", "OK", "primary"]]);
         } finally {

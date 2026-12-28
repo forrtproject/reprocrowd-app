@@ -384,7 +384,10 @@ export async function start(folder: string) {
       gateNotice = "";
       await refresh("Running paper extraction…").catch(() => {});
       try {
-        const res = await host.runPaperExtraction(folder);
+        const choice = await host.extractionProvider(ext.package_id);
+        const res = await host.runPaperExtraction(folder, choice ? {
+          llm_profile: choice.profile, llm_model: choice.model,
+        } : {});
         extRunning = false;
         const msg = res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${res.result.targets.length} targets).`;
         await refresh(msg);

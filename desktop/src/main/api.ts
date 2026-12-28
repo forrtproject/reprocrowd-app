@@ -12,7 +12,9 @@ import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
 import { changedCommands, confirmCommands, confirmToolSettings, preconfirmCommands } from "./confirm";
-import { DEFAULT_USER_CONFIG, profilePresets } from "./defaults";
+import { taskProviders, type ProviderChange } from "../provider-types";
+import { runtimeProviders } from "./providers";
+import { DEFAULT_USER_CONFIG } from "./defaults";
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
@@ -667,12 +669,11 @@ export function makeApi(wc: WebContents) {
       if (!t) throw new ServiceError("No token stored for this server.", { status: 400, code: "zenodo_token_missing" });
       return post("/v1/zenodo:verify-token", { zenodo_token: t, sandbox }, 20_000);
     },
-    profileConfig: async () => backend.profileConfig(),
-    profilePresets: async () => profilePresets(),
-    setDefaultProfile: async (kind: "llm" | "agent", name: string) => { await backend.setDefault(kind, name); },
-    /** Whether a profile's command is installed; no model call. */
-    commandFound: async (command: string) => !!which(String(command ?? "").trim()),
-    saveProfile: (kind: Parameters<typeof backend.saveProfile>[0], name: string, profile: Parameters<typeof backend.saveProfile>[2]) => backend.saveProfile(kind, name, profile, (previous, next) => confirmCommands(win(), changedCommands(previous, next))),
+    providerCatalog: async () => runtimeProviders(backend.readUserConfig()).catalog,
+    saveProviders: (change: ProviderChange) => backend.saveProviders(change, async (previous, next) => {
+      if ((await get<unknown[]>("/v1/jobs")).length) throw new Error("Wait for running jobs to finish before changing providers.");
+      await confirmCommands(win(), changedCommands(previous, next));
+    }),
     saveSandboxEnforcement: async (enforce: boolean) => {
       const isolation = await get<RunIsolationStatus>("/v1/run-isolation");
       if (!isolation.active_on_platform) throw new Error(`OS sandbox enforcement is inactive on ${isolation.platform}.`);
@@ -788,6 +789,10 @@ export function makeApi(wc: WebContents) {
       const dir = await folder();
       if (parts.length) shell.showItemInFolder(path.join(dir, ...parts));
       else shell.openPath(dir);
+    },
+    extractionProvider: async (id: string) => {
+      const file = stateFile(id);
+      if (fs.existsSync(file)) return taskProviders(JSON.parse(fs.readFileSync(file, "utf8"))).extraction;
     },
     loadState: async () => {
       try {

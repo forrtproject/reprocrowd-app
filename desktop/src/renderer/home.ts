@@ -109,7 +109,7 @@ export function renderHome(shell: AppShell, onRefreshAccount: () => void): () =>
       doclingTimer = window.setTimeout(() => void loadSetup(), 2000);
     }
     const rows: { ok: boolean; label: string; detail: string; action?: string }[] = [
-      { ok: llm.level === "ok", label: "AI CLI", detail: llm.level === "ok" ? llm.label : llm.detail, action: "llm" },
+      { ok: llm.level === "ok", label: "AI provider", detail: llm.level === "ok" ? llm.label : llm.detail, action: "llm" },
       { ok: setup.hasName, label: "Creator name", detail: setup.hasName ? (setup.name || "Configured") : "Needed for Zenodo deposits", action: "zenodo" },
       { ok: setup.hasToken, label: setup.sandbox ? "Zenodo sandbox token" : "Zenodo token", detail: setup.hasToken ? "Connected" : "Optional unless depositing", action: "zenodo" },
       {

@@ -491,18 +491,6 @@ const { status: llmStatus, cliStates } = await load('src/renderer/llm-status.ts'
   assert.deepEqual(cliStates(own).find((c) => c.cli === 't3').profiles, ['mine']);
 }
 const { parseCodexModels, parseAgyModels, CLAUDE_MODELS } = await load('src/main/models.ts');
-{ // the LLM dialog's profile rows: one per name a CLI runs, both tasks side by side; new names don't collide
-  const { profileRows, freeName } = await load('src/renderer/llm-status.ts');
-  const ps = [{ name: 'claude-opus', kind: 'llm', argv: ['claude', '-p'], default: false }, { name: 'claude-opus', kind: 'agent', argv: ['claude', '-p'], default: true },
-    { name: 'claude-sonnet', kind: 'llm', argv: ['/usr/bin/claude'], default: true }, { name: 'oc', kind: 'agent', argv: ['opencode', 'run'] }];
-  assert.deepEqual(profileRows(ps, 'claude').map((r) => [r.name, !!r.llm, !!r.agent]), [['claude-opus', true, true], ['claude-sonnet', true, false]]);
-  // same name, other settings: two profiles, two rows
-  const split = [{ name: 'claude', kind: 'llm', argv: ['claude'], model: 'sonnet', effort: 'medium' }, { name: 'claude', kind: 'agent', argv: ['claude'], model: 'sonnet', effort: 'high' }];
-  assert.deepEqual(profileRows(split, 'claude').map((r) => [r.effort, !!r.llm, !!r.agent]), [['medium', true, false], ['high', false, true]]);
-  assert.deepEqual(profileRows(ps, 'opencode').map((r) => r.name), ['oc']);
-  assert.equal(freeName(ps, 'codex'), 'codex');
-  assert.equal(freeName([...ps, { name: 'opencode', argv: ['opencode'] }], 'opencode'), 'opencode-2');
-}
 // Claude Code's models are offered by version, never as a tier alias, so a run records the version it asked for.
 assert(CLAUDE_MODELS.length >= 3 && ['opus', 'sonnet', 'haiku'].every((t) => CLAUDE_MODELS.some(([m]) => m.startsWith(`claude-${t}-`))));
 for (const [model, name] of CLAUDE_MODELS) {  // the name shown in the picker is the model's own
@@ -532,7 +520,7 @@ assert.equal(configuredProfiles(original).agent.existing.timeout_s, 7200);
 assert.equal(configuredProfiles(original).llm.other.model, "");
 const codexProfile = { argv: ['codex', 'exec', '--json', '-'], model: '', effort: '', timeout_s: 10, events: 'codex-json', tools: [], exec_tools: [] };
 assert.equal(parse(replaceProfile(original, 'agent', 'codex', codexProfile)).agent.profiles.codex.events, 'codex-json');
-const { DEFAULT_USER_CONFIG, profilePresets, shippedProfile } = await load('src/main/defaults.ts');
+const { DEFAULT_USER_CONFIG, shippedProfile } = await load('src/main/defaults.ts');
 assert.equal(parse(DEFAULT_USER_CONFIG).run.enforce_sandbox, true);
 assert.equal(parse(DEFAULT_USER_CONFIG).run.dependency_install_scope, 'isolated');
 {
@@ -674,22 +662,62 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   assert.equal(parse(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'codex')).agent.default_profile, 'codex');
   assert(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'codex').includes('# Code generation: the profile picked'));
 }
-{ // the form's presets are the shipped profiles, and an empty one for another CLI
-  const { presetProfile } = await load('src/renderer/profiles.ts');
-  const presets = profilePresets(), shippedNow = configuredProfiles(DEFAULT_USER_CONFIG);
+{ // One default, both commands. Custom commands and unrelated configuration survive.
+  const { runtimeProviders, providerChange } = await load('src/main/providers.ts');
+  const { commonDefault } = await load('src/renderer/llm-status.ts');
+  const { taskProvider, taskChoice } = await load('src/renderer/profiles.ts');
+  const { taskProviders } = await load('src/provider-types.ts');
+  const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
+  const recommended = JSON.parse((await import('node:fs')).readFileSync('../backend/src/reprocrowd/vetted-models.json')).recommendations.at(-1);
+  const old = DEFAULT_USER_CONFIG.replace('argv = ["codex"', 'argv = ["my-wrapper"');
+  const next = providerChange(old, { preset: 'codex', model: 'ignored', effort: 'low' });
+  assert.equal(providerChange(next, { preset: 'codex' }), next);
+  assert(next.includes('# Code generation: the profile picked'));
+  const config = parse(next);
+  assert.equal(config.llm.profiles.codex.argv[0], 'my-wrapper');
+  const { catalog, extra } = runtimeProviders(next);
+  const defaults = [];
   for (const kind of ['llm', 'agent']) {
-    for (const [type, name] of [['claude', 'claude-opus'], ['codex', 'codex'], ['opencode', 'opencode'], ['agy', 'antigravity']]) {
-      assert.deepEqual(presetProfile(presets[kind], kind, type), shippedNow[kind][name]);
+    const name = config[kind].default_profile;
+    const profile = config[kind].profiles[name];
+    assert.deepEqual(configuredProfiles(next)[kind][name], configuredProfiles(DEFAULT_USER_CONFIG)[kind].codex);
+    defaults.push({ ...profile, kind, name, default: true });
+    assert.equal(catalog[kind][name], 'codex');
+    for (const preset of catalog.presets.filter((p) => p.model)) {
+      assert.equal(preset.effort, 'high');
+      assert(recommended.decisions.some((d) => d.model === preset.model && d.effort === preset.effort && d.status === 'meets'));
     }
-    const other = presetProfile(presets[kind], kind, 'text');
-    assert.equal(other[kind === 'llm' ? 'output' : 'events'], 'text');
-    assert.equal(execRestriction(other), 'unsupported');
-    assert.doesNotThrow(() => replaceProfile(original, kind, 'mine', { ...other, model: 'm', effort: 'e' }));
-    assert(presets[kind].protocols.includes('codex-json') && presets[kind].protocols.length === 5);
-    shippedProfile(kind, 'codex').argv.push('changed'); // a new object each time
-    assert(!shippedProfile(kind, 'codex').argv.includes('changed'));
   }
-  assert.deepEqual([presets.agent.empty.timeout_s, presets.llm.empty.timeout_s], [7200, 1800]);
+  assert.equal(commonDefault(defaults).name, config.llm.default_profile);
+  assert.equal(commonDefault([defaults[0], { ...defaults[1], effort: 'medium' }]), undefined);
+  assert.throws(() => providerChange(next, { preset: 'constructor' }), /Unknown/);
+  assert.throws(() => providerChange(next, { preset: 'opencode' }), /model/);
+  const open = parse(providerChange(original, { preset: 'opencode', model: 'vendor/m', effort: 'custom' }));
+  for (const kind of ['llm', 'agent']) {
+    const p = open[kind].profiles[open[kind].default_profile];
+    assert.deepEqual([p.model, p.effort], ['vendor/m', 'custom']);
+  }
+  assert.equal(open.llm.profiles.other.argv[0], 'other');
+  const choices = {
+    extraction: taskChoice(catalog, 'extraction', 'claude-opus', 'some-model', 'medium'),
+    coding: taskChoice(catalog, 'coding', 'codex', 'code-model', 'high'),
+    interpretation: taskChoice(catalog, 'interpretation', 'opencode', 'codex/model', 'low'),
+  };
+  assert.throws(() => taskChoice(catalog, 'coding', 'codex', 'test', 'nonsense'));
+  assert.equal(extra.llm[choices.extraction.profile].effort, 'medium');
+  assert.equal(extra.llm[choices.extraction.profile].output, 'claude-json');
+  assert.deepEqual(extra.agent[choices.coding.profile].no_exec_argv, shippedProfile('agent', 'codex').no_exec_argv);
+  assert.equal(taskProvider([], choices, 'interpretation').request.model, 'codex/model');
+  assert.equal(taskProvider(defaults, choices, 'descriptive').selected.name, defaults[0].name);
+  assert.equal(taskProvider(defaults, choices, 'extraction').selected, undefined); // missing never silently falls back
+  const panel = new AutomationPanel({ originalCode: false, app: { state: { providers: choices }, jats: () => null } });
+  const start = panel.request('start', false);
+  assert.deepEqual([start.llm_profile, start.llm_model, start.agent_profile, start.agent_model],
+    [choices.extraction.profile, 'some-model', choices.coding.profile, 'code-model']);
+  assert.equal(panel.request('resume', false).agent_profile, undefined);
+  assert.deepEqual(taskProviders({ llmProfile: 'old', llmModel: 'claude/opus' }).interpretation, { profile: 'old', model: 'opus' });
+  assert.deepEqual(taskProviders({ providers: {}, llmProfile: 'old' }), {});
+  assert.equal(taskProvider(defaults, {}, 'extraction').selected, defaults[0]);
 }
 { // The start page, the report step and the update check never use the keychain: macOS may ask for a password there, and an unanswered prompt keeps the app from quitting.
   const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');

@@ -1,6 +1,6 @@
 // Continuous single-canvas workflow notebook rendered inside the unified shell (#scroll > #thread):
 // - Every stage renders vertically with a .sep editorial divider and status indicator.
-// - To prevent duplicate DOM IDs (#rp-log, #rp-events, #rp-profile, keyboard listeners), ONLY the active stage
+// - To prevent duplicate DOM IDs (#rp-log, #rp-events, keyboard listeners), ONLY the active stage
 //   mounts its full interactive body (#rp-body); other stages display compact 1-line receipts with an Open action.
 // - The paper-scoped sidebar (#route) mirrors stage states and jumps straight to any stage smoothly.
 // - Loads package provenance and exposes confirmPureAiEdit() so step modules can guard Pure AI-voiding actions.

@@ -120,7 +120,8 @@ try {
   await shot("scripts-only");
   await go("[data-work=descriptive]");
   await win.click("#rp-desc-run");
-  await win.selectOption("dialog [name=profile]", "offline");
+  assert.equal(await win.locator("dialog [name=profile]").count(), 0);
+  assert.match(await win.locator("dialog[open]").innerText(), /fake-1/);
   await shot("model-consent");
   await win.click("dialog button[value=ok]");
   await win.waitForSelector("#rp-desc-show");

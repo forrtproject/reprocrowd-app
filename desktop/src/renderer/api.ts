@@ -1,6 +1,8 @@
 // The UI runs in a sandboxed window; every call goes to the main process (src/main/api.ts) through the preload's
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
+import type { ProviderCatalog, ProviderChange, TaskProviders } from "../provider-types";
+export type { ProviderCatalog } from "../provider-types";
 import type {
   AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, ExtractionArchiveInfo, ExtractionRun, ExtractionSnapshot, ExtractionSnapshotRef, ExtractionSnapshotSummary, FigureAttestation,
   GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, Check, NewPaper, Paper, PaperExtraction, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
@@ -80,17 +82,7 @@ export const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex
 
 /** installed: the supported CLIs found on PATH (absent from an older main process). */
 export interface LlmModels { available: LlmModel[]; claudeNeedsLogin: boolean; needsLogin: LlmModel["cli"][]; installed?: LlmModel["cli"][]; loginUnknown?: LlmModel["cli"][] }
-/** The model as its CLI takes it: Claude Code, Codex and Antigravity models are listed as `claude/<name>`, `codex/<slug>`
- * and `agy/<id>` (each its own family), but their --model/-m takes the bare name; OpenCode's ids (`provider/model`) are
- * used as they are. */
-export const cliModel = (id: string) => id.replace(/^(claude|codex|agy)\//, "");
-/** The first entry of a per-run model picker: the profile's own model, or, when the profile names none, a prompt to
- * choose one. Runs never fall back on a CLI's default model (the backend refuses them: model_missing). The text is
- * escaped here, so callers can insert it as it is. */
-export const profileModelOption = (model: string | undefined) => {
-  const text = model ? `profile's model (${cliModel(model)})` : "choose a model (the profile names none)";
-  return `<option value="">${text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`;
-};
+export { cliModel } from "../provider-types";
 export interface Config {
   packagesRoot: string;
   editorCmd: string;
@@ -109,8 +101,6 @@ export interface Config {
   backendConfig: string;
   defaultBackendConfig: string;
 }
-/** Per task: the profiles the app ships, an empty profile's values, and the output protocols the backend reads. */
-export type ProfilePresets = Record<"llm" | "agent", { profiles: Record<string, ConfiguredProfile>; empty: Omit<ConfiguredProfile, "argv">; protocols: string[] }>;
 export type BackendCheck = { ok: true; url: string; version: string } | { ok: false; url: string; code: string; message: string };
 export type UpdateStatus =
   | { state: "idle"; current: string }
@@ -306,16 +296,12 @@ export const host = {
     cliLogin: (cli: string) => call<string>("cliLogin", cli),
   setZenodoToken: (server: "zenodo" | "sandbox", token: string | null) => call<void>("setZenodoToken", server, token),
   verifyZenodoToken: (sandbox: boolean, token?: string) => call<{ ok: boolean; url: string; sandbox: boolean }>("verifyZenodoToken", sandbox, token),
-  profilePresets: () => call<ProfilePresets>("profilePresets"),
-  profileConfig: () => call<Record<"llm" | "agent", Record<string, ConfiguredProfile>>>("profileConfig"),
-  saveProfile: (kind: "llm" | "agent", name: string, profile: ConfiguredProfile) => call<string>("saveProfile", kind, name, profile),
+  providerCatalog: () => call<ProviderCatalog>("providerCatalog"),
+  saveProviders: (change: ProviderChange) => call<void>("saveProviders", change),
   runIsolation: () => host.service<RunIsolationStatus>("/v1/run-isolation"),
   saveSandboxEnforcement: (enforce: boolean) => call<string>("saveSandboxEnforcement", enforce),
   saveDependencyInstallScope: (scope: DependencyInstallScope) => call<string>("saveDependencyInstallScope", scope),
-  /** Make a profile the default for text parsing (llm) or code generation (agent); restarts the backend. */
-  setDefaultProfile: (kind: "llm" | "agent", name: string) => call<void>("setDefaultProfile", kind, name),
   runningJobs: () => call<unknown[]>("runningJobs"),
-  commandFound: (command: string) => call<boolean>("commandFound", command),
   checkGithubToken: (repo?: string) => call<GithubCheck>("checkGithubToken", repo),
   githubLogin: () => call<string>("githubLogin"),
   saveBackendConfig: (text: string) => call<void>("saveBackendConfig", text),
@@ -330,6 +316,7 @@ export const host = {
   addFiles: <T>(kind: "inputs", directory = false) => call<T[]>("addFiles", kind, directory),
   openInEditor: () => call<string>("openInEditor"),
   reveal: (rel = "") => call<void>("reveal", rel),
+  extractionProvider: (id: string) => call<TaskProviders["extraction"]>("extractionProvider", id),
   loadState: () => call<any>("loadState"),
   saveState: (state: unknown) => call<void>("saveState", state),
   // Zenodo

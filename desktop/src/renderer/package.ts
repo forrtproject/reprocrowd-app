@@ -7,6 +7,7 @@ import { reportProblem, summarise } from "./errors";
 import { startOver } from "./library";
 import { libraryGroupKey } from "./library-list";
 import { bindPaperHeader, extractMetaFields, paperHeaderHtml, type PaperHeaderInfo } from "./paper-header";
+import { mountProviders } from "./profiles";
 import { withProgress } from "./progress";
 import { reportPreview } from "./repro/report";
 import { isExtractionView, Wizard } from "./repro/wizard";
@@ -107,6 +108,7 @@ startUpdateBanner(shell.updateBanner);
 // Build notebook skeleton inside shell.thread: Paper-First header, subtle status line, vertical stages.
 shell.thread.innerHTML = `
   <div id="pkg-header"></div>
+  <div id="pkg-providers"></div>
   <p id="status" class="nb-status sm" role="status" hidden></p>
   <div id="nb-stages" class="nb-stages"></div>`;
 
@@ -382,6 +384,16 @@ export async function start(id: string) {
     renderHeader();
 
     restoring = false;
+    mountProviders(shell.thread.querySelector<HTMLElement>("#pkg-providers")!,
+      extractionView ? ["extraction"] : assessment ? ["descriptive"] :
+        summary.track === "original_code" ? ["extraction", "coding", "interpretation", "descriptive"] :
+        ["extraction", "coding", "interpretation"], state.providers, async (providers) => {
+        clearTimeout(saveTimer);
+        await host.saveState({ ...state, providers });
+        state.providers = providers;
+        // Only the two coding stages capture the provider while drawing.
+        if (wizard.step === (wizard.originalCode ? 3 : 4)) wizard.draw();
+      });
     if (extractionView) {
       if (params.get("inputs")) state.step = 0;
       else state.step = Math.min(state.step, 1);
