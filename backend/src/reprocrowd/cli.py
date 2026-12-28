@@ -1307,7 +1307,7 @@ def _auto_drive(pkg: str, body: dict, state: dict | None = None, *, stop: thread
     while _consent_asked(state := _auto_wait(pkg, state, stop=stop)):
         if stop is not None and stop.is_set():
             raise KeyboardInterrupt
-        state = call("POST", f"/packages/{pkg}/automation", body | {"action": "resume", "allow_execution": True})
+        state = call("POST", f"/packages/{pkg}/automation", body | {"action": "resume", "allow_execution": True}, params=_meant(breaking))
     return state
 
 

@@ -63,8 +63,10 @@ def state(pkg: Package) -> Use:
         return "unused"
     if _fresh(source):
         return "own"  # made before the paper's checks shared an extraction; ``use`` hands its targets to the paper
-    shared = extraction_stage.load(source).sha256  # one lock at a time
-    return "current" if extraction_stage.load(pkg).sha256 == shared else "outdated"
+    shared = extraction_stage.load(source)  # one lock at a time
+    if not extraction_stage.texts_unchanged(source, shared):
+        return "outdated"  # its text was edited by hand: the recorded hashes still say otherwise
+    return "current" if extraction_stage.load(pkg).sha256 == shared.sha256 else "outdated"
 
 
 def changed(pkg: Package) -> str | None:

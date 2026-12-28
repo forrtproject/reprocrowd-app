@@ -235,7 +235,7 @@ def _outdated(pkg: Package) -> str | None:
         return shared_extraction.outdated(pkg)
     except (ApiError, OSError, ValueError):
         log.warning("the extraction that %s shares is unreadable", pkg.id, exc_info=True)
-        return None  # it says so itself, in its own place
+        return "The paper's extraction can't be read, so it isn't known whether this check's results still count."
 
 
 def _sibling(pkg: Package) -> Package | None:

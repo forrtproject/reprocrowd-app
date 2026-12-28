@@ -174,7 +174,7 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
         raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled run to resume",
                        {"automation": _dump(previous)})
     jobs.ensure_idle(pkg)
-    if req.action == "start" and req.mode == "extraction":
+    if (req.mode if req.action == "start" else previous.mode) == "extraction":
         shared_extraction.refuse_own(pkg)
     track = pkg.load().reprocrowd.track
     t = datetime.now(timezone.utc)  # also identifies the pass across resumes, including rapid restarts

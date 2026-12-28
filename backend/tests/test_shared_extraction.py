@@ -4,7 +4,7 @@ from threading import Event, Thread
 
 import pytest
 
-from reprocrowd import Workspace, cli, extraction_archive, extraction_stage, papers, report, shared_extraction
+from reprocrowd import Workspace, automation, cli, extraction_archive, extraction_stage, papers, report, shared_extraction
 from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Registry
@@ -41,7 +41,7 @@ def test_a_check_lists_the_papers_targets_and_refuses_to_change_them(client, stu
     ws.extract_paper(root)
     for pid in (A, B):
         assert shared(client, pid)["use"] == "unused" and shared(client, pid)["target_count"] == 3
-        for path in ("/targets", "/same-results", "/main-claims", "/extraction"):
+        for path in ("/targets", "/targets/T001", "/targets/runs", "/targets/runs/run1", "/targets/verbatim", "/same-results", "/main-claims", "/extraction"):
             assert client.get(url(pid) + path).json() == client.get(url(EXT) + path).json()
         assert [t.id for t in ws.package(pid).targets()] == ["T001", "T002", "T003"]
         assert not ws.package(pid)._pkg.path("extraction_snapshot.json").exists()  # reading takes nothing
@@ -277,3 +277,44 @@ def test_an_extraction_zip_is_not_imported_into_a_check(study, monkeypatch, tmp_
         extraction_archive.import_into(Registry().get(A), tmp_path / "x.zip")
     assert e.value.code == "extraction_shared"
     assert papers.extraction_for(Registry().get(EXT)) is None
+
+
+def test_a_text_edited_by_hand_puts_the_checks_out_of_date(client, study):  # noqa: F811
+    ws, root = study
+    ws.extract_paper(root)
+    assert client.post(url(B) + "/targets:freeze").status_code == 200
+    source = Registry().get(EXT)
+    text = source.path(source.load().get("ex-scenario-jats").path)
+    as_recorded = text.read_bytes()
+    text.write_bytes(as_recorded + b" ")
+    assert shared(client, B)["use"] == "outdated"
+    r = client.post(url(B) + "/extraction:use")
+    assert r.status_code == 409 and r.json()["code"] == "extraction_changed", r.text
+    text.write_bytes(as_recorded)
+    assert shared(client, B)["use"] == "current"
+
+
+def test_results_do_not_count_while_the_extraction_cannot_be_read(client, study):  # noqa: F811
+    ws, root = study
+    ws.extract_paper(root)
+    assert client.post(url(B) + "/targets:freeze").status_code == 200
+    Registry().get(EXT).path("targets.json").write_text("{")
+    assert "can't be read" in papers._outdated(Registry().get(B))
+
+
+def test_an_extraction_pass_of_a_check_is_not_resumed(study):
+    pkg, stamp = Registry().get(B), automation.now()
+    automation._save(pkg, automation.AutomationState(mode="extraction", status="cancelled", stage="targets", started_at=stamp, updated_at=stamp))
+    with pytest.raises(ApiError) as e:
+        automation.submit(pkg, automation.AutomationRequest(action="resume"))
+    assert e.value.code == "extraction_shared"
+
+
+def test_a_change_that_is_meant_stays_so_after_the_question_to_run(monkeypatch):
+    sent = []
+    monkeypatch.setattr(cli, "call", lambda method, path, body=None, params=None: sent.append((body["action"], params)) or {})
+    monkeypatch.setattr(cli, "_auto_wait", lambda pkg, state, stop=None: state)
+    answers = iter([True, False])
+    monkeypatch.setattr(cli, "_consent_asked", lambda state: next(answers))
+    cli._auto_drive("p", {"action": "start"}, breaking=True)
+    assert [a for a, _ in sent] == ["start", "resume"] and sent[0][1] == sent[1][1] == cli._meant(True)

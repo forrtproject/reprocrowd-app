@@ -469,6 +469,18 @@ def _documents(pkg: Package, tf: TargetsFile, claims: MainClaimsFile | None) -> 
     return docs
 
 
+def texts_unchanged(pkg: Package, extraction: PaperExtraction) -> bool:
+    """Whether the texts that the extraction cites are still the files the package recorded."""
+    paths = {r.name: r.path for r in pkg.load().by_kind("extraction")}
+    for text in extraction.texts:
+        if not text.cited:
+            continue
+        raw = papers._read_regular_bytes(_local_path(pkg, paths[text.extraction])) if text.extraction in paths else None
+        if raw is None or "sha256:" + hashlib.sha256(raw).hexdigest() != text.sha256:
+            return False
+    return True
+
+
 def snapshot_matches(snapshot: ExtractionSnapshot, result: PaperExtraction, edited: bool, selection: dict | None) -> bool:
     """The same criteria govern snapshot reuse and the paper overview."""
     return (snapshot.sha256 == result.sha256 and snapshot.has_person_edits == edited

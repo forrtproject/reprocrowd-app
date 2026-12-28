@@ -896,7 +896,12 @@ def acquire_preview(pkg: Pkg, body: M.AcquireCreate):
 def curation_routes(kind: str, fields: type, view: type, patch_model: type, blinded_view: type | None = None) -> None:
     noun = kind[:-1]
     base = f"/packages/{{pkg}}/{kind}"
-    EditPkg, in_use = (ExtractionPkg, ("extraction_in_use",)) if kind == "targets" else (Pkg, ())
+    EditPkg, in_use = (ExtractionPkg, ("extraction_in_use", "extraction_shared")) if kind == "targets" else (Pkg, ())
+
+    def read(pkg: Package) -> curation.Curation:
+        """A check that hasn't built on its paper's extraction yet shows the targets there."""
+        return curation.Curation(shared_extraction.targets_of(pkg) if kind == "targets" else pkg, kind)
+
     run_errors = errors(*in_use, "verbatim_overlap", "paper_scan_failed", "not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid", "extraction_changed")
     LlmRunModel = curation.LlmRun[curation.CURATIONS[kind].item]
     GeneratedRunModel = curation.GeneratedRun[curation.CURATIONS[kind].item]
@@ -910,7 +915,7 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
                          + (" `view=blinded`: effective targets without reported values and notes. A check that hasn't built on its paper's "
                             "extraction yet lists the targets there." if blinded_view else ""))
     def list_items(pkg: Pkg, page: Paged, view_: Annotated[Views, Query(alias="view")] = "effective", include_disabled: bool = False):
-        cur = curation.Curation(shared_extraction.targets_of(pkg) if kind == "targets" else pkg, kind)
+        cur = read(pkg)
         if view_ == "raw":
             return cur.load()
         if view_ == "blinded":
@@ -927,12 +932,12 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
 
     @api.get(base + "/runs", tags=[kind], response_model=list[LlmRunModel], summary="List LLM runs")
     def list_runs(pkg: Pkg, page: Paged):
-        return page(curation.Curation(pkg, kind).load().llm_runs)
+        return page(read(pkg).load().llm_runs)
 
     @api.get(base + "/verbatim", tags=[kind], response_model=list[paper_export.VerbatimFinding],
              summary=f"Find {kind} with unverified copied wording", responses=errors("paper_scan_failed"))
     def verbatim_findings(pkg: Pkg):
-        return curation.Curation(pkg, kind).verbatim_findings()
+        return read(pkg).verbatim_findings()
 
     @api.post(base + "/runs", tags=[kind], status_code=201, response_model=GeneratedRunModel, summary=f"Extract {kind} with an LLM",
               description="Runs a recipe's prompt (the task's default recipe unless `recipe` names another), or a custom one, over the extraction (or a scope of it) with a configured profile. "
@@ -950,14 +955,14 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
               description=f"Takes the body of `POST …/{kind}/runs` and returns what would be sent. Runs nothing and stores nothing.",
               responses=errors("not_found", "unknown_ids", "unknown_recipe", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
     def preview_run(pkg: Pkg, body: M.RunCreate):
-        c = curation.Curation(pkg, kind)
+        c = read(pkg)
         text = c.render_prompt(body.extraction, Scope(body.scope.sections, body.scope.items), instructions=body.instructions, prompt=body.prompt,
                                recipe=body.recipe)
         return _llm_preview(text, body.profile, schema=c.recipe(body.recipe).schema, model=body.model)
 
     @api.get(base + "/runs/{run}", tags=[kind], response_model=LlmRunModel, summary="Get an LLM run", responses=errors("not_found"))
     def get_run(pkg: Pkg, run: str):
-        return curation.Curation(pkg, kind).get_run(run)
+        return read(pkg).get_run(run)
 
     @api.patch(base + "/runs/{run}", tags=[kind], response_model=LlmRunModel, summary="Enable or disable a whole run",
                responses=errors(*in_use, "not_found", "invalid_reference", "reason_without_disable"))
@@ -971,7 +976,7 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
 
     @api.get(base + "/{item_id}", tags=[kind], response_model=view, summary=f"Get a {noun}", responses=errors("not_found"))
     def get_item(pkg: Pkg, item_id: str):
-        for i, o in curation.Curation(pkg, kind).effective(include_disabled=True):
+        for i, o in read(pkg).effective(include_disabled=True):
             if i.id == item_id:
                 return {"item": i, "origin": o}
         raise not_found(noun, item_id)
@@ -999,7 +1004,7 @@ curation_routes("targets", curation.TargetFields, M.TargetView, M.TargetPatch, M
 
 
 @api.patch("/packages/{pkg}/target-bundles/{bid}", tags=["targets"], response_model=curation.TargetBundle,
-           summary="Edit the wording of a finding", responses=errors("extraction_in_use", "not_found", "request_invalid"))
+           summary="Edit the wording of a finding", responses=errors("extraction_in_use", "extraction_shared", "not_found", "request_invalid"))
 def edit_target_bundle(pkg: ExtractionPkg, bid: str, body: M.BundleWordingPatch):
     return curation.Curation(pkg, "targets").edit_bundle(bid, body.model_dump(exclude_unset=True))
 curation_routes("actions", curation.ActionFields, M.ActionView, M.ActionPatch)
@@ -1008,7 +1013,7 @@ curation_routes("actions", curation.ActionFields, M.ActionView, M.ActionPatch)
 @api.post("/packages/{pkg}/targets:import", tags=["targets"], response_model=M.TargetsImported, summary="Import targets that have ids elsewhere",
           description="All or nothing. Importing the same items again changes nothing; an external id that is repeated, or already "
                       "stands for different content, is refused.",
-          responses=errors("extraction_in_use", "duplicate_external_id", "schema_invalid", "target_contradiction"))
+          responses=errors("extraction_in_use", "extraction_shared", "duplicate_external_id", "schema_invalid", "target_contradiction"))
 def import_targets(pkg: ExtractionPkg, body: M.TargetsImport):
     return curation.import_targets(pkg, [i.model_dump(exclude_unset=True) for i in body.items], body.source_namespace)
 
@@ -1022,13 +1027,13 @@ def get_same_results(pkg: Pkg):
 
 @api.post("/packages/{pkg}/same-results", tags=["targets"], response_model=same_results.SameResults, summary="Ask a model which numbers report the same result",
           description="One call, with every value hidden from the model. Replaces the last search and keeps what a person decided.",
-          responses=errors("extraction_in_use", "verbatim_overlap", "paper_scan_failed", "nothing_to_link", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+          responses=errors("extraction_in_use", "extraction_shared", "verbatim_overlap", "paper_scan_failed", "nothing_to_link", "unknown_profile", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
 def post_same_results(pkg: ExtractionPkg, body: M.SameResultsFind = Body(default_factory=M.SameResultsFind)):
     return same_results.find(pkg, profile=body.llm_profile, model=body.llm_model)
 
 
 @api.post("/packages/{pkg}/same-results/decisions", tags=["targets"], response_model=same_results.SameResults, summary="Link or separate numbers, or undo that",
-          responses=errors("extraction_in_use", "not_found", "links_contradict", "package_invalid"))
+          responses=errors("extraction_in_use", "extraction_shared", "not_found", "links_contradict", "package_invalid"))
 def post_same_results_decision(pkg: ExtractionPkg, body: M.SameResultsDecision):
     return same_results.decide(pkg, body.action, body.members, body.others)
 
@@ -1055,7 +1060,7 @@ def get_snapshot(pkg: Pkg, number: int):
 
 
 @api.post("/packages/{pkg}/extraction/snapshots:apply", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef,
-          responses=errors("extraction_in_use", "invalid_number", "not_found", "targets_exist", "extraction_changed", "in_use", "name_taken", "job_running",
+          responses=errors("extraction_in_use", "extraction_shared", "invalid_number", "not_found", "targets_exist", "extraction_changed", "in_use", "name_taken", "job_running",
                            "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
 def apply_snapshot(pkg: ExtractionPkg, body: M.ApplySnapshotRequest):
     """Copy a registered package's snapshot into this package."""
@@ -1112,7 +1117,7 @@ def get_paper_extraction(pkg: Pkg):
           description="Selects the passages to read, extracts the targets, links the numbers that report the same result and finds the main claims. It needs the "
                       "paper's parsed text, but no track, data or code. Answers when it is done. Each part is saved when it is "
                       "finished, and one that still fits is kept, so the same request resumes a run that stopped.",
-          responses=errors("extraction_in_use", "source_missing", "source_ambiguous", "targets_empty", "verbatim_overlap", "paper_scan_failed", "unknown_recipe", "automation_running", "automation_stopping", "job_running", "extraction_changed",
+          responses=errors("extraction_in_use", "extraction_shared", "source_missing", "source_ambiguous", "targets_empty", "verbatim_overlap", "paper_scan_failed", "unknown_recipe", "automation_running", "automation_stopping", "job_running", "extraction_changed",
                            "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout",
                            "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
 def post_paper_extraction(pkg: ExtractionPkg, body: M.ExtractionRunRequest = Body(default_factory=M.ExtractionRunRequest)):
@@ -1134,13 +1139,13 @@ def get_main_claims(pkg: Pkg):
 
 @api.post("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="Ask a model for the paper's main claims",
           description="One call. Replaces the last search and keeps what a person added, corrected or removed.",
-          responses=errors("extraction_in_use", "verbatim_overlap", "paper_scan_failed", "no_cited_targets", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
+          responses=errors("extraction_in_use", "extraction_shared", "verbatim_overlap", "paper_scan_failed", "no_cited_targets", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_call_cancelled", "llm_output_invalid", "package_invalid"))
 def post_main_claims(pkg: ExtractionPkg, body: M.MainClaimsFind = Body(default_factory=M.MainClaimsFind)):
     return main_claims.find(pkg, profile=body.llm_profile, model=body.llm_model)
 
 
 @api.post("/packages/{pkg}/main-claims/items", tags=["targets"], response_model=main_claims.MainClaims, summary="Add a main claim by hand", status_code=201,
-          responses=errors("extraction_in_use", "not_found", "request_invalid", "package_invalid"))
+          responses=errors("extraction_in_use", "extraction_shared", "not_found", "request_invalid", "package_invalid"))
 def post_main_claim(pkg: ExtractionPkg, body: M.MainClaimContent, response: Response):
     created(response, f"/v1/packages/{pkg.id}/main-claims")  # the new one is among them; there is no resource for a single claim
     return main_claims.add(pkg, body.quotes, body.direct, body.context, body.not_extracted)
@@ -1148,20 +1153,20 @@ def post_main_claim(pkg: ExtractionPkg, body: M.MainClaimContent, response: Resp
 
 @api.put("/packages/{pkg}/main-claims/items/{claim}", tags=["targets"], response_model=main_claims.MainClaims, summary="Correct a main claim",
          description="Replaces its sentences and links. The model's version is kept to go back to.",
-         responses=errors("extraction_in_use", "not_found", "request_invalid", "package_invalid"))
+         responses=errors("extraction_in_use", "extraction_shared", "not_found", "request_invalid", "package_invalid"))
 def put_main_claim(pkg: ExtractionPkg, claim: str, body: M.MainClaimContent):
     return main_claims.correct(pkg, claim, body.quotes, body.direct, body.context, body.not_extracted)
 
 
 @api.post("/packages/{pkg}/main-claims/items/{claim}/remove", tags=["targets"], response_model=main_claims.MainClaims, summary="Say that this isn't a main claim",
           description="A claim added by hand is deleted. One of the model's stays away after a new search too, and can be restored.",
-          responses=errors("extraction_in_use", "not_found", "package_invalid"))
+          responses=errors("extraction_in_use", "extraction_shared", "not_found", "package_invalid"))
 def remove_main_claim(pkg: ExtractionPkg, claim: str):
     return main_claims.remove(pkg, claim)
 
 
 @api.post("/packages/{pkg}/main-claims/items/{claim}/restore", tags=["targets"], response_model=main_claims.MainClaims, summary="Undo a correction or a removal",
-          responses=errors("extraction_in_use", "not_found", "package_invalid"))
+          responses=errors("extraction_in_use", "extraction_shared", "not_found", "package_invalid"))
 def restore_main_claim(pkg: ExtractionPkg, claim: str):
     return main_claims.restore(pkg, claim)
 
@@ -1541,7 +1546,7 @@ def get_automation(pkg: Pkg):
                       "`allow_execution` includes installing dependencies outside the sandbox, including after setup. The workflow ends with the report. Targets and actions are extracted only in a package that never had any. `mode: "
                       "review_targets` stops after the targets for review. `mode: extraction` saves a snapshot without running an analysis. Nothing is run without `allow_execution: true` in this request (never "
                       "stored). Returns 202 at once; follow `GET …/automation`, and the job it waits for at `…/jobs/{job}/events`.",
-          responses=errors("extraction_in_use", "automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running", "unknown_template"))
+          responses=errors("extraction_in_use", "extraction_shared", "automation_running", "automation_paused", "automation_not_resumable", "automation_stopping", "job_running", "unknown_template"))
 def post_automation(pkg: ExtractionPkg, body: automation.AutomationRequest):
     return automation.submit(pkg, body)
 
@@ -1945,7 +1950,7 @@ class ExtractionImportBody(M.Req):
           description="Validates an extraction ZIP offline (inventory, RO-Crate, size bounds, symlinks, target_set_sha256), "
                       "writes targets/plan, stores quote-stripped passage fingerprints locally at evidence/upstream-paper.json, "
                       "and records upstream lineage in evidence/upstream-extraction.json.",
-          responses=errors("extraction_in_use", "request_invalid", "invalid_identifier", "extraction_archive_invalid", "path_not_allowed", "paper_doi_mismatch",
+          responses=errors("extraction_in_use", "extraction_shared", "request_invalid", "invalid_identifier", "extraction_archive_invalid", "path_not_allowed", "paper_doi_mismatch",
                            "targets_exist", "job_running"))
 def import_extraction(
     pkg: ExtractionPkg,
@@ -1994,7 +1999,7 @@ def database_packages(doi: Annotated[str, Query(min_length=3)]):
                       "run that succeeded with the current analysis code and inputs (`run_stale` otherwise) and an up-to-date archive, whose inputs may be redistributed. With `database_token` (the user's token for the database) "
                       "the package is published at once (`status: submitted`). Without it, the submission waits for the user "
                       "to sign in and confirm at `finish_url`; `GET …/submissions/{id}` reports whether that happened.",
-          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "report_stale", "openalex_record_missing",
+          responses=errors("database_not_configured", "no_doi", "paper_sharing_undeclared", "paper_sharing_stale", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "report_stale", "openalex_record_missing",
                            "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "doi_changed", "duplicate_submission", "submission_rejected", "database_token_invalid", "database_forbidden",
                            "database_unreachable", "database_error", "job_running"))
 def submit(pkg: Pkg, response: Response, body: M.SubmissionCreate = Body(default_factory=M.SubmissionCreate)):
@@ -2016,7 +2021,7 @@ def get_submission(pkg: Pkg, sub: str):
 
 # ---------- Zenodo ----------
 
-DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "report_stale", "openalex_record_missing", "job_running",
+DEPOSIT_PRECONDITIONS = ("paper_sharing_undeclared", "paper_sharing_stale", "no_doi", "run_not_succeeded", "run_stale", "archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "report_stale", "openalex_record_missing", "job_running",
                          "redistribution_restricted", "paper_access_changed", "paper_scan_failed", "verbatim_overlap", "repair_patch_unusable")
 
 
@@ -2112,7 +2117,7 @@ def refresh_deposit(pkg: Pkg, dep: str, body: M.ZenodoAuth = Body(default_factor
                       "(`run_stale`). Rechecks the source licence of an included annotated PDF. "
                       "The responsible submitter (`submitter`, else the draft's first creator) needs an ORCID iD with a valid check digit; "
                       "they become the record's first creator and are named in its description as having supplied the iD themselves.",
-          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "extraction_replaced", "report_stale",
+          responses=errors("not_found", "deposit_not_draft", "deposit_server_unknown", "archive_missing", "archive_stale", "extraction_replaced", "extraction_outdated", "report_stale",
                            "paper_sharing_undeclared", "paper_sharing_stale", "paper_sharing_changed",
                            "paper_access_changed", "job_running", "no_doi", "run_not_succeeded", "run_stale", "doi_changed", "interpretation_invalid",
                            "openalex_record_missing", "zenodo_token_missing", "zenodo_token_invalid", "submitter_orcid_missing", "orcid_invalid",
