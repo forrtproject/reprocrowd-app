@@ -140,7 +140,7 @@ READERS: dict[str, dict[str, Reader]] = {
        for name in ("llm-call", "targets")},
     "actions": {v: _read_actions(legacy=v == "1.1") for v in ("1.1", "1.2", "1.3")},
     "analysis-plan": {"1.1": _read_analysis_plan_1_1},
-    "interpretation": {v: _read_vetting("interpretation", legacy=v == "1.0") for v in ("1.0", "1.1")},
+    "interpretation": {v: _read_vetting("interpretation", legacy=v == "1.0") for v in ("1.0", "1.1", "1.2")},
     # Up to 1.3, results named the git commits ReproCrowd made in the package (commit_before, commit_after) and why it couldn't
     # (git_note). ReproCrowd no longer keeps a git history, so these are left out of what is shown.
     "job": {v: _read_job(legacy=v == "1.0") for v in ("1.0", "1.1", "1.2", "1.3")},

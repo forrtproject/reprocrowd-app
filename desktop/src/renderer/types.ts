@@ -513,12 +513,13 @@ export type OverallAssessment =
   | "conclusions_supported_with_caveats"
   | "conclusions_partially_supported"
   | "conclusions_not_supported"
+  | "methods_only"
   | "unassessable_blocked";
 export type ConclusionImpact = "material" | "qualifying" | "negligible" | "undetermined";
 export type ReproducibilityClass = "not_reproduced" | "blocked_or_unverifiable" | "reproduced_with_caveat" | "reproduced_minor_difference";
 export type DiscrepancyCategory = "genuine_numerical_discrepancy" | "blocked_missing_materials" | "blocked_environment_or_runtime" | "specification_or_implementation_difference" | "unit_or_label_mismatch" | "paper_reporting_error" | "minor_rounding_or_precision" | "unverified_or_incomplete_extraction";
 export type FalseAssuranceType = "unit_or_scale" | "estimator_or_method" | "contrast_or_label" | "variable_swap" | "scope_boundary" | "other";
-export type EvidenceSource = "paper" | "run_log" | "comparison" | "verdict" | "script" | "reproduction_notes" | "original_code" | "evidence";
+export type EvidenceSource = "linked_check" | "descriptive" | "paper" | "run_log" | "comparison" | "verdict" | "script" | "reproduction_notes" | "original_code" | "evidence";
 export interface EvidenceExcerpt { source: EvidenceSource; locator: string; quote: string; verbatim: boolean }
 export interface ClaimAssessment {
   title: string;
@@ -561,11 +562,11 @@ export interface ScopeNote {
   evidence: EvidenceExcerpt[];
 }
 export interface Interpretation {
-  schema_version: "1.2";
-  policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
+  schema_version: "1.3";
+  policy: "reprocrowd-interpretation/3" | "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
   advisory_notice: string;
   basis: {
-    policy: "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
+    policy: "reprocrowd-interpretation/3" | "reprocrowd-interpretation/2" | "reprocrowd-interpretation/1";
     track: PackageTrack | null;
     results_schema_sha256: string | null;
     results_sha256: string | null;

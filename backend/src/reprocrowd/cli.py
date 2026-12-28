@@ -1881,7 +1881,7 @@ def interpret_run(pkg: str, profile: Optional[str] = typer.Option(None, help="LL
                   model: Optional[str] = typer.Option(None, help="override the profile's model"),
                   audience: Optional[str] = typer.Option(None, help="readers (default), authors or reviewers. Omit with --prompt-file."),
                   instructions: str = "", prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)")):
-    """Generate or replace the opt-in interpretive assessment (interpretation.json) and refresh report.html."""
+    """Interpret this paper’s current checks together. A Descriptive check also works without a report."""
     body = {"audience": audience, "profile": profile, "model": model, "instructions": instructions, "prompt": read_text(prompt_file)}
     out(call("PUT", f"/packages/{pkg}/interpretation", body, timeout=LLM_TIMEOUT))
 
@@ -1924,7 +1924,7 @@ def interpret_show(pkg: str, as_json: bool = typer.Option(False, "--json", help=
     if it["scope_and_limitations"]:
         typer.echo("\nScope and limitations:")
         for sc in it["scope_and_limitations"]:
-            typer.echo(f"  - {sc['topic']} (impact={sc['impact']})")
+            typer.echo(f"  - {sc['topic']} (impact={sc['impact']})\n    {sc['summary']}")
 
 
 @interp.command("prompt")

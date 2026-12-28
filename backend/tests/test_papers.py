@@ -789,3 +789,81 @@ def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(clie
     assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"recreation"} and "no registered original_code" in r.stderr
     r = rc("paper", "run", root, "--only", "original_code")
     assert r.exit_code == 1 and json.loads(r.stdout)[0]["computational"]["status"] == "missing"
+
+
+def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandboxed, unmasked, rc, monkeypatch):
+    """The paper has two unrelated T001s. Keep the original verdict and independent comparison separate."""
+    from reprocrowd import interpretation, report
+    from test_descriptive import _custom_profile
+
+    root = tmp_path / "combined"
+    ids = {t: p["id"] for t, p in json.loads(rc("paper", "create", str(root), "--id", DOI).stdout)["packages"].items()}
+    assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
+    assert rc("paper", "input", str(root), str(FIXTURES / "data.csv")).exit_code == 0
+    configure_track_a(client, ids["original_code"], tmp_path)
+    run = rc("paper", "run", str(root), "--allow-execution", "--descriptive")
+    assert run.exit_code == 0, run.output
+    a, b = Registry().get(ids["original_code"]), Registry().get(ids["recreation"])
+    fixed = [a.path("verdict.json"), a.path("comparison.json"), a.path("descriptive.json"), b.path("comparison.json")]
+    before = [p.read_bytes() for p in fixed]
+    for local, remote, check in [(a, b, "recreation"), (b, a, "computational")]:
+        p = f"/v1/packages/{local.id}"
+        key = f"{check}/T001"
+        quote = "verdict=verified" if remote is a else "cmp=match"
+        evidence = [{"source": "linked_check", "locator": key, "quote": quote},
+                    {"source": "descriptive", "locator": "coverage", "quote": "scripts inspected="}]
+        payload = {"overall_assessment": "conclusions_supported_with_caveats", "executive_summary": "The checks cover different results.",
+                   "false_assurance_flags": [{"title": "Different contrasts", "target_ids": ["T001", key],
+                                               "issue_type": "contrast_or_label", "impact": "qualifying",
+                                               "explanation": "The two numbers refer to different outcomes.", "evidence": evidence}]}
+        _custom_profile(monkeypatch, "joint", payload)
+        for audience in ("readers", "authors", "reviewers"):
+            req = {"audience": audience, "profile": "joint"}
+            pv = client.post(p + "/interpretation:preview", json=req)
+            assert pv.is_success, pv.text
+            text = pv.json()["prompt"]
+            assert f"## For {audience} " in text and "[D01]" in text
+            assert f"[{key}]" in text and "- **T001**" in text
+            assert "verdict=verified" in text and "cmp=match" in text
+            out = client.put(p + "/interpretation", json=req)
+            assert out.is_success, out.text
+            assert client.get(p + "/interpretation/prompt").json()["prompt"] == text
+            it = out.json()["interpretation"]
+            assert f"{remote.id}/comparison.json" in it["provenance"]["sources_consulted"]
+            flag = it["false_assurance_flags"][0]
+            assert flag["deterministic_statuses"][key] == ("match" if remote is b else "verified (comparison: match)")
+            assert all(ev["verbatim"] for ev in flag["evidence"])
+            assert not client.get(p + "/interpretation").json()["stale"]
+            html = client.get(p + "/report").text
+            assert f"<code>{key}</code>" in html and f'href="#target-{key}"' not in html
+        evidence[0]["locator"] = "T001"
+        _custom_profile(monkeypatch, "ambiguous", payload)
+        assert client.put(p + "/interpretation", json={"profile": "ambiguous"}).status_code == 422
+    assert before == [p.read_bytes() for p in fixed]
+
+    # A stale execution result must disappear from the other prompt even while Descriptive stays current.
+    original = a.path("comparison.json").read_bytes()
+    a.path("comparison.json").write_bytes(original + b" ")
+    assert client.get(p + "/interpretation").json()["stale"]
+    assert not report.shown_interpretation(client.get(p + "/report").text)
+    newer = client.post(p + "/interpretation:preview", json={}).json()["prompt"]
+    assert "[computational/T001]" not in newer and "[D01]" in newer
+    assert client.put(p + "/archive").status_code == 409
+    a.path("comparison.json").write_bytes(original)
+    assert not client.get(p + "/interpretation").json()["stale"]
+
+    # Revoking the other check while generation is in flight prevents the commit.
+    previous = b.path(interpretation.FILE).read_bytes()
+    real = interpretation.llm.run
+
+    def withdraw(*args, **kwargs):
+        call = real(*args, **kwargs)
+        assert client.delete(f"/v1/packages/{a.id}/descriptive").status_code == 204
+        return call
+
+    monkeypatch.setattr(interpretation.llm, "run", withdraw)
+    assert client.put(p + "/interpretation", json=req).status_code == 409
+    assert b.path(interpretation.FILE).read_bytes() == previous
+    for pkg in (a, b):
+        assert client.get(f"/v1/packages/{pkg.id}/interpretation").json()["stale"]
+        assert not report.shown_interpretation(client.get(f"/v1/packages/{pkg.id}/report").text)

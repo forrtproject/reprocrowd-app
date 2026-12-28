@@ -23,7 +23,7 @@ from typing import Any, get_args
 
 from pydantic import ValidationError
 
-from . import attestations, evidence, jobs, lint, llm, original_code, paper_export, recreation, repairs, verdict, versions
+from . import attestations, evidence, interpretation_checks, jobs, lint, llm, original_code, paper_export, recreation, repairs, verdict, versions
 from .curation import canonical_sha256
 from .errors import ApiError, conflict, invalid, not_found, pydantic_errors
 from .extractions import Passages
@@ -105,6 +105,8 @@ def _verdict_digest(v: PackageVerdict | None) -> str | None:
 
 def _recorded_inputs(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[Comparison | None, PackageVerdict | None]:
     m = pkg.load()
+    if cmp is None and v is None and not m.get("report"):
+        return None, None
     if cmp is None and pkg.path("comparison.json").is_file():
         try:
             cmp = versions.read("comparison", pkg.read_json("comparison.json"))
@@ -122,7 +124,7 @@ def _context_of(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) 
     """The context the model would be sent now; None if it can't be built (the basis then differs from any saved one)."""
     try:
         return build_context(pkg, cmp, v)[0]
-    except (ValueError, OSError):
+    except (ApiError, ValueError, OSError):
         return None
 
 
@@ -134,9 +136,13 @@ def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None 
     cmp, v = _recorded_inputs(pkg, cmp, v)
     if with_context and context is None:
         context = _context_of(pkg, cmp, v)
+    if cmp is None and v is None:
+        # A standalone Descriptive check is independent of execution, inputs to the run and frozen targets.
+        return InterpretationBasis(policy="reprocrowd-interpretation/3", track=m.reprocrowd.track,
+                                   context_sha256=context_digest(context) if context is not None else None, created_at=now())
     run = evidence.latest_run(pkg)
     return InterpretationBasis(
-        policy="reprocrowd-interpretation/2",
+        policy="reprocrowd-interpretation/3",
         track=m.reprocrowd.track,
         results_schema_sha256=evidence.digest(pkg, "results_schema.json"),
         results_sha256=evidence.digest(pkg, RESULTS),
@@ -189,9 +195,9 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
     cmp, v = _recorded_inputs(pkg, cmp, v)
     current = basis(pkg, cmp=cmp, v=v, with_context=False)
     if same_basis(saved.basis, current, context=False):  # cheap part first; then the evidence that was sent
-        if saved.basis.context_sha256 == basis(pkg, cmp=cmp, v=v).context_sha256:
+        if saved.basis.context_sha256 and saved.basis.context_sha256 == basis(pkg, cmp=cmp, v=v).context_sha256:
             return False, None
-        return True, "the stored interpretation is out of date (the evidence it was based on changed: paper excerpts, scripts, plan, log or execution evidence)"
+        return True, "the stored interpretation is out of date (the evidence it was based on changed: paper, workflow, Descriptive findings or linked results)"
     reasons: list[str] = []
     if saved.basis.policy != current.policy:
         reasons.append("the evidence checking policy changed")
@@ -221,6 +227,8 @@ def status(pkg: Package, saved: Interpretation) -> tuple[bool, str | None]:
     stale, reason = staleness(pkg, saved)
     if stale:
         return stale, reason
+    if not pkg.load().get("report") and not saved.basis.verdict_content_sha256 and not saved.basis.comparison_content_sha256:
+        return False, None
     try:
         report.recorded(pkg)
     except ApiError as e:
@@ -263,12 +271,14 @@ def require_current_if_present(pkg: Package, *, cmp: Comparison | None = None, v
 
 
 def _require_report(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
-    """Require an existing, current deterministic report before running the interpretive pass."""
+    """Descriptive can be interpreted before any targets, execution, or report exist."""
     from . import report
 
     m = pkg.load()
     if not m.get("report"):
-        raise conflict("report_missing", "create the deterministic report first (PUT …/report)")
+        if interpretation_checks.current_descriptive(pkg) is not None:
+            return None, None
+        raise conflict("report_missing", "create a report or complete the Descriptive check first")
     return report.recorded(pkg)
 
 
@@ -485,7 +495,25 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
     return "".join(chunks) or "(no frozen targets)", fields
 
 
-def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[str], dict[str, str]]:
+def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None, *,
+                  checks: interpretation_checks.AdditionalChecks | None = None) -> tuple[str, list[str], dict[str, str]]:
+    """Combine only current checks. Reserve space for complete, individually citable rows from the other checks."""
+    if checks is None:
+        checks = interpretation_checks.collect(pkg)
+    extra = checks.text()
+    if cmp is None and v is None:
+        if "descriptive" not in checks.parts:
+            raise conflict("report_stale", "the Descriptive check is no longer current")
+        paper, sources = _collect_paper_excerpts(pkg, [], set())
+        text = "### Paper excerpts\n" + paper
+        parts = {"paper": paper} if sources else {}
+    else:
+        text, sources, parts = _execution_context(pkg, cmp, v, _CONTEXT_BUDGET - len(extra))
+    return text + extra, sources + checks.sources, parts | checks.parts
+
+
+def _execution_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None,
+                       budget: int) -> tuple[str, list[str], dict[str, str]]:
     """The grounded prompt context for both tracks: (text, package files it draws on, the text sent per evidence source, so that a
     citation is checked against the source it names; a source that wasn't sent has no entry)."""
     m = pkg.load()
@@ -686,7 +714,7 @@ def build_context(pkg: Package, cmp: Comparison | None, v: PackageVerdict | None
 
     unique_sources = list(dict.fromkeys(sources))
     full = "\n\n".join(sections)
-    text, spans = excerpt(full, _CONTEXT_BUDGET, "context")
+    text, spans = excerpt(full, budget, "context")
     parts: dict[str, str] = {}
 
     def register(src: str, fragment: str) -> None:
@@ -751,8 +779,9 @@ def _render(context_text: str, citation_sources: Iterable[str], *, audience: Int
 
 def render_prompt(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None) -> tuple[str, list[str]]:
     """Build the full interpretive prompt and the list of package-relative sources consulted."""
-    cmp, v = _require_report(pkg)
-    context_text, sources, parts = build_context(pkg, cmp, v)
+    with pkg.locked():
+        cmp, v = _require_report(pkg)
+        context_text, sources, parts = build_context(pkg, cmp, v)
     return _render(context_text, parts, audience=audience, instructions=instructions, prompt=prompt), sources
 
 
@@ -892,6 +921,12 @@ def _evidence_errors(path: str, items: list[EvidenceExcerpt], parts: dict[str, s
         if not cited.strip():
             errors.append(f"{where}.source: nothing of {e.source!r} was sent")
             continue
+        if e.source in ("descriptive", "linked_check"):
+            if not _cited_entry(e, cited):
+                errors.append(f"{where}.locator: {e.locator!r} was not sent for {e.source}")
+            continue
+        if e.source in ("comparison", "verdict") and "/" in e.locator:
+            errors.append(f"{where}.locator: a linked target requires source linked_check")
         for tid in _TARGET_ID.findall(e.locator):
             if tid not in valid_targets:
                 errors.append(f"{where}.locator: unknown target {tid!r}")
@@ -914,6 +949,8 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     its passages. A row-, line- or passage-based source whose locator names none of them points at nothing (so no quote is verbatim);
     other sources (execution evidence, notes, original_code.json) are checked as a whole."""
     lines = cited.splitlines()
+    if e.source in ("descriptive", "linked_check"):
+        return next((line for line in lines if line.startswith(f"[{e.locator}] ")), "")
 
     def selected(indices: Iterable[int]) -> str:
         # Adjacent lines can be quoted continuously. Skipping another line,
@@ -969,13 +1006,18 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
     citations and the basis all use that snapshot, and the commit re-checks the basis (context included) under the lock."""
     from . import report
 
-    jobs.ensure_idle(pkg)
-    cmp, v = _require_report(pkg)
-    paper_export.require_frozen_workflow_text(pkg, include_report_fields=True)
-    before = revision(pkg)  # a removal or another generation while the model runs wins over this one
-    valid_targets = {t.id for t in frozen_targets(pkg)}
-    context_text, sources, parts = build_context(pkg, cmp, v)
-    current_basis = basis(pkg, cmp=cmp, v=v, context=context_text)
+    with pkg.locked():
+        jobs.ensure_idle(pkg)
+        cmp, v = _require_report(pkg)
+        has_report = cmp is not None or v is not None
+        if has_report:
+            paper_export.require_frozen_workflow_text(pkg, include_report_fields=True)
+        before = revision(pkg)
+        checks = interpretation_checks.collect(pkg)
+        valid_targets = {t.id for t in frozen_targets(pkg)} if has_report else set()
+        valid_targets.update(checks.statuses)
+        context_text, sources, parts = build_context(pkg, cmp, v, checks=checks)
+        current_basis = basis(pkg, cmp=cmp, v=v, context=context_text)
     prompt_text = _render(context_text, parts, audience=audience, instructions=instructions, prompt=prompt)
     # The CLI starts in an empty folder, not the package: the package's files aren't its default working directory.
     # That is an exclusion, not confinement: a CLI that can read files may still open absolute paths.
@@ -992,13 +1034,16 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
         raise llm.output_invalid(call, "schema", pydantic_errors(e))
 
     ref_errors = _validate_references(pkg, parsed, valid_targets, parts.get("paper", ""))
+    methods_only = not has_report and "linked_check" not in parts
+    if (parsed.overall_assessment == "methods_only") != methods_only:
+        ref_errors.append("Use methods_only exactly when Descriptive is the only check.")
     for name in ("claim_assessments", "false_assurance_flags", "paper_error_candidates", "scope_and_limitations"):
         for i, item in enumerate(getattr(parsed, name)):
             ref_errors += _evidence_errors(f"{name}[{i}].evidence", item.evidence, parts, valid_targets)
     if ref_errors:
         raise llm.output_invalid(call, "references", ref_errors)
 
-    status_map = _deterministic_status_map(cmp, v)  # as the report shows them
+    status_map = _deterministic_status_map(cmp, v) | checks.statuses
 
     def stored(cls, item, statuses: bool = True):
         tids = _dedup(item.target_ids)
@@ -1022,7 +1067,8 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
         scope_and_limitations=[stored(ScopeNote, x, statuses=False) for x in parsed.scope_and_limitations],
     )
 
-    with pkg.locked():  # report writes, removal and archiving take the same lock
+    # Hold both snapshots stable from the last basis check through the local commit.
+    with pkg.locked(), interpretation_checks.linked_package(pkg):
         jobs.ensure_idle(pkg)
         if revision(pkg) != before:
             raise conflict("interpretation_changed", "the interpretive assessment was removed or replaced while this one was being generated; nothing was saved")
@@ -1030,15 +1076,15 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
         if not same_basis(current_basis, basis(pkg, cmp=live_cmp, v=live_v)):
             raise conflict("report_stale", "the package, results, or report changed while the interpretation was running; regenerate the report and try again")
         created = pkg.load().get(RESOURCE) is None
-        # interpretation.json and report.html change together: the report is rendered first (nothing written if that fails), and if
-        # saving fails part-way, both files get their earlier bytes back (the manifest isn't saved then either)
+        # With no local execution report, keep this solely in the assessment view.
         schema_copy = f"schemas/{SCHEMA}.schema.json"  # write_json refreshes the package's copy of the schema
-        with atomic_package_update(pkg, (FILE, report.REPORT, schema_copy)):
+        with atomic_package_update(pkg, [FILE, schema_copy] + ([report.REPORT] if has_report else [])):
             with pkg.edit() as m:  # first the assessment, so that the report's file summary shows it with its hash
                 pkg.write_json(m, RESOURCE, FILE, interp, schema=SCHEMA, meta=OtherMeta(kind="report", added_at=now()))
-            html = report.render_html(pkg, assessment=interp)
+            html = report.render_html(pkg, assessment=interp) if has_report else None
             with pkg.edit() as m:
-                report._put_report(pkg, m, html)
+                if html is not None:
+                    report._put_report(pkg, m, html)
                 m.reprocrowd.interpretation_revision += 1
     return interp, created
 

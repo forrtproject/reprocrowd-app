@@ -61,8 +61,21 @@ const OVERALL_LABEL: Record<OverallAssessment, string> = {
   conclusions_supported_with_caveats: "Conclusions supported with caveats",
   conclusions_partially_supported: "Conclusions partially supported",
   conclusions_not_supported: "Conclusions not supported",
+  methods_only: "Methods only",
   unassessable_blocked: "Unassessable / blocked",
 };
+
+/** Descriptive can be read without report.html, including the interpretation and its citations. */
+function interpretationFindings(it: InterpretationView["interpretation"]) {
+  const findings = [
+    ...it.claim_assessments.map((x) => [x.title, x.explanation, x.evidence] as const),
+    ...it.false_assurance_flags.map((x) => [x.title, x.explanation, x.evidence] as const),
+    ...it.paper_error_candidates.map((x) => [x.title, x.evidence_of_error, x.evidence] as const),
+    ...it.scope_and_limitations.map((x) => [x.topic, x.summary, x.evidence] as const),
+  ];
+  return findings.map(([title, text, evidence]) => `<details><summary>${esc(title)}</summary><p>${esc(text)}</p>
+    ${evidence.map((e) => `<blockquote>${esc(e.quote)}<small>${esc(e.source.replaceAll("_", " "))} · ${esc(e.locator)}${e.verbatim ? "" : " · Paraphrased"}</small></blockquote>`).join("")}</details>`).join("");
+}
 
 export class ReportStep implements Step {
   title = "Report & deposit";
@@ -104,7 +117,17 @@ export class ReportStep implements Step {
     this.sharing = new PaperSharingPanel(w);
   }
 
-  private bindDescriptive(body: HTMLElement) {
+  private bindAssessments(body: HTMLElement) {
+    body.querySelector("#rp-interp-run")?.addEventListener("click", (event) => {
+      if ((event.currentTarget as HTMLElement).ariaDisabled === "true") {
+        body.querySelector<HTMLElement>("#rp-interp-gate")!.hidden = false;
+        return;
+      }
+      this.interpretationDialog();
+    });
+    body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
+    body.querySelector("#rp-interp-prompt")?.addEventListener("click", () => void this.showInterpretationPrompt());
+    body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
     body.querySelector("#rp-desc-run")?.addEventListener("click", () => void this.descriptiveDialog());
     body.querySelector("#rp-desc-show")?.addEventListener("click", () => host.reveal("descriptive.json"));
     body.querySelector("#rp-desc-rm")?.addEventListener("click", () => this.removeDescriptive());
@@ -112,12 +135,14 @@ export class ReportStep implements Step {
 
   async load() {
     if (this.assessmentOnly) {
-      const [view, profiles, spec] = await Promise.all([
+      const [view, profiles, spec, interp] = await Promise.all([
         pkg.descriptive().catch((e) => { if (e instanceof ApiError && e.code === "descriptive_invalid") return e; throw e; }),
         host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []),
         pkg.originalCode().catch(() => undefined),
+        pkg.interpretation().catch((e) => (e instanceof ApiError && e.code === "interpretation_invalid" ? e : undefined)),
       ]);
       [this.descriptive, this.descriptiveError] = view instanceof ApiError ? [undefined, view.message] : [view, undefined];
+      [this.interpretation, this.interpretationError] = interp instanceof ApiError ? [undefined, interp.message] : [interp, undefined];
       this.llmProfiles = profiles;
       this.sourceLicense = spec?.source_bundle.license_info;
       return;
@@ -183,8 +208,8 @@ export class ReportStep implements Step {
 
   draw(body: HTMLElement) {
     if (this.assessmentOnly) {
-      body.innerHTML = `<div class="assessment">${this.descriptiveCard()}</div>`;
-      this.bindDescriptive(body);
+      body.innerHTML = `<div class="assessment">${this.interpretationCard()}${this.descriptiveCard()}</div>`;
+      this.bindAssessments(body);
       return;
     }
     const st = this.w.app.state;
@@ -307,11 +332,7 @@ export class ReportStep implements Step {
       }
     });
     body.querySelector("#rp-report-show")?.addEventListener("click", () => host.reveal("report.html"));
-    body.querySelector("#rp-interp-run")?.addEventListener("click", () => this.interpretationDialog());
-    body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
-    body.querySelector("#rp-interp-prompt")?.addEventListener("click", () => void this.showInterpretationPrompt());
-    body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
-    this.bindDescriptive(body);
+    this.bindAssessments(body);
     body.querySelector("#rp-zip")!.addEventListener("click", () => this.w.busy("zip", "Creating the ZIP", () => pkg.put("/archive", {})));
     body.querySelector("#rp-zip-show")?.addEventListener("click", () => this.w.busy("zip", "Checking the ZIP", async () => {
       const checked = await pkg.get<ArchiveInfo>("/archive/status");
@@ -358,22 +379,25 @@ export class ReportStep implements Step {
     const it = view?.interpretation;
     const busy = this.w.running.has("interpretation"); // generating (removing is local, and only disables)
     const removing = this.w.running.has("interpretation-rm");
-    const disabled = !this.report || busy || removing ? "disabled" : "";
+    const available = this.report || (this.descriptive && !this.descriptive.stale);
+    const disabled = busy || removing ? "disabled" : available ? "" : 'aria-disabled="true"';
     const counts = it
       ? [
           `${it.claim_assessments.length} claim assessment${it.claim_assessments.length === 1 ? "" : "s"}`,
           it.false_assurance_flags.length ? `${it.false_assurance_flags.length} false-assurance caveat${it.false_assurance_flags.length === 1 ? "" : "s"}` : "",
+          it.scope_and_limitations.length ? `${it.scope_and_limitations.length} scope note${it.scope_and_limitations.length === 1 ? "" : "s"}` : "",
           it.paper_error_candidates.length ? `${it.paper_error_candidates.length} paper-error candidate${it.paper_error_candidates.length === 1 ? "" : "s"}` : "",
         ].filter(Boolean).join(" · ")
       : "";
     return `<section class="card">
       <h3>Interpretive assessment <span class="badge sandbox" title="Opt-in LLM-assisted assessment; never alters comparison.json or verdict.json">Opt-in · LLM-assisted</span></h3>
-      <p class="hint">Choose an assessment for readers, authors or reviewers. Each uses the same evidence. The recorded results and verdict stay unchanged.</p>
+      <p class="hint">Choose how to explain the current Computational, Descriptive and Recreation findings to readers, authors or reviewers. This leaves the checks unchanged.</p>
       ${this.interpretationError ? `<p class="warn-inline small">${esc(this.interpretationError)}</p>` : ""}
-      ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} It is hidden from <code>report.html</code> until you regenerate or remove it.</p>` : ""}
+      ${view?.stale ? `<p class="warn-inline small">${esc(view.stale_reason ?? "The stored interpretation is out of date.")} Regenerate or remove it.</p>` : ""}
       ${it && !view?.stale ? `<div class="original-note">
-        <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
+        <span class="badge ${it.overall_assessment === "conclusions_supported" ? "ok-badge" : it.overall_assessment === "methods_only" ? "" : "warn-badge"}">${esc(OVERALL_LABEL[it.overall_assessment] ?? it.overall_assessment)}</span>
         <p>${esc(it.executive_summary)}</p>
+        ${this.assessmentOnly || !this.report ? interpretationFindings(it) : ""}
         <p class="small muted">${esc(counts)} · Profile <code>${esc(it.provenance.profile)}</code> · ${esc(modelLabel(it.provenance.model, it.provenance.model_used))} · ${vettingHtml(it.provenance.vetting)} · ${esc(when(it.provenance.generated_at))}</p>
       </div>` : ""}
       <div class="actions">
@@ -381,7 +405,7 @@ export class ReportStep implements Step {
         ${it ? `<button id="rp-interp-prompt" title="The prompt saved with this assessment, including any custom instructions">View prompt used</button>` : ""}
         ${it || this.interpretationError ? `<button id="rp-interp-show">Show JSON</button><button id="rp-interp-rm" ${busy || removing ? "disabled" : ""}>Remove</button>` : ""}
       </div>
-      ${!this.report ? `<p class="hint">Create the deterministic report first.</p>` : ""}
+      ${!available ? `<p id="rp-interp-gate" role="status" class="hint" hidden>Complete the Descriptive check or create a report first.</p>` : ""}
     </section>`;
   }
 
@@ -580,7 +604,7 @@ export class ReportStep implements Step {
     this.llmPassDialog({
       kind: "interpretation",
       title: "Opt-in interpretive assessment",
-      description: "Use <b>Show prompt</b> to see what goes to the model. Each audience uses the same evidence, including paper excerpts and, for recreations, the generated script and run log. The request excludes the authors’ output files and run logs. Generating replaces any previous assessment in the local report. The shareable ZIP omits it.",
+      description: "This uses paper excerpts, current Descriptive findings and recorded results, including those in the linked package for this paper. A local Recreation report also supplies the generated script and log. The authors’ source files, outputs and logs stay out. Use <b>Show prompt</b> to inspect the request. Generating replaces the interpretation in this package only. The shareable ZIP omits it.",
       placeholder: "e.g. Focus on Model 3 centring or Study 2 exclusions",
       submitLabel: "Generate",
       promptTitle: "Prompt for interpretive assessment",
@@ -644,7 +668,7 @@ export class ReportStep implements Step {
   private async removeDescriptive() {
     const ok = await confirmDialog(
       "Remove descriptive reproducibility check",
-      "<p>Deletes <code>descriptive.json</code> and removes the descriptive reproducibility section from <code>report.html</code>. Deterministic results and any interpretive assessment stay unchanged.</p>",
+      "<p>Deletes <code>descriptive.json</code> and removes the descriptive reproducibility section from <code>report.html</code>. Interpretations based on this check become out of date. The recorded results stay unchanged.</p>",
       "Remove",
       true,
     );

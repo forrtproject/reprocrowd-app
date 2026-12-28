@@ -180,7 +180,7 @@ def _edited(pkg: Package, m) -> str | None:
     return None
 
 
-def _result(pkg: Package) -> tuple[TrackResult, Comparison | None, PackageVerdict | None]:
+def recorded_result(pkg: Package) -> tuple[TrackResult, Comparison | None, PackageVerdict | None]:
     """What a package records now, plus the verified comparison/verdict when current. Never raises for stale/incomplete."""
     m = pkg.load()
     track = m.reprocrowd.track
@@ -223,7 +223,7 @@ def _result(pkg: Package) -> tuple[TrackResult, Comparison | None, PackageVerdic
 
 def result(pkg: Package) -> TrackResult:
     """What a package records now. Read-only; never raises for a stale or incomplete package."""
-    return _result(pkg)[0]
+    return recorded_result(pkg)[0]
 
 
 def _sibling(pkg: Package) -> Package | None:
@@ -1051,7 +1051,7 @@ def summary(root: Path) -> PaperSummary:
                 scripts = sum(r.reprocrowd.used and recreation.author_code(r) for r in m.by_kind("input"))
             else:
                 data_files = sum(r.reprocrowd.role == "data" and recreation.selected(pkg, r) for r in m.by_kind("input"))
-            record, cur_cmp, cur_v = _result(pkg)
+            record, cur_cmp, cur_v = recorded_result(pkg)
             try:
                 if (not version or version.access == "writable") and extraction_stage.is_fresh(curation.Curation(pkg, "targets")):
                     fresh_tracks.append(track)

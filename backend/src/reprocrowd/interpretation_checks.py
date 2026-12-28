@@ -1,0 +1,157 @@
+"""Current Descriptive findings and linked results for a local interpretation.
+
+Read only the sibling listed in paper.json. Never copy its script, output files,
+log, paper, interpretation or model calls into the other package.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
+from . import descriptive, versions
+from .errors import ApiError, conflict
+from .grounding import sanitize_paths
+from .locks import package_lock
+from .package import Package, sha256_file
+from .schemas.descriptive import Descriptive
+
+
+@contextmanager
+def linked_package(pkg: Package) -> Iterator[Package | None]:
+    """Readers can already hold the local package lock. Never wait for a second lock."""
+    from .papers import sibling_package
+
+    other = sibling_package(pkg)
+    if other is None:
+        yield None
+        return
+    lock = package_lock(other.root)
+    if not lock.acquire(blocking=False):
+        raise conflict("report_stale", "The linked check is being updated. Try again when it finishes.")
+    try:
+        yield other
+    finally:
+        lock.release()
+
+
+def current_descriptive(pkg: Package) -> Descriptive | None:
+    """A missing, modified or out-of-date check supplies no evidence, even if its badge is still visible."""
+    m = pkg.load()
+    resource = m.get(descriptive.RESOURCE)
+    if m.reprocrowd.track != "original_code" or resource is None:
+        return None
+    path = pkg.path(descriptive.FILE)
+    try:
+        if versions.regular_stat(pkg.root, path) is None or resource.hash != f"sha256:{sha256_file(path)}":
+            return None
+        saved = descriptive.load(pkg)
+        if saved and not descriptive.staleness(pkg, saved)[0]:
+            return saved
+    except (ApiError, OSError, ValueError):
+        pass
+    return None
+
+
+def _descriptive_rows(d: Descriptive) -> Iterator[tuple[str, str]]:
+    """Only the grounded findings and coverage. Exclude raw code quotes and unverified dimension prose."""
+    c = d.coverage
+    yield "coverage", (f"coverage={'complete' if c.complete else 'partial'}, paper_complete={c.paper_complete}, "
+                       f"scripts inspected={len(c.scripts)}, scripts omitted={len(c.omitted)}, findings dropped={len(c.dropped)}")
+    for shared in d.shared_differences:
+        yield f"S{shared.id}", (f"{shared.dimension} differs for {', '.join(shared.affected_analyses)}. "
+                               f"Paper: {shared.paper_says} | Code: {shared.code_does}")
+    for row in sorted(d.reported_analyses, key=lambda r: r.status == "consistent"):
+        parts = [f"{row.title} | {row.status}"]
+        if row.evidence_unverified:
+            parts.append("Primary citation incomplete. Use only the evidenced dimensions.")
+        if row.shared_difference_ids:
+            parts.append("Shared differences: " + ", ".join(f"S{i}" for i in row.shared_difference_ids))
+        for dim in row.dimensions:
+            if dim.status == "unverified":
+                parts.append(f"{dim.dimension} unverified")
+            else:
+                parts.append(f"{dim.dimension} {dim.status}. Paper: {dim.paper_says} | Code: {dim.code_does}")
+                if dim.note:
+                    parts.append(dim.note)
+        yield row.id, " | ".join(parts)
+    for item in d.code_only:
+        yield item.id, f"Additional code ({item.kind}): {item.title}. {item.description}"
+    for i, correction in enumerate(d.data_corrections, 1):
+        yield f"Q{i}", f"Possible data correction: {correction.description}"
+
+
+def _entries(pkg: Package, rows: Iterator[tuple[str, str]], budget: int) -> str:
+    """Keep whole, uniquely anchored entries. An embedded newline must never create a citable locator."""
+    lines = []
+    omitted = 0
+    for key, text in rows:
+        line = f"[{key}] {' '.join(sanitize_paths(pkg, text).split())}"
+        if len(line) + 1 > budget:
+            omitted += 1
+            continue
+        lines.append(line)
+        budget -= len(line) + 1
+    if omitted:
+        lines.append(f"({omitted} entries omitted for length. Coverage of the supplied findings is partial.)")
+    return "\n".join(lines)
+
+
+@dataclass
+class AdditionalChecks:
+    parts: dict[str, str] = field(default_factory=dict)
+    sources: list[str] = field(default_factory=list)
+    statuses: dict[str, str] = field(default_factory=dict)
+
+    def text(self) -> str:
+        headings = {
+            "descriptive": "Descriptive check of the authors' scripts against the paper (advisory, no execution)",
+            "linked_check": "Execution results from the linked package for this paper",
+        }
+        return "".join(f"\n\n### {headings[k]} (source={k})\n{v}" for k, v in self.parts.items())
+
+    def add_descriptive(self, pkg: Package, *, linked: bool) -> None:
+        if d := current_descriptive(pkg):
+            self.sources.append((f"{pkg.id}/" if linked else "") + descriptive.FILE)
+            self.parts["descriptive"] = _entries(pkg, _descriptive_rows(d), 24_000)
+
+    def add_linked(self, other: Package) -> None:
+        from . import papers, verdict
+        from .interpretation import _deterministic_status_map, _format_target_rows
+        from .run import frozen_targets
+
+        record, cmp, v = papers.recorded_result(other)
+        if not record.current or (cmp is None and v is None):
+            return
+        kind = "computational" if v else "recreation"
+        files = ["results_schema.json"]
+        if v:
+            files.append(verdict.FILE)
+        if cmp:
+            files.append("comparison.json")
+        self.sources.extend(f"{other.id}/{path}" for path in files)
+        statuses = _deterministic_status_map(cmp, v)
+        rows, fields = _format_target_rows(frozen_targets(other), cmp, v)
+        starts = [(tid, start) for tid, owner, start, _ in fields if owner == "target" and rows.startswith("- **", start)]
+
+        def entries() -> Iterator[tuple[str, str]]:
+            outcome = verdict.headline(v) if v else str(cmp.summary)
+            yield "overview", f"{kind} ({other.id}): {outcome}"
+            for index, (tid, start) in enumerate(starts):
+                end = starts[index + 1][1] if index + 1 < len(starts) else len(rows)
+                yield f"{kind}/{tid}", rows[start:end].removeprefix(f"- **{tid}** ")
+
+        sent = _entries(other, entries(), 32_000)
+        self.parts["linked_check"] = sent
+        locators = {line.split("]", 1)[0][1:] for line in sent.splitlines() if line.startswith("[")}
+        self.statuses = {f"{kind}/{tid}": status for tid, status in statuses.items() if f"{kind}/{tid}" in locators}
+
+
+def collect(pkg: Package) -> AdditionalChecks:
+    checks = AdditionalChecks()
+    checks.add_descriptive(pkg, linked=False)
+    with linked_package(pkg) as other:
+        if other is not None:
+            checks.add_descriptive(other, linked=True)
+            checks.add_linked(other)
+    return checks

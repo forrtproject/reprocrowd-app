@@ -889,7 +889,7 @@ class PackageHandle:
     @_changes
     def interpret(self, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None,
                   profile: str | None = None, model: str | None = None) -> Interpretation:
-        """Ask a model for an advisory assessment. Choose an audience (default readers) or supply a custom prompt."""
+        """Interpret the current local and linked checks, including Descriptive alone. Choose an audience or a custom prompt."""
         return interpretation.generate(self._pkg, audience=audience, instructions=instructions, prompt=prompt, profile=profile, model=model)[0]
 
     @_changes

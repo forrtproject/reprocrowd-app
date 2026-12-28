@@ -131,6 +131,12 @@ See the [workflow contract](../docs/contracts.md#automated-workflow).
 
 Start with the checks you have materials for. If only the article and scripts are available, you can
 request the descriptive model assessment on its own. Add the data later to run an independent recreation.
+
+Use `rc interpret preview` or `rc interpret run` with the package ID of either report
+or the package containing a current Descriptive check. Each audience receives the
+current results from both linked packages. A Descriptive check can be interpreted
+before any code runs. In that case, `rc interpret show` presents the methods findings
+and the app creates no execution report.
 Choose checks explicitly with repeated `--check` options or save the selection with `paper select`.
 
 ```sh

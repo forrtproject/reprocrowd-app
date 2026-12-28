@@ -129,7 +129,7 @@ SCHEMAS: dict[str, Schema] = {
     "attestations": Schema(AttestationsFile, "attestations.json"),
     "verdict": Schema(PackageVerdict, "verdict.json (written with the report; also GET …/verdict)"),
     "interpretation": Schema(Interpretation, "interpretation.json (opt-in LLM-assisted interpretive assessment)"),
-    "interpretation-llm-output": Schema(InterpretationLlmOutput, "output of the interpretive-reporting prompt", "prompt", "1"),
+    "interpretation-llm-output": Schema(InterpretationLlmOutput, "output of the interpretive-reporting prompt", "prompt", "2"),
     "descriptive": Schema(Descriptive, "descriptive.json (opt-in Descriptive reproducibility check for Computational packages)"),
     "descriptive-llm-output": Schema(DescriptiveLlmOutput, "output of the descriptive-reproducibility prompt", "prompt", "3"),
     "descriptive-inventory-llm-output": Schema(DescriptiveInventoryLlmOutput, "output of Phase 1 (paper-only inventory) of the descriptive-reproducibility check", "prompt", "1"),

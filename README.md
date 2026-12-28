@@ -176,8 +176,12 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
     implications for the main claims, **Authors** learn whether anything needs
     clarification or correction, and **Reviewers** see how much weight the
     check carries for their assessment of the paper.
-    **Show prompt** previews the request. Generating again replaces the assessment in
-    the local report. It leaves the results and verdict unchanged.
+    The interpretation brings together the current Computational, Descriptive and Recreation
+    findings for the same paper. You can also interpret a Descriptive check on its own,
+    without running the code. **Methods only** explains how the scripts compare with
+    the paper while leaving numerical reproduction open.
+    **Show prompt** previews the request. Generating again replaces the interpretation
+    in this package and leaves the checks unchanged.
     Open **Descriptive** directly from the paper or from the computational report to compare the
     reported methods with the authors' scripts in `inputs/`. When the paper has a structured extraction,
     parse supplements too so they enter the check. The local report shows the optional

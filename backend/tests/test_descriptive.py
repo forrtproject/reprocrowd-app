@@ -323,13 +323,19 @@ def test_full_track_a_run_coexistence_with_interpretation_and_isolation(pkg_a, t
     assert _sha(root / "verdict.json") == ver_sha
     assert _sha(root / "interpretation.json") == int_sha
 
-    # Both sections appear in report.html!
+    # An interpretation from before the methods check must not imply it covers both.
     html = (root / "report.html").read_text()
-    assert report.shown_interpretation(html) is not None
+    assert report.shown_interpretation(html) is None
+    assert client.get(p + "/interpretation").json()["stale"]
     assert report.shown_descriptive(html) is not None
 
     # Regenerating and deleting interpretation.json MUST preserve the descriptive section in report.html!
+    for audience in ("readers", "reviewers", "authors"):
+        prompt = client.post(p + "/interpretation:preview", json={"audience": audience}).json()["prompt"]
+        assert f"## For {audience} " in prompt and "[D01]" in prompt and "verdict=unverifiable_blocked" in prompt
     assert client.put(p + "/interpretation", json={}).status_code == 200
+    assert report.shown_interpretation((root / "report.html").read_text()) is not None
+    assert not client.get(p + "/interpretation").json()["stale"]
     assert report.shown_descriptive((root / "report.html").read_text()) == r_desc.json()["descriptive"]["provenance"]["llm_call_id"]
     assert client.delete(p + "/interpretation").status_code == 204
     assert report.shown_interpretation((root / "report.html").read_text()) is None

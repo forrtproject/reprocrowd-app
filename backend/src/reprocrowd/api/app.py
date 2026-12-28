@@ -1710,7 +1710,7 @@ def get_report(pkg: Pkg):
 
 @api.get("/packages/{pkg}/interpretation", tags=["report"], response_model=M.InterpretationView,
          summary="Get the stored opt-in interpretive assessment",
-         description="Returns `interpretation.json` together with whether it still matches the current report/run.",
+         description="Returns `interpretation.json` together with whether it still matches the available checks of this paper.",
          responses=errors("not_found", "interpretation_invalid"))
 def get_interpretation(pkg: Pkg):
     saved = interpretation.get(pkg)
@@ -1732,7 +1732,7 @@ def get_interpretation_prompt(pkg: Pkg):
 
 @api.post("/packages/{pkg}/interpretation:preview", tags=["report"], response_model=M.PromptPreview,
           summary="Show the prompt of the opt-in interpretive reporting pass",
-          description="Builds the grounded interpretive prompt (paper passages, comparison/verdict, logs, notes) without calling an LLM or writing files.",
+          description="Builds the grounded interpretive prompt (paper, local and linked results, current Descriptive findings) without calling an LLM or writing files.",
           responses=errors("report_missing", "report_stale", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed"))
 def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(default_factory=M.InterpretationRequest)):
     text, _, name, prof, argv, structured = interpretation.preview(
@@ -1746,8 +1746,8 @@ def preview_interpretation(pkg: Pkg, body: M.InterpretationRequest = Body(defaul
 
 @api.put("/packages/{pkg}/interpretation", tags=["report"], response_model=M.InterpretationView,
          summary="Generate or replace the opt-in LLM-assisted interpretive assessment",
-         description="Reads the paper, deterministic comparison/verdict, execution evidence, logs, and notes; runs an LLM call to produce a "
-                     "citation-grounded assessment (`interpretation.json`) and refreshes `report.html`. Never alters `comparison.json` or `verdict.json`. "
+         description="Interprets current Computational, Descriptive and Recreation evidence together. A current Descriptive check also works alone. "
+                     "Saves `interpretation.json` locally and updates the report if present. Leaves all checks unchanged. "
                      "201 the first time, 200 when replacing.",
          responses={201: {"model": M.InterpretationView, "description": "created"},
                     **errors("verbatim_overlap", "paper_scan_failed", "report_missing", "report_stale", "interpretation_changed", "job_running", "unknown_profile", "model_missing", "model_not_passed", "effort_missing", "effort_not_passed", "llm_call_failed", "llm_timeout", "llm_output_invalid")})

@@ -148,7 +148,7 @@ def test_track_b_interpretation_lifecycle_isolation_and_archive(client, pkg, tmp
     view = r.json()
     assert view["stale"] is False and view["stale_reason"] is None
     it = view["interpretation"]
-    assert it["policy"] == it["basis"]["policy"] == "reprocrowd-interpretation/2"
+    assert it["policy"] == it["basis"]["policy"] == "reprocrowd-interpretation/3"
     from reprocrowd import interpretation as assessment
     from reprocrowd.package import Package
     for legacy in ({}, {"policy": "reprocrowd-interpretation/1"}):
@@ -269,9 +269,12 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
     verdict_sha = _sha(pkg_a.path("verdict.json"))
     cmp_sha = _sha(pkg_a.path("comparison.json"))
 
-    pv = confined.post(url + "/interpretation:preview", json={})
-    assert pv.status_code == 200, pv.text
-    assert "Computational verdict status:" in pv.json()["prompt"]
+    for audience in ("readers", "authors", "reviewers"):
+        pv = confined.post(url + "/interpretation:preview", json={"audience": audience})
+        assert pv.status_code == 200, pv.text
+        text = pv.json()["prompt"]
+        assert f"## For {audience} " in text and "Computational verdict status:" in text
+        assert "source=descriptive" not in text and "source=linked_check" not in text
 
     r = confined.put(url + "/interpretation", json={})
     assert r.status_code == 201, r.text
@@ -680,3 +683,45 @@ def test_comparison_digest_leaves_out_the_file_version():
     assert cmp.schema_version == "1.0"
     before_the_field = {k: v for k, v in cmp.model_dump(mode="json").items() if k not in ("basis", "schema_version")}  # what was hashed then
     assert _comparison_digest(cmp) == canonical_sha256(before_the_field)
+
+
+def test_descriptive_only_interpretation_without_targets_or_report(client, tmp_path, monkeypatch):
+    from test_descriptive import _add_fake_profiles as profiles, _create_track_a_fixture_pkg, _custom_profile, _spec_with_license
+
+    profiles(monkeypatch)
+    _, root, p = _create_track_a_fixture_pkg(client, tmp_path)
+    _spec_with_license(client, p)
+    problem(client.post(p + "/interpretation:preview", json={}), 409, "report_missing")
+    desc = client.put(p + "/descriptive", json={"profile": "desc-ok"})
+    assert desc.status_code == 201, desc.text
+    before = _sha(root / "descriptive.json")
+    finding = desc.json()["descriptive"]["reported_analyses"][0]
+    ev = {"source": "descriptive", "locator": finding["id"], "quote": finding["title"]}
+    payload = {"overall_assessment": "methods_only", "executive_summary": "Only the methods were examined.",
+               "scope_and_limitations": [{"topic": "Analysis", "impact": "undetermined", "summary": "Numerical result untested.",
+                                          "evidence": [ev]}]}
+    _custom_profile(monkeypatch, "methods", payload)
+    for audience in ("readers", "authors", "reviewers"):
+        request = {"audience": audience, "profile": "methods"}
+        preview = client.post(p + "/interpretation:preview", json=request)
+        assert preview.status_code == 200, preview.text
+        text = preview.json()["prompt"]
+        assert f"## For {audience} " in text and "For evidence.source choose only from descriptive, paper." in text
+        assert f'[{finding["id"]}] {finding["title"]}' in text
+        assert "hospitalised ~ vaccinated + age_c + sex + ethnicity" not in text
+        generated = client.put(p + "/interpretation", json=request)
+        assert generated.is_success, generated.text
+        saved = client.get(p + "/interpretation").json()
+        assert not saved["stale"] and saved["interpretation"]["overall_assessment"] == "methods_only"
+        assert saved["interpretation"]["scope_and_limitations"][0]["evidence"][0]["verbatim"]
+        assert client.get(p + "/interpretation/prompt").json()["prompt"] == text
+    assert _sha(root / "descriptive.json") == before
+    assert not any((root / f).exists() for f in ("report.html", "comparison.json", "verdict.json", "results_schema.json"))
+    _custom_profile(monkeypatch, "overclaim", payload | {"overall_assessment": "conclusions_supported"})
+    problem(client.put(p + "/interpretation", json={"profile": "overclaim"}), 422, "llm_output_invalid")
+    ev["locator"] = "D999"
+    _custom_profile(monkeypatch, "ghost", payload)
+    problem(client.put(p + "/interpretation", json={"profile": "ghost"}), 422, "llm_output_invalid")
+    assert client.delete(p + "/descriptive").status_code == 204
+    assert client.get(p + "/interpretation").json()["stale"]
+    assert client.delete(p + "/interpretation").status_code == 204

@@ -737,10 +737,10 @@ class InterpretationRequest(LlmPassRequest):
 
 
 class InterpretationView(BaseModel):
-    """The stored opt-in interpretive assessment plus whether it still matches the current report."""
+    """The stored opt-in interpretive assessment plus whether it still matches the available checks."""
 
     interpretation: Interpretation
-    stale: bool = Field(default=False, description="true if targets, results, run, verdict, or comparison settings changed since this interpretation")
+    stale: bool = Field(default=False, description="true if the local or linked evidence changed since this interpretation")
     stale_reason: str | None = None
 
 
