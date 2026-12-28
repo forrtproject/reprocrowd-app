@@ -15,7 +15,7 @@ import { mountShell } from "./shell";
 import { startUpdateBanner, syncSandboxRibbon } from "./shell-chrome";
 import type { SidebarStage } from "./sidebar";
 import type { ViewKind } from "./repro/wizard";
-import type { Check, ExtractionStatus, Paper, ProvenanceMode } from "./types";
+import type { Check, ExtractionStatus, Go, Paper, ProvenanceMode } from "./types";
 import { confirmDialog, esc, plural, showError } from "./util";
 
 const checks: { key: Check; title: string; question: string; needs: string }[] = [
@@ -522,15 +522,17 @@ export async function start(folder: string) {
     on("#ext-open", () => toggle("extraction"));
     on("#ext-run", async () => {
       if (extRunning || !ext) return;
+      let go: Go | null;
       try {
-        if (await confirmExtractionChange(await host.sharedExtraction(ext.package_id), RUN_AGAIN) === false || extRunning) return;
+        go = await confirmExtractionChange(await host.sharedExtraction(ext.package_id), RUN_AGAIN);
       } catch (e) {
         return showError("Checking which checks use the extraction", e);
       }
+      if (!go || extRunning) return;
       extRunning = true;
       await refresh("Running paper extraction…").catch(() => {});
       try {
-        const res = await host.runPaperExtraction(folder);
+        const res = await host.runPaperExtraction(folder, {}, go);
         extRunning = false;
         await refresh(res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${plural(res.result.targets.length, "target")}).`);
       } catch (e) {

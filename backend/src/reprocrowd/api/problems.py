@@ -138,6 +138,7 @@ CATALOG: dict[str, tuple[int, str]] = {
     "archive_missing": (409, "Create the archive first"),
     "targets_not_frozen": (409, "Freeze at least one target into results_schema.json before exporting an extraction package"),
     "extraction_shared": (409, "All checks of a paper share its extraction; change the targets there"),
+    "extraction_in_use": (409, "Checks use this extraction, and changing it puts them out of date; pass breaking=true to change it anyway"),
     "extraction_outdated": (409, "The paper's extraction changed since this check used it; bring the check up to date"),
     "targets_exist": (409, "Package already has targets; pass overwrite=true to replace them"),
     "extraction_archive_invalid": (422, "The extraction archive failed validation"),

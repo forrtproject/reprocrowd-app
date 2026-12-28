@@ -14,7 +14,7 @@ import { confirmExtractionChange } from "../shared-extraction";
 import { keepPlace, type Outline, type OutlineItem } from "../outline";
 import type { SidebarStage } from "../sidebar";
 import type { UiState } from "../state";
-import type { AutomationState, Document, Job, PackageProvenance, PackageSummary, SharedExtraction } from "../types";
+import type { AutomationState, Document, Go, Job, PackageProvenance, PackageSummary, SharedExtraction } from "../types";
 import { esc, isBackendFailure, showError } from "../util";
 import { AutomationPanel } from "./automation";
 import { CodegenStep } from "./codegen";
@@ -382,32 +382,34 @@ export class Wizard {
    * Confirmation gate for any interactive edit, manual run, or manual revision that voids Full AI provenance, or that
    * changes the paper's extraction while checks use it.
    * Always fetches fresh provenance so a recent baseline restore or external change never bypasses the warning.
+   * Returns what to send along with the change as its query, or null if it was cancelled.
    */
-  async confirmPureAiEdit(actionLabel: string): Promise<boolean> {
+  async confirmPureAiEdit(actionLabel: string): Promise<Go | null> {
     try {
       this.setProvenance(await this.app.pkg.get<PackageProvenance>("/provenance"));
     } catch (e) {
       showError("Checking workflow provenance", e);
-      return false;
+      return null;
     }
     if (this.extractionOnly && actionLabel !== PURE_AI_VOIDING_LABEL.inputsEdit) {
-      const agreed = await this.confirmExtractionChange(actionLabel, this.provenance?.mode === "pure_ai");
-      if (agreed !== null) return agreed;
+      const go = await this.confirmExtractionChange(actionLabel, this.provenance?.mode === "pure_ai");
+      if (!go || go.breaking) return go;
     }
-    return confirmVoidPureAi({
+    const agreed = await confirmVoidPureAi({
       provenanceMode: this.provenance?.mode,
       actionLabel,
       canRestore: this.provenance?.can_restore_baseline,
     });
+    return agreed ? {} : null;
   }
 
-  /** Ask before changing the paper's extraction while checks use it. null: none does. */
-  async confirmExtractionChange(action: string, badge = false): Promise<boolean | null> {
+  /** Ask before changing the paper's extraction while checks use it. Returns the change's query, or null if it was cancelled. */
+  async confirmExtractionChange(action: string, badge = false): Promise<Go | null> {
     try {
       return await confirmExtractionChange(await this.app.pkg.sharedExtraction(), action, badge);
     } catch (e) {
       showError("Checking which checks use the extraction", e);
-      return false;
+      return null;
     }
   }
 

@@ -99,6 +99,8 @@ def _check_response(response: httpx.Response) -> None:
         extra = {k: v for k, v in p.items() if k not in {"type", "title", "status", "detail", "instance", "code", "request_id"}}
         if extra:
             typer.echo(json.dumps(extra, indent=2, ensure_ascii=False), err=True)
+        if p.get("code") == "extraction_in_use":
+            typer.echo("To change it anyway, repeat the command with --breaking.", err=True)
     except ValueError:
         typer.echo(f"error {response.status_code}: {response.text}", err=True)
         p = {"status": response.status_code, "detail": response.text}
@@ -425,9 +427,19 @@ def input_rm(pkg: str, name: Optional[str] = typer.Argument(None),
 
 # ---------- targets and actions ----------
 
+_BREAKING_HELP = "change the paper's extraction although checks use it, which puts them out of date (rc extraction shared PKG lists them)"
+_BREAKING = typer.Option(False, "--breaking", help=_BREAKING_HELP)
+
+
+def _meant(breaking: bool) -> dict[str, bool] | None:
+    """The query of a request that may put checks out of date."""
+    return {"breaking": True} if breaking else None
+
+
 
 def curation_commands(kind: str) -> typer.Typer:
     noun = kind[:-1]
+    breaking_ = typer.Option(False, "--breaking", help=_BREAKING_HELP, hidden=kind != "targets")
     t = typer.Typer(help=f"{kind.capitalize()}: manual, LLM-extracted, editable without losing the LLM version.", no_args_is_help=True)
 
     @t.command("list", help=f"Effective {kind} (manual + enabled LLM entries with edits), or the raw stored file.")
@@ -444,14 +456,16 @@ def curation_commands(kind: str) -> typer.Typer:
 
     if kind == "targets":
         @t.command("edit-bundle", help="Edit a finding's description, kind, measure or method.")
-        def edit_bundle(pkg: str, bundle_id: str, set_: list[str] = typer.Option(..., "--set", help="field=value (JSON-parsed), repeatable")):
-            out(call("PATCH", f"/packages/{pkg}/target-bundles/{bundle_id}", key_values(set_)))
+        def edit_bundle(pkg: str, bundle_id: str, set_: list[str] = typer.Option(..., "--set", help="field=value (JSON-parsed), repeatable"),
+                        breaking: bool = breaking_):
+            out(call("PATCH", f"/packages/{pkg}/target-bundles/{bundle_id}", key_values(set_), params=_meant(breaking)))
 
     @t.command("add", help=f"Add a {noun} by hand: --json body and/or --field/--ref options.")
     def add(pkg: str, json_file: Optional[Path] = typer.Option(None, "--json", help="full body as JSON ('-' = stdin)"),
             field: list[str] = typer.Option([], "--field", "-f", help="key=value (value parsed as JSON if possible)"),
             ref: list[str] = typer.Option([], "--ref", help="EXTRACTION:ID, repeatable"),
-            unreferenced: bool = typer.Option(False, help="no refs; requires --note"), note: Optional[str] = None):
+            unreferenced: bool = typer.Option(False, help="no refs; requires --note"), note: Optional[str] = None,
+            breaking: bool = breaking_):
         body = json.loads(read_text(json_file)) if json_file else {}
         body |= key_values(field)
         if ref:
@@ -460,21 +474,23 @@ def curation_commands(kind: str) -> typer.Typer:
             body["unreferenced"] = True
         if note is not None:
             body["note"] = note
-        out(call("POST", f"/packages/{pkg}/{kind}", body))
+        out(call("POST", f"/packages/{pkg}/{kind}", body, params=_meant(breaking)))
 
     @t.command("generate", help=f"Extract {kind} with an LLM (the default recipe unless --recipe; its prompt unless --prompt-file).")
     def generate(pkg: str, extraction: str, section: list[str] = typer.Option([], help="section id, repeatable"),
                  item: list[str] = typer.Option([], help="sentence/figure/table id, repeatable"), instructions: str = "",
                  prompt_file: Optional[Path] = typer.Option(None, help="custom prompt template ('-' = stdin)"), profile: Optional[str] = None,
-                 recipe: Optional[str] = typer.Option(None, help=f"a registered recipe, e.g. {'targets/inland-slate-thistle' if kind == 'targets' else 'actions/mossy-lantern'}")):
+                 recipe: Optional[str] = typer.Option(None, help=f"a registered recipe, e.g. {'targets/inland-slate-thistle' if kind == 'targets' else 'actions/mossy-lantern'}"),
+                 breaking: bool = breaking_):
         body = {"extraction": extraction, "scope": {"sections": section, "items": item}, "instructions": instructions,
                 "prompt": read_text(prompt_file), "profile": profile} | ({"recipe": recipe} if recipe is not None else {})
-        out(call("POST", f"/packages/{pkg}/{kind}/runs", body, timeout=LLM_TIMEOUT))
+        out(call("POST", f"/packages/{pkg}/{kind}/runs", body, params=_meant(breaking), timeout=LLM_TIMEOUT))
 
     @t.command("edit", help="Change fields (LLM entries keep their original; restore undoes) or disable/enable.")
     def edit(pkg: str, item_id: str, set_: list[str] = typer.Option([], "--set", help="field=value (JSON-parsed), repeatable"),
              disabled: Optional[bool] = typer.Option(None, "--disable/--enable", help="LLM entries only"),
-             reason: Optional[str] = typer.Option(None, help="with --disable: why it is left out (shown in the report)")):
+             reason: Optional[str] = typer.Option(None, help="with --disable: why it is left out (shown in the report)"),
+             breaking: bool = breaking_):
         body = key_values(set_)
         if reason is not None and disabled is False:
             raise typer.BadParameter("--reason goes with --disable")
@@ -482,26 +498,27 @@ def curation_commands(kind: str) -> typer.Typer:
             body["disabled"] = disabled
         if reason is not None:
             body["disabled_reason"] = reason
-        out(call("PATCH", f"/packages/{pkg}/{kind}/{item_id}", body))
+        out(call("PATCH", f"/packages/{pkg}/{kind}/{item_id}", body, params=_meant(breaking)))
 
     @t.command("restore")
-    def restore(pkg: str, item_id: str):
+    def restore(pkg: str, item_id: str, breaking: bool = breaking_):
         """Drop your edits of an LLM entry and re-enable it."""
-        out(call("DELETE", f"/packages/{pkg}/{kind}/{item_id}/edit"))
+        out(call("DELETE", f"/packages/{pkg}/{kind}/{item_id}/edit", params=_meant(breaking)))
 
     @t.command("rm")
-    def rm(pkg: str, item_id: str):
+    def rm(pkg: str, item_id: str, breaking: bool = breaking_):
         """Delete a manual item (LLM entries are disabled instead)."""
-        out(call("DELETE", f"/packages/{pkg}/{kind}/{item_id}"))
+        out(call("DELETE", f"/packages/{pkg}/{kind}/{item_id}", params=_meant(breaking)))
 
     @t.command("runs")
     def runs(pkg: str, run: Optional[str] = typer.Argument(None), disabled: Optional[bool] = typer.Option(None, "--disable/--enable"),
-             reason: Optional[str] = typer.Option(None, help="with --disable: why the run is left out (shown in the report)")):
+             reason: Optional[str] = typer.Option(None, help="with --disable: why the run is left out (shown in the report)"),
+             breaking: bool = breaking_):
         """List LLM runs, show one, or enable/disable a whole run."""
         if reason is not None and not (run and disabled):
             raise typer.BadParameter("--reason needs a RUN and --disable")
         if run and disabled is not None:
-            out(call("PATCH", f"/packages/{pkg}/{kind}/runs/{run}", {"disabled": disabled, "disabled_reason": reason}))
+            out(call("PATCH", f"/packages/{pkg}/{kind}/runs/{run}", {"disabled": disabled, "disabled_reason": reason}, params=_meant(breaking)))
         else:
             out(call("GET", f"/packages/{pkg}/{kind}/runs" + (f"/{run}" if run else "")))
 
@@ -517,8 +534,8 @@ app.add_typer(sr, name="same-results")
 _OTHERS = typer.Option([], "--from", help="only separate the keys from this number, repeatable")
 
 
-def _decide(pkg: str, action: str, keys: list[str], others: list[str]) -> None:
-    out(call("POST", f"/packages/{pkg}/same-results/decisions", {"action": action, "members": keys, "others": others}))
+def _decide(pkg: str, action: str, keys: list[str], others: list[str], breaking: bool) -> None:
+    out(call("POST", f"/packages/{pkg}/same-results/decisions", {"action": action, "members": keys, "others": others}, params=_meant(breaking)))
 
 
 @sr.command("show")
@@ -529,27 +546,28 @@ def same_results_show(pkg: str):
 
 @sr.command("find")
 def same_results_find(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile"),
-                      model: Optional[str] = typer.Option(None, help="override the profile's model")):
+                      model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                      breaking: bool = _BREAKING):
     """Ask a model, with every value hidden from it. Keeps what you linked or separated."""
-    out(call("POST", f"/packages/{pkg}/same-results", {"llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+    out(call("POST", f"/packages/{pkg}/same-results", {"llm_profile": profile, "llm_model": model}, params=_meant(breaking), timeout=LLM_TIMEOUT))
 
 
 @sr.command("link")
-def same_results_link(pkg: str, keys: list[str]):
+def same_results_link(pkg: str, keys: list[str], breaking: bool = _BREAKING):
     """These numbers all report the same result."""
-    _decide(pkg, "same", keys, [])
+    _decide(pkg, "same", keys, [], breaking)
 
 
 @sr.command("separate")
-def same_results_separate(pkg: str, keys: list[str], others: list[str] = _OTHERS):
+def same_results_separate(pkg: str, keys: list[str], others: list[str] = _OTHERS, breaking: bool = _BREAKING):
     """These numbers report different results."""
-    _decide(pkg, "different", keys, others)
+    _decide(pkg, "different", keys, others, breaking)
 
 
 @sr.command("undo")
-def same_results_undo(pkg: str, keys: list[str], others: list[str] = _OTHERS):
+def same_results_undo(pkg: str, keys: list[str], others: list[str] = _OTHERS, breaking: bool = _BREAKING):
     """Forget what you decided between these numbers; the last search counts again."""
-    _decide(pkg, "undo", keys, others)
+    _decide(pkg, "undo", keys, others, breaking)
 
 
 mc = typer.Typer(help="The paper's main claims, quoted, and the estimates that directly support each. Name sentences as EXTRACTION#ID "
@@ -579,34 +597,36 @@ def main_claims_show(pkg: str):
 
 @mc.command("find")
 def main_claims_find(pkg: str, profile: Optional[str] = typer.Option(None, help="LLM profile"),
-                     model: Optional[str] = typer.Option(None, help="override the profile's model")):
+                     model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                     breaking: bool = _BREAKING):
     """Ask a model. Keeps what you added, corrected or removed."""
-    out(call("POST", f"/packages/{pkg}/main-claims", {"llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+    out(call("POST", f"/packages/{pkg}/main-claims", {"llm_profile": profile, "llm_model": model}, params=_meant(breaking), timeout=LLM_TIMEOUT))
 
 
 @mc.command("add")
-def main_claims_add(pkg: str, quotes: list[str], direct: list[str] = _DIRECT, context: list[str] = _CONTEXT, not_extracted: list[str] = _NOT_EXTRACTED):
+def main_claims_add(pkg: str, quotes: list[str], direct: list[str] = _DIRECT, context: list[str] = _CONTEXT, not_extracted: list[str] = _NOT_EXTRACTED,
+                    breaking: bool = _BREAKING):
     """Add a claim that these sentences state."""
-    out(call("POST", f"/packages/{pkg}/main-claims/items", _claim(quotes, direct, context, not_extracted)))
+    out(call("POST", f"/packages/{pkg}/main-claims/items", _claim(quotes, direct, context, not_extracted), params=_meant(breaking)))
 
 
 @mc.command("correct")
 def main_claims_correct(pkg: str, claim: str, quotes: list[str], direct: list[str] = _DIRECT, context: list[str] = _CONTEXT,
-                        not_extracted: list[str] = _NOT_EXTRACTED):
+                        not_extracted: list[str] = _NOT_EXTRACTED, breaking: bool = _BREAKING):
     """Replace a claim's sentences and links."""
-    out(call("PUT", f"/packages/{pkg}/main-claims/items/{claim}", _claim(quotes, direct, context, not_extracted)))
+    out(call("PUT", f"/packages/{pkg}/main-claims/items/{claim}", _claim(quotes, direct, context, not_extracted), params=_meant(breaking)))
 
 
 @mc.command("remove")
-def main_claims_remove(pkg: str, claim: str):
+def main_claims_remove(pkg: str, claim: str, breaking: bool = _BREAKING):
     """This isn't a main claim."""
-    out(call("POST", f"/packages/{pkg}/main-claims/items/{claim}/remove"))
+    out(call("POST", f"/packages/{pkg}/main-claims/items/{claim}/remove", params=_meant(breaking)))
 
 
 @mc.command("restore")
-def main_claims_restore(pkg: str, claim: str):
+def main_claims_restore(pkg: str, claim: str, breaking: bool = _BREAKING):
     """Undo a correction or a removal."""
-    out(call("POST", f"/packages/{pkg}/main-claims/items/{claim}/restore"))
+    out(call("POST", f"/packages/{pkg}/main-claims/items/{claim}/restore", params=_meant(breaking)))
 
 
 sts = typer.Typer(help="How well the paper specifies each analysis step. A setting is a decision that can change a number: unambiguous (the paper "
@@ -1278,11 +1298,12 @@ def _consent_asked(state: dict) -> bool:
         return typer.confirm("Run it now?", default=False, err=True)
 
 
-def _auto_drive(pkg: str, body: dict, state: dict | None = None, *, stop: threading.Event | None = None) -> dict | None:
+def _auto_drive(pkg: str, body: dict, state: dict | None = None, *, stop: threading.Event | None = None,
+                breaking: bool = False) -> dict | None:
     """Submit a pass (or follow the running ``state``) until it stops, asking for consent in a terminal; the final state
     (None if its record was discarded meanwhile)."""
     body = {k: v for k, v in body.items() if v is not None}
-    state = state or call("POST", f"/packages/{pkg}/automation", body)
+    state = state or call("POST", f"/packages/{pkg}/automation", body, params=_meant(breaking))
     while _consent_asked(state := _auto_wait(pkg, state, stop=stop)):
         if stop is not None and stop.is_set():
             raise KeyboardInterrupt
@@ -1290,11 +1311,11 @@ def _auto_drive(pkg: str, body: dict, state: dict | None = None, *, stop: thread
     return state
 
 
-def _auto_submit(pkg: str, body: dict, follow_: bool) -> None:
+def _auto_submit(pkg: str, body: dict, follow_: bool, breaking: bool) -> None:
     if not follow_:
-        out(call("POST", f"/packages/{pkg}/automation", {k: v for k, v in body.items() if v is not None}))
+        out(call("POST", f"/packages/{pkg}/automation", {k: v for k, v in body.items() if v is not None}, params=_meant(breaking)))
         return
-    _auto_report(_auto_drive(pkg, body))
+    _auto_report(_auto_drive(pkg, body, breaking=breaking))
 
 
 def _auto_body(action: str, mode: Optional[str], allow_execution: bool, extraction, template, targets_recipe, actions_recipe,
@@ -1339,6 +1360,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
                      find_main_claims: Optional[bool] = typer.Option(None, "--find-main-claims/--no-find-main-claims", help=_MAIN_CLAIMS_HELP),
                      compare_figures: Optional[bool] = typer.Option(None, "--compare-figures/--no-compare-figures", help=_FIGURES_HELP),
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
+                     breaking: bool = _BREAKING,
                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Start Full AI on a package that has its paper (parsed) and inputs."""
     if mode not in ("full", "review-targets", "extraction"):
@@ -1346,7 +1368,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
     body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, actions_recipe,
                       llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                       select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures)
-    _auto_submit(pkg, body, follow_)
+    _auto_submit(pkg, body, follow_, breaking)
 
 
 @auto.command("resume")
@@ -1361,12 +1383,13 @@ def automation_resume(pkg: str, allow_execution: bool = typer.Option(False, "--a
                       find_main_claims: Optional[bool] = typer.Option(None, "--find-main-claims/--no-find-main-claims", help=_MAIN_CLAIMS_HELP),
                       compare_figures: Optional[bool] = typer.Option(None, "--compare-figures/--no-compare-figures", help=_FIGURES_HELP),
                       agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
+                      breaking: bool = _BREAKING,
                       follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
     """Continue a paused, interrupted, failed or cancelled workflow, with the package as it is now (e.g. the reviewed targets)."""
     body = _auto_body("resume", None, allow_execution, extraction, template, targets_recipe, actions_recipe,
                       llm_profile, llm_model, agent_profile, agent_model, max_revisions,
                       select_passages, link_same_results, find_step_settings, find_main_claims, compare_figures)
-    _auto_submit(pkg, body, follow_)
+    _auto_submit(pkg, body, follow_, breaking)
 
 
 @auto.command("status")
@@ -1502,11 +1525,12 @@ def paper_extract(path: str, extraction: Optional[str] = typer.Option(None, help
                    link_same_results: bool = typer.Option(True, help="link the numbers that report the same result"),
                    find_main_claims: bool = typer.Option(True, help="find the paper's main claims"),
                    profile: Optional[str] = typer.Option(None, help="LLM profile"),
-                   model: Optional[str] = typer.Option(None, help="override the profile's model")):
+                   model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                   breaking: bool = _BREAKING):
     """Extract what is missing. Run it again to go on after a stop: finished parts are kept."""
     out(call("POST", "/papers/extraction", {
         "extraction": extraction, "targets_recipe": targets_recipe, "select_passages": select_passages, "link_same_results": link_same_results,
-        "find_main_claims": find_main_claims, "llm_profile": profile, "llm_model": model}, params={"path": abspath(path)}, timeout=LLM_TIMEOUT))
+        "find_main_claims": find_main_claims, "llm_profile": profile, "llm_model": model}, params={"path": abspath(path)} | (_meant(breaking) or {}), timeout=LLM_TIMEOUT))
 
 
 paper_extraction_cli = typer.Typer(help="Inspect, cancel or snapshot the paper's extraction.", no_args_is_help=True)
@@ -1601,6 +1625,8 @@ def _paper_track(pid: str, current: dict | None, body: dict, *, stop: threading.
             return {"package": pid, "status": "error", "problem": {"code": "automation_paused", "detail": detail}}
         if state and state["status"] == "running":
             state = _auto_drive(pid, body | {"action": "resume", "mode": None}, state, stop=stop)
+        elif body.get("mode") == "extraction" and call("GET", f"/packages/{pid}/extraction/shared")["used_by"]:
+            return {"package": pid, "status": "current"}  # running it again could put the checks that use it out of date
         elif state and state["status"] in ("paused", "failed", "cancelled", "interrupted"):
             state = _auto_drive(pid, body | {"action": "resume", "mode": None}, stop=stop)
         elif current and current["current"]:
@@ -1646,7 +1672,7 @@ def _paper_run(path: str, body: dict, tracks: tuple[str, ...] | None, descriptiv
     if explicit or (source and source["latest_snapshot"] is None and set(tracks).intersection(paper["fresh_tracks"])):
         extraction = (_paper_track(source["package_id"], None, body | {"mode": "extraction", "allow_execution": False})
                       if source else {"status": "missing"})
-        if extraction["status"] != "completed":
+        if extraction["status"] not in ("completed", "current"):
             return out_ | {"extraction": extraction}
         if explicit:
             out_["extraction"] = extraction
@@ -1720,7 +1746,7 @@ def _paper_exit(result: dict) -> int:
 def paper_run(paths: list[str] = typer.Argument(..., help="one or more reproduction folders"),
               allow_execution: bool = typer.Option(False, "--allow-execution", help=_EXEC_HELP),
               descriptive: bool = typer.Option(False, "--descriptive", help="also run the opt-in descriptive check (an LLM call) on Track A"),
-              check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + " or extraction (save a snapshot). Naming descriptive opts in to its model call."),
+              check: Optional[list[str]] = typer.Option(None, "--check", help=CHECK_HELP + " or extraction (save a snapshot; one that checks use stays as it is). Naming descriptive opts in to its model call."),
               only: Optional[str] = typer.Option(None, help="original_code or recreation: run one track"),
               mode: str = typer.Option("full", help="for a new pass: full (to the local report) or review-targets (stop after the targets)"),
               extraction: Optional[str] = None, template: Optional[str] = typer.Option(None, help=_TEMPLATE_HELP), llm_profile: Optional[str] = None, llm_model: Optional[str] = None,
@@ -2426,10 +2452,11 @@ def snapshot_show(pkg: str, number: int):
 
 @snapshot_cli.command("apply")
 def snapshot_apply(pkg: str, source_package: str, number: int,
-                   overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets and hand edits.")):
+                   overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets and hand edits."),
+                   breaking: bool = _BREAKING):
     """Apply snapshot NUMBER from SOURCE_PACKAGE to PKG. Not for a check of a paper: see `rc extraction use`."""
     out(call("POST", f"/packages/{pkg}/extraction/snapshots:apply",
-             {"source_package": source_package, "number": number, "overwrite": overwrite}))
+             {"source_package": source_package, "number": number, "overwrite": overwrite}, params=_meant(breaking)))
 
 
 @extraction_cli.command("run")
@@ -2439,11 +2466,12 @@ def extraction_run(pkg: str, extraction: Optional[str] = typer.Option(None, help
                    link_same_results: bool = typer.Option(True, help="link the numbers that report the same result"),
                    find_main_claims: bool = typer.Option(True, help="find the paper's main claims"),
                    profile: Optional[str] = typer.Option(None, help="LLM profile"),
-                   model: Optional[str] = typer.Option(None, help="override the profile's model")):
+                   model: Optional[str] = typer.Option(None, help="override the profile's model"),
+                   breaking: bool = _BREAKING):
     """Extract what is missing. Run it again to go on after a stop: finished parts are kept."""
     out(call("POST", f"/packages/{pkg}/extraction", {
         "extraction": extraction, "targets_recipe": targets_recipe, "select_passages": select_passages, "link_same_results": link_same_results,
-        "find_main_claims": find_main_claims, "llm_profile": profile, "llm_model": model}, timeout=LLM_TIMEOUT))
+        "find_main_claims": find_main_claims, "llm_profile": profile, "llm_model": model}, params=_meant(breaking), timeout=LLM_TIMEOUT))
 
 
 @extraction_cli.command("show")
@@ -2521,6 +2549,7 @@ def extraction_import(
     url: Optional[str] = typer.Option(None, "--url", help="Upstream extraction package URL"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets in the package"),
     note: str = typer.Option("", "--note", help="Optional import note"),
+    breaking: bool = _BREAKING,
 ):
     """Import a standalone Extraction ZIP into a downstream package."""
     given = zip_path.expanduser()
@@ -2532,7 +2561,7 @@ def extraction_import(
         body["source_doi"] = doi
     if url:
         body["source_url"] = url
-    out(call("POST", f"/packages/{pkg}/extraction:import", body, timeout=None))
+    out(call("POST", f"/packages/{pkg}/extraction:import", body, params=_meant(breaking), timeout=None))
 
 
 @extraction_cli.command("zenodo-preview")

@@ -279,14 +279,15 @@ export class AutomationPanel implements Step {
   }
 
   private async submit(action: AutomationRequest["action"]) {
-    if (this.w.extractionOnly && await this.w.confirmExtractionChange(RUN_AGAIN) === false) return;
+    const go = this.w.extractionOnly ? await this.w.confirmExtractionChange(RUN_AGAIN) : {};
+    if (!go) return;
     const atRun = action === "resume" && this.state?.problem?.code === "execution_consent_required";
     const needsAsk = !this.w.extractionOnly && (action === "start" ? this.mode === "full" : this.state?.mode !== "extraction");
     const allow = needsAsk ? await this.consent(atRun, action) : false;
     if (allow === null) return;
     this.pending = action;
     await this.act(action === "start" ? "Starting Full AI" : "Resuming Full AI", async () => {
-      this.state = await this.w.pkg.post<AutomationState>("/automation", this.request(action, allow));
+      this.state = await this.w.pkg.post<AutomationState>("/automation", this.request(action, allow), go);
     });
   }
 

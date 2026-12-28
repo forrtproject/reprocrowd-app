@@ -2,7 +2,7 @@
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
 import type {
-  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, ExtractionArchiveInfo, ExtractionRun, ExtractionSnapshotRef, FigureAttestation,
+  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, Go, ExtractionArchiveInfo, ExtractionRun, ExtractionSnapshotRef, FigureAttestation,
   GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, Check, NewPaper, Paper, PaperExtraction, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
   BaselineDiff, HistoryEvent, HistoryList, PackageProvenance, SharedExtraction, ZenodoDeposit,
 } from "./types";
@@ -193,10 +193,10 @@ export function forPackage(id: string) {
   const pkg = {
     id,
     get: <T>(sub: string, query?: Query) => data(on<Reply<T>>("pkg", "GET", sub, undefined, query)),
-    post: <T>(sub: string, body: unknown = {}) => data(on<Reply<T>>("pkg", "POST", sub, body)),
-    put: <T>(sub: string, body: unknown = {}) => on<Reply<T>>("pkg", "PUT", sub, body),
-    patch: <T>(sub: string, body: unknown) => data(on<Reply<T>>("pkg", "PATCH", sub, body)),
-    del: (sub: string) => on<Reply<null>>("pkg", "DELETE", sub),
+    post: <T>(sub: string, body: unknown = {}, query?: Query) => data(on<Reply<T>>("pkg", "POST", sub, body, query)),
+    put: <T>(sub: string, body: unknown = {}, query?: Query) => on<Reply<T>>("pkg", "PUT", sub, body, query),
+    patch: <T>(sub: string, body: unknown, query?: Query) => data(on<Reply<T>>("pkg", "PATCH", sub, body, query)),
+    del: (sub: string, query?: Query) => on<Reply<null>>("pkg", "DELETE", sub, undefined, query),
     bytes: (sub: string) => on<ArrayBuffer>("pkgBytes", sub),
     /** The bytes with the media type the backend serves them as (null if it sent none). */
     file: (sub: string) => on<{ data: ArrayBuffer; type: string | null }>("pkgFile", sub),
@@ -296,7 +296,7 @@ export const host = {
     window.addEventListener("focus", () => changed(reliable ? [] : null));
   },
   paperExtraction: (folder: string) => call<PaperExtraction>("paperExtraction", folder),
-  runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}) => call<ExtractionRun>("runPaperExtraction", folder, opts),
+  runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}, go: Go = {}) => call<ExtractionRun>("runPaperExtraction", folder, opts, go),
   cancelPaperExtraction: (folder: string) => call<{ cancelled: boolean }>("cancelPaperExtraction", folder),
   /** The checks that use a paper's extraction, also while it isn't open. */
   sharedExtraction: (id: string) => call<SharedExtraction>("sharedExtraction", id),

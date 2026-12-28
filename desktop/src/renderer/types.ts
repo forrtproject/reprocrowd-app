@@ -1082,6 +1082,9 @@ export interface ExtractionSnapshotRef {
   document_hashes: Record<string, string>;
   has_person_edits: boolean;
 }
+/** What goes along with a change that was allowed, as its query. `breaking`: it puts the checks that use the extraction out of date,
+ * and the person agreed to that. */
+export type Go = { breaking?: true };
 /** How a check stands to the extraction that all checks of its paper share. */
 export interface SharedExtraction {
   /** The extraction's package; null when this package keeps its own targets. */

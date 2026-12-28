@@ -274,6 +274,20 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await shot("extraction-in-use");
   await win.click(".dlg-invalidates button[value=cancel]");
   assert.equal(await win.locator("dialog [name=description]").count(), 0);
+  // The backend refuses it without a yes, and takes it with one.
+  await assert.rejects(prepareIn(extraction)("POST", "/targets", { type: "number", unreferenced: true, note: "n", description: "d", expected: "1" }), /checks use this extraction[\s\S]*Nothing was changed/);
+  await win.click("#targets-add");
+  await win.click(".dlg-invalidates button[value=ok]");
+  await win.fill("dialog [name=description]", "Added in the app");
+  await win.fill("dialog [name=expected]", "1");
+  await win.fill("dialog [name=note]", "by hand");
+  await win.check("dialog [name=unreferenced]");
+  await win.click("dialog button[value=ok]");
+  await win.waitForSelector("#recreation-stage-1-body #rp-use-extraction");
+  const extra = JSON.parse(fs.readFileSync(targetsFile, "utf8")).manual.find((t) => t.description === "Added in the app");
+  await prepareIn(extraction)("DELETE", `/targets/${extra.id}`); // both are out of date already, so it needs no yes
+  await win.waitForSelector("#recreation-stage-1-body #rp-use-extraction", { state: "detached" });
+  await status("recreation", "in progress");
   await win.click("#ext-open");
   await win.click("#rp-reveal-cmp");
   await win.waitForSelector("#rp-reveal-cmp", { state: "detached" });

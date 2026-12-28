@@ -142,7 +142,7 @@ def test_full_extraction_stage_lifecycle_offline(client, tmp_path, monkeypatch, 
     link = {"action": "same", "members": [snap2.targets[0].id, snap2.targets[1].id]}
     refused = client.post(f"/v1/packages/{track_a.id}/same-results/decisions", json=link)
     assert refused.status_code == 409 and refused.json()["code"] == "extraction_shared"
-    assert client.post(f"/v1/packages/{ext_pkg.id}/same-results/decisions", json=link).status_code == 200
+    assert client.post(f"/v1/packages/{ext_pkg.id}/same-results/decisions", params={"breaking": True}, json=link).status_code == 200
 
     finished = ws.run_paper(root, allow_execution=True)
     assert all(s["status"] == "completed" for s in finished.values()), finished

@@ -1532,11 +1532,15 @@ console.log('Activity log, problem reports and banner texts passed.');
   await pkg.sharedExtraction();
   await pkg.useExtraction();
   await pkg.exportExtractionArchive(false);
+  await pkg.patch('/targets/T001', { disabled: true }, { breaking: true });
+  await pkg.del('/targets/T001/edit', { breaking: true });
   delete window.reprocrowd.call;
   assert.deepEqual(calls, [
     ['package', 'ext', 'pkg', 'GET', '/extraction/shared', undefined, undefined],
-    ['package', 'ext', 'pkg', 'POST', '/extraction:use', {}],
+    ['package', 'ext', 'pkg', 'POST', '/extraction:use', {}, undefined],
     ['package', 'ext', 'pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
+    ['package', 'ext', 'pkg', 'PATCH', '/targets/T001', { disabled: true }, { breaking: true }],
+    ['package', 'ext', 'pkg', 'DELETE', '/targets/T001/edit', undefined, { breaking: true }],
   ]);
   console.log('Extraction stage desktop contracts passed.');
 }
@@ -1767,7 +1771,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.doesNotMatch(pkgSrc, /rp-foot|rp-back|rp-next/, 'Legacy Back/Next footer bar must be removed');
 
   const wizSrc = readFileSync('src/renderer/repro/wizard.ts', 'utf8');
-  assert.match(wizSrc, /async confirmPureAiEdit\(actionLabel: string\): Promise<boolean>/);
+  assert.match(wizSrc, /async confirmPureAiEdit\(actionLabel: string\): Promise<Go \| null>/);
   assert.match(wizSrc, /confirmVoidPureAi\(/);
   assert.match(wizSrc, /\$\{this\.app\.prefix\}stage-\$\{k\}/);
   assert.doesNotMatch(wizSrc, /rp-foot|rp-back|rp-next/);
@@ -1805,7 +1809,11 @@ console.log('Activity log, problem reports and banner texts passed.');
   // The warning comes before the change starts. In the paper's extraction it says which checks the change invalidates.
   const curSrc = readFileSync('src/renderer/repro/curation.ts', 'utf8');
   assert.doesNotMatch(curSrc, /busy\("edit",[\s\S]{0,160}confirmPureAiEdit/, 'Guard must run before busy() so cancel is not reported as done');
-  assert.match(readFileSync('src/renderer/repro/wizard.ts', 'utf8'), /confirmPureAiEdit[\s\S]*?this\.extractionOnly[\s\S]*?confirmExtractionChange[\s\S]*?return confirmVoidPureAi/);
+  assert.match(readFileSync('src/renderer/repro/wizard.ts', 'utf8'), /confirmPureAiEdit[\s\S]*?this\.extractionOnly[\s\S]*?confirmExtractionChange[\s\S]*?await confirmVoidPureAi/);
+  // The backend refuses such a change unless it says `breaking`, so each one sends what the person answered. A step's settings aren't in the extraction.
+  const changes = curSrc.split('\n').filter((l) => /w\.pkg\.(post|put|patch|del)\b/.test(l) && !/step-settings|:preview|patch\(path,|\/review`/.test(l));
+  assert.equal(changes.length, 18);
+  for (const l of changes) assert.match(l, /, go\)/, l.trim());
 
   // Advisory/report actions that keep Pure AI provenance must not trigger the void-badge warning.
   const reportSrc = readFileSync('src/renderer/repro/report.ts', 'utf8');

@@ -4,7 +4,7 @@ from threading import Event, Thread
 
 import pytest
 
-from reprocrowd import Workspace, extraction_archive, extraction_stage, papers, report, shared_extraction
+from reprocrowd import Workspace, cli, extraction_archive, extraction_stage, papers, report, shared_extraction
 from reprocrowd.curation import Curation
 from reprocrowd.errors import ApiError
 from reprocrowd.package import Registry
@@ -77,7 +77,7 @@ def test_a_check_takes_the_extraction_when_it_builds_on_it(client, study):  # no
 
     # a change makes both out of date; nothing more is built on the old targets
     before = Registry().get(B).path("targets.json").read_bytes()
-    assert client.patch(url(EXT) + "/targets/T001", json={"disabled": True}).status_code == 200
+    assert client.patch(url(EXT) + "/targets/T001", params={"breaking": True}, json={"disabled": True}).status_code == 200
     assert shared(client, EXT)["used_by"] == [] and shared(client, A)["use"] == shared(client, B)["use"] == "outdated"
     for r in (client.post(url(B) + "/actions", json=action), client.put(url(B) + "/script", json={"template": "snakemake"}),
               client.post(url(B) + "/jobs", json={"type": "run"}), client.post(url(A) + "/targets:freeze")):
@@ -87,11 +87,71 @@ def test_a_check_takes_the_extraction_when_it_builds_on_it(client, study):  # no
     assert client.patch(url(EXT) + "/targets/T001", json={"disabled": False}).status_code == 200
     assert shared(client, A)["use"] == shared(client, B)["use"] == "current"
     # changed for good
-    assert client.patch(url(EXT) + "/targets/T001", json={"disabled": True}).status_code == 200
+    assert client.patch(url(EXT) + "/targets/T001", params={"breaking": True}, json={"disabled": True}).status_code == 200
     assert client.post(url(B) + "/extraction:use").json()["snapshot_number"] == 2
     assert client.post(url(B) + "/extraction:use").json() is None
     assert [t.id for t in ws.package(B).targets()] == ["T002", "T003"] and len(ws.package(B).actions()) == 1
     assert shared(client, EXT)["used_by"] == ["recreation"] and shared(client, A)["use"] == "outdated"
+
+
+def test_a_change_to_an_extraction_in_use_has_to_be_meant(client, study, rc, capsys):  # noqa: F811
+    ws, root = study
+    ws.extract_paper(root)
+    ext = ws.package(EXT)
+    assert client.patch(url(EXT) + "/targets/T003", json={"disabled": True}).status_code == 200  # no check uses it yet
+    assert client.post(url(B) + "/targets:freeze").status_code == 200
+    cited = {"extraction": "ex-scenario-jats", "id": "sec3.p1.s1"}
+    before, made = ws.paper_extraction(root).sha256, calls(url(EXT))
+    for method, path, body in (
+        ("POST", "/targets", target("1")), ("PATCH", "/targets/T001", {"disabled": True}), ("DELETE", "/targets/T001", None),
+        ("DELETE", "/targets/T003/edit", None), ("POST", "/targets/runs", {"extraction": "ex-scenario-jats"}),
+        ("PATCH", "/targets/runs/run1", {"disabled": True}), ("DELETE", "/targets/runs/run1", None),
+        ("POST", "/targets:import", {"items": [target("1") | {"external_id": "x"}]}), ("PATCH", "/target-bundles/B001", {"kind": "x"}),
+        ("POST", "/same-results", {}), ("POST", "/same-results/decisions", {"action": "same", "members": ["T001", "T002"]}),
+        ("POST", "/main-claims", {}), ("POST", "/main-claims/items", {"quotes": [cited]}), ("PUT", "/main-claims/items/C1", {"quotes": [cited]}),
+        ("POST", "/main-claims/items/C1/remove", None), ("POST", "/main-claims/items/C1/restore", None), ("POST", "/extraction", {}),
+        ("POST", "/automation", {"action": "start", "mode": "extraction"}), ("POST", "/extraction:import", {"zip_path": "x.zip"}),
+        ("POST", "/extraction/snapshots:apply", {"source_package": EXT, "number": 1, "overwrite": True}),
+    ):
+        r = client.request(method, url(EXT) + path, json=body)
+        assert r.status_code == 409 and r.json()["code"] == "extraction_in_use", (method, path, r.text)
+        assert r.json()["used_by"] == ["recreation"] and "Recreation check uses" in r.json()["detail"]
+    r = client.post("/v1/papers/extraction", params={"path": str(root)}, json={})
+    assert r.status_code == 409 and r.json()["code"] == "extraction_in_use"
+    for change in (lambda: ext.add_target(**target("1")), lambda: ext.edit_target("T001", disabled=True), lambda: ext.extract(),
+                   lambda: ext.find_main_claims(), lambda: ext.automate(mode="extraction"), lambda: ws.extract_paper(root)):
+        with pytest.raises(ApiError) as e:
+            change()
+        assert e.value.code == "extraction_in_use"
+    assert ws.paper_extraction(root).sha256 == before and calls(url(EXT)) == made and shared(client, B)["use"] == "current"
+    # what changes nothing in it stays free, and so does the check's own work
+    assert client.post(url(EXT) + "/extraction/snapshots").status_code == 200
+    assert client.post(url(EXT) + "/targets/runs:preview", json={"extraction": "ex-scenario-jats"}).status_code == 200
+    assert client.post(url(B) + "/targets:freeze").status_code == 200
+
+    refused = rc("target", "edit", EXT, "T001", "--disable")
+    assert refused.exit_code == 1 and "extraction_in_use" in refused.output
+    with pytest.raises(cli.ProblemExit):
+        cli._check_response(r)
+    assert "--breaking" in capsys.readouterr().err
+    assert shared(client, B)["use"] == "current"
+    assert rc("target", "edit", EXT, "T001", "--disable", "--breaking").exit_code == 0
+    assert shared(client, B)["use"] == "outdated"
+    assert rc("target", "edit", EXT, "T001", "--enable").exit_code == 0  # nothing left to put out of date; this undoes it
+    assert shared(client, B)["use"] == "current"
+    ext.edit_target("T001", breaking=True, disabled=True)
+    assert shared(client, B)["use"] == "outdated"
+
+
+def test_running_a_paper_keeps_an_extraction_that_checks_use(client, study, rc):  # noqa: F811
+    ws, root = study
+    ws.extract_paper(root)
+    assert client.post(url(B) + "/targets:freeze").status_code == 200
+    made = calls(url(EXT))
+    [result] = json.loads(rc("paper", "run", str(root), "--check", "extraction").stdout)
+    assert result["extraction"]["status"] == "current"
+    assert ws.run_paper(root, checks=["extraction"])["extraction"]["status"] == "current"
+    assert calls(url(EXT)) == made and shared(client, B)["use"] == "current"
 
 
 def test_changing_the_extraction_puts_a_finished_check_out_of_date(client, tmp_path, study, sandboxed, rc):  # noqa: F811
@@ -103,7 +163,7 @@ def test_changing_the_extraction_puts_a_finished_check_out_of_date(client, tmp_p
     assert paper.packages["original_code"].current and paper.checks["computational"].status == "completed"
     result = pkg.path("verdict.json").read_bytes()
     [t] = ws.package(EXT).targets()
-    assert client.patch(url(EXT) + f"/targets/{t.id}", json={"description": "Mean reaction time"}).status_code == 200
+    assert client.patch(url(EXT) + f"/targets/{t.id}", params={"breaking": True}, json={"description": "Mean reaction time"}).status_code == 200
     paper = ws.paper(root)
     assert not paper.packages["original_code"].current and paper.checks["computational"].status == "stale"
     assert "extraction changed" in paper.checks["computational"].detail

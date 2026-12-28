@@ -597,8 +597,8 @@ export function makeApi(wc: WebContents) {
     detectDoi: async (filePath: string) => post<{ doi: string | null; source: "pdf_metadata" | "text" | null }>("/v1/fulltexts:detect-doi", { path: filePath }, 15_000),
     paper: (folder: string) => get<Paper>("/v1/papers", { path: folder }, LONG),
     paperExtraction: (folder: string) => get<any>("/v1/papers/extraction", { path: folder }, LONG),
-    runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}) =>
-      request("POST", "/v1/papers/extraction", { query: { path: folder }, json: opts, timeout: LONG }).then((r) => r.data),
+    runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}, go: { breaking?: true } = {}) =>
+      request("POST", "/v1/papers/extraction", { query: { path: folder, ...go }, json: opts, timeout: LONG }).then((r) => r.data),
     cancelPaperExtraction: (folder: string) =>
       request("POST", "/v1/papers/extraction:cancel", { query: { path: folder }, json: {}, timeout: 30_000 }).then((r) => r.data),
     sharedExtraction: (id: string) => get<any>(`/v1/packages/${enc(id)}/extraction/shared`, undefined, LONG),

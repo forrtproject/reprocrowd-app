@@ -82,7 +82,7 @@ def test_shared_snapshot_and_reports(client, study, monkeypatch, tmp_path, sandb
     assert client.put(url + "/original-code", json=setup).status_code == 201
     shared = "/v1/packages/study-extraction"
     link = {"action": "same", "members": ["T001", "T002"]}
-    assert client.post(shared + "/same-results/decisions", json=link).status_code == 200
+    assert client.post(shared + "/same-results/decisions", params={"breaking": True}, json=link).status_code == 200
     finished = ws.run_paper(root, allow_execution=True)
     assert all(s["status"] == "completed" for s in finished.values()), finished
     snap = source.snapshot(2)  # taken when the checks went on with the changed extraction
@@ -95,7 +95,7 @@ def test_shared_snapshot_and_reports(client, study, monkeypatch, tmp_path, sandb
     assert "Inconsistent reporting" in a.path("report.html").read_text()
     assert "actions" in calls("/v1/packages/study-recreation")
     report.write_archive(a)
-    assert client.post(shared + "/same-results/decisions", json=link | {"action": "undo"}).status_code == 200
+    assert client.post(shared + "/same-results/decisions", params={"breaking": True}, json=link | {"action": "undo"}).status_code == 200
     with pytest.raises(ApiError) as e:
         report.write_archive(a)
     assert e.value.code == "extraction_outdated"

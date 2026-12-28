@@ -602,8 +602,9 @@ export class CurationStep implements Step {
   /** A button in the list of same results. */
   private async sameAction(b: HTMLButtonElement) {
     const decide = async (label: string, body: object) => {
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
-      return this.w.busy("same-decision", label, () => this.w.pkg.post("/same-results/decisions", body));
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
+      return this.w.busy("same-decision", label, () => this.w.pkg.post("/same-results/decisions", body, go));
     };
     if (b.dataset.sr === "find") {
       const st = this.state;
@@ -612,9 +613,10 @@ export class CurationStep implements Step {
       const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
       if (!await confirmDialog("Find same results", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the sentences and tables that the targets come from, with the targets' values hidden.</p>
         <p class="hint">Replaces what the last search found. What you linked or separated stays.</p>`, "Search")) return;
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
       this.sameOpen = true;
-      return void this.w.busy("same-results", "Finding same results", () => this.w.pkg.post("/same-results", { llm_profile: profile.name, llm_model: model }));
+      return void this.w.busy("same-results", "Finding same results", () => this.w.pkg.post("/same-results", { llm_profile: profile.name, llm_model: model }, go));
     }
     if (b.dataset.sr === "link") {
       const members = await askKeys();
@@ -637,28 +639,32 @@ export class CurationStep implements Step {
       const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
       if (!await confirmDialog("Find main claims", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the paper's text and tables and the targets.</p>
         <p class="hint">Replaces what the last search found. What you added, corrected or removed stays.</p>`, "Search")) return;
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
       this.claimsOpen = true;
-      return void this.w.busy("main-claims", "Finding main claims", () => this.w.pkg.post("/main-claims", { llm_profile: profile.name, llm_model: model }));
+      return void this.w.busy("main-claims", "Finding main claims", () => this.w.pkg.post("/main-claims", { llm_profile: profile.name, llm_model: model }, go));
     }
     if (act === "add") return this.claimDialog();
     const claim = this.claims?.claims.find((c) => c.id === id);
     if (act === "edit" && claim) return this.claimDialog(claim);
     if (act === "restore") {
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
-      return void this.w.busy("main-claim", "Restoring the claim", () => this.w.pkg.post(`${path}/restore`));
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
+      return void this.w.busy("main-claim", "Restoring the claim", () => this.w.pkg.post(`${path}/restore`, {}, go));
     }
     if (act === "remove" && claim) {
       const own = claim.by_person && !claim.corrected;
       if (own && !await confirmDialog("Delete claim", "<p>Delete this claim, which you added by hand?</p>", "Delete", true)) return;
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
-      return void this.w.busy("main-claim", "Removing the claim", () => this.w.pkg.post(`${path}/remove`));
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
+      return void this.w.busy("main-claim", "Removing the claim", () => this.w.pkg.post(`${path}/remove`, {}, go));
     }
   }
 
   /** Correct a claim or add one. Sentences marked in the text are offered as its quotes. */
   private async claimDialog(c?: MainClaim) {
-    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+    const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+    if (!go) return;
     const main = this.w.app.jats() ?? "";
     const marked = [...this.marked];
     const keys = (of: "direct" | "context") => (c?.[of] ?? []).filter((e) => !e.through).map((e) => e.key).join(", ");
@@ -697,7 +703,7 @@ export class CurationStep implements Step {
       if (problem || ok.getAttribute("aria-busy") === "true") return;
       ok.setAttribute("aria-busy", "true");
       try {
-        await (c ? this.w.pkg.put(`/main-claims/items/${encodeURIComponent(c.id)}`, body) : this.w.pkg.post("/main-claims/items", body));
+        await (c ? this.w.pkg.put(`/main-claims/items/${encodeURIComponent(c.id)}`, body, go) : this.w.pkg.post("/main-claims/items", body, go));
       } catch (err) {
         if (!(err instanceof ApiError) || !["not_found", "request_invalid"].includes(err.code ?? "")) return showError("Saving the claim", err);
         note.textContent = err.message;
@@ -826,27 +832,30 @@ export class CurationStep implements Step {
     const P = `/${this.kind}`;
     if (act === "toggle") {
       const use = (el as HTMLInputElement).checked;
-      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return this.w.draw();
+      const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+      if (!go) return this.w.draw();
       const body = await this.togglePatch(use, id);
       if (!body) return this.w.draw(); // cancelled: show it as used again
-      return void this.w.busy("edit", `${use ? "Using" : "Leaving out"} ${id}`, () => this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, body));
+      return void this.w.busy("edit", `${use ? "Using" : "Leaving out"} ${id}`, () => this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, body, go));
     }
     if (act === "edit") return this.editDialog(r);
     if (act === "claims") return this.showClaims(id);
     if (act === "settings") return this.showSettings(id);
     if (act === "restore") {
-      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
-      return void this.w.busy("edit", `Restoring ${id}`, () => this.w.pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
+      const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+      if (!go) return;
+      return void this.w.busy("edit", `Restoring ${id}`, () => this.w.pkg.del(`${P}/${encodeURIComponent(id)}/edit`, go));
     }
     if (act === "remove") return this.remove(id);
   }
 
   private async remove(id: string) {
     if (!(await confirmDialog(`Delete ${NOUN[this.kind]}`, `Delete <b>${esc(id)}</b>?`, "Delete", true))) return;
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return;
     await this.w.busy("edit", `Deleting ${id}`, async () => {
       try {
-        await this.w.pkg.del(`/${this.kind}/${encodeURIComponent(id)}`);
+        await this.w.pkg.del(`/${this.kind}/${encodeURIComponent(id)}`, go);
       } catch (e) {
         if (e instanceof ApiError && e.code === "in_use") throw new ApiError(`${id} is still used (e.g. a step produces this target); change that first.`, e.problem);
         throw e;
@@ -857,10 +866,11 @@ export class CurationStep implements Step {
   private async deleteRun(run: LlmRun<Item>, runId: string) {
     const n = run.entries.length;
     if (!(await confirmDialog(`Delete LLM ${runId}`, `<p>Delete this LLM run and its <b>${n}</b> ${NOUN[this.kind]}${n === 1 ? "" : "s"}? This can't be undone.</p>`, "Delete", true))) return;
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return;
     await this.w.busy("edit", `Deleting ${runId}`, async () => {
       try {
-        await this.w.pkg.del(`/${this.kind}/runs/${encodeURIComponent(runId)}`);
+        await this.w.pkg.del(`/${this.kind}/runs/${encodeURIComponent(runId)}`, go);
       } catch (e) {
         if (e instanceof ApiError && e.code === "in_use") throw new ApiError(`This run's items are still used by a step; remove those references first.`, e.problem);
         throw e;
@@ -870,7 +880,8 @@ export class CurationStep implements Step {
 
   /** All fields of one item, saved as they change (the same editors as the table). */
   private async editDialog(r: Row) {
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return;
     const id = r.value.id;
     const grid = (v: Item) => {
       const head = this.head();
@@ -890,7 +901,7 @@ export class CurationStep implements Step {
     };
     const save = async (patch: Record<string, unknown>, before: Item, saved?: { el: HTMLElement; raw: string }) => {
       try {
-        await this.w.pkg.patch(`/${this.kind}/${encodeURIComponent(id)}`, patch);
+        await this.w.pkg.patch(`/${this.kind}/${encodeURIComponent(id)}`, patch, go);
         await this.refresh();
         await this.w.upToDate();
       } catch (e) {
@@ -954,7 +965,8 @@ export class CurationStep implements Step {
       const raw = el.value.trim();
       let patch: Record<string, unknown> | undefined;
       if (!el.dataset.act && !el.dataset.f) return;
-      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return this.w.draw();
+      const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+      if (!go) return this.w.draw();
       if (el.dataset.act === "toggle") {
         patch = (await this.togglePatch(el.checked, id)) ?? undefined;
         if (!patch) return this.w.draw(); // cancelled: show it as used again
@@ -972,7 +984,7 @@ export class CurationStep implements Step {
       }
       if (!patch) return;
       try {
-        await this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
+        await this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, patch, go);
         await this.refresh();
         await this.w.upToDate();
         const notice = table.closest(".card")?.querySelector("[data-curation-verbatim]");
@@ -1008,13 +1020,14 @@ export class CurationStep implements Step {
         }
         if (act === "details") return callDetails(run, this.kind);
         if (act === "run-toggle") {
-          if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+          const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+          if (!go) return;
           let reason: string | null = null;
           if (!run.disabled && this.kind === "targets") {
             reason = await askReason(`Leave out ${runId}`, `None of the targets of <b>${esc(runId)}</b> will be checked. The report lists them under “What was not checked”, with the reason you give.`);
             if (reason === null) return;
           }
-          return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, () => this.w.pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled, disabled_reason: reason || null }));
+          return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, () => this.w.pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled, disabled_reason: reason || null }, go));
         }
         if (act === "run-delete") return this.deleteRun(run, runId);
       }
@@ -1029,16 +1042,18 @@ export class CurationStep implements Step {
       if (act === "settings") return this.showSettings(id);
       if (act === "rows") {
         const r = this.find(id);
-        if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+        const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+        if (!go) return;
         const rows = r && (await expectedDialog("table", id, r.value as Target));
         if (rows !== undefined) {
-          return void this.w.busy("edit", `Changing ${id}`, () => this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, { expected: rows }));
+          return void this.w.busy("edit", `Changing ${id}`, () => this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, { expected: rows }, go));
         }
         return;
       }
       if (act === "restore") {
-        if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
-        return void this.w.busy("edit", `Restoring ${id}`, () => this.w.pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
+        const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+        if (!go) return;
+        return void this.w.busy("edit", `Restoring ${id}`, () => this.w.pkg.del(`${P}/${encodeURIComponent(id)}/edit`, go));
       }
       if (act === "remove") return this.remove(id);
     });
@@ -1072,7 +1087,8 @@ export class CurationStep implements Step {
   }
 
   private async addDialog(marked: string[] = []) {
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return; // before the form, so nobody fills it in for nothing
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return; // before the form, so nobody fills it in for nothing
     const isT = this.kind === "targets";
     const fields = isT
       ? `<div class="form-row"><label>Type <select name="type"><option>number</option><option>categorical</option><option>table</option><option>figure</option></select></label>
@@ -1134,7 +1150,7 @@ export class CurationStep implements Step {
         });
       } else Object.assign(body, { kind: v("kind"), summary: v("summary"), inputs: list(v("inputs")), produces: list(v("produces")) });
       try {
-        await this.w.pkg.post(`/${this.kind}`, body);
+        await this.w.pkg.post(`/${this.kind}`, body, go);
         // Once added, the marks have served their purpose; cleared before the redraw, which shows them.
         if (marked.length) this.marked.clear();
         this.filter.hidden.delete(this.kindOf(body as unknown as Item)); // show what was just added
@@ -1153,7 +1169,8 @@ export class CurationStep implements Step {
 
   private async editBundle(id: string) {
     const bundle = (this.file as TargetsFile).bundles.find((b) => b.id === id);
-    if (!bundle || !(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+    const go = bundle && await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+    if (!go) return;
     const fields = ["description", "kind", "measure", "method"] as const;
     const dialog = panel("", `<form method="dialog"><h3>Edit finding ${esc(id)}</h3>
       ${fields.map((field) => `<label>${field[0].toUpperCase() + field.slice(1)}
@@ -1165,12 +1182,13 @@ export class CurationStep implements Step {
       if ((event.submitter as HTMLButtonElement | null)?.value !== "ok") return;
       const values = new FormData(form);
       const patch = Object.fromEntries(fields.map((field) => [field, String(values.get(field)).trim() || null]));
-      void this.w.busy("edit", `Editing finding ${id}`, () => this.w.pkg.patch(`/target-bundles/${encodeURIComponent(id)}`, patch));
+      void this.w.busy("edit", `Editing finding ${id}`, () => this.w.pkg.patch(`/target-bundles/${encodeURIComponent(id)}`, patch, go));
     });
   }
 
   private async generateDialog(marked?: { sections: string[]; items: string[] }) {
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return;
     this.recipes = await loadRecipes().catch((e) => {
       showError("Loading recipes", e);
       return [];
@@ -1279,7 +1297,7 @@ export class CurationStep implements Step {
           st.llmModel = modelSel.value;
           this.w.app.save();
           dlg.close("ok");
-          const run = await this.w.busy(`llm-${this.kind}`, `Generating ${NOUN[this.kind]}s with ${profileSel.value}`, () => this.w.pkg.post<LlmRun<Item>>(`/${this.kind}/runs`, request));
+          const run = await this.w.busy(`llm-${this.kind}`, `Generating ${NOUN[this.kind]}s with ${profileSel.value}`, () => this.w.pkg.post<LlmRun<Item>>(`/${this.kind}/runs`, request, go));
           if (run?.rejected?.length)
             choose("Some items were rejected", `<p>${run.entries.length} ${NOUN[this.kind]}s were added; ${run.rejected.length} ${run.rejected.length === 1 ? "item" : "items"} of the LLM's answer didn't validate and were left out:</p>${rejectedHtml(run)}`, [["ok", "OK", "primary"]]);
         } finally {

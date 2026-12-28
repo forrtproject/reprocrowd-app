@@ -3,6 +3,7 @@
 A check never has targets of its own. It takes the paper's when it starts to build on them (``use``), as a numbered snapshot that is
 saved by the way, and refuses to change them (``refuse_own``). If the extraction changes afterwards, whatever the check made from it is
 out of date until ``use(update=True)`` brings it up to date. That compares contents, so undoing a change makes a check current again.
+Such a change is therefore refused while a check uses the extraction, unless the caller says that it is meant (``allow_change``).
 
 A package without a paper folder, or in a version 1 folder, has no shared extraction and keeps its own targets.
 
@@ -99,6 +100,26 @@ def targets_of(pkg: Package) -> Package:
     return source if source is not None and _fresh(pkg) else pkg
 
 
+def _is_shared(pkg: Package) -> bool:
+    """Whether this is the extraction that a paper's checks work from."""
+    if pkg.load().reprocrowd.track is not None:
+        return False
+    own = papers.extraction_package(pkg.root.resolve().parent)
+    return own is not None and own.root.resolve() == pkg.root.resolve()
+
+
+def allow_change(pkg: Package, breaking: bool) -> None:
+    """Before a person or a script changes targets, links or claims, or has a model do it: refuse to put checks out of date
+    (``extraction_in_use``), unless ``breaking`` says that this is meant. It can't be asked under a package lock (see above), so callers
+    ask first, not the code that saves."""
+    if breaking or not _is_shared(pkg) or not (used := users(pkg)):
+        return
+    names = " and ".join(k.capitalize() for k in used)
+    one = len(used) == 1
+    raise conflict("extraction_in_use", f"The {names} {'check uses' if one else 'checks use'} this extraction, and changing it would put "
+                   f"{'it' if one else 'them'} out of date. Nothing was changed.", {"used_by": used})
+
+
 def users(source: Package) -> list[BadgeKind]:
     """The checks that a change to this extraction makes out of date. One that waits for its targets to be reviewed isn't among them: it takes
     the reviewed targets when it goes on."""
@@ -124,8 +145,7 @@ def users(source: Package) -> list[BadgeKind]:
 def status(pkg: Package) -> SharedExtraction:
     source = source_of(pkg)
     if source is None:
-        own = pkg.load().reprocrowd.track is None and papers.extraction_package(pkg.root.resolve().parent)
-        if not own or own.root.resolve() != pkg.root.resolve():
+        if not _is_shared(pkg):
             return SharedExtraction(extraction=None, use="own", target_count=0, used_by=[])
         source = pkg
     return SharedExtraction(extraction=source.id, use=None if source is pkg else state(pkg),
