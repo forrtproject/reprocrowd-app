@@ -1,7 +1,7 @@
 // How well the paper specifies each analysis step, as the plan step shows it: a badge on each step's card, and a foldable list of the
 // decisions (settings) behind it, where a person can settle or correct them. Advice: no comparison or verdict depends on it.
 import type { SettingAssumption, SettingLabel, StepSetting, StepSettings } from "../types";
-import { esc } from "../util";
+import { esc, tip } from "../util";
 import type { AlignedFlag } from "./aligned";
 
 /** From the least to the most certain. The words carry the meaning; the colour only repeats it. */
@@ -60,8 +60,7 @@ export function settingsHtml(r: StepSettings, o: { open: boolean; busy: boolean;
   const loose = only ? [] : r.unpredicted;
   const stale = r.stale ? ` <span class="warn-inline">${r.changed_steps.length ? `${count(r.changed_steps.length, "step")} new or changed since the search` : "the paper's text or the prompt has changed since the search"}</span>` : "";
   return `<details class="same-results step-settings" ${o.open ? "open" : ""}><summary><b>How well the paper specifies the steps</b> <span class="muted">${esc(settingsSummary(r))}</span>${stale}</summary>
-    <p class="hint">Decisions that whoever codes a step has to make. A model looks for them without seeing the paper's results or the expected values. It can miss some and list trivial ones, and nothing here changes a comparison. The coding agent is told which of the listed ones are open, and what you or the data settled.</p>
-    <div class="form-row"><button type="button" data-ss="find" class="llm-action" ${o.busy ? `aria-busy="true" disabled` : ""}>${o.busy ? "Searching…" : r.search ? "Search again…" : "Find open decisions…"}</button><button type="button" data-ss="add">Add a decision…</button>${filter}</div>
+    <div class="form-row"><button type="button" data-ss="find" class="llm-action" ${o.busy ? `aria-busy="true" disabled` : ""}>${o.busy ? "Searching…" : r.search ? "Search again…" : "Find open decisions…"}</button><button type="button" data-ss="add">Add a decision…</button>${filter}${tip("Decisions that whoever codes a step has to make. A model looks for them without seeing the paper's results or the expected values. It can miss some and list trivial ones, and nothing here changes a comparison. The coding agent is told which of the listed ones are open, and what you or the data settled.")}</div>
     ${groups.map((g) => `<h4>${esc(g.a.id)} <span class="muted">${esc(g.a.summary)}</span></h4><ul class="ss-list">${g.items.map(settingHtml).join("")}</ul>`).join("")}
     ${loose.length ? `<h4>${r.settings.length ? "Other assumptions" : "Assumptions"} in the code</h4><ul class="ss-list">${loose.map((a) => `<li class="ss-item">${a.action ? `<b>${esc(a.action)}</b> ` : ""}${esc(a.text)} ${where(a)}</li>`).join("")}</ul>` : ""}
     ${!only && r.removed.length ? `<h4>Not relevant</h4><ul class="ss-list">${r.removed.map((s) => `<li class="ss-item" data-setting="${esc(s.id)}"><span class="muted">${esc(s.question)}</span> <button type="button" data-ss="restore">Restore</button></li>`).join("")}</ul>` : ""}

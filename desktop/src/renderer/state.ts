@@ -1,4 +1,6 @@
 // What the window remembers about a package between sessions (in the app's data folder, not in the package).
+import { taskProviders, type TaskProviders } from "../provider-types";
+export type { Task, TaskProviders } from "../provider-types";
 import type { CompareSettings } from "./types";
 
 export interface Scope { sections: string[]; items: string[] }
@@ -6,19 +8,23 @@ export interface Scope { sections: string[]; items: string[] }
 /** Height of the figures in the comparison table of step 7 (px). */
 export const FIGURE_HEIGHT = { min: 160, max: 900, default: 320 };
 
+/** How the reproduction runs, chosen once at the top of its page. */
+export type RunMode = "full" | "steps";
+export type CurationView = "list" | "reader" | "table";
+type PerKind<T> = Record<"targets" | "actions", T>;
+
 export interface UiState {
-  layout: 2;
+  layout: 3;
+  /** null: not chosen yet. */
+  runMode: RunMode | null;
   step: number; // 0: inputs, 1: targets, 2: analysis plan, …
-  /** Targets and analysis plan: the paper with the items aligned next to it, or the table. */
-  curationView: "reader" | "table";
+  /** Targets and analysis plan: a list, the paper with the items aligned next to it, or a table of all fields. */
+  curationView: PerKind<CurationView>;
   /** In the reader: the whole paper, or only the passages items refer to with some context. */
-  readerText: "full" | "focused";
+  readerText: PerKind<"full" | "focused">;
   /** Last scope per "<kind>:<extraction>" chosen in the LLM dialogs. */
   scopes: Record<string, Scope>;
-  llmProfile: string;
-  llmModel: string;
-  agentProfile: string;
-  agentModel: string;
+  providers: TaskProviders;
   allowExec: boolean;
   agentInstructions: string;
   template: string;
@@ -35,17 +41,19 @@ export function partialUnits(v: unknown): number {
 
 export function loadUiState(raw: any): UiState {
   const s = raw && typeof raw === "object" ? raw : {};
+  // Before layout 3 one setting held for both stages, and the whole paper with the items next to it was the default. With
+  // every stage on one page the list is, and the focused text in the paper, so only a later choice of those counts.
+  const now = s.layout === 3;
+  const perKind = <T>(raw: any, read: (v: unknown) => T): PerKind<T> => ({ targets: read(now ? raw?.targets : raw), actions: read(now ? raw?.actions : raw) });
   return {
-    layout: 2,
+    layout: 3,
+    runMode: s.runMode === "full" || s.runMode === "steps" ? s.runMode : null,
     // Windows saved before layout 2 had the text (with the PDF) as step 0.
-    step: Number.isInteger(s.step) ? Math.max(0, s.layout === 2 ? s.step : s.step - 1) : 0,
-    curationView: s.curationView === "table" ? "table" : "reader",
-    readerText: s.readerText === "focused" ? "focused" : "full",
+    step: Number.isInteger(s.step) ? Math.max(0, s.layout >= 2 ? s.step : s.step - 1) : 0,
+    curationView: perKind(s.curationView, (v) => (v === "table" || (now && v === "reader") ? v : "list")),
+    readerText: perKind(s.readerText, (v) => (now && v === "full" ? "full" : "focused")),
     scopes: s.scopes && typeof s.scopes === "object" ? s.scopes : {},
-    llmProfile: String(s.llmProfile ?? ""),
-    llmModel: String(s.llmModel ?? ""),
-    agentProfile: String(s.agentProfile ?? ""),
-    agentModel: String(s.agentModel ?? ""),
+    providers: taskProviders(s),
     allowExec: s.allowExec !== false,
     agentInstructions: String(s.agentInstructions ?? ""),
     template: String(s.template ?? ""),

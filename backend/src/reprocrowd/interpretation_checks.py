@@ -18,21 +18,30 @@ from .schemas.descriptive import Descriptive
 
 
 @contextmanager
-def linked_package(pkg: Package) -> Iterator[Package | None]:
-    """Readers can already hold the local package lock. Never wait for a second lock."""
-    from .papers import sibling_package
-
-    other = sibling_package(pkg)
+def _try_lock(other: Package | None) -> Iterator[None]:
     if other is None:
-        yield None
+        yield
         return
     lock = package_lock(other.root)
     if not lock.acquire(blocking=False):
-        raise conflict("report_stale", "The linked check is being updated. Try again when it finishes.")
+        raise conflict("report_stale", "The paper is being updated. Try again when it finishes.")
     try:
-        yield other
+        yield
     finally:
         lock.release()
+
+
+@contextmanager
+def locked_checks(pkg: Package) -> Iterator[Package | None]:
+    """A report reader may hold its own lock already. Only try other locks, never wait for them.
+    Both extraction freshness checks re-enter the same extraction lock while this snapshot is held.
+    """
+    from . import papers
+
+    with pkg.locked():
+        other = papers.sibling_package(pkg)
+        with _try_lock(papers.extraction_for(pkg)), _try_lock(other):
+            yield other
 
 
 def current_descriptive(pkg: Package) -> Descriptive | None:
@@ -65,6 +74,8 @@ def _descriptive_rows(d: Descriptive) -> Iterator[tuple[str, str]]:
         parts = [f"{row.title} | {row.status}"]
         if row.evidence_unverified:
             parts.append("Primary citation incomplete. Use only the evidenced dimensions.")
+        elif not row.dimensions:
+            parts.append(f"Paper: {row.paper_description}")
         if row.shared_difference_ids:
             parts.append("Shared differences: " + ", ".join(f"S{i}" for i in row.shared_difference_ids))
         for dim in row.dimensions:
@@ -93,7 +104,7 @@ def _entries(pkg: Package, rows: Iterator[tuple[str, str]], budget: int) -> str:
         lines.append(line)
         budget -= len(line) + 1
     if omitted:
-        lines.append(f"({omitted} entries omitted for length. Coverage of the supplied findings is partial.)")
+        lines.append(f"[truncated] {omitted} entries omitted for length. Coverage of the supplied findings is partial.")
     return "\n".join(lines)
 
 
@@ -120,8 +131,8 @@ class AdditionalChecks:
         from .interpretation import _deterministic_status_map, _format_target_rows
         from .run import frozen_targets
 
-        record, cmp, v = papers.recorded_result(other)
-        if not record.current or (cmp is None and v is None):
+        cmp, v, _ = papers.current_execution(other)
+        if cmp is None and v is None:
             return
         kind = "computational" if v else "recreation"
         files = ["results_schema.json"]
@@ -131,7 +142,9 @@ class AdditionalChecks:
             files.append("comparison.json")
         self.sources.extend(f"{other.id}/{path}" for path in files)
         statuses = _deterministic_status_map(cmp, v)
-        rows, fields = _format_target_rows(frozen_targets(other), cmp, v)
+        # Passage IDs and paper citations belong to the local package only.
+        targets = [t.model_copy(update={"refs": []}) for t in frozen_targets(other) if t.id in statuses]
+        rows, fields = _format_target_rows(targets, cmp, v)
         starts = [(tid, start) for tid, owner, start, _ in fields if owner == "target" and rows.startswith("- **", start)]
 
         def entries() -> Iterator[tuple[str, str]]:
@@ -149,8 +162,8 @@ class AdditionalChecks:
 
 def collect(pkg: Package) -> AdditionalChecks:
     checks = AdditionalChecks()
-    checks.add_descriptive(pkg, linked=False)
-    with linked_package(pkg) as other:
+    with locked_checks(pkg) as other:
+        checks.add_descriptive(pkg, linked=False)
         if other is not None:
             checks.add_descriptive(other, linked=True)
             checks.add_linked(other)

@@ -285,7 +285,8 @@ def test_track_a_changed_author_script_needs_a_run(confined, pkg_a, tmp_path):  
     assert confined.put(url + "/archive").status_code == 201
     before = (pkg_a.load().reprocrowd.archive.model_dump(mode="json"), sha256_file(pkg_a.path(pkg_a.load().reprocrowd.archive.path)))
     script = pkg_a.path("inputs/proj/a.py")
-    script.write_text(script.read_text() + EDIT)
+    original = script.read_bytes()
+    script.write_bytes(original + EDIT.encode())
     refused(confined.put(url + "/archive"), "inputs/proj/a.py")
     refused(confined.get(url + "/archive/status"), "inputs/proj/a.py")
     assert verdict_of(confined, url)["package_status"] == "stale_or_invalid"  # local inspection still works
@@ -293,7 +294,7 @@ def test_track_a_changed_author_script_needs_a_run(confined, pkg_a, tmp_path):  
     refused(confined.put(url + "/archive"), "inputs/proj/a.py")
     refused(confined.get(url + "/archive"), "inputs/proj/a.py")
     assert (pkg_a.load().reprocrowd.archive.model_dump(mode="json"), sha256_file(pkg_a.path(pkg_a.load().reprocrowd.archive.path))) == before
-    script.write_text(script.read_text().removesuffix(EDIT))  # the authors' bytes the run staged: current again
+    script.write_bytes(original)  # the authors' bytes the run staged: current again (write_text would change line endings on Windows)
     problem(confined.put(url + "/archive"), 409, "report_stale")  # the report regenerated meanwhile describes the edit
     report_a(confined, url)
     ok(confined.put(url + "/archive"))

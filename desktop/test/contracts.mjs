@@ -1,5 +1,9 @@
 // Fast checks of model scoping and the local profile settings transaction. No Electron, processes or settings writes.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { build } from 'esbuild';
 import { parse } from 'smol-toml';
 
@@ -9,8 +13,193 @@ async function load(file) {
 }
 globalThis.window = { reprocrowd: {} };
 {
+  const { notAsRecorded, skipped, watchFolder } = await load('src/main/watch.ts');
+  assert.ok(skipped('recreation/.reprocrowd/libs/r/x') && skipped('inputs/renv/library/x') && skipped('.git'));
+  assert.ok(!skipped('recreation/.reprocrowd/history/events.jsonl') && !skipped('inputs/libs/a.R') && !skipped('renv/activate.R'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rc-watch-')));
+  const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
+  write('inputs/a.csv', 'a');
+  // What the package recorded while saving is the window's own change; other contents aren't.
+  const sha = (text) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+  write('own/datapackage.json', JSON.stringify({ resources: [{ path: 'targets.json', hash: sha('[1]'), bytes: 3 }, { path: 'actions.json', hash: sha('[1]'), bytes: 3 }, { path: 'gone.R', hash: sha(''), bytes: 0 }] }));
+  write('own/targets.json', '[1]');
+  write('own/actions.json', '[2]');
+  assert.deepEqual(await notAsRecorded(path.join(root, 'own'), ['targets.json', 'actions.json', 'gone.R', 'new.R', 'datapackage.json', '.targets.json.ab12', '.reprocrowd/history/events.jsonl']), ['actions.json', 'gone.R', 'new.R']);
+  assert.deepEqual(await notAsRecorded(root, ['inputs/a.csv']), ['inputs/a.csv'], 'without a manifest nothing is known');
+  const saved = fs.statSync(path.join(root, 'own/targets.json')).mtimeMs;
+  assert.deepEqual(await notAsRecorded(path.join(root, 'own'), ['targets.json'], saved), []);
+  assert.deepEqual(await notAsRecorded(path.join(root, 'own'), ['targets.json'], Math.floor(saved)), [], 'saved within the same millisecond');
+  assert.deepEqual(await notAsRecorded(path.join(root, 'own'), ['targets.json'], saved - 1), ['targets.json'], 'put back by somebody after the save');
+  fs.rmSync(path.join(root, 'own'), { recursive: true });
+  write('.reprocrowd/libs/r/pkg/x', '');
+  const seen = new Set();
+  let batches = 0;
+  const until = async (rel) => {
+    for (let i = 0; i < 100 && !seen.has(rel); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(seen.has(rel), `no word of ${rel}`);
+  };
+  const stop = await watchFolder(root, (paths) => { batches++; paths.forEach((p) => seen.add(p)); }, { quietMs: 50, longestMs: 200 });
+  assert.equal(typeof stop, 'function');
+  write('inputs/a.csv', 'c');
+  await until('inputs/a.csv');
+  write('outputs/deep/b.txt', '1'); // a folder made while watching is watched too
+  await until('outputs');
+  await new Promise((r) => setTimeout(r, 300));
+  write('outputs/deep/b.txt', '2');
+  await until('outputs/deep/b.txt');
+  write('.reprocrowd/libs/r/pkg/y', '');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(![...seen].some((p) => p.includes('libs/')));
+  stop();
+  await new Promise((r) => setTimeout(r, 100));
+  const before = batches;
+  write('inputs/a.csv', 'd');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(batches, before);
+  assert.equal(await watchFolder(path.join(root, 'missing'), () => {}), false);
+  // Simulate a watch that initially succeeded, then lost coverage. Even a subtree error must reach the page.
+  const realWatch = fs.watch;
+  const watchers = [];
+  const notifications = [];
+  try {
+    fs.watch = (...args) => {
+      const w = realWatch(...args);
+      watchers.push(w);
+      return w;
+    };
+    const close = await watchFolder(root, paths => notifications.push(paths));
+    assert.equal(typeof close, 'function');
+    watchers.at(-1).emit('error', new Error('lost watch'));
+    close();
+    assert.deepEqual(notifications, [null]);
+  } finally {
+    fs.watch = realWatch;
+  }
+  if (process.platform === 'linux') {
+    const dir = path.join(root, 'package');
+    fs.mkdirSync(dir);
+    const events = [];
+    const close = await watchFolder(dir, paths => events.push(paths));
+    fs.renameSync(dir, dir + '-old');
+    fs.mkdirSync(dir);
+    for (let i = 0; i < 100 && !events.includes(null); i++) await new Promise(r => setTimeout(r, 50));
+    close();
+    assert.ok(events.includes(null), 'replacing the open folder must invalidate the old watch');
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+}
+{
+  const { host } = await load('src/renderer/api.ts');
+  let notify, focus;
+  const events = [];
+  window.reprocrowd.onFilesChanged = fn => { notify = fn; };
+  window.addEventListener = (name, fn) => { if (name === 'focus') focus = fn; };
+  window.reprocrowd.call = async () => ({ ok: true });
+  await host.watch(null, paths => events.push(paths));
+  focus();
+  notify(['Snakefile']);
+  notify(null);
+  focus();
+  assert.deepEqual(events, [[], ['Snakefile'], null, null]);
+  window.reprocrowd.call = async () => ({ ok: false });
+  await host.watch(null, paths => events.push(paths));
+  focus();
+  assert.equal(events.at(-1), null);
+  delete window.addEventListener;
+  delete window.reprocrowd.onFilesChanged;
+  delete window.reprocrowd.call;
+}
+{
+  // Exercise the real refresh loop with a fixed manifest and no DOM. Only the file notification can
+  // invalidate the script preview, even if a run starts and stops in the meantime.
+  const { Wizard } = await load('src/renderer/repro/wizard.ts');
+  const { forPackage } = await load('src/renderer/api.ts');
+  const wizard = new Wizard({ pkg: forPackage('p1'), stagesContainer: { addEventListener() {} }, autoContainer: {}, onStages() {}, summary: () => ({ track: 'recreation' }) });
+  const drawn = [];
+  const stage = index => ({
+    index, open: true, loaded: true, running: new Set(), saves: 0,
+    async render(quiet) { assert.ok(quiet); drawn.push(index); },
+  });
+  const stages = Array.from({ length: 7 }, (_, i) => stage(i));
+  Object.assign(wizard, { stages, autoHost: stage(-1), auto: { active: false }, syncStages() {}, followingFiles: true });
+  let reads = 0;
+  const replies = {
+    '/manifest': { resources: [{ path: 'Snakefile', hash: 'unchanged', reprocrowd: { kind: 'script' } }] },
+    '/jobs': [], '/automation': null, '/targets': [], '/actions': [], '/provenance': null,
+  };
+  let saves = 0;
+  window.reprocrowd.call = async (_method, [, method, , route]) => {
+    if (method === 'saves') return { ok: saves };
+    if (route === '/manifest') reads++;
+    return { ok: { data: replies[route] } };
+  };
+  window.setTimeout = setTimeout;
+  await wizard.refreshStates();
+  assert.deepEqual(drawn, []);
+  // A stage that was loading while the window saved something can't tell whether it shows it.
+  saves = 1;
+  stages[1].seen = undefined;
+  await wizard.refreshStates();
+  assert.deepEqual(drawn.splice(0), [1]);
+  stages[1].saves = 1;
+  await wizard.refreshStates();
+  assert.deepEqual(drawn, []);
+  await wizard.filesChanged(['Snakefile']);
+  assert.deepEqual(drawn.splice(0), [-1, 3, 4, 5, 6]);
+  wizard.auto.active = true;
+  await wizard.filesChanged(['targets.json']);
+  assert.deepEqual(drawn, []);
+  wizard.auto.active = false;
+  await wizard.refreshStates();
+  assert.deepEqual(drawn.splice(0), [-1, 1, 2, 3, 4, 5, 6]);
+  replies['/jobs'] = [{ id: 'one', type: 'run', status: 'running' }];
+  await wizard.filesChanged(['jobs/one.json']);
+  drawn.length = 0;
+  await wizard.filesChanged(['_targets.R']);
+  assert.deepEqual(drawn, []);
+  replies['/jobs'][0].status = 'succeeded';
+  await wizard.refreshStates(); // job poll, no more file events
+  assert.deepEqual(drawn.splice(0), [-1, 3, 4, 5, 6]);
+  await wizard.refreshStates();
+  assert.deepEqual(drawn, []);
+  stages[2].running.add('save');
+  await wizard.filesChanged(['actions.json']);
+  await wizard.filesChanged(['report.html']);
+  assert.deepEqual(drawn, []);
+  stages[2].running.clear();
+  await wizard.refreshStates();
+  assert.deepEqual(drawn.splice(0), [-1, 2, 3, 4, 5, 6]);
+
+  // A burst during a slow redraw gets one trailing pass, starting with the earliest affected stage.
+  const before = reads;
+  const render = stages[6].render;
+  stages[6].render = async quiet => {
+    stages[6].render = render;
+    await render(quiet);
+    for (const file of ['outputs/results.json', 'Snakefile', 'verdict.json']) void wizard.filesChanged([file]);
+    assert.equal(reads, before + 1);
+  };
+  await wizard.filesChanged(['report.html']);
+  assert.equal(reads, before + 2);
+  assert.deepEqual(drawn.splice(0), [-1, 6, -1, 3, 4, 5, 6]);
+  stages[2].open = false;
+  for (const paths of [null, ['unexpected.txt'], ['']]) {
+    await wizard.filesChanged(paths);
+    assert.deepEqual(drawn.splice(0), [-1, 0, 1, 3, 4, 5, 6]);
+  }
+  wizard.assessmentOnly = true;
+  wizard.stages = [stages[0]];
+  wizard.autoHost.open = false;
+  await wizard.filesChanged(['descriptive.json']);
+  assert.deepEqual(drawn, [0]);
+  delete window.reprocrowd.call;
+  delete window.setTimeout;
+}
+{
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
-  const panel = new AutomationPanel({ originalCode: false, app: { state: {}, jats: () => null } });
+  const { forPackage } = await load('src/renderer/api.ts');
+  const pkg = forPackage('p1');
+  const panel = new AutomationPanel({ originalCode: false, pkg, app: { pkg, state: {}, jats: () => null } });
   assert.match(panel.html(), /id="auto-revisions".*min="0" max="5".*value="2"/);
   panel.maxRevisions = 0;
   assert.equal(panel.request('start', true).max_revisions, 0);
@@ -50,7 +239,7 @@ globalThis.window = { reprocrowd: {} };
   window.reprocrowd.call = async (method, args) => {
     if (method === 'service' && args[0] === '/v1/recipes') return { ok: registry };
     if (method === 'service' && args[0] === '/v1/templates') return { ok: [] };
-    assert.equal(method, 'pkg');
+    assert.deepEqual([method, ...args.splice(0, 2)], ['package', 'p1', 'pkg']);
     const data = { '/automation': null, '/script': { template: null }, '/provenance': { mode: 'not_run', components: Object.fromEntries(['inputs', 'extraction', 'code', 'run', 'report'].map(k => [k, { status: 'not_run' }])) } };
     assert.ok(args[1] in data);
     return { ok: { data: data[args[1]] } };
@@ -66,7 +255,7 @@ globalThis.window = { reprocrowd: {} };
   assert.equal(panel.request('start', true).actions_recipe, action.name);
   assert.equal('actions_recipe' in panel.request('resume', true), false);
   assert.match(panel.html(), /<option value="targets\/[^"]+" selected>/);
-  const original = new AutomationPanel({ originalCode: true, app: panel.w.app });
+  const original = new AutomationPanel({ originalCode: true, pkg, app: panel.w.app });
   await original.load();
   assert.doesNotMatch(original.html(), /actions\/steps/);
   assert.equal('actions_recipe' in original.request('start', true), false);
@@ -188,7 +377,12 @@ assert.equal(checkedCounts({verified: 2, verified_within_rounding: 1, failed_ver
   assert.deepEqual(titles('Abstract'), ['Abstract']);
   assert.deepEqual(readerDoc(undefined, meta).sections[0].paragraphs[0].sentences, [{ id: 'm-abs0', text: 'We asked.' }]); // also without a document
   const { loadUiState } = await load('src/renderer/state.ts');
-  assert.deepEqual([undefined, { readerText: 'focused' }, { readerText: 'x' }].map((s) => loadUiState(s).readerText), ['full', 'focused', 'full']);
+  const text = (s) => Object.values(loadUiState(s).readerText);
+  assert.deepEqual([undefined, { layout: 2, readerText: 'full' }, { layout: 3, readerText: { targets: 'full', actions: 'x' } }].map(text),
+    [['focused', 'focused'], ['focused', 'focused'], ['full', 'focused']]);
+  const views = (s) => Object.values(loadUiState(s).curationView);
+  assert.deepEqual([{ layout: 2, curationView: 'table' }, { layout: 2, curationView: 'reader' }, { layout: 3, curationView: { targets: 'reader' } }].map(views), [['table', 'table'], ['list', 'list'], ['reader', 'list']]);
+  assert.deepEqual([{}, { runMode: 'full' }, { runMode: 'x' }].map((s) => loadUiState(s).runMode), [null, 'full', null]);
 }
 
 // Focused view: every heading, the quoted passages with a sentence of context each side, and gaps for the rest.
@@ -491,18 +685,6 @@ const { status: llmStatus, cliStates } = await load('src/renderer/llm-status.ts'
   assert.deepEqual(cliStates(own).find((c) => c.cli === 't3').profiles, ['mine']);
 }
 const { parseCodexModels, parseAgyModels, CLAUDE_MODELS } = await load('src/main/models.ts');
-{ // the LLM dialog's profile rows: one per name a CLI runs, both tasks side by side; new names don't collide
-  const { profileRows, freeName } = await load('src/renderer/llm-status.ts');
-  const ps = [{ name: 'claude-opus', kind: 'llm', argv: ['claude', '-p'], default: false }, { name: 'claude-opus', kind: 'agent', argv: ['claude', '-p'], default: true },
-    { name: 'claude-sonnet', kind: 'llm', argv: ['/usr/bin/claude'], default: true }, { name: 'oc', kind: 'agent', argv: ['opencode', 'run'] }];
-  assert.deepEqual(profileRows(ps, 'claude').map((r) => [r.name, !!r.llm, !!r.agent]), [['claude-opus', true, true], ['claude-sonnet', true, false]]);
-  // same name, other settings: two profiles, two rows
-  const split = [{ name: 'claude', kind: 'llm', argv: ['claude'], model: 'sonnet', effort: 'medium' }, { name: 'claude', kind: 'agent', argv: ['claude'], model: 'sonnet', effort: 'high' }];
-  assert.deepEqual(profileRows(split, 'claude').map((r) => [r.effort, !!r.llm, !!r.agent]), [['medium', true, false], ['high', false, true]]);
-  assert.deepEqual(profileRows(ps, 'opencode').map((r) => r.name), ['oc']);
-  assert.equal(freeName(ps, 'codex'), 'codex');
-  assert.equal(freeName([...ps, { name: 'opencode', argv: ['opencode'] }], 'opencode'), 'opencode-2');
-}
 // Claude Code's models are offered by version, never as a tier alias, so a run records the version it asked for.
 assert(CLAUDE_MODELS.length >= 3 && ['opus', 'sonnet', 'haiku'].every((t) => CLAUDE_MODELS.some(([m]) => m.startsWith(`claude-${t}-`))));
 for (const [model, name] of CLAUDE_MODELS) {  // the name shown in the picker is the model's own
@@ -532,7 +714,7 @@ assert.equal(configuredProfiles(original).agent.existing.timeout_s, 7200);
 assert.equal(configuredProfiles(original).llm.other.model, "");
 const codexProfile = { argv: ['codex', 'exec', '--json', '-'], model: '', effort: '', timeout_s: 10, events: 'codex-json', tools: [], exec_tools: [] };
 assert.equal(parse(replaceProfile(original, 'agent', 'codex', codexProfile)).agent.profiles.codex.events, 'codex-json');
-const { DEFAULT_USER_CONFIG, profilePresets, shippedProfile } = await load('src/main/defaults.ts');
+const { DEFAULT_USER_CONFIG, shippedProfile } = await load('src/main/defaults.ts');
 assert.equal(parse(DEFAULT_USER_CONFIG).run.enforce_sandbox, true);
 assert.equal(parse(DEFAULT_USER_CONFIG).run.dependency_install_scope, 'isolated');
 {
@@ -674,22 +856,62 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   assert.equal(parse(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'codex')).agent.default_profile, 'codex');
   assert(setDefaultProfile(DEFAULT_USER_CONFIG, 'agent', 'codex').includes('# Code generation: the profile picked'));
 }
-{ // the form's presets are the shipped profiles, and an empty one for another CLI
-  const { presetProfile } = await load('src/renderer/profiles.ts');
-  const presets = profilePresets(), shippedNow = configuredProfiles(DEFAULT_USER_CONFIG);
+{ // One default, both commands. Custom commands and unrelated configuration survive.
+  const { runtimeProviders, providerChange } = await load('src/main/providers.ts');
+  const { commonDefault } = await load('src/renderer/llm-status.ts');
+  const { taskProvider, taskChoice } = await load('src/renderer/profiles.ts');
+  const { taskProviders } = await load('src/provider-types.ts');
+  const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
+  const recommended = JSON.parse((await import('node:fs')).readFileSync('../backend/src/reprocrowd/vetted-models.json')).recommendations.at(-1);
+  const old = DEFAULT_USER_CONFIG.replace('argv = ["codex"', 'argv = ["my-wrapper"');
+  const next = providerChange(old, { preset: 'codex', model: 'ignored', effort: 'low' });
+  assert.equal(providerChange(next, { preset: 'codex' }), next);
+  assert(next.includes('# Code generation: the profile picked'));
+  const config = parse(next);
+  assert.equal(config.llm.profiles.codex.argv[0], 'my-wrapper');
+  const { catalog, extra } = runtimeProviders(next);
+  const defaults = [];
   for (const kind of ['llm', 'agent']) {
-    for (const [type, name] of [['claude', 'claude-opus'], ['codex', 'codex'], ['opencode', 'opencode'], ['agy', 'antigravity']]) {
-      assert.deepEqual(presetProfile(presets[kind], kind, type), shippedNow[kind][name]);
+    const name = config[kind].default_profile;
+    const profile = config[kind].profiles[name];
+    assert.deepEqual(configuredProfiles(next)[kind][name], configuredProfiles(DEFAULT_USER_CONFIG)[kind].codex);
+    defaults.push({ ...profile, kind, name, default: true });
+    assert.equal(catalog[kind][name], 'codex');
+    for (const preset of catalog.presets.filter((p) => p.model)) {
+      assert.equal(preset.effort, 'high');
+      assert(recommended.decisions.some((d) => d.model === preset.model && d.effort === preset.effort && d.status === 'meets'));
     }
-    const other = presetProfile(presets[kind], kind, 'text');
-    assert.equal(other[kind === 'llm' ? 'output' : 'events'], 'text');
-    assert.equal(execRestriction(other), 'unsupported');
-    assert.doesNotThrow(() => replaceProfile(original, kind, 'mine', { ...other, model: 'm', effort: 'e' }));
-    assert(presets[kind].protocols.includes('codex-json') && presets[kind].protocols.length === 5);
-    shippedProfile(kind, 'codex').argv.push('changed'); // a new object each time
-    assert(!shippedProfile(kind, 'codex').argv.includes('changed'));
   }
-  assert.deepEqual([presets.agent.empty.timeout_s, presets.llm.empty.timeout_s], [7200, 1800]);
+  assert.equal(commonDefault(defaults).name, config.llm.default_profile);
+  assert.equal(commonDefault([defaults[0], { ...defaults[1], effort: 'medium' }]), undefined);
+  assert.throws(() => providerChange(next, { preset: 'constructor' }), /Unknown/);
+  assert.throws(() => providerChange(next, { preset: 'opencode' }), /model/);
+  const open = parse(providerChange(original, { preset: 'opencode', model: 'vendor/m', effort: 'custom' }));
+  for (const kind of ['llm', 'agent']) {
+    const p = open[kind].profiles[open[kind].default_profile];
+    assert.deepEqual([p.model, p.effort], ['vendor/m', 'custom']);
+  }
+  assert.equal(open.llm.profiles.other.argv[0], 'other');
+  const choices = {
+    extraction: taskChoice(catalog, 'extraction', 'claude-opus', 'some-model', 'medium'),
+    coding: taskChoice(catalog, 'coding', 'codex', 'code-model', 'high'),
+    interpretation: taskChoice(catalog, 'interpretation', 'opencode', 'codex/model', 'low'),
+  };
+  assert.throws(() => taskChoice(catalog, 'coding', 'codex', 'test', 'nonsense'));
+  assert.equal(extra.llm[choices.extraction.profile].effort, 'medium');
+  assert.equal(extra.llm[choices.extraction.profile].output, 'claude-json');
+  assert.deepEqual(extra.agent[choices.coding.profile].no_exec_argv, shippedProfile('agent', 'codex').no_exec_argv);
+  assert.equal(taskProvider([], choices, 'interpretation').request.model, 'codex/model');
+  assert.equal(taskProvider(defaults, choices, 'descriptive').selected.name, defaults[0].name);
+  assert.equal(taskProvider(defaults, choices, 'extraction').selected, undefined); // missing never silently falls back
+  const panel = new AutomationPanel({ originalCode: false, app: { state: { providers: choices }, jats: () => null } });
+  const start = panel.request('start', false);
+  assert.deepEqual([start.llm_profile, start.llm_model, start.agent_profile, start.agent_model],
+    [choices.extraction.profile, 'some-model', choices.coding.profile, 'code-model']);
+  assert.equal(panel.request('resume', false).agent_profile, undefined);
+  assert.deepEqual(taskProviders({ llmProfile: 'old', llmModel: 'claude/opus' }).interpretation, { profile: 'old', model: 'opus' });
+  assert.deepEqual(taskProviders({ providers: {}, llmProfile: 'old' }), {});
+  assert.equal(taskProvider(defaults, {}, 'extraction').selected, defaults[0]);
 }
 { // The start page, the report step and the update check never use the keychain: macOS may ask for a password there, and an unanswered prompt keeps the app from quitting.
   const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
@@ -725,7 +947,7 @@ assert.equal(execRestriction({ ...shipped['claude-opus'], no_exec_argv: [] }), '
   const library = readFileSync('src/renderer/library.ts', 'utf8');
   assert.match(library, /host\.getSetup\(\)/);
   assert.doesNotMatch(library, /getConfig/, 'the start page asks getSetup, which leaves the keychain alone');
-  for (const file of ['src/renderer/home.ts', 'src/renderer/shell-chrome.ts', 'src/renderer/sidebar.ts', 'src/renderer/pure-ai-guard.ts']) {
+  for (const file of ['src/renderer/shell-chrome.ts', 'src/renderer/sidebar.ts', 'src/renderer/pure-ai-guard.ts']) {
     const src = readFileSync(file, 'utf8');
     assert.match(src, /host\.getSetup\(\)/, `${file} should read lightweight settings via getSetup()`);
     assert.doesNotMatch(src, /getConfig/, `${file} must not call getConfig(), which can prompt the keychain on macOS`);
@@ -909,6 +1131,28 @@ assert.deepEqual({ ...parse(replaceProfile(inline, 'llm', 'other', profile)).llm
   const oc = stepStates({ originalCode: true, resources: [], jobs: [job('original_code_assist', 'failed')], targets: undefined });
   assert.deepEqual([oc[1], oc[2], oc[3], oc[4]], [undefined, undefined, 'failed', undefined]);
   console.log('Workflow step states passed.');
+}
+
+{
+  const { usageText } = await load('src/renderer/repro/usage.ts');
+  const { taskProgress } = await load('src/renderer/repro/wizard.ts');
+  const { automationStep } = await load('src/renderer/repro/step-states.ts');
+  const totals = { input_tokens: 21, output_tokens: 7, total_tokens: 28 };
+  assert.match(usageText({ calls: [], unmeasured: 0, totals: null }), /No model calls/);
+  assert.equal(usageText({ calls: [{}], unmeasured: 1, totals: null }), 'Token counts unavailable for 1 call.');
+  assert.equal(usageText({ calls: [{}, {}], unmeasured: 1, totals }),
+    '28 tokens (21 input, 7 output) across 1 measured call in this package. Counts unavailable for 1 other call.');
+  assert.doesNotMatch(usageText({ calls: [{}], unmeasured: 0, totals }), /unavailable/);
+  assert.match(taskProgress('Adding files', 0, 3), /<progress .*value="0" max="3"/);
+  assert.match(taskProgress('Adding files', 2, 3), /2 of 3 complete/);
+  assert.equal(taskProgress('Reading <paper>'), '<div>Reading &lt;paper&gt;…</div>');
+  assert.match(statusBadge({ ...agent, status: 'running' }), /role="status".*class="spin".*running/);
+  assert.equal(automationStep('dependencies', true), 3);
+  assert.equal(automationStep('dependencies', false), 5);
+  assert.equal(automationStep('main_claims', false), 1);
+  assert.equal(automationStep('figures', false), 6);
+  assert.equal(automationStep('figures', true), 6);
+  assert.equal(automationStep('done', false), undefined);
 }
 
 // The package progress bar never moves backward: not within a step, across steps, or when a step is put in.
@@ -1104,7 +1348,7 @@ for (const sandbox of [true, false]) {
     step.draw(body);
     assert.match(body.innerHTML, /The analysis code or inputs changed since the last run \(analysis code or inputs changed since the last run \(Snakefile\)\)\. Run the analysis again \(step 6\)/);
     assert.match(body.innerHTML, /run it again, regenerate the report, then recreate the ZIP/);
-    assert.match(body.innerHTML, /✗ The last run used the current analysis code and inputs/);
+    assert.match(body.innerHTML, /○ The last run used the current analysis code and inputs/);
     assert.doesNotMatch(body.innerHTML, /id="rp-zip-show"/);
     assert.doesNotMatch(body.innerHTML, /<p class="hint">analysis code or inputs changed/);  // no raw repeat in the deposit or pilot card
     assert.doesNotMatch(body.innerHTML, /The report is out of date/);
@@ -1229,7 +1473,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   };
   const blocked = provenanceHtml(base, { baseline_id: 'b1', captured_at: '2026-12-23T00:00:00Z', added: [], modified: ['targets.json'], deleted: [], input_mismatches: ['inputs/data.csv'], by_component: {}, events_since_baseline: [], can_restore_baseline: false, restore_blockers: ['inputs/data.csv changed'] }, { open: true, notice: 'Cannot restore yet: inputs/data.csv changed.' });
   assert.match(blocked, /warn-badge.*Edited AI/);
-  for (const [label, status] of [['Inputs', 'Pure AI'], ['Extraction', 'Edited AI'], ['Code', 'Pure AI'], ['Run', 'Pure AI'], ['Report', 'Not run']]) {
+  for (const [label, status] of [['Inputs', 'Full AI'], ['Extraction', 'Edited AI'], ['Code', 'Full AI'], ['Run', 'Full AI'], ['Report', 'Not run']]) {
     assert.match(blocked, new RegExp(`<th scope="row">${label}</th><td><span class="badge[^"]*">${status}</span></td>`));
   }
   assert.match(blocked, /id="auto-restore-baseline" aria-disabled="true"/);
@@ -1243,7 +1487,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(busy, /class="spinner"/);
   assert.match(busy, /aria-busy="true"/);
   const pure = provenanceHtml({ ...base, mode: 'pure_ai', reasons: [] }, null);
-  assert.match(pure, /ok-badge.*Pure AI/);
+  assert.match(pure, /ok-badge.*Full AI/);
   assert.doesNotMatch(pure, /auto-restore-baseline/);
   const custom = provenanceHtml({ ...base, mode: 'custom', reasons: [] }, null);
   assert.match(custom, /<span class="badge ">Custom<\/span>/);
@@ -1251,7 +1495,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   console.log('Provenance UI rendering and restore gating passed.');
 }
 {
-  // Shared extraction stage helpers, grouping, view routing, automation mode, and upstream banner.
+  // Shared extraction stage helpers, grouping, view routing, automation mode, and what a check shows of the extraction.
   const { groupLibraryEntries } = await load('src/renderer/library-list.ts');
   const paperPath = '/tmp/papers/example';
   const grouped = groupLibraryEntries([
@@ -1264,9 +1508,12 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.deepEqual(grouped.get(paperPath).map((e) => e.id), ['ext', 'orig', 'rec']);
   assert.deepEqual(grouped.get('solo').map((e) => e.id), ['solo']);
 
-  const { shortSha, extractionBadge, extractionSnapshotGate, extractionSectionHtml } = await load('src/renderer/paper-home.ts');
-  assert.equal(shortSha('sha256:abcdef0123456789'), 'abcdef01');
-  assert.equal(shortSha(null), '');
+  const { extractionBadge, extractionCounts, checkStateOf, extractionSectionHtml } = await load('src/renderer/paper-home.ts');
+  assert.equal(checkStateOf('ready'), 'todo', 'a check that is ready has not run: no tick');
+  assert.equal(checkStateOf('in_progress'), 'part', 'nothing runs: no spinner');
+  assert.equal(checkStateOf('completed'), 'done');
+  assert.equal(checkStateOf('interrupted'), 'need');
+  assert.equal(checkStateOf('stale'), 'stale', 'going out of date changes the icon, whatever it was');
   const baseExt = {
     package_id: 'ext',
     path: `${paperPath}/extraction`,
@@ -1276,49 +1523,45 @@ console.log('Activity log, problem reports and banner texts passed.');
     bundle_count: 0,
     same_result_groups: 0,
     main_claims_count: 0,
-    latest_snapshot: null,
-    latest_snapshot_sha256: null,
-    has_unsnapshotted_changes: false,
   };
   assert.deepEqual(extractionBadge({ ...baseExt, status: 'paused' }), { label: 'needs you', cls: 'warn-badge' });
   assert.deepEqual(extractionBadge({ ...baseExt, status: 'completed' }), { label: 'completed', cls: 'ok-badge' });
-  assert.equal(extractionSnapshotGate(baseExt).allowed, false);
-  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'running', target_count: 3 }).allowed, false);
-  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3, latest_snapshot: 1, has_unsnapshotted_changes: false }).allowed, false);
-  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3, latest_snapshot: 1, has_unsnapshotted_changes: true }).allowed, true);
-  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3 }).allowed, true);
-
+  assert.equal(extractionCounts(baseExt), '');
+  assert.equal(extractionCounts({ ...baseExt, target_count: 1, main_claims_count: 2 }), '1 target · 2 main claims');
   const v1Html = extractionSectionHtml({ path: paperPath, extraction: null });
-  assert.match(v1Html, /predates the shared extraction stage/);
-  const v2Gated = extractionSectionHtml({ path: paperPath, extraction: baseExt });
-  assert.match(v2Gated, /id="ext-snapshot" aria-disabled="true"/);
-  assert.doesNotMatch(v2Gated, /id="ext-snapshot" disabled/);
+  assert.match(v1Html, /Each check has its own targets/);
   const v2Running = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'running', stage: 'passages' } });
   assert.match(v2Running, /class="spinner"/);
   assert.match(v2Running, /id="ext-cancel"/);
-  const v2Snap = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'completed', target_count: 4, latest_snapshot: 2, latest_snapshot_sha256: 'sha256:1234567890abcdef', has_unsnapshotted_changes: true } });
-  assert.match(v2Snap, /Snapshot #2 · <code>12345678<\/code>/);
-  assert.match(v2Snap, /Unsnapshotted changes since snapshot #2/);
+  const v2Done = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'completed', target_count: 4 } });
+  assert.match(v2Done, /4 targets/);
+  assert.doesNotMatch(v2Done, /snapshot/i);
 
-  const { isExtractionView } = await load('src/renderer/repro/wizard.ts');
-  assert.equal(isExtractionView(null, new URLSearchParams('paper=/p&pkg=ext&stage=extraction')), true);
-  assert.equal(isExtractionView(null, new URLSearchParams('paper=/p&pkg=ext')), true);
-  assert.equal(isExtractionView('original_code', new URLSearchParams('paper=/p&pkg=orig&stage=extraction')), true);
-  assert.equal(isExtractionView('recreation', new URLSearchParams('paper=/p&pkg=rec')), false);
-  assert.equal(isExtractionView(null, new URLSearchParams('pkg=standalone')), false);
+  // Open, its stages have the other buttons.
+  const v2Open = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'completed', target_count: 4 } }, { open: true });
+  assert.match(v2Open, /id="ext-open" aria-expanded="true">Close extraction/);
+  assert.doesNotMatch(v2Open, /id="ext-run"/);
 
-  const { upstreamBannerState } = await load('src/renderer/repro/curation.ts');
-  assert.equal(upstreamBannerState(null), null);
-  assert.equal(upstreamBannerState({ newer_available: false, paper_extraction_package: 'ext', latest_snapshot: null, applied: null }), null);
-  assert.deepEqual(
-    upstreamBannerState({
-      newer_available: true,
-      paper_extraction_package: 'ext',
-      applied: { snapshot_number: 1 },
-      latest_snapshot: { number: 2, target_count: 7, sha256: 'sha256:deadbeef11223344', has_person_edits: true },
-    }),
-    { sourcePackage: 'ext', number: 2, targetCount: 7, shaShort: 'deadbeef', hasApplied: true, appliedNumber: 1, hasPersonEdits: true },
-  );
+  const { packageOf } = await load('src/renderer/paper-home.ts');
+  const packages = { packages: { original_code: { id: 'orig' }, recreation: null }, extraction: { package_id: 'ext' } };
+  assert.deepEqual(['extraction', 'computational', 'descriptive', 'recreation'].map((p) => packageOf(packages, p)), ['ext', 'orig', 'orig', null]);
+
+  const { changeWarningHtml, RUN_AGAIN, sharedStageHtml } = await load('src/renderer/shared-extraction.ts');
+  const one = changeWarningHtml(['recreation'], 'edit targets');
+  assert.match(one, /This invalidates the Recreation check</);
+  assert.match(one, /If you edit targets, its results no longer count/);
+  assert.doesNotMatch(one, /Full AI/);
+  assert.match(changeWarningHtml(['recreation'], RUN_AGAIN), /This may invalidate the Recreation check</);
+  const both = changeWarningHtml(['computational', 'recreation'], 'edit targets', true);
+  assert.match(both, /the Computational and Recreation checks</);
+  assert.match(both, /from <b>Full AI<\/b> to <b>Edited AI<\/b>/);
+  const shared = { extraction: 'ext', use: 'current', target_count: 67, used_by: ['recreation'] };
+  assert.match(sharedStageHtml(shared), /Uses the paper’s extraction · 67 targets/);
+  assert.doesNotMatch(sharedStageHtml(shared), /rp-use-extraction/);
+  assert.match(sharedStageHtml({ ...shared, use: 'outdated' }), /id="rp-use-extraction" class="primary">Bring up to date/);
+  assert.match(sharedStageHtml({ ...shared, use: 'outdated' }, true), /id="rp-use-extraction" class="primary" aria-disabled="true" aria-busy="true">Updating/);
+  assert.match(sharedStageHtml({ ...shared, use: 'unused', target_count: 0 }), /no targets yet/);
+  assert.match(sharedStageHtml({ ...shared, use: 'own' }), /Use them for the whole paper/);
 
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
   const extPanel = new AutomationPanel({ extractionOnly: true, originalCode: false, app: { state: {}, jats: () => 'ex1' } });
@@ -1327,7 +1570,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal('max_revisions' in extPanel.request('start', true), false);
   assert.equal('actions_recipe' in extPanel.request('start', true), false);
   const extHtml = extPanel.html();
-  assert.match(extHtml, /Automated extraction/);
+  assert.match(extHtml, /Extraction/);
   assert.doesNotMatch(extHtml, /auto-revisions|auto-template|auto-step-settings|auto-figures/);
 
   const { trackBadge } = await load('src/renderer/util.ts');
@@ -1339,13 +1582,19 @@ console.log('Activity log, problem reports and banner texts passed.');
     calls.push([method, ...args]);
     return { ok: { data: { number: 1, targets: [] } } };
   };
-  const { pkg } = await load('src/renderer/api.ts');
-  await pkg.takeSnapshot(true);
+  const pkg = (await load('src/renderer/api.ts')).forPackage('ext');
+  await pkg.sharedExtraction();
+  await pkg.useExtraction();
   await pkg.exportExtractionArchive(false);
+  await pkg.patch('/targets/T001', { disabled: true }, { breaking: true });
+  await pkg.del('/targets/T001/edit', { breaking: true });
   delete window.reprocrowd.call;
   assert.deepEqual(calls, [
-    ['pkg', 'POST', '/extraction/snapshots', {}, { force: true }],
-    ['pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
+    ['package', 'ext', 'pkg', 'GET', '/extraction/shared', undefined, undefined],
+    ['package', 'ext', 'pkg', 'POST', '/extraction:use', {}, undefined],
+    ['package', 'ext', 'pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
+    ['package', 'ext', 'pkg', 'PATCH', '/targets/T001', { disabled: true }, { breaking: true }],
+    ['package', 'ext', 'pkg', 'DELETE', '/targets/T001/edit', undefined, { breaking: true }],
   ]);
   console.log('Extraction stage desktop contracts passed.');
 }
@@ -1415,6 +1664,72 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(groups.length, 2);
   assert.equal(groups[0].key, '/p/new');
   assert.equal(groups[0].needsAttention, true);
+  assert.equal(groups[0].status, "Incomplete");
+  assert.equal(groups[1].status, "Not run");
+
+  const group = (...activities) => buildPaperGroups(activities.map((activity, i) => ({
+    id: String(i), path: "/p/" + i, paper_path: "/p", track: i ? "recreation" : "original_code",
+    missing: false, activity: { ...base, ...activity },
+  })))[0];
+  const status = (...activities) => group(...activities).status;
+  const report = { report_at: "2026-12-25T00:00:00Z" };
+  const job = (status, at = "2026-12-26T00:00:00Z") => ({ status, at });
+  for (const field of ["extraction_status", "automation_status"]) {
+    assert.equal(status({ [field]: "running" }, report), "Running");
+    const failedGroup = group({ [field]: "failed" }, report);
+    assert.equal(failedGroup.status, "Failed");
+    assert.equal(failedGroup.needsAttention, true);
+    assert.equal(status({ [field]: "paused" }), "Incomplete");
+    for (const stopped of ["cancelled", "interrupted"]) {
+      const stoppedGroup = group({ [field]: stopped }, report);
+      assert.equal(stoppedGroup.status, "Incomplete");
+      assert.equal(stoppedGroup.needsAttention, true);
+    }
+  }
+  for (const field of ["last_job", "last_run"]) {
+    assert.equal(status({ [field]: job("running") }, { automation_status: "failed" }), "Running");
+    assert.equal(status({ [field]: job("succeeded") }), "Incomplete");
+    assert.equal(status({ ...report, [field]: job("succeeded") }), "Incomplete");
+    for (const stopped of ["failed", "timeout"]) {
+      const failedGroup = group({ [field]: job(stopped) });
+      assert.equal(failedGroup.status, "Failed");
+      assert.equal(failedGroup.needsAttention, true);
+      for (const at of ["2026-12-24T00:00:00Z", "2026-12-25T00:00:00Z"]) {
+        const doneGroup = group({ ...report, automation_status: "completed", verdict: "failed_reproduction", [field]: job(stopped, at) });
+        assert.equal(doneGroup.status, "Done");
+        assert.equal(doneGroup.needsAttention, false);
+        for (const verdict of ["blocked", "stale_or_invalid"]) {
+          const unfinished = group({ ...report, automation_status: "completed", verdict, [field]: job(stopped, at) });
+          assert.equal(unfinished.status, "Incomplete");
+          assert.equal(unfinished.needsAttention, true);
+        }
+      }
+      const afterReport = group({ ...report, [field]: job(stopped, "2026-12-26T00:00:00Z") });
+      assert.equal(afterReport.status, "Failed");
+      assert.equal(afterReport.needsAttention, true);
+    }
+    for (const stopped of ["cancelled", "interrupted"]) {
+      const stoppedGroup = group({ [field]: job(stopped) });
+      assert.equal(stoppedGroup.status, "Incomplete");
+      assert.equal(stoppedGroup.needsAttention, true);
+      const notSuperseded = group({ ...report, [field]: job(stopped, "2026-12-24T00:00:00Z") });
+      assert.equal(notSuperseded.status, "Incomplete");
+      assert.equal(notSuperseded.needsAttention, true);
+    }
+  }
+  assert.equal(status({ compared: { matched: 1, total: 2 } }), "Incomplete");
+  assert.equal(status({ has_target_history: true }), "Incomplete");
+  assert.equal(status({ has_target_history: true }, report), "Done");
+  assert.equal(status({ automation_status: "completed" }), "Done");
+  for (const paper_path of [undefined, "/p"]) { // a finished extraction, on its own or in a paper, is only the first stage
+    const [extraction] = buildPaperGroups([{ id: "ext", path: "/p/ext", paper_path, track: null, missing: false, activity: { ...base, automation_status: "completed" } }]);
+    assert.equal(extraction.status, "Incomplete");
+  }
+  for (const known of [{}, report, { automation_status: "completed" }, { deposit: { status: "published" } }])
+    assert.equal(status({ ...known, runs_unreadable: true }), "Incomplete");
+  assert.equal(status({ runs_unreadable: true, last_job: job("running") }), "Running");
+  assert.equal(status({ runs_unreadable: true, last_run: job("failed") }), "Failed");
+  assert.equal(status({ deposit: { status: "published" } }), "Done");
   assert.equal(groups[0].provenance, 'pure_ai');
   console.log('Pure AI guard and sidebar pure contracts passed.');
 }
@@ -1439,7 +1754,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   const sidebarSrc = readFileSync('src/renderer/sidebar.ts', 'utf8');
   assert.match(sidebarSrc, /if\s*\(!g\s*\|\|\s*g\.missing\)\s*return;/);
   assert.match(sidebarSrc, /\.then\(\(\)\s*=>\s*\{\s*this\.theme\s*=\s*next;/);
-  assert.match(sidebarSrc, /if\s*\(g\.failed\)\s*return\s*`<span class="tag bad">Failed<\/span>`/);
 
   const llmSrc = readFileSync('src/renderer/llm.ts', 'utf8');
   assert.match(llmSrc, /AI needs attention/);
@@ -1452,8 +1766,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(mainSrc, /mountShell\(/);
 
   const nrSrc = readFileSync('src/renderer/new-repro.ts', 'utf8');
-  assert.match(nrSrc, /name="runMode"/);
-  assert.match(nrSrc, /setRunIntent\(/);
+  assert.doesNotMatch(nrSrc, /name="runMode"/);
   assert.match(nrSrc, /aria-disabled/);
   console.log('Home News, shell mounting, and PR 438 fix contracts passed.');
 }
@@ -1483,9 +1796,6 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(phSrc, /sidebar\.setScope\(/);
   assert.match(phSrc, /bindPaperHeader\(/);
   assert.match(phSrc, /host\.packageMetadata\(/);
-  assert.match(phSrc, /getRunIntent\(/);
-  assert.match(phSrc, /runIntent === "auto".*mode: "auto"/s, 'Opening a workflow honors the upfront Full AI run intent');
-  assert.match(phSrc, /status === "in_progress"/);
   assert.match(phSrc, /status === "cancelled"/);
   const sidebarForToggle = readFileSync('src/renderer/sidebar.ts', 'utf8');
   assert.doesNotMatch(sidebarForToggle, /id="mode-toggle"|toggle-mode|data-mode-toggle|role="switch"/i, 'Sidebar must not contain a Full AI / Step by step toggle');
@@ -1498,6 +1808,13 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(toSidebarStageState('running'), 'running');
   assert.equal(toSidebarStageState('failed'), 'bad');
   assert.equal(toSidebarStageState('stopped'), 'need');
+  assert.equal(toSidebarStageState('outdated'), 'stale');
+  const { withExtraction } = await load('src/renderer/repro/step-states.ts');
+  const ran = ['done', 'done', 'done', 'done', 'stopped', 'done', 'todo'];
+  assert.deepEqual(withExtraction(ran, { use: 'outdated', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withExtraction(ran, { use: 'current', rerun: true }), ['done', 'done', 'done', 'done', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withExtraction(ran, { use: 'current', rerun: false }), ran);
+  assert.deepEqual(withExtraction(ran), ran);
   assert.equal(toSidebarStageState('todo'), 'todo');
 
   const baseFacts = { originalCode: false, extractionOnly: false, inputCount: 3, targets: 12, actions: 4, hasReport: true, hasScript: true, runStatus: 'succeeded', codegenStatus: 'succeeded' };
@@ -1515,21 +1832,18 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.doesNotMatch(pkgSrc, /rp-foot|rp-back|rp-next/, 'Legacy Back/Next footer bar must be removed');
 
   const wizSrc = readFileSync('src/renderer/repro/wizard.ts', 'utf8');
-  assert.match(wizSrc, /async confirmPureAiEdit\(actionLabel: string\): Promise<boolean>/);
+  assert.match(wizSrc, /async confirmPureAiEdit\(actionLabel: string\): Promise<Go \| null>/);
   assert.match(wizSrc, /confirmVoidPureAi\(/);
-  assert.match(wizSrc, /id="stage-\$\{k\}"/);
+  assert.match(wizSrc, /\$\{this\.app\.prefix\}stage-\$\{k\}/);
   assert.doesNotMatch(wizSrc, /rp-foot|rp-back|rp-next/);
 
-  const inputsSrc = readFileSync('src/renderer/repro/inputs.ts', 'utf8');
-  assert.match(inputsSrc, /#paper-back, #paper-btn/);
   console.log('Single-canvas workflow notebook contracts passed.');
 }
 {
   const { readFileSync } = await import('node:fs');
   const autoSrc = readFileSync('src/renderer/repro/automation.ts', 'utf8');
-  assert.match(autoSrc, /getRunIntent\(/);
   assert.match(autoSrc, /Interrupt \/ Stop/);
-  assert.match(autoSrc, /auto-intent-banner/);
+  assert.doesNotMatch(autoSrc, /auto-intent-banner/);
 
   // Every Pure AI-voiding step module must gate mutations via confirmPureAiEdit.
   for (const rel of [
@@ -1553,11 +1867,14 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(scriptSrc, /PURE_AI_VOIDING_LABEL\.originalCodeAssistant/);
   assert.match(runSrc, /PURE_AI_VOIDING_LABEL\.manualRun/);
 
-  // Applying an upstream snapshot warns only when it contains person edits.
+  // The warning comes before the change starts. In the paper's extraction it says which checks the change invalidates.
   const curSrc = readFileSync('src/renderer/repro/curation.ts', 'utf8');
-  assert.match(curSrc, /banner\.hasPersonEdits && !\(await this\.w\.confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)\)/);
   assert.doesNotMatch(curSrc, /busy\("edit",[\s\S]{0,160}confirmPureAiEdit/, 'Guard must run before busy() so cancel is not reported as done');
-  assert.match(curSrc, /confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)[\s\S]{0,240}busy\("apply-snapshot"/, 'Guard must run before apply-snapshot busy()');
+  assert.match(readFileSync('src/renderer/repro/wizard.ts', 'utf8'), /confirmPureAiEdit[\s\S]*?this\.extractionOnly[\s\S]*?confirmExtractionChange[\s\S]*?await confirmVoidPureAi/);
+  // The backend refuses such a change unless it says `breaking`, so each one sends what the person answered. A step's settings aren't in the extraction.
+  const changes = curSrc.split('\n').filter((l) => /w\.pkg\.(post|put|patch|del)\b/.test(l) && !/step-settings|:preview|patch\(path,|\/review`/.test(l));
+  assert.equal(changes.length, 18);
+  for (const l of changes) assert.match(l, /, go\)/, l.trim());
 
   // Advisory/report actions that keep Pure AI provenance must not trigger the void-badge warning.
   const reportSrc = readFileSync('src/renderer/repro/report.ts', 'utf8');
@@ -1565,5 +1882,25 @@ console.log('Activity log, problem reports and banner texts passed.');
 
   // Tabular numerals applied to comparison numeric columns.
   assert.match(runSrc, /<td class="num">/);
-  console.log('Upfront Full AI, Pure AI guard wiring, and evidence polish contracts passed.');
+  console.log('Pure AI guard wiring, and evidence polish contracts passed.');
+}
+{
+  // One page: which stages are unfolded by themselves.
+  const { openStages } = await load('src/renderer/repro/wizard.ts');
+  const todo = Array(7).fill('todo');
+  assert.deepEqual(openStages(todo), [true, false, false, false, false, false, false], 'a new check starts with its inputs');
+  const reached = ['done', 'done', 'done', 'failed', 'todo', 'todo', 'todo'];
+  assert.deepEqual(openStages(reached), [true, true, true, true, true, false, false], 'everything up to the next thing to do');
+  assert.deepEqual(openStages(Array(7).fill('done')), Array(7).fill(true));
+  assert.equal(openStages(Array(7).fill('done'), { originalCode: true })[2], false, "the original-code track doesn't use the analysis plan");
+  const chosen = new Map([[0, false], [6, true]]);
+  assert.deepEqual(openStages(reached, { chosen }), [false, true, true, true, true, false, true], 'what the person folds or unfolds wins');
+
+  const { listCut, underHeading } = await load('src/renderer/repro/curation.ts');
+  assert.equal(listCut(16), 0);
+  assert.equal(listCut(17), 12);
+  assert.equal(underHeading('Change in weight, p-value', 'Change in weight'), 'P-value');
+  assert.equal(underHeading('Change in weight', 'Change in weight'), 'Change in weight');
+  assert.equal(underHeading('Mean age', ''), 'Mean age');
+  console.log('One-page workflow contracts passed.');
 }

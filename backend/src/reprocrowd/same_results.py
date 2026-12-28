@@ -96,6 +96,9 @@ def _load(pkg: Package) -> SameResultsFile:
 
 
 def _save(pkg: Package, f: SameResultsFile) -> None:
+    from . import shared_extraction  # avoid import cycles
+
+    shared_extraction.refuse_own(pkg)
     atomic_write(pkg.path(FILE), dump_json(f))
     history.local_saved(pkg, FILE)
 
@@ -297,6 +300,9 @@ def find(pkg: Package, *, profile: str | None = None, model: str | None = None, 
          workflow_preflight: bool = False) -> SameResults:
     """Ask a model which of the current targets' numbers report the same result, and keep its answer in place of the last one."""
     recipe = recipes.default("same-results")
+    from . import shared_extraction  # avoid import cycles
+
+    shared_extraction.refuse_own(pkg)
     with pkg.locked():
         _load(pkg)  # an unreadable file is refused before the call, not after it
         targets = _targets(pkg)

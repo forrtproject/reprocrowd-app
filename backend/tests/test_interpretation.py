@@ -719,9 +719,65 @@ def test_descriptive_only_interpretation_without_targets_or_report(client, tmp_p
     assert not any((root / f).exists() for f in ("report.html", "comparison.json", "verdict.json", "results_schema.json"))
     _custom_profile(monkeypatch, "overclaim", payload | {"overall_assessment": "conclusions_supported"})
     problem(client.put(p + "/interpretation", json={"profile": "overclaim"}), 422, "llm_output_invalid")
+    _custom_profile(monkeypatch, "no-finding", payload | {"scope_and_limitations": []})
+    problem(client.put(p + "/interpretation", json={"profile": "no-finding"}), 422, "llm_output_invalid")
+    note = payload["scope_and_limitations"][0]
+    _custom_profile(monkeypatch, "unsupported", payload | {"scope_and_limitations": [note | {"impact": "negligible"}]})
+    problem(client.put(p + "/interpretation", json={"profile": "unsupported"}), 422, "llm_output_invalid")
     ev["locator"] = "D999"
     _custom_profile(monkeypatch, "ghost", payload)
     problem(client.put(p + "/interpretation", json={"profile": "ghost"}), 422, "llm_output_invalid")
     assert client.delete(p + "/descriptive").status_code == 204
     assert client.get(p + "/interpretation").json()["stale"]
     assert client.delete(p + "/interpretation").status_code == 204
+
+
+def test_verified_number_can_come_from_a_different_method(confined, pkg_a, tmp_path, monkeypatch):
+    """Run an actual script. Its median equals the printed number, while the reported mean would be 4."""
+    from test_descriptive import _add_jats, _custom_profile
+    from test_original_code_e2e import cell
+    from test_original_code_run import configure, run_job
+
+    statement = "The mean response time was 2 seconds."
+    ex = _add_jats(confined, f"/v1/packages/{pkg_a.id}", tmp_path / "time.jats.xml",
+                   f"<sec><title>Results</title><p>{statement}</p></sec>")
+    passage = {"extraction": ex, "id": "sec1.p1.s1"}
+    result = {"type": "number", "description": "Mean response time in seconds", "expected": "2", "refs": [passage]}
+    script = """from statistics import median
+from pathlib import Path
+value = median([1, 2, 9])
+Path("res.csv").write_text(f"n\\n{value}\\n")
+"""
+    p, _ = configure(confined, pkg_a, tmp_path, {"a.py": script}, targets=[result], mappings=[cell()])
+    assert run_job(confined, pkg_a, p, runs=2)["status"] == "succeeded"
+    assert confined.put(p + "/report", json={}).status_code == 201
+    citations = {"paper_evidence": [{"extraction": ex, "passage": passage["id"], "quote": statement}],
+                 "code_evidence": [{"path": "inputs/proj/a.py", "line_start": 3, "line_end": 3, "quote": "median([1, 2, 9])"}]}
+    difference = {"dimension": "test", "status": "differs", "paper_says": "Arithmetic mean", "code_does": "Median",
+                  "note": "These are different summaries.", **citations}
+    analysis = {"title": "Response time", "paper_description": statement, "found_in_code": True,
+                "summary": "Different summaries of response time.", "dimensions": [difference], **citations}
+    _custom_profile(monkeypatch, "different", {"reported_analyses": [analysis], "summary": analysis["summary"], "code_only": []})
+    check = confined.put(p + "/descriptive", json={"profile": "different"})
+    assert check.status_code == 201, check.text
+    assert check.json()["descriptive"]["reported_analyses"][0]["status"] == "differs"
+    for audience in ("readers", "authors", "reviewers"):
+        prompt = confined.post(p + "/interpretation:preview", json={"audience": audience}).json()["prompt"]
+        assert statement in prompt and "verdict=verified" in prompt
+        assert "[D01] Response time | differs" in prompt and "Paper: Arithmetic mean | Code: Median" in prompt
+        assert "Never ask people to inspect files" in prompt
+
+
+def test_truncated_checks_keep_only_complete_citable_entries(tmp_path):
+    from reprocrowd.interpretation import _evidence_errors
+    from reprocrowd.interpretation_checks import _entries
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    rows = iter([("D01", "first\n[D99] embedded"), ("D02", "x" * 300), ("D03", "last")])
+    text = _entries(Package("example", tmp_path), rows, 100)
+    assert text.splitlines()[:2] == ["[D01] first [D99] embedded", "[D03] last"]
+    assert "[truncated] 1 entries omitted" in text
+    for locator in ("D99", "D02", "D01] first [D99"):
+        e = EvidenceExcerpt(source="descriptive", locator=locator, quote="embedded")
+        assert _evidence_errors("scope", [e], {"descriptive": text}, set())

@@ -21,12 +21,3 @@ const shipped = (kind: Kind): Record<string, Record<string, unknown>> => (parse(
 
 /** A profile of the starting configuration, as a new object. */
 export const shippedProfile = (kind: Kind, name: string) => shipped(kind)[name];
-
-/** For the profile form: the starting configuration's profiles (its presets), the values of an empty profile, and the output
- * protocols the backend reads. */
-const form = (kind: Kind) => ({
-  profiles: Object.fromEntries(Object.entries(shipped(kind)).map(([name, p]) => [name, { ...profileDefaults(kind), ...p }])),
-  empty: profileDefaults(kind),
-  protocols: profileFields(kind)[kind === "llm" ? "output" : "events"].enum!,
-});
-export const profilePresets = () => ({ llm: form("llm"), agent: form("agent") });

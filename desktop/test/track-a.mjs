@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), "track-a-"));
+const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "track-a-")));
 const packagesRoot = path.join(temp, "packages");
 const project = path.join(packagesRoot, "paired");
 const folder = path.join(project, "original_code");
@@ -32,12 +32,13 @@ write.csv(data.frame(stat = "sd", estimate = sd(x$post - x$pre)), "spread.csv", 
 
 let app, win;
 const shot = name => win.screenshot({ path: path.join(root, "test-output", "track-a-" + name + ".png") });
-const step = n => win.locator("#route button").nth(n - 1).click();
+const step = n => win.click(`#route [data-stage-id=computational-stage-${n - 1}]`);
+let packageId;
 const api = (method, sub, body) => win.evaluate(async args => {
-  const r = await window.reprocrowd.call("pkg", args);
+  const r = await window.reprocrowd.call("package", args);
   if (r.err !== undefined) throw new Error(r.err + " " + JSON.stringify(r.problem));
   return r.ok.data;
-}, [method, sub, body]);
+}, [packageId, "pkg", method, sub, body]);
 const errors = [];
 try {
   app = await electron.launch({ args: [root], env });
@@ -50,11 +51,15 @@ try {
   await win.fill("#nr-form [name=folder]", project);
   await Promise.all([win.waitForEvent("load"), win.click("#nr-create")]);
   await win.click("[data-add=computational]", { timeout: 90000 });
-  await Promise.all([win.waitForEvent("load"), win.click('[data-work="computational"]')]);
-  await win.waitForSelector("#route button", { timeout: 90000 });
-  await api("POST", "/inputs", { path: inputs });
+  await win.click('[data-work="computational"]');
+  await win.waitForSelector("#route [data-stage-id=computational-stage-6]", { timeout: 90000 });
+  const idOf = (track) => win.evaluate(async (track) => (await window.reprocrowd.call("listPackages", [])).ok.find((p) => (p.track ?? null) === track).id, track);
+  packageId = await idOf(null); // the paper's extraction
+  await win.evaluate((id) => window.reprocrowd.call("openPackage", [id]), packageId);
   for (const [description, expected] of [["Mean improvement", "3.00"], ["Sample standard deviation of improvement", "1.83"]])
     await api("POST", "/targets", { type: "number", unreferenced: true, note: "Results paragraph", description, expected });
+  packageId = await idOf("original_code");
+  await api("POST", "/inputs", { path: inputs });
 
   await step(5);
   await win.getByText("Go to original code").waitFor();
@@ -94,7 +99,7 @@ try {
   await firstScript.check();
   await shot("setup");
   await win.click("#oc-save");
-  await win.waitForSelector("#oc-save:enabled");
+  await win.locator("#oc-state").getByText("Saved", { exact: true }).waitFor();
   const spec = await api("GET", "/original-code");
   assert.equal(spec.entrypoints.length, 2);
   // A configuration from the advanced editor may select an entire table for a scalar.
@@ -103,11 +108,11 @@ try {
     artifact_relpath: "means.csv", kind: "csv_table", selector: {}, confirmed_by: "Previous reviewer",
   }] });
   await step(5);
-  await win.waitForSelector("[data-map]");
-  assert.match(await win.innerText("#rp-body"), /0 of 2 ready to run/);
+  await win.locator(".map-row").first().getByText(/incompatible output/i).waitFor(); // the stage was on the page: it reloads
+  assert.match(await win.innerText("#computational-stage-4"), /0 of 2 ready to run/);
   assert.match(await win.locator(".map-row").first().innerText(), /incompatible output/i);
   assert.equal(await win.innerText('[data-map="0"]'), "Remap");
-  assert.doesNotMatch(await win.innerText("#rp-body"), /3\.00|1\.83/);
+  assert.doesNotMatch(await win.innerText("#computational-stage-4-body"), /3\.00|1\.83/);
   const map = async (index, script, file, row, mode) => {
     await win.click(`[data-map="${index}"]`);
     const dlg = win.locator(".dlg-mapping");
@@ -200,6 +205,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await edit.locator("button.primary").click();
   await win.getByText("2 of 2 ready to run").waitFor();
   await step(6);
+  // The stage was on the page all along: the changed mapping makes the verdict it showed out of date.
+  await win.locator(".original-verdict").getByText("Identical in 2 runs").waitFor({ state: "detached" });
   await win.click("#rp-run:enabled");
   await win.locator(".original-verdict").getByText("Identical in 2 runs").waitFor({ timeout: 60000 });
   const failure = await api("GET", "/verdict");

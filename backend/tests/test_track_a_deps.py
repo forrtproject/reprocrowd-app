@@ -11,6 +11,7 @@ from reprocrowd import deps, discovery, files, lint, sandbox
 from reprocrowd.config import load_settings, settings
 from reprocrowd.mcp_files import SKIP
 from reprocrowd.run import find_program
+from reprocrowd.schemas.jobs import Job
 from test_api import problem
 from test_jobs import wait
 from test_original_code_e2e import cell, confined, py, report, verdict_of, writes  # noqa: F401
@@ -74,6 +75,8 @@ class Installer:
                         lines.append(f"\nRC-SOURCE-OK\t{spec}\t{pkg_name}\t{self.have['r'].get(pkg_name, '0.0.1')}")
                         lines.append(f"\nRC-SOURCE-FAIL\t{spec}\tR CMD INSTALL ended with status 1")
                     elif repo in self.cran:
+                        if self.have["r"].get(pkg_name) == version:
+                            lines.append(f"\nRC-SOURCE-HAD\t{spec}")
                         self.have["r"][pkg_name] = version
                         lines.append(f"\nRC-SOURCE-OK\t{spec}\t{pkg_name}\t{version}")
                     elif repo != "owner/cutoff":  # cutoff: R stopped before reaching it
@@ -125,6 +128,38 @@ def test_installs_what_exists_and_reports_the_rest(install, pkg_a):
     assert job["request"]["r"] == ["car", "carEx", "lme4", "effects"]
 
 
+@pytest.mark.parametrize("have, body, unavailable", [
+    ([], {"r": ["lme4"]}, ["lme4"]),
+    ([], {"python": ["no-such-thing"]}, ["no-such-thing"]),
+    ([], {"r": ["lme4"], "python": ["no-such-thing"]}, ["lme4", "no-such-thing"]),
+    (["car"], {"r": ["car", "lme4"]}, ["lme4"]),  # what was there already isn't this job's work
+    (["car"], {"r": ["car@1.0", "lme4"]}, ["lme4"]),  # nor is building the same version again
+    ([], {"r_github": ["owner/missing@" + "0" * 40], "allow_github": True}, ["owner/missing@" + "0" * 40]),
+])
+def test_a_job_that_installs_nothing_it_had_to_fails(install, have, body, unavailable):
+    job = install(Installer(have=have, cran=have), **body)
+    assert job["status"] == "failed" and job["exit_code"] == 0, job  # the installer itself worked
+    assert job["error"] == "no package was installed; could not install " + ", ".join(unavailable)
+    assert [u["package"] for u in job["result"]["unavailable"]] == unavailable
+    assert deps.installer_worked(Job.model_validate(job))
+
+
+def test_a_python_pin_that_was_met_before_is_not_an_installation(install):
+    i = Installer(pypi=["six"])
+    assert install(i, python=["six==3.0"])["result"]["installed"]["python"] == {"six": "3.0"}
+    assert install(i, python=["six==3.0"])["status"] == "succeeded"
+    job = install(i, python=["six==3.0", "no-such-thing"])
+    assert job["status"] == "failed" and job["error"].endswith("could not install no-such-thing"), job
+    assert job["result"]["installed"]["python"] == {} and job["result"]["already_installed"]["python"] == ["six==3.0"]
+
+
+@pytest.mark.parametrize("spec", ["car", "car@1.0"])
+def test_a_job_with_nothing_left_to_install_succeeds(install, spec):
+    job = install(Installer(have=["car"], cran=["car"]), r=[spec])
+    assert job["status"] == "succeeded" and job["error"] is None
+    assert job["result"]["already_installed"]["r"] == ["car"] and job["result"]["installed"]["r"] == {}
+
+
 def test_an_installer_that_cant_work_fails_the_job(install):
     for output, body, text in [
         ((1, "error: externally-managed-environment\n"), {"python": ["six"], "scope": "global"}, "PEP 668"),
@@ -140,6 +175,7 @@ def test_an_installer_that_cant_work_fails_the_job(install):
         job = install(i, **body)
         assert job["status"] == "failed" and text in job["error"]
         assert job["result"]["unavailable"] == []  # nothing follows about the packages
+        assert not deps.installer_worked(Job.model_validate(job))
 
 
 def test_without_any_pip_uv_installs_into_the_isolated_library(install, pkg_a, monkeypatch):
@@ -403,6 +439,10 @@ def test_archive_and_r_forge_install_with_r(tmp_path, monkeypatch):
     assert "no package of this name on R-Forge" in reasons["rcmissing"]
     assert "installation failed" in reasons["rcincompatible"]
     assert deps.library_versions("r", lib) == report.installed["r"]  # the CRAN dependency could not replace the pin
+    again = deps.Report("isolated")
+    deps.install_r_sources(rscript, ["forge:rcchild", "archive:rcparent@3.1-2", "forge:rcmissing"], lib, env, run, again, [])
+    assert again.installed["r"] == {} and set(again.already["r"]) == {"rcparent", "rcchild"}, "\n".join(logs)
+    assert again.nothing_installed
     subprocess.run([*rscript, "--vanilla", "-e", 'library(rcchild); stopifnot(packageVersion("rcparent") == "3.1-2")'],
                    env=env, check=True, timeout=60)
 
@@ -445,6 +485,32 @@ def test_requests_are_checked(client, pkg, pkg_a):
     problem(client.post(url, json={"type": "install_deps", "r": ["car"], "scope": "system"}), 422, "request_invalid")
     problem(client.post(url, json={"type": "install_deps", "r": ["car"], "repos": "https://x"}), 422, "request_invalid")
 
+
+
+def test_a_github_package_is_already_installed_only_at_the_same_commit(tmp_path):
+    rscript = find_program("Rscript")
+    if rscript is None:
+        pytest.skip("R is not installed")
+    archives, github, lib = (tmp_path / folder for folder in ("archives", "github", "lib"))
+    lib.mkdir()
+    shas = ["a" * 40, "b" * 40]
+    for sha in shas:  # both commits have the same version
+        _r_package(archives, sha, "Package: rcgit\nVersion: 1.0\n", 'exportPattern(".")\n')
+        dest = github / "repos/o/rcgit/tarball" / sha
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        (archives / f"{sha}.tar.gz").replace(dest)
+    env = os.environ | {"R_LIBS": str(lib)}
+
+    def run(argv, env):
+        argv = [*argv[:3], argv[3].replace("https://api.github.com", github.as_uri()), *argv[4:]]
+        result = subprocess.run(argv, env=env, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        return result.returncode, result.stdout
+
+    for sha, new in [(shas[0], True), (shas[0], False), (shas[1], True)]:
+        report = deps.Report("isolated")
+        deps.install_r_sources(rscript, [f"github:o/rcgit@{sha}"], lib, env, run, report, [])
+        assert (report.installed["r"], report.already["r"]) == (({"rcgit": "1.0"}, []) if new else ({}, ["rcgit"])), report
+        assert report.github == {"rcgit": f"o/rcgit@{sha}"}
 
 
 def test_r_sources_are_checked_before_creating_a_job(client, pkg_a):

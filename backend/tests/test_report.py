@@ -372,7 +372,7 @@ def test_results_that_did_not_match_come_with_the_furthest_off_first(client, pkg
 
 
 def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg, monkeypatch):
-    """Both tracks show Pure AI / Edited AI / Custom provenance and per-component status without leaking private names in ZIPs."""
+    """Both tracks show Full AI / Edited AI / Custom provenance and per-component status without leaking private names in ZIPs."""
     import zipfile
     from reprocrowd import package_provenance
     from reprocrowd.package import Registry
@@ -397,9 +397,9 @@ def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg
     package_provenance.capture_baseline(package, automation_id="2026-12-23T00:00:00+00:00")
     assert client.put(P + "/report", json={}).status_code == 200
     pure_html = (root / "report.html").read_text(encoding="utf-8")
-    assert 'class="workflow-mode">Pure AI</span>' in pure_html
+    assert 'class="workflow-mode">Full AI</span>' in pure_html
     for name in ("Extraction", "Code", "Run", "Report"):
-        assert f'<th scope="row">{name}</th><td>Pure AI</td>' in pure_html
+        assert f'<th scope="row">{name}</th><td>Full AI</td>' in pure_html
 
     assert client.patch(P + "/targets/T001", json={"description": "edited t"},
                         headers={"Content-Type": "application/merge-patch+json"}).is_success
@@ -409,7 +409,7 @@ def test_workflow_provenance_renders_in_working_and_archived_reports(client, pkg
     assert "Edited or rerun since the AI run: Extraction." in edited_html
     assert '<th scope="row">Extraction</th><td>Edited AI</td>' in edited_html
     for name in ("Code", "Run", "Report"):
-        assert f'<th scope="row">{name}</th><td>Pure AI</td>' in edited_html
+        assert f'<th scope="row">{name}</th><td>Full AI</td>' in edited_html
 
     info = client.put(P + "/archive").json()
     with zipfile.ZipFile(root / info["path"]) as z:

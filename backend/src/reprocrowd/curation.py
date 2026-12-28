@@ -155,7 +155,12 @@ class Curation:
     def load(self) -> Any:
         return self._mark_issued(versions.read(self.spec.kind, self.pkg.read_json(self.rel)))
 
-    def _save(self, f: BaseModel) -> None:
+    def _save(self, f: BaseModel, *, shared: bool = False) -> None:
+        """``shared``: the targets come from the paper's extraction, the only ones a check that shares it may have."""
+        if self.spec.kind == "targets" and not shared:
+            from . import shared_extraction  # avoid import cycles
+
+            shared_extraction.refuse_own(self.pkg)
         self._mark_issued(f)
         with self.pkg.edit() as m:
             meta = m.get(self.spec.kind).reprocrowd
@@ -480,6 +485,10 @@ class Curation:
                  model: str | None = None, cancel: Event | None = None, recipe: str | None = None) -> GeneratedRun:
         """Ask a model for items in an extraction (recipes.extract) and save them, with the run's record, to the package. ``recipe``:
         the name of a registered recipe for these items; default the default."""
+        if self.spec.kind == "targets":
+            from . import shared_extraction  # avoid import cycles
+
+            shared_extraction.refuse_own(self.pkg)  # before the call, not after it
         result, source_hash = self.extract_only(extraction, scope, instructions=instructions, prompt=prompt, profile=profile,
                                                 model=model, cancel=cancel, recipe=recipe)
         return self._save_run(result, extraction, result.scope, source_hash, cancel, check=True)

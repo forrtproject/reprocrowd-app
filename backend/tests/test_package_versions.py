@@ -746,6 +746,8 @@ def test_historical_snapshots_open_read_only(client, tmp_path, descriptive_versi
     for name in ("job", "llm-call", "actions", "targets", "interpretation", "descriptive"):
         if name == "descriptive":
             version = descriptive_version
+        elif name == "interpretation" and descriptive_version == "1.6":
+            version = "1.2"
         elif name in ("job", "interpretation"):
             version = "1.0" if legacy else "1.1"
         else:

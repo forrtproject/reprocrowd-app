@@ -48,13 +48,22 @@ def rc(client, monkeypatch):
     return lambda *args: runner.invoke(cli.app, list(args))
 
 
+def targets_url(client, pid):
+    """Where the targets of a check are edited: in its paper's extraction, if it has one."""
+    return f"/v1/packages/{client.get(f'/v1/packages/{pid}/extraction/shared').json()['extraction'] or pid}"
+
+
 def configure_track_a(client, pid, tmp_path):
     """The authors' code, a target and a confirmed mapping, as a person would set them up (rc original-code set)."""
     pkg = Registry().get(pid)
-    add_inputs(client, pkg, tmp_path, {"a.py": writes(res__csv="n\n1.23\n")}, name="orig")
-    url = f"/v1/packages/{pid}"
-    assert client.post(url + "/targets", json=target("1.23")).status_code == 201
-    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")]))
+    url, shared = f"/v1/packages/{pid}", targets_url(client, pid) + "/targets"
+    if not client.get(shared).json():  # else the paper was read already, and the code reproduces what was found
+        assert client.post(shared, json=target("1.23")).status_code == 201
+    found = {t["item"]["id"]: t["item"]["expected"] for t in client.get(shared).json()}
+    code = "\n".join(writes(**{f"res{'' if tid == 'T001' else tid}.csv".replace(".", "__"): f"n\n{value}\n"}) for tid, value in found.items())
+    add_inputs(client, pkg, tmp_path, {"a.py": code}, name="orig")
+    mappings = [cell(tid, "res.csv" if tid == "T001" else f"res{tid}.csv", author="llm", confirmed_by="Tester") for tid in found]
+    put = client.put(url + "/original-code", json=spec(author_root="inputs/orig", entrypoints=[py()], mappings=mappings))
     assert put.status_code == 201, put.text
     return url, pkg
 
@@ -149,6 +158,7 @@ def test_rc_paper_runs_both_tracks_and_the_descriptive_check(client, tmp_path, s
     r = rc("paper", "input", str(root), str(code), "--role", "code")
     assert r.exit_code == 0 and set(json.loads(r.stdout)) == {"original_code"}  # author code never goes to Track B
     assert [i["path"] for i in client.get(f"/v1/packages/{ids['recreation']}/inputs").json()] == ["inputs/data.csv"]
+    assert rc("paper", "run", str(root), "--check", "extraction").exit_code == 0
     configure_track_a(client, ids["original_code"], tmp_path)
 
     # without consent both tracks pause before running anything; the descriptive check needs none
@@ -233,6 +243,7 @@ def test_each_report_shows_the_three_checks_of_both_tracks(client, tmp_path, san
     ids = {t: p["id"] for t, p in json.loads(rc("paper", "create", str(root), "--id", DOI).stdout)["packages"].items()}
     assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
     assert rc("paper", "input", str(root), str(FIXTURES / "data.csv")).exit_code == 0
+    assert rc("paper", "run", str(root), "--check", "extraction").exit_code == 0
     configure_track_a(client, ids["original_code"], tmp_path)
     r = rc("paper", "run", str(root), "--allow-execution", "--descriptive")
     assert r.exit_code == 0, r.output
@@ -792,7 +803,7 @@ def test_rc_paper_reports_missing_tracks_and_independent_descriptive_errors(clie
 
 
 def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandboxed, unmasked, rc, monkeypatch):
-    """The paper has two unrelated T001s. Keep the original verdict and independent comparison separate."""
+    """Keep a target's original verdict and independent comparison separate even when they share an ID."""
     from reprocrowd import interpretation, report
     from test_descriptive import _custom_profile
 
@@ -800,6 +811,7 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
     ids = {t: p["id"] for t, p in json.loads(rc("paper", "create", str(root), "--id", DOI).stdout)["packages"].items()}
     assert rc("paper", "fulltext", str(root), str(FIXTURES / "scenario.jats.xml")).exit_code == 0
     assert rc("paper", "input", str(root), str(FIXTURES / "data.csv")).exit_code == 0
+    assert rc("paper", "run", str(root), "--check", "extraction").exit_code == 0
     configure_track_a(client, ids["original_code"], tmp_path)
     run = rc("paper", "run", str(root), "--allow-execution", "--descriptive")
     assert run.exit_code == 0, run.output
@@ -836,6 +848,9 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
             assert not client.get(p + "/interpretation").json()["stale"]
             html = client.get(p + "/report").text
             assert f"<code>{key}</code>" in html and f'href="#target-{key}"' not in html
+        payload["false_assurance_flags"][0]["target_ids"] = ["T001"]
+        _custom_profile(monkeypatch, "unprefixed", payload)
+        assert client.put(p + "/interpretation", json={"profile": "unprefixed"}).status_code == 422
         evidence[0]["locator"] = "T001"
         _custom_profile(monkeypatch, "ambiguous", payload)
         assert client.put(p + "/interpretation", json={"profile": "ambiguous"}).status_code == 422
@@ -850,6 +865,17 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
     assert "[computational/T001]" not in newer and "[D01]" in newer
     assert client.put(p + "/archive").status_code == 409
     a.path("comparison.json").write_bytes(original)
+    assert not client.get(p + "/interpretation").json()["stale"]
+
+    # Shared targets changed. Neither execution still applies, but the paper and scripts remain comparable.
+    target = targets_url(client, a.id) + "/targets/T001"
+    assert client.patch(target, params={"breaking": True}, json={"disabled": True}).is_success
+    for pkg in (a, b):
+        assert client.get(f"/v1/packages/{pkg.id}/interpretation").json()["stale"]
+    path = f"/v1/packages/{a.id}/interpretation"
+    only = client.post(path + ":preview", json={}).json()["prompt"]
+    assert "[D01]" in only and "[recreation/T001]" not in only and "verdict=verified" not in only
+    assert client.patch(target, json={"disabled": False}).is_success
     assert not client.get(p + "/interpretation").json()["stale"]
 
     # Revoking the other check while generation is in flight prevents the commit.

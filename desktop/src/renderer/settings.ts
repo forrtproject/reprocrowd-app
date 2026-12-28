@@ -68,14 +68,14 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
     <fieldset><legend>Packages</legend>
       <label>Folder for new reproductions <span class="row"><input name="root" value="${esc(cfg.packagesRoot)}" spellcheck="false" /><button type="button" id="root-choose">Choose…</button></span></label>
       <label>Code editor command <input name="editor" value="${esc(cfg.editorCmd)}" placeholder="auto: code, codium, cursor, zed, subl, xdg-open" spellcheck="false" /></label>
-      <label class="inline"><input type="checkbox" name="warnVoidPureAi" ${cfg.warnVoidPureAi ? "checked" : ""} /> Warn before editing a Pure AI run</label>
-      <p class="hint">Shows a confirmation dialog before an edit or manual revision that voids the Pure AI badge. Turn this back on here after ticking “Don’t show this again”.</p>
+      <label class="inline"><input type="checkbox" name="warnVoidPureAi" ${cfg.warnVoidPureAi ? "checked" : ""} /> Warn before editing a Full AI run</label>
+      <p class="hint">Shows a confirmation dialog before an edit or manual revision that voids the Full AI badge. Turn this back on here after ticking “Don’t show this again”.</p>
     </fieldset>
     <fieldset id="set-backend"><legend>Backend</legend>
       <p class="backend-line small"></p>
       <div class="actions"><button type="button" id="be-restart">Restart</button><button type="button" id="be-log">Show output</button></div>
       <pre class="log" id="be-log-text" hidden></pre>
-      <p class="hint">Coding CLIs, their models and the coding and extraction profiles: the <b>LLM</b> button in the header.</p>
+      <p class="hint">Choose your default AI provider in the sidebar. Use Advanced in a reproduction for task settings.</p>
       <div class="sandbox-setting">
         <label class="inline"><input type="checkbox" id="be-enforce-sandbox" aria-describedby="be-isolation" disabled /> Enforce OS sandbox for original-code runs</label>
         <p id="be-isolation" class="hint" aria-live="polite">Checking sandbox status…</p>
@@ -87,7 +87,7 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
         </label>
         <p id="be-dependency-install-hint" class="hint" aria-live="polite"></p>
       </div>
-      <details ${focus === "backend" ? "open" : ""}><summary>Configuration: LLM and coding-agent profiles, OpenAlex</summary>
+      <details ${focus === "backend" ? "open" : ""}><summary>Raw backend configuration</summary>
         <p class="hint">TOML. <code>[server]</code> and <code>[database]</code> are managed by the app. LLM calls and the coding agent run the commands configured here.</p>
         <textarea class="mono big" name="becfg" spellcheck="false">${esc(cfg.backendConfig)}</textarea>
         <div class="actions"><button type="button" id="be-save" class="primary">Save configuration and restart</button><button type="button" id="be-reset">Reset to defaults</button></div>
@@ -276,7 +276,7 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
     savingIsolation = setting;
     showIsolation();
     try {
-      if ((await host.runningJobs()).length && !(await confirmDialog("Restart the backend?", "<p>Running jobs will stop and be recorded as interrupted.</p>", "Stop jobs and save"))) return;
+      if ((await host.runningWork()).length && !(await confirmDialog("Restart the backend?", "<p>Running work will stop and be recorded as interrupted.</p>", "Stop it and save"))) return;
       if (!dlg.open || rawConfigEdited()) return;
       q(setting === "scope" ? "#be-dependency-install-hint" : "#be-isolation").textContent = "Saving and restarting…";
       const text = await save();

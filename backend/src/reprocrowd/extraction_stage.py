@@ -90,7 +90,7 @@ def require_items(cur: Curation, *, fresh: bool) -> list:
         if not f.manual and not any(r.entries for r in f.llm_runs):
             detail = f"The extraction found no usable {kind}" + (f" ({rejected} rejected as invalid)" if rejected else "") + "."
         else:
-            detail = f"All {kind} are disabled or deleted; the automated workflow doesn't extract them again over your choices."
+            detail = f"All {kind} are disabled or deleted; Full AI doesn't extract them again over your choices."
         raise Stopped(f"{kind}_empty", detail, hint=f"Add or enable {kind} (rc {kind[:-1]} add / rc {kind[:-1]} edit), then resume.",
                       rejected=rejected, fresh=fresh)
     return items
@@ -231,6 +231,9 @@ def start_accepting() -> None:
 def run(pkg: Package, options: Options, cancel: Event | None = None) -> ExtractionRun:
     """Extract what is missing, and return when it is done. A part that still fits is kept, so running it again resumes a stopped run."""
     recipes.get(options.targets_recipe, "targets")  # an unknown recipe is refused before any call
+    from . import shared_extraction  # avoid import cycles
+
+    shared_extraction.refuse_own(pkg)
     stop = cancel or Event()
     slot_path = locks.automation_slot(pkg.root)
     with _lock:
@@ -238,7 +241,7 @@ def run(pkg: Package, options: Options, cancel: Event | None = None) -> Extracti
             raise ApiError(503, "automation_stopping", "The service is stopping. Run the extraction again after it restarts.")
         slot = None if str(slot_path) in _running else locks.hold(slot_path)
         if slot is None:
-            raise conflict("automation_running", "the automated workflow or an extraction is already running in this package; wait for it, or cancel it where it was started")
+            raise conflict("automation_running", "a Full AI run or an extraction is already running in this package; wait for it, or cancel it where it was started")
         _running[str(slot_path)] = stop
         _progress[pkg.root] = ("running", "starting", "")
     try:
@@ -309,6 +312,12 @@ def cancel(pkg: Package) -> bool:
         if stop is not None:
             stop.set()
         return stop is not None
+
+
+def running() -> list[Path]:
+    """The package folder of every run this process has now."""
+    with _lock:
+        return [root for root, (status, _, _) in _progress.items() if status == "running"]
 
 
 def stop_all() -> None:
@@ -464,6 +473,18 @@ def _documents(pkg: Package, tf: TargetsFile, claims: MainClaimsFile | None) -> 
         docs.append(SnapshotDocument(name=name, sha256=r.hash, method=r.reprocrowd.method,
                                      fulltexts=r.reprocrowd.fulltexts, document=document))
     return docs
+
+
+def texts_unchanged(pkg: Package, extraction: PaperExtraction) -> bool:
+    """Whether the texts that the extraction cites are still the files the package recorded."""
+    paths = {r.name: r.path for r in pkg.load().by_kind("extraction")}
+    for text in extraction.texts:
+        if not text.cited:
+            continue
+        raw = papers._read_regular_bytes(_local_path(pkg, paths[text.extraction])) if text.extraction in paths else None
+        if raw is None or "sha256:" + hashlib.sha256(raw).hexdigest() != text.sha256:
+            return False
+    return True
 
 
 def snapshot_matches(snapshot: ExtractionSnapshot, result: PaperExtraction, edited: bool, selection: dict | None) -> bool:
@@ -650,7 +671,7 @@ def apply_snapshot(dst_pkg: Package, snap: ExtractionSnapshot, *, src_pkg: Packa
         tf.llm_runs = [run.model_copy(update={"request": {**run.request, "copied_from_snapshot": {
             "source_package": snap.source_package, "number": snap.number, "sha256": snap.sha256}}}) for run in tf.llm_runs]
         _apply_documents(dst_pkg, snap, src_pkg, overwrite)
-        cur._save(tf)
+        cur._save(tf, shared=True)
         for rel, value in ((same_results.FILE, snap.same_results), (main_claims.FILE, snap.main_claims),
                            (passages.FILE, snap.passages_selection)):
             path = dst_pkg.path(rel)

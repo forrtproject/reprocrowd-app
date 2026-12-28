@@ -313,7 +313,7 @@ export class AlignedView {
   }
 
   /** Make `id` the active card (null: none) and lay the cards out around it. */
-  private activate(id: string | null, opts: { reveal?: boolean; focus?: boolean; at?: HTMLElement } = {}) {
+  activate(id: string | null, opts: { reveal?: boolean; focus?: boolean; at?: HTMLElement } = {}) {
     const at = opts.at ?? null;
     if (id !== this.active || at !== this.at) {
       this.at = at;
@@ -502,6 +502,7 @@ export class AlignedView {
       this.layout();
       this.showActive();
     });
+    this.root.addEventListener("relayout", () => this.layout(), { signal: this.keys.signal }); // a form opened or closed in a card (panel.ts)
     // j/k and Esc work anywhere on the page while this view is shown, not only with focus inside it. The listener goes
     // away with the view (the step replaces it on every redraw).
     const keys = this.keys;
@@ -510,7 +511,7 @@ export class AlignedView {
     document.addEventListener("keydown", (e) => {
       if (!this.root.isConnected) return keys.abort();
       const t = e.target instanceof HTMLElement ? e.target : null;
-      if (e.altKey || e.ctrlKey || e.metaKey || document.querySelector("dialog[open]") || t?.isContentEditable || t?.closest("input, textarea, select, [contenteditable], dialog")) return;
+      if (e.altKey || e.ctrlKey || e.metaKey || document.querySelector("dialog:modal") || !this.listens() || t?.isContentEditable || t?.closest("input, textarea, select, [contenteditable], dialog")) return;
       const onCard = !!t && this.side.contains(t) && t.classList.contains("al-card") && !!t.closest(".al-cards");
       if (e.key === "j" || (onCard && e.key === "ArrowDown")) this.step(1);
       else if (e.key === "k" || (onCard && e.key === "ArrowUp")) this.step(-1);
@@ -528,6 +529,15 @@ export class AlignedView {
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
       if (b) this.o.onBar(b.dataset.act!);
     });
+  }
+
+  /** The page can hold two readers (targets and analysis plan): the keys go to the one with the focus, or else to the one
+   * in the middle of the window. */
+  private listens() {
+    const focused = document.activeElement?.closest(".al-host");
+    if (focused) return focused === this.root;
+    const r = this.root.getBoundingClientRect();
+    return r.top < innerHeight / 2 && r.bottom > innerHeight / 2;
   }
 
   /** Stop listening and laying out: the step is about to replace the view. */

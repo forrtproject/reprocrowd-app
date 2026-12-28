@@ -1,17 +1,18 @@
 // Step 6: run the master script (a job of the backend, with its log streaming in), then compare the reproduced
 // results with the targets: numbers by the reported rounding and the distance in the last digit, tables cell by cell, figures side by
 // side with crops of the originals.
-import { ApiError, cliOf, host, pkg } from "../api";
+import { taskProvider } from "../profiles";
+import { ApiError, cliOf, host, type Pkg } from "../api";
 import { sandboxControls, sandboxPlatform, stagedNote } from "../isolation";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type { AttemptsView, Cell, CodeCheckReport, Comparison, CompareRow, CropOutcome, DeterminismCheck, FailureHint, FigureAttestation, FigureComparison, FigureComparisons, FigureOriginal, Blocker, PackageVerdict, Job, LlmProfile, RunIsolation, RunIsolationStatus, ScriptState, Status } from "../types";
 import { FIGURE_HEIGHT, partialUnits } from "../state";
-import { blobUrl, confirmDialog, dataUrl, esc, showError, trunc, when } from "../util";
+import { blobUrl, confirmDialog, dataUrl, esc, showError, tip, trunc, when } from "../util";
 import { summaryHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import { installSummary } from "./script";
 import { blockersHtml, claimCountsHtml, claimLabel, infoPopup, provenanceLabel, reviewDecision, verdictBadge } from "./original-code";
-import type { Step, Wizard } from "./wizard";
+import type { StageHost, Step } from "./wizard";
 
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" };
 
@@ -27,7 +28,7 @@ export function imageType(path: string, served?: string | null): string {
 }
 
 /** A package image's bytes with its media type. */
-export async function packageImage(sub: string): Promise<{ data: ArrayBuffer; type: string }> {
+export async function packageImage(pkg: Pkg, sub: string): Promise<{ data: ArrayBuffer; type: string }> {
   const f = await pkg.file(sub);
   return { data: f.data, type: imageType(sub, f.type) };
 }
@@ -42,9 +43,9 @@ export function tableCellsText(tc?: { matched: number; total: number; not_produc
 
 export class RunStep implements Step {
   title = "Run & compare";
-  private job = new JobFollower("run");
+  private job = new JobFollower(() => this.w.pkg, "run");
   /** Track B: installing what the scripts need (the Original code step has its own for the authors' code). */
-  private install = new JobFollower("install_deps");
+  private install = new JobFollower(() => this.w.pkg, "install_deps");
   private script?: ScriptState;
   private codeChecks?: CodeCheckReport;
   private cmp?: Comparison;
@@ -66,21 +67,21 @@ export class RunStep implements Step {
   private attemptsError: string | undefined;
   private revealed = false;
 
-  constructor(private w: Wizard) {}
+  constructor(private w: StageHost) {}
 
   async load() {
     const advice = ++this.adviceSeq;
-    void pkg.get<FigureComparisons>("/figures/comparison").then((r) => {
+    void this.w.pkg.get<FigureComparisons>("/figures/comparison").then((r) => {
       if (advice !== this.adviceSeq) return;
       const changed = JSON.stringify(r.figures) !== JSON.stringify(this.figureAdvice);
       this.figureAdvice = r.figures;
-      if (changed && this.w.steps[this.w.step] === this) this.w.draw();
+      if (changed) this.w.draw(true);
     }, () => { if (advice === this.adviceSeq) this.figureAdvice = []; });
     if (this.w.originalCode) {
       // Start following any active job before reading verdict and comparison, so its completion triggers a reload.
       await this.job.load();
       const [spec, isolation, verdict, originals] = await Promise.all([
-        pkg.originalCode(), host.runIsolation(), pkg.verdict(), pkg.get<FigureOriginal[]>("/figures"),
+        this.w.pkg.originalCode(), host.runIsolation(), this.w.pkg.verdict(), this.w.pkg.get<FigureOriginal[]>("/figures"),
         this.loadComparison(),
       ]);
       this.hasEntrypoints = !!spec?.entrypoints.some((e) => e.enabled);
@@ -90,20 +91,21 @@ export class RunStep implements Step {
       if (!sandboxControls(isolation).allowUnconfined) this.allowUnconfined = false;
       return;
     }
-    const jobs = await pkg.get<Job[]>("/jobs");
-    [this.script] = await Promise.all([pkg.get<ScriptState>("/script"), this.job.load(jobs), this.install.load(jobs)]);
+    const jobs = await this.w.pkg.get<Job[]>("/jobs");
+    [this.script] = await Promise.all([this.w.pkg.get<ScriptState>("/script"), this.job.load(jobs), this.install.load(jobs)]);
     // Load advisory static checks asynchronously so large text inputs never block Step 6 or /comparison.
     const seq = ++this.codeChecksSeq;
-    pkg.get<CodeCheckReport>("/code-checks").then(
+    this.w.pkg.get<CodeCheckReport>("/code-checks").then(
       (cc) => {
         if (seq !== this.codeChecksSeq) return;
+        const changed = JSON.stringify(cc) !== JSON.stringify(this.codeChecks);
         this.codeChecks = cc;
-        if (this.w.steps[this.w.step] === this) this.w.draw();
+        if (changed) this.w.draw(true);
       },
       () => {
         if (seq !== this.codeChecksSeq) return;
         this.codeChecks = undefined;
-        if (this.w.steps[this.w.step] === this) this.w.draw();
+        this.w.draw(true);
       },
     );
     await this.loadAttempts();
@@ -111,7 +113,7 @@ export class RunStep implements Step {
       this.cmp = undefined;
       this.cmpError = undefined;
     } else await this.loadComparison();
-    this.originals = await pkg.get<FigureOriginal[]>("/figures").catch(() => []);
+    this.originals = await this.w.pkg.get<FigureOriginal[]>("/figures").catch(() => []);
   }
 
   /** Track B: install what the scripts need, with the latest installation's outcome and log. */
@@ -126,7 +128,7 @@ export class RunStep implements Step {
   /** An unknown stage holds the comparison: revealing it by accident would freeze the first attempt. */
   private async loadAttempts() {
     try {
-      this.attempts = await pkg.attempts();
+      this.attempts = await this.w.pkg.attempts();
       this.attemptsError = undefined;
       // Any comparison shown freezes the first attempt, hand-written code included: it waits for an explicit reveal.
       this.held = this.attempts.stage === "first";
@@ -148,7 +150,7 @@ export class RunStep implements Step {
   private async loadComparison() {
     const c = this.w.app.state.compare;
     try {
-      this.cmp = await pkg.get<Comparison>("/comparison", { rounding: String(c.rounding), partial_units: c.partial_units });
+      this.cmp = await this.w.pkg.get<Comparison>("/comparison", { rounding: String(c.rounding), partial_units: c.partial_units });
       this.cmpError = undefined;
     } catch (e) {
       this.cmp = undefined;
@@ -168,13 +170,13 @@ export class RunStep implements Step {
     if (this.install.running) {
       await this.install.poll();
       if (!this.install.running) return this.w.render();
-      const log = document.querySelector<HTMLElement>("#rp-install-log");
+      const log = this.w.body.querySelector<HTMLElement>("#rp-install-log");
       if (log) appendEvents(log, this.install.events, false);
     }
     if (!this.job.running) return;
     await this.job.poll();
     if (!this.job.running) return this.w.render();
-    const log = document.querySelector<HTMLElement>("#rp-log");
+    const log = this.w.body.querySelector<HTMLElement>("#rp-log");
     if (log) appendEvents(log, this.job.events, true);
   }
 
@@ -197,11 +199,11 @@ export class RunStep implements Step {
     } : undefined;
     body.innerHTML = `
     <div class="card">
-      <div class="card-head"><h3>${original ? "Authors' scripts" : "Full run"}</h3><span class="spacer"></span>
+      <div class="card-head"><h3>${original ? "Authors' scripts" : "Run the analysis"}</h3>${original ? "" : tip(`Runs ${this.script?.command ?? "the master script"} in the package folder (in a staged copy of it where no OS sandbox is available). Any previous outputs/results.json is cleared first.`)}<span class="spacer"></span>
         <label class="inline small" title="${original ? "Run in two independent staged workspaces and compare extracted claims" : "Run the master script twice sequentially and compare outputs/results.json and generated files"}"><input id="rp-twice" type="checkbox" ${twice ? "checked" : ""} ${running || (original && busy) ? "disabled" : ""} /> Check determinism (2 runs)</label>
         <button id="rp-run" class="primary" ${running || installing || (original ? busy || !this.isolation || !this.hasEntrypoints || (unconfined && !this.allowUnconfined) : !this.script?.template) ? "disabled" : ""}>${running ? "Running…" : original ? (twice ? "Run original code (2×)" : "Run original code") : twice ? "Run twice" : "Run master script"}</button>
-        <button id="rp-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>
-      ${original ? this.originalRunHint(unconfined, !!running || busy) : `<p class="hint">Runs <code>${esc(this.script?.command ?? "(no master script yet)")}</code> in the package folder (in a staged copy of it where no OS sandbox is available). Any previous <code>outputs/results.json</code> is cleared first.</p>`}
+        <button id="rp-run-stop" ${running && (!original || !busy) ? "" : "disabled"}>Stop</button></div>
+      ${original ? this.originalRunHint(unconfined, !!running || busy) : ""}
       ${original ? "" : this.installHtml(!!running || installing || busy || !this.script?.template)}
       ${j ? `<p>${statusBadge(j)} · ${esc(when(j.created_at))}${res ? ` · results file ${res.results_file ? "✓" : "✗ missing"}` : ""}</p>` : ""}
       ${!original ? stagedNote(j, "run") : ""}
@@ -220,8 +222,8 @@ export class RunStep implements Step {
         <label>Rounding <select id="rp-round"><option value="reported" ${c.rounding === "reported" ? "selected" : ""}>as reported</option>${Array.from({ length: 11 }, (_, d) => `<option value="${d}" ${c.rounding === d ? "selected" : ""}>${d} decimal${d === 1 ? "" : "s"}</option>`).join("")}</select></label>
         <label title="A number off by 1 in its last decimal is a rounding match and counts as a match. Any other counts as partial if it is off by at most this many units of the last digit, or by 1 if the paper prints a single significant digit. Bounds such as p &lt; .05 are never partial. A partial result is not a match.">Partial up to ±<input id="rp-partial" type="number" min="0" max="9" step="1" value="${c.partial_units}" style="width:4em" /> in the last digit</label>
         <button id="rp-crop" title="Get the original figures of figure targets: as published where possible, otherwise from the PDF" ${original && (running || busy) ? "disabled" : ""}>Get original figures</button>
-        ${this.originals.length && this.cmp?.rows.some((r) => r.status === "figure") ? `<button id="rp-figure-advice" class="llm-action" title="Ask a model what differs between each original and reproduced figure. Advice only." ${running || busy ? "disabled" : ""}>Compare figures with AI…</button>` : ""}</div>
-      ${!original && this.held ? `<div class="gen-row"><div><b>First attempt still open</b><div class="hint">Revealing the comparison freezes the first attempt: its code, runs and results stay on record, and later changes count as informed revisions. Run the analysis as often as you like before that; an unchanged rerun is a repeat run of the same attempt.</div>${this.attemptsError ? `<div class="hint warn-inline">The record of attempts could not be read (${esc(this.attemptsError)}); the comparison stays hidden until you reveal it.</div>` : ""}</div><button id="rp-reveal-cmp" class="primary" ${running || this.w.running.has("reveal") ? "disabled" : ""}>Reveal the comparison</button></div>` : ""}
+        ${this.originals.length && this.cmp?.rows.some((r) => r.status === "figure") ? `<button id="rp-figure-advice" class="llm-action" aria-busy="${this.w.running.has("figure-advice")}" title="Ask a model what differs between each original and reproduced figure. Advice only." ${running || busy ? "disabled" : ""}>Compare figures with AI…</button>` : ""}</div>
+      ${!original && this.held ? `<div class="gen-row"><div><b>The results haven't been compared with the paper yet.</b><div>Comparing freezes the first attempt: its code, runs and results stay on record, and later changes count as informed revisions. This can't be undone. ${tip("Run the analysis as often as you like before that; an unchanged rerun is a repeat run of the same attempt.")}</div>${this.attemptsError ? `<div class="hint warn-inline">The record of attempts could not be read (${esc(this.attemptsError)}); the comparison stays hidden until you reveal it.</div>` : ""}</div><button id="rp-reveal-cmp" class="primary" ${running || this.w.running.has("reveal") ? "disabled" : ""}>Compare and freeze</button></div>` : ""}
       ${!original && !this.held && this.attempts?.summary ? summaryHtml(this.attempts.summary) : ""}
       ${this.cmpError ? `<p class="hint">${esc(this.cmpError)}</p>` : this.cmp ? compareHtml(this.cmp, this.originals, attesting, this.figureAdvice, this.cmpSort) : ""}
     </div>`;
@@ -284,8 +286,9 @@ export class RunStep implements Step {
         Individual mappings keep their original provenance. Figures still need a separate visual check.</p>
         <p class="hint">Your name will appear in the report and archive. Regenerate the report in step 7 after endorsing.</p>`,
         [["endorse", "Endorse verdict"]]);
-      if (decision && this.verdict === shown)
-        await this.w.busy("endorse", "Recording overall review", () => pkg.put("/verdict/review", { expected: shown, reviewed_by: decision.name }));
+      // The backend refuses the review of a verdict that has changed since. The page may have reloaded it unchanged.
+      if (decision)
+        await this.w.busy("endorse", "Recording overall review", () => this.w.pkg.put("/verdict/review", { expected: shown, reviewed_by: decision.name }));
     });
     body.querySelector("#rp-verdict-info")?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -302,12 +305,12 @@ export class RunStep implements Step {
           <li>Judged by AI means a model contributed to the assessment and no one has endorsed it overall or reviewed all contributing decisions. A person can review the method and exceptions once for the package. Figures need their own visual check.</li>
         </ul>`);
     });
-    body.querySelector("#rp-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
+    body.querySelector("#rp-run-stop")!.addEventListener("click", () => this.w.busy("stop", "Stopping the run", () => this.job.cancel()));
     const recompare = async () => {
       this.w.app.save();
       if (this.held) return;  // the settings apply once the comparison is revealed
       await this.loadComparison();
-      if (!original || this.w.steps[this.w.step] === this) this.w.draw();
+      this.w.draw();
     };
     // Moves the rows without a redraw, so that opened cell comparisons, loaded figures and the focus stay.
     body.querySelectorAll<HTMLButtonElement>(".tbl-compare th[data-sort] > button").forEach((b) => b.addEventListener("click", () => {
@@ -338,7 +341,7 @@ export class RunStep implements Step {
     body.querySelector("#rp-reveal-cmp")?.addEventListener("click", () => this.w.busy("reveal", "Revealing the comparison", () => this.reveal()));
     body.querySelector("#rp-figure-advice")?.addEventListener("click", () => void this.compareFigures());
     body.querySelector("#rp-crop")!.addEventListener("click", async () => {
-      const out = await this.w.busy("crop", "Getting the original figures", () => pkg.put<CropOutcome[]>("/figures", {}));
+      const out = await this.w.busy("crop", "Getting the original figures", () => this.w.pkg.put<CropOutcome[]>("/figures", {}));
       const bad = out?.data.filter((o) => !o.ok) ?? [];
       if (bad.length) showError("Getting some figures", new Error(bad.map((o) => `${o.target}: ${o.error}`).join("\n")));
       const count = (method: CropOutcome["method"]) => out?.data.filter((o) => o.ok && o.method === method).length ?? 0;
@@ -369,11 +372,13 @@ export class RunStep implements Step {
   private async compareFigures() {
     const st = this.w.app.state;
     const profiles = (await host.service<LlmProfile[]>("/v1/llm-profiles")).filter((p) => p.available && cliOf(p.argv) === "codex" && p.argv[1] === "exec");
-    const profile = profiles.find((p) => p.name === st.llmProfile) ?? profiles[0];
-    if (!profile) return showError("Comparing figures", new Error("Only the Codex CLI is known to take images. Install it and sign in, or add a profile that runs codex exec."));
-    if (!await confirmDialog("Compare figures with AI", `<p>Sends each original figure and its reproduction to the provider of profile <b>${esc(profile.name)}</b> (${esc(profile.model)}), one call per figure. Figures already compared are skipped.</p>
+    const provider = taskProvider(profiles, st.providers, "extraction");
+    const profile = provider.selected ?? profiles.find((p) => p.effort === "high") ?? profiles[0];
+    const model = provider.selected ? provider.request.model : undefined;
+    if (!profile) return showError("Comparing figures", new Error("Only the Codex CLI is known to take images. Install it and sign in."));
+    if (!await confirmDialog("Compare figures with AI", `<p>Sends each original figure and its reproduction to <b>Codex</b> (${esc(model || profile.model)}), one call per figure. Figures already compared are skipped.</p>
       <p class="hint">The answers are advice shown next to the figures. They stay in this package and never count as a match, a review or part of the verdict.</p>`, "Compare")) return;
-    const out = await this.w.busy("figure-advice", "Comparing the figures", () => pkg.post<FigureComparisons>("/figures/comparison", { llm_profile: profile.name }));
+    const out = await this.w.busy("figure-advice", "Comparing the figures", () => this.w.pkg.post<FigureComparisons>("/figures/comparison", { llm_profile: profile.name, llm_model: model }));
     if (out?.skipped.length) showError("Comparing some figures", new Error(out.skipped.map((s) => `${s.target}: ${s.reason}`).join("\n")));
   }
 
@@ -384,8 +389,8 @@ export class RunStep implements Step {
     try {
       if (!job) throw new Error("No run to review: run the code again.");
       const [reproduced, original] = await Promise.all([
-        reviewImage(`/files/${row.reproduced_text.split("/").map(encodeURIComponent).join("/")}`),
-        reviewImage(`/figures/${encodeURIComponent(row.target)}`).catch((e) => {
+        reviewImage(this.w.pkg, `/files/${row.reproduced_text.split("/").map(encodeURIComponent).join("/")}`),
+        reviewImage(this.w.pkg, `/figures/${encodeURIComponent(row.target)}`).catch((e) => {
           if (e instanceof ApiError && e.code === "not_found") return undefined;
           throw e;
         }),
@@ -398,7 +403,7 @@ export class RunStep implements Step {
       </div>${adviceHtml(this.figureAdvice.find((a) => a.target === row.target))}`, [["match", "Match"], ["mismatch", "Mismatch"]], true);
       if (!review) return;
       // busy shows a refusal (attestation_stale included) and reloads the step, so the reviewer sees the run and figures as they are now
-      await this.w.busy("attest", "Recording figure attestation", () => pkg.attestFigure(row.target, {
+      await this.w.busy("attest", "Recording figure attestation", () => this.w.pkg.attestFigure(row.target, {
         verdict: review.decision,
         attested_by: review.name,
         note: review.note,
@@ -418,7 +423,7 @@ export class RunStep implements Step {
     this.urls = [];
     for (const img of body.querySelectorAll<HTMLImageElement>("img[data-src]")) {
       try {
-        const { data, type } = await packageImage(img.dataset.src!);
+        const { data, type } = await packageImage(this.w.pkg, img.dataset.src!);
         const url = blobUrl(data, type);
         this.urls.push(url);
         img.src = url;
@@ -429,8 +434,8 @@ export class RunStep implements Step {
   }
 }
 
-async function reviewImage(path: string) {
-  const { data, type } = await packageImage(path);
+async function reviewImage(pkg: Pkg, path: string) {
+  const { data, type } = await packageImage(pkg, path);
   const [url, digest] = await Promise.all([dataUrl(data, type), crypto.subtle.digest("SHA-256", data)]);
   const image = new Image();
   image.src = url;

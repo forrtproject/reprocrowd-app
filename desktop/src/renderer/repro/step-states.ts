@@ -1,12 +1,12 @@
 // What the route in the header shows for each workflow step, from what the package records: files present, items
 // curated, and the last job of each kind. A step whose state isn't recorded anywhere (e.g. the lookup mappings of an
 // original-code package) shows none rather than a guess. Each state has an icon and a word, not only a colour.
-import type { Job, JobStatus } from "../types";
+import type { AutomationStage, Job, JobStatus, SharedExtraction } from "../types";
 
-export type StepState = "done" | "running" | "failed" | "stopped" | "todo";
+export type StepState = "done" | "running" | "failed" | "stopped" | "outdated" | "todo";
 
-export const STATE_ICON: Record<StepState, string> = { done: "✓", running: "↻", failed: "✕", stopped: "■", todo: "○" };
-export const STATE_LABEL: Record<StepState, string> = { done: "done", running: "running", failed: "failed", stopped: "stopped before finishing", todo: "not started" };
+export const STATE_ICON: Record<StepState, string> = { done: "✓", running: "↻", failed: "✕", stopped: "■", outdated: "↻", todo: "○" };
+export const STATE_LABEL: Record<StepState, string> = { done: "done", running: "running", failed: "failed", stopped: "stopped before finishing", outdated: "out of date", todo: "not started" };
 
 export interface PackageFacts {
   originalCode: boolean;
@@ -25,7 +25,24 @@ function lastJob(jobs: Job[], type: Job["type"]): StepState {
   return j ? JOB_STATE[j.status] : "todo";
 }
 
+/** What a check made from the paper's extraction no longer counts once that changed: those stages lose their tick. After it was brought up to
+ * date, only its results are still from before (`rerun`). What failed, stopped or never ran stays as it is. */
+export function withExtraction(states: (StepState | undefined)[], shared?: Pick<SharedExtraction, "use" | "rerun">): (StepState | undefined)[] {
+  const from = shared?.use === "outdated" ? 1 : shared?.rerun ? 5 : Infinity;
+  return states.map((st, k) => (k >= from && (k === 1 || st === "done") ? "outdated" : st));
+}
+
 const count = (n: number | undefined): StepState | undefined => (n === undefined ? undefined : n > 0 ? "done" : "todo");
+
+/** The stage doing the work, even while the person is looking at a different one. */
+export function automationStep(stage: AutomationStage, original: boolean): number | undefined {
+  const steps: Record<AutomationStage, number | undefined> = {
+    prerequisites: 0, passages: 1, targets: 1, same_results: 1, main_claims: 1, snapshot: 1, review: 1,
+    actions: 2, script: 3, setup: 3, mappings: 4, codegen: 4, correction: 4, revision: 4,
+    dependencies: original ? 3 : 5, consent: 0, run: 5, figures: 6, report: 6, done: undefined,
+  };
+  return steps[stage];
+}
 
 /** The state of each of the seven steps, in their order (undefined: not recorded). */
 export function stepStates(f: PackageFacts): (StepState | undefined)[] {

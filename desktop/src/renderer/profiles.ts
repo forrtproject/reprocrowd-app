@@ -1,147 +1,155 @@
-import { CLI_LABELS, cliModel, cliOf, execRestriction, host, modelCompatible, type ConfiguredProfile, type LlmModels, type ProfilePresets } from "./api";
-import { confirmDialog, esc, modal, showAllSuggestions, showError } from "./util";
+// The Advanced panel is local to one reproduction. Each task follows the default
+// until explicitly overridden. Only references live in the package's UI state.
+import { variantName } from "../provider-types";
+import { cliModel, cliOf, host, modelCompatible, type ProviderCatalog } from "./api";
+import { loadProviders } from "./llm";
+import { cliStates, label, providerText, type Profile, type State } from "./llm-status";
+import type { Task, TaskProviders } from "./state";
+import { esc, showAllSuggestions } from "./util";
 
-type Kind = "llm" | "agent";
-/** The presets: the profiles the backend ships (main/defaults.ts), by the CLI they run. "text" is an empty profile to fill in. */
-const SHIPPED = { claude: "claude-opus", codex: "codex", opencode: "opencode", agy: "antigravity" } as const;
-export function presetProfile(of: ProfilePresets[Kind], kind: Kind, type: string): ConfiguredProfile {
-  if (Object.hasOwn(SHIPPED, type)) return of.profiles[SHIPPED[type as keyof typeof SHIPPED]];
-  return { ...of.empty, argv: ["your-cli", "--model", "{model}", "--effort", "{effort}"],
-    ...(kind === "agent" ? { events: "text", tools: [], exec_tools: [] } : { output: "text" }) };
+const titles = { extraction: "Extraction", coding: "Code generation", interpretation: "Interpretation", descriptive: "Descriptive check" };
+const kindOf = (task: Task) => task === "coding" ? "agent" : "llm";
+
+/** All previews and starts resolve the same choice. A missing explicit choice
+ * must fail under its own name, never silently send data to another provider. */
+export function taskProvider<T extends Profile>(profiles: T[], providers: TaskProviders, task: Task) {
+  const saved = providers?.[task];
+  const selected = profiles.find((p) => saved ? p.name === saved.profile : p.default);
+  const model = saved?.model;
+  const text = saved && !selected ? "Saved provider unavailable. Check Advanced." : providerText(selected, model);
+  return { selected, text, request: { profile: saved?.profile ?? selected?.name, model } };
 }
-/** What the editor opens on: a saved profile (kind + name), or a new one from a preset (kind + preset + newName). */
-export type EditorStart = { kind?: Kind; name?: string; preset?: "claude" | "codex" | "opencode" | "agy" | "text"; newName?: string };
-export async function profileEditor(saved: (text: string) => void, start: EditorStart = {}) {
-  let profiles: Record<Kind, Record<string, ConfiguredProfile>>, presets: ProfilePresets;
-  try { [profiles, presets] = await Promise.all([host.profileConfig(), host.profilePresets()]); } catch (e) { return showError("Opening profiles", e); }
-  const dlg = modal("dlg-profiles", `<form method="dialog">
-    <h3>Coding and extraction profiles</h3>
-    <p class="hint">A profile runs a CLI you installed and signed into. No model call runs while editing or saving. Commands use your account; do not put passwords or API keys in arguments.</p>
-    <label>Operation <select name="kind"><option value="agent">Code generation</option><option value="llm">Extract targets / analysis steps</option></select></label>
-    <div class="grid2"><label>Preset <select name="preset"><option value="claude">Claude Code</option><option value="codex">Codex CLI</option><option value="opencode">OpenCode</option><option value="agy">Antigravity</option><option value="text">Other CLI (plain text)</option></select></label><label>Name <input name="name" required pattern="[A-Za-z0-9_-]+" /></label></div>
-    <label>Command <input name="command" required placeholder="claude" /></label>
-    <p class="hint command-status" aria-live="polite"></p>
-    <label>Arguments (one per line; spaces stay inside that argument)<textarea name="args" class="mono" rows="6"></textarea></label>
-    <div class="grid3"><label title="Passed to the CLI as {model}. Runs never use a CLI's own default model, so every call records the model it asked for.">Model <input name="model" list="profile-models" required placeholder="required, e.g. claude-opus-5-5" /><datalist id="profile-models"></datalist></label><label title="Passed to the CLI as {effort} (Claude Code --effort, Codex model_reasoning_effort, OpenCode --variant, Antigravity --effort). Runs never use a CLI's own default effort.">Effort <input name="effort" required placeholder="required, e.g. medium" /></label><label>Timeout (seconds) <input name="timeout" type="number" min="1" required /></label></div>
-    <label>Output protocol <select name="protocol"></select></label>
-    <p class="hint capability"></p>
-    <details><summary>Tool, no-analysis, and structured-output arguments</summary>
-      <p class="hint">Unticking "Allow running the analysis" requires either a tool list (<code>{tools}</code> plus editing/execution tools below) or no-analysis settings that disable the CLI's command tools. Neither is an OS sandbox; without them, editing-only runs are refused before launch.</p>
-      <label>Editing tools (one per line)<textarea name="tools" rows="2"></textarea></label>
-      <label>Execution tools (one per line)<textarea name="exec" rows="2"></textarea></label>
-      <label>No-analysis arguments (code generation; added when the analysis must not run; one per line)<textarea name="noexec" class="mono" rows="2"></textarea></label>
-      <label>No-analysis environment (NAME=value per line; never credentials)<textarea name="noenv" class="mono" rows="2"></textarea></label>
-      <label>Read-files arguments (extraction)<textarea name="read" rows="2"></textarea></label>
-      <label>JSON Schema arguments (extraction; use {schema})<textarea name="schema" rows="2"></textarea></label>
-      <label>More environment variables for the CLI (one name per line; PREFIX_* for a group)<textarea name="envpass" class="mono" rows="2"></textarea></label>
-      <p class="hint">The CLI gets only what any program needs (paths, locale, proxies) and its own and its model providers' variables. Name others it needs here, such as a gateway's settings.</p>
-    </details>
-    <p class="hint">Saving backs up <code>backend.toml</code> once (as <code>backend.toml.bak</code>) and restarts the backend. Only this profile's section is rewritten; comments inside it are lost, and an unusual layout (dotted keys, inline table) rewrites the whole file without comments. Use the raw TOML editor for full control.</p>
-    <p class="profile-status" aria-live="polite"></p>
-    <menu><button type="button" class="cancel">Cancel</button><button value="save" class="primary">Save profile</button></menu>
-  </form>`);
-  const form = dlg.querySelector("form")!;
-  showAllSuggestions(form.querySelector<HTMLInputElement>("[name=model]")!); // all of this CLI's models, not only the current one
-  // Cancel is not a submit button, so Enter in a field saves instead of closing the dialog.
-  dlg.querySelector<HTMLButtonElement>("button.cancel")!.addEventListener("click", () => dlg.close());
-  const el = (name: string) => form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
-  const value = (name: string) => el(name).value;
-  const kind = () => value("kind") as Kind;
-  // A saved profile of the current operation; own keys only, since a name like "constructor" is a valid profile name.
-  const existing = (name: string) => Object.hasOwn(profiles[kind()], name) ? profiles[kind()][name] : undefined;
-  const lines = (name: string) => value(name).split(/\r?\n/).filter((s) => s.trim());
-  // NAME=value lines; a line without "=" is ignored, so it cannot make a profile look restricted without a setting.
-  const env = () => Object.fromEntries(lines("noenv").filter((l) => l.indexOf("=") > 0).map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1)]; }));
-  const set = (name: string, v: string | number | string[] | undefined) => { el(name).value = Array.isArray(v) ? v.join("\n") : String(v ?? ""); };
-  const protocols = () => {
-    el("protocol").innerHTML = presets[kind()].protocols.map((s) => `<option>${s}</option>`).join("");
+
+/** Never send a model through a different command after a settings edit. */
+export function taskChoice(catalog: ProviderCatalog, task: Task, preset: string, model: string, effort: string) {
+  const profile = variantName(preset, effort);
+  if (!model.trim() || !effort.trim()) throw new Error(`Enter a model and effort for ${titles[task]}.`);
+  if (catalog[kindOf(task)][profile] !== preset) throw new Error(`Choose an available effort for ${titles[task]}.`);
+  return { profile, model: model.trim() };
+}
+
+function taskRow(row: HTMLElement, task: Task, state: State, catalog: ProviderCatalog, saved: TaskProviders) {
+  const kind = kindOf(task);
+  const profiles = state.profiles!.filter((p) => p.kind === kind);
+  const def = profiles.find((p) => p.default);
+  const current = taskProvider(profiles, saved, task);
+  const installed = cliStates(state).filter((c) => c.installed);
+  const presets = catalog.presets.filter((p) => installed.some((c) => c.cli === p.cli) ||
+    p.preset === catalog[kind][current.selected?.name ?? ""]);
+  const custom = profiles.filter((p) => !Object.hasOwn(catalog[kind], p.name) && (p.model || p.effort));
+  const listId = "models-" + crypto.randomUUID();
+  row.innerHTML = `<strong>${titles[task]}</strong>
+    <label>Provider<select name="provider">
+      <option value="">App default${def ? ` · ${esc(label(cliOf(def.argv)))}` : ""}</option>
+      ${presets.map((p) => `<option value="${esc(p.preset)}">${esc(label(p.cli))}</option>`).join("")}
+      ${custom.map((p) => `<option value="custom/${esc(p.name)}">Custom · ${esc(p.name)}</option>`).join("")}
+    </select></label>
+    <label>Model<input name="model" list="${listId}" autocomplete="off" placeholder="Select or type a model"><datalist id="${listId}"></datalist></label>
+    <label>Effort<select name="effort"></select></label>
+    <span class="provider-warning hint warn-inline"></span>`;
+  const provider = row.querySelector("select")!;
+  const model = row.querySelector<HTMLInputElement>("[name=model]")!;
+  const effort = row.querySelector<HTMLSelectElement>("[name=effort]")!;
+  const preset = () => presets.find((p) => p.preset === provider.value);
+  const existing = () => custom.find((p) => "custom/" + p.name === provider.value);
+  const fill = (initial = false) => {
+    const base = preset();
+    const p = initial ? current.selected : existing() ?? (base ? undefined : def);
+    const open = base?.cli === "opencode" && def && catalog[kind][def.name] === base.preset ? def : undefined;
+    const cli = base?.cli ?? cliOf(p?.argv);
+    const status = installed.find((c) => c.cli === cli);
+    const issue = status?.problem ?? (!status && base ? "not installed" : "");
+    row.querySelector(".provider-warning")!.textContent = issue ? `${label(cli)} · ${issue}. Check the AI provider in the sidebar.` : "";
+    const models = state.models.available.filter((m) => modelCompatible(m, [cli]));
+    row.querySelector("datalist")!.innerHTML = models.map((m) =>
+      `<option value="${esc(cli === "opencode" ? m.id : cliModel(m.id))}">${esc(m.name)}</option>`).join("");
+    model.value = (initial && current.request.model) || p?.model || open?.model || base?.model || "";
+    const level = p?.effort || open?.effort || base?.effort || (base ? "high" : "");
+    effort.replaceChildren(...(base?.levels ?? [level]).map((v) => new Option(v, v)));
+    effort.value = level;
+    model.disabled = !base;
+    effort.disabled = !base || (base.cli === "agy" && /-(low|medium|high|xhigh)$/.test(model.value));
   };
-  const load = (name: string, p: ConfiguredProfile) => {
-    const argv = Array.isArray(p.argv) ? p.argv : []; // a hand-edited profile without argv still opens, and the form asks for a command
-    set("name", name); set("command", argv[0]); set("args", argv.slice(1));
-    set("model", p.model); set("effort", p.effort); set("timeout", p.timeout_s);
-    set("protocol", kind() === "agent" ? p.events : p.output);
-    set("tools", p.tools); set("exec", p.exec_tools); set("read", p.read_files_argv); set("schema", p.json_schema_argv);
-    set("noexec", p.no_exec_argv); set("noenv", Object.entries(p.no_exec_env ?? {}).map(([k, v]) => `${k}=${v}`));
-    set("envpass", p.env_pass);
-  };
-  const preset = () => {
-    const type = value("preset");
-    load(type, presetProfile(presets[kind()], kind(), type));
-    status();
-  };
-  // What the current fields promise, derived like the backend does (providers.exec_restriction): no model call.
-  let models: LlmModels | undefined;
-  const status = async () => {
-    const argv = [value("command").trim(), ...lines("args")];
-    const cli = cliOf(argv), label = CLI_LABELS[cli] ?? cli;
-    const mode = execRestriction({ argv, model: "", effort: "", timeout_s: 1, tools: lines("tools"), exec_tools: lines("exec"), no_exec_argv: lines("noexec"), no_exec_env: env() });
-    const restriction = kind() !== "agent" ? "" : mode === "tool_allowlist" ? "No-analysis mode: partial. The tool allowlist restricts commands, but the CLI may still run read-only shell commands (e.g. ls, cat). Add no-analysis arguments to disable command tools (Claude Code: --disallowedTools Bash)."
-      : mode === "cli_settings" ? "No-analysis mode: supported via CLI settings that disable command tools (not an OS sandbox). Only the shipped presets were checked live; the smoke test checks a changed profile."
-      : "No-analysis mode: not supported. Runs with this profile require “Allow running the analysis”, letting the agent run commands in the package folder.";
-    form.querySelector(".capability")!.textContent = restriction;
-    const compatible = (models?.available ?? []).filter((m) => modelCompatible(m, argv));
-    form.querySelector("#profile-models")!.innerHTML = compatible.map((m) => `<option value="${esc(cliModel(m.id))}">${esc(m.name)}</option>`).join("");
-    const line = form.querySelector(".command-status")!;
-    if (!argv[0]) { line.textContent = ""; return; }
-    const found = await host.commandFound(argv[0]).catch(() => false);
-    line.textContent = !found ? `“${argv[0]}” was not found on PATH. Install ${label} and sign in in a terminal; nothing runs while editing.`
-      : models?.needsLogin?.includes(cli as never) ? `${label} is installed but not signed in. Sign in in a terminal before running.`
-      : `${label} found${compatible.length ? ` (${compatible.length} model${compatible.length === 1 ? "" : "s"} available)` : ""}. Being found doesn't confirm its login or model access.`;
-  };
-  host.llmModels().then((m) => { models = m; status(); }, () => {});
-  let current = ""; // the saved profile of this operation the form edits; "" while adding one
-  // Switching the operation opens the other task's profile of the same name (the shipped Claude profiles serve both).
-  // Without one, the form becomes a new profile for that task: same name, model and effort, the rest from the preset
-  // of the CLI it runs. Another CLI keeps its command and arguments (the plain-text preset knows nothing of them).
-  const switchKind = () => {
-    protocols();
-    const name = value("name");
-    const own = existing(name);
-    if (own) { current = name; load(name, own); status(); return; }
-    const [model, effort, command, args] = [value("model"), value("effort"), value("command"), value("args")];
-    const cli = cliOf([command]), known = ["claude", "codex", "opencode", "agy"].includes(cli);
-    current = "";
-    set("preset", known ? cli : "text"); // the dropdown isn't set when an existing profile is opened
-    preset();
-    if (!known) { set("command", command); set("args", args); status(); }
-    set("name", name); set("model", model); set("effort", effort);
-  };
-  el("kind").addEventListener("change", switchKind); el("preset").addEventListener("change", preset);
-  for (const name of ["command", "args", "tools", "exec", "noexec", "noenv"]) el(name).addEventListener("change", status);
-  form.addEventListener("submit", async (e) => {
-    if ((e.submitter as HTMLButtonElement)?.value !== "save") return;
-    e.preventDefault();
-    const button = e.submitter as HTMLButtonElement;
-    // Model and effort reach the CLI only through {model} and {effort}; without them the CLI would pick its own defaults
-    // (the backend refuses that). Checked before asking about replacing a profile, so a confirmed save isn't then refused.
-    const missing = ["{model}", "{effort}"].filter((p) => ![value("command"), ...lines("args")].some((a) => a.includes(p)));
-    if (missing.length) {
-      dlg.querySelector(".profile-status")!.textContent = `Add the CLI's flag${missing.length > 1 ? "s" : ""} with ${missing.join(" and ")} to the arguments (e.g. --model and {model} on two lines): runs never use a CLI's default model or effort.`;
-      return;
-    }
-    // A new profile under an existing name would replace that profile.
-    if (current !== value("name") && existing(value("name"))
-      && !(await confirmDialog("Replace the profile?", `<p>A profile named “${esc(value("name"))}” exists already. Saving replaces it.</p>`, "Replace it"))) return;
-    button.disabled = true;
-    try {
-      // A backend that is down has no jobs to interrupt; the form must still be able to repair its profiles.
-      if ((await host.runningJobs().catch(() => [])).length && !(await confirmDialog("Restart the backend?", "<p>Running jobs will stop and be recorded as interrupted.</p>", "Stop jobs and save"))) return;
-      const p: ConfiguredProfile = { argv: [value("command").trim(), ...lines("args")], model: value("model"), effort: value("effort"), timeout_s: Number(value("timeout")),
-        ...(lines("envpass").length ? { env_pass: lines("envpass").map((l) => l.trim()) } : {}),
-        ...(kind() === "agent" ? { events: value("protocol"), tools: lines("tools"), exec_tools: lines("exec"), no_exec_argv: lines("noexec"), no_exec_env: env() } : { output: value("protocol"), read_files_argv: lines("read"), json_schema_argv: lines("schema") }) };
-      const text = await host.saveProfile(kind(), value("name"), p);
-      saved(text); dlg.close();
-    } catch (err) { dlg.querySelector(".profile-status")!.textContent = (err as Error).message; }
-    finally { button.disabled = false; }
-  });
-  if (start.kind) set("kind", start.kind);
-  protocols();
-  const opened = start.name ? existing(start.name) : undefined;
-  if (start.name && opened) {
-    current = start.name; load(start.name, opened); status();
-  } else {
-    set("preset", start.preset ?? "text"); preset();
-    if (start.newName) set("name", start.newName);
+  if (saved[task]) {
+    const name = saved[task]!.profile;
+    const value = Object.hasOwn(catalog[kind], name) ? catalog[kind][name]! : "custom/" + name;
+    if (![...provider.options].some((o) => o.value === value)) provider.add(new Option("Saved provider unavailable", value));
+    provider.value = value;
   }
+  fill(true);
+  showAllSuggestions(model);
+  provider.onchange = () => fill();
+  model.oninput = () => {
+    const level = preset()?.cli === "agy" && model.value.match(/-(low|medium|high|xhigh)$/)?.[1];
+    effort.disabled = !preset() || !!level;
+    if (level) effort.value = level;
+  };
+  return {
+    reset() { provider.value = ""; fill(); },
+    read(next: TaskProviders) {
+      delete next[task];
+      if (!provider.value) return;
+      const base = preset();
+      if (!base) {
+        const p = existing();
+        if (!p) throw new Error(`Choose an available provider for ${titles[task]}.`);
+        next[task] = saved[task]?.profile === p.name ? saved[task] : { profile: p.name };
+        return;
+      }
+      next[task] = taskChoice(catalog, task, base.preset, model.value, effort.value);
+    },
+  };
+}
+
+export function mountProviders(root: HTMLElement, tasks: Task[], providers: TaskProviders, save: (next: TaskProviders) => Promise<void>) {
+  root.innerHTML = `<div class="provider-bar"><b>AI provider</b><span class="provider-summary"></span>
+    <button class="ghost small-btn" type="button" aria-expanded="false">Advanced…</button></div>
+    <div class="provider-options" hidden></div>`;
+  const summary = root.querySelector(".provider-summary")!;
+  const button = root.querySelector("button")!;
+  const body = root.querySelector<HTMLElement>(".provider-options")!;
+  const hasOverrides = tasks.some((task) => providers[task]);
+  summary.textContent = hasOverrides ? "Custom settings" : "App default";
+  const loaded = loadProviders().then((s) => {
+    if (s.profiles) {
+      const names = tasks.map((task) => taskProvider(s.profiles!.filter((p) => p.kind === kindOf(task)), providers, task).text);
+      if (new Set(names).size === 1) summary.textContent = names[0] + (hasOverrides ? "" : " (default)");
+      else summary.textContent = hasOverrides ? "Custom settings" : "Custom app defaults";
+    }
+    return s;
+  }).catch(() => null);
+  const close = () => { body.hidden = true; button.setAttribute("aria-expanded", "false"); };
+  button.onclick = async () => {
+    if (!body.hidden) return close();
+    button.setAttribute("aria-expanded", "true");
+    body.hidden = false;
+    body.innerHTML = '<span class="spinner"></span> Loading AI settings…';
+    try {
+      const [s, catalog] = await Promise.all([loaded, host.providerCatalog()]);
+      if (!s?.profiles) throw new Error("Cannot read providers. Check the backend in Settings.");
+      body.innerHTML = `<form><p class="hint">These choices apply only to this reproduction. Select a provider to change its model or effort.</p>
+        ${tasks.map((task) => `<div class="provider-task" data-task="${task}"></div>`).join("")}
+        <p role="status" class="provider-notice"></p>
+        <div class="form-row"><button type="button" class="reset">Reset to defaults</button><span class="spacer"></span>
+        <button type="button" class="cancel">Cancel</button><button type="submit" class="primary">Save for this reproduction</button></div></form>`;
+      const rows = tasks.map((task) => taskRow(body.querySelector<HTMLElement>(`[data-task="${task}"]`)!, task, s, catalog, providers));
+      const form = body.querySelector("form")!;
+      const msg = body.querySelector(".provider-notice")!;
+      form.querySelector<HTMLButtonElement>(".cancel")!.onclick = close;
+      form.querySelector<HTMLButtonElement>(".reset")!.onclick = () => { rows.forEach((row) => row.reset()); msg.textContent = ""; };
+      form.oninput = () => { msg.textContent = ""; };
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const next = { ...providers };
+        try {
+          rows.forEach((row) => row.read(next));
+          form.inert = button.disabled = true;
+          msg.innerHTML = '<span class="spinner"></span> Saving AI settings…';
+          await save(next);
+          mountProviders(root, tasks, next, save);
+        } catch (error) { msg.textContent = (error as Error).message; }
+        finally { form.inert = button.disabled = false; }
+      };
+    } catch (e) { body.textContent = (e as Error).message; }
+  };
 }

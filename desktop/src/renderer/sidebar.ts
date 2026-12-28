@@ -9,10 +9,13 @@ import {
   groupLibraryEntries,
   groupNeedsAttention,
   groupProvenanceMode,
+  groupStatus,
+  type GroupStatus,
   pkgName,
   sortGroupsByActivity,
 } from "./library-list";
 import { llmDialog, loadLlmSummary, type LlmSummary } from "./llm";
+import { newReproDialog } from "./new-repro";
 import { BACKEND_CONFIG_SAVED, settingsDialog } from "./settings";
 import type { ProvenanceMode } from "./types";
 import { esc, showError } from "./util";
@@ -20,26 +23,26 @@ import { esc, showError } from "./util";
 export interface SidebarStage {
   id: string;
   label: string;
-  state: "done" | "running" | "need" | "bad" | "todo";
+  /** `part`: some of it is done; nothing runs. `stale`: done, but what it was made from changed. */
+  state: "done" | "running" | "part" | "need" | "stale" | "bad" | "todo";
+  /** The state in words, for screen readers. */
+  stateLabel?: string;
   detail?: string;
-  disabled?: boolean;
   active?: boolean;
+  /** Part of the entry above it: an open check's stage. */
+  sub?: boolean;
 }
 
 export interface SidebarPaperScope {
   /** Key of the active paper/package group (excluded from "other papers need you" count). */
   groupKey: string;
-  /** Optional parent paper breadcrumb shown only when inside a workflow of a v2 paper folder. */
-  paperBackLabel?: string;
-  onPaperBack?: () => void;
   /** Full-height stage outline (no title, no mode toggle). */
   stages: SidebarStage[];
-  onStageClick: (id: string, index: number) => void;
+  onStageClick: (id: string) => void;
 }
 
 export interface SidebarCallbacks {
   onHome: () => void;
-  onNew: () => void;
   onOpenPaper: (folder: string) => void;
   onOpenPackage: (id: string) => void;
   onOpenFolder: () => void;
@@ -57,9 +60,7 @@ export interface PaperGroup {
   activityMs: number;
   needsAttention: boolean;
   provenance: ProvenanceMode | null;
-  running: boolean;
-  failed: boolean;
-  done: boolean;
+  status: GroupStatus;
   missing: boolean;
   example: boolean;
 }
@@ -67,7 +68,9 @@ export interface PaperGroup {
 const STAGE_ICON: Record<SidebarStage["state"], string> = {
   done: "✓",
   running: "",
+  part: "",
   need: "!",
+  stale: "↻",
   bad: "✕",
   todo: "",
 };
@@ -105,22 +108,15 @@ export function buildPaperGroups(all: LibraryEntry[]): PaperGroup[] {
       ? primary.title || primary.paper_path.split(/[\\/]/).pop() || primary.id
       : pkgName(primary);
     const missing = members.every((m) => m.missing);
-    const running = members.some((m) => m.activity?.automation_status === "running" || m.activity?.last_run?.status === "running");
-    const needsAttention = groupNeedsAttention(members);
-    const failed = !running && members.some((m) => m.activity?.automation_status === "failed" || m.activity?.last_run?.status === "failed");
-    const done = !running && !needsAttention && !failed && members.some((m) =>
-      m.activity?.deposit?.status === "published" || m.activity?.automation_status === "completed" || !!m.activity?.report_at);
     groups.push({
       key,
       primary,
       members,
       title,
       activityMs: groupActivityTime(members),
-      needsAttention,
+      needsAttention: groupNeedsAttention(members),
       provenance: groupProvenanceMode(members),
-      running,
-      failed,
-      done,
+      status: groupStatus(members),
       missing,
       example: members.some((m) => !!m.example),
     });
@@ -130,16 +126,18 @@ export function buildPaperGroups(all: LibraryEntry[]): PaperGroup[] {
 
 function statusPill(g: PaperGroup): string {
   if (g.missing) return `<span class="tag bad">Missing</span>`;
-  if (g.running) return `<span class="tag run"><span class="spin" aria-hidden="true"></span> Running</span>`;
-  if (g.failed) return `<span class="tag bad">Failed</span>`;
-  if (g.needsAttention) return `<span class="tag need">Needs you</span>`;
-  if (g.done) return `<span class="tag done">Done</span>`;
-  return `<span class="tag">Not run</span>`;
+  switch (g.status) {
+    case "Running": return `<span class="tag run"><span class="spin" aria-hidden="true"></span> Running</span>`;
+    case "Failed": return `<span class="tag bad">Failed</span>`;
+    case "Incomplete": return `<span class="tag need">Incomplete</span>`;
+    case "Done": return `<span class="tag done">Done</span>`;
+    case "Not run": return `<span class="tag">Not run</span>`;
+  }
 }
 
 function provPill(g: PaperGroup): string {
   if (g.example) return `<span class="tag">Example</span>`;
-  if (g.provenance === "pure_ai") return `<span class="tag done">Pure AI</span>`;
+  if (g.provenance === "pure_ai") return `<span class="tag done">Full AI</span>`;
   if (g.provenance === "edited_ai") return `<span class="tag need">Edited AI</span>`;
   return "";
 }
@@ -148,12 +146,13 @@ export class Sidebar {
   private groups: PaperGroup[] = [];
   private scope: SidebarPaperScope | null = null;
   private filterText = "";
-  private activeNew = false;
   private llm: LlmSummary = { level: "checking", label: "Checking AI…", detail: "Looking for coding CLIs" };
   private setup = { sandbox: true, hasName: false, hasToken: false, name: "" };
   private menuOpen = false;
   private theme: "system" | "light" | "dark" = "system";
   private lastListHtml = "";
+  private refreshTimer?: number;
+  private refreshId = 0;
 
   constructor(
     private el: HTMLElement,
@@ -161,24 +160,19 @@ export class Sidebar {
     private cb: SidebarCallbacks,
   ) {
     this.el.innerHTML = `
-      <button type="button" id="new">+ New reproduction</button>
+      <button type="button" id="new" aria-haspopup="dialog">+ New reproduction</button>
       <button type="button" id="back" hidden></button>
-      <button type="button" id="paper-back" hidden></button>
       <div id="pk-search-wrap" hidden><input type="search" id="pk-search" placeholder="Filter papers…" aria-label="Filter papers" /></div>
       <div id="pk"></div>
       <div id="foot" role="group" aria-label="Account bar"></div>`;
 
     this.el.querySelector("#new")!.addEventListener("click", () => {
       this.closeDrawer();
-      this.cb.onNew();
+      newReproDialog({ onCreated: this.cb.onOpenPaper });
     });
     this.el.querySelector("#back")!.addEventListener("click", () => {
       this.closeDrawer();
       this.cb.onHome();
-    });
-    this.el.querySelector("#paper-back")!.addEventListener("click", () => {
-      this.closeDrawer();
-      this.scope?.onPaperBack?.();
     });
     this.el.querySelector<HTMLInputElement>("#pk-search")!.addEventListener("input", (e) => {
       this.filterText = (e.currentTarget as HTMLInputElement).value;
@@ -192,14 +186,17 @@ export class Sidebar {
       this.closeMenu();
     });
     window.addEventListener(BACKEND_CONFIG_SAVED, () => void this.refreshAccount());
+    window.addEventListener("focus", () => {
+      if (!this.scope) void this.refreshPackages();
+    });
     void this.refreshAccount();
     void this.refreshPackages();
   }
 
   /** Switch to Home state (paper list) or Paper-scoped state (stage outline only). */
-  setScope(scope: SidebarPaperScope | null, opts: { activeNew?: boolean } = {}) {
+  setScope(scope: SidebarPaperScope | null) {
     this.scope = scope;
-    this.activeNew = !!opts.activeNew;
+    if (scope) window.clearTimeout(this.refreshTimer);
     this.render();
   }
 
@@ -218,19 +215,28 @@ export class Sidebar {
     buttons.forEach((b, i) => {
       const on = i === index;
       b.classList.toggle("on", on);
-      if (on) b.setAttribute("aria-current", "step");
-      else b.removeAttribute("aria-current");
+      if (on) {
+        b.setAttribute("aria-current", "step");
+        b.scrollIntoView?.({ block: "nearest" });
+      } else b.removeAttribute("aria-current");
     });
   }
 
   async refreshPackages() {
-    try {
-      const all = await host.listPackages();
-      this.groups = buildPaperGroups(all);
-    } catch {
-      /* backend offline banner handles this */
+    window.clearTimeout(this.refreshTimer);
+    const id = ++this.refreshId;
+    const all = await host.listPackages().catch(() => null); // keep the last list while offline
+    if (id !== this.refreshId) return;
+    if (all) this.groups = buildPaperGroups(all);
+    if (this.scope) {
+      this.render();
+      return;
     }
-    this.render(true);
+    this.el.querySelector<HTMLElement>("#pk-search-wrap")!.hidden = this.groups.length <= 5;
+    this.renderList(false);
+    if (this.groups.some((g) => g.status === "Running")) {
+      this.refreshTimer = window.setTimeout(() => void this.refreshPackages(), 3000);
+    }
   }
 
   async refreshAccount() {
@@ -255,35 +261,25 @@ export class Sidebar {
     this.renderAccount();
   }
 
-  private render(forceList = false) {
+  private render() {
     const one = !!this.scope;
     this.el.classList.toggle("paper", one);
     this.el.setAttribute("aria-label", one ? "Stages" : "Paper list");
 
     const newBtn = this.el.querySelector<HTMLButtonElement>("#new")!;
     const backBtn = this.el.querySelector<HTMLButtonElement>("#back")!;
-    const paperBackBtn = this.el.querySelector<HTMLButtonElement>("#paper-back")!;
     const searchWrap = this.el.querySelector<HTMLElement>("#pk-search-wrap")!;
 
     newBtn.hidden = one;
-    newBtn.classList.toggle("is-active", this.activeNew && !one);
     backBtn.hidden = !one;
     if (one) {
       const otherNeeds = countOtherNeedsAttention(this.groups, this.scope?.groupKey ?? null);
       backBtn.innerHTML = `<span aria-hidden="true">←</span> Home${otherNeeds ? `<span class="tag need">${otherNeeds} need${otherNeeds === 1 ? "s" : ""} you</span>` : ""}`;
-      if (this.scope?.paperBackLabel && this.scope.onPaperBack) {
-        paperBackBtn.hidden = false;
-        paperBackBtn.id = "paper-back";
-        paperBackBtn.innerHTML = `<span aria-hidden="true">←</span> ${esc(this.scope.paperBackLabel)}`;
-      } else {
-        paperBackBtn.hidden = true;
-      }
       searchWrap.hidden = true;
       this.renderStages();
     } else {
-      paperBackBtn.hidden = true;
       searchWrap.hidden = this.groups.length <= 5;
-      this.renderList(forceList);
+      this.renderList(true);
     }
     this.renderAccount();
   }
@@ -295,10 +291,13 @@ export class Sidebar {
       !force &&
       pk.dataset.view === "list" &&
       ((window.matchMedia?.("(hover:hover)").matches && pk.matches(":hover")) || pk.contains(document.activeElement));
-    if (hoverHold) return;
 
     const q = this.filterText.trim().toLowerCase();
-    const list = q ? this.groups.filter((g) => g.title.toLowerCase().includes(q) || g.key.toLowerCase().includes(q)) : this.groups;
+    const list = q ? this.groups.filter((g) => g.title.toLowerCase().includes(q) || g.key.toLowerCase().includes(q)) : [...this.groups];
+    if (hoverHold) {
+      const order = new Map([...pk.querySelectorAll<HTMLElement>("[data-group]")].map((el, i) => [el.dataset.group, i]));
+      list.sort((a, b) => (order.get(a.key) ?? Infinity) - (order.get(b.key) ?? Infinity));
+    }
     const html = list.length
       ? list
           .map((g) => {
@@ -317,11 +316,15 @@ export class Sidebar {
 
     if (pk.dataset.view === "list" && this.lastListHtml === html) return;
     const y = pk.scrollTop;
-    const focused = (document.activeElement as HTMLElement | null)?.dataset?.openGroup;
+    const focused = (document.activeElement as HTMLElement | null)?.dataset;
+    const focusKey = focused?.openGroup ?? focused?.groupMenu;
     pk.dataset.view = "list";
     pk.innerHTML = this.lastListHtml = html;
     pk.scrollTop = y;
-    if (focused) pk.querySelector<HTMLButtonElement>(`[data-open-group="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    if (focusKey) {
+      const attr = focused?.openGroup ? "data-open-group" : "data-group-menu";
+      pk.querySelector<HTMLButtonElement>(`[${attr}="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+    }
 
     pk.querySelectorAll<HTMLButtonElement>("[data-open-group]").forEach((b) => {
       b.addEventListener("click", () => {
@@ -344,21 +347,23 @@ export class Sidebar {
   private renderStages() {
     const pk = this.el.querySelector<HTMLElement>("#pk")!;
     const stages = this.scope?.stages ?? [];
+    const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#route [data-stage-id]")?.dataset.stageId;
     pk.dataset.view = "paper";
     pk.innerHTML = `<ol class="st" id="route" aria-label="Workflow stages">${stages
       .map(
-        (s, i) => `<li><button type="button" data-step="${i}" data-stage-id="${esc(s.id)}" class="${s.active ? "on" : ""}"${s.active ? ` aria-current="step"` : ""}${s.disabled ? ` aria-disabled="true"` : ""}>
+        (s, i) => `<li${s.sub ? ` class="sub"` : ""}><button type="button" data-step="${i}" data-stage-id="${esc(s.id)}" class="${s.active ? "on" : ""}"${s.active ? ` aria-current="step"` : ""}>
           <span class="ic ${s.state}" aria-hidden="true">${s.state === "running" ? `<span class="spin"></span>` : STAGE_ICON[s.state]}</span>
-          <span class="st-body"><span class="st-label">${esc(s.label)}</span>${s.detail ? `<span class="m sm st-sub">${esc(s.detail)}</span>` : ""}</span>
+          <span class="st-body"><span class="st-label">${esc(s.label)}</span>${s.stateLabel ? `<span class="sr-only">${esc(s.stateLabel)}</span>` : ""}${s.detail ? `<span class="m sm st-sub">${esc(s.detail)}</span>` : ""}</span>
         </button></li>`,
       )
       .join("")}</ol>`;
     pk.querySelectorAll<HTMLButtonElement>("button[data-step]").forEach((b) => {
       b.addEventListener("click", () => {
         this.closeDrawer();
-        this.scope?.onStageClick(b.dataset.stageId ?? "", Number(b.dataset.step));
+        this.scope?.onStageClick(b.dataset.stageId ?? "");
       });
     });
+    if (focused) pk.querySelector<HTMLElement>(`[data-stage-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
 
   private renderAccount() {

@@ -470,10 +470,14 @@ def test_cancel_after_llm_exit_does_not_save_extracted_targets(client, tmp_path,
     post(client, url, action="start")
     try:
         assert responded.wait(10)
+        assert client.get("/v1/jobs").json() == []  # it extracts outside a job, so stopping the service must ask for the pass too
+        (running,) = client.get("/v1/running").json()
+        assert running["package"] in url and running["kind"] == "automation"
         assert client.post(url + "/automation:cancel").json()["cancel_requested"]
     finally:
         release.set()
     assert settle(client, url, timeout=10)["status"] == "cancelled"
+    assert client.get("/v1/running").json() == []
     assert runs(client, url, "targets") == []
 
 
@@ -789,7 +793,7 @@ def test_a_package_that_cant_be_installed_is_a_warning_and_the_run_goes_on(clien
     s = settle(client, url)
     assert s["status"] == "completed", s
     assert len(s["warnings"]) == 1 and s["warnings"][0].startswith("could not install rcdemo (")
-    assert [t for t, _ in job_types(client, url)] == ["codegen", "install_deps", "run"]
+    assert job_types(client, url) == [("codegen", "succeeded"), ("install_deps", "failed"), ("run", "succeeded")]
 
 
 def test_a_package_without_its_runtime_is_a_warning_even_with_nothing_to_install(client, tmp_path, monkeypatch):
@@ -1094,7 +1098,7 @@ def test_cli_follows_pauses_and_completes_with_exit_codes(client, tmp_path, monk
     pid = url.rsplit("/", 1)[1]
     runner = CliRunner()
     r = runner.invoke(cli.app, ["automation", "status", pid])
-    assert r.exit_code == 1 and r.stdout.strip() == "null" and "no automated workflow" in r.stderr
+    assert r.exit_code == 1 and r.stdout.strip() == "null" and "Full AI has not run" in r.stderr
     r = runner.invoke(cli.app, ["automation", "start", pid, "--max-revisions", "6"])
     usage = re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─\s]", "", r.output)  # rich colours and wraps it in a terminal
     assert r.exit_code == 2 and "--max-revisions" in usage

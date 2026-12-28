@@ -133,7 +133,6 @@ def basis(pkg: Package, cmp: Comparison | None = None, v: PackageVerdict | None 
     """The current basis of an interpretation of ``pkg``: the deterministic files, and the hash of the evidence the model is sent
     (``context``, built here if not given; left out with ``with_context=False``, the cheap part)."""
     m = pkg.load()
-    cmp, v = _recorded_inputs(pkg, cmp, v)
     if with_context and context is None:
         context = _context_of(pkg, cmp, v)
     if cmp is None and v is None:
@@ -192,7 +191,13 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
             return True, f"{FILE} is not readable"
     if saved is None:
         return False, None
-    cmp, v = _recorded_inputs(pkg, cmp, v)
+    if cmp is None and v is None and not (saved.basis.comparison_content_sha256 or saved.basis.verdict_content_sha256):
+        try:
+            cmp, v = _available_results(pkg)
+        except ApiError as e:
+            return True, e.message
+    else:
+        cmp, v = _recorded_inputs(pkg, cmp, v)
     current = basis(pkg, cmp=cmp, v=v, with_context=False)
     if same_basis(saved.basis, current, context=False):  # cheap part first; then the evidence that was sent
         if saved.basis.context_sha256 and saved.basis.context_sha256 == basis(pkg, cmp=cmp, v=v).context_sha256:
@@ -222,18 +227,13 @@ def staleness(pkg: Package, saved: Interpretation | None = None, *, cmp: Compari
 def status(pkg: Package, saved: Interpretation) -> tuple[bool, str | None]:
     """Staleness, and also whether the deterministic report it sits in is still the package's (report.recorded): an assessment
     of a report that has to be regenerated isn't shown either."""
-    from . import report
-
     stale, reason = staleness(pkg, saved)
-    if stale:
+    if stale or not (saved.basis.verdict_content_sha256 or saved.basis.comparison_content_sha256):
         return stale, reason
-    if not pkg.load().get("report") and not saved.basis.verdict_content_sha256 and not saved.basis.comparison_content_sha256:
-        return False, None
     try:
-        report.recorded(pkg)
+        if _available_results(pkg) == (None, None):
+            return True, "the deterministic report is out of date"
     except ApiError as e:
-        if e.code != "report_stale":
-            raise
         return True, f"the deterministic report is out of date ({e.message})"
     return False, None
 
@@ -270,16 +270,19 @@ def require_current_if_present(pkg: Package, *, cmp: Comparison | None = None, v
 # ---------- preconditions ----------
 
 
-def _require_report(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
-    """Descriptive can be interpreted before any targets, execution, or report exist."""
-    from . import report
+def _available_results(pkg: Package) -> tuple[Comparison | None, PackageVerdict | None]:
+    """Descriptive remains usable without an execution report, including after a shared extraction changes."""
+    from . import papers
 
-    m = pkg.load()
-    if not m.get("report"):
+    with interpretation_checks.locked_checks(pkg):
+        cmp, v, reason = papers.current_execution(pkg)
+        if reason is None:
+            return cmp, v
         if interpretation_checks.current_descriptive(pkg) is not None:
             return None, None
-        raise conflict("report_missing", "create a report or complete the Descriptive check first")
-    return report.recorded(pkg)
+        if pkg.load().get("report") is not None:
+            raise conflict("report_stale", reason)
+        raise conflict("report_missing", "Create a report or complete the Descriptive check first.")
 
 
 # ---------- context assembly ----------
@@ -779,8 +782,8 @@ def _render(context_text: str, citation_sources: Iterable[str], *, audience: Int
 
 def render_prompt(pkg: Package, *, audience: InterpretationAudience | None = None, instructions: str = "", prompt: str | None = None) -> tuple[str, list[str]]:
     """Build the full interpretive prompt and the list of package-relative sources consulted."""
-    with pkg.locked():
-        cmp, v = _require_report(pkg)
+    with interpretation_checks.locked_checks(pkg):
+        cmp, v = _available_results(pkg)
         context_text, sources, parts = build_context(pkg, cmp, v)
     return _render(context_text, parts, audience=audience, instructions=instructions, prompt=prompt), sources
 
@@ -950,7 +953,7 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     other sources (execution evidence, notes, original_code.json) are checked as a whole."""
     lines = cited.splitlines()
     if e.source in ("descriptive", "linked_check"):
-        return next((line for line in lines if line.startswith(f"[{e.locator}] ")), "")
+        return next((line for line in lines if line.partition("] ")[0] == f"[{e.locator}"), "")
 
     def selected(indices: Iterable[int]) -> str:
         # Adjacent lines can be quoted continuously. Skipping another line,
@@ -1006,9 +1009,9 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
     citations and the basis all use that snapshot, and the commit re-checks the basis (context included) under the lock."""
     from . import report
 
-    with pkg.locked():
+    with interpretation_checks.locked_checks(pkg):
         jobs.ensure_idle(pkg)
-        cmp, v = _require_report(pkg)
+        cmp, v = _available_results(pkg)
         has_report = cmp is not None or v is not None
         if has_report:
             paper_export.require_frozen_workflow_text(pkg, include_report_fields=True)
@@ -1037,9 +1040,18 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
     methods_only = not has_report and "linked_check" not in parts
     if (parsed.overall_assessment == "methods_only") != methods_only:
         ref_errors.append("Use methods_only exactly when Descriptive is the only check.")
+    if methods_only:
+        notes = parsed.scope_and_limitations
+        if not any(e.source == "descriptive" for note in notes for e in note.evidence):
+            ref_errors.append("Give a methods-only scope note with evidence from the Descriptive check.")
+        if any(note.impact != "undetermined" for note in notes):
+            ref_errors.append("A Descriptive check alone leaves the impact on the results undetermined.")
     for name in ("claim_assessments", "false_assurance_flags", "paper_error_candidates", "scope_and_limitations"):
         for i, item in enumerate(getattr(parsed, name)):
             ref_errors += _evidence_errors(f"{name}[{i}].evidence", item.evidence, parts, valid_targets)
+            for e in item.evidence:
+                if e.source == "linked_check" and e.locator in checks.statuses and e.locator not in item.target_ids:
+                    ref_errors.append(f"{name}[{i}].target_ids: include the linked target {e.locator!r} with its prefix")
     if ref_errors:
         raise llm.output_invalid(call, "references", ref_errors)
 
@@ -1068,11 +1080,11 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
     )
 
     # Hold both snapshots stable from the last basis check through the local commit.
-    with pkg.locked(), interpretation_checks.linked_package(pkg):
+    with interpretation_checks.locked_checks(pkg):
         jobs.ensure_idle(pkg)
         if revision(pkg) != before:
             raise conflict("interpretation_changed", "the interpretive assessment was removed or replaced while this one was being generated; nothing was saved")
-        live_cmp, live_v = _require_report(pkg)
+        live_cmp, live_v = _available_results(pkg)
         if not same_basis(current_basis, basis(pkg, cmp=live_cmp, v=live_v)):
             raise conflict("report_stale", "the package, results, or report changed while the interpretation was running; regenerate the report and try again")
         created = pkg.load().get(RESOURCE) is None

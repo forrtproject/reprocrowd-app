@@ -6,9 +6,8 @@ import { pathToFileURL } from "node:url";
 import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
-import { Api, bindPackage, makeApi } from "./api";
+import { Api, closePackages, makeApi, runningWork, unwatch } from "./api";
 import { quitHandler } from "./quit";
-import { get } from "./service";
 import { initUpdater, promptUpdate } from "./updater";
 import { applyTheme, loadSettings } from "./settings";
 
@@ -46,7 +45,12 @@ function apiFor(wc: WebContents): Api {
     apis.set(wc.id, api);
     wc.once("destroyed", () => {
       apis.delete(wc.id);
-      bindPackage(wc, null);
+      closePackages(wc);
+      unwatch(wc);
+    });
+    // Every page of the app is a load of its own.
+    wc.on("did-start-navigation", (e) => {
+      if (e.isMainFrame && !e.isSameDocument) unwatch(wc);
     });
   }
   return api;
@@ -153,19 +157,19 @@ function menu() {
 
 // ---------- quitting ----------
 
-/** With jobs still running, ask first. */
+/** With work still running, ask first. */
 async function confirmQuit(): Promise<boolean> {
   if (backend.status().state !== "running") return true;
-  const jobs = await get<{ package: string; job: { id: string; type: string } }[]>("/v1/jobs", undefined, 3000).catch(() => []);
-  if (!jobs.length) return true;
+  const work = await runningWork(3000).catch(() => []);
+  if (!work.length) return true;
   const { response } = await dialog.showMessageBox({
     type: "warning",
     buttons: ["Quit anyway", "Keep running"],
     defaultId: 1,
     cancelId: 1,
-    title: "Jobs are running",
-    message: `${jobs.length} job${jobs.length > 1 ? "s are" : " is"} still running (${jobs.map((j) => j.job.type).join(", ")}).`,
-    detail: "Quitting stops the backend; the jobs are ended and recorded as interrupted.",
+    title: "Work is still running",
+    message: `Still running: ${work.join(", ")}.`,
+    detail: "Quitting stops the backend; what is running is ended and recorded as interrupted.",
   });
   return response === 0;
 }
