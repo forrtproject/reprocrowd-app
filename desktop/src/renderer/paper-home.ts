@@ -605,5 +605,5 @@ export async function start(folder: string) {
   window.addEventListener("beforeunload", () => { if (!leaving) void OpenPackage.saveAll(); });
 
   await refresh().then(reopen).catch(failed);
-  void host.watch({ paper: folder }, filesChanged).then(follow); // and what changed before it was watched
+  void host.watch({ paper: folder }, filesChanged).then(() => filesChanged([])); // and what changed before it was watched
 }

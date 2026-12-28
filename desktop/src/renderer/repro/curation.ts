@@ -245,7 +245,7 @@ export class CurationStep implements Step {
     let before: string[] = [];
     const list = this.state.curationView[this.kind] === "list";
     const uses = new Map<string, number>();
-    for (const r of rows) for (const b of findings.get(r.value.id) ?? []) uses.set(b.id, (uses.get(b.id) ?? 0) + 1);
+    for (const bundles of findings.values()) for (const b of bundles) uses.set(b.id, (uses.get(b.id) ?? 0) + 1);
     return rows.map((r) => {
       // In the list a heading is worth its line only when it has several items under it.
       const path = (findings.get(r.value.id) ?? []).filter((b) => !list || uses.get(b.id)! > 1);

@@ -5,7 +5,8 @@ import { ApiError, host, type Work } from "../api";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import { countSentences } from "../doc";
 import { ROLES, type AcquireFailure, type AcquireFile, type AcquireLink, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
-import { confirmDialog, esc, panel, plural, sizeText, tip } from "../util";
+import type { Spot } from "../panel";
+import { confirmDialog, esc, panel, plural, pressed, sizeText, tip } from "../util";
 import type { StageHost, Step } from "./wizard";
 
 const REPOSITORIES = "Zenodo, OSF, GitHub, GitLab, Figshare";
@@ -68,7 +69,7 @@ interface FetchChoice { keys: string[]; commits: Record<string, string> }
  *  before), and files an earlier link already lists, are shown as such, can't be chosen, and don't count towards the
  *  sizes; when every file is already there, the dialog says so and offers no download. A file whose name a file in the
  *  package already holds starts unticked and says which name it would get instead: nothing is overwritten. */
-function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
+function fetchDialog(p: AcquirePreview, at: Spot | null): Promise<FetchChoice | null> {
   return new Promise((resolve) => {
     const groups = p.links.map((link) => ({
       link,
@@ -121,7 +122,7 @@ function fetchDialog(p: AcquirePreview): Promise<FetchChoice | null> {
       <menu>
         <button value="cancel">${fresh.length ? "Don't download" : "Close"}</button>
         ${fresh.length ? `<button value="selected" class="primary">Download selected</button><button value="all" class="primary" id="rp-fetch-all">Download all${present ? " new" : ""}</button>` : ""}
-      </menu>`);
+      </menu>`, { at });
     const boxes = (g?: number) => [...dlg.querySelectorAll<HTMLInputElement>(g === undefined ? "input[data-key]" : `input[data-group="${g}"]`)];
     const update = () => {
       const on = boxes().filter((c) => c.checked);
@@ -379,6 +380,7 @@ export class InputsStep implements Step {
       await this.w.busy("upload", "Adding a folder", () => this.w.pkg.addFiles("inputs", true));
     });
     body.querySelector("#rp-fetch")?.addEventListener("click", async () => {
+      const at = pressed();
       // busy() reports errors itself and returns undefined.
       const preview = await this.w.busy("fetch", "Checking supplemental materials", () => this.w.pkg.acquirePreview({}));
       if (!preview) return;
@@ -389,7 +391,7 @@ export class InputsStep implements Step {
         this.w.setStatus(...fetchStatus(this.fetch));
         return;
       }
-      const choice = await fetchDialog(preview);
+      const choice = await fetchDialog(preview, at);
       if (!choice || this.w.automating) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       const chosen = new Set(choice.keys);
@@ -461,6 +463,7 @@ export class InputsStep implements Step {
       try {
         const r = (await this.w.pkg.patch<Resource>(`/inputs/${encodeURIComponent(name)}`, { [f]: value })) as InputRes;
         this.inputs = this.inputs.map((x) => (x.name === name ? r : x));
+        this.w.changed();
         if (f === "used" || f === "role") this.w.draw();
       } catch (err) {
         this.w.setStatus(`Changing ${name} failed: ${(err as Error).message}`, "error");

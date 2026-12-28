@@ -18,7 +18,7 @@ const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = path.join(APP, "test-output", "ui-redesign");
 fs.mkdirSync(OUT, { recursive: true });
 
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), "rc-ui-redesign-"));
+const userData = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "rc-ui-redesign-")));
 const packagesRoot = path.join(userData, "packages");
 fs.mkdirSync(packagesRoot, { recursive: true });
 const settingsPath = path.join(userData, "settings.json");
@@ -351,6 +351,21 @@ try {
   await form.locator("button[value=ok]").click();
   await form.waitFor({ state: "detached", timeout: 10_000 });
   assert.equal((await targets()).length, 2);
+
+  // What a control asked for opens below it, also when something else was pressed while it was loading.
+  await win.click("#targets-llm:enabled");
+  await form.locator(".tree-box input").first().waitFor();
+  await win.evaluate(() => {
+    document.querySelector("#extraction-stage-1 dialog .show-prompt").click();
+    document.body.click();
+  });
+  const answer = win.locator("dialog").filter({ hasText: "Nothing has been run" }).last();
+  await answer.waitFor({ timeout: 30_000 });
+  assert.equal(await win.locator("dialog:modal").count(), 0, "The answer is not a pop-up");
+  assert.equal(await win.locator("#extraction-stage-1 dialog dialog").count(), 1, "It opens inside the form it was asked from");
+  await answer.getByRole("button", { name: "Close" }).click();
+  await form.first().locator("button[value=cancel]").first().click();
+  await form.waitFor({ state: "detached" });
 
   // The outline goes to a stage on the same page, and follows the page when it is scrolled.
   await win.evaluate(() => { window.samePage = true; });

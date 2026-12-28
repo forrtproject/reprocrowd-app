@@ -38,6 +38,8 @@ export class CheckView {
   private readonly statusEl: HTMLElement;
   private readonly stagesEl: HTMLElement;
   private readonly wizard: Wizard;
+  /** Waits for the backend to come back, to start again at this stage. */
+  private waiting?: { stop: AbortController; at?: number | "last" };
 
   constructor(private readonly root: HTMLElement, readonly data: OpenPackage, private readonly o: CheckViewOptions) {
     root.innerHTML = `<div class="nb-auto"></div><p class="nb-status sm" role="status" hidden></p><div class="nb-stages"></div>`;
@@ -76,6 +78,8 @@ export class CheckView {
 
   /** Open the package and draw its stages; with `at`, go to that one (`last`: the one it was left at). */
   async start(at?: number | "last") {
+    this.waiting?.stop.abort();
+    this.waiting = undefined;
     this.status("");
     this.stagesEl.innerHTML = `<div class="opening"><p class="muted" role="status"><span class="spinner" aria-hidden="true"></span> Opening…</p><div class="opening-progress" hidden></div></div>`;
     const { data } = this;
@@ -97,7 +101,11 @@ export class CheckView {
   render() { return this.wizard.render(); }
   filesChanged(paths: string[] | null) { return this.wizard.filesChanged(paths); }
   /** A closed check keeps what was typed in it, and stops asking the backend for news. */
-  pause(paused: boolean) { this.wizard.pause(paused); }
+  pause(paused: boolean) {
+    this.wizard.pause(paused);
+    if (paused) this.waiting?.stop.abort();
+    else if (this.waiting) void this.start(this.waiting.at);
+  }
 
   private status(msg: string, kind: "info" | "error" = "info") {
     this.statusEl.textContent = msg;
@@ -120,7 +128,8 @@ export class CheckView {
       <div class="actions">${leave}</div>`);
     if (isBackendDown(e)) {
       this.card(`<h2>The ReproCrowd backend isn't running</h2><div class="backend-problem"></div>`);
-      return void backendProblem(this.stagesEl.querySelector(".backend-problem")!, () => void this.start(at));
+      this.waiting = { stop: new AbortController(), at };
+      return void backendProblem(this.stagesEl.querySelector(".backend-problem")!, () => void this.start(at), this.waiting.stop.signal);
     }
     reportProblem("Opening the package", e);
     this.card(`<h2>Couldn't open the package</h2><p>${esc(summarise(e))}</p><p class="hint">The banner at the top has the details.</p>
@@ -153,7 +162,8 @@ export class CheckView {
         <h2>Made with an older version of ReproCrowd <span class="badge version-badge">Read-only</span></h2>
         <p>${esc(v.message)}</p>
         <p class="hint">${esc(RECORD)}</p>
-        <div class="actions">${START_OVER}<button id="ro-report" disabled>Show report file</button><button id="ro-zip" disabled>Show ZIP</button><button id="ro-folder">Show folder</button></div>
+        <div class="actions">${START_OVER}<button id="ro-report" aria-disabled="true">Show report file</button><button id="ro-zip" aria-disabled="true">Show ZIP</button><button id="ro-folder">Show folder</button></div>
+        <p class="small warn-inline" id="ro-why" role="status" hidden></p>
         <p class="small" id="ro-zip-note" role="status">Checking the ZIP…</p>
       </section>
       <iframe id="ro-preview" class="preview" sandbox="allow-popups" title="Report"></iframe>`;
@@ -162,17 +172,38 @@ export class CheckView {
     const zipBtn = el.querySelector<HTMLButtonElement>("#ro-zip")!;
     const preview = el.querySelector<HTMLIFrameElement>("#ro-preview")!;
     el.querySelector("#ro-folder")!.addEventListener("click", () => this.reveal("folder"));
-    reportBtn.addEventListener("click", () => this.reveal("report", "report.html"));
+    // A button that can't show its file (yet) says why when it is pressed.
+    const whyEl = el.querySelector<HTMLElement>("#ro-why")!;
+    const why = new Map([[reportBtn, "The report is still being read."], [zipBtn, "The ZIP is still being checked."]]);
+    let asked: HTMLButtonElement | undefined;
+    const say = (b: HTMLButtonElement, reason?: string) => {
+      if (reason) why.set(b, reason);
+      else why.delete(b);
+      b.setAttribute("aria-disabled", String(!!reason));
+      if (asked !== b) return;
+      whyEl.textContent = reason ?? "";
+      whyEl.hidden = !reason;
+    };
+    const onPress = (b: HTMLButtonElement, show: () => void) => b.addEventListener("click", () => {
+      asked = b;
+      say(b, why.get(b));
+      if (!why.has(b)) show();
+      else whyEl.hidden = false;
+    });
+    onPress(reportBtn, () => this.reveal("report", "report.html"));
     const note = (text: string) => {
       preview.srcdoc = `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">${esc(text)}</p>`;
     };
     const showReport = async () => {
       try {
         preview.srcdoc = await reportPreview(pkg, await pkg.text("/report"), "it is in the package folder, under llm-calls");
-        reportBtn.disabled = false;
+        say(reportBtn);
       } catch (e) {
-        if (e instanceof ApiError && e.code === "report_missing") return note("No report was made for this reproduction.");
-        note("The report couldn't be read.");
+        const missing = e instanceof ApiError && e.code === "report_missing";
+        const text = missing ? "No report was made for this reproduction." : "The report couldn't be read.";
+        note(text);
+        say(reportBtn, text);
+        if (missing) return;
         reportProblem("Reading the report", e);
       }
     };
@@ -181,8 +212,8 @@ export class CheckView {
       try {
         const zip = await pkg.get<ArchiveInfo>("/archive/status");
         line.innerHTML = `ZIP: <code>${esc(zip.path)}</code>, as it was made ${esc(when(zip.created_at))}`;
-        zipBtn.addEventListener("click", () => this.reveal("ZIP", zip.path));
-        zipBtn.disabled = false;
+        onPress(zipBtn, () => this.reveal("ZIP", zip.path));
+        say(zipBtn);
       } catch (e) {
         if (e instanceof ApiError && e.code === "archive_missing") return void (line.textContent = "No ZIP was made of this reproduction, and none can be made while it is read-only.");
         if (!(e instanceof ApiError) || e.problem?.status !== 409) reportProblem("Checking the ZIP", e);

@@ -5,7 +5,7 @@
 import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, type Pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
-import { choose, confirmDialog, dataUrl, esc, modelLabel, orcidProblem, panel, pilotLabel, showError, showPrompt, sizeText, tip, vettingHtml, when } from "../util";
+import { choose, confirmDialog, dataUrl, esc, modelLabel, orcidProblem, panel, pilotLabel, pressed, showError, showPrompt, sizeText, tip, vettingHtml, when } from "../util";
 import { claimCountsHtml, provenanceLabel, verdictBadge } from "./original-code";
 import { PaperSharingPanel } from "./paper-sharing";
 import { packageImage, STATUS_LABEL, tableCellsText } from "./run";
@@ -593,11 +593,12 @@ export class ReportStep implements Step {
 
   /** The prompt the stored assessment was made with, as saved with its LLM call: never a preview from today's settings. */
   private async showInterpretationPrompt() {
+    const at = pressed();
     let p: InterpretationPrompt;
     try {
       p = await this.w.pkg.interpretationPrompt();
     } catch (e) {
-      return showError("Showing the prompt used", e);
+      return showError("Showing the prompt used", e, at);
     }
     panel("dlg-wide", `<h3>Prompt used for this interpretive assessment</h3>
     <p class="hint">Saved on this computer with the assessment's LLM call. It stays out of the shareable ZIP.</p>
@@ -609,7 +610,7 @@ export class ReportStep implements Step {
       <span>File</span><code>${esc(p.path)}</code>
     </div>
     <h4>Prompt</h4><textarea class="mono big" readonly>${esc(p.prompt)}</textarea>
-    <form method="dialog"><menu><button id="rp-prompt-reveal" type="button">Show file</button><button class="primary">Close</button></menu></form>`)
+    <form method="dialog"><menu><button id="rp-prompt-reveal" type="button">Show file</button><button class="primary">Close</button></menu></form>`, { at })
       .querySelector("#rp-prompt-reveal")!
       .addEventListener("click", () => this.w.pkg.reveal(p.path).catch((e) => showError("Showing the file", e)));
   }
@@ -693,6 +694,7 @@ export class ReportStep implements Step {
   }
 
   private async submitPilot() {
+    const at = pressed();
     const acct = this.pilotAccount!;
     const ok = await confirmDialog(
       "Submit a GitHub pilot",
@@ -707,12 +709,12 @@ export class ReportStep implements Step {
       const title = p.status === "published" ? `Pilot run v${p.version}` : "Pilot run submitted";
       this.w.setStatus(`${title} on GitHub`);
       panel("dlg-confirm", `<form method="dialog"><h3>${title}</h3><p>${p.status === "published" ? "The files are in the pilots repository." : "The files and the run's comment are up. The pilots repository checks them and copies the files into its own release, usually within minutes; its reply appears on the issue."}</p>
-        <menu><button value="close">Close</button><button value="view" class="primary">Open the issue</button></menu></form>`).addEventListener("close", function (this: HTMLDialogElement) {
+        <menu><button value="close">Close</button><button value="view" class="primary">Open the issue</button></menu></form>`, { at }).addEventListener("close", function (this: HTMLDialogElement) {
         if (this.returnValue === "view" && p.issue_url) host.openUrl(p.issue_url);
       });
     } catch (e) {
       this.w.setStatus("Not submitted", "error");
-      showError("Submitting to GitHub", e);
+      showError("Submitting to GitHub", e, at);
     } finally {
       this.w.running.delete("pilot");
       await this.w.render();
@@ -751,18 +753,20 @@ export class ReportStep implements Step {
   }
 
   private async showMetadata() {
+    const at = pressed();
     try {
       const pv = await this.w.pkg.depositPreview({ note: this.note.trim(), exclude: this.excludeList() });
       panel("dlg-wide", `<h3>What the deposit sends to Zenodo</h3>
         <p class="hint">Nothing has been sent. Bibliographic details come from the paper's OpenAlex record; you are the creator.</p>
         <textarea class="mono big" readonly>${esc(JSON.stringify(pv.metadata, null, 2))}</textarea>
-        <form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
+        <form method="dialog"><menu><button class="primary">Close</button></menu></form>`, { at });
     } catch (e) {
       showError("Showing the metadata", e);
     }
   }
 
   private async deposit() {
+    const at = pressed();
     const a = this.account!;
     const ex = this.excludeList() ?? [];
     const ok = await confirmDialog(
@@ -778,7 +782,7 @@ export class ReportStep implements Step {
       this.w.setStatus("Uploaded as a draft on Zenodo");
       panel("dlg-confirm", `<form method="dialog"><h3>Draft on Zenodo</h3>
         <p>The draft is on ${d.sandbox ? "the Zenodo sandbox" : "Zenodo"}${d.doi ? `, with the reserved DOI <code>${esc(d.doi)}</code>` : ""}. Review it there; publish it there or with <b>Publish…</b> in this step.</p>
-        <menu><button value="close">Close</button><button value="view" class="primary">Review on Zenodo</button></menu></form>`).addEventListener("close", function (this: HTMLDialogElement) {
+        <menu><button value="close">Close</button><button value="view" class="primary">Review on Zenodo</button></menu></form>`, { at }).addEventListener("close", function (this: HTMLDialogElement) {
         if (this.returnValue === "view") host.openUrl(d.url);
       });
     } catch (e) {
@@ -787,10 +791,10 @@ export class ReportStep implements Step {
         const d = e.problem?.existing as ZenodoDeposit | undefined;
         panel("dlg-confirm", `<form method="dialog"><h3>Already on Zenodo</h3><p>${esc(e.message)}</p>
           <p class="hint">Any change to the package (for example a new run or report, then a new ZIP), or a different choice of files, makes it a new deposit.</p>
-          <menu><button value="close">Close</button>${d?.url ? `<button value="view" class="primary">Open on Zenodo</button>` : ""}</menu></form>`).addEventListener("close", function (this: HTMLDialogElement) {
+          <menu><button value="close">Close</button>${d?.url ? `<button value="view" class="primary">Open on Zenodo</button>` : ""}</menu></form>`, { at }).addEventListener("close", function (this: HTMLDialogElement) {
           if (this.returnValue === "view" && d?.url) host.openUrl(d.url);
         });
-      } else showError("Uploading to Zenodo", e);
+      } else showError("Uploading to Zenodo", e, at);
     } finally {
       this.w.running.delete("deposit");
       await this.w.render();

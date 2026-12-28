@@ -11,7 +11,8 @@ export const TITLES: Record<string, string> = {
 
 const KIND = { bundled: "the backend bundled with the app", development: "the source in backend/, through uv run", custom: "the start command from Settings" };
 
-export async function backendProblem(el: HTMLElement, onOk: () => void) {
+/** `signal` stops the checking, e.g. when what waits for the backend is closed. */
+export async function backendProblem(el: HTMLElement, onOk: () => void, signal?: AbortSignal) {
   const render = async () => {
     const [st, logText] = await Promise.all([host.backendStatus(), host.backendLog().catch(() => "")]);
     el.innerHTML = `
@@ -27,11 +28,13 @@ export async function backendProblem(el: HTMLElement, onOk: () => void) {
   };
   const check = async () => {
     const c = await host.checkBackend().catch(() => undefined);
+    if (signal?.aborted) return;
     if (c?.ok) {
       clearInterval(timer);
       onOk();
     } else await render();
   };
   const timer = window.setInterval(check, 5000);
+  signal?.addEventListener("abort", () => clearInterval(timer));
   await render();
 }

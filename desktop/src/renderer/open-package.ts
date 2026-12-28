@@ -85,7 +85,7 @@ export class OpenPackage {
   }
 
   async refreshSummary() {
-    this.summary = { ...(await this.pkg.get<PackageSummary>("")), jats: this.summary.jats, example: this.summary.example };
+    this.summary = { ...(await this.pkg.get<PackageSummary>("")), jats: this.summary.jats, example: this.summary.example, text_notes: this.summary.text_notes };
   }
 
   async refreshMetadata() {

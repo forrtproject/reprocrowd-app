@@ -74,7 +74,7 @@ export class RunStep implements Step {
       if (advice !== this.adviceSeq) return;
       const changed = JSON.stringify(r.figures) !== JSON.stringify(this.figureAdvice);
       this.figureAdvice = r.figures;
-      if (changed) this.w.draw();
+      if (changed) this.w.draw(true);
     }, () => { if (advice === this.adviceSeq) this.figureAdvice = []; });
     if (this.w.originalCode) {
       // Start following any active job before reading verdict and comparison, so its completion triggers a reload.
@@ -99,12 +99,12 @@ export class RunStep implements Step {
         if (seq !== this.codeChecksSeq) return;
         const changed = JSON.stringify(cc) !== JSON.stringify(this.codeChecks);
         this.codeChecks = cc;
-        if (changed) this.w.draw();
+        if (changed) this.w.draw(true);
       },
       () => {
         if (seq !== this.codeChecksSeq) return;
         this.codeChecks = undefined;
-        this.w.draw();
+        this.w.draw(true);
       },
     );
     await this.loadAttempts();

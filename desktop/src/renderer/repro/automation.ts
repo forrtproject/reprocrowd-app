@@ -212,15 +212,15 @@ export class AutomationPanel implements Step {
     void this.w.refreshStates(); // the route follows the workflow's stages and jobs
     this.w.automationChanged();
     if (!state || state.status === "running") return this.w.draw();
-    const place = state.status === "completed" ? (state.mode === "extraction" ? "targets" : "report") : state.problem?.place;
+    const place = state.status === "completed" ? (state.mode === "extraction" ? "targets" : "report") : state.problem?.place ?? undefined;
     const step = state.status === "completed" || (state.status === "paused" && state.problem?.code !== "execution_consent_required")
-      ? STEP[place ?? "inputs"] : undefined;
+      ? place && STEP[place] : undefined;
     // Stopped without a stage to go to: the panel is where the person is, and says it itself.
-    if (state.status !== "completed" && !step) this.w.setStatus("");
-    else this.w.setStatus(state.status === "completed" ? (state.mode === "extraction" ? "Extraction finished" : "Full AI finished: the report is ready") : `Full AI ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step ? " Resume it at the top when you're done." : ""}`,
+    if (state.status !== "completed" && step === undefined) this.w.setStatus("");
+    else this.w.setStatus(state.status === "completed" ? (state.mode === "extraction" ? "Extraction finished" : "Full AI finished: the report is ready") : `Full AI ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step !== undefined ? " Resume it at the top when you're done." : ""}`,
       state.status === "failed" || state.status === "interrupted" ? "error" : "info");
     await this.w.render();
-    if (step) await this.w.go(step);
+    if (step !== undefined) await this.w.go(step);
   }
 
   private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {

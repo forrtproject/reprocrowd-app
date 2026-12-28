@@ -152,7 +152,7 @@ export async function notAsRecorded(root: string, paths: string[], until = Infin
     try {
       const file = path.join(root, rel);
       const { size, mtimeMs } = await fs.promises.stat(file);
-      return size === known.bytes && mtimeMs <= until && (await sha256(file)) === known.hash;
+      return size === known.bytes && Math.floor(mtimeMs) <= until && /* the clock counts whole milliseconds */ (await sha256(file)) === known.hash;
     } catch {
       return false; // gone, or being replaced
     }
