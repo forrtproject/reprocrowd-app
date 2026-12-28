@@ -467,6 +467,8 @@ export async function start(folder: string) {
   const filesChanged = (paths: string[] | null) => {
     void follow();
     const inExtraction = !!paths?.some((x) => x.startsWith("extraction/"));
+    // Not its jobs and records, which change all the time while it runs.
+    const extracted = !!paths?.some((x) => /^extraction\/(?!jobs(\/|$)|llm-calls(\/|$)|\.reprocrowd(\/|$)|datapackage\.json$)/.test(x));
     for (const view of views.values()) {
       if (paths === null || !paths.length || paths.includes("")) {
         void view.filesChanged(paths === null ? null : paths);
@@ -476,7 +478,8 @@ export async function start(folder: string) {
       if (!root?.startsWith(base)) continue;
       const below = root.slice(base.length).replace(/^\/+|\/+$/g, "") + "/";
       const own = paths.filter((x) => x.startsWith(below)).map((x) => x.slice(below.length));
-      if (own.length || inExtraction) void view.filesChanged(own); // the checks use the extraction
+      if (extracted && below !== "extraction/") own.push("targets.json"); // the checks use the extraction
+      if (own.length || inExtraction) void view.filesChanged(own);
     }
   };
 

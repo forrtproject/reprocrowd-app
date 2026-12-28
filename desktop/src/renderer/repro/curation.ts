@@ -359,8 +359,9 @@ export class CurationStep implements Step {
   private drawShared(body: HTMLElement, shared: SharedExtraction) {
     body.innerHTML = sharedStageHtml(shared, this.w.running.has("use-extraction"));
     body.querySelector("#rp-open-extraction")?.addEventListener("click", () => this.w.app.openExtraction?.());
-    body.querySelector("#rp-use-extraction")?.addEventListener("click", () =>
-      void this.w.busy("use-extraction", "Bringing the check up to date", () => this.w.pkg.useExtraction()));
+    body.querySelector("#rp-use-extraction")?.addEventListener("click", () => {
+      if (!this.w.running.has("use-extraction")) void this.w.busy("use-extraction", "Bringing the check up to date", () => this.w.pkg.useExtraction());
+    });
   }
 
   draw(body: HTMLElement) {

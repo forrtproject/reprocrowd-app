@@ -34,7 +34,7 @@ export async function confirmExtractionChange({ used_by }: SharedExtraction, act
 
 /** The Targets stage of a check that works from the paper's extraction. */
 export function sharedStageHtml(s: SharedExtraction, busy = false): string {
-  const update = (label: string) => `<button type="button" id="rp-use-extraction" class="primary"${busy ? ` disabled aria-busy="true"` : ""}>${busy ? "Updating…" : label}</button>`;
+  const update = (label: string) => `<button type="button" id="rp-use-extraction" class="primary"${busy ? ` aria-disabled="true" aria-busy="true"` : ""}>${busy ? "Updating…" : label}</button>`;
   const open = (label: string, primary = false) => `<button type="button" id="rp-open-extraction"${primary ? ` class="primary"` : ""}>${label}</button>`;
   const title = "All checks of a paper use the same extraction. Change its targets there.";
   if (s.use === "own") {

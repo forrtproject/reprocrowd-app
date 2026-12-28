@@ -383,6 +383,11 @@ try {
   await win.click('#ext-open');
   assert.equal(await win.locator("#extraction-stage-1").isVisible(), false);
   assert.equal(await win.locator("#route li.sub").count(), 7);
+  await win.click('[data-work="recreation"]');
+  assert.equal(await win.locator("#recreation-stage-1").isVisible(), false);
+  assert.equal(await win.locator("#route li.sub").count(), 0);
+  await win.click('[data-work="recreation"]');
+  await win.locator("#recreation-stage-1").waitFor();
   await win.click('#ext-open');
   assert.equal(await form.locator("[name=description]").inputValue(), "Typed before closing");
   await form.locator("button[value=cancel]").click();

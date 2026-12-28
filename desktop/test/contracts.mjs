@@ -1531,6 +1531,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(sharedStageHtml(shared), /Uses the paper’s extraction · 67 targets/);
   assert.doesNotMatch(sharedStageHtml(shared), /rp-use-extraction/);
   assert.match(sharedStageHtml({ ...shared, use: 'outdated' }), /id="rp-use-extraction" class="primary">Bring up to date/);
+  assert.match(sharedStageHtml({ ...shared, use: 'outdated' }, true), /id="rp-use-extraction" class="primary" aria-disabled="true" aria-busy="true">Updating/);
   assert.match(sharedStageHtml({ ...shared, use: 'unused', target_count: 0 }), /no targets yet/);
   assert.match(sharedStageHtml({ ...shared, use: 'own' }), /Use them for the whole paper/);
 
