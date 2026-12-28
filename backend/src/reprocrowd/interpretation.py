@@ -477,7 +477,8 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
             parts.append(("target", f"unit={t.unit!r}"))
         if t.refs:
             parts.append(("target", "refs=[" + ", ".join(f"{ref.extraction}:{ref.id}" for ref in t.refs) + "]"))
-        parts.append(("target", f"desc={t.description!r}"))
+        label = "intended_target" if linked else "desc"
+        parts.append(("target", f"{label}={t.description!r}"))
         if r and r.note:
             parts.append(("comparison", f"result_note={r.note!r}"))
         elif t.note:
@@ -1007,12 +1008,14 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
 
 # Values use Python's repr. A space within a value, e.g. the one before the
 # unrounded number in reproduced='-2 (-2.4)', is not a safe place to end it.
-_OPEN_VALUE = re.compile(r"""\b(?:expected|reproduced|observed|observed_raw|exp|rep)=(?:'(?:[^'\\]|\\.)*|"(?:[^"\\]|\\.)*)$""")
+_OPEN_VALUE = re.compile(
+    r"""(?:^|\b(?:expected|reproduced|observed|observed_raw|exp|rep)=)(?:'(?:[^'\\]|\\.)*|"(?:[^"\\]|\\.)*)$"""
+)
 
 
 def _result_quote(quote: str, row: str) -> bool:
     return (is_verbatim(quote, row, whole_tokens=True)
-            and not any(_OPEN_VALUE.search(fragment) for fragment in norm(quote).split("...")))
+            and not any(_OPEN_VALUE.search(fragment.strip()) for fragment in norm(quote).split("...")))
 
 
 def _split_local_quote(e: EvidenceExcerpt, parts: dict[str, str]) -> list[EvidenceExcerpt]:

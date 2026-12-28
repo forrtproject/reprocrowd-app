@@ -380,6 +380,7 @@ def test_mixed_quote_requires_two_complete_source_specific_matches_for_one_targe
     ("verdict", "prov=translated", "prov=translated_with_approved_change", "cmp=match"),
     ("comparison", "reproduced='-2'", "reproduced='-2  (-2.4)'", "verdict=verified"),
     ("comparison", "reproduced='-2", "reproduced='-2  (-2.4)'", "verdict=verified"),
+    ("comparison", "cmp=deviation … '-25.1", "cmp=deviation | reproduced='-25.1  (-25.14)'", "verdict=failed_verification"),
     ("comparison", "expected='<", "expected='< 5 %'", "verdict=verified"),
     ("comparison", "rep='49", "rep='49 (49.1)'", "verdict=verified"),
     ("comparison", "rel_error=3.25", "rel_error=3.25%", "verdict=failed_verification"),

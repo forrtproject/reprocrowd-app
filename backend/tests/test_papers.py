@@ -853,6 +853,10 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
             assert f"[{key}]" in text and "- **T001**" in text
             assert "script and log unavailable here" in text
             assert "explicitly attribute them to that note" in text
+            assert "the linked result leaves the calculation unverified" in text
+            linked = text.split("### Execution results from the linked package", 1)[1]
+            assert "intended_target=" in linked
+            assert ("Implementation unverified." in linked) == (remote is b)
             if audience == "reviewers":
                 assert "A note about a contrast cannot rule out" in text
             # A prefixed example for the local track previously led the model to copy an invalid ID.

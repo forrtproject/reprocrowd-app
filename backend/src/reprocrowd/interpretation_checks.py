@@ -165,7 +165,7 @@ class AdditionalChecks:
         starts = [(tid, start) for tid, owner, start, _ in fields if owner == "target" and rows.startswith("- **", start)]
 
         def entries() -> Iterator[tuple[str, str]]:
-            outcome = verdict.headline(v) if v else str(cmp.summary)
+            outcome = verdict.headline(v) if v else f"{cmp.summary}. The linked results identify the intended analysis. Implementation unverified."
             yield "overview", f"{kind} ({other.id}): {outcome}"
             for index, (tid, start) in enumerate(starts):
                 end = starts[index + 1][1] if index + 1 < len(starts) else len(rows)
