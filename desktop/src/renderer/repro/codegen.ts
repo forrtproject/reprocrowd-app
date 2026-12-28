@@ -104,7 +104,7 @@ export class CodegenStep implements Step {
         <p id="rp-todo" ${res && !running ? "hidden" : ""}></p>
         ${j ? `<details id="rp-activity" ${this.activityOpen ?? running ? "open" : ""}><summary>Agent activity</summary><ul id="rp-events" class="events"></ul></details>` : ""}
         <details id="rp-folder" ${this.folderOpen ? "open" : ""}><summary>Package folder <span class="muted">${plural(this.files.length, "file")}</span></summary>
-          <div class="actions">${running ? `<span class="muted small" title="Refreshed while the agent is running">● watching</span>` : `<button id="rp-refresh" type="button" title="Refresh the package folder file list">Refresh</button>`}<button id="rp-code-reveal">Show folder</button></div>
+          <div class="actions"><button id="rp-code-reveal">Show folder</button></div>
           <div id="rp-files" class="scroll"></div></details>
       </section>`;
     const activity = body.querySelector<HTMLDetailsElement>("#rp-activity");
@@ -157,7 +157,6 @@ export class CodegenStep implements Step {
     });
     body.querySelector("#rp-code-editor")!.addEventListener("click", () => this.w.pkg.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
     body.querySelector("#rp-code-reveal")!.addEventListener("click", () => this.w.pkg.reveal());
-    body.querySelector("#rp-refresh")?.addEventListener("click", () => this.loadFiles().then(() => this.drawLive()).catch((e) => this.w.setStatus((e as Error).message, "error")));
     body.querySelector("#rp-copy")!.addEventListener("click", () => this.copyPrompt());
     body.querySelector("#rp-prompt")!.addEventListener("click", () =>
       showPrompt("Prompt for the coding agent", () =>

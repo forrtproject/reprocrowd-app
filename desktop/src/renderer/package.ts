@@ -133,5 +133,5 @@ export async function start(id: string) {
   window.addEventListener("beforeunload", () => { if (!leaving) void OpenPackage.saveAll(); });
 
   await view.start("last");
-  if (view.stages.length) void host.watch({ package: id }, (paths) => void view.filesChanged(paths)).catch((e) => { if (!isBackendDown(e)) reportProblem("Following the files", e); });
+  if (view.stages.length) void host.watch({ package: id }, (paths) => void view.filesChanged(paths)).then(() => view.filesChanged([])).catch((e) => { if (!isBackendDown(e)) reportProblem("Following the files", e); });
 }

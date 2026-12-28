@@ -463,6 +463,7 @@ export class InputsStep implements Step {
       try {
         const r = (await this.w.pkg.patch<Resource>(`/inputs/${encodeURIComponent(name)}`, { [f]: value })) as InputRes;
         this.inputs = this.inputs.map((x) => (x.name === name ? r : x));
+        this.w.changed();
         if (f === "used" || f === "role") this.w.draw();
       } catch (err) {
         this.w.setStatus(`Changing ${name} failed: ${(err as Error).message}`, "error");

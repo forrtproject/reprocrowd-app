@@ -28,6 +28,7 @@ globalThis.window = { reprocrowd: {} };
   assert.deepEqual(await notAsRecorded(root, ['inputs/a.csv']), ['inputs/a.csv'], 'without a manifest nothing is known');
   const saved = fs.statSync(path.join(root, 'own/targets.json')).mtimeMs;
   assert.deepEqual(await notAsRecorded(path.join(root, 'own'), ['targets.json'], saved), []);
+  assert.deepEqual(await notAsRecorded(path.join(root, 'own'), ['targets.json'], Math.floor(saved)), [], 'saved within the same millisecond');
   assert.deepEqual(await notAsRecorded(path.join(root, 'own'), ['targets.json'], saved - 1), ['targets.json'], 'put back by somebody after the save');
   fs.rmSync(path.join(root, 'own'), { recursive: true });
   write('.reprocrowd/libs/r/pkg/x', '');
