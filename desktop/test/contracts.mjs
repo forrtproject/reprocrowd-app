@@ -1461,6 +1461,8 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(checkStateOf('ready'), 'todo', 'a check that is ready has not run: no tick');
   assert.equal(checkStateOf('in_progress'), 'part', 'nothing runs: no spinner');
   assert.equal(checkStateOf('completed'), 'done');
+  assert.equal(checkStateOf('interrupted'), 'need');
+  assert.equal(checkStateOf('stale'), 'stale', 'going out of date changes the icon, whatever it was');
   const baseExt = {
     package_id: 'ext',
     path: `${paperPath}/extraction`,
@@ -1754,6 +1756,13 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.equal(toSidebarStageState('running'), 'running');
   assert.equal(toSidebarStageState('failed'), 'bad');
   assert.equal(toSidebarStageState('stopped'), 'need');
+  assert.equal(toSidebarStageState('outdated'), 'stale');
+  const { withExtraction } = await load('src/renderer/repro/step-states.ts');
+  const ran = ['done', 'done', 'done', 'done', 'stopped', 'done', 'todo'];
+  assert.deepEqual(withExtraction(ran, { use: 'outdated', rerun: false }), ['done', 'outdated', 'outdated', 'outdated', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withExtraction(ran, { use: 'current', rerun: true }), ['done', 'done', 'done', 'done', 'stopped', 'outdated', 'todo']);
+  assert.deepEqual(withExtraction(ran, { use: 'current', rerun: false }), ran);
+  assert.deepEqual(withExtraction(ran), ran);
   assert.equal(toSidebarStageState('todo'), 'todo');
 
   const baseFacts = { originalCode: false, extractionOnly: false, inputCount: 3, targets: 12, actions: 4, hasReport: true, hasScript: true, runStatus: 'succeeded', codegenStatus: 'succeeded' };

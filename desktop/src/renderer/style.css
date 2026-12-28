@@ -1046,7 +1046,7 @@ body.view-shell #app.rc-shell,
   flex: none;
 }
 .ic.done { background: var(--ok); border-color: var(--ok); color: var(--panel); }
-.ic.need { background: var(--caution-soft); border-color: var(--caution); color: var(--caution); }
+.ic.need, .ic.stale { background: var(--caution-soft); border-color: var(--caution); color: var(--caution); }
 .ic.part { border-color: var(--ok); background: linear-gradient(90deg, var(--ok) 50%, transparent 50%); }
 .ic.run, .ic.running { border-color: transparent; background: transparent; }
 .ic.bad { border-color: var(--warn); color: var(--warn); }

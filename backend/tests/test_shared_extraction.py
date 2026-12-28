@@ -37,7 +37,7 @@ def shared(client, pid):  # noqa: F811
 
 def test_a_check_lists_the_papers_targets_and_refuses_to_change_them(client, study):  # noqa: F811
     ws, root = study
-    assert shared(client, A) == {"extraction": EXT, "use": "unused", "target_count": 0, "used_by": []}
+    assert shared(client, A) == {"extraction": EXT, "use": "unused", "rerun": False, "target_count": 0, "used_by": []}
     ws.extract_paper(root)
     for pid in (A, B):
         assert shared(client, pid)["use"] == "unused" and shared(client, pid)["target_count"] == 3
@@ -64,7 +64,7 @@ def test_a_check_lists_the_papers_targets_and_refuses_to_change_them(client, stu
 def test_a_check_takes_the_extraction_when_it_builds_on_it(client, study):  # noqa: F811
     ws, root = study
     ws.extract_paper(root)
-    assert shared(client, EXT) == {"extraction": EXT, "use": None, "target_count": 3, "used_by": []}
+    assert shared(client, EXT) == {"extraction": EXT, "use": None, "rerun": False, "target_count": 3, "used_by": []}
     action = {"kind": "analysis", "summary": "Compare", "produces": ["T001"], "unreferenced": True, "note": "by hand"}
     assert client.post(url(B) + "/actions", json=action).status_code == 201
     assert shared(client, B)["use"] == "current" and shared(client, A)["use"] == "unused"
@@ -174,9 +174,26 @@ def test_changing_the_extraction_puts_a_finished_check_out_of_date(client, tmp_p
     assert json.loads(rc("extraction", "shared", A).stdout)["use"] == "outdated"
     assert rc("extraction", "use", A).exit_code == 0
     assert ws.paper(root).checks["computational"].status == "stale"  # until it ran again
+    assert shared(client, A)["use"] == "current" and shared(client, A)["rerun"]
     post(client, path, action="start", allow_execution=True)
-    assert settle(client, path)["status"] in ("completed", "paused")
+    ended = settle(client, path)
+    assert ended["status"] in ("completed", "paused")
     assert ws.package(A).targets()[0].description == "Mean reaction time"
+    assert shared(client, A)["rerun"] == (ended["status"] != "completed"), ended
+
+
+def test_a_stopped_check_says_that_its_extraction_changed(client, study, unmasked):  # noqa: F811
+    ws, root = study
+    post(client, url(B), action="start")
+    assert settle(client, url(B))["problem"]["code"] == "execution_consent_required"
+    ws.select_checks(root, ["recreation"])
+    assert ws.paper(root).checks["recreation"].status == "paused"
+    edit = url(EXT) + "/targets/T003"
+    assert client.patch(edit, params={"breaking": True}, json={"disabled": True}).status_code == 200
+    check = ws.paper(root).checks["recreation"]
+    assert check.status == "stale" and check.detail == shared_extraction.CHANGED
+    assert client.patch(edit, json={"disabled": False}).status_code == 200
+    assert ws.paper(root).checks["recreation"].status == "paused"
 
 
 def test_reviewed_targets_go_into_the_check_without_a_warning(client, study, unmasked):  # noqa: F811
@@ -185,7 +202,9 @@ def test_reviewed_targets_go_into_the_check_without_a_warning(client, study, unm
     assert settle(client, url(B))["problem"]["code"] == "targets_review"
     assert "targets" in calls(url(EXT)) and calls(url(B)) == []
     assert shared(client, B)["use"] == "current" and shared(client, EXT)["used_by"] == []  # nothing is built on them yet
+    ws.select_checks(root, ["recreation"])
     assert client.patch(url(EXT) + "/targets/T003", json={"disabled": True}).status_code == 200
+    assert ws.paper(root).checks["recreation"].status == "paused"  # it goes on with the reviewed ones
     post(client, url(B), action="resume")
     assert settle(client, url(B))["problem"]["code"] == "execution_consent_required"
     assert [t.id for t in ws.package(B).targets()] == ["T001", "T002"] and shared(client, EXT)["used_by"] == ["recreation"]
@@ -228,7 +247,7 @@ def test_targets_from_before_the_extraction_was_shared_become_the_papers(client,
     path = root / "paper.json"
     v2 = path.read_text()
     path.write_text(json.dumps({k: v for k, v in json.loads(v2).items() if k != "extraction"} | {"schema_version": "1"}))
-    assert shared(client, B) == {"extraction": None, "use": "own", "target_count": 0, "used_by": []}
+    assert shared(client, B) == {"extraction": None, "use": "own", "rerun": False, "target_count": 0, "used_by": []}
     ws.package(B).extract()
     ws.package(B).edit_target("T001", description="Checked by hand")
     path.write_text(v2)

@@ -24,7 +24,7 @@ import { LookupMappingsStep } from "./mappings";
 import { ReportStep } from "./report";
 import { RunStep } from "./run";
 import { OriginalCodeStep, ScriptStep } from "./script";
-import { STATE_ICON, STATE_LABEL, StepState, stepStates } from "./step-states";
+import { STATE_ICON, STATE_LABEL, StepState, stepStates, withExtraction } from "./step-states";
 
 /** Which stages are unfolded: everything up to the last one with something in it, and the next one to do. The authors'
  * code track doesn't use the analysis plan, so that stays folded there. What the person folded or unfolded wins. */
@@ -58,7 +58,8 @@ export function toSidebarStageState(st: StepState | undefined): SidebarStage["st
   if (st === "done") return "done";
   if (st === "running") return "running";
   if (st === "failed") return "bad";
-  if (st === "stopped" || st === "outdated") return "need";
+  if (st === "stopped") return "need";
+  if (st === "outdated") return "stale";
   return "todo";
 }
 
@@ -660,8 +661,7 @@ export class Wizard {
         ]
         : this.assessmentOnly
           ? [resources.some((r) => r.path === "report.html") ? "done" : "todo"]
-          : stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions });
-      if (shared?.use === "outdated") this.states[1] = "outdated";
+          : withExtraction(stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions }), shared);
       if (!!inputsBefore !== !!this.facts.inputCount) this.autoHost?.draw(true); // it asks for the inputs
       const reload = new Set<StageHost>();
       this.syncStages((s) => reload.add(s));

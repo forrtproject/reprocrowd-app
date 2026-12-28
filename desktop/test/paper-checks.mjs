@@ -262,6 +262,8 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await win.locator("#extraction-stage-1-body").getByText("Edited outside").first().waitFor();
   await win.waitForSelector("#recreation-stage-1-body #rp-use-extraction");
   await status("recreation", "stale");
+  for (const id of ["section-check-recreation", ...[1, 2, 3, 5].map((k) => `recreation-stage-${k}`)]) await win.waitForSelector(`#route [data-stage-id="${id}"] .ic.stale`);
+  await win.waitForSelector('#route [data-stage-id="recreation-stage-0"] .ic.done'); // the inputs don't come from it
   await shot("extraction-changed");
   fs.writeFileSync(targetsFile, targetsBefore);
   await win.locator("#extraction-stage-1-body").getByText("Edited outside").first().waitFor({ state: "detached" });

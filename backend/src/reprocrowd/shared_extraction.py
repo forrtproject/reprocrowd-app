@@ -26,6 +26,7 @@ Use = Literal["own", "unused", "current", "outdated"]
 #: The checks that work from targets, by track. The descriptive check reads the paper and the scripts, no targets.
 CHECKS: dict[papers.Track, BadgeKind] = {"original_code": "computational", "recreation": "recreation"}
 OUTDATED = "The paper's extraction changed since this check used it"
+CHANGED = f"{OUTDATED}. Bring the check up to date."
 
 
 class SharedExtraction(BaseModel):
@@ -33,6 +34,7 @@ class SharedExtraction(BaseModel):
     use: Use | None = Field(description="how this check stands to it. own: it keeps its own targets; unused: it hasn't built on the extraction yet; "
                                         "current: it uses the extraction as it is now; outdated: the extraction changed since. "
                                         "null for the extraction itself")
+    rerun: bool = Field(description="this check took a change of the extraction and hasn't run with it yet, so its results are from before")
     target_count: int = Field(description="targets in use in the paper's extraction")
     used_by: list[BadgeKind] = Field(description="the checks that use the extraction as it is now: changing it makes them out of date")
 
@@ -67,7 +69,7 @@ def state(pkg: Package) -> Use:
 
 def changed(pkg: Package) -> str | None:
     """That the extraction changed since the check took it, or None."""
-    return f"{OUTDATED}. Bring the check up to date." if state(pkg) == "outdated" else None
+    return CHANGED if state(pkg) == "outdated" else None
 
 
 def outdated(pkg: Package) -> str | None:
@@ -120,9 +122,14 @@ def allow_change(pkg: Package, breaking: bool) -> None:
                    f"{'it' if one else 'them'} out of date. Nothing was changed.", {"used_by": used})
 
 
+def reviewing(pkg: Package, auto: automation.AutomationState | None) -> bool:
+    """Whether the check only waits for its targets to be reviewed, with nothing built on them. It takes the reviewed ones when it goes on."""
+    paused = auto is not None and auto.status == "paused" and auto.problem is not None and auto.problem.code == "targets_review"
+    return paused and not pkg.path("results_schema.json").exists()
+
+
 def users(source: Package) -> list[BadgeKind]:
-    """The checks that a change to this extraction makes out of date. One that waits for its targets to be reviewed isn't among them: it takes
-    the reviewed targets when it goes on."""
+    """The checks that a change to this extraction makes out of date. One that waits for its targets to be reviewed isn't among them."""
     paper = papers.read(source.root.resolve().parent)
     if paper is None or papers.extraction_package(source.root.resolve().parent) is None:
         return []
@@ -133,11 +140,10 @@ def users(source: Package) -> list[BadgeKind]:
         try:
             if pkg is None or state(pkg) != "current":
                 continue
-            auto = automation.status(pkg)
+            waits = reviewing(pkg, automation.status(pkg))
         except (ApiError, OSError, ValueError):
             continue  # what can't be read can't be brought out of date
-        reviewing = auto is not None and auto.status == "paused" and auto.problem is not None and auto.problem.code == "targets_review"
-        if not (reviewing and not pkg.path("results_schema.json").exists()):
+        if not waits:
             found.append(kind)
     return found
 
@@ -146,9 +152,10 @@ def status(pkg: Package) -> SharedExtraction:
     source = source_of(pkg)
     if source is None:
         if not _is_shared(pkg):
-            return SharedExtraction(extraction=None, use="own", target_count=0, used_by=[])
+            return SharedExtraction(extraction=None, use="own", rerun=False, target_count=0, used_by=[])
         source = pkg
-    return SharedExtraction(extraction=source.id, use=None if source is pkg else state(pkg),
+    return SharedExtraction(extraction=source.id, use=None if source is pkg else (use := state(pkg)),
+                            rerun=source is not pkg and use == "current" and outdated(pkg) is not None,
                             target_count=len(Curation(source, "targets").effective()), used_by=users(source))
 
 

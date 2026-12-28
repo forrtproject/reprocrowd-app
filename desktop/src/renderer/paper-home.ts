@@ -122,7 +122,8 @@ export function checkStateOf(status: Paper["checks"][Check]["status"]): SidebarS
   if (status === "in_progress") return "part";
   if (status === "completed") return "done";
   if (status === "failed") return "bad";
-  if (status === "blocked" || status === "paused" || status === "interrupted" || status === "stale" || status === "cancelled") return "need";
+  if (status === "blocked" || status === "paused" || status === "interrupted" || status === "cancelled") return "need";
+  if (status === "stale") return "stale";
   return "todo";
 }
 

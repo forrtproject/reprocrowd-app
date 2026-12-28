@@ -813,7 +813,7 @@ def copy_verified_text(src_pkg: Package, dst_pkg: Package, *, fulltext_names: li
 def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, state: AutomationState | None,
            *, cmp: Comparison | None = None, v: PackageVerdict | None = None, outdated: str | None = None) -> CheckResult:
     # Never request a comparison or generate a report here. Either would reveal a blinded first attempt.
-    from . import original_code, recreation
+    from . import original_code, recreation, shared_extraction
 
     if kind == "descriptive":
         if record.descriptive_stale:
@@ -866,6 +866,8 @@ def _check(pkg: Package, record: TrackResult, kind: BadgeKind, selected: bool, s
         return CheckResult(status="stale", detail=_sentence(reason))
     if not selected:
         return CheckResult(status="skipped")
+    if outdated == shared_extraction.CHANGED and not shared_extraction.reviewing(pkg, state):
+        return CheckResult(status="stale", detail=outdated)  # however its last run ended: that was with other targets
     if state and (state.problem or state.status in ("failed", "interrupted", "cancelled")):
         # Resume is still required even when the user has since fixed the prerequisite.
         if kind == "recreation" and state.problem and state.problem.code == "inputs_missing" and any(
