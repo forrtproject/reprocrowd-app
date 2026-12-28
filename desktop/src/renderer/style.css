@@ -1244,8 +1244,18 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 .link-list a { display: flex; flex-direction: column; gap: 1px; text-decoration: none; color: var(--ink); padding: 4px 0; }
 .link-list a:hover b { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .link-list b { font-size: 14px; font-weight: 600; }
-.home-setup { display: flex; flex-direction: column; gap: 8px; }
-.home-setup p { margin: 0; }
+.home-setup { border-top: 1px solid var(--line-quiet); padding-top: 12px; }
+.home-setup summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+.home-setup summary::-webkit-details-marker { display: none; }
+.home-setup summary::after { content: "▸"; font-size: 11px; margin-left: auto; transition: transform .15s; }
+.home-setup[open] summary::after { transform: rotate(90deg); }
+.home-setup summary .tag { margin-left: 6px; }
+.setup-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.setup-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
+.setup-mark { flex: none; width: 16px; color: var(--muted); font-weight: 700; text-align: center; }
+.setup-row.ok .setup-mark { color: var(--ok); }
+.setup-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.setup-copy b { font-size: 13px; font-weight: 600; }
 @media (max-width: 960px) {
   .home-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
   #scroll:has(.rc-home) > #thread, .rc-home { height: auto; }

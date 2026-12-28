@@ -1,10 +1,11 @@
 // Editorial Home view rendered inside the unified shell canvas (#scroll > #thread):
-// Brand lockup + plain typographic News list with dynamic edge-Fade scroll + right Links column. Only the news scrolls.
-// Setup shows what the Account Bar doesn't already say (Docling), and goes once that is installed.
+// Brand lockup + plain typographic News list with dynamic edge-Fade scroll + right Links & collapsible Setup column. The news scrolls by itself.
 // Primary actions live in the left sidebar ("+ New reproduction" and Account Bar menu) so nothing is duplicated here.
 import logo from "../../resources/hex-sticker.gif";
-import { type DoclingStatus, host } from "./api";
+import { host } from "./api";
+import { llmDialog, loadLlmSummary } from "./llm";
 import { HOME_LINKS, HOME_NEWS } from "./news-data";
+import { settingsDialog } from "./settings";
 import type { AppShell } from "./shell";
 import { esc, showError } from "./util";
 
@@ -15,14 +16,7 @@ export function newsFadeState(scrollTop: number, scrollHeight: number, clientHei
   return { up, down };
 }
 
-/** Pure helper: what Setup says about Docling; "" once it is ready (or its state is unknown). */
-export function doclingLine(d: Pick<DoclingStatus, "available" | "running"> | null): string {
-  if (!d || d.available) return "";
-  if (d.running) return `<span class="busy-line"><span class="spinner" aria-hidden="true"></span> Installing Docling…</span>`;
-  return `Docling reads the tables in PDF papers. <span class="m">Optional: you can install it when you start a reproduction from a PDF.</span>`;
-}
-
-export function renderHome(shell: AppShell): () => void {
+export function renderHome(shell: AppShell, onRefreshAccount: () => void): () => void {
   document.title = "ReproCrowd";
   shell.mobileTitle.textContent = "ReproCrowd";
   shell.mobileStatus.textContent = "";
@@ -67,10 +61,12 @@ export function renderHome(shell: AppShell): () => void {
               </li>`).join("")}
             </ul>
           </section>
-          <section class="home-setup" id="home-setup" hidden>
-            <h2>Setup</h2>
-            <p class="sm" id="home-docling" role="status"></p>
-          </section>
+          <details class="home-setup" id="home-setup">
+            <summary><h2>Setup</h2><span class="tag" id="setup-badge">Checking…</span></summary>
+            <ul class="setup-list" id="setup-list">
+              <li class="sm m busy-line"><span class="spinner" aria-hidden="true"></span> Checking local environment…</li>
+            </ul>
+          </details>
         </aside>
       </div>
     </div>`;
@@ -96,16 +92,64 @@ export function renderHome(shell: AppShell): () => void {
   ro.observe(news);
   requestAnimationFrame(syncFade);
 
+  // Load collapsible Setup checklist using keychain-safe getSetup(), LLM summary, and Docling status.
   let disposed = false;
   let doclingTimer: number | undefined;
   const loadSetup = async () => {
     window.clearTimeout(doclingTimer);
-    const docling = await host.doclingStatus().catch(() => null);
+    doclingTimer = undefined;
+    const [setup, llm, docling] = await Promise.all([
+      host.getSetup().catch(() => ({ sandbox: true, hasName: false, name: "", hasToken: false })),
+      loadLlmSummary().catch(() => ({ level: "warn" as const, label: "AI unavailable", detail: "Could not check CLIs" })),
+      host.doclingStatus().catch(() => null),
+    ]);
     if (disposed) return;
-    const line = doclingLine(docling);
-    shell.thread.querySelector<HTMLElement>("#home-setup")!.hidden = !line;
-    shell.thread.querySelector<HTMLElement>("#home-docling")!.innerHTML = line;
-    if (docling?.running) doclingTimer = window.setTimeout(() => void loadSetup(), 2000);
+    if (docling?.running) {
+      doclingTimer = window.setTimeout(() => void loadSetup(), 2000);
+    }
+    const rows: { ok: boolean; label: string; detail: string; action?: string }[] = [
+      { ok: llm.level === "ok", label: "AI CLI", detail: llm.level === "ok" ? llm.label : llm.detail, action: "llm" },
+      { ok: setup.hasName, label: "Creator name", detail: setup.hasName ? (setup.name || "Configured") : "Needed for Zenodo deposits", action: "zenodo" },
+      { ok: setup.hasToken, label: setup.sandbox ? "Zenodo sandbox token" : "Zenodo token", detail: setup.hasToken ? "Connected" : "Optional unless depositing", action: "zenodo" },
+      {
+        ok: !!docling?.available,
+        label: "Docling for PDFs",
+        detail: docling?.available ? "Ready for PDF tables" : docling?.running ? "Installing…" : "Optional; keeps PDF table structure",
+      },
+    ];
+    const readyCount = rows.filter((r) => r.ok).length;
+    const badge = shell.thread.querySelector<HTMLElement>("#setup-badge");
+    const list = shell.thread.querySelector<HTMLElement>("#setup-list");
+    const details = shell.thread.querySelector<HTMLDetailsElement>("#home-setup");
+    if (!badge || !list || !details) return;
+    badge.textContent = readyCount === rows.length ? "Ready" : `${readyCount} / ${rows.length}`;
+    badge.className = `tag ${readyCount === rows.length ? "done" : readyCount >= 2 ? "" : "need"}`;
+    // Expand by default only when core AI setup still needs attention.
+    if (llm.level !== "ok") details.open = true;
+    list.innerHTML = rows.map((r) => `
+      <li class="setup-row ${r.ok ? "ok" : "miss"}">
+        <span class="setup-mark" aria-hidden="true">${r.ok ? "✓" : "○"}</span>
+        <span class="setup-copy">
+          <b>${esc(r.label)}</b>
+          <span class="sm m">${esc(r.detail)}</span>
+        </span>
+        ${r.action ? `<button type="button" class="ghost small-btn" data-setup-act="${r.action}">${r.ok ? "Manage" : "Set up"}</button>` : ""}
+      </li>`).join("");
+    list.querySelectorAll<HTMLButtonElement>("[data-setup-act]").forEach((b) => {
+      b.addEventListener("click", () => {
+        if (b.dataset.setupAct === "llm") {
+          llmDialog(() => {
+            onRefreshAccount();
+            void loadSetup();
+          });
+        } else {
+          settingsDialog(() => {
+            onRefreshAccount();
+            void loadSetup();
+          }, "zenodo");
+        }
+      });
+    });
   };
   void loadSetup();
 

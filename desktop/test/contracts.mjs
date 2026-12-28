@@ -1683,16 +1683,11 @@ console.log('Activity log, problem reports and banner texts passed.');
 }
 {
   const { readFileSync } = await import('node:fs');
-  const { newsFadeState, doclingLine } = await load('src/renderer/home.ts');
+  const { newsFadeState } = await load('src/renderer/home.ts');
   assert.deepEqual(newsFadeState(0, 400, 400), { up: false, down: false });
   assert.deepEqual(newsFadeState(0, 800, 400), { up: false, down: true });
   assert.deepEqual(newsFadeState(120, 800, 400), { up: true, down: true });
   assert.deepEqual(newsFadeState(400, 800, 400), { up: true, down: false });
-
-  assert.equal(doclingLine(null), '');
-  assert.equal(doclingLine({ available: true, running: false }), '');
-  assert.match(doclingLine({ available: false, running: true }), /class="spinner"/);
-  assert.match(doclingLine({ available: false, running: false }), /Optional/);
 
   const newsSrc = readFileSync('src/renderer/news-data.ts', 'utf8');
   assert.doesNotMatch(newsSrc, /sample text/i, 'News copy must not include placeholder sample labels');
