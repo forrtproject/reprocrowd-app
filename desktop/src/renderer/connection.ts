@@ -8,6 +8,7 @@ import { esc } from "./util";
 /** `shown`: the page has something to keep on screen (an opening page says itself what is wrong). `back`: load it again. */
 export function watchConnection(shell: AppShell, shown: () => boolean, back: () => unknown) {
   const el = shell.backendBanner;
+  el.setAttribute("role", "alert");
   let poll: number | undefined;
   const reconnect = async () => {
     const c = await host.checkBackend().catch(() => undefined);

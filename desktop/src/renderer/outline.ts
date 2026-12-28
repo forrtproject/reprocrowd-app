@@ -33,7 +33,7 @@ export class Outline {
   /** What is on the page now, from top to bottom. */
   set(items: OutlineItem[]) {
     this.items = items;
-    const stages = items.map(({ id, label, state, detail, sub }) => ({ id, label, state, detail, sub }));
+    const stages = items.map(({ id, label, state, stateLabel, detail, sub }) => ({ id, label, state, stateLabel, detail, sub }));
     const key = JSON.stringify(stages);
     if (key !== this.drawn) {
       this.drawn = key;
