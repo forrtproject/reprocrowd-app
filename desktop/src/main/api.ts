@@ -12,7 +12,9 @@ import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
 import { changedCommands, confirmCommands, confirmToolSettings, preconfirmCommands } from "./confirm";
-import { DEFAULT_USER_CONFIG, profilePresets } from "./defaults";
+import { taskProviders, type ProviderChange } from "../provider-types";
+import { runtimeProviders } from "./providers";
+import { DEFAULT_USER_CONFIG } from "./defaults";
 import { detectLlmModels, LlmModel } from "./models";
 import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "./processes";
 import { get, post, request, ResponseType, ServiceError } from "./service";
@@ -63,6 +65,12 @@ export function normalizeDoi(raw: string): string {
 
 function zenodoToken(sandbox: boolean) {
   return getSecret(zenodoKey(serverOf(sandbox)));
+}
+
+/** What stopping the backend would interrupt, in words. */
+export async function runningWork(timeout?: number): Promise<string[]> {
+  const work = await get<{ package: string; kind: string }[]>("/v1/running", undefined, timeout);
+  return work.map((w) => (w.kind === "automation" ? "Full AI" : w.kind.replaceAll("_", " ")));
 }
 
 export type GhLogin = "ok" | "logged-out" | "missing";
@@ -837,19 +845,19 @@ export function makeApi(wc: WebContents) {
       if (!t) throw new ServiceError("No token stored for this server.", { status: 400, code: "zenodo_token_missing" });
       return post("/v1/zenodo:verify-token", { zenodo_token: t, sandbox }, 20_000);
     },
-    profileConfig: async () => backend.profileConfig(),
-    profilePresets: async () => profilePresets(),
-    setDefaultProfile: async (kind: "llm" | "agent", name: string) => { await backend.setDefault(kind, name); },
-    /** Whether a profile's command is installed; no model call. */
-    commandFound: async (command: string) => !!which(String(command ?? "").trim()),
-    saveProfile: (kind: Parameters<typeof backend.saveProfile>[0], name: string, profile: Parameters<typeof backend.saveProfile>[2]) => backend.saveProfile(kind, name, profile, (previous, next) => confirmCommands(win(), changedCommands(previous, next))),
+    providerCatalog: async () => runtimeProviders(backend.readUserConfig()).catalog,
+    saveProviders: (change: ProviderChange) => backend.saveProviders(change, async (previous, next) => {
+      const work = await runningWork();
+      if (work.length) throw new Error(`Saving restarts the backend. Wait for running work to finish first (${work.join(", ")}).`);
+      await confirmCommands(win(), changedCommands(previous, next));
+    }),
     saveSandboxEnforcement: async (enforce: boolean) => {
       const isolation = await get<RunIsolationStatus>("/v1/run-isolation");
       if (!isolation.active_on_platform) throw new Error(`OS sandbox enforcement is inactive on ${isolation.platform}.`);
       return backend.saveSandboxEnforcement(enforce);
     },
     saveDependencyInstallScope: (scope: Parameters<typeof backend.saveDependencyInstallScope>[0]) => backend.saveDependencyInstallScope(scope),
-    runningJobs: async () => get<any[]>("/v1/jobs"),
+    runningWork: () => runningWork(),
     /** `repo` as typed in Settings ("" = the default pilots repository, as Save would store it); omitted = the saved one. */
     checkGithubToken: async (repo?: string) => {
       const t = (await ghToken()).token;
@@ -892,6 +900,10 @@ export function makeApi(wc: WebContents) {
     service: async <T>(p: string, query?: Record<string, string>) => {
       if (!GLOBAL_GETS.has(p)) throw new Error(`not allowed: ${p}`);
       return get<T>(p, query);
+    },
+    extractionProvider: async (id: string) => {
+      const file = stateFile(id);
+      if (fs.existsSync(file)) return taskProviders(JSON.parse(fs.readFileSync(file, "utf8"))).extraction;
     },
     /** Loads whenever the report step opens, so it must not use the keychain either; depositing reads the token. */
     zenodoAccount: async () => {

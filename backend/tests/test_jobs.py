@@ -130,6 +130,7 @@ def test_codegen_live_stream_cancel_and_timeout(client, pkg):
     assert client.get(f"{P}/jobs/{job['id']}").json()["status"] == "running"
     running = client.get("/v1/jobs").json()
     assert [(r["package"], r["job"]["id"], r["job"]["status"]) for r in running] == [(pkg, job["id"], "running")]
+    assert client.get("/v1/running").json() == [{"package": pkg, "kind": "codegen"}]
     assert client.delete(f"{P}/jobs/{job['id']}").status_code == 202
     job = wait(client, pkg, job["id"])
     assert job["status"] == "cancelled" and job["model_used"] == "fake-agent-1"

@@ -1,27 +1,16 @@
 // Step 5: code generation. Either in the user's own editor (the package folder plus AGENT_PROMPT.md), or by the
 // backend's headless coding agent as a job: its messages and tool calls stream in while it works, the package's
 // files are listed (most recently changed first) with the TODO(LLM) markers left.
+import { taskProvider } from "../profiles";
 import { stagedNote } from "../isolation";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
-import { CLI_LABELS, cliModel, cliOf, host, modelCompatible, profileModelOption, RESTRICTION_LABELS } from "../api";
+import { CLI_LABELS, cliOf, host, RESTRICTION_LABELS } from "../api";
 import type { LlmModel, LlmModels } from "../api";
 import type { AgentProfile, AttemptsView, FileEntry, PromptPreview, ScriptState } from "../types";
 import { commandLine, esc, panel, plural, showError, showPrompt, sizeText, tip, when } from "../util";
 import { openRevisionDialog, stageHtml } from "./attempts";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import type { StageHost, Step } from "./wizard";
-
-export function agentModelOptions(models: LlmModels | undefined, profile: AgentProfile | undefined) {
-  const byProvider = new Map<string, LlmModel[]>();
-  for (const model of models?.available ?? []) {
-    if (!modelCompatible(model, profile?.argv)) continue;
-    const group = byProvider.get(model.provider) ?? [];
-    group.push(model);
-    byProvider.set(model.provider, group);
-  }
-  return `${profileModelOption(profile?.model)}${[...byProvider].map(([provider, group]) =>
-    `<optgroup label="${esc(provider)}">${group.map((model) => `<option value="${esc(model.id)}">${esc(model.name)}</option>`).join("")}</optgroup>`).join("")}`;
-}
 
 export class CodegenStep implements Step {
   title = "Code generation";
@@ -69,7 +58,8 @@ export class CodegenStep implements Step {
     const j = this.job.job;
     const running = this.job.running;
     const ready = !!s?.template;
-    const profile = this.profiles.find((p) => p.name === st.agentProfile) ?? this.profiles.find((p) => p.default) ?? this.profiles[0];
+    const provider = taskProvider(this.profiles, st.providers, "coding");
+    const profile = provider.selected;
     const unsupported = profile?.exec_restriction === "unsupported";
     const res = j?.result?.type === "codegen" ? j.result : undefined;
     body.innerHTML = `
@@ -83,11 +73,10 @@ export class CodegenStep implements Step {
         <div class="gen-row gen-agent">
           <div><div><b>Coding agent</b> ${tip("Implements the script using the selected data and supporting files. Author scripts and archive containers are excluded even when execution is enabled.")}</div>
             <div class="form-row">
-              <label>Profile <select id="rp-profile" ${running ? "disabled" : ""}>${this.profiles.map((p) => `<option value="${esc(p.name)}" ${p === profile ? "selected" : ""}>${esc(p.name)}: ${esc(p.model || "no model")}${p.effort ? `, ${esc(p.effort)}` : ", no effort"}</option>`).join("")}</select></label>
-              <label>Model <select id="rp-model" ${running ? "disabled" : ""}>${profileModelOption(profile?.model)}</select></label>
+              <span class="hint">${esc(provider.text)}</span>
               <label class="inline" title="${esc(profile?.exec_tools.join(", ") ?? "")}"><input type="checkbox" id="rp-exec" ${st.allowExec ? "checked" : ""} ${running || unsupported ? "disabled" : ""} /> Allow running the analysis (R, Python, Snakemake)</label>${profile && !unsupported ? tip(`When unticked: ${RESTRICTION_LABELS[profile.exec_restriction] ?? profile.exec_restriction}.`) : ""}
             </div>
-            ${unsupported || profile?.available === false ? `<p class="hint">${unsupported ? "This profile does not support editing-only mode; if it is an older profile, re-apply its preset (LLM button → its CLI's row → Edit…). With execution enabled, the agent can edit files and run commands." : ""}${profile?.available === false ? " Executable not found; install it or update the command (LLM button → its CLI's row → Edit…)." : ""}</p>` : ""}
+            ${unsupported || profile?.available === false ? `<p class="hint">${unsupported ? "Choose a provider that supports editing-only mode in Advanced. With execution enabled, the agent can edit files and run commands." : ""}${profile?.available === false ? " Install the provider or choose another in Advanced." : ""}</p>` : ""}
             ${stageHtml(this.attempts)}
             ${!this.attempts ? "" : this.attempts.stage === "first" ? `<label class="inline" title="Turning blinding off lets the agent read the expected values; the attempt is then recorded as not blinded."><input type="checkbox" id="rp-blind" ${this.blind ? "checked" : ""} ${running ? "disabled" : ""} /> Withhold the expected values (blinded first attempt)</label>` : `<div class="form-row"><button id="rp-revision" type="button" ${running ? "disabled" : ""}>Record revision rationale…</button></div>`}
             ${this.models?.needsLogin?.includes(cliOf(profile?.argv) as LlmModel["cli"]) ? `<p class="hint warn-inline">${esc(CLI_LABELS[cliOf(profile?.argv)] ?? cliOf(profile?.argv))} is installed but not signed in. <button id="rp-login" type="button">Log in…</button> <button id="rp-login-check" type="button">Check again</button></p>` : ""}
@@ -112,32 +101,8 @@ export class CodegenStep implements Step {
     const folder = body.querySelector<HTMLDetailsElement>("#rp-folder")!;
     folder.addEventListener("toggle", () => (this.folderOpen = folder.open));
     this.drawLive();
-    const prof = body.querySelector<HTMLSelectElement>("#rp-profile")!;
-    const modelSel = body.querySelector<HTMLSelectElement>("#rp-model")!;
-    prof.addEventListener("change", () => {
-      st.agentProfile = prof.value;
-      fillModels();
-      this.w.app.save();
-      this.w.render();
-    });
-    // Offer detected models only for the selected command-line tool.
-    const fillModels = () => {
-      const m = this.models;
-      if (!m) return;
-      modelSel.innerHTML = agentModelOptions(m, this.profiles.find((p) => p.name === prof.value));
-      if (st.agentModel && [...modelSel.options].some((x) => x.value === st.agentModel)) modelSel.value = st.agentModel;
-      else if (st.agentModel) {
-        st.agentModel = "";
-        this.w.setStatus("The saved model was cleared: this profile's CLI doesn't offer it.");
-      }
-    };
-    fillModels();
-    modelSel.addEventListener("change", () => {
-      st.agentModel = modelSel.value;
-      this.w.app.save();
-    });
     body.querySelector("#rp-login-check")?.addEventListener("click", async () => { this.models = await host.llmModels(true).catch(() => this.models); this.w.render(); });
-    body.querySelector("#rp-login")?.addEventListener("click", () => host.cliLogin(cliOf(this.profiles.find((p) => p.name === prof.value)?.argv)).then((m) => this.w.setStatus(m), (e) => this.w.setStatus((e as Error).message, "error")));
+    body.querySelector("#rp-login")?.addEventListener("click", () => host.cliLogin(cliOf(profile?.argv)).then((m) => this.w.setStatus(m), (e) => this.w.setStatus((e as Error).message, "error")));
     body.querySelector<HTMLInputElement>("#rp-blind")?.addEventListener("change", (e) => { this.blind = (e.target as HTMLInputElement).checked; });
     body.querySelector("#rp-revision")?.addEventListener("click", async () => {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualRevision))) return;
@@ -162,10 +127,9 @@ export class CodegenStep implements Step {
       showPrompt("Prompt for the coding agent", () =>
         this.w.pkg.post<PromptPreview>("/jobs:preview", {
           type: "codegen",
-          profile: prof.value || undefined,
+          ...provider.request,
           allow_exec: st.allowExec,
           instructions: body.querySelector<HTMLTextAreaElement>("#rp-instr")!.value.trim(),
-          model: st.agentModel ? cliModel(st.agentModel) : undefined,
           blind: this.blind,
         }),
         st.allowExec ? "none: the agent may run the analysis" : undefined,
@@ -223,16 +187,13 @@ export class CodegenStep implements Step {
 
   private async confirmAndStart() {
     const st = this.w.app.state;
-    const profile = this.profiles.find((p) => p.name === (this.w.body.querySelector<HTMLSelectElement>("#rp-profile")?.value ?? ""));
-    const model = this.w.body.querySelector<HTMLSelectElement>("#rp-model")?.value || "";
-    st.agentModel = model;
-    const cli = model ? cliModel(model) : "";
+    const provider = taskProvider(this.profiles, st.providers, "coding");
     st.agentInstructions = this.w.body.querySelector<HTMLTextAreaElement>("#rp-instr")?.value.trim() ?? "";
     if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualCodegen))) return;
     // One snapshot for the preview, the confirmation and the start, so a toggle meanwhile can't change what runs.
     const allowExec = st.allowExec;
     // The exact command, added environment and restriction come from the backend's preview (the same as Show prompt).
-    const request = { profile: profile?.name, allow_exec: allowExec, instructions: st.agentInstructions, model: cli || undefined, blind: this.blind };
+    const request = { ...provider.request, allow_exec: allowExec, instructions: st.agentInstructions, blind: this.blind };
     let pv: PromptPreview;
     try { pv = await this.w.pkg.post<PromptPreview>("/jobs:preview", { type: "codegen", ...request }); } catch (e) { return showError("Preparing the coding agent", e); }
     const env = Object.entries(pv.env ?? {}).map(([k, v]) => `${k}=${v}`).join(" ");

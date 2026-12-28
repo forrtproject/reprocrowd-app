@@ -19,6 +19,7 @@ import time
 from datetime import datetime, timezone
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
 from contextvars import copy_context
+from pathlib import Path
 from typing import Callable, Literal
 
 from pydantic import Field
@@ -259,6 +260,12 @@ def stop_all() -> None:
             pass
         if (claims := p.claims) is not None:
             wait([claims], timeout=5)  # its call ends as soon as it sees the cancellation
+
+
+def running() -> list[tuple[Path, Mode]]:
+    """(package folder, mode) of every pass this process runs now."""
+    with _lock:
+        return [(p.pkg.root, p.state.mode) for p in _passes.values()]
 
 
 def _dump(state: AutomationState | None) -> dict | None:

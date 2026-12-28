@@ -536,7 +536,10 @@ export async function start(folder: string) {
       extRunning = true;
       await refresh("Running paper extraction…").catch(() => {});
       try {
-        const res = await host.runPaperExtraction(folder, {}, go);
+        const choice = await host.extractionProvider(ext.package_id);
+        const res = await host.runPaperExtraction(folder, choice ? {
+          llm_profile: choice.profile, llm_model: choice.model,
+        } : {}, go);
         extRunning = false;
         await refresh(res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${plural(res.result.targets.length, "target")}).`);
       } catch (e) {

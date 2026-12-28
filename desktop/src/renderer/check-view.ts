@@ -6,8 +6,10 @@ import { reportProblem, summarise } from "./errors";
 import { startOver } from "./library";
 import type { OpenPackage } from "./open-package";
 import type { Outline, OutlineItem } from "./outline";
+import { mountProviders } from "./profiles";
 import { reportPreview } from "./repro/report";
 import { type ViewKind, Wizard } from "./repro/wizard";
+import type { Task } from "./state";
 import type { ArchiveInfo, PackageVersion } from "./types";
 import { esc, when } from "./util";
 
@@ -42,7 +44,7 @@ export class CheckView {
   private waiting?: { stop: AbortController; at?: number | "last" };
 
   constructor(private readonly root: HTMLElement, readonly data: OpenPackage, private readonly o: CheckViewOptions) {
-    root.innerHTML = `<div class="nb-auto"></div><p class="nb-status sm" role="status" hidden></p><div class="nb-stages"></div>`;
+    root.innerHTML = `<div class="nb-providers"></div><div class="nb-auto"></div><p class="nb-status sm" role="status" hidden></p><div class="nb-stages"></div>`;
     this.statusEl = root.querySelector(".nb-status")!;
     this.stagesEl = root.querySelector(".nb-stages")!;
     this.wizard = new Wizard({
@@ -90,6 +92,19 @@ export class CheckView {
       if (v && !data.writable) return v.access === "read_only" ? await this.readOnly(v) : this.otherVersion(v);
       const problems = [...(data.summary.text_notes ?? []), ...(data.summary.metadata_error ? [`OpenAlex metadata: ${data.summary.metadata_error}`] : [])];
       this.status(problems.join(" "), problems.length ? "error" : "info");
+      const tasks: Task[] = this.o.kind === "extraction" ? ["extraction"] :
+        this.o.kind === "assessment" ? ["descriptive"] : ["extraction", "coding", "interpretation"];
+      mountProviders(this.root.querySelector<HTMLElement>(".nb-providers")!, tasks, data.state.providers, async (providers) => {
+        const next = { ...data.state.providers };
+        // Computational and Descriptive can be open at once and share local state.
+        for (const task of tasks) {
+          if (providers[task]) next[task] = providers[task];
+          else delete next[task];
+        }
+        await data.pkg.saveState({ ...data.state, providers: next });
+        data.state.providers = next;
+        await this.wizard.render();
+      });
       await this.wizard.start(this.o.kind, at === "last" ? data.state.step || undefined : at);
     } catch (e) {
       this.failed(e, at);

@@ -16,7 +16,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { applyProfileChange, replaceDependencyInstallScope, replaceProfile, replaceSandboxEnforcement, setDefaultProfile, upgradeShippedProfiles, configuredProfiles, type ProfileKind, type Profile } from "./profiles";
+import { applyProfileChange, replaceDependencyInstallScope, replaceSandboxEnforcement, upgradeShippedProfiles } from "./profiles";
+import type { ProviderChange } from "../provider-types";
+import { providerChange, runtimeProviders } from "./providers";
 import { parse, stringify } from "smol-toml";
 import * as applog from "./applog";
 import { apiMismatch, type Health } from "./compat";
@@ -231,9 +233,10 @@ function freePort(): Promise<number> {
 }
 
 function writeConfig(port: number, token: string) {
+  const text = readUserConfig();
   let user: Record<string, any>;
   try {
-    user = parse(readUserConfig()) as Record<string, any>;
+    user = parse(text) as Record<string, any>;
   } catch (e) {
     throw new Error(`The backend configuration (Settings → Backend) isn't valid TOML: ${(e as Error).message}`);
   }
@@ -250,10 +253,11 @@ function writeConfig(port: number, token: string) {
   const agentProfiles = { ...((agent.profiles ?? {}) as Record<string, any>) };
   // Same for the headless coding agent: keep an OpenCode profile so the agent can use the user's OpenCode models.
   if (!agentProfiles.opencode) agentProfiles.opencode = shippedProfile("agent", "opencode");
+  const { extra } = runtimeProviders(text);
   const cfg = {
     ...user,
-    llm: { ...llm, profiles },
-    agent: { ...agent, profiles: agentProfiles },
+    llm: { ...llm, profiles: { ...profiles, ...extra.llm } },
+    agent: { ...agent, profiles: { ...agentProfiles, ...extra.agent } },
     ...(doclingArgv ? { converters: { ...converters, docling: { ...(converters.docling ?? {}), argv: doclingArgv } } } : {}),
     server: { host: "127.0.0.1", port, token, registry: path.join(userData(), "registry.json"), allowed_roots: [] },
     database: { url: "" },
@@ -442,22 +446,14 @@ export async function restart() {
 }
 
 
-export const profileConfig = () => configuredProfiles(readUserConfig());
-
-/** Local administrator operation. Restore the exact previous text on failed restart. */
-export async function saveProfile(kind: ProfileKind, name: string, profile: Profile, confirm?: (previous: string, next: string) => Promise<void>): Promise<string> {
+/** One transaction and at most one restart, even when both task defaults change. */
+export async function saveProviders(change: ProviderChange, confirm: (previous: string, next: string) => Promise<void>) {
   const previous = readUserConfig();
-  const next = replaceProfile(previous, kind, name, profile);
-  await confirm?.(previous, next);
-  return saveConfigChange(previous, next, "profile");
-}
-
-/** Make a profile the default for its task (text parsing or code generation); restarts the backend like saveProfile. */
-export async function setDefault(kind: ProfileKind, name: string): Promise<string> {
-  const previous = readUserConfig();
-  const next = setDefaultProfile(previous, kind, name);
-  if (previous === next) return previous;
-  return saveConfigChange(previous, next, "default profile");
+  const next = providerChange(previous, change);
+  if (previous !== next) {
+    await confirm(previous, next);
+    await saveConfigChange(previous, next, "AI provider");
+  }
 }
 
 export async function saveSandboxEnforcement(enforce: boolean): Promise<string> {

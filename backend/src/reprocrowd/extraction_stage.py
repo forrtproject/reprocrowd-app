@@ -314,6 +314,12 @@ def cancel(pkg: Package) -> bool:
         return stop is not None
 
 
+def running() -> list[Path]:
+    """The package folder of every run this process has now."""
+    with _lock:
+        return [root for root, (status, _, _) in _progress.items() if status == "running"]
+
+
 def stop_all() -> None:
     """Stop every run of this process, before the service ends."""
     global _stopping

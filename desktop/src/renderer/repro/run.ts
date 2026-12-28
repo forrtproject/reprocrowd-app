@@ -1,6 +1,7 @@
 // Step 6: run the master script (a job of the backend, with its log streaming in), then compare the reproduced
 // results with the targets: numbers by the reported rounding and the distance in the last digit, tables cell by cell, figures side by
 // side with crops of the originals.
+import { taskProvider } from "../profiles";
 import { ApiError, cliOf, host, type Pkg } from "../api";
 import { sandboxControls, sandboxPlatform, stagedNote } from "../isolation";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
@@ -371,11 +372,13 @@ export class RunStep implements Step {
   private async compareFigures() {
     const st = this.w.app.state;
     const profiles = (await host.service<LlmProfile[]>("/v1/llm-profiles")).filter((p) => p.available && cliOf(p.argv) === "codex" && p.argv[1] === "exec");
-    const profile = profiles.find((p) => p.name === st.llmProfile) ?? profiles[0];
-    if (!profile) return showError("Comparing figures", new Error("Only the Codex CLI is known to take images. Install it and sign in, or add a profile that runs codex exec."));
-    if (!await confirmDialog("Compare figures with AI", `<p>Sends each original figure and its reproduction to the provider of profile <b>${esc(profile.name)}</b> (${esc(profile.model)}), one call per figure. Figures already compared are skipped.</p>
+    const provider = taskProvider(profiles, st.providers, "extraction");
+    const profile = provider.selected ?? profiles.find((p) => p.effort === "high") ?? profiles[0];
+    const model = provider.selected ? provider.request.model : undefined;
+    if (!profile) return showError("Comparing figures", new Error("Only the Codex CLI is known to take images. Install it and sign in."));
+    if (!await confirmDialog("Compare figures with AI", `<p>Sends each original figure and its reproduction to <b>Codex</b> (${esc(model || profile.model)}), one call per figure. Figures already compared are skipped.</p>
       <p class="hint">The answers are advice shown next to the figures. They stay in this package and never count as a match, a review or part of the verdict.</p>`, "Compare")) return;
-    const out = await this.w.busy("figure-advice", "Comparing the figures", () => this.w.pkg.post<FigureComparisons>("/figures/comparison", { llm_profile: profile.name }));
+    const out = await this.w.busy("figure-advice", "Comparing the figures", () => this.w.pkg.post<FigureComparisons>("/figures/comparison", { llm_profile: profile.name, llm_model: model }));
     if (out?.skipped.length) showError("Comparing some figures", new Error(out.skipped.map((s) => `${s.target}: ${s.reason}`).join("\n")));
   }
 

@@ -6,7 +6,7 @@
 import { RUN_AGAIN } from "../shared-extraction";
 import { automationStep } from "./step-states";
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
-import { ApiError, cliModel, host } from "../api";
+import { ApiError, host } from "../api";
 import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, BaselineDiff, FailureHint, PackageProvenance, ProvenanceComponent, ProvenanceMode, ScriptState, TemplateView } from "../types";
 import { choose, esc, showError, tip } from "../util";
 import { failureHintsHtml } from "./run";
@@ -226,6 +226,8 @@ export class AutomationPanel implements Step {
   private request(action: AutomationRequest["action"], allow: boolean): AutomationRequest {
     const st = this.w.app.state;
     const problem = this.state?.problem?.code;
+    const llm = st.providers?.extraction;
+    const agent = st.providers?.coding;
     const replaceProfiles = action === "start" || this.state?.problem?.place === "settings";
     const replaceSource = action === "start" || problem === "source_missing" || problem === "source_ambiguous";
     const extractionOnly = !!this.w.extractionOnly;
@@ -244,10 +246,10 @@ export class AutomationPanel implements Step {
       ...(action === "start" && !this.w.originalCode && !extractionOnly ? { max_revisions: this.maxRevisions } : {}),
       ...(replaceSource ? { extraction: this.w.app.jats() || null } : {}),
       ...(replaceProfiles || problem === "llm_output_invalid" ? {
-        llm_profile: st.llmProfile || null, llm_model: st.llmModel ? cliModel(st.llmModel) : null,
+        llm_profile: llm?.profile || null, llm_model: llm?.model || null,
       } : {}),
       ...(replaceProfiles && !extractionOnly ? {
-        agent_profile: st.agentProfile || null, agent_model: st.agentModel ? cliModel(st.agentModel) : null,
+        agent_profile: agent?.profile || null, agent_model: agent?.model || null,
       } : {}),
     };
   }
@@ -267,11 +269,11 @@ export class AutomationPanel implements Step {
       ? [`First it installs what the scripts need and this computer doesn't have: ${names.map((n) => `<code>${esc(n)}</code>`).join(", ")}. They are downloaded from CRAN or PyPI and installed outside the sandbox, into the package's own library unless ⚙ Settings say otherwise.`]
       : atRun ? [] : ["It first installs any packages the scripts need and this computer doesn't have (downloaded from CRAN or PyPI, outside the sandbox)."];
     const figures = (action === "start" ? this.compareFigures : this.state?.options.compare_figures)
-      ? ["After the report, it sends the original and the reproduced figures to the provider of the LLM profile for advice on what differs."] : [];
+      ? ["After the report, it sends the original and the reproduced figures to the extraction provider for advice on what differs."] : [];
     const points = `<ul>${[...install, ...runs, ...figures].map((x) => `<li>${x}</li>`).join("")}</ul>`;
     const text = atRun
       ? `<p>The analysis is ready to run on this computer.</p>${points}<p>Only continue if you trust the inputs.</p>`
-      : `<p>Full AI uses the configured profiles and goes up to the local report. Sharing and deposits stay with you. When it reaches the analysis:</p>${points}
+      : `<p>Full AI uses the selected providers and goes up to the local report. Sharing and deposits stay with you. When it reaches the analysis:</p>${points}
          <p>Allow that now, or have it stop there and ask you.</p>`;
     const choice = await choose(atRun ? "Run the analysis?" : "Before it starts", text, atRun
       ? [["cancel", "Cancel"], ["run", "Allow and run", this.w.originalCode ? "primary llm-action" : "primary"]]
@@ -365,7 +367,7 @@ export class AutomationPanel implements Step {
         ${original || extractionOnly ? "" : this.check("auto-step-settings", this.findStepSettings, off, "Find what the paper leaves open in each step", "Takes about five minutes per paper. Without it, the coding agent gets no list of the choices it has to name.")}
         ${claims}
       </details>
-      ${extractionOnly ? "" : this.check("auto-figures", this.compareFigures, off, "Compare figures with AI (experimental)", "After the report, sends each original figure and its reproduction to the LLM profile's provider and asks what differs. The answers appear next to the figures in 6. Run & compare. They are advice and never count as a match or a review. Needs a profile that runs the Codex CLI, otherwise it is skipped.")}
+      ${extractionOnly ? "" : this.check("auto-figures", this.compareFigures, off, "Compare figures with AI (experimental)", "After the report, sends each original figure and its reproduction to the extraction provider and asks what differs. The answers appear next to the figures in 6. Run & compare. They are advice and never count as a match or a review. Requires Codex.")}
       ${original || extractionOnly ? "" : `${this.templateHtml(off)}
       <div class="set-row"><label>Maximum informed revisions <input id="auto-revisions" type="number" min="0" max="5" step="1" required value="${this.maxRevisions}" ${off} aria-describedby="auto-revisions-help" /></label>${tip("After the first attempt, the agent can repair a failed analysis or investigate differences from the paper. Accepted changes are run twice. Refused or unsuccessful revisions still count toward the limit. Set 0 to disable revisions.", "auto-revisions-help")}</div>`}
     </details>`;
@@ -401,7 +403,7 @@ export class AutomationPanel implements Step {
       const output = [p?.data.stderr, p?.data.stdout].filter((x): x is string => typeof x === "string" && !!x.trim()).join("\n").trim();
       const [label, cls] = STATUS[s.status];
       return box("", `<div class="auto-head"><h2>${name}</h2><span class="tag ${cls}">${esc(label)}</span></div>
-        <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the profile is the cause, change" : "Change"} the profile where you generate targets or code, or in ⚙ Settings, then resume.</p>` : ""}</div>
+        <div class="${s.status === "paused" ? "warn-soft" : "warn"}" role="alert"><p>${esc(p?.detail ?? "Stopped.")}</p>${output ? `<details><summary>Command output</summary><pre class="auto-output">${esc(output)}</pre></details>` : ""}${p?.place === "settings" ? `<p class="hint">${output ? "If the output shows the provider is the cause, change" : "Change"} the provider in Advanced or select a new app default, then resume.</p>` : ""}</div>
         ${hints.length ? failureHintsHtml(hints) : ""}
         ${s.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("")}
         <div class="auto-actions">

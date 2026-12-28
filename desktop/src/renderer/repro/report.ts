@@ -2,7 +2,8 @@
 // reserved DOI) that you can look at on Zenodo; publishing registers the DOI for good and is a separate step here or
 // on Zenodo. The archive applies the paper access policy. Inputs can be omitted from the upload.
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
-import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, type Pkg, ZenodoAccount, ZenodoRecord } from "../api";
+import { taskProvider } from "../profiles";
+import { ApiError, DepositPreview, host, PilotAccount, PilotPreview, PilotRecord, type Pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { choose, confirmDialog, dataUrl, esc, modelLabel, orcidProblem, panel, pilotLabel, pressed, showError, showPrompt, sizeText, tip, vettingHtml, when } from "../util";
@@ -483,7 +484,7 @@ export class ReportStep implements Step {
     placeholder: string;
     submitLabel: string;
     promptTitle: string;
-    busyKey: string;
+    busyKey: "descriptive" | "interpretation";
     busyLabel: string;
     preview: (req: DescriptiveRequest) => Promise<PromptPreview>;
     run: (req: DescriptiveRequest) => Promise<unknown>;
@@ -491,13 +492,12 @@ export class ReportStep implements Step {
     budgets?: DescriptiveBudgets;
   }) {
     const st = this.w.app.state;
-    const defProfile = this.llmProfiles.find((p) => p.name === st.llmProfile)?.name ?? this.llmProfiles.find((p) => p.default)?.name ?? this.llmProfiles[0]?.name ?? "";
+    const provider = taskProvider(this.llmProfiles, st.providers, opts.busyKey);
     const dlg = panel("dlg-wide", `<form method="dialog">
       <h3>${esc(opts.title)}</h3>
       <p class="hint">${opts.description}</p>
       <div class="form-row">
-        <label>LLM profile <select name="profile">${this.llmProfiles.map((p) => `<option value="${esc(p.name)}" ${p.name === defProfile ? "selected" : ""}>${esc(p.name)}${p.available ? "" : " (CLI not found)"}</option>`).join("") || `<option value="">(default)</option>`}</select></label>
-        <label class="model-row" hidden>Model <select name="model"></select></label>
+        <b>${esc(provider.text)}</b>
         ${opts.budgets ? `<label title="How many characters of paper text are sent (default ${opts.budgets.paper.toLocaleString("en")}, set in the backend configuration under [descriptive]). Over it, small documents such as supplements and the methods and results are kept first and the rest is excerpted, so coverage is partial. A larger budget makes the call longer and more expensive.">Paper budget (characters) <input name="paper_budget" type="number" min="1000" max="5000000" step="1" value="${opts.budgets.paper}" style="width:8em" /></label>
         <label title="How many characters of the authors' scripts are sent in total (default ${opts.budgets.code.toLocaleString("en")}, set in the backend configuration under [descriptive]). Scripts that don't fit are left out whole and listed. A larger budget makes the call longer and more expensive.">Code budget (characters) <input name="code_budget" type="number" min="1000" max="5000000" step="1" value="${opts.budgets.code}" style="width:8em" /></label>` : ""}
       </div>
@@ -509,39 +509,13 @@ export class ReportStep implements Step {
       </menu>
     </form>`);
     const form = dlg.querySelector("form")!;
-    const profileSel = form.elements.namedItem("profile") as HTMLSelectElement;
-    const modelSel = form.elements.namedItem("model") as HTMLSelectElement;
-    const modelRow = form.querySelector<HTMLElement>(".model-row")!;
-    let models: LlmModels | undefined;
-    const fillModels = () => {
-      if (!models) return;
-      const argv = this.llmProfiles.find((p) => p.name === profileSel.value)?.argv;
-      const byProv = new Map<string, LlmModel[]>();
-      for (const x of models.available) {
-        if (modelCompatible(x, argv)) {
-          const arr = byProv.get(x.provider) ?? [];
-          arr.push(x);
-          byProv.set(x.provider, arr);
-        }
-      }
-      const profileModel = this.llmProfiles.find((p) => p.name === profileSel.value)?.model;
-      modelSel.required = !profileModel; // without a model of its own, the profile runs only with one picked here
-      modelSel.innerHTML = `${profileModelOption(profileModel)}${[...byProv.entries()]
-        .map(([p, arr]) => `<optgroup label="${esc(p)}">${arr.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</optgroup>`)
-        .join("")}`;
-      modelRow.hidden = false;
-      if (st.llmModel && [...modelSel.options].some((x) => x.value === st.llmModel)) modelSel.value = st.llmModel;
-    };
-    profileSel.addEventListener("change", fillModels);
-    host.llmModels().then((m) => { models = m; fillModels(); }).catch(() => {});
     const override = (name: "paper_budget" | "code_budget", configured?: number) => {
       const value = (form.elements.namedItem(name) as HTMLInputElement | null)?.valueAsNumber;
       return value && Number.isFinite(value) && value !== configured ? Math.round(value) : undefined;
     };
     const req = (): DescriptiveRequest => {
       return {
-        profile: profileSel.value || undefined,
-        model: modelSel.value ? cliModel(modelSel.value) : undefined,
+        ...provider.request,
         instructions: (form.elements.namedItem("instructions") as HTMLTextAreaElement).value.trim(),
         paper_budget: override("paper_budget", opts.budgets?.paper),
         code_budget: override("code_budget", opts.budgets?.code),
@@ -553,9 +527,6 @@ export class ReportStep implements Step {
     form.addEventListener("submit", (e) => {
       if ((e.submitter as HTMLButtonElement | null)?.value !== "ok") return;
       const body = req();
-      st.llmProfile = profileSel.value;
-      st.llmModel = modelSel.value;
-      this.w.app.save();
       void this.w.busy(opts.busyKey, opts.busyLabel, () => opts.run(body));
     });
   }
@@ -579,7 +550,7 @@ export class ReportStep implements Step {
     const budgets = await host.service<DescriptiveBudgets>("/v1/descriptive-budgets").catch(() => undefined);
     this.llmPassDialog({
       title: "Opt-in descriptive reproducibility check",
-      description: `Sends the paper text and the authors' scripts in <code>inputs/</code> to the selected LLM profile (never data files or run logs). Click <b>Show prompt</b> to inspect exactly what is sent. Writes <code>descriptive.json</code> (${quotesIncluded ? "code quotes included because source redistribution is allowed" : "author code quotes withheld because source redistribution is not marked yes"}) and updates the working <code>report.html</code> if current, without modifying deterministic files. The shareable ZIP includes it, labelled as advisory, without the paper quotes.`,
+      description: `Sends the paper text and the authors' scripts in <code>inputs/</code> to the selected provider (never data files or run logs). Click <b>Show prompt</b> to inspect exactly what is sent. Writes <code>descriptive.json</code> (${quotesIncluded ? "code quotes included because source redistribution is allowed" : "author code quotes withheld because source redistribution is not marked yes"}) and updates the working <code>report.html</code> if current, without modifying deterministic files. The shareable ZIP includes it, labelled as advisory, without the paper quotes.`,
       placeholder: "e.g. Pay special attention to exclusion criteria and REML vs ML",
       submitLabel: "Run check",
       promptTitle: "Prompt for descriptive reproducibility check",

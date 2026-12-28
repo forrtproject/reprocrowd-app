@@ -51,7 +51,7 @@ timeout_s = 1800
 
 # OpenCode (https://opencode.ai), with the models you have there. The prompt goes to stdin; output =
 # "opencode-json" reads its "run --format json" event stream. Its models depend on your providers, so set one of
-# yours and its variant (effort) in the profile form (LLM button); until then its runs are refused.
+# yours and its variant (effort) when choosing OpenCode in the sidebar. Both are required.
 [llm.profiles.opencode]
 argv = ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}"]
 output = "opencode-json"
@@ -103,8 +103,8 @@ events = "claude-stream-json"
 
 # OpenCode as a headless coding agent: --auto approves the tool calls it makes (Read/Write/Edit/Glob/Grep/Bash).
 # When the analysis must not run, no_exec_env denies every tool but reading and editing (--auto approves only what
-# is not denied). Set one of your models and its variant (effort) in the profile form (LLM button); until then its
-# runs are refused.
+# is not denied). Set one of your models and its variant (effort) when choosing OpenCode in the sidebar.
+# Both are required.
 [agent.profiles.opencode]
 argv = ["opencode", "run", "--format", "json", "-m", "{model}", "--variant", "{effort}", "--auto"]
 no_exec_env = { OPENCODE_PERMISSION = '{"*":"deny","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow","todowrite":"allow"}' }

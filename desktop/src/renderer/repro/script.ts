@@ -1,14 +1,14 @@
 // Step 4: the master script. The templates are listed vertically as the backend reports them (GET /v1/templates), so
 // templates added to the backend show up here without changes to the plugin. Creating the script writes the
 // resolved plan (load steps → actions → results step), results_schema.json and the template's files.
-import { ApiError, cliModel, host, RESTRICTION_LABELS, type LlmModels } from "../api";
+import { taskProvider } from "../profiles";
+import { ApiError, host, RESTRICTION_LABELS } from "../api";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type {
   AgentProfile, Blocker, DiscoveryReport, EntrypointSpec, InstallDepsJobCreate, InstallDepsResult, Job, OriginalCodeAssistJobCreate,
   OriginalCodeAssistResult, OriginalCodeSpec, PromptPreview, RepairPatch, ResultsSchema, ScriptState, TemplateView, ValidationReport,
 } from "../types";
 import { $, choose, commandLine, confirmDialog, esc, plural, showError, showPrompt, tip, when } from "../util";
-import { agentModelOptions } from "./codegen";
 import { appendEvents, JobFollower, statusBadge } from "./jobs";
 import { blockersHtml, hazardLabel, infoPopup, reviewDecision, runnerLabel } from "./original-code";
 import type { StageHost, Step } from "./wizard";
@@ -162,9 +162,6 @@ export class OriginalCodeStep implements Step {
   private discoveryJobs = "";
   private discoveryError?: string;
   private profiles: AgentProfile[] = [];
-  private models?: LlmModels;
-  private agentProfile = "";
-  private agentModel = "";
   private instructions = "";
   private allowInstall = false;
   private polling = false;
@@ -173,13 +170,11 @@ export class OriginalCodeStep implements Step {
 
   async load() {
     const jobs = await this.w.pkg.get<Job[]>("/jobs");
-    const [, , profiles, models] = await Promise.all([
+    const [, , profiles] = await Promise.all([
       this.install.load(jobs), this.assist.load(jobs),
       host.service<AgentProfile[]>("/v1/agent-profiles").catch(() => []),
-      host.llmModels().catch(() => undefined),
     ]);
     this.profiles = profiles;
-    this.models = models;
     // The assistant may be writing proposals and the specification. Keep the last snapshot until its checks finish.
     if (this.assist.running) return;
     const [spec, repairs, frozen, notes] = await Promise.all([
@@ -502,30 +497,24 @@ export class OriginalCodeStep implements Step {
     await this.w.pkg.approvePort(id, { expected_port_sha256: expectedPort, expected_source_sha256: expectedSource, attested_by: reviewer.name });
   }
 
-  private get selectedProfile() {
-    return this.profiles.find((p) => p.name === this.agentProfile) ?? this.profiles.find((p) => p.default) ?? this.profiles[0];
-  }
-
   private assistHtml(disabled: string, updating: boolean) {
-    const p = this.selectedProfile;
+    const provider = taskProvider(this.profiles, this.w.app.state.providers, "coding");
+    const p = provider.selected;
     const j = this.assist.job;
     const editingUnsupported = p?.exec_restriction === "unsupported" && !this.allowInstall;
     const res = j?.result?.type === "original_code_assist" ? j.result : undefined;
     return `<section class="card">
       <h3>Assist with coding agent</h3>
       <div class="form-row">
-        <label>Profile <select id="oc-agent-profile" ${disabled}>
-          ${this.profiles.map((profile) => `<option value="${esc(profile.name)}" ${profile === p ? "selected" : ""}>${esc(profile.name)} · ${esc(profile.model || "no model")}</option>`).join("")}
-        </select></label>
-        <label>Model <select id="oc-agent-model" ${disabled}>${agentModelOptions(this.models, p)}</select></label>
+        <span class="hint">${esc(provider.text)}</span>
       </div>
       <label class="inline"><input type="checkbox" id="oc-allow-install" ${this.allowInstall ? "checked" : ""} ${disabled} />
         Allow package installation
       </label>
       <p class="hint">Editing-only by default: drafts repairs and translations without modifying <code>inputs/</code>. <a href="#" id="oc-assist-info">Permissions &amp; safety…</a></p>
-      ${!p ? `<p class="hint">Add a coding-agent profile with the LLM button (open a CLI's row, then + Add profile).</p>`
-        : p.available === false ? `<p class="warn">Executable not found on PATH. Check the command (LLM button → its CLI's row → Edit…).</p>`
-        : editingUnsupported ? `<p class="warn">Choose a profile that supports editing-only mode.</p>` : ""}
+      ${!p ? `<p class="hint">Choose a coding provider in Advanced.</p>`
+        : p.available === false ? `<p class="warn">Install the provider or choose another in Advanced.</p>`
+        : editingUnsupported ? `<p class="warn">Choose a provider that supports editing-only mode in Advanced.</p>` : ""}
       <label>Extra instructions <textarea id="oc-agent-instructions" rows="2" ${disabled} placeholder="optional">${esc(this.instructions)}</textarea></label>
       <div class="actions">
         <button id="oc-agent-prompt" ${disabled || !p || editingUnsupported ? "disabled" : ""}>Show prompt</button>
@@ -540,13 +529,9 @@ export class OriginalCodeStep implements Step {
   }
 
   private bindAssist(body: HTMLElement) {
-    const profile = $<HTMLSelectElement>("#oc-agent-profile", body);
-    const model = $<HTMLSelectElement>("#oc-agent-model", body);
-    if ([...model.options].some((option) => option.value === this.agentModel)) model.value = this.agentModel;
+    const provider = taskProvider(this.profiles, this.w.app.state.providers, "coding");
     const allow = $<HTMLInputElement>("#oc-allow-install", body);
     const instructions = $<HTMLTextAreaElement>("#oc-agent-instructions", body);
-    profile.addEventListener("change", () => { this.agentProfile = profile.value; this.w.draw(); });
-    model.addEventListener("change", () => { this.agentModel = model.value; });
     allow.addEventListener("change", () => { this.allowInstall = allow.checked; this.w.draw(); });
     body.querySelector("#oc-assist-info")?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -557,8 +542,7 @@ export class OriginalCodeStep implements Step {
     });
     instructions.addEventListener("input", () => { this.instructions = instructions.value; });
     const request = (): OriginalCodeAssistJobCreate => ({
-      type: "original_code_assist", profile: profile.value || undefined,
-      model: cliModel(model.value) || undefined, allow_install: allow.checked, instructions: instructions.value.trim(),
+      type: "original_code_assist", ...provider.request, allow_install: allow.checked, instructions: instructions.value.trim(),
     });
     const preview = (req: OriginalCodeAssistJobCreate) => this.w.pkg.post<PromptPreview>("/jobs:preview", req);
     const commandAccess = "Command access to install packages and inspect availability (outside the sandbox)";
