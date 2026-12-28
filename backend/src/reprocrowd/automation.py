@@ -23,7 +23,7 @@ from typing import Callable, Literal
 
 from pydantic import Field
 
-from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, extraction_stage, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts, step_settings
+from . import attempts, attestations, codegen, correction, curation, data_preview, deps, discovery, evidence, extraction_stage, figure_check, figures, files, jobs, locks, main_claims, original_code, original_code_agent, original_code_run, papers, passages, recipes, recreation, report, revision, run, scripts, shared_extraction, step_settings
 from .curation import Curation, load_frozen, target_set_sha256
 from .errors import ApiError, conflict
 from . import history, package_provenance, paper_export
@@ -170,6 +170,8 @@ def _start(pkg: Package, req: AutomationRequest, key: str, slot: locks.Held) -> 
         raise conflict("automation_not_resumable", "there is no paused, interrupted, failed or cancelled Full AI run to resume",
                        {"automation": _dump(previous)})
     jobs.ensure_idle(pkg)
+    if req.action == "start" and req.mode == "extraction":
+        shared_extraction.refuse_own(pkg)
     track = pkg.load().reprocrowd.track
     t = datetime.now(timezone.utc)  # also identifies the pass across resumes, including rapid restarts
     overrides = req.model_dump(include=set(AutomationOptions.model_fields), exclude_unset=True)
@@ -347,6 +349,8 @@ class _Pass:
     # ----- shared steps -----
 
     def start_job(self, stage: Stage, launch: Callable[[], Job]) -> Job:
+        if (why := shared_extraction.changed(self.pkg)) is not None:
+            raise _pause("extraction_outdated", why, place="targets", hint="Resume to use the paper's extraction as it is now and go on from there.")
         with self.phase_lock:
             self.check_cancel()
             job = launch()
@@ -418,7 +422,6 @@ class _Pass:
         if not self.state.options.link_same_results:
             paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
             return
-        catch_up = catch_up or bool(extraction_stage.snapshot_ref(self.pkg))
         warning = extraction_stage.link_same_results(self.pkg, self.asking, catch_up=catch_up, workflow_preflight=True, targets=targets)
         if warning:
             self.state.warnings.append(warning)
@@ -427,7 +430,7 @@ class _Pass:
     def start_main_claims(self) -> None:
         """Look for the paper's main claims, once, when the targets are settled: people and the report see which numbers matter most.
         Nothing in the workflow reads them, so the search runs beside the next steps. ``keep_main_claims`` waits for it."""
-        if not self.state.options.find_main_claims or self.claims is not None:
+        if not self.state.options.find_main_claims or self.claims is not None or self.shares_extraction:
             return
         try:
             if not extraction_stage.needs_main_claims(self.pkg):
@@ -480,18 +483,41 @@ class _Pass:
         self.check_cancel()
 
     def fresh_source(self, kind: Literal["targets", "actions"], recipe: str | None) -> str | None:
-        """Return the text to read, or None when shared targets already filled this step."""
+        """Return the text to read, or None when the other track's targets already filled this step."""
         self.stage(kind)
         self.check_cancel()
-        if kind == "targets" and papers.apply_latest_snapshot(self.pkg, recipe=recipe):
-            return None
         source = self.extraction(kind)
         if kind == "targets" and papers.copy_matching_targets(self.pkg, source, recipe=recipe):
             return None
         return source
 
+    @property
+    def shares_extraction(self) -> bool:
+        """The targets, links and main claims are the paper's: this check takes them and searches for none itself."""
+        return shared_extraction.source_of(self.pkg) is not None
+
+    def shared_targets(self) -> list[Target]:
+        """The targets of the paper's extraction as it is now, after extracting them if nobody has."""
+        self.stage("targets")
+        options = extraction_stage.Options(**self.state.options.model_dump(include=set(extraction_stage.Options.model_fields)))
+        with self.phase_lock:
+            self.check_cancel()
+            try:
+                for warning in shared_extraction.ensure(self.pkg, options, self.asking):
+                    if warning not in self.state.warnings:
+                        self.state.warnings.append(warning)
+            except extraction_stage.Stopped as e:
+                raise _pause(e.code, e.message, place="targets" if e.code == "targets_empty" else "inputs", hint=e.hint, **e.details)
+        self.check_cancel()
+        targets = self._require_items(Curation(self.pkg, "targets"), "targets", fresh=False)
+        if self.state.track != "original_code":  # _require_items checks theirs
+            paper_export.require_workflow_text(self.pkg, targets=targets, bundles=curation.active_bundles(self.pkg, targets))
+        return targets
+
     def items(self, kind: Literal["targets", "actions"]) -> list:
         """Extract with an LLM only in a package that never had any: a retry, or a set someone emptied or disabled, is kept."""
+        if kind == "targets" and self.shares_extraction:
+            return self.shared_targets()
         cur = Curation(self.pkg, kind)
         fresh = extraction_stage.is_fresh(cur)
         recipe = self.state.options.targets_recipe if kind == "targets" else self.state.options.actions_recipe
@@ -766,7 +792,7 @@ class _Pass:
         if not any(recreation.selected(self.pkg, r) and r.reprocrowd.role == "data" for r in m.by_kind("input")):
             raise _pause("inputs_missing", "Add the study's data (inputs used with role data) before the analysis can be recreated.", place="inputs",
                          hint=f"rc input add {self.pkg.id} DATA_FILE")
-        if self.state.mode == "full" and extraction_stage.is_fresh(Curation(self.pkg, "targets")) and extraction_stage.is_fresh(Curation(self.pkg, "actions")):
+        if self.state.mode == "full" and not self.shares_extraction and extraction_stage.is_fresh(Curation(self.pkg, "targets")) and extraction_stage.is_fresh(Curation(self.pkg, "actions")):
             self.targets_and_actions_concurrent()
         else:
             self.items("targets")
@@ -1246,6 +1272,6 @@ PLACES: dict[str, Place] = {
     "exec_restriction_unsupported": "settings", "unknown_profile": "settings", "model_missing": "settings", "model_not_passed": "settings", "effort_missing": "settings", "effort_not_passed": "settings", "script_missing": "script", "nothing_to_script": "actions",
     "unknown_template": "script", "program_not_found": "run", "original_code_blocked": "original_code", "port_unapproved": "original_code",
     "port_stale": "original_code", "patch_stale": "original_code", "staging_collision": "original_code", "mapping_stale": "original_code", "isolation_unavailable": "run",
-    "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
+    "extraction_outdated": "targets", "llm_call_failed": "settings", "llm_timeout": "settings", "llm_output_invalid": "targets", "results_missing": "run", "job_running": "run",
     "blinding_leak": "codegen", "run_required": "run",
 }

@@ -1444,7 +1444,7 @@ console.log('Activity log, problem reports and banner texts passed.');
   console.log('Provenance UI rendering and restore gating passed.');
 }
 {
-  // Shared extraction stage helpers, grouping, view routing, automation mode, and upstream banner.
+  // Shared extraction stage helpers, grouping, view routing, automation mode, and what a check shows of the extraction.
   const { groupLibraryEntries } = await load('src/renderer/library-list.ts');
   const paperPath = '/tmp/papers/example';
   const grouped = groupLibraryEntries([
@@ -1457,12 +1457,10 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.deepEqual(grouped.get(paperPath).map((e) => e.id), ['ext', 'orig', 'rec']);
   assert.deepEqual(grouped.get('solo').map((e) => e.id), ['solo']);
 
-  const { shortSha, extractionBadge, extractionCounts, checkStateOf, extractionSnapshotGate, extractionSectionHtml } = await load('src/renderer/paper-home.ts');
+  const { extractionBadge, extractionCounts, checkStateOf, extractionSectionHtml } = await load('src/renderer/paper-home.ts');
   assert.equal(checkStateOf('ready'), 'todo', 'a check that is ready has not run: no tick');
   assert.equal(checkStateOf('in_progress'), 'part', 'nothing runs: no spinner');
   assert.equal(checkStateOf('completed'), 'done');
-  assert.equal(shortSha('sha256:abcdef0123456789'), 'abcdef01');
-  assert.equal(shortSha(null), '');
   const baseExt = {
     package_id: 'ext',
     path: `${paperPath}/extraction`,
@@ -1472,53 +1470,44 @@ console.log('Activity log, problem reports and banner texts passed.');
     bundle_count: 0,
     same_result_groups: 0,
     main_claims_count: 0,
-    latest_snapshot: null,
-    latest_snapshot_sha256: null,
-    has_unsnapshotted_changes: false,
   };
   assert.deepEqual(extractionBadge({ ...baseExt, status: 'paused' }), { label: 'needs you', cls: 'warn-badge' });
   assert.deepEqual(extractionBadge({ ...baseExt, status: 'completed' }), { label: 'completed', cls: 'ok-badge' });
   assert.equal(extractionCounts(baseExt), '');
   assert.equal(extractionCounts({ ...baseExt, target_count: 1, main_claims_count: 2 }), '1 target · 2 main claims');
-  assert.equal(extractionSnapshotGate(baseExt).allowed, false);
-  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'running', target_count: 3 }).allowed, false);
-  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3, latest_snapshot: 1, has_unsnapshotted_changes: false }).allowed, false);
-  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3, latest_snapshot: 1, has_unsnapshotted_changes: true }).allowed, true);
-  assert.equal(extractionSnapshotGate({ ...baseExt, status: 'completed', target_count: 3 }).allowed, true);
-
   const v1Html = extractionSectionHtml({ path: paperPath, extraction: null });
-  assert.match(v1Html, /predates the shared extraction stage/);
-  const v2Gated = extractionSectionHtml({ path: paperPath, extraction: baseExt });
-  assert.match(v2Gated, /id="ext-snapshot" aria-disabled="true"/);
-  assert.doesNotMatch(v2Gated, /id="ext-snapshot" disabled/);
+  assert.match(v1Html, /Each check has its own targets/);
   const v2Running = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'running', stage: 'passages' } });
   assert.match(v2Running, /class="spinner"/);
   assert.match(v2Running, /id="ext-cancel"/);
-  const v2Snap = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'completed', target_count: 4, latest_snapshot: 2, latest_snapshot_sha256: 'sha256:1234567890abcdef', has_unsnapshotted_changes: true } });
-  assert.match(v2Snap, /Snapshot #2 · <code>12345678<\/code>/);
-  assert.match(v2Snap, /Unsnapshotted changes since snapshot #2/);
+  const v2Done = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'completed', target_count: 4 } });
+  assert.match(v2Done, /4 targets/);
+  assert.doesNotMatch(v2Done, /snapshot/i);
 
   // Open, its stages have the other buttons.
   const v2Open = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'completed', target_count: 4 } }, { open: true });
   assert.match(v2Open, /id="ext-open" aria-expanded="true">Close extraction/);
-  assert.doesNotMatch(v2Open, /id="ext-(run|snapshot)"/);
+  assert.doesNotMatch(v2Open, /id="ext-run"/);
 
   const { packageOf } = await load('src/renderer/paper-home.ts');
   const packages = { packages: { original_code: { id: 'orig' }, recreation: null }, extraction: { package_id: 'ext' } };
   assert.deepEqual(['extraction', 'computational', 'descriptive', 'recreation'].map((p) => packageOf(packages, p)), ['ext', 'orig', 'orig', null]);
 
-  const { upstreamBannerState } = await load('src/renderer/repro/curation.ts');
-  assert.equal(upstreamBannerState(null), null);
-  assert.equal(upstreamBannerState({ newer_available: false, paper_extraction_package: 'ext', latest_snapshot: null, applied: null }), null);
-  assert.deepEqual(
-    upstreamBannerState({
-      newer_available: true,
-      paper_extraction_package: 'ext',
-      applied: { snapshot_number: 1 },
-      latest_snapshot: { number: 2, target_count: 7, sha256: 'sha256:deadbeef11223344', has_person_edits: true },
-    }),
-    { sourcePackage: 'ext', number: 2, targetCount: 7, shaShort: 'deadbeef', hasApplied: true, appliedNumber: 1, hasPersonEdits: true },
-  );
+  const { changeWarningHtml, RUN_AGAIN, sharedStageHtml } = await load('src/renderer/shared-extraction.ts');
+  const one = changeWarningHtml(['recreation'], 'edit targets');
+  assert.match(one, /This invalidates the Recreation check</);
+  assert.match(one, /If you edit targets, its results no longer count/);
+  assert.doesNotMatch(one, /Full AI/);
+  assert.match(changeWarningHtml(['recreation'], RUN_AGAIN), /This may invalidate the Recreation check</);
+  const both = changeWarningHtml(['computational', 'recreation'], 'edit targets', true);
+  assert.match(both, /the Computational and Recreation checks</);
+  assert.match(both, /from <b>Full AI<\/b> to <b>Edited AI<\/b>/);
+  const shared = { extraction: 'ext', use: 'current', target_count: 67, used_by: ['recreation'] };
+  assert.match(sharedStageHtml(shared), /Uses the paper’s extraction · 67 targets/);
+  assert.doesNotMatch(sharedStageHtml(shared), /rp-use-extraction/);
+  assert.match(sharedStageHtml({ ...shared, use: 'outdated' }), /id="rp-use-extraction" class="primary">Bring up to date/);
+  assert.match(sharedStageHtml({ ...shared, use: 'unused', target_count: 0 }), /no targets yet/);
+  assert.match(sharedStageHtml({ ...shared, use: 'own' }), /Use them for the whole paper/);
 
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
   const extPanel = new AutomationPanel({ extractionOnly: true, originalCode: false, app: { state: {}, jats: () => 'ex1' } });
@@ -1540,11 +1529,13 @@ console.log('Activity log, problem reports and banner texts passed.');
     return { ok: { data: { number: 1, targets: [] } } };
   };
   const pkg = (await load('src/renderer/api.ts')).forPackage('ext');
-  await pkg.takeSnapshot(true);
+  await pkg.sharedExtraction();
+  await pkg.useExtraction();
   await pkg.exportExtractionArchive(false);
   delete window.reprocrowd.call;
   assert.deepEqual(calls, [
-    ['package', 'ext', 'pkg', 'POST', '/extraction/snapshots', {}, { force: true }],
+    ['package', 'ext', 'pkg', 'GET', '/extraction/shared', undefined, undefined],
+    ['package', 'ext', 'pkg', 'POST', '/extraction:use', {}],
     ['package', 'ext', 'pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
   ]);
   console.log('Extraction stage desktop contracts passed.');
@@ -1811,11 +1802,10 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(scriptSrc, /PURE_AI_VOIDING_LABEL\.originalCodeAssistant/);
   assert.match(runSrc, /PURE_AI_VOIDING_LABEL\.manualRun/);
 
-  // Applying an upstream snapshot warns only when it contains person edits.
+  // The warning comes before the change starts. In the paper's extraction it says which checks the change invalidates.
   const curSrc = readFileSync('src/renderer/repro/curation.ts', 'utf8');
-  assert.match(curSrc, /banner\.hasPersonEdits && !\(await this\.w\.confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)\)/);
   assert.doesNotMatch(curSrc, /busy\("edit",[\s\S]{0,160}confirmPureAiEdit/, 'Guard must run before busy() so cancel is not reported as done');
-  assert.match(curSrc, /confirmPureAiEdit\(PURE_AI_VOIDING_LABEL\.applyEditedSnapshot\)[\s\S]{0,240}busy\("apply-snapshot"/, 'Guard must run before apply-snapshot busy()');
+  assert.match(readFileSync('src/renderer/repro/wizard.ts', 'utf8'), /confirmPureAiEdit[\s\S]*?this\.extractionOnly[\s\S]*?confirmExtractionChange[\s\S]*?return confirmVoidPureAi/);
 
   // Advisory/report actions that keep Pure AI provenance must not trigger the void-badge warning.
   const reportSrc = readFileSync('src/renderer/repro/report.ts', 'utf8');

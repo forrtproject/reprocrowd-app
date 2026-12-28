@@ -35,7 +35,7 @@ from typing import Any, Callable, Concatenate, Iterator, Literal, Mapping, Param
 from pydantic import BaseModel, ValidationError
 
 from . import (activity, attestations, automation, codegen, config, curation, deps, descriptive, discovery, evidence, extraction_archive, extraction_stage, extractions, figure_check, fulltexts, inputs,
-               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, paper_index, papers, recipes, report, run, same_results, scripts,
+               interpretation, jobs, lifecycle, main_claims, metadata, original_code, original_code_agent, paper_index, papers, recipes, report, run, same_results, scripts, shared_extraction,
                step_settings, usage,
                validation, verdict, versions)
 from .config import Settings
@@ -446,6 +446,18 @@ _rerun_extraction = _step(True, "extraction", "rerun_by_person")
 _edit_code = _step(True, "code")
 
 
+def _builds_on_targets(method: Callable[Concatenate[PackageHandle, P], T]) -> Callable[Concatenate[PackageHandle, P], T]:
+    """A method that makes something from the targets: a check first takes the paper's extraction, or is refused if the one it took has
+    changed since (``extraction_outdated``; see ``use_extraction``)."""
+
+    @wraps(method)
+    def call(self: PackageHandle, /, *args: P.args, **kwargs: P.kwargs) -> T:
+        shared_extraction.use(self._pkg)
+        return method(self, *args, **kwargs)
+
+    return call
+
+
 class PackageHandle:
     """One package of a workspace. Methods that call a model, run code or download say so; nothing else does."""
 
@@ -570,7 +582,7 @@ class PackageHandle:
     @_reads
     def targets(self, *, include_disabled: bool = False) -> list[Target]:
         """The results to reproduce, with edits applied."""
-        return [t for t, _ in curation.Curation(self._pkg, "targets").effective(include_disabled)]
+        return [t for t, _ in curation.Curation(shared_extraction.targets_of(self._pkg), "targets").effective(include_disabled)]
 
     @_edit_extraction
     def add_target(self, **fields: Any) -> Target:
@@ -602,7 +614,7 @@ class PackageHandle:
     @_reads
     def extraction(self) -> extraction_stage.PaperExtraction:
         """Everything extracted from the paper, as it holds now, with a hash of its content."""
-        return extraction_stage.load(self._pkg)
+        return extraction_stage.load(shared_extraction.targets_of(self._pkg))
 
     @_changes
     def take_snapshot(self, *, force: bool = False) -> extraction_stage.ExtractionSnapshot:
@@ -628,11 +640,20 @@ class PackageHandle:
         return extraction_eval.evaluate_package(self._pkg, os.fspath(reference_path), snapshot=snapshot)
 
     @_reads
-    def upstream_extraction(self) -> papers.UpstreamSnapshotStatus:
-        return papers.extraction_update_status(self._pkg)
+    def shared_extraction(self) -> shared_extraction.SharedExtraction:
+        """All checks of a paper use its extraction. For a check: whether it uses the extraction as it is now. For the extraction: which
+        checks a change would make out of date."""
+        return shared_extraction.status(self._pkg)
+
+    @_changes
+    def use_extraction(self) -> extraction_stage.ExtractionSnapshotRef | None:
+        """Bring a check up to date with the paper's extraction. What it made from an earlier version is kept, and is out of date until
+        it is made again. None if there is nothing to take."""
+        return shared_extraction.use(self._pkg, update=True)
 
     @_changes
     def apply_snapshot(self, source_package: str, number: int, *, overwrite: bool = False) -> extraction_stage.ExtractionSnapshotRef:
+        shared_extraction.refuse_own(self._pkg)
         src = self.workspace.package(source_package)
         return extraction_stage.apply_snapshot(self._pkg, src.snapshot(number), src_pkg=src._pkg, overwrite=overwrite)
 
@@ -655,7 +676,7 @@ class PackageHandle:
     @_reads
     def same_results(self) -> same_results.SameResults:
         """The linked and uncertain numbers as they hold for the current targets, and whether their values agree."""
-        return same_results.load(self._pkg)
+        return same_results.load(shared_extraction.targets_of(self._pkg))
 
     @_rerun_extraction
     def find_main_claims(self, *, profile: str | None = None, model: str | None = None) -> main_claims.MainClaims:
@@ -689,9 +710,10 @@ class PackageHandle:
     @_reads
     def main_claims(self) -> main_claims.MainClaims:
         """The paper's main claims as they hold for the current text and targets."""
-        return main_claims.load(self._pkg)
+        return main_claims.load(shared_extraction.targets_of(self._pkg))
 
     @_rerun_extraction
+    @_builds_on_targets
     def find_step_settings(self, *, profile: str | None = None, model: str | None = None) -> step_settings.StepSettings:
         """Ask a model which decisions each analysis step needs and whether the paper settles them, with the paper's results hidden
         from it. Keeps what a person decided."""
@@ -703,21 +725,25 @@ class PackageHandle:
         return step_settings.load(self._pkg)
 
     @_edit_extraction
+    @_builds_on_targets
     def add_step_setting(self, **fields: Any) -> step_settings.StepSettings:
         """Add a setting by hand. ``fields`` are those of ``schemas.step_settings.SettingFields``, without ``chosen_by``."""
         return step_settings.add(self._pkg, fields)
 
     @_edit_extraction
+    @_builds_on_targets
     def edit_step_setting(self, id: str, *, removed: bool | None = None, **changes: Any) -> step_settings.StepSettings:
         """Correct a setting, choose its ``value``, or take it out with ``removed=True``. The model's own version is kept."""
         return step_settings.edit(self._pkg, id, changes, removed=removed)
 
     @_edit_extraction
+    @_builds_on_targets
     def reset_step_setting(self, id: str) -> step_settings.StepSettings:
         """Forget what a person changed in a setting. One that a person added is deleted."""
         return step_settings.reset(self._pkg, id)
 
     @_changes
+    @_builds_on_targets
     def freeze_targets(self) -> ResultsSchema:
         """Fix the enabled targets as those the analysis has to produce."""
         return curation.freeze_targets(self._pkg)
@@ -728,16 +754,19 @@ class PackageHandle:
         return [a for a, _ in curation.Curation(self._pkg, "actions").effective(include_disabled)]
 
     @_edit_extraction
+    @_builds_on_targets
     def add_action(self, **fields: Any) -> Action:
         """Add an action by hand. ``fields`` are those of ``schemas.curation.ActionFields``."""
         return curation.Curation(self._pkg, "actions").add(fields)
 
     @_edit_extraction
+    @_builds_on_targets
     def edit_action(self, id: str, **changes: Any) -> Action:
         """Change an action, or leave one a model extracted out with ``disabled=True``. A model's own version is kept."""
         return curation.Curation(self._pkg, "actions").patch(id, changes)[0]
 
     @_rerun_extraction
+    @_builds_on_targets
     def extract_actions(self, extraction: str, *, sections: Sequence[str] = (), items: Sequence[str] = (), instructions: str = "",
                         prompt: str | None = None, profile: str | None = None, model: str | None = None, recipe: str | None = None) -> LlmRun:
         """Extract the steps of the analysis, like ``extract_targets``. Calls a model."""
@@ -751,6 +780,7 @@ class PackageHandle:
     # ---------- the analysis ----------
 
     @_edit_code
+    @_builds_on_targets
     def write_script(self, template: str | None = None, *, on_modified: scripts.OnModified = "refuse") -> list[Path]:
         """Write the workflow and its files from a template (default: targets where R is installed, otherwise snakemake), and
         freeze the targets. ``on_modified``: what to do with files edited since they were written (refuse, keep, overwrite).
@@ -764,6 +794,7 @@ class PackageHandle:
         return original_code.get_spec(self._pkg)
 
     @_edit_code
+    @_builds_on_targets
     def set_original_code(self, spec: OriginalCodeSpec | Mapping[str, Any]) -> OriginalCodeSpec:
         return original_code.save_spec(self._pkg, _valid(OriginalCodeSpec, spec))
 
@@ -773,6 +804,7 @@ class PackageHandle:
         return discovery.discover(self._pkg)
 
     @_changes
+    @_builds_on_targets
     def generate_code(self, *, instructions: str = "", allow_exec: bool = False, blind: bool = True, profile: str | None = None,
                       model: str | None = None) -> JobHandle:
         """Start the coding agent on the master script. Calls a model. ``allow_exec``: the agent may also run commands.
@@ -780,6 +812,7 @@ class PackageHandle:
         return self._started_job(codegen.start(self._pkg, profile=profile, allow_exec=allow_exec, instructions=instructions, model=model, blind=blind))
 
     @_changes
+    @_builds_on_targets
     def assist_original_code(self, *, instructions: str = "", allow_install: bool = False, profile: str | None = None,
                              model: str | None = None) -> JobHandle:
         """Start the agent that proposes how to run the authors' code. Calls a model."""
@@ -793,6 +826,7 @@ class PackageHandle:
                                     allow_github=allow_github, scope=scope, from_discovery=from_discovery))
 
     @_changes
+    @_builds_on_targets
     def run(self, *, runs: int = 1, allow_unconfined: bool = False) -> JobHandle:
         """Run the analysis (recreation: the master script; original code: the authors' scripts) on this computer. ``runs=2``
         checks that it gives the same results twice. ``allow_unconfined``: run the authors' code even where there is no

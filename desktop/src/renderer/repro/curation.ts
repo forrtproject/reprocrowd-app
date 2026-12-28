@@ -6,7 +6,7 @@ import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, profileModelOption } from "../api";
 import { refText } from "../doc";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
-import { COMPARATORS, type Action, type CurationFile, type Document, type ExtractionSnapshotSummary, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile, type UpstreamSnapshotStatus, type VerbatimFinding } from "../types";
+import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile, type SharedExtraction, type VerbatimFinding } from "../types";
 import { choose, commandLine, confirmDialog, esc, list, panel, modelLabel, seconds, showError, showPrompt, tip, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
@@ -17,6 +17,7 @@ import { claimFlags, claimItems, mainClaimsHtml, passagesText, readClaim, type C
 import { noFilter } from "./filter";
 import { flagsOf, formBody, formProblem, settingsHtml, type SettingForm, type Settled } from "./step-settings";
 import type { CurationView } from "../state";
+import { sharedStageHtml } from "../shared-extraction";
 import type { StageHost, Step } from "./wizard";
 
 type Kind = "targets" | "actions";
@@ -31,31 +32,6 @@ interface Row {
 }
 
 const valueOf = (e: LlmEntry<Item>) => ({ ...e.base, ...(e.edit ?? {}) }) as Item;
-
-export interface UpstreamBanner {
-  sourcePackage: string;
-  number: number;
-  targetCount: number;
-  shaShort: string;
-  hasApplied: boolean;
-  appliedNumber: number | null;
-  hasPersonEdits: boolean;
-}
-
-/** Pure helper deciding whether to show the upstream paper-extraction snapshot banner on track Targets. */
-export function upstreamBannerState(status: UpstreamSnapshotStatus | null | undefined): UpstreamBanner | null {
-  if (!status || !status.newer_available || !status.latest_snapshot || !status.paper_extraction_package) return null;
-  const s = status.latest_snapshot;
-  return {
-    sourcePackage: status.paper_extraction_package,
-    number: s.number,
-    targetCount: s.target_count,
-    shaShort: s.sha256.replace(/^sha256:/, "").slice(0, 8),
-    hasApplied: !!status.applied,
-    appliedNumber: status.applied?.snapshot_number ?? null,
-    hasPersonEdits: s.has_person_edits,
-  };
-}
 
 /** How many items a long list starts with; 0 when it is short enough to show whole. */
 export const listCut = (n: number) => (n > 16 ? 12 : 0);
@@ -109,32 +85,27 @@ export class CurationStep implements Step {
   }
 
   private recipes: Recipe[] = [];
-  private snapshots: ExtractionSnapshotSummary[] = [];
-  private upstream: UpstreamSnapshotStatus | null = null;
-  private snapNotice = "";
+  /** A check's Targets stage: the extraction it shares with the paper's other checks, unless it keeps its own targets. */
+  shared?: SharedExtraction;
+  private exportNotice = "";
 
   async load() {
+    if (this.kind === "targets" && !this.w.extractionOnly) {
+      const shared = await this.w.pkg.sharedExtraction();
+      this.shared = shared.extraction === null ? undefined : shared;
+      if (this.shared) return;
+    }
     this.recipes = await loadRecipes().catch((e) => {
       showError("Loading recipes", e);
       return [];
     });
-    const [, inputs, targets, snapshots, upstream] = await Promise.all([
+    const [, inputs, targets] = await Promise.all([
       this.refresh(),
       this.kind === "actions" ? this.w.pkg.get<Resource[]>("/inputs") : Promise.resolve([]),
       this.kind === "actions" ? this.w.pkg.get<{ item: Target }[]>("/targets").then((v) => v.map((x) => x.item)) : Promise.resolve([]),
-      this.kind === "targets" && this.w.extractionOnly ? this.w.pkg.listSnapshots().catch((e) => {
-        showError("Loading extraction snapshots", e);
-        return [];
-      }) : Promise.resolve([]),
-      this.kind === "targets" && !this.w.extractionOnly ? this.w.pkg.upstreamExtraction().catch((e) => {
-        showError("Checking paper extraction snapshot", e);
-        return null;
-      }) : Promise.resolve(null),
     ]);
     this.inputs = inputs;
     this.targets = targets;
-    this.snapshots = snapshots;
-    this.upstream = upstream;
     this.doc = await this.w.app.loadDoc(this.w.app.jats()).catch(() => undefined);
     if (!this.profiles.length) this.profiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
   }
@@ -385,11 +356,19 @@ export class CurationStep implements Step {
     return `${esc(run.request.extraction ?? "")} (${by ? by.short : scopeText}) · ${esc(run.call.profile)} / ${esc(modelLabel(run.call.model, run.call.model_used))} · ${esc(when(run.call.started_at))} · ${seconds(run.call.duration_ms)} · ${run.entries.length} ${NOUN[this.kind]}${run.entries.length === 1 ? "" : "s"}${off ? `, ${off} not used` : ""}${edited ? `, ${edited} edited` : ""}${run.rejected?.length ? `, <span class="warn-inline">${run.rejected.length} rejected</span>` : ""}`;
   }
 
+  private drawShared(body: HTMLElement, shared: SharedExtraction) {
+    body.innerHTML = sharedStageHtml(shared, this.w.running.has("use-extraction"));
+    body.querySelector("#rp-open-extraction")?.addEventListener("click", () => this.w.app.openExtraction?.());
+    body.querySelector("#rp-use-extraction")?.addEventListener("click", () =>
+      void this.w.busy("use-extraction", "Bringing the check up to date", () => this.w.pkg.useExtraction()));
+  }
+
   draw(body: HTMLElement) {
     this.headSize?.disconnect(); // both set again by the reader view
     this.headSize = undefined;
     this.view?.destroy();
     this.view = undefined;
+    if (this.shared) return this.drawShared(body, this.shared);
     if (!this.file) return;
     const { manual, runs } = this.rows();
     const findings = this.findings();
@@ -414,39 +393,19 @@ export class CurationStep implements Step {
     }
     const sources = [this.w.app.jats()].filter(Boolean);
     const isT = this.kind === "targets";
-    const snapBusy = this.w.running.has("snapshot");
     const exportBusy = this.w.running.has("export-ext");
-    const applyBusy = this.w.running.has("apply-snapshot");
-    const banner = isT && !this.w.extractionOnly ? upstreamBannerState(this.upstream) : null;
-    const upstreamHtml = banner
-      ? `<div class="upstream-banner" role="status">
-          <span>Paper extraction snapshot <b>#${banner.number}</b> is available (${banner.targetCount} target${banner.targetCount === 1 ? "" : "s"}, <code>${esc(banner.shaShort)}</code>${banner.hasPersonEdits ? ", includes person edits" : ""}${banner.hasApplied ? `; currently on #${banner.appliedNumber}` : ""}).</span>
-          <span class="spacer"></span>
-          <button type="button" id="rp-apply-snapshot" class="primary"${applyBusy ? ` disabled aria-busy="true"` : ""}>${applyBusy ? "Applying…" : `Apply snapshot #${banner.number}`}</button>
-        </div>`
-      : "";
-    const snapBarHtml = isT && this.w.extractionOnly
-      ? `<div class="snapshot-bar">
-          <button type="button" id="rp-take-snapshot" class="primary"${snapBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`}>${snapBusy ? "Saving…" : "Take snapshot"}</button>
-          <button type="button" id="rp-export-extraction"${exportBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`}>${exportBusy ? "Exporting…" : "Export Extraction ZIP"}</button>
-          <span class="small muted">${this.snapshots.length ? `${this.snapshots.length} snapshot${this.snapshots.length === 1 ? "" : "s"} saved (latest #${this.snapshots[this.snapshots.length - 1].number})` : "No snapshots yet"}</span>
-          <span class="small warn-inline" id="rp-snap-notice" role="alert"${this.snapNotice ? "" : " hidden"}>${esc(this.snapNotice)}</span>
-          ${this.snapshots.length ? `<details class="snapshot-list"><summary>Snapshots</summary><ul>${[...this.snapshots].reverse().map((s) =>
-            `<li><b>#${s.number}</b> · ${s.target_count} target${s.target_count === 1 ? "" : "s"} · <code>${esc(s.sha256.replace(/^sha256:/, "").slice(0, 8))}</code> · ${s.has_person_edits ? "edited" : "AI only"} · ${esc(when(s.taken_at))}</li>`).join("")}</ul></details>` : ""}
-        </div>`
-      : "";
     body.innerHTML = `
     <div class="card ${view === "reader" ? "cur-reader" : ""}">
-      ${upstreamHtml}
-      ${snapBarHtml}
       <div class="card-head"><span class="muted" ${isT ? `title="Every extracted target is checked unless you untick it. Untick a target, or leave out a whole LLM run, to check a subset; give a reason if you can. The report states the scope by its headline and lists every target left out under “What was not checked”."` : ""}>${enabled} in use</span>
         <div class="seg" id="${this.kind}-view" role="group" aria-label="View">${([["list", "List", `One line per ${NOUN[this.kind]}; press it to see its sentence in the paper`], ["reader", "In the paper", `The paper, with each ${NOUN[this.kind]} next to its passage. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} from them. Prev/Next or the j and k keys go through the ${NOUN[this.kind]}s.`], ["table", "All fields", "Every field, editable, grouped by LLM run. Changes are stored on top of the LLM's version and can be restored."]] as const).map(([k, label, hint]) => `<button data-view="${k}" class="${view === k ? "on" : ""}" aria-pressed="${view === k}" title="${hint}">${label}</button>`).join("")}</div>
         ${view === "reader" ? `<div class="seg" id="${this.kind}-text" role="group" aria-label="How much of the paper to show">${([["full", "Full text", "The whole paper"], ["focused", "Focused", `Only the passages ${NOUN[this.kind]}s refer to, with a sentence of context on each side, under their headings`]] as const).map(([k, label, hint]) => `<button data-text="${k}" class="${this.state.readerText[this.kind] === k ? "on" : ""}" aria-pressed="${this.state.readerText[this.kind] === k}" title="${hint}">${label}</button>`).join("")}</div>` : ""}
         ${isT ? "" : tip(this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in stage 4 and run in stage 6." : "Analysis steps from the paper, linked to the inputs and targets. Steps that load data and write results are added automatically when you create the master script.")}
         <span class="spacer"></span>
+        ${isT && this.w.extractionOnly ? `<button type="button" id="rp-export-extraction"${exportBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`} title="Save the extraction as a ZIP to share or reuse">${exportBusy ? "Exporting…" : "Export ZIP"}</button>` : ""}
         <button id="${this.kind}-add">+ Add ${NOUN[this.kind]}…</button>
         <button id="${this.kind}-llm" class="${enabled ? "" : "primary "}llm-action" ${generating ? `aria-busy="true"` : ""} ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button>
         ${view === "reader" ? `<div class="al-legend" role="group" aria-label="Show or hide ${NOUN[this.kind]}s by kind"></div>` : ""}</div>
+      <p class="small warn-inline" id="rp-export-notice" role="alert"${this.exportNotice && !enabled ? "" : " hidden"}>${esc(this.exportNotice)}</p>
       <div data-curation-verbatim aria-live="polite">${verbatimNotice(this.verbatim, this.verbatimUnavailable)}</div>
       ${this.claims && (enabled || this.claims.claims.length || this.claims.removed.length) ? mainClaimsHtml(this.claims, this.claimsOpen, this.w.running.has("main-claims")) : ""}
       ${this.same ? sameResultsHtml(this.same, this.sameOpen, this.w.running.has("same-results")) : ""}
@@ -462,58 +421,19 @@ export class CurationStep implements Step {
     });
     body.querySelector(`#${this.kind}-add`)!.addEventListener("click", () => this.addDialog());
     body.querySelector(`#${this.kind}-llm`)!.addEventListener("click", () => this.generateDialog());
-    body.querySelector("#rp-take-snapshot")?.addEventListener("click", () => {
-      if (this.w.running.has("snapshot")) return;
-      if (!enabled) {
-        this.snapNotice = "Add or extract at least one target before taking a snapshot.";
-        const el = body.querySelector<HTMLElement>("#rp-snap-notice");
-        if (el) { el.textContent = this.snapNotice; el.hidden = false; }
-        return;
-      }
-      this.snapNotice = "";
-      void this.w.busy("snapshot", "Saving extraction snapshot", async () => {
-        const snap = await this.w.pkg.takeSnapshot(false);
-        this.w.setStatus(`Saved extraction snapshot #${snap.number} (${snap.targets.length} targets).`);
-      });
-    });
     body.querySelector("#rp-export-extraction")?.addEventListener("click", () => {
       if (this.w.running.has("export-ext")) return;
       if (!enabled) {
-        this.snapNotice = "Add or extract at least one target before exporting an Extraction ZIP.";
-        const el = body.querySelector<HTMLElement>("#rp-snap-notice");
-        if (el) { el.textContent = this.snapNotice; el.hidden = false; }
+        this.exportNotice = "Add or extract at least one target before exporting the extraction.";
+        const el = body.querySelector<HTMLElement>("#rp-export-notice");
+        if (el) { el.textContent = this.exportNotice; el.hidden = false; }
         return;
       }
-      this.snapNotice = "";
+      this.exportNotice = "";
       void this.w.busy("export-ext", "Exporting Extraction ZIP", async () => {
         await this.w.pkg.freezeTargets();
         const info = await this.w.pkg.exportExtractionArchive(false);
         this.w.setStatus(`Exported Extraction ZIP: ${info.path}`);
-      });
-    });
-    body.querySelector("#rp-apply-snapshot")?.addEventListener("click", async () => {
-      if (!banner || this.w.running.has("apply-snapshot")) return;
-      const askOverwrite = () => confirmDialog(
-        `Apply snapshot #${banner.number}`,
-        `<p>This workflow already has targets or prior curation decisions. Applying paper extraction snapshot <b>#${banner.number}</b> (${banner.targetCount} target${banner.targetCount === 1 ? "" : "s"}) will replace local targets and may require re-freezing targets or re-running the workflow.</p>`,
-        "Replace targets",
-        true,
-      );
-      const hasLocal = this.allRows().length > 0 || !!this.upstream?.applied;
-      if (banner.hasPersonEdits && !(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.applyEditedSnapshot))) return;
-      if (hasLocal && !(await askOverwrite())) return;
-      await this.w.busy("apply-snapshot", `Applying snapshot #${banner.number}`, async () => {
-        try {
-          await this.w.pkg.applySnapshot({ source_package: banner.sourcePackage, number: banner.number, overwrite: hasLocal });
-        } catch (err) {
-          if (!hasLocal && err instanceof ApiError && err.code === "targets_exist") {
-            if (!(await askOverwrite())) return;
-            await this.w.pkg.applySnapshot({ source_package: banner.sourcePackage, number: banner.number, overwrite: true });
-          } else {
-            throw err;
-          }
-        }
-        this.w.setStatus(`Applied paper extraction snapshot #${banner.number}.`);
       });
     });
     const same = body.querySelector<HTMLDetailsElement>(".same-results:not(.main-claims)");

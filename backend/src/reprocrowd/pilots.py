@@ -476,7 +476,10 @@ def _issue_body(plan: Plan) -> str:
 
 def preview(pkg: Package, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> dict[str, Any]:
     """What a submission would send; contacts no GitHub endpoint."""
+    from . import shared_extraction  # avoid import cycles
+
     paper_sharing.require(pkg, "pilot")
+    shared_extraction.require_current(pkg)
     Prepared(pkg, local_only=True)
     looked_up = Prepared.lookup(pkg)
     with pkg.locked(), tempfile.TemporaryDirectory() as tmp:
@@ -500,9 +503,12 @@ def _save(pkg: Package, rec: GithubPilot) -> GithubPilot:
 
 
 def submit(pkg: Package, *, token: str | None, repo: str | None, exclude: list[str] | None, note: str, synthetic: bool) -> GithubPilot:
+    from . import shared_extraction  # avoid import cycles
+
     gh = GitHub(token)
     with tempfile.TemporaryDirectory() as tmp:
         paper_sharing.require(pkg, "pilot")  # local refusals first, then OpenAlex (before the lock)
+        shared_extraction.require_current(pkg)
         Prepared(pkg, local_only=True)
         looked_up = Prepared.lookup(pkg)
         with pkg.locked():  # checked and copied out together: the files sent are those of the archive that was checked

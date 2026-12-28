@@ -36,7 +36,7 @@ from ..schemas.exports import ResultsSchema
 from ..schemas.extraction_package import ExtractionArchiveInfo, UpstreamExtraction
 from ..schemas.paper_index import PaperIndex
 from ..schemas.original_code import AttestationsFile, DiscoveryReport, EntrypointSpec, FigureAttestation, OriginalCodeSpec, PackageVerdict, RepairPatch, RepairsFile, VerdictReview
-from .. import attempts, attestations, automation, evidence, extraction_archive, extraction_eval, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, usage, verdict, versions, writer
+from .. import attempts, attestations, automation, evidence, extraction_archive, extraction_eval, extraction_stage, extractor, figure_check, lifecycle, lint, paper_index, providers, sandbox, shared_extraction, usage, verdict, versions, writer
 from .. import API_VERSION, __version__, acquire, papers, openalex, paper_export, paper_sharing, pilots, zenodo, codegen, coordinates, curation, database, deps, descriptive, discovery, figures, interpretation, report, run, extractions, files, fulltexts, inputs, jobs, llm, main_claims, metadata, original_code, original_code_agent, repairs, same_results, scripts, step_settings
 from ..config import resolve_effort, resolve_model, settings
 from ..activity import activity as package_activity
@@ -178,7 +178,7 @@ KEEPS_PURE_AI = {
     ("PUT", "/interpretation"), ("DELETE", "/interpretation"), ("PUT", "/descriptive"), ("DELETE", "/descriptive"),
     ("PUT", "/archive"), ("POST", "/submissions"), ("POST", "/deposits"), ("POST", "/deposits/{dep}:refresh"),
     ("POST", "/deposits/{dep}:publish"), ("POST", "/deposits/{dep}:discard"), ("POST", "/pilots"),
-    ("POST", "/extraction/snapshots"), ("POST", "/extraction/snapshots:apply"),
+    ("POST", "/extraction/snapshots"), ("POST", "/extraction/snapshots:apply"), ("POST", "/extraction:use"),
     ("POST", "/extraction"), ("POST", "/extraction:cancel"), ("POST", "/extraction:evaluate"),
     ("PUT", "/extraction-archive"), ("POST", "/extraction-deposits:preview"), ("POST", "/extraction-deposits"),
 }
@@ -254,7 +254,18 @@ def get_pkg(request: Request, p: Annotated[Package, Depends(get_any_pkg)]) -> Pa
     """The package, if this backend can work with the versions of its files (issue #245): an older version without a reader,
     or a newer one, is refused on every request; a read-only package (an older version with a reader) on every unsafe one."""
     versions.ensure_access(p.root, write=request.method not in SAFE)
+    if _builds_on_targets(request):
+        shared_extraction.use(p)
     return p
+
+
+def _builds_on_targets(request: Request) -> bool:
+    """Requests that make something from the targets: a check then takes the paper's extraction, or is refused if the one it took has
+    changed since. The jobs that need targets do the same in ``create_job``."""
+    path = getattr(request.scope.get("route"), "path", "").removeprefix(PACKAGE_ROUTE)
+    if request.method in SAFE or path.endswith((":preview", ":discover")):
+        return False
+    return path == "/targets:freeze" or re.split("[/:]", path.lstrip("/"), maxsplit=1)[0] in {"actions", "step-settings", "script", "original-code"}
 
 
 AnyPkg = Annotated[Package, Depends(get_any_pkg)]
@@ -883,9 +894,10 @@ def curation_routes(kind: str, fields: type, view: type, patch_model: type, blin
     @api.get(base, tags=[kind], response_model=Listing, summary=f"List {kind}",
              description=f"`view=effective` (default): manual {kind} and enabled LLM entries with edits applied, with their origin. "
                          f"`view=raw`: the stored {kind}.json (LLM versions, edits, runs)."
-                         + (" `view=blinded`: effective targets without reported values and notes." if blinded_view else ""))
+                         + (" `view=blinded`: effective targets without reported values and notes. A check that hasn't built on its paper's "
+                            "extraction yet lists the targets there." if blinded_view else ""))
     def list_items(pkg: Pkg, page: Paged, view_: Annotated[Views, Query(alias="view")] = "effective", include_disabled: bool = False):
-        cur = curation.Curation(pkg, kind)
+        cur = curation.Curation(shared_extraction.targets_of(pkg) if kind == "targets" else pkg, kind)
         if view_ == "raw":
             return cur.load()
         if view_ == "blinded":
@@ -992,7 +1004,7 @@ def import_targets(pkg: Pkg, body: M.TargetsImport):
          description="For the current targets and table cells: groups that are linked, groups that may be the same result, and whether the "
                      "values in each agree. No comparison or verdict depends on it.", responses=errors("package_invalid"))
 def get_same_results(pkg: Pkg):
-    return same_results.load(pkg)
+    return same_results.load(shared_extraction.targets_of(pkg))
 
 
 @api.post("/packages/{pkg}/same-results", tags=["targets"], response_model=same_results.SameResults, summary="Ask a model which numbers report the same result",
@@ -1034,16 +1046,29 @@ def get_snapshot(pkg: Pkg, number: int):
                            "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
 def apply_snapshot(pkg: Pkg, body: M.ApplySnapshotRequest):
     """Copy a registered package's snapshot into this package."""
+    shared_extraction.refuse_own(pkg)
     src = Registry().get(body.source_package)
     versions.ensure_readable(src.root)
     return extraction_stage.apply_snapshot(pkg, extraction_stage.get_snapshot(src, body.number), src_pkg=src, overwrite=body.overwrite)
 
 
-@api.get("/packages/{pkg}/extraction/upstream", tags=["targets"], response_model=papers.UpstreamSnapshotStatus,
+@api.get("/packages/{pkg}/extraction/shared", tags=["targets"], response_model=shared_extraction.SharedExtraction,
+         summary="Which checks use the paper's extraction",
+         description="All checks of a paper use its extraction. For a check: whether it uses the extraction as it is now. For the extraction: which "
+                     "checks a change would make out of date.",
          responses=errors("package_invalid", "package_version_unsupported", "package_version_newer"))
-def upstream_extraction(pkg: Pkg):
-    """Compare this package's applied snapshot with the latest one from its paper."""
-    return papers.extraction_update_status(pkg)
+def shared_extraction_status(pkg: Pkg):
+    return shared_extraction.status(pkg)
+
+
+@api.post("/packages/{pkg}/extraction:use", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef | None,
+          summary="Bring a check up to date with the paper's extraction",
+          description="Replaces the check's targets, links and main claims by the extraction's as they are now, and records which. What the check "
+                      "made from an earlier version is kept, and is out of date until it is made again. Null if there is nothing to take.",
+          responses=errors("automation_running", "job_running", "targets_empty", "in_use", "name_taken", "extraction_replaced",
+                           "package_read_only", "package_invalid", "package_version_unsupported", "package_version_newer"))
+def use_extraction(pkg: Pkg):
+    return shared_extraction.use(pkg, update=True)
 
 
 @api.get("/packages/{pkg}/extraction/snapshot-ref", tags=["targets"], response_model=extraction_stage.ExtractionSnapshotRef | None,
@@ -1067,7 +1092,7 @@ def evaluate_extraction(pkg: AnyPkg, body: M.EvaluateExtractionRequest):
          description="The targets, the numbers that report the same result, the main claims and what the model was shown, as they hold now, with a "
                      "hash of the content. Needs no track. Calls no model.", responses=errors("package_invalid"))
 def get_paper_extraction(pkg: Pkg):
-    return extraction_stage.load(pkg)
+    return extraction_stage.load(shared_extraction.targets_of(pkg))
 
 
 @api.post("/packages/{pkg}/extraction", tags=["targets"], response_model=extraction_stage.ExtractionRun, summary="Extract everything the paper alone determines",
@@ -1091,7 +1116,7 @@ def cancel_paper_extraction(pkg: Pkg):
          description="Each claim is quoted from the paper, with the targets and table cells that directly support it; none is an answer too. "
                      "Advisory: no comparison, verdict or attestation depends on it.", responses=errors("package_invalid"))
 def get_main_claims(pkg: Pkg):
-    return main_claims.load(pkg)
+    return main_claims.load(shared_extraction.targets_of(pkg))
 
 
 @api.post("/packages/{pkg}/main-claims", tags=["targets"], response_model=main_claims.MainClaims, summary="Ask a model for the paper's main claims",
@@ -1353,6 +1378,8 @@ def run_isolation():
                            "job_start_failed", "program_not_found", "original_code_blocked", "isolation_unavailable", "staging_collision", "patch_stale",
                            "port_unapproved", "port_stale", "track_mismatch", "library_unusable", "schema_invalid"))
 def create_job(pkg: Pkg, body: Annotated[M.JobCreate, Body()], response: Response):
+    if not isinstance(body, M.InstallDepsJobCreate):
+        shared_extraction.use(pkg)
     if isinstance(body, M.RunJobCreate):
         job = run.start(pkg, runs=body.runs, allow_unconfined=body.allow_unconfined)
     elif isinstance(body, M.InstallDepsJobCreate):

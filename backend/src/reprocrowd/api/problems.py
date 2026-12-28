@@ -137,6 +137,8 @@ CATALOG: dict[str, tuple[int, str]] = {
     "comparison_missing": (409, "Create a report with a comparison first"),
     "archive_missing": (409, "Create the archive first"),
     "targets_not_frozen": (409, "Freeze at least one target into results_schema.json before exporting an extraction package"),
+    "extraction_shared": (409, "All checks of a paper share its extraction; change the targets there"),
+    "extraction_outdated": (409, "The paper's extraction changed since this check used it; bring the check up to date"),
     "targets_exist": (409, "Package already has targets; pass overwrite=true to replace them"),
     "extraction_archive_invalid": (422, "The extraction archive failed validation"),
     "extraction_archive_missing": (409, "Create the extraction archive first"),

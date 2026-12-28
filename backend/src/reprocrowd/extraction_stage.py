@@ -231,6 +231,9 @@ def start_accepting() -> None:
 def run(pkg: Package, options: Options, cancel: Event | None = None) -> ExtractionRun:
     """Extract what is missing, and return when it is done. A part that still fits is kept, so running it again resumes a stopped run."""
     recipes.get(options.targets_recipe, "targets")  # an unknown recipe is refused before any call
+    from . import shared_extraction  # avoid import cycles
+
+    shared_extraction.refuse_own(pkg)
     stop = cancel or Event()
     slot_path = locks.automation_slot(pkg.root)
     with _lock:
@@ -650,7 +653,7 @@ def apply_snapshot(dst_pkg: Package, snap: ExtractionSnapshot, *, src_pkg: Packa
         tf.llm_runs = [run.model_copy(update={"request": {**run.request, "copied_from_snapshot": {
             "source_package": snap.source_package, "number": snap.number, "sha256": snap.sha256}}}) for run in tf.llm_runs]
         _apply_documents(dst_pkg, snap, src_pkg, overwrite)
-        cur._save(tf)
+        cur._save(tf, shared=True)
         for rel, value in ((same_results.FILE, snap.same_results), (main_claims.FILE, snap.main_claims),
                            (passages.FILE, snap.passages_selection)):
             path = dst_pkg.path(rel)

@@ -156,7 +156,7 @@ try {
   assert.match(sideHtml, /Home/);
   assert.doesNotMatch(sideHtml, /id="mode-toggle"|data-mode-toggle|role="switch"/i, "No mode toggle in sidebar");
   assert.doesNotMatch(await win.locator("#side #pk").innerText(), /Replication Dynamics/, "Paper-scoped sidebar hides other papers");
-  assert.equal(await win.locator("#ext-snapshot").getAttribute("aria-disabled"), "true", "Take snapshot is aria-disabled when 0 targets");
+  assert.doesNotMatch(await win.locator(".paper-home").innerText(), /snapshot/i);
   await checkNoOverflow("paper-dossier-1440");
   await shot("06-paper-dossier");
 
@@ -228,8 +228,9 @@ try {
   // 5. Pure AI void-badge warning dialog (Cancel aborts, Continue + Don't show again persists, Settings re-enables).
   const recEntries = await call("listPackages");
   const recA = recEntries.find((e) => e.paper_path === folderA && e.track === "recreation");
+  const extA = recEntries.find((e) => e.paper_path === folderA && !e.track);
   assert.ok(recA, "Paper A recreation package exists");
-  const provPath = path.join(recA.path, ".reprocrowd", "history", "provenance.json");
+  const provPath = path.join(extA.path, ".reprocrowd", "history", "provenance.json");
   fs.mkdirSync(path.dirname(provPath), { recursive: true });
   const emptyComp = (component) => ({
     component, status: "pure_ai", edited_at: null, reasons: [], changed_files: [], event_ids: [],
@@ -256,8 +257,13 @@ try {
   // A check's own address leads to its paper, with the check open.
   await win.waitForSelector("#recreation-stage-6", { timeout: 60_000 });
   assert.ok((await win.evaluate(() => location.hash)).startsWith("#paper="));
+  // The check has no targets of its own: its stage leads to the paper's extraction, further up the same page.
   await win.click("#route [data-stage-id=recreation-stage-1]");
-  const targets = () => win.evaluate(async (id) => (await window.reprocrowd.call("package", [id, "pkg", "GET", "/targets"])).ok.data, recA.id);
+  await win.locator("#recreation-stage-1-body").getByText("no targets yet").waitFor();
+  await shot("08-shared-targets");
+  await win.click("#rp-open-extraction");
+  await win.waitForSelector("#extraction-stage-1", { timeout: 60_000 });
+  const targets = () => win.evaluate(async (id) => (await window.reprocrowd.call("package", [id, "pkg", "GET", "/targets"])).ok.data, extA.id);
   await win.waitForSelector("#targets-add", { timeout: 30_000 });
   // The warning comes before the form, not after it has been filled in; Cancel leaves the form closed.
   await win.click("#targets-add");
@@ -275,7 +281,7 @@ try {
   await win.waitForSelector(".dlg-pure-ai-warn", { timeout: 10_000 });
   await win.check('.dlg-pure-ai-warn [name="dontShowAgain"]');
   await win.click('.dlg-pure-ai-warn button[value="ok"]');
-  const form = win.locator("#recreation-stage-1 dialog.inline-panel");
+  const form = win.locator("#extraction-stage-1 dialog.inline-panel");
   const fill = async (description, expected) => {
     await form.locator("[name=description]").fill(description);
     await form.locator("[name=expected]").fill(expected);
@@ -294,20 +300,20 @@ try {
   assert.equal(savedCfg.warnVoidPureAi, false, "Don't show again persists warnVoidPureAi: false");
   assert.equal((await targets()).length, 1, "Target saved after confirming the warning");
   // The new target is one line, which unfolds and folds.
-  const line = win.locator("#recreation-stage-1 .li-open").first();
+  const line = win.locator("#extraction-stage-1 .li-open").first();
   await line.click();
-  await win.waitForSelector("#recreation-stage-1 .li-more");
-  await win.locator("#recreation-stage-1 .li-open").first().click();
-  await win.waitForSelector("#recreation-stage-1 .li-more", { state: "detached" });
+  await win.waitForSelector("#extraction-stage-1 .li-more");
+  await win.locator("#extraction-stage-1 .li-open").first().click();
+  await win.waitForSelector("#extraction-stage-1 .li-more", { state: "detached" });
 
   // A second edit skips the warning. What is typed survives a redraw of the page and folding another stage.
   await win.click("#targets-add");
   await form.locator("[name=description]").waitFor();
   assert.equal(await win.locator(".dlg-pure-ai-warn").count(), 0, "Later edits skip the warning when disabled");
   await fill("Second target skips warning", "0.91");
-  await win.click("#recreation-stage-0 [data-toggle]");
+  await win.click("#extraction-stage-0 [data-toggle]");
   await win.waitForTimeout(400);
-  assert.equal(await win.locator("#recreation-stage-0-body").isVisible(), false, "A stage folds");
+  assert.equal(await win.locator("#extraction-stage-0-body").isVisible(), false, "A stage folds");
   assert.equal(await form.locator("[name=description]").inputValue(), "Second target skips warning");
   await form.locator("button[value=ok]").click();
   await form.waitFor({ state: "detached", timeout: 10_000 });
@@ -326,10 +332,10 @@ try {
   // Closing a check keeps what is typed in it; leaving the paper and coming back finds it open again.
   await win.click("#targets-add");
   await form.locator("[name=description]").fill("Typed before closing");
-  await win.click('[data-work="recreation"]');
-  assert.equal(await win.locator("#recreation-stage-1").isVisible(), false);
-  assert.equal(await win.locator("#route li.sub").count(), 0);
-  await win.click('[data-work="recreation"]');
+  await win.click('#ext-open');
+  assert.equal(await win.locator("#extraction-stage-1").isVisible(), false);
+  assert.equal(await win.locator("#route li.sub").count(), 7);
+  await win.click('#ext-open');
   assert.equal(await form.locator("[name=description]").inputValue(), "Typed before closing");
   await form.locator("button[value=cancel]").click();
   await Promise.all([win.waitForEvent("load"), win.click("#back")]);

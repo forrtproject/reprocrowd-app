@@ -53,10 +53,13 @@ try {
   await win.click("[data-add=computational]", { timeout: 90000 });
   await win.click('[data-work="computational"]');
   await win.waitForSelector("#route [data-stage-id=computational-stage-6]", { timeout: 90000 });
-  packageId = await win.evaluate(async () => (await window.reprocrowd.call("listPackages", [])).ok.find((p) => p.track === "original_code").id);
-  await api("POST", "/inputs", { path: inputs });
+  const idOf = (track) => win.evaluate(async (track) => (await window.reprocrowd.call("listPackages", [])).ok.find((p) => (p.track ?? null) === track).id, track);
+  packageId = await idOf(null); // the paper's extraction
+  await win.evaluate((id) => window.reprocrowd.call("openPackage", [id]), packageId);
   for (const [description, expected] of [["Mean improvement", "3.00"], ["Sample standard deviation of improvement", "1.83"]])
     await api("POST", "/targets", { type: "number", unreferenced: true, note: "Results paragraph", description, expected });
+  packageId = await idOf("original_code");
+  await api("POST", "/inputs", { path: inputs });
 
   await step(5);
   await win.getByText("Go to original code").waitFor();

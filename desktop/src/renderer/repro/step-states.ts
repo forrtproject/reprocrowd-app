@@ -3,10 +3,10 @@
 // original-code package) shows none rather than a guess. Each state has an icon and a word, not only a colour.
 import type { Job, JobStatus } from "../types";
 
-export type StepState = "done" | "running" | "failed" | "stopped" | "todo";
+export type StepState = "done" | "running" | "failed" | "stopped" | "outdated" | "todo";
 
-export const STATE_ICON: Record<StepState, string> = { done: "✓", running: "↻", failed: "✕", stopped: "■", todo: "○" };
-export const STATE_LABEL: Record<StepState, string> = { done: "done", running: "running", failed: "failed", stopped: "stopped before finishing", todo: "not started" };
+export const STATE_ICON: Record<StepState, string> = { done: "✓", running: "↻", failed: "✕", stopped: "■", outdated: "!", todo: "○" };
+export const STATE_LABEL: Record<StepState, string> = { done: "done", running: "running", failed: "failed", stopped: "stopped before finishing", outdated: "out of date", todo: "not started" };
 
 export interface PackageFacts {
   originalCode: boolean;

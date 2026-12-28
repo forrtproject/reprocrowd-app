@@ -17,7 +17,7 @@ interface Panel { dlg: HTMLDialogElement; spot: Spot; holder: HTMLElement; touch
 
 const CONTROL = "button, a, summary, select, input, textarea, label, [data-act]";
 /** The blocks a control can stand in: the panel goes below the whole block, not into the middle of a line of buttons. */
-const BLOCK = ".actions, .auto-actions, .card-head, .form-row, .gen-row, .map-row, .oc-choice, .ss-item, .sr-group, .snapshot-bar, .upstream-banner, .rp-bulk, .log-head, .deposit, .token-row, li, p, fieldset";
+const BLOCK = ".actions, .auto-actions, .card-head, .form-row, .gen-row, .map-row, .oc-choice, .ss-item, .sr-group, .rp-bulk, .log-head, .deposit, .token-row, li, p, fieldset";
 
 let last: Spot | null = null;
 const panels: Panel[] = [];
@@ -39,7 +39,7 @@ export function selectorOf(el: Element, root: Element): string {
 
 function remember(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return;
-  if (target.closest(".dlg-pure-ai-warn")) return; // asked before a form opens: that still belongs below its control
+  if (target.closest(".dlg-pure-ai-warn, .dlg-invalidates")) return; // asked before a form opens: that still belongs below its control
   const root = target.closest<HTMLElement>(`[${INLINE}]`);
   if (!root) {
     last = null;

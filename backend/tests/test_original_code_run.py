@@ -26,8 +26,9 @@ def portable(client, monkeypatch):
 def configure(client, pkg, tmp_path, tree, *, entrypoints=None, mappings=None, targets=None, **options):
     url = f"/v1/packages/{pkg.id}"
     names = add_inputs(client, pkg, tmp_path, tree) if tree else {}
+    shared = client.get(url + "/extraction/shared").json()["extraction"]  # a paper's checks share its extraction
     for result in targets if targets is not None else [target(42)]:
-        response = client.post(url + "/targets", json=result)
+        response = client.post(f"/v1/packages/{shared or pkg.id}/targets", json=result)
         assert response.status_code == 201, response.text
     data = spec(entrypoints=entrypoints if entrypoints is not None else [entry(path="a.py", runner="python_script")],
                 mappings=mappings if mappings is not None else [mapping(artifact_relpath="res.csv", selector={"row": 1, "column": "n"})],

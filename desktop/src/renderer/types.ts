@@ -1071,42 +1071,6 @@ export interface ExtractionStatus {
   bundle_count: number;
   same_result_groups: number;
   main_claims_count: number;
-  latest_snapshot?: number | null;
-  latest_snapshot_sha256?: string | null;
-  has_unsnapshotted_changes: boolean;
-}
-export interface ExtractionSnapshot {
-  schema_version: "1.0";
-  number: number;
-  taken_at: string;
-  sha256: string;
-  source_package: string;
-  has_person_edits: boolean;
-  documents: { name: string; sha256: string; method: "parse" | "reconcile"; fulltexts: string[]; document: Document }[];
-  targets: Target[];
-  bundles: TargetBundle[];
-  llm_runs: LlmRun<Target>[];
-  manual: Target[];
-  origins: unknown[];
-  calls: ExtractionCallSummary[];
-  same_results?: Record<string, unknown> | null;
-  main_claims?: Record<string, unknown> | null;
-  passages_selection?: Record<string, unknown> | null;
-  last_item: number;
-  last_run: number;
-  last_bundle: number;
-}
-export interface ExtractionSnapshotSummary {
-  number: number;
-  taken_at: string;
-  sha256: string;
-  source_package: string;
-  has_person_edits: boolean;
-  target_count: number;
-  bundle_count: number;
-  document_hashes: Record<string, string>;
-  has_same_results: boolean;
-  has_main_claims: boolean;
 }
 export interface ExtractionSnapshotRef {
   schema_version: "1.0";
@@ -1118,11 +1082,15 @@ export interface ExtractionSnapshotRef {
   document_hashes: Record<string, string>;
   has_person_edits: boolean;
 }
-export interface UpstreamSnapshotStatus {
-  applied: ExtractionSnapshotRef | null;
-  paper_extraction_package: string | null;
-  latest_snapshot: ExtractionSnapshotSummary | null;
-  newer_available: boolean;
+/** How a check stands to the extraction that all checks of its paper share. */
+export interface SharedExtraction {
+  /** The extraction's package; null when this package keeps its own targets. */
+  extraction: string | null;
+  /** null for the extraction itself. own: targets from before the extraction was shared; outdated: it changed since the check used it. */
+  use: "own" | "unused" | "current" | "outdated" | null;
+  target_count: number;
+  /** The checks that a change to the extraction makes out of date. */
+  used_by: Check[];
 }
 export interface ExtractionArchiveInfo {
   path: string;

@@ -61,34 +61,6 @@ def test_cancel_then_resume_after_targets(study, monkeypatch):
     assert calls("/v1/packages/study-extraction") == ["targets", "same-results", "main-claims"]
 
 
-def test_recipe_and_upstream(client, study):
-    ws, root, source = study
-    dst = Registry().get("study-original-code")
-    url = f"/v1/packages/{dst.id}/extraction/upstream"
-
-    def status():
-        response = client.get(url)
-        assert response.status_code == 200
-        assert response.json() == ws.package(dst.id).upstream_extraction().model_dump(mode="json")
-        return response.json()
-
-    assert not status()["newer_available"]
-    assert papers.apply_latest_snapshot(dst) is None
-    source.extract()
-    snap = source.take_snapshot()
-    before = status()
-    assert before["newer_available"] and before["applied"] is None
-    assert before["paper_extraction_package"] == "study-extraction"
-    assert papers.apply_latest_snapshot(dst, recipe="targets/linen-lantern") is None
-    ref = papers.apply_latest_snapshot(dst, recipe=snap.calls[0].recipe)
-    assert ref.snapshot_number == 1 and not status()["newer_available"]
-    source.take_snapshot(force=True)
-    after = status()
-    assert after["latest_snapshot"]["number"] == 2 and after["newer_available"]
-    assert after["applied"]["snapshot_number"] == 1
-    assert papers.apply_latest_snapshot(dst) is None
-
-
 def test_shared_snapshot_and_reports(client, study, monkeypatch, tmp_path, sandboxed, unmasked):
     ws, root, source = study
     ws.add_paper_input(root, FIXTURES / "data.csv")
@@ -108,21 +80,25 @@ def test_shared_snapshot_and_reports(client, study, monkeypatch, tmp_path, sandb
     add_inputs(client, a, tmp_path, {"a.py": writes(res__csv="n\n512.4\n")}, name="orig")
     setup = spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")])
     assert client.put(url + "/original-code", json=setup).status_code == 201
+    shared = "/v1/packages/study-extraction"
     link = {"action": "same", "members": ["T001", "T002"]}
-    assert client.post(url + "/same-results/decisions", json=link).status_code == 200
+    assert client.post(shared + "/same-results/decisions", json=link).status_code == 200
     finished = ws.run_paper(root, allow_execution=True)
     assert all(s["status"] == "completed" for s in finished.values()), finished
+    snap = source.snapshot(2)  # taken when the checks went on with the changed extraction
     for track in papers.TRACKS:
         pkg = Registry().get(ws.paper(root).packages[track].id)
         report.recorded(pkg)
         html = pkg.path("report.html").read_text()
-        assert f"Extraction snapshot #1 (sha256: {report.shorthash(snap.sha256)})" in html
+        assert f"Extraction snapshot #2 (sha256: {report.shorthash(snap.sha256)})" in html
         assert not set(calls(f"/v1/packages/{pkg.id}")).intersection({"targets", "same-results", "main-claims", "passages"})
     assert "Inconsistent reporting" in a.path("report.html").read_text()
     assert "actions" in calls("/v1/packages/study-recreation")
-    assert client.post(url + "/same-results/decisions", json=link | {"action": "undo"}).status_code == 200
-    with pytest.raises(ApiError, match="contradict"):
+    report.write_archive(a)
+    assert client.post(shared + "/same-results/decisions", json=link | {"action": "undo"}).status_code == 200
+    with pytest.raises(ApiError) as e:
         report.write_archive(a)
+    assert e.value.code == "extraction_outdated"
 
 
 def test_cli_extraction_then_full_recreation(study, rc, unmasked):

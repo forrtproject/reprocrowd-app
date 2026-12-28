@@ -131,28 +131,26 @@ def test_full_extraction_stage_lifecycle_offline(client, tmp_path, monkeypatch, 
         assert ref_rec.has_person_edits is True
         assert [t.id for t in ws.package(trk.id).targets()] == [t.id for t in snap2.targets]
         assert ws.package(trk.id).targets()[0].description == edited_desc
-        # Neither track ever re-runs passages, targets, or main-claims from the snapshot.
+        # Neither track searches the paper itself.
         trk_calls = set(calls(f"/v1/packages/{trk.id}"))
-        assert not trk_calls.intersection({"passages", "targets", "main-claims"})
-        if trk.id == track_a.id:
-            assert "same-results" not in trk_calls
-        else:
-            # Track B catches up same-results because T001 was edited without re-running same-results in extraction/.
-            assert "same-results" in trk_calls
+        assert not trk_calls.intersection({"passages", "targets", "same-results", "main-claims"})
 
     # Setup Track A + conflicting same-result link -> verify Inconsistent reporting and snapshot provenance in both reports
     add_inputs(client, track_a, tmp_path, {"a.py": writes(res__csv="n\n512.4\n")}, name="orig")
     setup = spec(author_root="inputs/orig", entrypoints=[py()], mappings=[cell(author="llm", confirmed_by="Tester")])
     assert client.put(f"/v1/packages/{track_a.id}/original-code", json=setup).status_code == 201
     link = {"action": "same", "members": [snap2.targets[0].id, snap2.targets[1].id]}
-    assert client.post(f"/v1/packages/{track_a.id}/same-results/decisions", json=link).status_code == 200
+    refused = client.post(f"/v1/packages/{track_a.id}/same-results/decisions", json=link)
+    assert refused.status_code == 409 and refused.json()["code"] == "extraction_shared"
+    assert client.post(f"/v1/packages/{ext_pkg.id}/same-results/decisions", json=link).status_code == 200
 
     finished = ws.run_paper(root, allow_execution=True)
     assert all(s["status"] == "completed" for s in finished.values()), finished
+    snap3 = ext_handle.snapshot(3)  # taken when the checks went on
     for trk in (track_a, track_b):
         report.recorded(trk)
         html = trk.path("report.html").read_text(encoding="utf-8")
-        assert f"Extraction snapshot #2 (sha256: {report.shorthash(snap2.sha256)})" in html
+        assert f"Extraction snapshot #3 (sha256: {report.shorthash(snap3.sha256)})" in html
     assert "Inconsistent reporting" in track_a.path("report.html").read_text(encoding="utf-8")
 
     # 7. Export standalone Extraction ZIP from <paper>/extraction/ and inspect contents

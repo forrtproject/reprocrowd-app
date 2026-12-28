@@ -560,6 +560,9 @@ def _links(server_url: str, dep: dict[str, Any]) -> tuple[str, str | None]:
 def preview(pkg: Package, exclude: list[str] | None, note: str, creators: list[ZenodoCreator] | None, community: str | None) -> dict[str, Any]:
     """What a deposit would send, without sending anything."""
     sharing = paper_sharing.require(pkg, "zenodo")
+    from . import shared_extraction  # avoid import cycles
+
+    shared_extraction.require_current(pkg)
     p = Prepared(pkg, allow_source=True)
     if note:
         paper_export.VerbatimCheck(pkg).check("deposit note", note, next_action="Paraphrase the note and retry.")
@@ -579,8 +582,11 @@ def preview(pkg: Package, exclude: list[str] | None, note: str, creators: list[Z
 
 def create(pkg: Package, *, token: str | None, sandbox: bool | None, exclude: list[str] | None, note: str,
            creators: list[ZenodoCreator] | None, community: str | None, publish: bool) -> ZenodoDeposit:
+    from . import shared_extraction  # avoid import cycles
+
     url, sb = server(sandbox)
     paper_sharing.require(pkg, "zenodo")
+    shared_extraction.require_current(pkg)
     tok = _token(token)
     creators = _creators(creators)
     if publish:
@@ -852,11 +858,14 @@ def refresh(pkg: Package, dep_id: str, token: str | None) -> ZenodoDeposit:
 def publish_deposit(pkg: Package, dep_id: str, token: str | None, given: ZenodoCreator | None = None) -> ZenodoDeposit:
     """Publish a draft. The responsible submitter is ``given`` (a request's), else the draft's first creator; either way
     they need an ORCID iD with a valid check digit, and become the record's first creator before it is published."""
+    from . import shared_extraction  # avoid import cycles
+
     d = _find(pkg, dep_id)
     if d.status == "published":
         return d
     if d.status != "draft":
         raise conflict("deposit_not_draft", f"the deposit is {d.status}; only drafts can be published")
+    shared_extraction.require_current(pkg)
     evidence.require_fresh_run(pkg)  # before the draft's ZIP is compared and OpenAlex asked; Prepared checks it again under the lock
     url = _server_of(d)
     recorded_archive = pkg.load().reprocrowd.archive

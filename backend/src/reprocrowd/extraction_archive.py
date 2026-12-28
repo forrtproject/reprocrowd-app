@@ -375,12 +375,13 @@ def import_into(
     note: str = "",
 ) -> UpstreamExtraction:
     """Import a validated Extraction ZIP into a downstream package and record upstream lineage."""
-    from . import original_code
+    from . import original_code, shared_extraction
 
     if source_doi is not None:
         source_doi = identifiers.doi(source_doi)
     summary, rs, plan, paper_ev, _, _, _ = _read_and_validate_zip(zip_path)
     jobs.ensure_idle(pkg)
+    shared_extraction.refuse_own(pkg)
 
     with pkg.locked():
         m = pkg.load()

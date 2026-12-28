@@ -2427,7 +2427,7 @@ def snapshot_show(pkg: str, number: int):
 @snapshot_cli.command("apply")
 def snapshot_apply(pkg: str, source_package: str, number: int,
                    overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing targets and hand edits.")):
-    """Apply snapshot NUMBER from SOURCE_PACKAGE to PKG."""
+    """Apply snapshot NUMBER from SOURCE_PACKAGE to PKG. Not for a check of a paper: see `rc extraction use`."""
     out(call("POST", f"/packages/{pkg}/extraction/snapshots:apply",
              {"source_package": source_package, "number": number, "overwrite": overwrite}))
 
@@ -2450,6 +2450,18 @@ def extraction_run(pkg: str, extraction: Optional[str] = typer.Option(None, help
 def extraction_show(pkg: str):
     """What was extracted, as it holds now, with a hash of its content. Calls no model."""
     out(call("GET", f"/packages/{pkg}/extraction"))
+
+
+@extraction_cli.command("shared")
+def extraction_shared(pkg: str):
+    """For a check, whether it uses the paper's extraction as it is now. For the extraction, which checks a change makes out of date."""
+    out(call("GET", f"/packages/{pkg}/extraction/shared"))
+
+
+@extraction_cli.command("use")
+def extraction_use(pkg: str):
+    """Bring a check up to date with the paper's extraction. Its earlier results stay, out of date until you run it again."""
+    out(call("POST", f"/packages/{pkg}/extraction:use", timeout=LLM_TIMEOUT))
 
 
 @extraction_cli.command("cancel")

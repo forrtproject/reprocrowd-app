@@ -135,12 +135,17 @@ await win.setViewportSize({ width: 1440, height: 900 });
 const shot = (name) => win.screenshot({ path: path.join(OUT, `${name}.png`) });
 /** Requests about the package under test name it. */
 let packageId;
+/** The paper's extraction, whose targets all its checks use. */
+let extractionId;
 const inPackage = (method, ...args) => call("package", packageId, method, ...args);
 const openRecreation = async () => {
   await win.click('[data-work="recreation"]');
   await win.waitForSelector("#route [data-stage-id=recreation-stage-6]", { timeout: 120_000 });
   const folder = new URLSearchParams((await win.evaluate(() => location.hash)).slice(1)).get("paper");
-  packageId = (await call("listPackages")).find((p) => p.paper_path === folder && p.track === "recreation").id;
+  const members = (await call("listPackages")).filter((p) => p.paper_path === folder);
+  packageId = members.find((p) => p.track === "recreation").id;
+  extractionId = members.find((p) => !p.track).id;
+  await call("openPackage", extractionId);
 };
 const goStage = async (k) => {
   await win.click(`#route [data-stage-id=recreation-stage-${k}]`);
@@ -223,6 +228,7 @@ try {
 
   step("the package has the JATS text; set it up to a successful run (backend API)");
   const P = (sub, method = "GET", body) => inPackage("pkg", method, sub, body);
+  const E = (sub, method = "GET", body) => call("package", extractionId, "pkg", method, sub, body);
   const folder = (await inPackage("info")).folder;
   const { jats } = await inPackage("connect");
   const fts = (await P("/fulltexts")).data;
@@ -234,8 +240,8 @@ try {
   const picks = [sents[Math.floor(sents.length * 0.2)], sents[Math.floor(sents.length * 0.5)], sents[Math.floor(sents.length * 0.8)]];
   const targets = [{ type: "number", description: "t", expected: 2.31, decimals: 2 }, { type: "categorical", description: "significant?", expected: "yes" },
                    { type: "table", description: "descriptives", expected: [["Group", "M"], ["A", "512.4"]] }];
-  for (const [i, t] of targets.entries()) await P("/targets", "POST", { ...t, refs: [{ extraction: jats, id: picks[i] }] });
-  await P("/targets", "POST", { type: "number", description: "a result without a passage", expected: 1, unreferenced: true, note: "from the supplement", refs: [] });
+  for (const [i, t] of targets.entries()) await E("/targets", "POST", { ...t, refs: [{ extraction: jats, id: picks[i] }] });
+  await E("/targets", "POST", { type: "number", description: "a result without a passage", expected: 1, unreferenced: true, note: "from the supplement", refs: [] });
   await P("/actions", "POST", { kind: "analysis", summary: "everything", refs: [{ extraction: jats, id: picks[1] }], produces: ["T001", "T002", "T003"] });
   await P("/script", "PUT", { template: "snakemake" });
   fs.writeFileSync(path.join(folder, "Snakefile"), snakefile(`import json, os
@@ -264,16 +270,18 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   }
 
   step("targets: the reader with the cards aligned");
-  await goStage(1);
-  assert.equal(await win.locator("#recreation-stage-1 .li-row").count(), 4, "one line per target to start with");
+  await win.getByText("Uses the paper’s extraction · 4 targets").waitFor();
+  await win.click("#rp-open-extraction");
+  await win.waitForSelector("#extraction-stage-1 .li-row", { timeout: 60_000 });
+  assert.equal(await win.locator("#extraction-stage-1 .li-row").count(), 4, "one line per target to start with");
   await win.click("#targets-view [data-view=reader]");
-  await win.waitForSelector("#recreation-stage-1 .al-cards .al-card");
-  assert.equal(await win.locator("#recreation-stage-1 .al-cards .al-card").count(), 3);
+  await win.waitForSelector("#extraction-stage-1 .al-cards .al-card");
+  assert.equal(await win.locator("#extraction-stage-1 .al-cards .al-card").count(), 3);
   assert.equal(await win.locator(".al-unlinked .al-card").count(), 1, "T004 has no passage");
   // Each card is level with its passage, or below the card above it; never above its passage.
   const geo = await win.evaluate(() =>
-    [...document.querySelectorAll("#recreation-stage-1 .al-cards .al-card")].map((c) => {
-      const ref = document.querySelectorAll("#recreation-stage-1 .al-text .sent.ref");
+    [...document.querySelectorAll("#extraction-stage-1 .al-cards .al-card")].map((c) => {
+      const ref = document.querySelectorAll("#extraction-stage-1 .al-text .sent.ref");
       return { id: c.dataset.id, top: c.getBoundingClientRect().top };
     }),
   );
@@ -295,16 +303,18 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await shot("04b-marked");
   // Cancel must close the dialog even while the required description is still empty.
   await win.click(".al-bar [data-act=add]");
+  await win.click(".dlg-invalidates button[value=ok]"); // the recreation has used these targets
   await win.waitForSelector(".dlg-wide [name=description]");
   await win.click(".dlg-wide button[value=cancel]");
   await win.waitForSelector(".dlg-wide", { state: "detached", timeout: 5000 });
   await win.click(".al-bar [data-act=add]");
+  await win.click(".dlg-invalidates button[value=ok]"); // nothing was changed yet
   await win.waitForSelector(`.dlg-wide .picker input[data-node="${free}"]:checked`, { state: "attached" });
   await win.fill(".dlg-wide [name=description]", "a result marked in the reader");
   await win.fill(".dlg-wide [name=expected]", "3");
   await win.click(".dlg-wide button[value=ok]");
-  await win.waitForFunction(() => document.querySelectorAll("#recreation-stage-1 .al-cards .al-card").length === 4);
-  const added = (await P("/targets")).data.find((x) => x.item.description === "a result marked in the reader").item;
+  await win.waitForFunction(() => document.querySelectorAll("#extraction-stage-1 .al-cards .al-card").length === 4);
+  const added = (await E("/targets")).data.find((x) => x.item.description === "a result marked in the reader").item;
   assert.deepEqual(added.refs, [{ extraction: jats, id: free }]);
   assert.ok(await win.locator(".al-bar").isHidden(), "the marks are cleared once used");
 
@@ -317,11 +327,11 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click(".dlg-edit button.primary");
   await win.waitForFunction((id) => document.querySelector(`.al-card[data-id="${id}"] .al-desc`)?.textContent?.includes("edited"), added.id);
   await win.click("#targets-view [data-view=table]");
-  await win.waitForSelector("#recreation-stage-1 .rp-items tbody tr[data-id]");
-  assert.equal(await win.locator("#recreation-stage-1 .rp-items tbody tr[data-id]").count(), 5);
+  await win.waitForSelector("#extraction-stage-1 .rp-items tbody tr[data-id]");
+  assert.equal(await win.locator("#extraction-stage-1 .rp-items tbody tr[data-id]").count(), 5);
   await win.click("#targets-view [data-view=reader]");
-  await win.waitForSelector("#recreation-stage-1 .al-cards .al-card");
-  await P(`/targets/${added.id}`, "DELETE");
+  await win.waitForSelector("#extraction-stage-1 .al-cards .al-card");
+  await E(`/targets/${added.id}`, "DELETE");
 
   step("analysis plan: the reader too");
   await goStage(2);
