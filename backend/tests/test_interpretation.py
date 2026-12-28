@@ -275,6 +275,8 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
         text = pv.json()["prompt"]
         assert f"## For {audience} " in text and "Computational verdict status:" in text
         assert "source=descriptive" not in text and "source=linked_check" not in text
+        assert "A matching value or sign cannot establish which calculation produced it" in text
+        assert "Never infer that nobody performed the check" in text
 
     r = confined.put(url + "/interpretation", json={})
     assert r.status_code == 201, r.text
@@ -707,6 +709,7 @@ def test_descriptive_only_interpretation_without_targets_or_report(client, tmp_p
         assert preview.status_code == 200, preview.text
         text = preview.json()["prompt"]
         assert f"## For {audience} " in text and "For evidence.source choose only from descriptive, paper." in text
+        assert "Preserve the paper's wording for associations" in text
         assert f'[{finding["id"]}] {finding["title"]}' in text
         assert "hospitalised ~ vaccinated + age_c + sex + ethnicity" not in text
         generated = client.put(p + "/interpretation", json=request)
