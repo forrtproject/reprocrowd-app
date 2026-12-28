@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), "track-a-"));
+const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "track-a-")));
 const packagesRoot = path.join(temp, "packages");
 const project = path.join(packagesRoot, "paired");
 const folder = path.join(project, "original_code");

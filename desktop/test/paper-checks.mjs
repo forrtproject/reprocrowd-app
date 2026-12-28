@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { snakefile, withSnakemake } from "./snakemake.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), "paper-checks-"));
+const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "paper-checks-")));
 const packagesRoot = path.join(temp, "papers");
 const project = path.join(packagesRoot, "Paired observations");
 const author = path.join(project, "original_code");

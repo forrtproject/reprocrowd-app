@@ -18,7 +18,7 @@ const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = path.join(APP, "test-output", "ui-redesign");
 fs.mkdirSync(OUT, { recursive: true });
 
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), "rc-ui-redesign-"));
+const userData = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "rc-ui-redesign-")));
 const packagesRoot = path.join(userData, "packages");
 fs.mkdirSync(packagesRoot, { recursive: true });
 const settingsPath = path.join(userData, "settings.json");
