@@ -8,7 +8,7 @@
 // - Forms and questions open in the page (panel.ts); only the Full AI warning is a pop-up (confirmPureAiEdit).
 import { isBackendDown, type Info, type Pkg } from "../api";
 import { reportProblem } from "../errors";
-import { INLINE, keepPanels, selectorOf } from "../panel";
+import { INLINE, keepPanels, pressed, selectorOf } from "../panel";
 import { confirmVoidPureAi } from "../pure-ai-guard";
 import { keepPlace, type Outline, type OutlineItem } from "../outline";
 import type { SidebarStage } from "../sidebar";
@@ -279,6 +279,7 @@ export class StageHost {
   /** Run fn with `key` marked as running (buttons disable), errors shown where the person is, then reload this stage
    * and the ones that build on it. */
   async busy<T>(key: string, label: string, fn: (progress: (completed: number, total: number) => void) => Promise<T>): Promise<T | undefined> {
+    const at = pressed();
     this.startTask(key, label);
     let failed: unknown;
     try {
@@ -298,7 +299,7 @@ export class StageHost {
       this.running.delete(key);
       this.wizard.showProgress();
       await this.render();
-      if (failed !== undefined) showError(label, failed);
+      if (failed !== undefined) showError(label, failed, at);
       this.wizard.refreshAfter(this.index);
       this.wizard.usage?.follow(); // it may have called a model
     }

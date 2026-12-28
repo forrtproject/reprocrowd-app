@@ -8,7 +8,7 @@
 /** Marks an element whose forms open in the page. */
 export const INLINE = "data-inline";
 
-interface Spot {
+export interface Spot {
   root: HTMLElement;
   /** The control, or the one drawn in its place since. */
   find(): HTMLElement | null;
@@ -22,8 +22,14 @@ const BLOCK = ".actions, .auto-actions, .card-head, .form-row, .gen-row, .map-ro
 let last: Spot | null = null;
 const panels: Panel[] = [];
 
-/** A selector for `el` below `root` that still finds it after a redraw: by ids and data attributes, else its place. */
+/** A selector for `el` below `root` that still finds it after a redraw: by ids and data attributes; with its exact place
+ * where those also fit another element. */
 export function selectorOf(el: Element, root: Element): string {
+  const loose = partsOf(el, root, false).join(" ");
+  return root.querySelector(loose) === el ? loose : partsOf(el, root, true).join(" > ");
+}
+
+function partsOf(el: Element, root: Element, exact: boolean): string[] {
   const parts: string[] = [];
   for (let e: Element | null = el; e && e !== root; e = e.parentElement) {
     if (e.id) {
@@ -31,10 +37,11 @@ export function selectorOf(el: Element, root: Element): string {
       break;
     }
     const attrs = [...e.attributes].filter((a) => (a.name.startsWith("data-") && a.name !== "data-kind") || (e === el && (a.name === "name" || a.name === "value")));
-    if (attrs.length) parts.unshift(e.tagName.toLowerCase() + attrs.map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join(""));
-    else if (e === el) parts.unshift(`${e.tagName.toLowerCase()}:nth-child(${[...(e.parentElement?.children ?? [])].indexOf(e) + 1})`);
+    const place = exact || (e === el && !attrs.length) ? `:nth-child(${[...(e.parentElement?.children ?? [])].indexOf(e) + 1})` : "";
+    if (attrs.length || place) parts.unshift(e.tagName.toLowerCase() + attrs.map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join("") + place);
+    if (exact && e.parentElement === root) parts.unshift(":scope");
   }
-  return parts.join(" ");
+  return parts;
 }
 
 function remember(target: EventTarget | null) {
@@ -46,9 +53,16 @@ function remember(target: EventTarget | null) {
     return;
   }
   const el = target.closest<HTMLElement>(CONTROL) ?? target;
-  const selector = selectorOf(el, root);
-  last = { root, find: () => (el.isConnected ? el : selector ? root.querySelector<HTMLElement>(selector) : null) };
+  // A control in an open form goes with it: what opens after that belongs where the form was.
+  const form = panels.filter((p) => p.dlg.contains(el)).at(-1);
+  const within = form?.dlg ?? root;
+  const selector = selectorOf(el, within);
+  last = { root, find: () => (el.isConnected ? el : (within.isConnected ? within.querySelector<HTMLElement>(selector) : null) ?? form?.spot.find() ?? null) };
 }
+
+/** The control pressed last. Keep it before waiting for something, and pass it to `panel()` as `at`: the person may
+ * press something else meanwhile. */
+export const pressed = () => last;
 // Absent where the contract tests load this module.
 for (const type of ["click", "change", "drop"]) globalThis.document?.addEventListener?.(type, (e) => remember(e.target), true);
 
@@ -97,9 +111,9 @@ function pointTo(dlg: HTMLElement) {
 }
 
 /** Open a form or a question: in the page if the control pressed last is in the workflow, otherwise as a pop-up.
- *  `notice`: a message that leaves an open form alone. */
-export function panel(cls: string, html: string, opts: { notice?: boolean } = {}): HTMLDialogElement {
-  const spot = last;
+ *  `notice`: a message that leaves an open form alone. `at`: the control it belongs to, if that was pressed earlier. */
+export function panel(cls: string, html: string, opts: { notice?: boolean; at?: Spot | null } = {}): HTMLDialogElement {
+  const spot = opts.at === undefined ? last : opts.at;
   if (!spot?.root.isConnected) return modal(cls, html);
   const dlg = document.createElement("dialog");
   dlg.className = `dlg inline-panel ${cls}`;
@@ -126,6 +140,7 @@ export function panel(cls: string, html: string, opts: { notice?: boolean } = {}
   dlg.addEventListener("close", () => {
     size.disconnect();
     panels.splice(panels.indexOf(p), 1);
+    for (const inner of panels.filter((x) => dlg.contains(x.dlg))) inner.dlg.close("");
     const from = p.holder.parentElement;
     const back = dlg.contains(document.activeElement) || document.activeElement === document.body;
     p.holder.remove();

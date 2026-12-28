@@ -2,7 +2,7 @@
 import { ApiError, isBackendDown, RESTRICTION_LABELS, type PilotRecord } from "./api";
 import type { ModelVetting, PackageTrack, PromptPreview } from "./types";
 import { reportProblem } from "./errors";
-import { modal, panel } from "./panel";
+import { modal, panel, pressed } from "./panel";
 
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)!;
 export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -93,7 +93,7 @@ export const orcidCanonical = (raw: string) => {
 
 export const list = (s: string) => s.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
 
-export { modal, panel };
+export { modal, panel, pressed };
 
 /** Help on a control: a "?" whose text shows while it is pointed at or focused. `id`: what the control's
  * aria-describedby names. */
@@ -121,7 +121,7 @@ export const isBackendFailure = (e: unknown) => {
 
 /** An error where the person is working (below the control they pressed in the workflow, a pop-up elsewhere): the backend's problem code and extra details when there are any. When the backend itself
  * can't be reached, the tab's banner already says so, and no pop-up is added. */
-export function showError(label: string, e: unknown) {
+export function showError(label: string, e: unknown, at = pressed()) {
   if (isBackendDown(e)) return;
   const p = e instanceof ApiError ? e.problem : undefined;
   // A failure inside the backend (an unexpected exception there) isn't something to read in a pop-up: the banner says
@@ -150,16 +150,17 @@ export function showError(label: string, e: unknown) {
   // Title and Close stay in place; only the body scrolls.
   panel("dlg-error", `<h3>${esc(label)} failed</h3>
     <div class="err-body">${html ?? `<p>${esc(msg)}</p>${shown.join("")}`}${tech}</div>
-    <form method="dialog"><menu><button class="primary">Close</button></menu></form>`, { notice: true });
+    <form method="dialog"><menu><button class="primary">Close</button></menu></form>`, { notice: true, at });
 }
 
 /** Show the prompt a call would send. The backend renders it, from the same request the call itself would make. */
 export async function showPrompt(title: string, preview: () => Promise<PromptPreview>, executionDescription?: string) {
+  const at = pressed();
   let p: PromptPreview;
   try {
     p = await preview();
   } catch (e) {
-    return showError("Showing the prompt", e);
+    return showError("Showing the prompt", e, at);
   }
   panel("dlg-wide", `<h3>${esc(title)}</h3>
     <p class="hint">This is what would be sent now. Nothing has been run.</p>
@@ -171,7 +172,7 @@ export async function showPrompt(title: string, preview: () => Promise<PromptPre
       ${(executionDescription ?? RESTRICTION_LABELS[p.exec_restriction]) ? `<span>Execution restriction</span><span>${esc(executionDescription ?? RESTRICTION_LABELS[p.exec_restriction]!)}</span>` : ""}
     </div>
     <h4>Prompt</h4><textarea class="mono big" readonly>${esc(p.prompt)}</textarea>
-    <form method="dialog"><menu><button class="primary">Close</button></menu></form>`);
+    <form method="dialog"><menu><button class="primary">Close</button></menu></form>`, { at });
 }
 
 export function blobUrl(data: ArrayBuffer, type: string) {

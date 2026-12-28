@@ -346,6 +346,21 @@ try {
   await form.waitFor({ state: "detached", timeout: 10_000 });
   assert.equal((await targets()).length, 2);
 
+  // What a control asked for opens below it, also when something else was pressed while it was loading.
+  await win.click("#targets-llm:enabled");
+  await form.locator(".tree-box input").first().waitFor();
+  await win.evaluate(() => {
+    document.querySelector("#recreation-stage-1 dialog .show-prompt").click();
+    document.body.click();
+  });
+  const answer = win.locator("dialog").filter({ hasText: "Nothing has been run" }).last();
+  await answer.waitFor({ timeout: 30_000 });
+  assert.equal(await win.locator("dialog:modal").count(), 0, "The answer is not a pop-up");
+  assert.equal(await win.locator("#recreation-stage-1 dialog dialog").count(), 1, "It opens inside the form it was asked from");
+  await answer.getByRole("button", { name: "Close" }).click();
+  await form.first().locator("button[value=cancel]").first().click();
+  await form.waitFor({ state: "detached" });
+
   // The outline goes to a stage on the same page, and follows the page when it is scrolled.
   await win.evaluate(() => { window.samePage = true; });
   await win.click("#route [data-stage-id=recreation-stage-3]");
