@@ -284,7 +284,8 @@ export class RunStep implements Step {
         Individual mappings keep their original provenance. Figures still need a separate visual check.</p>
         <p class="hint">Your name will appear in the report and archive. Regenerate the report in step 7 after endorsing.</p>`,
         [["endorse", "Endorse verdict"]]);
-      if (decision && this.verdict === shown)
+      // The backend refuses the review of a verdict that has changed since. The page may have reloaded it unchanged.
+      if (decision)
         await this.w.busy("endorse", "Recording overall review", () => pkg.put("/verdict/review", { expected: shown, reviewed_by: decision.name }));
     });
     body.querySelector("#rp-verdict-info")?.addEventListener("click", (e) => {
