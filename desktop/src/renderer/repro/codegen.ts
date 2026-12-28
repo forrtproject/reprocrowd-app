@@ -3,7 +3,7 @@
 // files are listed (most recently changed first) with the TODO(LLM) markers left.
 import { stagedNote } from "../isolation";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
-import { CLI_LABELS, cliModel, cliOf, host, pkg, modelCompatible, profileModelOption, RESTRICTION_LABELS } from "../api";
+import { CLI_LABELS, cliModel, cliOf, host, modelCompatible, profileModelOption, RESTRICTION_LABELS } from "../api";
 import type { LlmModel, LlmModels } from "../api";
 import type { AgentProfile, AttemptsView, FileEntry, PromptPreview, ScriptState } from "../types";
 import { commandLine, esc, panel, plural, showError, showPrompt, sizeText, tip, when } from "../util";
@@ -25,7 +25,7 @@ export function agentModelOptions(models: LlmModels | undefined, profile: AgentP
 
 export class CodegenStep implements Step {
   title = "Code generation";
-  private job = new JobFollower("codegen");
+  private job = new JobFollower(() => this.w.pkg, "codegen");
   private profiles: AgentProfile[] = [];
   private models?: LlmModels;
   private files: FileEntry[] = [];
@@ -43,11 +43,11 @@ export class CodegenStep implements Step {
   }
 
   private async loadAttempts() {
-    this.attempts = await pkg.attempts().catch(() => this.attempts);  // keep the last known stage
+    this.attempts = await this.w.pkg.attempts().catch(() => this.attempts);  // keep the last known stage
   }
 
   private async loadFiles() {
-    [this.files, this.script] = await Promise.all([pkg.get<FileEntry[]>("/files"), pkg.get<ScriptState>("/script")]);
+    [this.files, this.script] = await Promise.all([this.w.pkg.get<FileEntry[]>("/files"), this.w.pkg.get<ScriptState>("/script")]);
   }
 
   pollMs = () => (this.job.running ? 1200 : 0);
@@ -141,7 +141,7 @@ export class CodegenStep implements Step {
     body.querySelector<HTMLInputElement>("#rp-blind")?.addEventListener("change", (e) => { this.blind = (e.target as HTMLInputElement).checked; });
     body.querySelector("#rp-revision")?.addEventListener("click", async () => {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.manualRevision))) return;
-      if (await openRevisionDialog(this.attempts)) {
+      if (await openRevisionDialog(this.w.pkg, this.attempts)) {
         await this.loadAttempts();
         this.w.render();
       }
@@ -155,13 +155,13 @@ export class CodegenStep implements Step {
       st.agentInstructions = (e.target as HTMLTextAreaElement).value.trim();
       this.w.app.save();
     });
-    body.querySelector("#rp-code-editor")!.addEventListener("click", () => host.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
-    body.querySelector("#rp-code-reveal")!.addEventListener("click", () => host.reveal());
+    body.querySelector("#rp-code-editor")!.addEventListener("click", () => this.w.pkg.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
+    body.querySelector("#rp-code-reveal")!.addEventListener("click", () => this.w.pkg.reveal());
     body.querySelector("#rp-refresh")?.addEventListener("click", () => this.loadFiles().then(() => this.drawLive()).catch((e) => this.w.setStatus((e as Error).message, "error")));
     body.querySelector("#rp-copy")!.addEventListener("click", () => this.copyPrompt());
     body.querySelector("#rp-prompt")!.addEventListener("click", () =>
       showPrompt("Prompt for the coding agent", () =>
-        pkg.post<PromptPreview>("/jobs:preview", {
+        this.w.pkg.post<PromptPreview>("/jobs:preview", {
           type: "codegen",
           profile: prof.value || undefined,
           allow_exec: st.allowExec,
@@ -197,7 +197,7 @@ export class CodegenStep implements Step {
 
   private async copyPrompt() {
     const path = this.script?.agent_prompt ?? "AGENT_PROMPT.md";
-    const prompt = await pkg.text(`/files/${encodeURIComponent(path)}`).catch((e) => `(could not read ${path}: ${(e as Error).message})`);
+    const prompt = await this.w.pkg.text(`/files/${encodeURIComponent(path)}`).catch((e) => `(could not read ${path}: ${(e as Error).message})`);
     try {
       await navigator.clipboard.writeText(prompt);
       this.w.setStatus("Agent prompt copied; paste it into the coding agent in your editor.");
@@ -235,7 +235,7 @@ export class CodegenStep implements Step {
     // The exact command, added environment and restriction come from the backend's preview (the same as Show prompt).
     const request = { profile: profile?.name, allow_exec: allowExec, instructions: st.agentInstructions, model: cli || undefined, blind: this.blind };
     let pv: PromptPreview;
-    try { pv = await pkg.post<PromptPreview>("/jobs:preview", { type: "codegen", ...request }); } catch (e) { return showError("Preparing the coding agent", e); }
+    try { pv = await this.w.pkg.post<PromptPreview>("/jobs:preview", { type: "codegen", ...request }); } catch (e) { return showError("Preparing the coding agent", e); }
     const env = Object.entries(pv.env ?? {}).map(([k, v]) => `${k}=${v}`).join(" ");
     const ok = await new Promise<boolean>((resolve) => {
       const dlg = panel("dlg-wide", `<h3>Run the coding agent?</h3>

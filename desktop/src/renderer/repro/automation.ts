@@ -4,7 +4,7 @@
 // each start or resume and never stored. (The problem's `hint` names rc commands, for the CLI; here the stage's button
 // stands in for it.)
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
-import { ApiError, cliModel, host, pkg } from "../api";
+import { ApiError, cliModel, host } from "../api";
 import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, BaselineDiff, FailureHint, PackageProvenance, ProvenanceComponent, ProvenanceMode, ScriptState, TemplateView } from "../types";
 import { choose, esc, showError, tip } from "../util";
 import { failureHintsHtml } from "./run";
@@ -129,21 +129,21 @@ export class AutomationPanel implements Step {
     });
     if (!this.recipes.some((r) => r.task === "targets" && r.name === this.targetsRecipe)) this.targetsRecipe = "";
     if (!this.recipes.some((r) => r.task === "actions" && r.name === this.actionsRecipe)) this.actionsRecipe = "";
-    this.state = await pkg.get<AutomationState | null>("/automation");
+    this.state = await this.w.pkg.get<AutomationState | null>("/automation");
     await this.loadProvenance();
     if (this.w.originalCode || this.w.extractionOnly) return;
     [this.templates, this.scriptTemplate] = await Promise.all([
       host.service<TemplateView[]>("/v1/templates"),
-      pkg.get<ScriptState>("/script").then((s) => s.template),
+      this.w.pkg.get<ScriptState>("/script").then((s) => s.template),
     ]);
     if (!this.templates.find((t) => t.id === this.template)?.usable) this.template = ""; // its program is gone
   }
 
   private async loadProvenance() {
-    const prov = await pkg.getProvenance();
+    const prov = await this.w.pkg.getProvenance();
     this.provenance = prov;
     this.provenanceDiff = prov.baseline
-      ? await pkg.getProvenanceDiff().catch((e) => {
+      ? await this.w.pkg.getProvenanceDiff().catch((e) => {
         if (e instanceof ApiError && e.code === "baseline_missing") return null;
         throw e;
       })
@@ -171,7 +171,7 @@ export class AutomationPanel implements Step {
     this.restoring = true;
     this.w.draw();
     try {
-      this.provenance = await pkg.restorePureAiBaseline();
+      this.provenance = await this.w.pkg.restorePureAiBaseline();
       this.provenanceDiff = null;
       this.w.setProvenance(this.provenance);
       this.w.setStatus("Full AI run restored. Earlier edits remain in the package history.", "info");
@@ -193,7 +193,7 @@ export class AutomationPanel implements Step {
     if (this.busy) return;
     const before = this.state;
     const beforeProv = JSON.stringify([this.provenance, this.provenanceDiff]);
-    const state = await pkg.get<AutomationState | null>("/automation");
+    const state = await this.w.pkg.get<AutomationState | null>("/automation");
     if (this.busy || this.state !== before) return;
     if (JSON.stringify(before) === JSON.stringify(state)) {
       if (!state || state.status !== "running") {
@@ -284,7 +284,7 @@ export class AutomationPanel implements Step {
     if (allow === null) return;
     this.pending = action;
     await this.act(action === "start" ? "Starting Full AI" : "Resuming Full AI", async () => {
-      this.state = await pkg.post<AutomationState>("/automation", this.request(action, allow));
+      this.state = await this.w.pkg.post<AutomationState>("/automation", this.request(action, allow));
     });
   }
 
@@ -477,10 +477,10 @@ export class AutomationPanel implements Step {
     });
     body.querySelector("#auto-resume")?.addEventListener("click", () => this.submit("resume").catch((e) => showError("Full AI", e)));
     body.querySelector("#auto-cancel")?.addEventListener("click", () =>
-      this.act("Stopping Full AI", async () => { await pkg.post("/automation:cancel", {}); await this.load(); }));
+      this.act("Stopping Full AI", async () => { await this.w.pkg.post("/automation:cancel", {}); await this.load(); }));
     body.querySelector("#auto-discard")?.addEventListener("click", () =>
       this.act("Discarding the Full AI run", async () => {
-        await pkg.del("/automation");
+        await this.w.pkg.del("/automation");
         this.w.app.state.runMode = "steps";
         this.w.app.save();
         await this.load();

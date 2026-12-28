@@ -1,6 +1,6 @@
 // Following a job of the backend (code generation, pipeline run): its record and its progress events. Events are
 // fetched incrementally (GET …/events?after=N) while the job runs.
-import { pkg } from "../api";
+import type { Pkg } from "../api";
 import type { Job, JobEvent } from "../types";
 import { esc, modelLabel, nearEnd, trunc, vettingHtml } from "../util";
 
@@ -8,7 +8,7 @@ export class JobFollower {
   job?: Job;
   events: JobEvent[] = [];
 
-  constructor(private type: Job["type"]) {}
+  constructor(private pkg: () => Pkg, private type: Job["type"]) {}
 
   get running() {
     return this.job?.status === "running";
@@ -16,7 +16,7 @@ export class JobFollower {
 
   /** The latest job of this type (or none). */
   async load(jobs?: Job[]) {
-    jobs ??= await pkg.get<Job[]>("/jobs");
+    jobs ??= await this.pkg().get<Job[]>("/jobs");
     const last = jobs.filter((j) => j.type === this.type).pop();
     if (last?.id !== this.job?.id) this.events = [];
     this.job = last;
@@ -24,7 +24,7 @@ export class JobFollower {
   }
 
   async start(body: object) {
-    this.job = await pkg.post<Job>("/jobs", { type: this.type, ...body });
+    this.job = await this.pkg().post<Job>("/jobs", { type: this.type, ...body });
     this.events = [];
   }
 
@@ -33,7 +33,7 @@ export class JobFollower {
     const previous = this.job;
     if (!previous) return false;
     const n = this.events.length;
-    const job = await pkg.get<Job>(`/jobs/${previous.id}`);
+    const job = await this.pkg().get<Job>(`/jobs/${previous.id}`);
     await this.more(previous.id);
     if (this.job !== previous) return false;
     this.job = job;
@@ -43,7 +43,7 @@ export class JobFollower {
   private async more(id = this.job?.id) {
     if (!id || id !== this.job?.id) return;
     const after = this.events.at(-1)?.seq ?? 0;
-    const fresh = await pkg.get<JobEvent[]>(`/jobs/${id}/events`, { after });
+    const fresh = await this.pkg().get<JobEvent[]>(`/jobs/${id}/events`, { after });
     if (id === this.job?.id) {
       const last = this.events.at(-1)?.seq ?? 0;
       this.events.push(...fresh.filter((e) => e.seq > last));
@@ -51,7 +51,7 @@ export class JobFollower {
   }
 
   async cancel() {
-    if (this.job) this.job = await pkg.del(`/jobs/${this.job.id}`).then(() => pkg.get<Job>(`/jobs/${this.job!.id}`));
+    if (this.job) this.job = await this.pkg().del(`/jobs/${this.job.id}`).then(() => this.pkg().get<Job>(`/jobs/${this.job!.id}`));
   }
 }
 

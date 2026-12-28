@@ -100,7 +100,8 @@ globalThis.window = { reprocrowd: {} };
   // Exercise the real refresh loop with a fixed manifest and no DOM. Only the file notification can
   // invalidate the script preview, even if a run starts and stops in the meantime.
   const { Wizard } = await load('src/renderer/repro/wizard.ts');
-  const wizard = new Wizard({ stagesContainer: {}, autoContainer: {}, summary: () => ({ track: 'recreation' }) });
+  const { forPackage } = await load('src/renderer/api.ts');
+  const wizard = new Wizard({ pkg: forPackage('p1'), stagesContainer: { addEventListener() {} }, autoContainer: {}, onStages() {}, summary: () => ({ track: 'recreation' }) });
   const drawn = [];
   const stage = index => ({
     index, open: true, loaded: true, running: new Set(),
@@ -113,7 +114,7 @@ globalThis.window = { reprocrowd: {} };
     '/manifest': { resources: [{ path: 'Snakefile', hash: 'unchanged', reprocrowd: { kind: 'script' } }] },
     '/jobs': [], '/automation': null, '/targets': [], '/actions': [], '/provenance': null,
   };
-  window.reprocrowd.call = async (_method, [, route]) => {
+  window.reprocrowd.call = async (_method, [, , , route]) => {
     if (route === '/manifest') reads++;
     return { ok: { data: replies[route] } };
   };
@@ -172,7 +173,9 @@ globalThis.window = { reprocrowd: {} };
 }
 {
   const { AutomationPanel } = await load('src/renderer/repro/automation.ts');
-  const panel = new AutomationPanel({ originalCode: false, app: { state: {}, jats: () => null } });
+  const { forPackage } = await load('src/renderer/api.ts');
+  const pkg = forPackage('p1');
+  const panel = new AutomationPanel({ originalCode: false, pkg, app: { pkg, state: {}, jats: () => null } });
   assert.match(panel.html(), /id="auto-revisions".*min="0" max="5".*value="2"/);
   panel.maxRevisions = 0;
   assert.equal(panel.request('start', true).max_revisions, 0);
@@ -212,7 +215,7 @@ globalThis.window = { reprocrowd: {} };
   window.reprocrowd.call = async (method, args) => {
     if (method === 'service' && args[0] === '/v1/recipes') return { ok: registry };
     if (method === 'service' && args[0] === '/v1/templates') return { ok: [] };
-    assert.equal(method, 'pkg');
+    assert.deepEqual([method, ...args.splice(0, 2)], ['package', 'p1', 'pkg']);
     const data = { '/automation': null, '/script': { template: null }, '/provenance': { mode: 'not_run', components: Object.fromEntries(['inputs', 'extraction', 'code', 'run', 'report'].map(k => [k, { status: 'not_run' }])) } };
     assert.ok(args[1] in data);
     return { ok: { data: data[args[1]] } };
@@ -228,7 +231,7 @@ globalThis.window = { reprocrowd: {} };
   assert.equal(panel.request('start', true).actions_recipe, action.name);
   assert.equal('actions_recipe' in panel.request('resume', true), false);
   assert.match(panel.html(), /<option value="targets\/[^"]+" selected>/);
-  const original = new AutomationPanel({ originalCode: true, app: panel.w.app });
+  const original = new AutomationPanel({ originalCode: true, pkg, app: panel.w.app });
   await original.load();
   assert.doesNotMatch(original.html(), /actions\/steps/);
   assert.equal('actions_recipe' in original.request('start', true), false);
@@ -1472,12 +1475,14 @@ console.log('Activity log, problem reports and banner texts passed.');
   assert.match(v2Snap, /Snapshot #2 · <code>12345678<\/code>/);
   assert.match(v2Snap, /Unsnapshotted changes since snapshot #2/);
 
-  const { isExtractionView } = await load('src/renderer/repro/wizard.ts');
-  assert.equal(isExtractionView(null, new URLSearchParams('paper=/p&pkg=ext&stage=extraction')), true);
-  assert.equal(isExtractionView(null, new URLSearchParams('paper=/p&pkg=ext')), true);
-  assert.equal(isExtractionView('original_code', new URLSearchParams('paper=/p&pkg=orig&stage=extraction')), true);
-  assert.equal(isExtractionView('recreation', new URLSearchParams('paper=/p&pkg=rec')), false);
-  assert.equal(isExtractionView(null, new URLSearchParams('pkg=standalone')), false);
+  // Open, its stages have the other buttons.
+  const v2Open = extractionSectionHtml({ path: paperPath, extraction: { ...baseExt, status: 'completed', target_count: 4 } }, { open: true });
+  assert.match(v2Open, /id="ext-open" aria-expanded="true">Close extraction/);
+  assert.doesNotMatch(v2Open, /id="ext-(run|snapshot)"/);
+
+  const { packageOf } = await load('src/renderer/paper-home.ts');
+  const packages = { packages: { original_code: { id: 'orig' }, recreation: null }, extraction: { package_id: 'ext' } };
+  assert.deepEqual(['extraction', 'computational', 'descriptive', 'recreation'].map((p) => packageOf(packages, p)), ['ext', 'orig', 'orig', null]);
 
   const { upstreamBannerState } = await load('src/renderer/repro/curation.ts');
   assert.equal(upstreamBannerState(null), null);
@@ -1511,13 +1516,13 @@ console.log('Activity log, problem reports and banner texts passed.');
     calls.push([method, ...args]);
     return { ok: { data: { number: 1, targets: [] } } };
   };
-  const { pkg } = await load('src/renderer/api.ts');
+  const pkg = (await load('src/renderer/api.ts')).forPackage('ext');
   await pkg.takeSnapshot(true);
   await pkg.exportExtractionArchive(false);
   delete window.reprocrowd.call;
   assert.deepEqual(calls, [
-    ['pkg', 'POST', '/extraction/snapshots', {}, { force: true }],
-    ['pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
+    ['package', 'ext', 'pkg', 'POST', '/extraction/snapshots', {}, { force: true }],
+    ['package', 'ext', 'pkg', 'PUT', '/extraction-archive', {}, { include_plan: false }],
   ]);
   console.log('Extraction stage desktop contracts passed.');
 }
@@ -1755,11 +1760,9 @@ console.log('Activity log, problem reports and banner texts passed.');
   const wizSrc = readFileSync('src/renderer/repro/wizard.ts', 'utf8');
   assert.match(wizSrc, /async confirmPureAiEdit\(actionLabel: string\): Promise<boolean>/);
   assert.match(wizSrc, /confirmVoidPureAi\(/);
-  assert.match(wizSrc, /id="stage-\$\{k\}"/);
+  assert.match(wizSrc, /\$\{this\.app\.prefix\}stage-\$\{k\}/);
   assert.doesNotMatch(wizSrc, /rp-foot|rp-back|rp-next/);
 
-  const inputsSrc = readFileSync('src/renderer/repro/inputs.ts', 'utf8');
-  assert.match(inputsSrc, /#paper-back, #paper-btn/);
   console.log('Single-canvas workflow notebook contracts passed.');
 }
 {

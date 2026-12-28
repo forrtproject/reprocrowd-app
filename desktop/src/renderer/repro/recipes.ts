@@ -42,8 +42,8 @@ export function recipePicker(list: Recipe[], task: Task, name: string, automatic
   const options = list.filter((r) => r.task === task).map((r) =>
     `<option value="${esc(r.name)}" ${r === active && (name || !automatic) ? "selected" : ""}>${esc(r.name.split("/")[1])}${r.default ? " (default)" : ""}</option>`).join("");
   return `<div class="recipe-picker" data-task="${task}">
-    <div class="auto-actions"><label for="${id}">${task === "targets" ? "Targets" : "Analysis plan"} recipe</label>
-      <select id="${id}" aria-describedby="${id}-description" ${off}>${automatic ? '<option value="">Automatic</option>' : ""}${options}</select>
+    <div class="auto-actions"><label>${task === "targets" ? "Targets" : "Analysis plan"} recipe
+      <select id="${id}" aria-describedby="${id}-description" ${off}>${automatic ? '<option value="">Automatic</option>' : ""}${options}</select></label>
       ${help ? tip(help) : ""}<button type="button" class="link-btn view-recipe">View definition</button></div>
     <p class="hint" aria-live="polite" id="${id}-description">${esc(description(active, automatic && !name))}</p></div>`;
 }

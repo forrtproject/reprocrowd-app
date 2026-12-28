@@ -1,7 +1,7 @@
 // Step 1: the inputs of the reproduction.
 //   The paper's text: its JATS XML from Europe PMC or PLOS, parsed (retrieved by the app; shown here, nothing to choose).
 //   Input files:      the study's published data (POST …/inputs; zip archives are unpacked).
-import { ApiError, host, pkg, type Work } from "../api";
+import { ApiError, host, type Work } from "../api";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import { countSentences } from "../doc";
 import { ROLES, type AcquireFailure, type AcquireFile, type AcquireLink, type Action, type AcquirePreview, type AcquireResult, type Document, type Resource, type Role } from "../types";
@@ -207,7 +207,7 @@ export class InputsStep implements Step {
   constructor(private w: StageHost) {}
 
   async load() {
-    this.inputs = this.w.extractionOnly ? [] : ((await pkg.get<Resource[]>("/inputs")) as InputRes[]);
+    this.inputs = this.w.extractionOnly ? [] : ((await this.w.pkg.get<Resource[]>("/inputs")) as InputRes[]);
     const name = this.w.app.jats();
     if (!(this.docs.get(name) && !(this.docs.get(name) instanceof Error))) this.docs.set(name, await this.w.app.loadDoc(name).catch((e) => e as Error));
   }
@@ -260,7 +260,7 @@ export class InputsStep implements Step {
   private async inUse(err: ApiError, bulk: boolean): Promise<ApiError> {
     const p = err.problem as { by_input?: Record<string, string[]>; inputs?: string[] } | undefined;
     const byInput = p?.by_input ?? Object.fromEntries((p?.inputs ?? []).map((n) => [n, []]));
-    const actions = await pkg.get<{ item: Action }[]>("/actions", { include_disabled: true }).catch(() => []);
+    const actions = await this.w.pkg.get<{ item: Action }[]>("/actions", { include_disabled: true }).catch(() => []);
     const step = (id: string) => {
       const a = actions.find((x) => x.item.id === id)?.item;
       return `<b>${esc(id)}</b>${a?.summary ? ` <span class="muted">${esc(a.summary)}</span>` : ""}`;
@@ -342,7 +342,7 @@ export class InputsStep implements Step {
       ${doiLine}
     </div>
     <div class="card rp-drop">
-      ${(() => { const p = document.querySelector<HTMLElement>("#paper-back, #paper-btn"); return p && !p.hidden; })() ? '<p class="hint">Changes here apply only to this workflow. Use <b>← Paper</b> to add study data to both workflows.</p>' : ""}
+      ${this.w.app.inPaper ? '<p class="hint">Changes here apply only to this check. Add study data for every check under <b>Paper &amp; Materials</b>.</p>' : ""}
       <div class="card-head"><h3>Input files</h3>${tip(`${this.w.originalCode ? "Add the study's data and the authors' analysis scripts, leaving files needed for execution ticked so Original code can scan them." : "Add published data and supporting documents. Recreation excludes author scripts and ZIP files, even if ticked. Select unpacked data files instead."} Roles are guessed from file types; your notes are passed on to the LLM and the report. ZIP archives unpack automatically (untick files to exclude them without altering the archive).`)}<span class="muted">${this.inputs.length ? counts : ""}</span><span class="spacer"></span>
         <button id="rp-fetch" ${busy ? "disabled" : ""} title="Find data/code repository links in the manuscript and download them here">Fetch supplemental materials…</button>
         <label class="btn primary ${busy ? "disabled" : ""}">Add files…<input type="file" multiple hidden id="rp-add-files" ${busy ? "disabled" : ""} /></label><button id="rp-add-dir" ${busy ? "disabled" : ""}>Add a folder…</button></div>
@@ -361,7 +361,7 @@ export class InputsStep implements Step {
       if (locked || this.w.automating) return;
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       await this.w.busy("upload", `Adding ${plural(files.length, "file")}`, async () => {
-        for (const f of files) await pkg.upload("inputs", f);
+        for (const f of files) await this.w.pkg.upload("inputs", f);
       });
     };
     body.querySelector<HTMLInputElement>("#rp-add-files")!.addEventListener("change", (e) => {
@@ -372,11 +372,11 @@ export class InputsStep implements Step {
     });
     body.querySelector("#rp-add-dir")?.addEventListener("click", async () => {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
-      await this.w.busy("upload", "Adding a folder", () => host.addFiles("inputs", true));
+      await this.w.busy("upload", "Adding a folder", () => this.w.pkg.addFiles("inputs", true));
     });
     body.querySelector("#rp-fetch")?.addEventListener("click", async () => {
       // busy() reports errors itself and returns undefined.
-      const preview = await this.w.busy("fetch", "Checking supplemental materials", () => pkg.acquirePreview({}));
+      const preview = await this.w.busy("fetch", "Checking supplemental materials", () => this.w.pkg.acquirePreview({}));
       if (!preview) return;
       if (!preview.links.length) {
         // Show the "no links found" card, with its advice on adding the files by hand.
@@ -395,7 +395,7 @@ export class InputsStep implements Step {
         return [[k, files.every((f) => f.duplicate_of) ? "its files are listed under another link" : "no files chosen"] as [string, string]];
       }));
       const r = await this.w.busy("fetch", "Fetching supplemental materials", async () => {
-        const res = await pkg.acquire({ selected: choice.keys, commits: choice.commits });
+        const res = await this.w.pkg.acquire({ selected: choice.keys, commits: choice.commits });
         // A link nothing was chosen from isn't asked again, so what the preview found wrong with it is kept.
         const asked = new Set(res.links.filter((l) => l.added !== undefined).map(linkKey));
         res.failures.push(...preview.failures.filter((x) => !asked.has(linkKey(x))));
@@ -419,7 +419,7 @@ export class InputsStep implements Step {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       const r = await this.w.busy("delete", label, async () => {
         try {
-          return await pkg.post<{ deleted: string[] }>("/inputs:delete", { which });
+          return await this.w.pkg.post<{ deleted: string[] }>("/inputs:delete", { which });
         } catch (err) {
           throw err instanceof ApiError && err.code === "in_use" ? await this.inUse(err, true) : err;
         }
@@ -455,7 +455,7 @@ export class InputsStep implements Step {
       }
       const value = f === "used" ? (el as HTMLInputElement).checked : f === "role" ? (el.value as Role) : el.value.trim();
       try {
-        const r = (await pkg.patch<Resource>(`/inputs/${encodeURIComponent(name)}`, { [f]: value })) as InputRes;
+        const r = (await this.w.pkg.patch<Resource>(`/inputs/${encodeURIComponent(name)}`, { [f]: value })) as InputRes;
         this.inputs = this.inputs.map((x) => (x.name === name ? r : x));
         if (f === "used" || f === "role") this.w.draw();
       } catch (err) {
@@ -474,7 +474,7 @@ export class InputsStep implements Step {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.inputsEdit))) return;
       await this.w.busy("delete", `Deleting ${this.shown(name)}`, async () => {
         try {
-          await pkg.del(`/inputs/${encodeURIComponent(name)}`);
+          await this.w.pkg.del(`/inputs/${encodeURIComponent(name)}`);
         } catch (err) {
           throw err instanceof ApiError && err.code === "in_use" ? await this.inUse(err, false) : err;
         }
@@ -584,7 +584,7 @@ export class InputsStep implements Step {
       saveBtn.textContent = "Fetching…";
       setErr("");
       try {
-        await pkg.put("/metadata", { identifier: raw });
+        await this.w.pkg.put("/metadata", { identifier: raw });
         await this.w.app.refreshMetadata();
         dlg.close("save");
         this.w.setStatus(`Linked DOI ${raw} and fetched OpenAlex metadata.`);

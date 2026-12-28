@@ -170,17 +170,33 @@ try {
   await win.evaluate(() => { document.querySelector("#scroll").scrollTop = 0; });
   await win.click('[data-add="recreation"]');
   await win.waitForSelector('[data-work="recreation"]');
-  await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
-  await win.waitForSelector("#nb-stages", { timeout: 60_000 });
+  // A check opens in place: the paper stays on the page, with the stages below the check's heading.
+  await win.evaluate(() => { window.samePage = true; });
+  await win.click('[data-work="recreation"]');
+  await win.waitForSelector("#recreation-stage-6", { timeout: 60_000 });
+  assert.ok(await win.evaluate(() => window.samePage), "Opening a check loads no other page");
+  assert.ok(await win.locator("#paper-first .pf-title").count(), "The paper's header stays");
+  assert.equal(await win.locator('[data-work="recreation"]').innerText(), "Close");
+  await win.waitForSelector("#route [data-stage-id=recreation-stage-6]");
+  assert.equal(await win.locator("#route li.sub").count(), 7, "Its stages are listed under it in the sidebar");
   // How the check runs is asked once, on top of the page, before any stage.
-  await win.waitForSelector("#nb-auto [data-run-mode=full]");
-  assert.equal(await win.locator("#nb-auto [data-run-mode]").count(), 2, "Full AI and Step by step are the two choices");
-  assert.ok(await win.evaluate(() => document.querySelector("#nb-auto").getBoundingClientRect().top < document.querySelector("#nb-stages").getBoundingClientRect().top));
+  await win.waitForSelector(".nb-auto [data-run-mode=full]");
+  assert.equal(await win.locator(".nb-auto [data-run-mode]").count(), 2, "Full AI and Step by step are the two choices");
+  assert.ok(await win.evaluate(() => document.querySelector(".nb-auto").getBoundingClientRect().top < document.querySelector(".nb-stages").getBoundingClientRect().top));
   assert.equal(await win.locator("#auto-intent-banner").count(), 0);
   assert.equal(await win.locator("#rp-foot").count(), 0, "Legacy #rp-foot Back/Next bar removed");
   assert.equal(await win.locator(".nb-stage").count(), 7, "All 7 workflow stages shown vertically in notebook");
   await checkNoOverflow("workflow-notebook-1440");
   await shot("07-workflow-notebook");
+  // The extraction opens beside it; closing one leaves the other.
+  await win.click("#ext-open");
+  await win.waitForSelector("#extraction-stage-1", { timeout: 60_000 });
+  assert.equal(await win.locator(".nb-stage").count(), 9);
+  assert.deepEqual(await win.evaluate(() => [...document.querySelectorAll(".ph-place, .nb-stage, .ph-part[id]")].map((e) => e.id).filter((id, i, all) => all.indexOf(id) !== i)), [], "Places have ids of their own");
+  await win.click("#ext-open");
+  assert.equal(await win.locator("#extraction-stage-1").isVisible(), false);
+  assert.ok(await win.locator("#recreation-stage-0").isVisible());
+  assert.equal(await win.locator("#route li.sub").count(), 7);
 
   // 4. Create second paper and verify Home sidebar lists both papers (activity-sorted).
   await Promise.all([win.waitForEvent("load"), win.click("#back")]);
@@ -232,9 +248,11 @@ try {
   }));
 
   await Promise.all([win.waitForEvent("load"), win.evaluate((id) => { location.hash = `pkg=${encodeURIComponent(id)}`; location.reload(); }, recA.id)]);
-  await win.waitForSelector("#nb-stages", { timeout: 60_000 });
-  await win.locator("#route button").nth(1).click();
-  const targets = () => win.evaluate(async () => (await window.reprocrowd.call("pkg", ["GET", "/targets"])).ok.data);
+  // A check's own address leads to its paper, with the check open.
+  await win.waitForSelector("#recreation-stage-6", { timeout: 60_000 });
+  assert.ok((await win.evaluate(() => location.hash)).startsWith("#paper="));
+  await win.click("#route [data-stage-id=recreation-stage-1]");
+  const targets = () => win.evaluate(async (id) => (await window.reprocrowd.call("package", [id, "pkg", "GET", "/targets"])).ok.data, recA.id);
   await win.waitForSelector("#targets-add", { timeout: 30_000 });
   // The warning comes before the form, not after it has been filled in; Cancel leaves the form closed.
   await win.click("#targets-add");
@@ -252,7 +270,7 @@ try {
   await win.waitForSelector(".dlg-pure-ai-warn", { timeout: 10_000 });
   await win.check('.dlg-pure-ai-warn [name="dontShowAgain"]');
   await win.click('.dlg-pure-ai-warn button[value="ok"]');
-  const form = win.locator("#stage-1 dialog.inline-panel");
+  const form = win.locator("#recreation-stage-1 dialog.inline-panel");
   const fill = async (description, expected) => {
     await form.locator("[name=description]").fill(description);
     await form.locator("[name=expected]").fill(expected);
@@ -271,20 +289,20 @@ try {
   assert.equal(savedCfg.warnVoidPureAi, false, "Don't show again persists warnVoidPureAi: false");
   assert.equal((await targets()).length, 1, "Target saved after confirming the warning");
   // The new target is one line, which unfolds and folds.
-  const line = win.locator("#stage-1 .li-open").first();
+  const line = win.locator("#recreation-stage-1 .li-open").first();
   await line.click();
-  await win.waitForSelector("#stage-1 .li-more");
-  await win.locator("#stage-1 .li-open").first().click();
-  await win.waitForSelector("#stage-1 .li-more", { state: "detached" });
+  await win.waitForSelector("#recreation-stage-1 .li-more");
+  await win.locator("#recreation-stage-1 .li-open").first().click();
+  await win.waitForSelector("#recreation-stage-1 .li-more", { state: "detached" });
 
   // A second edit skips the warning. What is typed survives a redraw of the page and folding another stage.
   await win.click("#targets-add");
   await form.locator("[name=description]").waitFor();
   assert.equal(await win.locator(".dlg-pure-ai-warn").count(), 0, "Later edits skip the warning when disabled");
   await fill("Second target skips warning", "0.91");
-  await win.click("#stage-0 [data-toggle]");
+  await win.click("#recreation-stage-0 [data-toggle]");
   await win.waitForTimeout(400);
-  assert.equal(await win.locator("#stage-body-0").isVisible(), false, "A stage folds");
+  assert.equal(await win.locator("#recreation-stage-0-body").isVisible(), false, "A stage folds");
   assert.equal(await form.locator("[name=description]").inputValue(), "Second target skips warning");
   await form.locator("button[value=ok]").click();
   await form.waitFor({ state: "detached", timeout: 10_000 });
@@ -292,13 +310,27 @@ try {
 
   // The outline goes to a stage on the same page, and follows the page when it is scrolled.
   await win.evaluate(() => { window.samePage = true; });
-  await win.locator("#route button").nth(3).click();
-  await win.waitForFunction(() => document.querySelectorAll("#route button")[3].classList.contains("on"));
+  await win.click("#route [data-stage-id=recreation-stage-3]");
+  await win.waitForSelector("#route [data-stage-id=recreation-stage-3].on");
   assert.ok(await win.evaluate(() => window.samePage));
-  assert.ok(await win.locator("#stage-body-1").isVisible(), "The other stages stay on the page");
+  assert.ok(await win.locator("#recreation-stage-1-body").isVisible(), "The other stages stay on the page");
   await win.waitForTimeout(700);
   await win.evaluate(() => { const s = document.querySelector("#scroll"); s.dispatchEvent(new WheelEvent("wheel")); s.scrollTop = 0; });
-  await win.waitForFunction(() => document.querySelectorAll("#route button")[0].classList.contains("on"));
+  await win.waitForSelector("#route [data-stage-id=section-materials].on");
+
+  // Closing a check keeps what is typed in it; leaving the paper and coming back finds it open again.
+  await win.click("#targets-add");
+  await form.locator("[name=description]").fill("Typed before closing");
+  await win.click('[data-work="recreation"]');
+  assert.equal(await win.locator("#recreation-stage-1").isVisible(), false);
+  assert.equal(await win.locator("#route li.sub").count(), 0);
+  await win.click('[data-work="recreation"]');
+  assert.equal(await form.locator("[name=description]").inputValue(), "Typed before closing");
+  await form.locator("button[value=cancel]").click();
+  await Promise.all([win.waitForEvent("load"), win.click("#back")]);
+  await win.waitForSelector(".pk[data-group]");
+  await Promise.all([win.waitForEvent("load"), win.locator(".pk-main", { hasText: await win.evaluate((k) => document.querySelector(`[data-group="${CSS.escape(k)}"] b`).textContent, folderA) }).first().click()]);
+  await win.waitForSelector("#recreation-stage-6", { timeout: 60_000 });
 
   // Open Settings -> Packages and verify the checkbox reflects false and can re-enable it.
   await win.click("#settings-btn");

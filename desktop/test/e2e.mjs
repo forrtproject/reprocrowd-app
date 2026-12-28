@@ -133,6 +133,19 @@ const watch = (w) => {
 watch(win);
 await win.setViewportSize({ width: 1440, height: 900 });
 const shot = (name) => win.screenshot({ path: path.join(OUT, `${name}.png`) });
+/** Requests about the package under test name it. */
+let packageId;
+const inPackage = (method, ...args) => call("package", packageId, method, ...args);
+const openRecreation = async () => {
+  await win.click('[data-work="recreation"]');
+  await win.waitForSelector("#route [data-stage-id=recreation-stage-6]", { timeout: 120_000 });
+  const folder = new URLSearchParams((await win.evaluate(() => location.hash)).slice(1)).get("paper");
+  packageId = (await call("listPackages")).find((p) => p.paper_path === folder && p.track === "recreation").id;
+};
+const goStage = async (k) => {
+  await win.click(`#route [data-stage-id=recreation-stage-${k}]`);
+  await win.waitForSelector(`#route [data-stage-id=recreation-stage-${k}].on`);
+};
 const call = (method, ...args) =>
   win.evaluate(async ([m, a]) => {
     const r = await window.reprocrowd.call(m, a);
@@ -205,16 +218,13 @@ try {
   // Creating downloads the paper; Europe PMC sometimes takes most of a minute to send it.
   await Promise.all([win.waitForEvent("load", { timeout: 120_000 }), win.click("#nr-create")]);
   await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
-  await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
-  await win.waitForSelector("#route button", { timeout: 120_000 });
+  await openRecreation();
   await win.waitForFunction(() => document.querySelector(".pf-title")?.textContent?.match(/p-hacking/i));
-  const pkgId = new URLSearchParams((await win.evaluate(() => location.hash)).slice(1)).get("pkg");
-  assert.ok(pkgId);
 
   step("the package has the JATS text; set it up to a successful run (backend API)");
-  const P = (sub, method = "GET", body) => call("pkg", method, sub, body);
-  const folder = (await call("info")).folder;
-  const { jats } = await call("connect");
+  const P = (sub, method = "GET", body) => inPackage("pkg", method, sub, body);
+  const folder = (await inPackage("info")).folder;
+  const { jats } = await inPackage("connect");
   const fts = (await P("/fulltexts")).data;
   assert.deepEqual(fts.map((f) => f.reprocrowd.flavor), ["jats"], "only the JATS XML, no PDF");
   const doc = (await P(`/extractions/${jats}`)).data;
@@ -241,30 +251,29 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
     await new Promise((r) => setTimeout(r, 500));
   }
   await win.reload();
-  await win.waitForSelector("#route button");
+  await win.waitForSelector("#route [data-stage-id=recreation-stage-6]");
 
   step("every step renders, and there is no PDF pane");
-  const steps = await win.locator("#route button").count();
+  const steps = await win.locator("#route li.sub").count();
   assert.equal(steps, 7);
   assert.equal(await win.locator("#pdf, #pdf-pane, #sources-btn").count(), 0);
   for (let k = 0; k < steps; k++) {
-    await win.locator("#route button").nth(k).click();
-    await win.waitForFunction((n) => document.querySelectorAll("#route button")[n]?.classList.contains("on"), k);
+    await goStage(k);
     await win.waitForTimeout(800);
     await shot(`03-step-${k + 1}`);
   }
 
   step("targets: the reader with the cards aligned");
-  await win.locator("#route button").nth(1).click();
-  assert.equal(await win.locator("#stage-1 .li-row").count(), 4, "one line per target to start with");
+  await goStage(1);
+  assert.equal(await win.locator("#recreation-stage-1 .li-row").count(), 4, "one line per target to start with");
   await win.click("#targets-view [data-view=reader]");
-  await win.waitForSelector("#stage-1 .al-cards .al-card");
-  assert.equal(await win.locator("#stage-1 .al-cards .al-card").count(), 3);
+  await win.waitForSelector("#recreation-stage-1 .al-cards .al-card");
+  assert.equal(await win.locator("#recreation-stage-1 .al-cards .al-card").count(), 3);
   assert.equal(await win.locator(".al-unlinked .al-card").count(), 1, "T004 has no passage");
   // Each card is level with its passage, or below the card above it; never above its passage.
   const geo = await win.evaluate(() =>
-    [...document.querySelectorAll("#stage-1 .al-cards .al-card")].map((c) => {
-      const ref = document.querySelectorAll("#stage-1 .al-text .sent.ref");
+    [...document.querySelectorAll("#recreation-stage-1 .al-cards .al-card")].map((c) => {
+      const ref = document.querySelectorAll("#recreation-stage-1 .al-text .sent.ref");
       return { id: c.dataset.id, top: c.getBoundingClientRect().top };
     }),
   );
@@ -294,7 +303,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.fill(".dlg-wide [name=description]", "a result marked in the reader");
   await win.fill(".dlg-wide [name=expected]", "3");
   await win.click(".dlg-wide button[value=ok]");
-  await win.waitForFunction(() => document.querySelectorAll("#stage-1 .al-cards .al-card").length === 4);
+  await win.waitForFunction(() => document.querySelectorAll("#recreation-stage-1 .al-cards .al-card").length === 4);
   const added = (await P("/targets")).data.find((x) => x.item.description === "a result marked in the reader").item;
   assert.deepEqual(added.refs, [{ extraction: jats, id: free }]);
   assert.ok(await win.locator(".al-bar").isHidden(), "the marks are cleared once used");
@@ -308,19 +317,19 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.click(".dlg-edit button.primary");
   await win.waitForFunction((id) => document.querySelector(`.al-card[data-id="${id}"] .al-desc`)?.textContent?.includes("edited"), added.id);
   await win.click("#targets-view [data-view=table]");
-  await win.waitForSelector("#stage-1 .rp-items tbody tr[data-id]");
-  assert.equal(await win.locator("#stage-1 .rp-items tbody tr[data-id]").count(), 5);
+  await win.waitForSelector("#recreation-stage-1 .rp-items tbody tr[data-id]");
+  assert.equal(await win.locator("#recreation-stage-1 .rp-items tbody tr[data-id]").count(), 5);
   await win.click("#targets-view [data-view=reader]");
-  await win.waitForSelector("#stage-1 .al-cards .al-card");
+  await win.waitForSelector("#recreation-stage-1 .al-cards .al-card");
   await P(`/targets/${added.id}`, "DELETE");
 
   step("analysis plan: the reader too");
-  await win.locator("#route button").nth(2).click();
+  await goStage(2);
   await win.click("#actions-view [data-view=reader]");
   await win.waitForSelector(".al-cards .al-card[data-id=A01]");
   await shot("04c-plan-reader");
 
-  await win.locator("#route button").nth(6).click();
+  await goStage(6);
   await win.waitForSelector("#rp-report");
   step("report, ZIP and deposit (step 7)");
   await win.click("#rp-report");
@@ -364,7 +373,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   assert.equal(zenodo.depositions.get(dep.id).submitted, true);
   await shot("06-published");
   // Package files come with the media type they are served as (an SVG figure shows only as image/svg+xml).
-  assert.match((await call("pkgFile", "/files/report.html")).type, /^text\/html/);
+  assert.match((await inPackage("pkgFile", "/files/report.html")).type, /^text\/html/);
 
   step("an input added after the report: the report is stale; a pilot over 200 MiB passes without the inputs");
   // Incompressible (a random MiB, repeated), so the ZIP and the pilot's files really are over GitHub's 200 MiB.
@@ -374,7 +383,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   const fd = fs.openSync(big, "w");
   for (let i = 0; i < 205; i++) fs.writeSync(fd, chunk);
   fs.closeSync(fd);
-  await call("upload", "inputs", { name: "big-input.dat", path: big });
+  await inPackage("upload", "inputs", { name: "big-input.dat", path: big });
   fs.rmSync(big);
   await win.reload();
   await win.waitForSelector("#rp-report");
@@ -441,12 +450,11 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   await win.fill("#nr-form [name=folder]", path.join(packagesRoot, "local-paper"));
   await Promise.all([win.waitForEvent("load"), win.click("#nr-create")]);
   await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
-  await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
-  await win.waitForSelector("#route button", { timeout: 120_000 });
-  const local = (await call("connect")).jats;
+  await openRecreation();
+  const local = (await inPackage("connect")).jats;
   assert.deepEqual((await P("/fulltexts")).data.map((f) => [f.reprocrowd.flavor, f.reprocrowd.origin.type]), [["md", "local"]]);
   assert.deepEqual((await P(`/extractions/${local}`)).data.sections.map((s) => s.title), ["Methods", "Results"]);
-  await win.locator("#route button").nth(6).click();
+  await goStage(6);
   await win.waitForSelector("#rp-report");
   // both the Zenodo and the GitHub pilot card wait for the declaration for a paper from a local file
   const checklists = await win.locator(".checklist").allInnerTexts();
@@ -454,7 +462,7 @@ json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": 
   for (const t of checklists) assert.match(t, /Your declaration for the paper file/);
   assert.match(await win.locator(".submit-card", { hasText: "Paper source" }).innerText(), /permission to share this reproduction's results/);
   assert.equal(await win.locator("#rp-deposit:not([disabled]), #rp-pilot:not([disabled])").count(), 0);
-  await assert.rejects(call("depositPreview", { note: "" }), /paper_sharing_undeclared/);
+  await assert.rejects(inPackage("depositPreview", { note: "" }), /paper_sharing_undeclared/);
   await shot("09-local-file-needs-declaration");
 
   step("home sidebar lists both papers");

@@ -32,12 +32,13 @@ write.csv(data.frame(stat = "sd", estimate = sd(x$post - x$pre)), "spread.csv", 
 
 let app, win;
 const shot = name => win.screenshot({ path: path.join(root, "test-output", "track-a-" + name + ".png") });
-const step = n => win.locator("#route button").nth(n - 1).click();
+const step = n => win.click(`#route [data-stage-id=computational-stage-${n - 1}]`);
+let packageId;
 const api = (method, sub, body) => win.evaluate(async args => {
-  const r = await window.reprocrowd.call("pkg", args);
+  const r = await window.reprocrowd.call("package", args);
   if (r.err !== undefined) throw new Error(r.err + " " + JSON.stringify(r.problem));
   return r.ok.data;
-}, [method, sub, body]);
+}, [packageId, "pkg", method, sub, body]);
 const errors = [];
 try {
   app = await electron.launch({ args: [root], env });
@@ -50,8 +51,9 @@ try {
   await win.fill("#nr-form [name=folder]", project);
   await Promise.all([win.waitForEvent("load"), win.click("#nr-create")]);
   await win.click("[data-add=computational]", { timeout: 90000 });
-  await Promise.all([win.waitForEvent("load"), win.click('[data-work="computational"]')]);
-  await win.waitForSelector("#route button", { timeout: 90000 });
+  await win.click('[data-work="computational"]');
+  await win.waitForSelector("#route [data-stage-id=computational-stage-6]", { timeout: 90000 });
+  packageId = await win.evaluate(async () => (await window.reprocrowd.call("listPackages", [])).ok.find((p) => p.track === "original_code").id);
   await api("POST", "/inputs", { path: inputs });
   for (const [description, expected] of [["Mean improvement", "3.00"], ["Sample standard deviation of improvement", "1.83"]])
     await api("POST", "/targets", { type: "number", unreferenced: true, note: "Results paragraph", description, expected });
@@ -104,10 +106,10 @@ try {
   }] });
   await step(5);
   await win.locator(".map-row").first().getByText(/incompatible output/i).waitFor(); // the stage was on the page: it reloads
-  assert.match(await win.innerText("#stage-4"), /0 of 2 ready to run/);
+  assert.match(await win.innerText("#computational-stage-4"), /0 of 2 ready to run/);
   assert.match(await win.locator(".map-row").first().innerText(), /incompatible output/i);
   assert.equal(await win.innerText('[data-map="0"]'), "Remap");
-  assert.doesNotMatch(await win.innerText("#stage-body-4"), /3\.00|1\.83/);
+  assert.doesNotMatch(await win.innerText("#computational-stage-4-body"), /3\.00|1\.83/);
   const map = async (index, script, file, row, mode) => {
     await win.click(`[data-map="${index}"]`);
     const dlg = win.locator(".dlg-mapping");

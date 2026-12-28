@@ -1,5 +1,5 @@
 // Computational check, step 5. Keep reported values out of the editor and preserve advanced selectors on the server.
-import { ApiError, pkg } from "../api";
+import { ApiError } from "../api";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type { ExtractionMapping, Job, OriginalCodeSpec, ReversedContrast, Target as FrozenTarget } from "../types";
 import { $, confirmDialog, esc, panel, showError, tip } from "../util";
@@ -103,8 +103,8 @@ export class LookupMappingsStep implements Step {
 
   async load() {
     const [review, jobs] = await Promise.all([
-      pkg.get<MappingReview>("/original-code/mappings"),
-      pkg.get<Job[]>("/jobs"),
+      this.w.pkg.get<MappingReview>("/original-code/mappings"),
+      this.w.pkg.get<Job[]>("/jobs"),
     ]);
     this.review = review;
     const run = jobs.filter(j => j.type === "run").at(-1);
@@ -163,7 +163,7 @@ export class LookupMappingsStep implements Step {
   }
 
   private save(t: Target, snapshot: Snapshot, mapping: unknown) {
-    return pkg.put("/original-code/mappings/" + encodeURIComponent(t.id), { ...snapshot, mapping });
+    return this.w.pkg.put("/original-code/mappings/" + encodeURIComponent(t.id), { ...snapshot, mapping });
   }
 
   private edit(t: Target, m: ExtractionMapping | undefined, snapshot: Snapshot) {

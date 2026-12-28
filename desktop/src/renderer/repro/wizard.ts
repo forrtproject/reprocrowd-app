@@ -1,16 +1,17 @@
-// The workflow as one page inside the unified shell (#scroll > #thread): the Full AI / Step by step choice, then every
-// stage under its heading, in order.
+// The workflow of one check, as part of a page (check-view.ts): the Full AI / Step by step choice, then every stage under
+// its heading, in order.
 // - A stage with something in it is drawn in full, and so is the next one to do. Stages that haven't been reached, and
 //   those the person folded, show their heading with a one-line summary.
 // - Each stage has its own StageHost: it loads, draws and polls that stage only. Ids repeat between stages, so a stage
 //   looks things up below its own body, never in the document.
 // - The sidebar outline mirrors the stage states and follows the scroll position.
 // - Forms and questions open in the page (panel.ts); only the Full AI warning is a pop-up (confirmPureAiEdit).
-import { isBackendDown, pkg, type Info } from "../api";
+import { isBackendDown, type Info, type Pkg } from "../api";
 import { reportProblem } from "../errors";
 import { INLINE, keepPanels, selectorOf } from "../panel";
 import { confirmVoidPureAi } from "../pure-ai-guard";
-import type { Sidebar, SidebarStage } from "../sidebar";
+import { keepPlace, type Outline, type OutlineItem } from "../outline";
+import type { SidebarStage } from "../sidebar";
 import type { UiState } from "../state";
 import type { AutomationState, Document, Job, PackageProvenance, PackageSummary } from "../types";
 import { esc, isBackendFailure, showError } from "../util";
@@ -33,10 +34,8 @@ export function openStages(states: (StepState | undefined)[], opts: { originalCo
   return states.map((_, k) => opts.chosen?.get(k) ?? (k <= until && !(opts.originalCode && k === 2)));
 }
 
-/** Whether a package window shows the focused 2-step Extraction stage view. */
-export function isExtractionView(track: PackageSummary["track"], hashParams: URLSearchParams): boolean {
-  return hashParams.get("stage") === "extraction" || (!!hashParams.get("paper") && track === null);
-}
+/** What a view of a package shows: the whole workflow, only the descriptive assessment, or only the paper's extraction. */
+export type ViewKind = "workflow" | "assessment" | "extraction";
 
 export interface StageReceiptFacts {
   originalCode: boolean;
@@ -73,7 +72,7 @@ export function stageReceiptText(index: number, st: StepState | undefined, f: St
     case 1:
       return f.targets !== undefined && f.targets > 0 ? `${f.targets} target${f.targets === 1 ? "" : "s"}` : "No targets yet";
     case 2:
-      if (f.originalCode) return "Optional context (Track A uses entrypoints)";
+      if (f.originalCode) return "Optional for this check";
       return f.actions !== undefined && f.actions > 0 ? `${f.actions} analysis step${f.actions === 1 ? "" : "s"}` : "No analysis plan yet";
     case 3:
       if (f.originalCode) return f.assistStatus ? `Setup assistant: ${f.assistStatus}` : "Entrypoints & environment";
@@ -91,6 +90,7 @@ export function stageReceiptText(index: number, st: StepState | undefined, f: St
 }
 
 export interface AppContext {
+  readonly pkg: Pkg;
   readonly state: UiState;
   save(): void;
   info(): Info;
@@ -102,12 +102,17 @@ export interface AppContext {
   jats(): string;
   loadDoc(name: string): Promise<Document>;
   status(msg: string, kind?: "info" | "error"): void;
-  /** Optional shell hooks when rendered in the unified single-canvas notebook. */
-  sidebar?: Sidebar;
   /** Where the Full AI / Step by step choice goes. */
-  autoContainer?: HTMLElement;
-  stagesContainer?: HTMLElement;
-  scrollContainer?: HTMLElement;
+  autoContainer: HTMLElement;
+  stagesContainer: HTMLElement;
+  scrollContainer: HTMLElement;
+  outline: Outline;
+  /** Before the stages' ids, so that they are unique on a page with several checks. */
+  prefix: string;
+  /** Part of a paper's page, with the paper's own inputs above it. */
+  inPaper: boolean;
+  /** The stages for the page's outline, whenever they change. */
+  onStages(stages: OutlineItem[]): void;
   onProvenance?(prov: PackageProvenance | null): void;
 }
 
@@ -155,6 +160,8 @@ export class StageHost {
   }
 
   get app() { return this.wizard.app; }
+  /** Requests to the package this stage works on. */
+  get pkg() { return this.wizard.app.pkg; }
   get extractionOnly() { return this.wizard.extractionOnly; }
   get assessmentOnly() { return this.wizard.assessmentOnly; }
   get originalCode() { return this.wizard.originalCode; }
@@ -213,7 +220,7 @@ export class StageHost {
     const typed = quiet
       ? [...this.touched].filter((el) => this.body.contains(el)).map((el) => [selectorOf(el, this.body), el] as [string, HTMLInputElement])
       : [];
-    this.wizard.keepPlace(this.body, () => keepPanels(this.body, () => {
+    keepPlace(this.app.scrollContainer, this.body, () => keepPanels(this.body, () => {
       // A file notification can redraw the stage before the browser delivers the toggle event.
       for (const d of this.body.querySelectorAll("details")) this.folds.set(this.foldKey(d), d.open);
       this.part.draw(this.body);
@@ -239,7 +246,7 @@ export class StageHost {
     clearInterval(this.timer);
     this.timer = undefined;
     const ms = this.part.poll ? this.part.pollMs?.() ?? 3000 : 0;
-    if (!this.open || !this.loaded || ms <= 0) return;
+    if (!this.open || !this.loaded || this.wizard.paused || ms <= 0) return;
     this.timer = window.setInterval(() => void this.part.poll!().catch(() => {}), ms);
   }
 
@@ -311,17 +318,26 @@ export class Wizard {
   private statesTimer?: number;
   private settleTimer?: number;
   private lastNavKey = "";
-  /** The stage somebody asked for: the outline stays on it until they scroll on. */
-  private pinned: number | null = null;
+  /** The stage somebody asked for or is at. */
+  private at = 0;
+  /** Its check is closed: nothing is read until it opens again. */
+  paused = false;
 
   constructor(readonly app: AppContext) {
-    this.stagesRoot = app.stagesContainer ?? document.querySelector<HTMLElement>("#nb-stages")!;
-    this.autoRoot = app.autoContainer ?? document.createElement("div");
+    this.stagesRoot = app.stagesContainer;
+    this.autoRoot = app.autoContainer;
+    this.stagesRoot.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-toggle]");
+      if (b) this.fold(Number(b.dataset.toggle), !this.stages[Number(b.dataset.toggle)].open);
+    });
   }
 
-  /** The stage in view. */
-  get step() {
-    return Math.max(0, Math.min(this.app.state.step, this.stages.length - 1));
+  private stageId(k: number) {
+    return `${this.app.prefix}stage-${k}`;
+  }
+
+  private section(k: number) {
+    return this.stagesRoot.querySelector<HTMLElement>(`[data-stage="${k}"]`)!;
   }
 
   get originalCode() {
@@ -352,7 +368,7 @@ export class Wizard {
    */
   async confirmPureAiEdit(actionLabel: string): Promise<boolean> {
     try {
-      this.setProvenance(await pkg.get<PackageProvenance>("/provenance"));
+      this.setProvenance(await this.app.pkg.get<PackageProvenance>("/provenance"));
     } catch (e) {
       showError("Checking workflow provenance", e);
       return false;
@@ -364,10 +380,10 @@ export class Wizard {
     });
   }
 
-  /** Draw the page, and show the stage it was left at. */
-  async start(assessment = false, extractionOnly = false) {
-    this.assessmentOnly = assessment;
-    this.extractionOnly = extractionOnly;
+  /** Draw the stages; with `at`, go to that one. */
+  async start(kind: ViewKind, at?: number) {
+    const assessment = this.assessmentOnly = kind === "assessment";
+    const extractionOnly = this.extractionOnly = kind === "extraction";
     const make: ((w: StageHost) => Step)[] = assessment
       ? [(w) => new ReportStep(w, true)]
       : extractionOnly
@@ -376,36 +392,36 @@ export class Wizard {
           (w) => (this.originalCode ? new LookupMappingsStep(w, this.stages[3].part as OriginalCodeStep) : new CodegenStep(w)), (w) => new RunStep(w), (w) => new ReportStep(w)];
     this.facts = { ...this.facts, originalCode: this.originalCode, extractionOnly };
     this.stages = [];
-    this.stagesRoot.innerHTML = make.map((_, k) => `<section class="nb-stage" id="stage-${k}" data-step="${k}" aria-labelledby="stage-title-${k}">
-        <h2 class="nb-head"><button type="button" class="nb-toggle" data-toggle="${k}" aria-controls="stage-body-${k}" aria-expanded="false">
-          <span class="nb-title" id="stage-title-${k}"></span><span class="nb-summary" data-stage-summary="${k}"></span><span class="nb-state" data-stage-state="${k}"></span></button></h2>
-        <div class="nb-stage-body" id="stage-body-${k}" hidden></div>
+    const h = this.app.inPaper ? "h3" : "h2";
+    this.stagesRoot.innerHTML = make.map((_, k) => `<section class="nb-stage" id="${this.stageId(k)}" data-stage="${k}" aria-labelledby="${this.stageId(k)}-title">
+        <${h} class="nb-head"><button type="button" class="nb-toggle" data-toggle="${k}" aria-controls="${this.stageId(k)}-body" aria-expanded="false">
+          <span class="nb-title" id="${this.stageId(k)}-title"></span><span class="nb-summary" data-stage-summary="${k}"></span><span class="nb-state" data-stage-state="${k}"></span></button></${h}>
+        <div class="nb-stage-body" id="${this.stageId(k)}-body" hidden></div>
       </section>`).join("");
     make.forEach((fn, k) => {
-      const host = new StageHost(this, k, this.stagesRoot.querySelector<HTMLElement>(`#stage-body-${k}`)!);
+      const host = new StageHost(this, k, this.section(k).querySelector<HTMLElement>(".nb-stage-body")!);
       this.stages.push(host);
       host.part = fn(host);
-      this.stagesRoot.querySelector(`#stage-title-${k}`)!.textContent = assessment ? host.part.title : `${k + 1}. ${host.part.title}`;
+      this.section(k).querySelector(".nb-title")!.textContent = assessment ? host.part.title : `${k + 1}. ${host.part.title}`;
     });
     this.autoHost = new StageHost(this, -1, this.autoRoot);
     this.auto = new AutomationPanel(this.autoHost);
     this.autoHost.part = this.auto;
     this.autoHost.open = !assessment;
-    this.stagesRoot.addEventListener("click", (e) => {
-      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-toggle]");
-      if (b) this.fold(Number(b.dataset.toggle), !this.stages[Number(b.dataset.toggle)].open);
-    });
-    this.watchScroll();
 
-    const at = this.step;
+    this.at = Math.max(0, Math.min(at ?? 0, this.stages.length - 1));
     this.started = true;
-    this.pinned = at;
-    if (at > 0) this.chosen.set(at, true);
+    if (at !== undefined) {
+      this.chosen.set(this.at, true);
+      this.app.outline.pin(this.stageId(this.at));
+    }
     await this.refreshStates();
-    this.chosen.delete(at); // it stays open: only what the person folds counts as their choice
-    this.lockOpen(at);
+    if (at !== undefined) {
+      this.chosen.delete(this.at); // it stays open: only what the person folds counts as their choice
+      this.lockOpen(this.at);
+    }
     await Promise.all([assessment ? undefined : this.autoHost.render(true), this.loadOpen()]);
-    if (at > 0 && this.pinned === at) this.scrollToStage(at, "auto");
+    if (at !== undefined) this.scrollToPinned(this.at, "auto");
     this.followingFiles = true;
     if (this.pendingFrom !== Infinity) void this.refreshStates();
   }
@@ -413,14 +429,13 @@ export class Wizard {
   /** Go to a stage, unfolding it if needed. */
   async go(step: number) {
     if (!this.started || step < 0 || step >= this.stages.length) return;
-    this.pinned = step;
-    this.setStep(step);
+    this.at = step;
     this.lockOpen(step);
     this.syncStages();
-    this.scrollToStage(step, "smooth");
+    this.app.outline.go(this.stageId(step));
     const loaded = this.stages[step].loaded;
     await this.stages[step].render(loaded);
-    if (!loaded && this.pinned === step) this.scrollToStage(step, "smooth");
+    if (!loaded) this.scrollToPinned(step);
   }
 
   /** Keep a stage unfolded that would be folded by itself, e.g. one that hasn't been reached. */
@@ -452,7 +467,7 @@ export class Wizard {
       s.loading = true;
       s.showLoading();
     }
-    const first = due.filter((s) => s.index < 2 || s.index === this.step);
+    const first = due.filter((s) => s.index < 2 || s.index === this.at);
     for (const batch of [first, due.filter((s) => !first.includes(s))])
       await Promise.all(batch.map(async (s) => {
         try {
@@ -483,6 +498,13 @@ export class Wizard {
     if (this.followingFiles) return this.refreshStates();
   }
 
+  pause(paused: boolean) {
+    this.paused = paused;
+    if (paused) clearTimeout(this.statesTimer);
+    for (const s of [this.autoHost, ...this.stages]) s?.repoll();
+    if (!paused && this.started) void this.refreshStates();
+  }
+
   /** Something was done in stage `index`: reload the stages below it, and how the package was made. */
   refreshAfter(index: number) {
     for (const s of this.stages) if (s.index > index && s.open && s.loaded) void s.render(true);
@@ -493,60 +515,16 @@ export class Wizard {
     this.stages[0]?.draw(true);
   }
 
-  private setStep(step: number) {
-    if (this.app.state.step !== step) {
-      this.app.state.step = step;
-      this.app.save();
-    }
-    this.drawNav();
-  }
-
-  private scrollToStage(step: number, behavior: ScrollBehavior) {
-    const effective: ScrollBehavior = behavior === "smooth" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : behavior;
-    this.stagesRoot.querySelector<HTMLElement>(`#stage-${step}`)?.scrollIntoView({ behavior: effective, block: "start" });
-  }
-
-  /** The outline follows the page: the stage at the top of the window, or the last one at the end of the page. */
-  private watchScroll() {
-    const scroller = this.app.scrollContainer;
-    if (!scroller) return;
-    let frame = 0;
-    const own = () => { this.pinned = null; };
-    for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) scroller.addEventListener(type, own, { passive: true });
-    scroller.addEventListener("scroll", () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        if (this.pinned !== null) return;
-        const box = scroller.getBoundingClientRect();
-        const end = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4;
-        const line = box.top + (end ? box.height : 120);
-        let on = 0;
-        this.stagesRoot.querySelectorAll<HTMLElement>(".nb-stage").forEach((el, k) => { if (el.getBoundingClientRect().top < line) on = k; });
-        this.setStep(on);
-      });
-    }, { passive: true });
-  }
-
-  /** Redraw one stage without moving what the person is looking at. */
-  keepPlace(body: HTMLElement, draw: () => void) {
-    const scroller = this.app.scrollContainer;
-    if (!scroller) return draw();
-    const top = scroller.getBoundingClientRect().top;
-    // The first section that reaches into the window: if that isn't the one redrawn, it stays where it is.
-    const inView = [this.autoRoot, ...this.stagesRoot.querySelectorAll<HTMLElement>(".nb-stage")].find((el) => el.getBoundingClientRect().bottom > top + 1);
-    const before = scroller.scrollTop;
-    const at = inView && !inView.contains(body) ? inView.getBoundingClientRect().top : null;
-    draw();
-    if (at === null) scroller.scrollTop = before;
-    else scroller.scrollTop += inView!.getBoundingClientRect().top - at;
+  /** Loading a stage moves what is below it: go there again, unless the person has scrolled on. */
+  private scrollToPinned(k: number, behavior?: ScrollBehavior) {
+    if (this.app.outline.isPinned(this.stageId(k))) this.app.outline.go(this.stageId(k), behavior);
   }
 
   /** Headings, summaries and which stages are unfolded. */
   private syncStages(reload = (s: StageHost) => { void s.render(true); }) {
     const open = openStages(this.paddedStates(), { originalCode: this.trackPlanUnused, chosen: this.chosen });
     this.stages.forEach((s, k) => {
-      const sec = this.stagesRoot.querySelector<HTMLElement>(`#stage-${k}`)!;
+      const sec = this.section(k);
       const st = this.states[k];
       const changed = s.open !== open[k];
       s.open = open[k];
@@ -601,16 +579,17 @@ export class Wizard {
 
   /** Reads step states, receipt counts, and package provenance without disturbing edits. */
   private async readStates() {
+    if (this.paused) return;
     clearTimeout(this.statesTimer);
     let running = false;
     try {
       const [manifest, jobs, targetList, actionList, auto, prov] = await Promise.all([
-        pkg.get<{ resources?: ManifestResource[] }>("/manifest"),
-        pkg.get<Job[]>("/jobs"),
-        pkg.get<unknown[]>("/targets").catch(() => undefined),
-        this.originalCode ? undefined : pkg.get<unknown[]>("/actions").catch(() => undefined),
-        pkg.get<AutomationState | null>("/automation").catch(() => null),
-        pkg.get<PackageProvenance>("/provenance").catch(() => null),
+        this.app.pkg.get<{ resources?: ManifestResource[] }>("/manifest"),
+        this.app.pkg.get<Job[]>("/jobs"),
+        this.app.pkg.get<unknown[]>("/targets").catch(() => undefined),
+        this.originalCode ? undefined : this.app.pkg.get<unknown[]>("/actions").catch(() => undefined),
+        this.app.pkg.get<AutomationState | null>("/automation").catch(() => null),
+        this.app.pkg.get<PackageProvenance>("/provenance").catch(() => null),
       ]);
       running = auto?.status === "running" || jobs.some((j) => j.status === "running");
       if (prov !== null || this.provenance !== null) this.setProvenance(prov);
@@ -669,29 +648,29 @@ export class Wizard {
       if (isBackendDown(e)) return;
       reportProblem("Reading the package", e);
     }
-    if (running || this.pendingFrom !== Infinity) {
+    if (!this.paused && (running || this.pendingFrom !== Infinity)) {
       this.statesTimer = window.setTimeout(() => void this.refreshStates(), 4000);
     }
   }
 
   private drawNav() {
-    const sidebar = this.app.sidebar;
-    if (!sidebar) return;
-    const i = this.step;
-    const stages = this.stages.map(({ part }, k) => {
-      const st = this.states[k];
-      return {
-        id: `stage-${k}`,
-        label: this.assessmentOnly ? part.title : `${k + 1}. ${part.title}`,
-        state: toSidebarStageState(st),
-        detail: stageReceiptText(k, st, this.facts),
-        active: k === i,
-      };
-    });
+    const stages = this.stages.map(({ part }, k) => ({
+      id: this.stageId(k),
+      label: this.assessmentOnly ? part.title : `${k + 1}. ${part.title}`,
+      state: toSidebarStageState(this.states[k]),
+      detail: stageReceiptText(k, this.states[k], this.facts),
+    }));
     const navKey = JSON.stringify(stages);
     if (navKey === this.lastNavKey) return;
     this.lastNavKey = navKey;
-    sidebar.setStages(stages);
+    this.app.onStages(stages.map((s, k) => ({ ...s, go: () => void this.go(k), seen: () => this.inView(k) })));
+  }
+
+  /** The stage the person is at, for the next time the package opens. */
+  private inView(k: number) {
+    if (this.assessmentOnly || this.app.state.step === k) return;
+    this.app.state.step = k;
+    this.app.save();
   }
 
   setStatus(msg: string, kind: "info" | "error" = "info") {

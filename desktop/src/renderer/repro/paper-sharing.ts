@@ -2,7 +2,7 @@
 // The submitter declares permission to share the reproduction's results (not the paper file, which is never uploaded,
 // nor the inputs, which keep their licences). The paper is identified by its DOI, checked against the file, or, if it has
 // none, by a source and version the submitter confirms. A missing DOI can be looked up by title, with the user's consent.
-import { host, pkg, PaperSharingStatus, WorkCandidate } from "../api";
+import { host, PaperSharingStatus, WorkCandidate } from "../api";
 import { esc, tip } from "../util";
 import type { StageHost } from "./wizard";
 
@@ -32,7 +32,7 @@ export class PaperSharingPanel {
   constructor(private w: StageHost) {}
 
   async load() {
-    [this.status, this.error] = await pkg.get<PaperSharingStatus>("/paper-sharing").then((s) => [s, undefined] as const, (e) => [undefined, (e as Error).message] as const);
+    [this.status, this.error] = await this.w.pkg.get<PaperSharingStatus>("/paper-sharing").then((s) => [s, undefined] as const, (e) => [undefined, (e as Error).message] as const);
     if (this.status?.declaration?.source && !this.status.doi) this.noDoi = true;
   }
 
@@ -100,8 +100,8 @@ export class PaperSharingPanel {
   bind(root: HTMLElement) {
     const q = <T extends HTMLElement = HTMLInputElement>(sel: string) => root.querySelector<T>(sel);
     const act = (label: string, fn: () => Promise<unknown>) => this.w.busy("sharing", label, fn);
-    q("#ps-fetch")?.addEventListener("click", () => act("Checking the file against its DOI", () => pkg.post("/metadata", {})));
-    const useDoi = (doi: string) => act("Linking the DOI", () => pkg.put("/metadata", { identifier: doi }));
+    q("#ps-fetch")?.addEventListener("click", () => act("Checking the file against its DOI", () => this.w.pkg.post("/metadata", {})));
+    const useDoi = (doi: string) => act("Linking the DOI", () => this.w.pkg.put("/metadata", { identifier: doi }));
     q("#ps-doi-use")?.addEventListener("click", () => {
       const doi = q("#ps-doi")!.value.trim();
       if (doi) void useDoi(doi);
@@ -123,7 +123,7 @@ export class PaperSharingPanel {
       this.w.draw();
     });
     q("#ps-withdraw")?.addEventListener("click", () => act("Withdrawing the declaration", async () => {
-      await pkg.del("/paper-sharing");
+      await this.w.pkg.del("/paper-sharing");
       this.version = undefined;
     }));
     q("#ps-declare")?.addEventListener("click", () => {
@@ -143,7 +143,7 @@ export class PaperSharingPanel {
       } : undefined;
       const typed = this.version, draft = this.draft;
       void act("Saving the declaration", async () => {
-        const r = await pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: mismatch, ...(source ? { source } : { version: typed || undefined }) });
+        const r = await this.w.pkg.put("/paper-sharing", { results_permission: true, mismatch_confirmed: mismatch, ...(source ? { source } : { version: typed || undefined }) });
         if (this.draft === draft) this.draft = undefined;  // saved: show the declaration as stored, unless edited meanwhile
         if (this.version === typed) this.version = undefined;
         return r;

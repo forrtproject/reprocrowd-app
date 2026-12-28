@@ -26,19 +26,17 @@ export interface SidebarStage {
   /** `part`: some of it is done; nothing runs. */
   state: "done" | "running" | "part" | "need" | "bad" | "todo";
   detail?: string;
-  disabled?: boolean;
   active?: boolean;
+  /** Part of the entry above it: an open check's stage. */
+  sub?: boolean;
 }
 
 export interface SidebarPaperScope {
   /** Key of the active paper/package group (excluded from "other papers need you" count). */
   groupKey: string;
-  /** Optional parent paper breadcrumb shown only when inside a workflow of a v2 paper folder. */
-  paperBackLabel?: string;
-  onPaperBack?: () => void;
   /** Full-height stage outline (no title, no mode toggle). */
   stages: SidebarStage[];
-  onStageClick: (id: string, index: number) => void;
+  onStageClick: (id: string) => void;
 }
 
 export interface SidebarCallbacks {
@@ -161,7 +159,6 @@ export class Sidebar {
     this.el.innerHTML = `
       <button type="button" id="new" aria-haspopup="dialog">+ New reproduction</button>
       <button type="button" id="back" hidden></button>
-      <button type="button" id="paper-back" hidden></button>
       <div id="pk-search-wrap" hidden><input type="search" id="pk-search" placeholder="Filter papers…" aria-label="Filter papers" /></div>
       <div id="pk"></div>
       <div id="foot" role="group" aria-label="Account bar"></div>`;
@@ -173,10 +170,6 @@ export class Sidebar {
     this.el.querySelector("#back")!.addEventListener("click", () => {
       this.closeDrawer();
       this.cb.onHome();
-    });
-    this.el.querySelector("#paper-back")!.addEventListener("click", () => {
-      this.closeDrawer();
-      this.scope?.onPaperBack?.();
     });
     this.el.querySelector<HTMLInputElement>("#pk-search")!.addEventListener("input", (e) => {
       this.filterText = (e.currentTarget as HTMLInputElement).value;
@@ -219,8 +212,10 @@ export class Sidebar {
     buttons.forEach((b, i) => {
       const on = i === index;
       b.classList.toggle("on", on);
-      if (on) b.setAttribute("aria-current", "step");
-      else b.removeAttribute("aria-current");
+      if (on) {
+        b.setAttribute("aria-current", "step");
+        b.scrollIntoView?.({ block: "nearest" });
+      } else b.removeAttribute("aria-current");
     });
   }
 
@@ -270,7 +265,6 @@ export class Sidebar {
 
     const newBtn = this.el.querySelector<HTMLButtonElement>("#new")!;
     const backBtn = this.el.querySelector<HTMLButtonElement>("#back")!;
-    const paperBackBtn = this.el.querySelector<HTMLButtonElement>("#paper-back")!;
     const searchWrap = this.el.querySelector<HTMLElement>("#pk-search-wrap")!;
 
     newBtn.hidden = one;
@@ -278,17 +272,9 @@ export class Sidebar {
     if (one) {
       const otherNeeds = countOtherNeedsAttention(this.groups, this.scope?.groupKey ?? null);
       backBtn.innerHTML = `<span aria-hidden="true">←</span> Home${otherNeeds ? `<span class="tag need">${otherNeeds} need${otherNeeds === 1 ? "s" : ""} you</span>` : ""}`;
-      if (this.scope?.paperBackLabel && this.scope.onPaperBack) {
-        paperBackBtn.hidden = false;
-        paperBackBtn.id = "paper-back";
-        paperBackBtn.innerHTML = `<span aria-hidden="true">←</span> ${esc(this.scope.paperBackLabel)}`;
-      } else {
-        paperBackBtn.hidden = true;
-      }
       searchWrap.hidden = true;
       this.renderStages();
     } else {
-      paperBackBtn.hidden = true;
       searchWrap.hidden = this.groups.length <= 5;
       this.renderList(true);
     }
@@ -358,10 +344,11 @@ export class Sidebar {
   private renderStages() {
     const pk = this.el.querySelector<HTMLElement>("#pk")!;
     const stages = this.scope?.stages ?? [];
+    const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#route [data-stage-id]")?.dataset.stageId;
     pk.dataset.view = "paper";
     pk.innerHTML = `<ol class="st" id="route" aria-label="Workflow stages">${stages
       .map(
-        (s, i) => `<li><button type="button" data-step="${i}" data-stage-id="${esc(s.id)}" class="${s.active ? "on" : ""}"${s.active ? ` aria-current="step"` : ""}${s.disabled ? ` aria-disabled="true"` : ""}>
+        (s, i) => `<li${s.sub ? ` class="sub"` : ""}><button type="button" data-step="${i}" data-stage-id="${esc(s.id)}" class="${s.active ? "on" : ""}"${s.active ? ` aria-current="step"` : ""}>
           <span class="ic ${s.state}" aria-hidden="true">${s.state === "running" ? `<span class="spin"></span>` : STAGE_ICON[s.state]}</span>
           <span class="st-body"><span class="st-label">${esc(s.label)}</span>${s.detail ? `<span class="m sm st-sub">${esc(s.detail)}</span>` : ""}</span>
         </button></li>`,
@@ -370,9 +357,10 @@ export class Sidebar {
     pk.querySelectorAll<HTMLButtonElement>("button[data-step]").forEach((b) => {
       b.addEventListener("click", () => {
         this.closeDrawer();
-        this.scope?.onStageClick(b.dataset.stageId ?? "", Number(b.dataset.step));
+        this.scope?.onStageClick(b.dataset.stageId ?? "");
       });
     });
+    if (focused) pk.querySelector<HTMLElement>(`[data-stage-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
 
   private renderAccount() {

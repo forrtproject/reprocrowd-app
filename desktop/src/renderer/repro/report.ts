@@ -2,7 +2,7 @@
 // reserved DOI) that you can look at on Zenodo; publishing registers the DOI for good and is a separate step here or
 // on Zenodo. The archive applies the paper access policy. Inputs can be omitted from the upload.
 // A GitHub pilot is the lighter, unreviewed alternative: an issue per reproduction, the files of each run in a release.
-import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, pkg, ZenodoAccount, ZenodoRecord } from "../api";
+import { ApiError, cliModel, DepositPreview, profileModelOption, host, LlmModel, LlmModels, modelCompatible, PilotAccount, PilotPreview, PilotRecord, type Pkg, ZenodoAccount, ZenodoRecord } from "../api";
 import { settingsDialog } from "../settings";
 import type { AssessmentCitations, ArchiveInfo, DescriptiveBudgets, DescriptiveRequest, DescriptiveView, GithubPilot, InterpretationPrompt, InterpretationView, Job, LlmProfile, OverallAssessment, PackageSummary, PackageVerdict, PromptPreview, ReportResult, SourceLicenseInfo, ValidationReport, ZenodoDeposit } from "../types";
 import { choose, confirmDialog, dataUrl, esc, modelLabel, orcidProblem, panel, pilotLabel, showError, showPrompt, sizeText, tip, vettingHtml, when } from "../util";
@@ -26,7 +26,7 @@ function citations(item: AssessmentCitations) {
  * The saved prompt of the interpretive assessment (llm-calls/, which the files API doesn't serve) isn't linked: `promptHint`
  * says where it is.
  */
-export async function reportPreview(html: string, promptHint: string): Promise<string> {
+export async function reportPreview(pkg: Pkg, html: string, promptHint: string): Promise<string> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   doc.querySelectorAll<HTMLAnchorElement>('a[href^="llm-calls/"]').forEach((a) => {
     const note = doc.createElement("b");
@@ -38,7 +38,7 @@ export async function reportPreview(html: string, promptHint: string): Promise<s
     local.map(async (img) => {
       const path = img.getAttribute("src")!.split("/").map(encodeURIComponent).join("/");
       // An image that can't be read shows as its alt text, as it would in report.html itself.
-      img.src = await packageImage(`/files/${path}`).then((f) => dataUrl(f.data, f.type)).catch(() => "");
+      img.src = await packageImage(pkg, `/files/${path}`).then((f) => dataUrl(f.data, f.type)).catch(() => "");
     }),
   );
   scriptFreeReport(doc);
@@ -106,16 +106,16 @@ export class ReportStep implements Step {
 
   private bindDescriptive(body: HTMLElement) {
     body.querySelector("#rp-desc-run")?.addEventListener("click", () => void this.descriptiveDialog());
-    body.querySelector("#rp-desc-show")?.addEventListener("click", () => host.reveal("descriptive.json"));
+    body.querySelector("#rp-desc-show")?.addEventListener("click", () => this.w.pkg.reveal("descriptive.json"));
     body.querySelector("#rp-desc-rm")?.addEventListener("click", () => this.removeDescriptive());
   }
 
   async load() {
     if (this.assessmentOnly) {
       const [view, profiles, spec] = await Promise.all([
-        pkg.descriptive().catch((e) => { if (e instanceof ApiError && e.code === "descriptive_invalid") return e; throw e; }),
+        this.w.pkg.descriptive().catch((e) => { if (e instanceof ApiError && e.code === "descriptive_invalid") return e; throw e; }),
         host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []),
-        pkg.originalCode().catch(() => undefined),
+        this.w.pkg.originalCode().catch(() => undefined),
       ]);
       [this.descriptive, this.descriptiveError] = view instanceof ApiError ? [undefined, view.message] : [view, undefined];
       this.llmProfiles = profiles;
@@ -123,22 +123,22 @@ export class ReportStep implements Step {
       return;
     }
     const [manifest, deposits, pilots, jobs, validation, report, spec, interp, desc] = await Promise.all([
-      pkg.get<any>("/manifest"),
-      pkg.get<ZenodoDeposit[]>("/deposits"),
-      pkg.get<GithubPilot[]>("/pilots").catch((e) => e as Error),
-      pkg.get<Job[]>("/jobs"),
-      pkg.get<ValidationReport>("/validation").catch(() => undefined),
-      pkg.text("/report").catch(() => undefined),
-      this.w.originalCode ? pkg.originalCode() : undefined,
-      pkg.interpretation().catch((e) => (e instanceof ApiError && e.code === "interpretation_invalid" ? e : undefined)),
-      this.w.originalCode ? pkg.descriptive().catch((e) => (e instanceof ApiError && e.code === "descriptive_invalid" ? e : undefined)) : undefined,
+      this.w.pkg.get<any>("/manifest"),
+      this.w.pkg.get<ZenodoDeposit[]>("/deposits"),
+      this.w.pkg.get<GithubPilot[]>("/pilots").catch((e) => e as Error),
+      this.w.pkg.get<Job[]>("/jobs"),
+      this.w.pkg.get<ValidationReport>("/validation").catch(() => undefined),
+      this.w.pkg.text("/report").catch(() => undefined),
+      this.w.originalCode ? this.w.pkg.originalCode() : undefined,
+      this.w.pkg.interpretation().catch((e) => (e instanceof ApiError && e.code === "interpretation_invalid" ? e : undefined)),
+      this.w.originalCode ? this.w.pkg.descriptive().catch((e) => (e instanceof ApiError && e.code === "descriptive_invalid" ? e : undefined)) : undefined,
     ]);
     this.manifest = manifest;
     this.deposits = deposits;
     [this.pilots, this.pilotsError] = pilots instanceof Error ? [[], pilots] : [pilots, undefined];
     this.lastRun = jobs.filter((j) => j.type === "run").pop();
     this.validation = validation;
-    this.report = report && (await reportPreview(report, "use the button in the Interpretive assessment card"));
+    this.report = report && (await reportPreview(this.w.pkg, report, "use the button in the Interpretive assessment card"));
     [this.interpretation, this.interpretationError] = interp instanceof ApiError ? [undefined, interp.problem?.detail ?? interp.message] : [interp, undefined];
     [this.descriptive, this.descriptiveError] = desc instanceof ApiError ? [undefined, desc.problem?.detail ?? desc.message] : [desc, undefined];
     if (!this.llmProfiles.length) this.llmProfiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
@@ -146,7 +146,7 @@ export class ReportStep implements Step {
       this.sourceLicense = spec?.source_bundle.license_info;
       this.hasRecordedComparison = !!manifest.resources?.some((r: { path: string }) => r.path === "comparison.json");
       const recorded = (path: string) => !!report && !!manifest.resources?.some((r: { path: string }) => r.path === path);
-      this.recordedVerdict = recorded("verdict.json") ? await pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined) : undefined;
+      this.recordedVerdict = recorded("verdict.json") ? await this.w.pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined) : undefined;
     }
     await this.sharing.load();
     const doi = this.doi();
@@ -156,10 +156,10 @@ export class ReportStep implements Step {
     // Account, preview and existing records are shown, but never block the step.
     [this.account, this.preview, this.records, this.pilotAccount, pilotPreview, this.paperPilots] = await Promise.all([
       host.zenodoAccount().catch(() => undefined),
-      this.manifest?.reprocrowd.archive ? host.depositPreview({ note: "" }).catch((e) => e as Error) : Promise.resolve(undefined),
+      this.manifest?.reprocrowd.archive ? this.w.pkg.depositPreview({ note: "" }).catch((e) => e as Error) : Promise.resolve(undefined),
       doi ? host.zenodoRecords(doi).catch((e) => e as Error) : Promise.resolve([]),
       host.pilotAccount().catch(() => undefined),
-      this.manifest?.reprocrowd.archive ? host.pilotPreview({ note: "", exclude: this.excludeList() }).catch((e) => e as Error) : Promise.resolve(undefined),
+      this.manifest?.reprocrowd.archive ? this.w.pkg.pilotPreview({ note: "", exclude: this.excludeList() }).catch((e) => e as Error) : Promise.resolve(undefined),
       doi ? host.pilotRecords(doi).catch((e) => e as Error) : Promise.resolve([]),
     ]);
     if (seq === this.pilotSeq) [this.pilotPreview, this.pilotPending] = [pilotPreview, false];
@@ -170,7 +170,7 @@ export class ReportStep implements Step {
   private async refreshPilot() {
     const seq = ++this.pilotSeq;
     this.pilotPending = true;
-    const pv = await host.pilotPreview({ note: "", exclude: this.excludeList() }).catch((e) => e as Error);
+    const pv = await this.w.pkg.pilotPreview({ note: "", exclude: this.excludeList() }).catch((e) => e as Error);
     if (seq !== this.pilotSeq) return;
     [this.pilotPreview, this.pilotPending] = [pv, false];
     this.w.draw();
@@ -295,26 +295,26 @@ export class ReportStep implements Step {
     if (preview) preview.srcdoc = this.report!;
     body.querySelector("#rp-report")!.addEventListener("click", async () => {
       this.recordedVerdict = undefined;
-      const r = await this.w.busy("report", "Creating the report", () => pkg.put<ReportResult>("/report", { rounding: c.rounding, partial_units: c.partial_units }));
+      const r = await this.w.busy("report", "Creating the report", () => this.w.pkg.put<ReportResult>("/report", { rounding: c.rounding, partial_units: c.partial_units }));
       if (r) {
         this.reportResult = r.data;
         if (this.w.originalCode) {  // the recorded verdict and comparison
           this.hasRecordedComparison = r.data.comparison != null;
-          this.recordedVerdict = await pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined);
+          this.recordedVerdict = await this.w.pkg.get<PackageVerdict>("/files/verdict.json").catch(() => undefined);
         }
         this.w.draw();
       }
     });
-    body.querySelector("#rp-report-show")?.addEventListener("click", () => host.reveal("report.html"));
+    body.querySelector("#rp-report-show")?.addEventListener("click", () => this.w.pkg.reveal("report.html"));
     body.querySelector("#rp-interp-run")?.addEventListener("click", () => this.interpretationDialog());
-    body.querySelector("#rp-interp-show")?.addEventListener("click", () => host.reveal("interpretation.json"));
+    body.querySelector("#rp-interp-show")?.addEventListener("click", () => this.w.pkg.reveal("interpretation.json"));
     body.querySelector("#rp-interp-prompt")?.addEventListener("click", () => void this.showInterpretationPrompt());
     body.querySelector("#rp-interp-rm")?.addEventListener("click", () => this.removeInterpretation());
     this.bindDescriptive(body);
-    body.querySelector("#rp-zip")!.addEventListener("click", () => this.w.busy("zip", "Creating the ZIP", () => pkg.put("/archive", {})));
+    body.querySelector("#rp-zip")!.addEventListener("click", () => this.w.busy("zip", "Creating the ZIP", () => this.w.pkg.put("/archive", {})));
     body.querySelector("#rp-zip-show")?.addEventListener("click", () => this.w.busy("zip", "Checking the ZIP", async () => {
-      const checked = await pkg.get<ArchiveInfo>("/archive/status");
-      await host.reveal(checked.path);
+      const checked = await this.w.pkg.get<ArchiveInfo>("/archive/status");
+      await this.w.pkg.reveal(checked.path);
     }));
     body.querySelectorAll<HTMLInputElement>("[data-group]").forEach((cb) =>
       cb.addEventListener("change", () => {
@@ -345,7 +345,7 @@ export class ReportStep implements Step {
     body.querySelectorAll<HTMLElement>("[data-open-deposit]").forEach((el) =>
       el.addEventListener("click", (e) => {
         e.preventDefault();
-        host.openDeposit(el.dataset.openDeposit!).catch((err) => showError("Opening the deposit", err));
+        this.w.pkg.openDeposit(el.dataset.openDeposit!).catch((err) => showError("Opening the deposit", err));
       }),
     );
     body.querySelectorAll<HTMLButtonElement>("[data-dep]").forEach((b) => b.addEventListener("click", () => this.action(b.dataset.dep!, b.dataset.action as "refresh" | "publish" | "discard")));
@@ -569,8 +569,8 @@ export class ReportStep implements Step {
       promptTitle: "Prompt for interpretive assessment",
       busyKey: "interpretation",
       busyLabel: "Generating interpretive assessment",
-      preview: (req) => pkg.previewInterpretation(req),
-      run: (req) => pkg.runInterpretation(req),
+      preview: (req) => this.w.pkg.previewInterpretation(req),
+      run: (req) => this.w.pkg.runInterpretation(req),
     });
   }
 
@@ -585,8 +585,8 @@ export class ReportStep implements Step {
       promptTitle: "Prompt for descriptive reproducibility check",
       busyKey: "descriptive",
       busyLabel: "Running descriptive reproducibility check",
-      preview: (req) => pkg.previewDescriptive(req),
-      run: (req) => pkg.runDescriptive(req),
+      preview: (req) => this.w.pkg.previewDescriptive(req),
+      run: (req) => this.w.pkg.runDescriptive(req),
       budgets,
     });
   }
@@ -595,7 +595,7 @@ export class ReportStep implements Step {
   private async showInterpretationPrompt() {
     let p: InterpretationPrompt;
     try {
-      p = await pkg.interpretationPrompt();
+      p = await this.w.pkg.interpretationPrompt();
     } catch (e) {
       return showError("Showing the prompt used", e);
     }
@@ -611,7 +611,7 @@ export class ReportStep implements Step {
     <h4>Prompt</h4><textarea class="mono big" readonly>${esc(p.prompt)}</textarea>
     <form method="dialog"><menu><button id="rp-prompt-reveal" type="button">Show file</button><button class="primary">Close</button></menu></form>`)
       .querySelector("#rp-prompt-reveal")!
-      .addEventListener("click", () => host.reveal(p.path).catch((e) => showError("Showing the file", e)));
+      .addEventListener("click", () => this.w.pkg.reveal(p.path).catch((e) => showError("Showing the file", e)));
   }
 
   private async removeInterpretation() {
@@ -622,7 +622,7 @@ export class ReportStep implements Step {
       true,
     );
     if (!ok) return;
-    await this.w.busy("interpretation-rm", "Removing interpretive assessment", () => pkg.deleteInterpretation());
+    await this.w.busy("interpretation-rm", "Removing interpretive assessment", () => this.w.pkg.deleteInterpretation());
   }
 
   private async removeDescriptive() {
@@ -633,7 +633,7 @@ export class ReportStep implements Step {
       true,
     );
     if (!ok) return;
-    await this.w.busy("descriptive-rm", "Removing descriptive reproducibility check", () => pkg.deleteDescriptive());
+    await this.w.busy("descriptive-rm", "Removing descriptive reproducibility check", () => this.w.pkg.deleteDescriptive());
   }
 
   /** Every file the upload would hold (#91), flagged ones first and named above the list. */
@@ -705,7 +705,7 @@ export class ReportStep implements Step {
     this.w.setStatus("⏳ Submitting to GitHub…");
     this.w.draw();
     try {
-      const p = await host.pilotSubmit({ note: this.note.trim(), exclude: this.excludeList() });
+      const p = await this.w.pkg.pilotSubmit({ note: this.note.trim(), exclude: this.excludeList() });
       const title = p.status === "published" ? `Pilot run v${p.version}` : "Pilot run submitted";
       this.w.setStatus(`${title} on GitHub`);
       panel("dlg-confirm", `<form method="dialog"><h3>${title}</h3><p>${p.status === "published" ? "The files are in the pilots repository." : "The files and the run's comment are up. The pilots repository checks them and copies the files into its own release, usually within minutes; its reply appears on the issue."}</p>
@@ -754,7 +754,7 @@ export class ReportStep implements Step {
 
   private async showMetadata() {
     try {
-      const pv = await host.depositPreview({ note: this.note.trim(), exclude: this.excludeList() });
+      const pv = await this.w.pkg.depositPreview({ note: this.note.trim(), exclude: this.excludeList() });
       panel("dlg-wide", `<h3>What the deposit sends to Zenodo</h3>
         <p class="hint">Nothing has been sent. Bibliographic details come from the paper's OpenAlex record; you are the creator.</p>
         <textarea class="mono big" readonly>${esc(JSON.stringify(pv.metadata, null, 2))}</textarea>
@@ -778,7 +778,7 @@ export class ReportStep implements Step {
     this.w.setStatus(`⏳ Uploading to ${a.sandbox ? "the Zenodo sandbox" : "Zenodo"}…`);
     this.w.draw();
     try {
-      const d = await host.deposit({ note: this.note.trim(), exclude: this.excludeList(), publish: false });
+      const d = await this.w.pkg.deposit({ note: this.note.trim(), exclude: this.excludeList(), publish: false });
       this.w.setStatus("Uploaded as a draft on Zenodo");
       panel("dlg-confirm", `<form method="dialog"><h3>Draft on Zenodo</h3>
         <p>The draft is on ${d.sandbox ? "the Zenodo sandbox" : "Zenodo"}${d.doi ? `, with the reserved DOI <code>${esc(d.doi)}</code>` : ""}. Review it there; publish it there or with <b>Publish…</b> in this step.</p>
@@ -826,6 +826,6 @@ export class ReportStep implements Step {
     }
     if (action === "discard" && !(await confirmDialog("Discard the draft", "<p>The draft and its file are deleted on Zenodo, and the reserved DOI is released.</p>", "Discard", true))) return;
     const label = { refresh: "Checking the deposit on Zenodo", publish: "Publishing on Zenodo", discard: "Discarding the draft" }[action];
-    await this.w.busy(`dep-${id}`, label, () => host.depositAction(id, action));
+    await this.w.busy(`dep-${id}`, label, () => this.w.pkg.depositAction(id, action));
   }
 }

@@ -110,7 +110,7 @@ async function add(role, file) {
   await win.click(`[data-input=${role}]:not([data-directory])`);
   await win.locator("#paper-notice").filter({hasText: path.basename(file)}).waitFor();
 }
-const status = (check, text) => win.locator(`[data-check=${check}] .badge`).filter({hasText: text}).waitFor();
+const status = (check, text) => win.locator(`[data-check=${check}] .check-row .badge`).filter({hasText: text}).waitFor();
 try {
   await launch();
   await create(project, ["descriptive"]);
@@ -119,7 +119,7 @@ try {
   await status("descriptive", "ready");
   assert(!fs.existsSync(path.join(recreation, "inputs", "means.py")));
   await shot("scripts-only");
-  await go("[data-work=descriptive]");
+  await win.click("[data-work=descriptive]");
   await win.click("#rp-desc-run");
   await win.selectOption("dialog [name=profile]", "offline");
   await shot("model-consent");
@@ -139,7 +139,7 @@ try {
   await win.waitForFunction(el => !el.isConnected, previous);
   await observation.waitFor();
   assert(!fs.existsSync(path.join(author, "verdict.json")));
-  await go("#paper-back");
+  await win.click("[data-work=descriptive]"); // close it
   await status("descriptive", "completed");
   await win.click("[data-add=computational]");
   await status("computational", "blocked");
@@ -184,18 +184,20 @@ try {
   await shot("all-materials");
   await win.setViewportSize({ width: 960, height: 700 });
   await shot("compact");
-  await go("[data-work=recreation]");
+  await win.click("[data-work=recreation]");
   await win.click("[data-run-mode=full]");
   await win.click("#auto-start");
   await win.getByText("Ask before running").waitFor();
   await shot("execution-consent");
   await win.getByRole("button", { name: "Cancel", exact: true }).click();
   // Prepare a synthetic hand-written implementation through the same local API as the packaged smoke test.
-  const prepare = (method, sub, body) => win.evaluate(async args => {
-    const reply = await window.reprocrowd.call("pkg", args);
+  const prepareIn = (folder) => (method, sub, body) => win.evaluate(async ([folder, ...args]) => {
+    const { id } = (await window.reprocrowd.call("listPackages", [])).ok.find((p) => p.path === folder);
+    const reply = await window.reprocrowd.call("package", [id, "pkg", ...args]);
     if (reply.err) throw new Error(reply.err);
     return reply.ok.data;
-  }, [method, sub, body]);
+  }, [folder, method, sub, body]);
+  let prepare = prepareIn(recreation);
   const target = await prepare("POST", "/targets", { type: "number", description: "Mean improvement", expected: "3.00", unreferenced: true, note: "Synthetic result" });
   await prepare("POST", "/actions", { kind: "analysis", summary: "Mean improvement", produces: [target.id], unreferenced: true, note: "Synthetic method" });
   await prepare("PUT", "/script", { template: "snakemake" });
@@ -205,17 +207,19 @@ with open("inputs/scores.csv") as f:
     gain = statistics.mean(int(row["post"]) - int(row["pre"]) for row in csv.DictReader(f))
 os.makedirs("outputs", exist_ok=True)
 json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/results.json", "w"))`));
-  await win.click("[data-step='5']");
-  await win.click("#rp-run:enabled");
+  const stage = (check, k) => win.click(`#route [data-stage-id=${check}-stage-${k}]`);
+  await stage("recreation", 5);
+  await win.click("#recreation-stage-5 #rp-run:enabled");
   await win.getByText("results file ✓", { exact: false }).first().waitFor();
   await win.waitForSelector("#rp-reveal-cmp:enabled");
   await shot("unrevealed");
   const history = path.join(recreation, "attempts.json");
   const before = fs.readFileSync(history, "utf8");
   assert.equal(JSON.parse(before).attempts[0].frozen, false);
-  await go("#paper-back");
-  await go("[data-work=computational]");
-  await win.waitForSelector("#nb-auto [data-run-mode=full]");
+  // Computational opens above Recreation, which stays open.
+  await win.click("[data-work=computational]");
+  await win.waitForSelector("[data-check=computational] .nb-auto [data-run-mode=full]");
+  prepare = prepareIn(author);
   // Exercise an actual blocked computational run without changing the previously assessed source.
   const claim = await prepare("POST", "/targets", { type: "number", description: "Mean", expected: "3.00", unreferenced: true, note: "Synthetic result" });
   await prepare("PUT", "/original-code", {
@@ -223,20 +227,20 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
     entrypoints: [{ id: "E01", path: "means.py", runner: "python_script" }],
     mappings: [{ target_id: claim.id, entrypoint: "E01", artifact_relpath: "res.csv", kind: "csv_cell", selector: { row: 1, column: "n" } }],
   });
-  await win.click("[data-step='5']");
-  await win.click("#rp-run:enabled");
-  await win.locator(".original-verdict").getByText("Blocked", { exact: true }).waitFor({ timeout: 60000 });
+  await stage("computational", 5);
+  await win.click("#computational-stage-5 #rp-run:enabled");
+  await win.locator("#computational-stage-5 .original-verdict").getByText("Blocked", { exact: true }).waitFor({ timeout: 60000 });
   assert.equal((await prepare("GET", "/verdict")).package_status, "blocked");
-  await win.click("[data-step='6']");
-  await win.click("#rp-report");
-  await win.waitForSelector("#rp-report-show");
-  await go("#paper-back");
+  await stage("computational", 6);
+  await win.click("#computational-stage-6 #rp-report");
+  await win.waitForSelector("#computational-stage-6 #rp-report-show");
+  await win.click("[data-work=computational]");
   await status("computational", "blocked");
   await status("descriptive", "completed");
   await shot("blocked-run");
-  await go("[data-work=descriptive]");
-  await win.waitForSelector("#rp-desc-show");
-  await go("#paper-back");
+  await win.click("[data-work=descriptive]");
+  await win.waitForSelector("[data-check=descriptive] #rp-desc-show");
+  await win.click("[data-work=descriptive]");
   await status("descriptive", "completed");
   assert.equal(fs.readFileSync(history, "utf8"), before);
   assert(!fs.existsSync(path.join(recreation, "comparison.json")));
@@ -245,39 +249,36 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await status("descriptive", "stale");
   await status("recreation", "in progress");
   await shot("stale");
-  await go("[data-work=recreation]");
   // So does an open check: a description edited in the file, outside the app.
-  await win.waitForSelector("#stage-body-1 [data-cur-view], #stage-body-1 .li-row, #stage-body-1 button");
+  await win.waitForSelector("#recreation-stage-1-body .li-row");
   const targetsFile = path.join(recreation, "targets.json");
   const targetsBefore = fs.readFileSync(targetsFile, "utf8");
   fs.writeFileSync(targetsFile, targetsBefore.replace(/"description": "/, '"description": "Edited outside '));
-  await win.locator("#stage-body-1").getByText("Edited outside").first().waitFor();
+  await win.locator("#recreation-stage-1-body").getByText("Edited outside").first().waitFor();
   fs.writeFileSync(targetsFile, targetsBefore);
-  await win.locator("#stage-body-1").getByText("Edited outside").first().waitFor({ state: "detached" });
+  await win.locator("#recreation-stage-1-body").getByText("Edited outside").first().waitFor({ state: "detached" });
   await win.click("#rp-reveal-cmp");
   await win.waitForSelector("#rp-reveal-cmp", { state: "detached" });
   assert.equal(JSON.parse(fs.readFileSync(history, "utf8")).attempts[0].frozen, true);
-  await win.click("[data-step='6']");
-  await win.click("#rp-report");
-  await win.waitForSelector("#rp-report-show");
-  await go("#paper-back");
+  await stage("recreation", 6);
+  await win.click("#recreation-stage-6 #rp-report");
+  await win.waitForSelector("#recreation-stage-6 #rp-report-show");
+  await win.click("[data-work=recreation]");
   await status("recreation", "completed");
   await status("descriptive", "stale");
   await shot("report-coverage");
-  // The watcher starts with a modified file. Restoring the recorded bytes changes no manifest or job signature.
+  // A closed check catches up when it opens. Restoring the recorded bytes changes no manifest or job signature.
   const baseline = fs.readFileSync(master);
   const recorded = JSON.parse(fs.readFileSync(path.join(recreation, "datapackage.json"), "utf8")).resources.find(r => r.path === "Snakefile");
   assert.equal("sha256:" + createHash("sha256").update(baseline).digest("hex"), recorded.hash);
   fs.appendFileSync(master, "\n# already edited before opening\n");
-  await go("[data-report=recreation]");
-  await win.waitForSelector("#rp-report-show");
+  await win.click("[data-report=recreation]");
+  await win.waitForSelector("#recreation-stage-6 #rp-report-show");
   const preview = win.locator("#rp-master pre code").filter({ hasText: "already edited before opening" });
   await preview.waitFor({ state: "attached" });
   fs.writeFileSync(master, baseline);
   await preview.waitFor({ state: "detached" });
   await win.locator("#rp-master pre code").waitFor({ state: "attached" });
-  await go("#paper-back");
-  await win.waitForSelector("#choose-checks");
   await go("#back");
   const second = path.join(packagesRoot, "Independent analysis");
   await create(second, ["computational", "descriptive", "recreation"]);
@@ -286,11 +287,9 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await status("recreation", "ready");
   await win.emulateMedia({ colorScheme: "dark" });
   await shot("data-only");
-  await go("[data-manage=recreation]");
-  await win.waitForSelector("#route button");
+  await win.click("[data-manage=recreation]");
+  await win.waitForSelector("#recreation-stage-0-body #rp-add-dir");
   await shot("review-inputs");
-  await go("#paper-back");
-  await win.waitForSelector("#choose-checks");
   // Standalone extraction keeps running after leaving the paper. Stop it
   // from the service and verify Home picks up the transition without a reload.
   await win.evaluate((folder) => {
@@ -309,7 +308,7 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await win.click("#settings-btn");
   await go("#examples-btn");
   await win.waitForSelector("#route button");
-  assert.ok(await win.locator("#paper-back").isHidden());
+  assert.equal(await win.locator(".paper-home").count(), 0);
   await shot("standalone");
   assert.deepEqual(errors, []);
   fs.rmSync(path.join(shots, "failure.png"), { force: true });

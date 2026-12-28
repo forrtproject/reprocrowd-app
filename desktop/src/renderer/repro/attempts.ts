@@ -1,6 +1,6 @@
 // Track B attempts: the blinded first attempt (coded before the comparison is revealed) and the informed revisions after it.
 // Shown in step 5 (what the next agent run will be), step 6 (revealing the comparison freezes the first attempt) and step 7.
-import { pkg } from "../api";
+import type { Pkg } from "../api";
 import type { AttemptsSummary, AttemptsView, BlindingStatus, RevisionBasis, TargetChange } from "../types";
 import { esc, panel, showError, tip } from "../util";
 
@@ -49,7 +49,7 @@ export function summaryHtml(s: AttemptsSummary | null | undefined): string {
 
 /** Ask for a revision's rationale and the basis of its change. The latest revision gets it when it ran without one; otherwise
  *  the next revision opens with it. Resolves true when recorded. */
-export function openRevisionDialog(view: AttemptsView | undefined): Promise<boolean> {
+export function openRevisionDialog(pkg: Pkg, view: AttemptsView | undefined): Promise<boolean> {
   const last = view?.summary?.attempts.at(-1);
   const missing = last && last.kind === "revision" && last.run_status !== null && !last.rationale ? last.number : undefined;
   return new Promise((resolve) => {

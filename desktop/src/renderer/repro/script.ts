@@ -1,7 +1,7 @@
 // Step 4: the master script. The templates are listed vertically as the backend reports them (GET /v1/templates), so
 // templates added to the backend show up here without changes to the plugin. Creating the script writes the
 // resolved plan (load steps → actions → results step), results_schema.json and the template's files.
-import { ApiError, cliModel, host, pkg, RESTRICTION_LABELS, type LlmModels } from "../api";
+import { ApiError, cliModel, host, RESTRICTION_LABELS, type LlmModels } from "../api";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
 import type {
   AgentProfile, Blocker, DiscoveryReport, EntrypointSpec, InstallDepsJobCreate, InstallDepsResult, Job, OriginalCodeAssistJobCreate,
@@ -30,15 +30,15 @@ export class ScriptStep implements Step {
   async load() {
     const [templates, script, targets, actions] = await Promise.all([
       this.templates.length ? Promise.resolve(this.templates) : host.service<TemplateView[]>("/v1/templates"),
-      pkg.get<ScriptState>("/script"),
-      pkg.get<unknown[]>("/targets"),
-      pkg.get<unknown[]>("/actions"),
+      this.w.pkg.get<ScriptState>("/script"),
+      this.w.pkg.get<unknown[]>("/targets"),
+      this.w.pkg.get<unknown[]>("/actions"),
     ]);
     this.templates = templates;
     this.script = script;
     this.counts = { targets: targets.length, actions: actions.length };
-    this.master = script.master ? await pkg.text(`/files/${script.master.split("/").map(encodeURIComponent).join("/")}`).catch(() => "") : "";
-    this.validation = await pkg.get<ValidationReport>("/validation").catch(() => undefined);
+    this.master = script.master ? await this.w.pkg.text(`/files/${script.master.split("/").map(encodeURIComponent).join("/")}`).catch(() => "") : "";
+    this.validation = await this.w.pkg.get<ValidationReport>("/validation").catch(() => undefined);
   }
 
   private get chosen(): string {
@@ -92,8 +92,8 @@ export class ScriptStep implements Step {
       }),
     );
     body.querySelector("#rp-script")!.addEventListener("click", () => this.write(chosen));
-    body.querySelector("#rp-editor")!.addEventListener("click", () => host.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
-    body.querySelector("#rp-reveal")!.addEventListener("click", () => host.reveal());
+    body.querySelector("#rp-editor")!.addEventListener("click", () => this.w.pkg.openInEditor().then((n) => this.w.setStatus(`Opened the package in ${n}`), (e) => this.w.setStatus((e as Error).message, "error")));
+    body.querySelector("#rp-reveal")!.addEventListener("click", () => this.w.pkg.reveal());
   }
 
   private async write(template: string) {
@@ -101,7 +101,7 @@ export class ScriptStep implements Step {
     this.writing = true;
     try {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.scriptEdit))) return;
-      const put = (on_modified: string) => pkg.put("/script", { template, on_modified });
+      const put = (on_modified: string) => this.w.pkg.put("/script", { template, on_modified });
       await this.w.busy("script", "Writing the master script", async () => {
         try {
           await put("refuse");
@@ -155,9 +155,9 @@ export class OriginalCodeStep implements Step {
   private patches: RepairPatch[] = [];
   private notes?: string;
   private portDigests = new Map<string, string | undefined>();
-  private install = new JobFollower("install_deps");
+  private install = new JobFollower(() => this.w.pkg, "install_deps");
   private rPackageSpecs = { r: "", r_forge: "", r_github: "" };
-  private assist = new JobFollower("original_code_assist");
+  private assist = new JobFollower(() => this.w.pkg, "original_code_assist");
   private assistPending = false;
   private discoveryJobs = "";
   private discoveryError?: string;
@@ -172,7 +172,7 @@ export class OriginalCodeStep implements Step {
   constructor(private w: StageHost) {}
 
   async load() {
-    const jobs = await pkg.get<Job[]>("/jobs");
+    const jobs = await this.w.pkg.get<Job[]>("/jobs");
     const [, , profiles, models] = await Promise.all([
       this.install.load(jobs), this.assist.load(jobs),
       host.service<AgentProfile[]>("/v1/agent-profiles").catch(() => []),
@@ -183,9 +183,9 @@ export class OriginalCodeStep implements Step {
     // The assistant may be writing proposals and the specification. Keep the last snapshot until its checks finish.
     if (this.assist.running) return;
     const [spec, repairs, frozen, notes] = await Promise.all([
-      pkg.originalCode(), pkg.repairs(),
-      optionalFile(pkg.get<ResultsSchema>("/files/results_schema.json")),
-      optionalFile(pkg.text("/files/REPRODUCTION-NOTES.txt")), this.currentDiscovery(),
+      this.w.pkg.originalCode(), this.w.pkg.repairs(),
+      optionalFile(this.w.pkg.get<ResultsSchema>("/files/results_schema.json")),
+      optionalFile(this.w.pkg.text("/files/REPRODUCTION-NOTES.txt")), this.currentDiscovery(),
     ]);
     this.spec = spec;
     this.patches = repairs.patches.filter((p) => p.status === "proposed" || p.status === "approved");
@@ -194,7 +194,7 @@ export class OriginalCodeStep implements Step {
     const approved = this.ports.filter((e) => e.port_approved_by);
     const paths = new Set(approved.flatMap((e) => [e.path, e.ported_from!]));
     this.portDigests = new Map(await Promise.all([...paths].map(async (path) =>
-      [path, await optionalFile(pkg.bytes(fileUrl(path)).then(sha256))] as const)));
+      [path, await optionalFile(this.w.pkg.bytes(fileUrl(path)).then(sha256))] as const)));
     const completed = [this.install.job, this.assist.job].flatMap((job) => job && job.status !== "running" ? [job.id] : []).join("/");
     if (completed && completed !== this.discoveryJobs) {
       this.discoveryJobs = completed;
@@ -232,7 +232,7 @@ export class OriginalCodeStep implements Step {
   private async currentDiscovery() {
     const scan = this.discovery;
     if (!scan) return;
-    const fingerprint = await pkg.get<string>("/original-code/bundle-fingerprint");
+    const fingerprint = await this.w.pkg.get<string>("/original-code/bundle-fingerprint");
     if (this.discovery !== scan) return;
     if (fingerprint === scan.bundle_fingerprint) return scan;
     this.discovery = undefined;
@@ -240,7 +240,7 @@ export class OriginalCodeStep implements Step {
   }
 
   private async discover() {
-    this.discovery = await pkg.discoverOriginalCode();
+    this.discovery = await this.w.pkg.discoverOriginalCode();
     this.discoveryError = undefined;
   }
 
@@ -371,7 +371,7 @@ export class OriginalCodeStep implements Step {
         quarantine_preexisting: [...new Set([...(draft.quarantine_preexisting ?? []), ...d.preexisting_outputs])],
       });
     }));
-    $("#oc-freeze", body).addEventListener("click", () => this.w.busy("original-code", "Freezing targets", () => pkg.freezeTargets()));
+    $("#oc-freeze", body).addEventListener("click", () => this.w.busy("original-code", "Freezing targets", () => this.w.pkg.freezeTargets()));
     body.querySelector("#oc-freeze-info")?.addEventListener("click", (e) => {
       e.preventDefault();
       infoPopup("Freezing targets", `
@@ -387,7 +387,7 @@ export class OriginalCodeStep implements Step {
     $("#oc-save", body).addEventListener("click", async () => {
       if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
       await this.w.busy("original-code", "Saving original code", async () => {
-        this.spec = await pkg.saveOriginalCode(this.readDraft(editor.value));
+        this.spec = await this.w.pkg.saveOriginalCode(this.readDraft(editor.value));
         this.draft = undefined;
       });
     });
@@ -396,7 +396,7 @@ export class OriginalCodeStep implements Step {
       if (b.dataset.action === "approve") void this.approve(patch);
       else {
         if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.originalCodeEdit))) return;
-        await this.w.busy("original-code", "Rejecting repair", () => pkg.rejectRepair(patch.id));
+        await this.w.busy("original-code", "Rejecting repair", () => this.w.pkg.rejectRepair(patch.id));
       }
     }));
     body.querySelectorAll<HTMLButtonElement>("[data-port]").forEach((b) => b.addEventListener("click", async () => {
@@ -435,12 +435,12 @@ export class OriginalCodeStep implements Step {
     }
     await this.w.busy("original-code", action === "accept" ? "Declaring blocker" : "Dismissing suggestion", async () => {
       // Decide on the suggestion as shown: find it again in the current configuration, which the hash then pins.
-      const review = await pkg.get<{ spec: OriginalCodeSpec | null; spec_sha256: string | null }>("/original-code/mappings");
+      const review = await this.w.pkg.get<{ spec: OriginalCodeSpec | null; spec_sha256: string | null }>("/original-code/mappings");
       const key = (b: Blocker) => JSON.stringify([b.code, b.detail, b.entrypoint, b.target_ids]);
       const current = review.spec?.suggested_blockers?.findIndex((b) => key(b) === key(shown)) ?? -1;
       if (current < 0 || !review.spec_sha256) throw new Error("The suggestion changed. Review it again.");
       const expected_spec_sha256 = review.spec_sha256;
-      this.spec = await pkg.decideSuggestedBlocker(current, action === "accept" ? { action, expected_spec_sha256, accepted_by: reviewer } : { action, expected_spec_sha256 });
+      this.spec = await this.w.pkg.decideSuggestedBlocker(current, action === "accept" ? { action, expected_spec_sha256, accepted_by: reviewer } : { action, expected_spec_sha256 });
     });
   }
 
@@ -465,23 +465,23 @@ export class OriginalCodeStep implements Step {
   }
 
   private async approvePort(id: string) {
-    const entrypoint = async () => (await pkg.originalCode())?.entrypoints.find((e) => e.id === id);
+    const entrypoint = async () => (await this.w.pkg.originalCode())?.entrypoints.find((e) => e.id === id);
     const e = await entrypoint();
     if (!e?.ported_from) throw new Error("This translated entrypoint is no longer configured.");
     const url = fileUrl(e.path);
-    const [translation, source, text] = await Promise.all([pkg.bytes(url), pkg.bytes(fileUrl(e.ported_from)), pkg.text(url)]);
+    const [translation, source, text] = await Promise.all([this.w.pkg.bytes(url), this.w.pkg.bytes(fileUrl(e.ported_from)), this.w.pkg.text(url)]);
     const [portHash, sourceHash] = await Promise.all([sha256(translation), sha256(source)]);
     if (new TextDecoder().decode(translation) !== text) throw new Error("The translation changed while it was loading. Open the review again.");
 
     type Manifest = { resources: { path: string; hash?: string | null }[] };
-    const manifest = () => pkg.get<Manifest>("/manifest");
+    const manifest = () => this.w.pkg.get<Manifest>("/manifest");
     const digest = (m: Manifest, path: string) => m.resources.find((r) => r.path === path)?.hash;
     let m = await manifest();
     if (digest(m, e.ported_from) !== sourceHash) {
       throw new Error("The source file differs from the package manifest. Restore the registered input before approving its translation.");
     }
     if (digest(m, e.path) !== portHash) {
-      await pkg.post(":sync"); // register a new port or refresh one edited outside the app
+      await this.w.pkg.post(":sync"); // register a new port or refresh one edited outside the app
       m = await manifest();
     }
     const expectedPort = digest(m, e.path);
@@ -499,7 +499,7 @@ export class OriginalCodeStep implements Step {
     if (current?.path !== e.path || current.ported_from !== e.ported_from || current.port_rationale !== e.port_rationale) {
       throw new Error("The translation settings changed during review. Open the review again.");
     }
-    await pkg.approvePort(id, { expected_port_sha256: expectedPort, expected_source_sha256: expectedSource, attested_by: reviewer.name });
+    await this.w.pkg.approvePort(id, { expected_port_sha256: expectedPort, expected_source_sha256: expectedSource, attested_by: reviewer.name });
   }
 
   private get selectedProfile() {
@@ -560,7 +560,7 @@ export class OriginalCodeStep implements Step {
       type: "original_code_assist", profile: profile.value || undefined,
       model: cliModel(model.value) || undefined, allow_install: allow.checked, instructions: instructions.value.trim(),
     });
-    const preview = (req: OriginalCodeAssistJobCreate) => pkg.post<PromptPreview>("/jobs:preview", req);
+    const preview = (req: OriginalCodeAssistJobCreate) => this.w.pkg.post<PromptPreview>("/jobs:preview", req);
     const commandAccess = "Command access to install packages and inspect availability (outside the sandbox)";
     $("#oc-agent-prompt", body).addEventListener("click", () => {
       const req = request();
@@ -607,7 +607,7 @@ export class OriginalCodeStep implements Step {
     const reviewer = await reviewDecision(`Approve ${patch.output_changing ? "change that may affect results" : "technical adaptation"} ${patch.id}`, patchDetails(patch),
       [["approve", patch.output_changing ? "Approve change" : "Approve technical adaptation"]]);
     if (!reviewer) return;
-    await this.w.busy("original-code", "Approving repair", () => pkg.approveRepair(patch.id, {
+    await this.w.busy("original-code", "Approving repair", () => this.w.pkg.approveRepair(patch.id, {
       expected_plan_fingerprint: patch.plan_fingerprint,
       expected_composed_plan_fingerprint: composed,
       attested_by: reviewer.name,

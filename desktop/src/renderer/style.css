@@ -321,8 +321,6 @@ textarea.big { width: 100%; height: 28vh; resize: vertical; }
 
 /* ---------- the numbered workflow ---------- */
 #rp-foot { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); background: var(--panel); }
-#status { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
-#status.error { color: var(--warn); }
 
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; box-shadow: var(--shadow); }
 .card h3 { margin: 0 0 8px; font-size: 15.5px; font-family: var(--serif); font-weight: 600; }
@@ -823,23 +821,14 @@ button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-bl
 .paper-home :is(h1,h2) { margin: 0; }
 .paper-home p { margin: 5px 0; }
 .materials button { margin: 4px 4px 0 0; }
-.paper-home .check-list { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; }
-.check-card { display: flex; flex-direction: column; padding: 18px; gap: 12px; }
-.check-card h3 { margin: 0; font-size: 19px; color: var(--accent); }
-.check-card .actions { margin-top: auto; display: flex; flex-wrap: wrap; gap: 6px; }
 #paper-notice { color: var(--accent); min-height: 1.4em; }
 .assessment { max-width: 860px; margin: 24px auto; }
 @media (max-width: 850px) {
-  .paper-home .check-list { grid-template-columns: 1fr; }
-  .check-card { display: grid; grid-template-columns: 1fr 1fr; }
-  .check-card .actions { grid-column: 1 / -1; }
 }
 
 #paper-btn, #library-btn { white-space: nowrap; flex: none; }
 @media (max-width: 1150px) {
   .paper-home { padding-top: 0; }
-  .paper-home .check-list { gap: 10px; }
-  .check-card { padding: 12px; gap: 6px; }
   .paper-home .paper-header { margin: 8px 0; }
 }
 @media (max-width: 1400px) {
@@ -924,7 +913,7 @@ body.view-shell #app.rc-shell,
   transition: background .15s;
 }
 #new:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
-#back, #paper-back {
+#back {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -936,8 +925,7 @@ body.view-shell #app.rc-shell,
   font-weight: 600;
   text-align: left;
 }
-#paper-back { margin-top: 0; font-weight: 500; font-size: 13.5px; color: var(--muted); padding: 5px 12px; }
-#back:hover, #paper-back:hover { background: var(--hover); color: var(--ink); }
+#back:hover { background: var(--hover); color: var(--ink); }
 #back .tag { margin-left: auto; }
 #pk-search-wrap { padding: 2px 12px 4px; }
 #pk-search { width: 100%; font-size: 13px; padding: 5px 10px; border-radius: 8px; }
@@ -1034,6 +1022,15 @@ body.view-shell #app.rc-shell,
   position: relative;
   color: var(--ink-soft);
 }
+#side.paper .st li { min-width: 0; }
+#side.paper .st .st-body > * { white-space: normal; overflow-wrap: anywhere; }
+/* The stages of an open check, under it */
+#side.paper .st li.sub { flex: 0 0 auto; padding-left: 26px; }
+#side.paper .st li.sub button { grid-template-columns: 16px minmax(0, 1fr); gap: 8px; padding: 4px 8px; font-size: 13.5px; }
+#side.paper .st li.sub .ic { width: 15px; height: 15px; font-size: 9px; margin-top: 1px; }
+#side.paper .st li.sub .ic .spin { width: 9px; height: 9px; }
+#side.paper .st li.sub::before, #side.paper .st li:has(+ .sub)::before { display: none; }
+#side.paper .st li:has(+ .sub) { flex: 0 0 auto; }
 #side.paper .st button:hover { background: var(--hover); color: var(--ink); }
 #side.paper .st button.on { background: var(--accent-soft); color: var(--ink); font-weight: 600; }
 #side.paper .st button[aria-disabled="true"] { color: var(--muted); }
@@ -1340,18 +1337,23 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 .mat-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .sep .sep-action { margin-left: auto; text-transform: none; letter-spacing: 0; order: 2; }
 .sep:has(.sep-action)::after { order: 1; }
-.dossier .check-list { display: flex; flex-direction: column; gap: 0; }
+.ph-part { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ph-part:empty { display: none; }
+#section-materials, .ph-place { scroll-margin-top: 48px; }
+.ph-place[data-check] { border-bottom: 1px solid var(--line-quiet); }
+.ph-place[data-check]:last-child { border-bottom: 0; }
+/* An open check: its workflow below its heading, set in by a line so that it is clear what belongs to it. */
+.wf { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.wf[hidden] { display: none; }
+.ph-place > .wf { border-left: 3px solid var(--accent-line); padding: 4px 0 8px 20px; margin-bottom: 22px; }
 .check-row {
   display: grid;
   grid-template-columns: minmax(220px, 1.1fr) minmax(200px, 1fr) 250px;
   gap: 16px;
   align-items: start;
   padding: 16px 0;
-  border-bottom: 1px solid var(--line-quiet);
-  scroll-margin-top: 64px;
 }
-.check-row:last-child { border-bottom: 0; }
-.check-copy h3 { font-family: var(--serif); font-size: 17px; margin: 0 0 4px; }
+.check-copy h2 { font-family: var(--serif); font-size: 17px; margin: 0 0 4px; }
 .check-copy p { margin: 0 0 4px; font-size: 14px; color: var(--ink-soft); }
 .check-copy .hint { font-size: 12.5px; }
 .check-result p { margin: 4px 0 0; }
@@ -1374,9 +1376,9 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 
 /* The workflow as one page: how it runs, then every stage under its heading. No boxes: headings, lines and space. */
 #thread { --pin: 0px; }
-#thread:has(> #nb-auto.is-running) { --pin: 47px; }
-#nb-auto:empty { display: none; }
-#nb-auto.is-running { position: sticky; top: 0; z-index: 7; background: var(--bg-warm); border-bottom: 1px solid var(--line-quiet); }
+.wf:has(> .nb-auto.is-running) { --pin: 47px; }
+.nb-auto:empty { display: none; }
+.nb-auto.is-running { position: sticky; top: 0; z-index: 7; background: var(--bg-warm); border-bottom: 1px solid var(--line-quiet); }
 .auto { display: flex; flex-direction: column; gap: 10px; }
 .auto p { margin: 0; }
 .auto h2 { font-size: 17px; margin: 0; }
@@ -1463,6 +1465,8 @@ dialog.inline-panel .nudge-note { padding: 4px 8px; width: fit-content; }
 .li-list td { padding: 7px 8px; border: 0; border-top: 1px solid var(--line-quiet); vertical-align: top; }
 .li-list tr:first-child > td { border-top: 0; }
 .li-list td:first-child { width: 26px; padding-left: 0; }
+.li-list th { white-space: nowrap; }
+.inline-panel { text-align: left; }
 .li-list td.rp-id { width: 1%; white-space: nowrap; color: var(--muted); }
 .li-list td.num { width: 190px; text-align: right; font-family: inherit; font-variant-numeric: tabular-nums; }
 .li-list input[type=checkbox] { width: auto; margin: 0; }
