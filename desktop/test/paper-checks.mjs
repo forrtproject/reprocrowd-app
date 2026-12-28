@@ -194,12 +194,14 @@ try {
   // Prepare a synthetic hand-written implementation through the same local API as the packaged smoke test.
   const prepareIn = (folder) => (method, sub, body) => win.evaluate(async ([folder, ...args]) => {
     const { id } = (await window.reprocrowd.call("listPackages", [])).ok.find((p) => p.path === folder);
+    await window.reprocrowd.call("openPackage", [id]);
     const reply = await window.reprocrowd.call("package", [id, "pkg", ...args]);
     if (reply.err) throw new Error(reply.err);
     return reply.ok.data;
   }, [folder, method, sub, body]);
   let prepare = prepareIn(recreation);
-  const target = await prepare("POST", "/targets", { type: "number", description: "Mean improvement", expected: "3.00", unreferenced: true, note: "Synthetic result" });
+  const extraction = path.join(path.dirname(recreation), "extraction");
+  const target = await prepareIn(extraction)("POST", "/targets", { type: "number", description: "Mean improvement", expected: "3.00", unreferenced: true, note: "Synthetic result" });
   await prepare("POST", "/actions", { kind: "analysis", summary: "Mean improvement", produces: [target.id], unreferenced: true, note: "Synthetic method" });
   await prepare("PUT", "/script", { template: "snakemake" });
   const master = path.join(recreation, "Snakefile");
@@ -222,11 +224,10 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await win.waitForSelector("[data-check=computational] .nb-auto [data-run-mode=full]");
   prepare = prepareIn(author);
   // Exercise an actual blocked computational run without changing the previously assessed source.
-  const claim = await prepare("POST", "/targets", { type: "number", description: "Mean", expected: "3.00", unreferenced: true, note: "Synthetic result" });
   await prepare("PUT", "/original-code", {
     source_bundle: { source_url: "https://example.org/study" }, author_root: "inputs",
     entrypoints: [{ id: "E01", path: "means.py", runner: "python_script" }],
-    mappings: [{ target_id: claim.id, entrypoint: "E01", artifact_relpath: "res.csv", kind: "csv_cell", selector: { row: 1, column: "n" } }],
+    mappings: [{ target_id: target.id, entrypoint: "E01", artifact_relpath: "res.csv", kind: "csv_cell", selector: { row: 1, column: "n" } }],
   });
   await stage("computational", 5);
   await win.click("#computational-stage-5 #rp-run:enabled");
@@ -250,14 +251,46 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   await status("descriptive", "stale");
   await status("recreation", "in progress");
   await shot("stale");
-  // So does an open check: a description edited in the file, outside the app.
-  await win.waitForSelector("#recreation-stage-1-body .li-row");
-  const targetsFile = path.join(recreation, "targets.json");
+  // So does what is open: a description edited in the file, outside the app. Both checks used the extraction, so they are out
+  // of date until it is as it was.
+  await win.locator("#recreation-stage-1-body").getByText("Uses the paper’s extraction · 1 target").waitFor();
+  await win.click("#recreation-stage-1-body #rp-open-extraction");
+  await win.waitForSelector("#extraction-stage-1-body .li-row");
+  const targetsFile = path.join(extraction, "targets.json");
   const targetsBefore = fs.readFileSync(targetsFile, "utf8");
   fs.writeFileSync(targetsFile, targetsBefore.replace(/"description": "/, '"description": "Edited outside '));
-  await win.locator("#recreation-stage-1-body").getByText("Edited outside").first().waitFor();
+  await win.locator("#extraction-stage-1-body").getByText("Edited outside").first().waitFor();
+  await win.waitForSelector("#recreation-stage-1-body #rp-use-extraction");
+  await status("recreation", "stale");
+  for (const id of ["section-check-recreation", ...[1, 2, 3, 5].map((k) => `recreation-stage-${k}`)]) await win.waitForSelector(`#route [data-stage-id="${id}"] .ic.stale`);
+  await win.waitForSelector('#route [data-stage-id="recreation-stage-0"] .ic.done'); // the inputs don't come from it
+  await shot("extraction-changed");
   fs.writeFileSync(targetsFile, targetsBefore);
-  await win.locator("#recreation-stage-1-body").getByText("Edited outside").first().waitFor({ state: "detached" });
+  await win.locator("#extraction-stage-1-body").getByText("Edited outside").first().waitFor({ state: "detached" });
+  await win.waitForSelector("#recreation-stage-1-body #rp-use-extraction", { state: "detached" });
+  await status("recreation", "in progress");
+  // Changing it here asks first, in a pop-up, and says which checks that puts out of date.
+  await win.click("#targets-add");
+  await win.locator("dialog.dlg-invalidates:modal").getByText("This invalidates the Computational and Recreation checks").waitFor();
+  await shot("extraction-in-use");
+  await win.click(".dlg-invalidates button[value=cancel]");
+  assert.equal(await win.locator("dialog [name=description]").count(), 0);
+  // The backend refuses it without a yes, and takes it with one.
+  await assert.rejects(prepareIn(extraction)("POST", "/targets", { type: "number", unreferenced: true, note: "n", description: "d", expected: "1" }), /checks use this extraction[\s\S]*Nothing was changed/);
+  await win.click("#targets-add");
+  await win.click(".dlg-invalidates button[value=ok]");
+  assert.equal(await win.locator("dialog:modal").count(), 0); // the form itself opens in the page
+  await win.fill("dialog [name=description]", "Added in the app");
+  await win.fill("dialog [name=expected]", "1");
+  await win.fill("dialog [name=note]", "by hand");
+  await win.check("dialog [name=unreferenced]");
+  await win.click("dialog button[value=ok]");
+  await win.waitForSelector("#recreation-stage-1-body #rp-use-extraction");
+  const extra = JSON.parse(fs.readFileSync(targetsFile, "utf8")).manual.find((t) => t.description === "Added in the app");
+  await prepareIn(extraction)("DELETE", `/targets/${extra.id}`); // both are out of date already, so it needs no yes
+  await win.waitForSelector("#recreation-stage-1-body #rp-use-extraction", { state: "detached" });
+  await status("recreation", "in progress");
+  await win.click("#ext-open");
   await win.click("#rp-reveal-cmp");
   await win.waitForSelector("#rp-reveal-cmp", { state: "detached" });
   assert.equal(JSON.parse(fs.readFileSync(history, "utf8")).attempts[0].frozen, true);

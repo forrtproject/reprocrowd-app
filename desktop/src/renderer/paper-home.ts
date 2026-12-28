@@ -8,13 +8,14 @@ import { groupProvenanceMode, libraryGroupKey } from "./library-list";
 import { OpenPackage } from "./open-package";
 import { keepPlace, Outline, type OutlineItem } from "./outline";
 import { bindPaperHeader, extractMetaFields, paperHeaderHtml, provenancePillHtml, type PaperHeaderInfo } from "./paper-header";
-import { selectorOf } from "./panel";
+import { INLINE, selectorOf } from "./panel";
 import { BACKEND_CONFIG_SAVED } from "./settings";
+import { confirmExtractionChange, RUN_AGAIN } from "./shared-extraction";
 import { mountShell } from "./shell";
 import { startUpdateBanner, syncSandboxRibbon } from "./shell-chrome";
 import type { SidebarStage } from "./sidebar";
 import type { ViewKind } from "./repro/wizard";
-import type { Check, ExtractionStatus, Paper, ProvenanceMode } from "./types";
+import type { Check, ExtractionStatus, Go, Paper, ProvenanceMode } from "./types";
 import { confirmDialog, esc, plural, showError } from "./util";
 
 const checks: { key: Check; title: string; question: string; needs: string }[] = [
@@ -26,25 +27,11 @@ const checks: { key: Check; title: string; question: string; needs: string }[] =
 /** Statuses that ask the person to act (paused, failed and interrupted are the automated workflow's, named as its card names them). */
 const WARN = new Set(["blocked", "stale", "paused", "failed", "interrupted"]);
 
-/** Short digest suffix for display (e.g. "sha256:abcdef0123..." -> "abcdef01"). */
-export function shortSha(sha?: string | null): string {
-  if (!sha) return "";
-  return sha.replace(/^sha256:/, "").slice(0, 8);
-}
-
 /** Display metadata for the paper-level extraction stage badge. */
 export function extractionBadge(ext: ExtractionStatus): { label: string; cls: string } {
   const label = ext.status === "paused" ? "needs you" : ext.status.replaceAll("_", " ");
   const cls = WARN.has(ext.status) ? "warn-badge" : ext.status === "completed" ? "ok-badge" : ext.status === "running" ? "job-running" : "";
   return { label, cls };
-}
-
-/** Gate for the paper-level Take snapshot button (`aria-disabled`, never `disabled`). */
-export function extractionSnapshotGate(ext: ExtractionStatus): { allowed: boolean; reason: string } {
-  if (ext.status === "running") return { allowed: false, reason: "Wait for the running extraction to finish before taking a snapshot." };
-  if (ext.target_count <= 0) return { allowed: false, reason: "Run extraction or add at least one target before taking a snapshot." };
-  if (ext.latest_snapshot != null && !ext.has_unsnapshotted_changes) return { allowed: false, reason: "No changes since the latest snapshot. Edit or re-run extraction first." };
-  return { allowed: true, reason: "" };
 }
 
 export function choices(selected: Check[]) {
@@ -96,46 +83,36 @@ export function extractionCounts(ext: ExtractionStatus): string {
     .filter(([n]) => n > 0).map(([n, noun]) => plural(n, noun)).join(" · ");
 }
 
-export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; gateNotice?: string; open?: boolean } = {}): string {
+export function extractionSectionHtml(paper: Paper, opts: { running?: boolean; open?: boolean } = {}): string {
   const ext = paper.extraction;
   if (!ext) {
     return `<section class="ed-section extraction-card extraction-legacy" aria-label="Extraction">
-      <p class="small muted">This paper predates the shared extraction stage. Each workflow manages its own targets.</p>
+      <p class="small muted">This paper was made before its checks shared one extraction. Each check has its own targets.</p>
     </section>`;
   }
   const running = opts.running || ext.status === "running";
   // Open, its stages below have the other buttons.
   const badge = extractionBadge(running ? { ...ext, status: "running" } : ext);
-  const gate = extractionSnapshotGate(running ? { ...ext, status: "running" } : ext);
   const counts = extractionCounts(ext);
   // One highlighted button: the step that comes next.
-  const next = running ? "" : !ext.target_count ? "run" : gate.allowed ? "snapshot" : "open";
-  const snapHtml = ext.latest_snapshot != null
-    ? `Snapshot #${ext.latest_snapshot}${ext.latest_snapshot_sha256 ? ` · <code>${esc(shortSha(ext.latest_snapshot_sha256))}</code>` : ""}`
-    : "No snapshot yet";
+  const next = running ? "" : !ext.target_count ? "run" : "open";
   const wait = running
     ? `<p class="small muted" role="status"><span class="spinner" aria-hidden="true"></span> ${esc(ext.stage ? `Running (${ext.stage.replaceAll("_", " ")})…` : "Running paper extraction…")}</p>`
-    : "";
-  const unsnap = !running && ext.has_unsnapshotted_changes && ext.latest_snapshot != null
-    ? `<p class="small warn-inline">Unsnapshotted changes since snapshot #${ext.latest_snapshot}. Take a new snapshot before tracks run.</p>`
     : "";
   return `<section class="ed-section extraction-card" aria-label="Extraction">
     <div class="paper-header">
       <div>
-        <p class="small"><span class="badge ${badge.cls}">${esc(badge.label)}</span> · ${snapHtml}</p>
-        ${counts ? `<p class="small muted">${esc(counts)}</p>` : ""}
+        <p class="small"><span class="badge ${badge.cls}">${esc(badge.label)}</span>${counts ? ` <span class="muted">${esc(counts)}</span>` : ""}</p>
       </div>
       <div class="actions">
         ${running
           ? `<button id="ext-cancel">Cancel</button>`
           : opts.open ? "" : `<button id="ext-run" class="${next === "run" ? "primary " : ""}llm-action">${ext.target_count ? "Run again" : "Run extraction"}</button>`}
-        ${opts.open ? "" : `<button id="ext-snapshot"${next === "snapshot" ? ` class="primary"` : ""}${gate.allowed ? "" : ` aria-disabled="true"`}>Take snapshot</button>`}
         <button id="ext-open" aria-expanded="${!!opts.open}"${next === "open" && !opts.open ? ` class="primary"` : ""}>${opts.open ? "Close" : "Open"} extraction</button>
       </div>
     </div>
     ${ext.detail && !running ? `<p class="small">${esc(ext.detail)}</p>` : ""}
-    ${wait}${unsnap}
-    ${opts.gateNotice ? `<p class="small warn-inline" id="ext-gate-notice" role="alert">${esc(opts.gateNotice)}</p>` : `<p class="small warn-inline" id="ext-gate-notice" role="alert" hidden></p>`}
+    ${wait}
   </section>`;
 }
 
@@ -145,7 +122,8 @@ export function checkStateOf(status: Paper["checks"][Check]["status"]): SidebarS
   if (status === "in_progress") return "part";
   if (status === "completed") return "done";
   if (status === "failed") return "bad";
-  if (status === "blocked" || status === "paused" || status === "interrupted" || status === "stale" || status === "cancelled") return "need";
+  if (status === "blocked" || status === "paused" || status === "interrupted" || status === "cancelled") return "need";
+  if (status === "stale") return "stale";
   return "todo";
 }
 
@@ -154,7 +132,7 @@ function extractionStateOf(ext: ExtractionStatus | null | undefined, running: bo
   if (running || ext.status === "running") return "running";
   if (ext.status === "completed") return "done";
   if (ext.status === "failed") return "bad";
-  if (ext.status === "paused" || ext.status === "interrupted" || ext.status === "cancelled" || ext.has_unsnapshotted_changes) return "need";
+  if (ext.status === "paused" || ext.status === "interrupted" || ext.status === "cancelled") return "need";
   return "todo";
 }
 
@@ -263,7 +241,6 @@ export async function start(folder: string) {
   let busy = false;
   let extRunning = false;
   let pollTimer: number | undefined;
-  let gateNotice = "";
   let notice = "";
   let loads = 0;
   let shown = "";
@@ -276,7 +253,7 @@ export async function start(folder: string) {
 
   shell.thread.innerHTML = `<p class="muted" role="status"><span class="spinner" aria-hidden="true"></span> Opening paper…</p>`;
   const drawSkeleton = () => {
-    const place = (p: Place) => `<section class="ph-place" id="${sectionId(p)}" data-place="${p}"${p === "extraction" ? "" : ` data-check="${p}"`}><div class="ph-part"></div><div class="wf" hidden></div></section>`;
+    const place = (p: Place) => `<section class="ph-place" id="${sectionId(p)}" data-place="${p}"${p === "extraction" ? "" : ` data-check="${p}"`}><div class="ph-part"${p === "extraction" ? ` ${INLINE}` : ""}></div><div class="wf" hidden></div></section>`;
     shell.thread.innerHTML = `<div class="paper-home dossier">
       <div class="ph-part" id="ph-header"></div>
       <div class="ph-part" id="section-materials"></div>
@@ -296,7 +273,6 @@ export async function start(folder: string) {
   const draw = () => {
     if (!shell.thread.querySelector(".paper-home")) drawSkeleton();
     const ext = paper.extraction;
-    if (ext && extractionSnapshotGate(extRunning ? { ...ext, status: "running" } : ext).allowed) gateNotice = "";
 
     const inParts = document.activeElement?.closest(".ph-part") && shell.thread.contains(document.activeElement);
     const focused = inParts ? selectorOf(document.activeElement!, shell.thread) : "";
@@ -325,7 +301,7 @@ export async function start(folder: string) {
       </section>
       <p class="small" role="status" id="paper-notice">${esc(notice || (!paper.selected ? "Saved choices could not be read. Choose checks again."
         : !paper.selected.length ? "Add the checks you want below. Adding one starts no models or scripts." : ""))}</p>`);
-    put(head("extraction"), `<div class="sep">Extraction</div>${extractionSectionHtml(paper, { running: extRunning, gateNotice, open: isOpen("extraction") })}`);
+    put(head("extraction"), `<div class="sep">Extraction</div>${extractionSectionHtml(paper, { running: extRunning, open: isOpen("extraction") })}`);
     put(part("section-checks"), `<div class="sep">Checks <button type="button" id="choose-checks" class="ghost small-btn sep-action">Change checks</button></div><div id="checks-panel"></div>`);
     for (const c of checks) {
       const mode = provenances.get(packageOf(paper, c.key) ?? "") ?? null;
@@ -384,6 +360,10 @@ export async function start(folder: string) {
       leave: { label: "Close", go: () => closePlace(p) },
       onStages: drawOutline,
       onHeader: () => void follow(),
+      openExtraction: () => {
+        outline.go(sectionId("extraction"));
+        void openPlace("extraction", 1);
+      },
     });
     views.set(p, view);
     draw();
@@ -486,6 +466,9 @@ export async function start(folder: string) {
   /** Changed files, by the package they are in. */
   const filesChanged = (paths: string[] | null) => {
     void follow();
+    const inExtraction = !!paths?.some((x) => x.startsWith("extraction/"));
+    // Not its jobs and records, which change all the time while it runs.
+    const extracted = !!paths?.some((x) => /^extraction\/(?!jobs(\/|$)|llm-calls(\/|$)|\.reprocrowd(\/|$)|datapackage\.json$)/.test(x));
     for (const view of views.values()) {
       if (paths === null || !paths.length || paths.includes("")) {
         void view.filesChanged(paths === null ? null : paths);
@@ -495,7 +478,8 @@ export async function start(folder: string) {
       if (!root?.startsWith(base)) continue;
       const below = root.slice(base.length).replace(/^\/+|\/+$/g, "") + "/";
       const own = paths.filter((x) => x.startsWith(below)).map((x) => x.slice(below.length));
-      if (own.length) void view.filesChanged(own);
+      if (extracted && below !== "extraction/") own.push("targets.json"); // the checks use the extraction
+      if (own.length || inExtraction) void view.filesChanged(own);
     }
   };
 
@@ -542,11 +526,17 @@ export async function start(folder: string) {
     on("#ext-open", () => toggle("extraction"));
     on("#ext-run", async () => {
       if (extRunning || !ext) return;
+      let go: Go | null;
+      try {
+        go = await confirmExtractionChange(await host.sharedExtraction(ext.package_id), RUN_AGAIN);
+      } catch (e) {
+        return showError("Checking which checks use the extraction", e);
+      }
+      if (!go || extRunning) return;
       extRunning = true;
-      gateNotice = "";
       await refresh("Running paper extraction…").catch(() => {});
       try {
-        const res = await host.runPaperExtraction(folder);
+        const res = await host.runPaperExtraction(folder, {}, go);
         extRunning = false;
         await refresh(res.warnings.length ? `Extraction finished with warnings: ${res.warnings.join(" · ")}` : `Extraction complete (${plural(res.result.targets.length, "target")}).`);
       } catch (e) {
@@ -566,23 +556,6 @@ export async function start(folder: string) {
       } catch (e) {
         showError("Cancelling extraction", e);
       }
-    });
-    on("#ext-snapshot", () => {
-      if (!ext) return;
-      const gate = extractionSnapshotGate(extRunning ? { ...ext, status: "running" } : ext);
-      if (!gate.allowed) {
-        gateNotice = gate.reason;
-        const el = shell.thread.querySelector<HTMLElement>("#ext-gate-notice");
-        if (el) {
-          el.textContent = gate.reason;
-          el.hidden = false;
-        }
-        return;
-      }
-      void update(async () => {
-        const snap = await host.takePaperSnapshot(folder, false);
-        return `Saved extraction snapshot #${snap.number} (${plural(snap.targets.length, "target")}).`;
-      });
     });
     on("#choose-checks", () => {
       const panel = part("checks-panel");

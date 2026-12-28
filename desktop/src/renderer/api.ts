@@ -2,9 +2,9 @@
 // bridge. Errors keep the backend's problem details (code, detail, extra members) so callers can react to specific
 // problems.
 import type {
-  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, ExtractionArchiveInfo, ExtractionRun, ExtractionSnapshot, ExtractionSnapshotRef, ExtractionSnapshotSummary, FigureAttestation,
+  AcquirePreview, AcquireResult, AttemptsView, AttestationCreate, DependencyInstallScope, DescriptiveRequest, DescriptiveView, DiscoveryReport, EntrypointSpec, Go, ExtractionArchiveInfo, ExtractionRun, ExtractionSnapshotRef, FigureAttestation,
   GithubPilot, InterpretationPrompt, InterpretationRequest, InterpretationView, OriginalCodeSpec, PackageSummary, Check, NewPaper, Paper, PaperExtraction, PackageVerdict, PortApproval, PromptPreview, RepairApproval, RepairPatch, RepairsFile, ResultsSchema, RevisionChange, RunIsolationStatus,
-  BaselineDiff, HistoryEvent, HistoryList, PackageProvenance, UpstreamSnapshotStatus, ZenodoDeposit,
+  BaselineDiff, HistoryEvent, HistoryList, PackageProvenance, SharedExtraction, ZenodoDeposit,
 } from "./types";
 
 /** Docling (PDF → sections and tables): usable now, and the app's own install of it (src/main/docling.ts). */
@@ -193,10 +193,10 @@ export function forPackage(id: string) {
   const pkg = {
     id,
     get: <T>(sub: string, query?: Query) => data(on<Reply<T>>("pkg", "GET", sub, undefined, query)),
-    post: <T>(sub: string, body: unknown = {}) => data(on<Reply<T>>("pkg", "POST", sub, body)),
-    put: <T>(sub: string, body: unknown = {}) => on<Reply<T>>("pkg", "PUT", sub, body),
-    patch: <T>(sub: string, body: unknown) => data(on<Reply<T>>("pkg", "PATCH", sub, body)),
-    del: (sub: string) => on<Reply<null>>("pkg", "DELETE", sub),
+    post: <T>(sub: string, body: unknown = {}, query?: Query) => data(on<Reply<T>>("pkg", "POST", sub, body, query)),
+    put: <T>(sub: string, body: unknown = {}, query?: Query) => on<Reply<T>>("pkg", "PUT", sub, body, query),
+    patch: <T>(sub: string, body: unknown, query?: Query) => data(on<Reply<T>>("pkg", "PATCH", sub, body, query)),
+    del: (sub: string, query?: Query) => on<Reply<null>>("pkg", "DELETE", sub, undefined, query),
     bytes: (sub: string) => on<ArrayBuffer>("pkgBytes", sub),
     /** The bytes with the media type the backend serves them as (null if it sent none). */
     file: (sub: string) => on<{ data: ArrayBuffer; type: string | null }>("pkgFile", sub),
@@ -247,12 +247,9 @@ export function forPackage(id: string) {
     attempts: () => pkg.get<AttemptsView>("/attempts"),
     openRevision: (rationale: string, changes: RevisionChange[]) => pkg.post("/attempts", { rationale, changes }),
     setRationale: (attempt: number, rationale: string, changes: RevisionChange[]) => pkg.put(`/attempts/${attempt}/rationale`, { rationale, changes }),
-    /** Extraction stage snapshots and standalone archive export. */
-    listSnapshots: () => pkg.get<ExtractionSnapshotSummary[]>("/extraction/snapshots"),
-    takeSnapshot: (force = false) => data(on<Reply<ExtractionSnapshot>>("pkg", "POST", "/extraction/snapshots", {}, { force })),
-    applySnapshot: (body: { source_package: string; number: number; overwrite?: boolean }) => pkg.post<ExtractionSnapshotRef>("/extraction/snapshots:apply", body),
-    upstreamExtraction: () => pkg.get<UpstreamSnapshotStatus>("/extraction/upstream"),
-    snapshotRef: () => pkg.get<ExtractionSnapshotRef | null>("/extraction/snapshot-ref"),
+    /** The extraction that all checks of a paper share; `useExtraction` brings a check up to date with it. */
+    sharedExtraction: () => pkg.get<SharedExtraction>("/extraction/shared"),
+    useExtraction: () => pkg.post<ExtractionSnapshotRef | null>("/extraction:use"),
     exportExtractionArchive: (includePlan = false) => data(on<Reply<ExtractionArchiveInfo>>("pkg", "PUT", "/extraction-archive", {}, { include_plan: includePlan })),
     // its folder, the window's settings for it, and publishing it
     info: () => on<Info>("info"),
@@ -299,9 +296,10 @@ export const host = {
     window.addEventListener("focus", () => changed(reliable ? [] : null));
   },
   paperExtraction: (folder: string) => call<PaperExtraction>("paperExtraction", folder),
-  runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}) => call<ExtractionRun>("runPaperExtraction", folder, opts),
+  runPaperExtraction: (folder: string, opts: Record<string, unknown> = {}, go: Go = {}) => call<ExtractionRun>("runPaperExtraction", folder, opts, go),
   cancelPaperExtraction: (folder: string) => call<{ cancelled: boolean }>("cancelPaperExtraction", folder),
-  takePaperSnapshot: (folder: string, force = false) => call<ExtractionSnapshot>("takePaperSnapshot", folder, force),
+  /** The checks that use a paper's extraction, also while it isn't open. */
+  sharedExtraction: (id: string) => call<SharedExtraction>("sharedExtraction", id),
   selectChecks: (folder: string, checks: Check[]) => call<Paper>("selectChecks", folder, checks),
   paperInputs: (folder: string, role: "code" | "data", directory: boolean) => call<string[]>("paperInputs", folder, role, directory),
   listPackages: () => call<LibraryEntry[]>("listPackages"),

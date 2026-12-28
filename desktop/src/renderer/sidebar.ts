@@ -23,8 +23,8 @@ import { esc, showError } from "./util";
 export interface SidebarStage {
   id: string;
   label: string;
-  /** `part`: some of it is done; nothing runs. */
-  state: "done" | "running" | "part" | "need" | "bad" | "todo";
+  /** `part`: some of it is done; nothing runs. `stale`: done, but what it was made from changed. */
+  state: "done" | "running" | "part" | "need" | "stale" | "bad" | "todo";
   /** The state in words, for screen readers. */
   stateLabel?: string;
   detail?: string;
@@ -70,6 +70,7 @@ const STAGE_ICON: Record<SidebarStage["state"], string> = {
   running: "",
   part: "",
   need: "!",
+  stale: "↻",
   bad: "✕",
   todo: "",
 };

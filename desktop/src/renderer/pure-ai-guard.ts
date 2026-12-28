@@ -31,7 +31,6 @@ export const PURE_AI_VOIDING_LABEL = {
   originalCodeAssistant: "run the original-code assistant",
   manualRevision: "open a manual revision",
   inputsEdit: "change study inputs",
-  applyEditedSnapshot: "apply a snapshot that contains person edits",
 } as const;
 
 /**

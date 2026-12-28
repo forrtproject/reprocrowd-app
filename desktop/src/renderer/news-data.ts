@@ -12,7 +12,7 @@ export const HOME_NEWS: NewsItem[] = [
     date: "2026-12",
     tag: "Extraction",
     title: "Explicit paper extraction stage before checks",
-    body: "Papers now share a single extracted results stage with immutable snapshots. Computational, descriptive, and recreation checks all start from the same reviewed snapshot so target comparisons stay consistent across tracks.",
+    body: "A paper is extracted once, and its computational and recreation checks use the same targets. Before you change them, ReproCrowd says which checks that puts out of date.",
   },
   {
     date: "2026-12",

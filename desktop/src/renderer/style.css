@@ -859,11 +859,8 @@ button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-bl
 .extraction-card .paper-header.paper-header { margin: 0; }
 .extraction-card .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .extraction-legacy { opacity: 0.9; }
-.upstream-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 10px; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); }
-.snapshot-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0 10px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
-.snapshot-list { flex-basis: 100%; margin-top: 4px; font-size: 13px; }
-.snapshot-list summary { cursor: pointer; }
-.snapshot-list ul { margin: 6px 0 0; padding-left: 18px; }
+.extraction-card .paper-header:has(> dialog) { flex-wrap: wrap; }
+.extraction-card .paper-header > dialog.inline-panel { flex-basis: 100%; }
 
 /* ---------- Editorial single-canvas shell & two-state sidebar ---------- */
 :root {
@@ -1049,7 +1046,7 @@ body.view-shell #app.rc-shell,
   flex: none;
 }
 .ic.done { background: var(--ok); border-color: var(--ok); color: var(--panel); }
-.ic.need { background: var(--caution-soft); border-color: var(--caution); color: var(--caution); }
+.ic.need, .ic.stale { background: var(--caution-soft); border-color: var(--caution); color: var(--caution); }
 .ic.part { border-color: var(--ok); background: linear-gradient(90deg, var(--ok) 50%, transparent 50%); }
 .ic.running { border-color: transparent; background: transparent; }
 .ic.bad { border-color: var(--warn); color: var(--warn); }
@@ -1190,7 +1187,7 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 @media (prefers-reduced-motion: reduce) { #side { transition: none !important; } }
 
 /* Full AI void-badge warning dialog */
-.dlg-pure-ai-warn { width: min(500px, 94vw); }
+.dlg-pure-ai-warn, .dlg-invalidates { width: min(500px, 94vw); }
 
 /* Missing sidebar card stays non-actionable while preserving the ⋯ Remove menu */
 .pk.missing .pk-main[aria-disabled="true"] { cursor: default; opacity: .72; }

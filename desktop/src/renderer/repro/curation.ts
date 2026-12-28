@@ -6,7 +6,7 @@ import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, CLI_LABELS, cliModel, cliOf, modelCompatible, host, LlmModel, LlmModels, profileModelOption } from "../api";
 import { refText } from "../doc";
 import { PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
-import { COMPARATORS, type Action, type CurationFile, type Document, type ExtractionSnapshotSummary, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile, type UpstreamSnapshotStatus, type VerbatimFinding } from "../types";
+import { COMPARATORS, type Action, type CurationFile, type Document, type Item, type LlmEntry, type LlmProfile, type LlmRun, type MainClaim, type MainClaims, type PromptPreview, type Resource, type Shown, type SameResults, type SettingLabel, type StepSetting, type StepSettings, type Target, type TargetBundle, type TargetsFile, type SharedExtraction, type VerbatimFinding } from "../types";
 import { choose, commandLine, confirmDialog, esc, list, panel, modelLabel, seconds, showError, showPrompt, tip, trunc, vettingHtml, when } from "../util";
 import { ACTION_PRESETS, Preset, ScopeTree, TARGET_PRESETS } from "./scope";
 import { AlignedItem, AlignedView } from "./aligned";
@@ -17,6 +17,7 @@ import { claimFlags, claimItems, mainClaimsHtml, passagesText, readClaim, type C
 import { noFilter } from "./filter";
 import { flagsOf, formBody, formProblem, settingsHtml, type SettingForm, type Settled } from "./step-settings";
 import type { CurationView } from "../state";
+import { sharedStageHtml } from "../shared-extraction";
 import type { StageHost, Step } from "./wizard";
 
 type Kind = "targets" | "actions";
@@ -31,31 +32,6 @@ interface Row {
 }
 
 const valueOf = (e: LlmEntry<Item>) => ({ ...e.base, ...(e.edit ?? {}) }) as Item;
-
-export interface UpstreamBanner {
-  sourcePackage: string;
-  number: number;
-  targetCount: number;
-  shaShort: string;
-  hasApplied: boolean;
-  appliedNumber: number | null;
-  hasPersonEdits: boolean;
-}
-
-/** Pure helper deciding whether to show the upstream paper-extraction snapshot banner on track Targets. */
-export function upstreamBannerState(status: UpstreamSnapshotStatus | null | undefined): UpstreamBanner | null {
-  if (!status || !status.newer_available || !status.latest_snapshot || !status.paper_extraction_package) return null;
-  const s = status.latest_snapshot;
-  return {
-    sourcePackage: status.paper_extraction_package,
-    number: s.number,
-    targetCount: s.target_count,
-    shaShort: s.sha256.replace(/^sha256:/, "").slice(0, 8),
-    hasApplied: !!status.applied,
-    appliedNumber: status.applied?.snapshot_number ?? null,
-    hasPersonEdits: s.has_person_edits,
-  };
-}
 
 /** How many items a long list starts with; 0 when it is short enough to show whole. */
 export const listCut = (n: number) => (n > 16 ? 12 : 0);
@@ -109,32 +85,27 @@ export class CurationStep implements Step {
   }
 
   private recipes: Recipe[] = [];
-  private snapshots: ExtractionSnapshotSummary[] = [];
-  private upstream: UpstreamSnapshotStatus | null = null;
-  private snapNotice = "";
+  /** A check's Targets stage: the extraction it shares with the paper's other checks, unless it keeps its own targets. */
+  shared?: SharedExtraction;
+  private exportNotice = "";
 
   async load() {
+    if (this.kind === "targets" && !this.w.extractionOnly) {
+      const shared = await this.w.pkg.sharedExtraction();
+      this.shared = shared.extraction === null ? undefined : shared;
+      if (this.shared) return;
+    }
     this.recipes = await loadRecipes().catch((e) => {
       showError("Loading recipes", e);
       return [];
     });
-    const [, inputs, targets, snapshots, upstream] = await Promise.all([
+    const [, inputs, targets] = await Promise.all([
       this.refresh(),
       this.kind === "actions" ? this.w.pkg.get<Resource[]>("/inputs") : Promise.resolve([]),
       this.kind === "actions" ? this.w.pkg.get<{ item: Target }[]>("/targets").then((v) => v.map((x) => x.item)) : Promise.resolve([]),
-      this.kind === "targets" && this.w.extractionOnly ? this.w.pkg.listSnapshots().catch((e) => {
-        showError("Loading extraction snapshots", e);
-        return [];
-      }) : Promise.resolve([]),
-      this.kind === "targets" && !this.w.extractionOnly ? this.w.pkg.upstreamExtraction().catch((e) => {
-        showError("Checking paper extraction snapshot", e);
-        return null;
-      }) : Promise.resolve(null),
     ]);
     this.inputs = inputs;
     this.targets = targets;
-    this.snapshots = snapshots;
-    this.upstream = upstream;
     this.doc = await this.w.app.loadDoc(this.w.app.jats()).catch(() => undefined);
     if (!this.profiles.length) this.profiles = await host.service<LlmProfile[]>("/v1/llm-profiles").catch(() => []);
   }
@@ -385,11 +356,20 @@ export class CurationStep implements Step {
     return `${esc(run.request.extraction ?? "")} (${by ? by.short : scopeText}) · ${esc(run.call.profile)} / ${esc(modelLabel(run.call.model, run.call.model_used))} · ${esc(when(run.call.started_at))} · ${seconds(run.call.duration_ms)} · ${run.entries.length} ${NOUN[this.kind]}${run.entries.length === 1 ? "" : "s"}${off ? `, ${off} not used` : ""}${edited ? `, ${edited} edited` : ""}${run.rejected?.length ? `, <span class="warn-inline">${run.rejected.length} rejected</span>` : ""}`;
   }
 
+  private drawShared(body: HTMLElement, shared: SharedExtraction) {
+    body.innerHTML = sharedStageHtml(shared, this.w.running.has("use-extraction"));
+    body.querySelector("#rp-open-extraction")?.addEventListener("click", () => this.w.app.openExtraction?.());
+    body.querySelector("#rp-use-extraction")?.addEventListener("click", () => {
+      if (!this.w.running.has("use-extraction")) void this.w.busy("use-extraction", "Bringing the check up to date", () => this.w.pkg.useExtraction());
+    });
+  }
+
   draw(body: HTMLElement) {
     this.headSize?.disconnect(); // both set again by the reader view
     this.headSize = undefined;
     this.view?.destroy();
     this.view = undefined;
+    if (this.shared) return this.drawShared(body, this.shared);
     if (!this.file) return;
     const { manual, runs } = this.rows();
     const findings = this.findings();
@@ -414,39 +394,19 @@ export class CurationStep implements Step {
     }
     const sources = [this.w.app.jats()].filter(Boolean);
     const isT = this.kind === "targets";
-    const snapBusy = this.w.running.has("snapshot");
     const exportBusy = this.w.running.has("export-ext");
-    const applyBusy = this.w.running.has("apply-snapshot");
-    const banner = isT && !this.w.extractionOnly ? upstreamBannerState(this.upstream) : null;
-    const upstreamHtml = banner
-      ? `<div class="upstream-banner" role="status">
-          <span>Paper extraction snapshot <b>#${banner.number}</b> is available (${banner.targetCount} target${banner.targetCount === 1 ? "" : "s"}, <code>${esc(banner.shaShort)}</code>${banner.hasPersonEdits ? ", includes person edits" : ""}${banner.hasApplied ? `; currently on #${banner.appliedNumber}` : ""}).</span>
-          <span class="spacer"></span>
-          <button type="button" id="rp-apply-snapshot" class="primary"${applyBusy ? ` disabled aria-busy="true"` : ""}>${applyBusy ? "Applying…" : `Apply snapshot #${banner.number}`}</button>
-        </div>`
-      : "";
-    const snapBarHtml = isT && this.w.extractionOnly
-      ? `<div class="snapshot-bar">
-          <button type="button" id="rp-take-snapshot" class="primary"${snapBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`}>${snapBusy ? "Saving…" : "Take snapshot"}</button>
-          <button type="button" id="rp-export-extraction"${exportBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`}>${exportBusy ? "Exporting…" : "Export Extraction ZIP"}</button>
-          <span class="small muted">${this.snapshots.length ? `${this.snapshots.length} snapshot${this.snapshots.length === 1 ? "" : "s"} saved (latest #${this.snapshots[this.snapshots.length - 1].number})` : "No snapshots yet"}</span>
-          <span class="small warn-inline" id="rp-snap-notice" role="alert"${this.snapNotice ? "" : " hidden"}>${esc(this.snapNotice)}</span>
-          ${this.snapshots.length ? `<details class="snapshot-list"><summary>Snapshots</summary><ul>${[...this.snapshots].reverse().map((s) =>
-            `<li><b>#${s.number}</b> · ${s.target_count} target${s.target_count === 1 ? "" : "s"} · <code>${esc(s.sha256.replace(/^sha256:/, "").slice(0, 8))}</code> · ${s.has_person_edits ? "edited" : "AI only"} · ${esc(when(s.taken_at))}</li>`).join("")}</ul></details>` : ""}
-        </div>`
-      : "";
     body.innerHTML = `
     <div class="card ${view === "reader" ? "cur-reader" : ""}">
-      ${upstreamHtml}
-      ${snapBarHtml}
       <div class="card-head"><span class="muted" ${isT ? `title="Every extracted target is checked unless you untick it. Untick a target, or leave out a whole LLM run, to check a subset; give a reason if you can. The report states the scope by its headline and lists every target left out under “What was not checked”."` : ""}>${enabled} in use</span>
         <div class="seg" id="${this.kind}-view" role="group" aria-label="View">${([["list", "List", `One line per ${NOUN[this.kind]}; press it to see its sentence in the paper`], ["reader", "In the paper", `The paper, with each ${NOUN[this.kind]} next to its passage. Click sentences, figures or tables to mark them, then add a ${NOUN[this.kind]} from them. Prev/Next or the j and k keys go through the ${NOUN[this.kind]}s.`], ["table", "All fields", "Every field, editable, grouped by LLM run. Changes are stored on top of the LLM's version and can be restored."]] as const).map(([k, label, hint]) => `<button data-view="${k}" class="${view === k ? "on" : ""}" aria-pressed="${view === k}" title="${hint}">${label}</button>`).join("")}</div>
         ${view === "reader" ? `<div class="seg" id="${this.kind}-text" role="group" aria-label="How much of the paper to show">${([["full", "Full text", "The whole paper"], ["focused", "Focused", `Only the passages ${NOUN[this.kind]}s refer to, with a sentence of context on each side, under their headings`]] as const).map(([k, label, hint]) => `<button data-text="${k}" class="${this.state.readerText[this.kind] === k ? "on" : ""}" aria-pressed="${this.state.readerText[this.kind] === k}" title="${hint}">${label}</button>`).join("")}</div>` : ""}
         ${isT ? "" : tip(this.w.originalCode ? "Not used by the original-code verdict: the authors' scripts are configured in stage 4 and run in stage 6." : "Analysis steps from the paper, linked to the inputs and targets. Steps that load data and write results are added automatically when you create the master script.")}
         <span class="spacer"></span>
+        ${isT && this.w.extractionOnly ? `<button type="button" id="rp-export-extraction"${exportBusy ? ` disabled aria-busy="true"` : enabled ? "" : ` aria-disabled="true"`} title="Save the extraction as a ZIP to share or reuse">${exportBusy ? "Exporting…" : "Export ZIP"}</button>` : ""}
         <button id="${this.kind}-add">+ Add ${NOUN[this.kind]}…</button>
         <button id="${this.kind}-llm" class="${enabled ? "" : "primary "}llm-action" ${generating ? `aria-busy="true"` : ""} ${generating || !sources.length ? "disabled" : ""}>${generating ? "Generating…" : "Generate with LLM…"}</button>
         ${view === "reader" ? `<div class="al-legend" role="group" aria-label="Show or hide ${NOUN[this.kind]}s by kind"></div>` : ""}</div>
+      <p class="small warn-inline" id="rp-export-notice" role="alert"${this.exportNotice && !enabled ? "" : " hidden"}>${esc(this.exportNotice)}</p>
       <div data-curation-verbatim aria-live="polite">${verbatimNotice(this.verbatim, this.verbatimUnavailable)}</div>
       ${this.claims && (enabled || this.claims.claims.length || this.claims.removed.length) ? mainClaimsHtml(this.claims, this.claimsOpen, this.w.running.has("main-claims")) : ""}
       ${this.same ? sameResultsHtml(this.same, this.sameOpen, this.w.running.has("same-results")) : ""}
@@ -462,58 +422,19 @@ export class CurationStep implements Step {
     });
     body.querySelector(`#${this.kind}-add`)!.addEventListener("click", () => this.addDialog());
     body.querySelector(`#${this.kind}-llm`)!.addEventListener("click", () => this.generateDialog());
-    body.querySelector("#rp-take-snapshot")?.addEventListener("click", () => {
-      if (this.w.running.has("snapshot")) return;
-      if (!enabled) {
-        this.snapNotice = "Add or extract at least one target before taking a snapshot.";
-        const el = body.querySelector<HTMLElement>("#rp-snap-notice");
-        if (el) { el.textContent = this.snapNotice; el.hidden = false; }
-        return;
-      }
-      this.snapNotice = "";
-      void this.w.busy("snapshot", "Saving extraction snapshot", async () => {
-        const snap = await this.w.pkg.takeSnapshot(false);
-        this.w.setStatus(`Saved extraction snapshot #${snap.number} (${snap.targets.length} targets).`);
-      });
-    });
     body.querySelector("#rp-export-extraction")?.addEventListener("click", () => {
       if (this.w.running.has("export-ext")) return;
       if (!enabled) {
-        this.snapNotice = "Add or extract at least one target before exporting an Extraction ZIP.";
-        const el = body.querySelector<HTMLElement>("#rp-snap-notice");
-        if (el) { el.textContent = this.snapNotice; el.hidden = false; }
+        this.exportNotice = "Add or extract at least one target before exporting the extraction.";
+        const el = body.querySelector<HTMLElement>("#rp-export-notice");
+        if (el) { el.textContent = this.exportNotice; el.hidden = false; }
         return;
       }
-      this.snapNotice = "";
+      this.exportNotice = "";
       void this.w.busy("export-ext", "Exporting Extraction ZIP", async () => {
         await this.w.pkg.freezeTargets();
         const info = await this.w.pkg.exportExtractionArchive(false);
         this.w.setStatus(`Exported Extraction ZIP: ${info.path}`);
-      });
-    });
-    body.querySelector("#rp-apply-snapshot")?.addEventListener("click", async () => {
-      if (!banner || this.w.running.has("apply-snapshot")) return;
-      const askOverwrite = () => confirmDialog(
-        `Apply snapshot #${banner.number}`,
-        `<p>This workflow already has targets or prior curation decisions. Applying paper extraction snapshot <b>#${banner.number}</b> (${banner.targetCount} target${banner.targetCount === 1 ? "" : "s"}) will replace local targets and may require re-freezing targets or re-running the workflow.</p>`,
-        "Replace targets",
-        true,
-      );
-      const hasLocal = this.allRows().length > 0 || !!this.upstream?.applied;
-      if (banner.hasPersonEdits && !(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.applyEditedSnapshot))) return;
-      if (hasLocal && !(await askOverwrite())) return;
-      await this.w.busy("apply-snapshot", `Applying snapshot #${banner.number}`, async () => {
-        try {
-          await this.w.pkg.applySnapshot({ source_package: banner.sourcePackage, number: banner.number, overwrite: hasLocal });
-        } catch (err) {
-          if (!hasLocal && err instanceof ApiError && err.code === "targets_exist") {
-            if (!(await askOverwrite())) return;
-            await this.w.pkg.applySnapshot({ source_package: banner.sourcePackage, number: banner.number, overwrite: true });
-          } else {
-            throw err;
-          }
-        }
-        this.w.setStatus(`Applied paper extraction snapshot #${banner.number}.`);
       });
     });
     const same = body.querySelector<HTMLDetailsElement>(".same-results:not(.main-claims)");
@@ -682,8 +603,9 @@ export class CurationStep implements Step {
   /** A button in the list of same results. */
   private async sameAction(b: HTMLButtonElement) {
     const decide = async (label: string, body: object) => {
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
-      return this.w.busy("same-decision", label, () => this.w.pkg.post("/same-results/decisions", body));
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
+      return this.w.busy("same-decision", label, () => this.w.pkg.post("/same-results/decisions", body, go));
     };
     if (b.dataset.sr === "find") {
       const st = this.state;
@@ -692,9 +614,10 @@ export class CurationStep implements Step {
       const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
       if (!await confirmDialog("Find same results", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the sentences and tables that the targets come from, with the targets' values hidden.</p>
         <p class="hint">Replaces what the last search found. What you linked or separated stays.</p>`, "Search")) return;
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
       this.sameOpen = true;
-      return void this.w.busy("same-results", "Finding same results", () => this.w.pkg.post("/same-results", { llm_profile: profile.name, llm_model: model }));
+      return void this.w.busy("same-results", "Finding same results", () => this.w.pkg.post("/same-results", { llm_profile: profile.name, llm_model: model }, go));
     }
     if (b.dataset.sr === "link") {
       const members = await askKeys();
@@ -717,28 +640,32 @@ export class CurationStep implements Step {
       const model = profile.name === st.llmProfile && st.llmModel ? cliModel(st.llmModel) : null;
       if (!await confirmDialog("Find main claims", `<p>One call to profile <b>${esc(profile.name)}</b> (${esc(model ?? cliModel(profile.model))}). It sends the paper's text and tables and the targets.</p>
         <p class="hint">Replaces what the last search found. What you added, corrected or removed stays.</p>`, "Search")) return;
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
       this.claimsOpen = true;
-      return void this.w.busy("main-claims", "Finding main claims", () => this.w.pkg.post("/main-claims", { llm_profile: profile.name, llm_model: model }));
+      return void this.w.busy("main-claims", "Finding main claims", () => this.w.pkg.post("/main-claims", { llm_profile: profile.name, llm_model: model }, go));
     }
     if (act === "add") return this.claimDialog();
     const claim = this.claims?.claims.find((c) => c.id === id);
     if (act === "edit" && claim) return this.claimDialog(claim);
     if (act === "restore") {
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
-      return void this.w.busy("main-claim", "Restoring the claim", () => this.w.pkg.post(`${path}/restore`));
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
+      return void this.w.busy("main-claim", "Restoring the claim", () => this.w.pkg.post(`${path}/restore`, {}, go));
     }
     if (act === "remove" && claim) {
       const own = claim.by_person && !claim.corrected;
       if (own && !await confirmDialog("Delete claim", "<p>Delete this claim, which you added by hand?</p>", "Delete", true)) return;
-      if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
-      return void this.w.busy("main-claim", "Removing the claim", () => this.w.pkg.post(`${path}/remove`));
+      const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+      if (!go) return;
+      return void this.w.busy("main-claim", "Removing the claim", () => this.w.pkg.post(`${path}/remove`, {}, go));
     }
   }
 
   /** Correct a claim or add one. Sentences marked in the text are offered as its quotes. */
   private async claimDialog(c?: MainClaim) {
-    if (!(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+    const go = await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+    if (!go) return;
     const main = this.w.app.jats() ?? "";
     const marked = [...this.marked];
     const keys = (of: "direct" | "context") => (c?.[of] ?? []).filter((e) => !e.through).map((e) => e.key).join(", ");
@@ -777,7 +704,7 @@ export class CurationStep implements Step {
       if (problem || ok.getAttribute("aria-busy") === "true") return;
       ok.setAttribute("aria-busy", "true");
       try {
-        await (c ? this.w.pkg.put(`/main-claims/items/${encodeURIComponent(c.id)}`, body) : this.w.pkg.post("/main-claims/items", body));
+        await (c ? this.w.pkg.put(`/main-claims/items/${encodeURIComponent(c.id)}`, body, go) : this.w.pkg.post("/main-claims/items", body, go));
       } catch (err) {
         if (!(err instanceof ApiError) || !["not_found", "request_invalid"].includes(err.code ?? "")) return showError("Saving the claim", err);
         note.textContent = err.message;
@@ -906,27 +833,30 @@ export class CurationStep implements Step {
     const P = `/${this.kind}`;
     if (act === "toggle") {
       const use = (el as HTMLInputElement).checked;
-      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return this.w.draw();
+      const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+      if (!go) return this.w.draw();
       const body = await this.togglePatch(use, id);
       if (!body) return this.w.draw(); // cancelled: show it as used again
-      return void this.w.busy("edit", `${use ? "Using" : "Leaving out"} ${id}`, () => this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, body));
+      return void this.w.busy("edit", `${use ? "Using" : "Leaving out"} ${id}`, () => this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, body, go));
     }
     if (act === "edit") return this.editDialog(r);
     if (act === "claims") return this.showClaims(id);
     if (act === "settings") return this.showSettings(id);
     if (act === "restore") {
-      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
-      return void this.w.busy("edit", `Restoring ${id}`, () => this.w.pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
+      const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+      if (!go) return;
+      return void this.w.busy("edit", `Restoring ${id}`, () => this.w.pkg.del(`${P}/${encodeURIComponent(id)}/edit`, go));
     }
     if (act === "remove") return this.remove(id);
   }
 
   private async remove(id: string) {
     if (!(await confirmDialog(`Delete ${NOUN[this.kind]}`, `Delete <b>${esc(id)}</b>?`, "Delete", true))) return;
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return;
     await this.w.busy("edit", `Deleting ${id}`, async () => {
       try {
-        await this.w.pkg.del(`/${this.kind}/${encodeURIComponent(id)}`);
+        await this.w.pkg.del(`/${this.kind}/${encodeURIComponent(id)}`, go);
       } catch (e) {
         if (e instanceof ApiError && e.code === "in_use") throw new ApiError(`${id} is still used (e.g. a step produces this target); change that first.`, e.problem);
         throw e;
@@ -937,10 +867,11 @@ export class CurationStep implements Step {
   private async deleteRun(run: LlmRun<Item>, runId: string) {
     const n = run.entries.length;
     if (!(await confirmDialog(`Delete LLM ${runId}`, `<p>Delete this LLM run and its <b>${n}</b> ${NOUN[this.kind]}${n === 1 ? "" : "s"}? This can't be undone.</p>`, "Delete", true))) return;
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return;
     await this.w.busy("edit", `Deleting ${runId}`, async () => {
       try {
-        await this.w.pkg.del(`/${this.kind}/runs/${encodeURIComponent(runId)}`);
+        await this.w.pkg.del(`/${this.kind}/runs/${encodeURIComponent(runId)}`, go);
       } catch (e) {
         if (e instanceof ApiError && e.code === "in_use") throw new ApiError(`This run's items are still used by a step; remove those references first.`, e.problem);
         throw e;
@@ -950,7 +881,8 @@ export class CurationStep implements Step {
 
   /** All fields of one item, saved as they change (the same editors as the table). */
   private async editDialog(r: Row) {
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return;
     const id = r.value.id;
     const grid = (v: Item) => {
       const head = this.head();
@@ -970,7 +902,7 @@ export class CurationStep implements Step {
     };
     const save = async (patch: Record<string, unknown>, before: Item, saved?: { el: HTMLElement; raw: string }) => {
       try {
-        await this.w.pkg.patch(`/${this.kind}/${encodeURIComponent(id)}`, patch);
+        await this.w.pkg.patch(`/${this.kind}/${encodeURIComponent(id)}`, patch, go);
         await this.refresh();
         await this.w.upToDate();
       } catch (e) {
@@ -1034,7 +966,8 @@ export class CurationStep implements Step {
       const raw = el.value.trim();
       let patch: Record<string, unknown> | undefined;
       if (!el.dataset.act && !el.dataset.f) return;
-      if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return this.w.draw();
+      const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+      if (!go) return this.w.draw();
       if (el.dataset.act === "toggle") {
         patch = (await this.togglePatch(el.checked, id)) ?? undefined;
         if (!patch) return this.w.draw(); // cancelled: show it as used again
@@ -1052,7 +985,7 @@ export class CurationStep implements Step {
       }
       if (!patch) return;
       try {
-        await this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
+        await this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, patch, go);
         await this.refresh();
         await this.w.upToDate();
         const notice = table.closest(".card")?.querySelector("[data-curation-verbatim]");
@@ -1088,13 +1021,14 @@ export class CurationStep implements Step {
         }
         if (act === "details") return callDetails(run, this.kind);
         if (act === "run-toggle") {
-          if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+          const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+          if (!go) return;
           let reason: string | null = null;
           if (!run.disabled && this.kind === "targets") {
             reason = await askReason(`Leave out ${runId}`, `None of the targets of <b>${esc(runId)}</b> will be checked. The report lists them under “What was not checked”, with the reason you give.`);
             if (reason === null) return;
           }
-          return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, () => this.w.pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled, disabled_reason: reason || null }));
+          return void this.w.busy("edit", run.disabled ? `Using ${runId} again` : `Leaving out ${runId}`, () => this.w.pkg.patch(`${P}/runs/${runId}`, { disabled: !run.disabled, disabled_reason: reason || null }, go));
         }
         if (act === "run-delete") return this.deleteRun(run, runId);
       }
@@ -1109,16 +1043,18 @@ export class CurationStep implements Step {
       if (act === "settings") return this.showSettings(id);
       if (act === "rows") {
         const r = this.find(id);
-        if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+        const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+        if (!go) return;
         const rows = r && (await expectedDialog("table", id, r.value as Target));
         if (rows !== undefined) {
-          return void this.w.busy("edit", `Changing ${id}`, () => this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, { expected: rows }));
+          return void this.w.busy("edit", `Changing ${id}`, () => this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, { expected: rows }, go));
         }
         return;
       }
       if (act === "restore") {
-        if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
-        return void this.w.busy("edit", `Restoring ${id}`, () => this.w.pkg.del(`${P}/${encodeURIComponent(id)}/edit`));
+        const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+        if (!go) return;
+        return void this.w.busy("edit", `Restoring ${id}`, () => this.w.pkg.del(`${P}/${encodeURIComponent(id)}/edit`, go));
       }
       if (act === "remove") return this.remove(id);
     });
@@ -1152,7 +1088,8 @@ export class CurationStep implements Step {
   }
 
   private async addDialog(marked: string[] = []) {
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return; // before the form, so nobody fills it in for nothing
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return; // before the form, so nobody fills it in for nothing
     const isT = this.kind === "targets";
     const fields = isT
       ? `<div class="form-row"><label>Type <select name="type"><option>number</option><option>categorical</option><option>table</option><option>figure</option></select></label>
@@ -1214,7 +1151,7 @@ export class CurationStep implements Step {
         });
       } else Object.assign(body, { kind: v("kind"), summary: v("summary"), inputs: list(v("inputs")), produces: list(v("produces")) });
       try {
-        await this.w.pkg.post(`/${this.kind}`, body);
+        await this.w.pkg.post(`/${this.kind}`, body, go);
         // Once added, the marks have served their purpose; cleared before the redraw, which shows them.
         if (marked.length) this.marked.clear();
         this.filter.hidden.delete(this.kindOf(body as unknown as Item)); // show what was just added
@@ -1233,7 +1170,8 @@ export class CurationStep implements Step {
 
   private async editBundle(id: string) {
     const bundle = (this.file as TargetsFile).bundles.find((b) => b.id === id);
-    if (!bundle || !(await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit))) return;
+    const go = bundle && await this.w.confirmPureAiEdit(PURE_AI_VOIDING_LABEL.targetEdit);
+    if (!go) return;
     const fields = ["description", "kind", "measure", "method"] as const;
     const dialog = panel("", `<form method="dialog"><h3>Edit finding ${esc(id)}</h3>
       ${fields.map((field) => `<label>${field[0].toUpperCase() + field.slice(1)}
@@ -1245,12 +1183,13 @@ export class CurationStep implements Step {
       if ((event.submitter as HTMLButtonElement | null)?.value !== "ok") return;
       const values = new FormData(form);
       const patch = Object.fromEntries(fields.map((field) => [field, String(values.get(field)).trim() || null]));
-      void this.w.busy("edit", `Editing finding ${id}`, () => this.w.pkg.patch(`/target-bundles/${encodeURIComponent(id)}`, patch));
+      void this.w.busy("edit", `Editing finding ${id}`, () => this.w.pkg.patch(`/target-bundles/${encodeURIComponent(id)}`, patch, go));
     });
   }
 
   private async generateDialog(marked?: { sections: string[]; items: string[] }) {
-    if (!(await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit))) return;
+    const go = await this.w.confirmPureAiEdit(this.kind === "targets" ? PURE_AI_VOIDING_LABEL.targetEdit : PURE_AI_VOIDING_LABEL.actionEdit);
+    if (!go) return;
     this.recipes = await loadRecipes().catch((e) => {
       showError("Loading recipes", e);
       return [];
@@ -1359,7 +1298,7 @@ export class CurationStep implements Step {
           st.llmModel = modelSel.value;
           this.w.app.save();
           dlg.close("ok");
-          const run = await this.w.busy(`llm-${this.kind}`, `Generating ${NOUN[this.kind]}s with ${profileSel.value}`, () => this.w.pkg.post<LlmRun<Item>>(`/${this.kind}/runs`, request));
+          const run = await this.w.busy(`llm-${this.kind}`, `Generating ${NOUN[this.kind]}s with ${profileSel.value}`, () => this.w.pkg.post<LlmRun<Item>>(`/${this.kind}/runs`, request, go));
           if (run?.rejected?.length)
             choose("Some items were rejected", `<p>${run.entries.length} ${NOUN[this.kind]}s were added; ${run.rejected.length} ${run.rejected.length === 1 ? "item" : "items"} of the LLM's answer didn't validate and were left out:</p>${rejectedHtml(run)}`, [["ok", "OK", "primary"]]);
         } finally {

@@ -3,6 +3,7 @@
 // its progress, takes the person to the stage where they can act, and resumes it. Consent to run the analysis is asked for
 // each start or resume and never stored. (The problem's `hint` names rc commands, for the CLI; here the stage's button
 // stands in for it.)
+import { RUN_AGAIN } from "../shared-extraction";
 import { automationStep } from "./step-states";
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, cliModel, host } from "../api";
@@ -68,7 +69,7 @@ export function provenanceHtml(
 /** The wizard step where the person acts on a pause (the steps are the same for both tracks; step 3 is Original code there). */
 const STEP: Partial<Record<AutomationPlace, number>> = { inputs: 0, targets: 1, actions: 2, script: 3, original_code: 3, codegen: 4, run: 5, report: 6 };
 const STAGES: Record<AutomationState["stage"], string> = {
-  passages: "selecting passages", same_results: "linking repeated results", main_claims: "finding main claims", snapshot: "saving the extraction snapshot",
+  passages: "selecting passages", same_results: "linking repeated results", main_claims: "finding main claims", snapshot: "saving the extraction",
   prerequisites: "checking the package", targets: "extracting targets", review: "targets ready", actions: "extracting the analysis plan",
   script: "writing the master script", codegen: "implementing the script (coding agent, editing only)", setup: "preparing the authors' code and checking mappings",
   revision: "revising the analysis with reported values (editing only)",
@@ -216,7 +217,7 @@ export class AutomationPanel implements Step {
       ? place && STEP[place] : undefined;
     // Stopped without a stage to go to: the panel is where the person is, and says it itself.
     if (state.status !== "completed" && step === undefined) this.w.setStatus("");
-    else this.w.setStatus(state.status === "completed" ? (state.mode === "extraction" ? "Extraction finished: snapshot saved" : "Full AI finished: the report is ready") : `Full AI ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step !== undefined ? " Resume it at the top when you're done." : ""}`,
+    else this.w.setStatus(state.status === "completed" ? (state.mode === "extraction" ? "Extraction finished" : "Full AI finished: the report is ready") : `Full AI ${STATUS[state.status][0]}: ${state.problem?.detail ?? ""}${step !== undefined ? " Resume it at the top when you're done." : ""}`,
       state.status === "failed" || state.status === "interrupted" ? "error" : "info");
     await this.w.render();
     if (step !== undefined) await this.w.go(step);
@@ -279,13 +280,15 @@ export class AutomationPanel implements Step {
   }
 
   private async submit(action: AutomationRequest["action"]) {
+    const go = this.w.extractionOnly ? await this.w.confirmExtractionChange(RUN_AGAIN) : {};
+    if (!go) return;
     const atRun = action === "resume" && this.state?.problem?.code === "execution_consent_required";
     const needsAsk = !this.w.extractionOnly && (action === "start" ? this.mode === "full" : this.state?.mode !== "extraction");
     const allow = needsAsk ? await this.consent(atRun, action) : false;
     if (allow === null) return;
     this.pending = action;
     await this.act(action === "start" ? "Starting Full AI" : "Resuming Full AI", async () => {
-      this.state = await this.w.pkg.post<AutomationState>("/automation", this.request(action, allow));
+      this.state = await this.w.pkg.post<AutomationState>("/automation", this.request(action, allow), go);
     });
   }
 
@@ -410,8 +413,8 @@ export class AutomationPanel implements Step {
     const o = s?.outcome;
     const warnings = s?.warnings.map((x) => `<p class="hint">${esc(x)}</p>`).join("") ?? "";
     if (extractionOnly) {
-      const done = s && o ? `<p role="status"><span class="ok">✓</span> Saved extraction snapshot #${esc(o.extraction_snapshot)} with ${esc(o.target_count)} targets.</p>${warnings}` : "";
-      return box("", `${done || `<p>Extracts targets, links and claims from the paper, and saves them as a snapshot.</p>`}
+      const done = s && o ? `<p role="status"><span class="ok">✓</span> Extracted ${esc(o.target_count)} targets.</p>${warnings}` : "";
+      return box("", `${done || `<p>Extracts the targets, links and claims that all checks of the paper use.</p>`}
         <div class="auto-actions">${this.startHtml(off, s ? "Run extraction again" : "Run extraction")}${done ? `<button id="auto-extraction-step">Go to the targets</button>` : ""}</div>
         ${this.settingsHtml(off)}${provBlock}`);
     }

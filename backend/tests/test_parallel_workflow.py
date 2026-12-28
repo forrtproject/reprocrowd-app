@@ -240,8 +240,17 @@ def test_a_shutdown_waits_for_the_search_that_a_pass_is_waiting_for(tmp_path, mo
     assert p.claims is None
 
 
+def without_shared_extraction(paper) -> None:
+    """A version 1 folder: each track has its own targets, copied from the other track where they fit."""
+    path = Path(paper["path"]) / "paper.json"
+    old = json.loads(path.read_text())
+    old.pop("extraction")
+    path.write_text(json.dumps(old | {"schema_version": "1"}))
+
+
 def test_cross_track_target_reuse_copies_matching_extraction_and_skips_llm(client, tmp_path, monkeypatch):
     paper = make_paper(client, tmp_path, name="shared-study")
+    without_shared_extraction(paper)
     a_id = paper["packages"]["original_code"]["id"]
     b_id = paper["packages"]["recreation"]["id"]
     # Add the exact same parsed paper under DIFFERENT extraction names on Track A vs Track B!
@@ -282,9 +291,11 @@ def test_cross_track_target_reuse_copies_matching_extraction_and_skips_llm(clien
 NESTED, FLAT = "targets/inland-slate-thistle", recipes.DEFAULTS["targets"]
 
 
-def both_tracks(client, tmp_path) -> tuple[str, str]:
+def both_tracks(client, tmp_path, *, shared=True) -> tuple[str, str]:
     """The packages of a paper whose tracks have the same parsed text; the analysis files are in the Recreation package."""
     paper = make_paper(client, tmp_path, name="shared-study")
+    if not shared:
+        without_shared_extraction(paper)
     ids = [paper["packages"][t]["id"] for t in ("original_code", "recreation")]
     for pid in ids:
         assert client.post(f"/v1/packages/{pid}/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")}).status_code == 201
@@ -300,7 +311,7 @@ def target_runs(client, pid):
 
 def test_a_chosen_recipe_decides_whether_the_other_tracks_targets_are_reused(client, tmp_path):
     made_with, chosen, expected = FLAT, NESTED, (NESTED, False)
-    a_id, b_id = both_tracks(client, tmp_path)
+    a_id, b_id = both_tracks(client, tmp_path, shared=False)
     assert client.post(f"/v1/packages/{a_id}/targets/runs", json={"extraction": "ex-scenario-jats", "recipe": made_with}).status_code == 201
     post(client, f"/v1/packages/{b_id}", action="start", mode="review_targets", targets_recipe=chosen)
     state = settle(client, f"/v1/packages/{b_id}")
@@ -344,6 +355,7 @@ def test_a_full_pass_without_actions_recipe_uses_the_default_recipe(client, tmp_
 
 def test_cross_track_target_reuse_returns_false_when_copy_would_be_incomplete(client, tmp_path):
     paper = make_paper(client, tmp_path, name="partial-study")
+    without_shared_extraction(paper)
     a_id = paper["packages"]["original_code"]["id"]
     b_id = paper["packages"]["recreation"]["id"]
     assert client.post(f"/v1/packages/{a_id}/fulltexts", json={"path": str(FIXTURES / "scenario.jats.xml")}).status_code == 201

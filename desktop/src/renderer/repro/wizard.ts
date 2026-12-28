@@ -5,15 +5,16 @@
 // - Each stage has its own StageHost: it loads, draws and polls that stage only. Ids repeat between stages, so a stage
 //   looks things up below its own body, never in the document.
 // - The sidebar outline mirrors the stage states and follows the scroll position.
-// - Forms and questions open in the page (panel.ts); only the Full AI warning is a pop-up (confirmPureAiEdit).
+// - Forms and questions open in the page (panel.ts); only the warnings before an edit are pop-ups (confirmPureAiEdit).
 import { isBackendDown, type Info, type Pkg } from "../api";
 import { reportProblem } from "../errors";
 import { INLINE, keepPanels, pressed, selectorOf } from "../panel";
-import { confirmVoidPureAi } from "../pure-ai-guard";
+import { confirmVoidPureAi, PURE_AI_VOIDING_LABEL } from "../pure-ai-guard";
+import { confirmExtractionChange } from "../shared-extraction";
 import { keepPlace, type Outline, type OutlineItem } from "../outline";
 import type { SidebarStage } from "../sidebar";
 import type { UiState } from "../state";
-import type { AutomationState, Document, Job, PackageProvenance, PackageSummary } from "../types";
+import type { AutomationState, Document, Go, Job, PackageProvenance, PackageSummary, SharedExtraction } from "../types";
 import { esc, isBackendFailure, showError } from "../util";
 import { AutomationPanel } from "./automation";
 import { CodegenStep } from "./codegen";
@@ -24,7 +25,7 @@ import { ReportStep } from "./report";
 import { RunStep } from "./run";
 import { OriginalCodeStep, ScriptStep } from "./script";
 import { bindUsage } from "./usage";
-import { automationStep, STATE_ICON, STATE_LABEL, StepState, stepStates } from "./step-states";
+import { automationStep, STATE_ICON, STATE_LABEL, StepState, stepStates, withExtraction } from "./step-states";
 
 /** Which stages are unfolded: everything up to the last one with something in it, and the next one to do. The authors'
  * code track doesn't use the analysis plan, so that stays folded there. What the person folded or unfolded wins. */
@@ -43,6 +44,8 @@ export interface StageReceiptFacts {
   extractionOnly: boolean;
   inputCount: number;
   targets?: number;
+  /** The check hasn't used the paper's targets yet, or they changed since it did. */
+  sharedUse?: SharedExtraction["use"];
   actions?: number;
   hasReport: boolean;
   hasScript: boolean;
@@ -57,6 +60,7 @@ export function toSidebarStageState(st: StepState | undefined): SidebarStage["st
   if (st === "running") return "running";
   if (st === "failed") return "bad";
   if (st === "stopped") return "need";
+  if (st === "outdated") return "stale";
   return "todo";
 }
 
@@ -115,6 +119,8 @@ export interface AppContext {
   /** The stages for the page's outline, whenever they change. */
   onStages(stages: OutlineItem[]): void;
   onProvenance?(prov: PackageProvenance | null): void;
+  /** Go to the extraction that the paper's checks share. */
+  openExtraction?(): void;
 }
 
 export interface Step {
@@ -187,6 +193,7 @@ export class StageHost {
   go(step: number) { return this.wizard.go(step); }
   setStatus(msg: string, kind: "info" | "error" = "info") { this.wizard.setStatus(msg, kind); }
   confirmPureAiEdit(actionLabel: string) { return this.wizard.confirmPureAiEdit(actionLabel); }
+  confirmExtractionChange(action: string) { return this.wizard.confirmExtractionChange(action); }
   setProvenance(p: PackageProvenance) { this.wizard.setProvenance(p); }
   refreshStates() { return this.wizard.refreshStates(); }
   /** The stage saved something and shows it already: the next look at the package needn't draw it again. */
@@ -386,7 +393,7 @@ export class Wizard {
 
   get begun() {
     const f = this.facts;
-    return !!f.targets || !!f.actions || f.hasScript || f.hasReport || !!f.runStatus || !!f.codegenStatus || !!f.assistStatus;
+    return (!!f.targets && f.sharedUse !== "unused") || !!f.actions || f.hasScript || f.hasReport || !!f.runStatus || !!f.codegenStatus || !!f.assistStatus;
   }
 
   setProvenance(prov: PackageProvenance | null) {
@@ -395,21 +402,38 @@ export class Wizard {
   }
 
   /**
-   * Confirmation gate for any interactive edit, manual run, or manual revision that voids Full AI provenance.
+   * Confirmation gate for any interactive edit, manual run, or manual revision that voids Full AI provenance, or that
+   * changes the paper's extraction while checks use it.
    * Always fetches fresh provenance so a recent baseline restore or external change never bypasses the warning.
+   * Returns what to send along with the change as its query, or null if it was cancelled.
    */
-  async confirmPureAiEdit(actionLabel: string): Promise<boolean> {
+  async confirmPureAiEdit(actionLabel: string): Promise<Go | null> {
     try {
       this.setProvenance(await this.app.pkg.get<PackageProvenance>("/provenance"));
     } catch (e) {
       showError("Checking workflow provenance", e);
-      return false;
+      return null;
     }
-    return confirmVoidPureAi({
+    if (this.extractionOnly && actionLabel !== PURE_AI_VOIDING_LABEL.inputsEdit) {
+      const go = await this.confirmExtractionChange(actionLabel, this.provenance?.mode === "pure_ai");
+      if (!go || go.breaking) return go;
+    }
+    const agreed = await confirmVoidPureAi({
       provenanceMode: this.provenance?.mode,
       actionLabel,
       canRestore: this.provenance?.can_restore_baseline,
     });
+    return agreed ? {} : null;
+  }
+
+  /** Ask before changing the paper's extraction while checks use it. Returns the change's query, or null if it was cancelled. */
+  async confirmExtractionChange(action: string, badge = false): Promise<Go | null> {
+    try {
+      return await confirmExtractionChange(await this.app.pkg.sharedExtraction(), action, badge);
+    } catch (e) {
+      showError("Checking which checks use the extraction", e);
+      return null;
+    }
   }
 
   /** Draw the stages; with `at`, go to that one. */
@@ -595,14 +619,14 @@ export class Wizard {
 
   /** What each stage shows, as a text to compare: when it changes behind a stage's back (Full AI, the command line), the
    * stage is drawn again. */
-  private signatures(resources: ManifestResource[], jobs: Job[], targets: unknown, actions: unknown): string[] {
+  private signatures(resources: ManifestResource[], jobs: Job[], targets: unknown, actions: unknown, shared?: SharedExtraction): string[] {
     const files = (...kinds: string[]) => resources.filter((r) => kinds.includes(r.reprocrowd?.kind ?? "")).map((r) => [r.path, r.hash]);
     const last = (...types: Job["type"][]) => jobs.filter((j) => types.includes(j.type)).map((j) => [j.id, j.status]);
     const inputs = files("input");
     const all = [resources.map((r) => [r.path, r.hash]), jobs.map((j) => [j.id, j.status]), targets];
     const code = files("script", "code");
     const parts: unknown[] = this.extractionOnly ? [[], [targets, resources.length]] : this.assessmentOnly ? [all] : [
-      inputs, [targets], [targets, actions, inputs], [targets, actions, inputs, code, last("original_code_assist")],
+      inputs, [targets, shared?.use, shared?.target_count], [targets, actions, inputs], [targets, actions, inputs, code, last("original_code_assist")],
       [targets, code, last("codegen", "original_code_assist")], [targets, actions, code, last("run", "codegen", "original_code_assist"), all], all];
     return parts.map((p) => JSON.stringify(p));
   }
@@ -630,13 +654,14 @@ export class Wizard {
     clearTimeout(this.statesTimer);
     let running = false;
     try {
-      const [manifest, jobs, targetList, actionList, auto, prov] = await Promise.all([
+      const [manifest, jobs, targetList, actionList, auto, prov, shared] = await Promise.all([
         this.app.pkg.get<{ resources?: ManifestResource[] }>("/manifest"),
         this.app.pkg.get<Job[]>("/jobs"),
         this.app.pkg.get<unknown[]>("/targets").catch(() => undefined),
         this.originalCode ? undefined : this.app.pkg.get<unknown[]>("/actions").catch(() => undefined),
         this.app.pkg.get<AutomationState | null>("/automation").catch(() => null),
         this.app.pkg.get<PackageProvenance>("/provenance").catch(() => null),
+        this.extractionOnly || this.assessmentOnly ? undefined : this.app.pkg.sharedExtraction().catch(() => undefined),
       ]);
       const saves = await this.app.pkg.saves(); // after the rest, so that a save in between counts
       running = auto?.status === "running" || jobs.some((j) => j.status === "running");
@@ -658,6 +683,7 @@ export class Wizard {
         extractionOnly: this.extractionOnly,
         inputCount: resources.filter((r) => r.kind === "input").length,
         targets,
+        sharedUse: shared?.use,
         actions,
         hasReport: resources.some((r) => r.path === "report.html"),
         hasScript: resources.some((r) => r.kind === "script"),
@@ -672,7 +698,7 @@ export class Wizard {
         ]
         : this.assessmentOnly
           ? [resources.some((r) => r.path === "report.html") ? "done" : "todo"]
-          : stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions });
+          : withExtraction(stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions }), shared);
       if (!this.assessmentOnly && !this.extractionOnly) {
         const step = auto?.status === "running" ? automationStep(auto.stage, this.originalCode) : undefined;
         if (step !== undefined) this.states[step] = "running";
@@ -689,12 +715,18 @@ export class Wizard {
         this.pendingFrom = Infinity;
         if (!this.assessmentOnly) reload.add(this.autoHost);
       }
-      this.signatures(manifest.resources ?? [], jobs, targetList, actionList).forEach((sig, k) => {
+      this.signatures(manifest.resources ?? [], jobs, targetList, actionList, shared).forEach((sig, k) => {
         const s = this.stages[k];
         const stale = s.seen !== undefined ? s.seen !== sig : s.saves !== saves;
         if (s.loaded) s.seen = sig;
         if ((stale || k >= from) && s.open && !s.running.size && s.loaded) reload.add(s);
       });
+      // The extraction is in another package, so it can change again before the last change was noted here.
+      const targetsStage = this.stages[1];
+      if (shared && targetsStage?.open && targetsStage.loaded && !targetsStage.running.size) {
+        const drawn = (targetsStage.part as CurationStep).shared;
+        if (drawn && (drawn.use !== shared.use || drawn.target_count !== shared.target_count)) reload.add(targetsStage);
+      }
       await Promise.all([...reload].map((s) => s.render(true)));
       if (this.followingFiles) await this.loadOpen();
     } catch (e) {

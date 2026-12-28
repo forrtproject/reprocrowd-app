@@ -97,12 +97,17 @@ const shot = async (name) => {
 };
 /** Requests about the package under test name it. */
 let packageId;
+/** The paper's extraction, whose targets all its checks use. */
+let extractionId;
 const inPackage = (method, ...args) => call("package", packageId, method, ...args);
 const openRecreation = async () => {
   await win.click('[data-work="recreation"]');
   await win.waitForSelector("#route [data-stage-id=recreation-stage-6]", { timeout: 120_000 });
   const folder = new URLSearchParams((await win.evaluate(() => location.hash)).slice(1)).get("paper");
-  packageId = (await call("listPackages")).find((p) => p.paper_path === folder && p.track === "recreation").id;
+  const members = (await call("listPackages")).filter((p) => p.paper_path === folder);
+  packageId = members.find((p) => p.track === "recreation").id;
+  extractionId = members.find((p) => !p.track).id;
+  await call("openPackage", extractionId);
 };
 const goStage = async (k) => {
   await win.click(`#route [data-stage-id=recreation-stage-${k}]`);
@@ -115,6 +120,7 @@ const call = (method, ...args) =>
     return r.ok;
   }, [method, args]);
 const P = (sub, method = "GET", body) => inPackage("pkg", method, sub, body);
+const addTarget = (target) => call("package", extractionId, "pkg", "POST", "/targets", target);
 let current = "";
 const step = (msg) => console.log(`• ${(current = msg)}`);
 const t0 = Date.now();
@@ -163,7 +169,7 @@ try {
   const sents = doc.sections.flatMap((sec) => sec.paragraphs.flatMap((pa) => pa.sentences.map((x) => x.id)));
   const targets = [{ type: "number", description: "t", expected: "2.31" }, { type: "categorical", description: "significant?", expected: "yes" },
                    { type: "table", description: "descriptives", expected: [["Group", "M"], ["A", "512.4"]] }];
-  for (const [i, t] of targets.entries()) await P("/targets", "POST", { ...t, refs: [{ extraction: local, id: sents[Math.min(i + 1, sents.length - 1)] }] });
+  for (const [i, t] of targets.entries()) await addTarget({ ...t, refs: [{ extraction: local, id: sents[Math.min(i + 1, sents.length - 1)] }] });
   await P("/actions", "POST", { kind: "analysis", summary: "everything", refs: [{ extraction: local, id: sents[1] }], produces: ["T001", "T002", "T003"] });
   await P("/script", "PUT", { template: "snakemake" });
   const folder = (await inPackage("info")).folder;

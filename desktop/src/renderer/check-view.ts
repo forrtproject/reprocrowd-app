@@ -25,6 +25,8 @@ export interface CheckViewOptions {
   onStages(): void;
   /** Its title, metadata or how it was made changed. */
   onHeader(): void;
+  /** Go to the extraction that the paper's checks share. */
+  openExtraction?(): void;
 }
 
 const RECORD = "A reproduction is a record: it is never rewritten to fit a newer format. Its files stay exactly as they are.";
@@ -65,6 +67,7 @@ export class CheckView {
         this.stages = stages;
         o.onStages();
       },
+      openExtraction: o.openExtraction,
       onProvenance: (prov) => {
         const changed = prov?.mode !== data.provenance?.mode;
         data.provenance = prov;

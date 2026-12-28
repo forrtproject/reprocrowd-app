@@ -151,7 +151,7 @@ export function newReproDialog(opts: NewReproOptions): void {
             <button type="button" id="nr-folder">Choose…</button>
           </span>
         </label>
-        <p class="hint">A new or empty folder that will hold this reproduction, its extracted snapshot, and its evidence.</p>
+        <p class="hint">A new or empty folder that will hold this reproduction, its extraction and its evidence.</p>
 
         <div class="nd-progress" hidden></div>
         <p class="nd-error warn-inline" role="alert" hidden></p>
