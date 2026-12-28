@@ -276,7 +276,7 @@ export async function settingsDialog(onSaved: (reconnect: boolean) => void, focu
     savingIsolation = setting;
     showIsolation();
     try {
-      if ((await host.runningJobs()).length && !(await confirmDialog("Restart the backend?", "<p>Running jobs will stop and be recorded as interrupted.</p>", "Stop jobs and save"))) return;
+      if ((await host.runningWork()).length && !(await confirmDialog("Restart the backend?", "<p>Running work will stop and be recorded as interrupted.</p>", "Stop it and save"))) return;
       if (!dlg.open || rawConfigEdited()) return;
       q(setting === "scope" ? "#be-dependency-install-hint" : "#be-isolation").textContent = "Saving and restarting…";
       const text = await save();

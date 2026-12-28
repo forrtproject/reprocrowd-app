@@ -1428,6 +1428,14 @@ def running_jobs(page: Paged):
     return page(sorted(out, key=lambda r: r.job.created_at))
 
 
+@api.get("/running", tags=["jobs"], response_model=list[M.RunningWork], summary="What stopping the service would interrupt, in all packages",
+         description="Full AI runs, extractions and jobs running in this service, one per package: a pass stands for the job it waits for. "
+                     "Clients ask before they stop or restart the service, which ends all of it as `interrupted`.")
+def running_work(page: Paged):
+    ids = {p.root.resolve(): p.id for p in Registry().list()}
+    return page([M.RunningWork(package=pid, kind=kind) for root, kind in lifecycle.running() if (pid := ids.get(root.resolve()))])
+
+
 @api.post("/packages/{pkg}/jobs:preview", tags=["jobs"], response_model=M.PromptPreview, summary="Show the prompt of a coding agent's job",
           description="Takes the body of `POST …/jobs` with `type: codegen` or `type: original_code_assist` and returns what would be sent. Starts no "
                       "agent and stores nothing.",

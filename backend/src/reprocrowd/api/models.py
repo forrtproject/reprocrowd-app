@@ -73,6 +73,13 @@ class RunningJob(BaseModel):
     job: Job
 
 
+class RunningWork(BaseModel):
+    """Something running now, and the package it runs in."""
+
+    package: str = Field(description="package id")
+    kind: str = Field(description="`automation` (Full AI), `extraction`, or the type of a job")
+
+
 class RecipeView(BaseModel):
     name: str
     task: str

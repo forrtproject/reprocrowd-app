@@ -470,10 +470,14 @@ def test_cancel_after_llm_exit_does_not_save_extracted_targets(client, tmp_path,
     post(client, url, action="start")
     try:
         assert responded.wait(10)
+        assert client.get("/v1/jobs").json() == []  # it extracts outside a job, so stopping the service must ask for the pass too
+        (running,) = client.get("/v1/running").json()
+        assert running["package"] in url and running["kind"] == "automation"
         assert client.post(url + "/automation:cancel").json()["cancel_requested"]
     finally:
         release.set()
     assert settle(client, url, timeout=10)["status"] == "cancelled"
+    assert client.get("/v1/running").json() == []
     assert runs(client, url, "targets") == []
 
 

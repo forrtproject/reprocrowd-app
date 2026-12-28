@@ -336,6 +336,10 @@ json.dump({"results": [{"id": "${target.id}", "value": gain}]}, open("outputs/re
   const card = win.locator(".pk").filter({ hasText: "Independent analysis" });
   await card.getByText("Running", { exact: true }).waitFor({ timeout: 10000 });
   await shot("extraction-running");
+  // An extraction isn't a job, but saving a provider restarts the backend and would end it all the same.
+  assert.deepEqual((await win.evaluate(() => window.reprocrowd.call("runningWork", []))).ok, ["extraction"]);
+  const refused = await win.evaluate(() => window.reprocrowd.call("saveProviders", [{ preset: "codex" }]));
+  assert.match(JSON.stringify(refused), /Wait for running work to finish first \(extraction\)/);
   const cancelled = await win.evaluate((folder) => window.reprocrowd.call("cancelPaperExtraction", [folder]), second);
   assert.ok(cancelled.ok.cancelled);
   await card.getByText("Incomplete", { exact: true }).waitFor({ timeout: 10000 });

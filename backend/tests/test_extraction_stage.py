@@ -105,9 +105,11 @@ def test_cancel_stops_the_running_call_and_nothing_else_runs_meanwhile(client, p
         assert started.wait(10)
         assert client.post(paper + "/extraction").json()["code"] == "automation_running"
         assert post(client, paper, expect=409, action="start")["code"] == "automation_running"
+        assert client.get("/v1/running").json() == [{"package": pkg.id, "kind": "extraction"}]
     finally:
         assert client.post(paper + "/extraction:cancel").json() == {"cancelled": True}
         t.join(20)
+    assert client.get("/v1/running").json() == []
     assert not t.is_alive() and answer[0].json()["code"] == "llm_call_cancelled"
     assert client.get(paper + "/targets/runs").json() == []
     slot = locks.hold(locks.automation_slot(pkg.root))

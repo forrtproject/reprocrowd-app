@@ -67,6 +67,12 @@ function zenodoToken(sandbox: boolean) {
   return getSecret(zenodoKey(serverOf(sandbox)));
 }
 
+/** What stopping the backend would interrupt, in words. */
+export async function runningWork(timeout?: number): Promise<string[]> {
+  const work = await get<{ package: string; kind: string }[]>("/v1/running", undefined, timeout);
+  return work.map((w) => (w.kind === "automation" ? "Full AI" : w.kind.replaceAll("_", " ")));
+}
+
 export type GhLogin = "ok" | "logged-out" | "missing";
 
 /** The GitHub CLI's login (`gh auth token`), if gh is installed and logged in. Never shown to the renderer. */
@@ -841,7 +847,8 @@ export function makeApi(wc: WebContents) {
     },
     providerCatalog: async () => runtimeProviders(backend.readUserConfig()).catalog,
     saveProviders: (change: ProviderChange) => backend.saveProviders(change, async (previous, next) => {
-      if ((await get<unknown[]>("/v1/jobs")).length) throw new Error("Wait for running jobs to finish before changing providers.");
+      const work = await runningWork();
+      if (work.length) throw new Error(`Saving restarts the backend. Wait for running work to finish first (${work.join(", ")}).`);
       await confirmCommands(win(), changedCommands(previous, next));
     }),
     saveSandboxEnforcement: async (enforce: boolean) => {
@@ -850,7 +857,7 @@ export function makeApi(wc: WebContents) {
       return backend.saveSandboxEnforcement(enforce);
     },
     saveDependencyInstallScope: (scope: Parameters<typeof backend.saveDependencyInstallScope>[0]) => backend.saveDependencyInstallScope(scope),
-    runningJobs: async () => get<any[]>("/v1/jobs"),
+    runningWork: () => runningWork(),
     /** `repo` as typed in Settings ("" = the default pilots repository, as Save would store it); omitted = the saved one. */
     checkGithubToken: async (repo?: string) => {
       const t = (await ghToken()).token;
