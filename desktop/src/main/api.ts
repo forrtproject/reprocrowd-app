@@ -333,7 +333,7 @@ export function makeApi(wc: WebContents) {
       if (below.startsWith("..")) continue;
       const prefix = below && `${below}/`;
       const inside = paths.filter((p) => p && p.startsWith(prefix));
-      const others = new Set((await notAsRecorded(s.root, inside.map((p) => p.slice(prefix.length)))).map((p) => prefix + p));
+      const others = new Set((await notAsRecorded(s.root, inside.map((p) => p.slice(prefix.length)), s.running ? Infinity : s.ended)).map((p) => prefix + p));
       paths = paths.filter((p) => !inside.includes(p) || others.has(p));
     }
     return paths;

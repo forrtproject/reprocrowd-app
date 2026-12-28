@@ -136,9 +136,9 @@ const RECORDS = /^(datapackage\.json$|\.reprocrowd\/)|(^|\/)\.[^/]+\.[^/.]+$/;
 /**
  * The paths (relative to a package's folder) that aren't exactly what the package recorded when it wrote them. While the
  * window saves something itself, the others are its own changes, which its page already shows; an edit made elsewhere in
- * the same moment has other contents.
+ * the same moment has other contents. One that puts the recorded contents back was written after `until`, when the save ended.
  */
-export async function notAsRecorded(root: string, paths: string[]): Promise<string[]> {
+export async function notAsRecorded(root: string, paths: string[], until = Infinity): Promise<string[]> {
   let recorded: Map<string, { hash?: string; bytes?: number }>;
   try {
     const manifest = JSON.parse(await fs.promises.readFile(path.join(root, "datapackage.json"), "utf8"));
@@ -151,7 +151,8 @@ export async function notAsRecorded(root: string, paths: string[]): Promise<stri
     if (!known) return RECORDS.test(rel);
     try {
       const file = path.join(root, rel);
-      return (await fs.promises.stat(file)).size === known.bytes && (await sha256(file)) === known.hash;
+      const { size, mtimeMs } = await fs.promises.stat(file);
+      return size === known.bytes && mtimeMs <= until && (await sha256(file)) === known.hash;
     } catch {
       return false; // gone, or being replaced
     }
