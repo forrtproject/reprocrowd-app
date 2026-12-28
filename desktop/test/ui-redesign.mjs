@@ -203,6 +203,42 @@ try {
   assert.ok(await win.locator("#recreation-stage-0").isVisible());
   assert.equal(await win.locator("#route li.sub").count(), 7);
 
+  const usage = win.locator(".wf:has(#recreation-stage-0) .model-usage > summary");
+  await usage.focus();
+  await win.keyboard.press("Enter");
+  await win.getByText("No model calls recorded in this package.").waitFor();
+  const recEntries = await call("listPackages");
+  const recA = recEntries.find((e) => e.paper_path === folderA && e.track === "recreation");
+  assert.ok(recA, "Paper A recreation package exists");
+  // Records of calls written while the panel is open show by themselves.
+  for (const id of ["measured", "missing"]) {
+    const dir = path.join(recA.path, "llm-calls", id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "call.json"), JSON.stringify({
+      schema_version: "1.3", id, task: "interpretation", template: "default", profile: "test", model: "example-" + id,
+      argv: [], prompt: "", output: "", output_format: "codex-json", effort: "high",
+      started_at: "2026-12-27T00:00:00Z", duration_ms: 100, exit_code: 0,
+    }));
+    if (id === "measured") fs.writeFileSync(path.join(dir, "stdout.txt"), JSON.stringify({
+      type: "turn.completed", usage: { input_tokens: 21, output_tokens: 7 },
+    }));
+  }
+  const panel = win.locator(".wf:has(#recreation-stage-0) .model-usage");
+  await panel.getByText("28 tokens (21 input, 7 output) across 1 measured call in this package. Counts unavailable for 1 other call.").waitFor();
+  await panel.getByText("Calls without token counts").click();
+  assert.deepEqual(await panel.locator("li:visible code").allTextContents(), ["missing"]);
+  assert.match(await panel.locator("li:visible").innerText(), /interpretation.*example-missing/);
+  await panel.getByText("Measured calls", { exact: true }).click();
+  assert.match(await panel.locator("li").filter({ hasText: "example-measured" }).innerText(), /28 tokens/);
+  await usage.focus();
+  await win.keyboard.press("Enter");
+  const stage = win.locator("#route [data-stage-id=recreation-stage-1]");
+  await stage.focus();
+  await win.keyboard.press("Enter");
+  await win.waitForSelector("#recreation-stage-1.is-open");
+  assert.equal(await stage.getAttribute("aria-current"), "step");
+  assert.ok(await stage.evaluate((el) => el === document.activeElement), "Keyboard focus follows a stage redraw");
+
   // 4. Create second paper and verify Home sidebar lists both papers (activity-sorted).
   await Promise.all([win.waitForEvent("load"), win.click("#back")]);
   await win.waitForSelector(".pk[data-group]", { timeout: 30_000 });
@@ -226,9 +262,6 @@ try {
   assert.deepEqual(await win.locator(".pk[data-group] b").allInnerTexts(), initialOrder, "Opening a paper never changes activity order");
 
   // 5. Pure AI void-badge warning dialog (Cancel aborts, Continue + Don't show again persists, Settings re-enables).
-  const recEntries = await call("listPackages");
-  const recA = recEntries.find((e) => e.paper_path === folderA && e.track === "recreation");
-  assert.ok(recA, "Paper A recreation package exists");
   const provPath = path.join(recA.path, ".reprocrowd", "history", "provenance.json");
   fs.mkdirSync(path.dirname(provPath), { recursive: true });
   const emptyComp = (component) => ({

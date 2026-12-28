@@ -25,6 +25,8 @@ export interface SidebarStage {
   label: string;
   /** `part`: some of it is done; nothing runs. */
   state: "done" | "running" | "part" | "need" | "bad" | "todo";
+  /** The state in words, for screen readers. */
+  stateLabel?: string;
   detail?: string;
   active?: boolean;
   /** Part of the entry above it: an open check's stage. */
@@ -350,7 +352,7 @@ export class Sidebar {
       .map(
         (s, i) => `<li${s.sub ? ` class="sub"` : ""}><button type="button" data-step="${i}" data-stage-id="${esc(s.id)}" class="${s.active ? "on" : ""}"${s.active ? ` aria-current="step"` : ""}>
           <span class="ic ${s.state}" aria-hidden="true">${s.state === "running" ? `<span class="spin"></span>` : STAGE_ICON[s.state]}</span>
-          <span class="st-body"><span class="st-label">${esc(s.label)}</span>${s.detail ? `<span class="m sm st-sub">${esc(s.detail)}</span>` : ""}</span>
+          <span class="st-body"><span class="st-label">${esc(s.label)}</span>${s.stateLabel ? `<span class="sr-only">${esc(s.stateLabel)}</span>` : ""}${s.detail ? `<span class="m sm st-sub">${esc(s.detail)}</span>` : ""}</span>
         </button></li>`,
       )
       .join("")}</ol>`;

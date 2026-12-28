@@ -721,12 +721,12 @@ button.badge.al-flag { border: 1px solid color-mix(in srgb, currentColor 35%, tr
 @media (prefers-color-scheme: dark) { .al-text .marked { background: #8a6d1a; color: #fff; } }
 
 /* ---------- waiting ---------- */
-.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: currentColor; border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; flex: none; }
+.spin, .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; flex: none; }
 .busy-line { display: inline-flex; align-items: center; gap: 6px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .waiting { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
 .dlg-waiting { max-width: 420px; }
-@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } .llm-light[data-level=checking] { animation: none; opacity: 0.6; } }
+@media (prefers-reduced-motion: reduce) { .spin, .spinner { animation: none; } .llm-light[data-level=checking] { animation: none; opacity: 0.6; } }
 
 /* Buttons that call an LLM or a coding agent: one colour and the ✦ mark everywhere, a spinner while they run. */
 :root { --llm: #3b4596; --llm-fill: #3b4596; --llm-dark: #2e3678; --llm-soft: #eceefa; }
@@ -737,7 +737,7 @@ button.llm-action.primary { background: var(--llm-fill); border-color: var(--llm
 button.llm-action.primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--llm-dark); border-color: var(--llm-dark); }
 button.llm-action::before { content: "✦" / ""; margin-right: 5px; }
 button.llm-action[aria-busy=true]::before { content: "" / ""; display: inline-block; width: 11px; height: 11px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
-@media (prefers-reduced-motion: reduce) { button.llm-action[aria-busy=true]::before { animation-duration: 2.4s; } }
+@media (prefers-reduced-motion: reduce) { button.llm-action[aria-busy=true]::before { animation: none; } }
 
 /* The route: each step's state as an icon (and in its accessible name), the colour only repeating it. */
 .route-state { display: inline-block; width: .77em; text-align: center; margin-right: 2px; font-weight: 700; } /* the widest icon (✓, ✕), so a label doesn't shift when its state changes */
@@ -1051,7 +1051,7 @@ body.view-shell #app.rc-shell,
 .ic.done { background: var(--ok); border-color: var(--ok); color: var(--panel); }
 .ic.need { background: var(--caution-soft); border-color: var(--caution); color: var(--caution); }
 .ic.part { border-color: var(--ok); background: linear-gradient(90deg, var(--ok) 50%, transparent 50%); }
-.ic.run, .ic.running { border-color: transparent; background: transparent; }
+.ic.running { border-color: transparent; background: transparent; }
 .ic.bad { border-color: var(--warn); color: var(--warn); }
 
 /* Persistent bottom-left account bar */
@@ -1142,7 +1142,7 @@ body.view-shell #app.rc-shell,
 .tag.need { background: var(--caution-soft); color: var(--caution); }
 .tag.run { background: var(--run-soft); color: var(--run-ink); }
 .tag.bad { background: var(--warn-soft); color: var(--warn); }
-.spin { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--run-ink); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
+.spin { width: 11px; height: 11px; color: var(--run-ink); vertical-align: -1px; }
 .sep {
   display: flex;
   align-items: center;
@@ -1445,6 +1445,19 @@ body.nav #side-backdrop { background: rgba(20, 12, 20, .35); pointer-events: aut
 .nb-stage-body .deposit, .nb-stage-body .same-results { border: 0; border-top: 1px solid var(--line-quiet); border-radius: 0; padding: 8px 0; }
 .nb-stage-body .track-choices { border: 0; padding: 0; }
 .nb-stage-body .al-card { box-shadow: none; }
+/* Keep counts beside the work they describe, including on a collapsed stage. */
+.usage-calls { overflow-wrap: anywhere; }
+.model-usage { padding: 10px 0; border-top: 1px solid var(--line-quiet); }
+.model-usage summary { width: fit-content; color: var(--accent); cursor: pointer; }
+.model-usage summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.model-usage > p { margin: 6px 0; }
+.model-usage > p, .stage-progress { font-variant-numeric: tabular-nums; }
+.stage-progress { padding: 0 0 10px; color: var(--run-ink); overflow-wrap: anywhere; }
+.stage-progress progress { display: block; appearance: none; width: 100%; height: 6px; margin-top: 4px; }
+.stage-progress progress::-webkit-progress-bar { background: var(--surface-3); border-radius: 3px; }
+.stage-progress progress::-webkit-progress-value { background: var(--run-ink); border-radius: 3px; }
+.nb-stage .card-head > button.llm-action { margin-inline-start: auto; }
+.nb-stage :is(.actions, .auto-actions, .form-row):has(> button.llm-action) { justify-content: flex-end; }
 
 /* A form or a question that opened in the page, below its control. */
 dialog.inline-panel, dialog.inline-panel[open] { position: static; display: block; margin: 8px 0; width: auto; max-width: 860px; max-height: none; overflow: visible; padding: 4px 0 6px 16px; border: 0; border-left: 3px solid var(--accent-line); border-radius: 0; box-shadow: none; background: none; color: inherit; scroll-margin: calc(var(--pin) + 12px) 0 16px; }

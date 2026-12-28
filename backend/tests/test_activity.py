@@ -2,7 +2,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 
-from reprocrowd import jobs
+from reprocrowd import history, jobs
 from reprocrowd.package import Registry
 from reprocrowd.schemas.jobs import Job
 from reprocrowd.schemas.manifest import OtherMeta, ZenodoDeposit
@@ -76,8 +76,10 @@ def test_unreadable_records_leave_the_fact_unknown(client, pkg):
 
 def test_last_activity_automation_and_provenance_are_read_only(client, pkg):
     p = Registry().get(pkg)
-    base = p.load().reprocrowd.created_at
+    # The package_created event follows the initial file writes, which can cross a second boundary.
+    base = history.read_events(p).events[-1].at
     a0 = listed(client, pkg)
+    assert datetime.fromisoformat(a0["created_at"].replace("Z", "+00:00")) == p.load().reprocrowd.created_at
     assert datetime.fromisoformat(a0["last_activity_at"].replace("Z", "+00:00")) == base
     assert a0["last_job"] is None and a0["extraction_status"] is None
     assert a0["automation_status"] is None and a0["provenance_mode"] is None

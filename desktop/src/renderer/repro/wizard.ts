@@ -23,7 +23,8 @@ import { LookupMappingsStep } from "./mappings";
 import { ReportStep } from "./report";
 import { RunStep } from "./run";
 import { OriginalCodeStep, ScriptStep } from "./script";
-import { STATE_ICON, STATE_LABEL, StepState, stepStates } from "./step-states";
+import { bindUsage } from "./usage";
+import { automationStep, STATE_ICON, STATE_LABEL, StepState, stepStates } from "./step-states";
 
 /** Which stages are unfolded: everything up to the last one with something in it, and the next one to do. The authors'
  * code track doesn't use the analysis plan, so that stays folded there. What the person folded or unfolded wins. */
@@ -128,10 +129,18 @@ export interface Step {
   pollMs?(): number;
 }
 
+export function taskProgress(label: string, completed?: number, total?: number): string {
+  const name = esc(label);
+  if (!total || completed === undefined) return `<div>${name}…</div>`;
+  return `<div>${name}… ${completed} of ${total} complete
+    <progress aria-label="${name}" value="${completed}" max="${total}"></progress></div>`;
+}
+
 /** One stage of the page (or the Full AI panel, index -1): what a Step uses to draw itself, run something, and reach the
  * rest of the workflow. */
 export class StageHost {
-  readonly running = new Set<string>();
+  /** What runs in it, by key: shown below its heading. */
+  readonly running = new Map<string, { label: string; completed?: number; total?: number }>();
   /** The step, set right after it is made with this host. */
   part!: Step;
   /** What the stage showed is loaded and drawn. */
@@ -224,6 +233,7 @@ export class StageHost {
 
   /** Redraw the stage from what it already loaded. */
   draw(quiet = false) {
+    this.wizard.showProgress();
     if (!this.loaded) return;
     const active = document.activeElement as HTMLElement | null;
     const focus = active && active !== this.body && this.body.contains(active) && !active.closest("dialog") ? selectorOf(active, this.body) : "";
@@ -260,15 +270,23 @@ export class StageHost {
     this.timer = window.setInterval(() => void this.part.poll!().catch(() => {}), ms);
   }
 
+  startTask(key: string, label: string) {
+    this.running.set(key, { label });
+    this.setStatus(this.index < 0 ? `${label}…` : ""); // a stage shows it below its heading
+    this.draw();
+  }
+
   /** Run fn with `key` marked as running (buttons disable), errors shown where the person is, then reload this stage
    * and the ones that build on it. */
-  async busy<T>(key: string, label: string, fn: () => Promise<T>): Promise<T | undefined> {
-    this.running.add(key);
-    this.setStatus(`${label}…`);
-    this.draw();
+  async busy<T>(key: string, label: string, fn: (progress: (completed: number, total: number) => void) => Promise<T>): Promise<T | undefined> {
+    this.startTask(key, label);
     let failed: unknown;
     try {
-      const r = await fn();
+      const r = await fn((completed, total) => {
+        if (!this.running.has(key)) return;
+        this.running.set(key, { label, completed, total });
+        this.wizard.showProgress();
+      });
       this.setStatus(`${label}: done`);
       return r;
     } catch (e) {
@@ -278,9 +296,11 @@ export class StageHost {
       return undefined;
     } finally {
       this.running.delete(key);
+      this.wizard.showProgress();
       await this.render();
       if (failed !== undefined) showError(label, failed);
       this.wizard.refreshAfter(this.index);
+      this.wizard.usage?.follow(); // it may have called a model
     }
   }
 }
@@ -311,6 +331,7 @@ export class Wizard {
   assessmentOnly = false;
   provenance: PackageProvenance | null = null;
   auto!: AutomationPanel;
+  usage?: ReturnType<typeof bindUsage>;
   private stages: StageHost[] = [];
   private autoHost!: StageHost;
   private readonly stagesRoot: HTMLElement;
@@ -406,8 +427,10 @@ export class Wizard {
     this.stagesRoot.innerHTML = make.map((_, k) => `<section class="nb-stage" id="${this.stageId(k)}" data-stage="${k}" aria-labelledby="${this.stageId(k)}-title">
         <${h} class="nb-head"><button type="button" class="nb-toggle" data-toggle="${k}" aria-controls="${this.stageId(k)}-body" aria-expanded="false">
           <span class="nb-title" id="${this.stageId(k)}-title"></span><span class="nb-summary" data-stage-summary="${k}"></span><span class="nb-state" data-stage-state="${k}"></span></button></${h}>
+        <div class="stage-progress sm" role="status" hidden></div>
         <div class="nb-stage-body" id="${this.stageId(k)}-body" hidden></div>
-      </section>`).join("");
+      </section>`).join("") + `<details class="model-usage sm"><summary>Model usage</summary><p role="status"></p><div class="usage-calls"></div></details>`;
+    this.usage = bindUsage(this.stagesRoot.querySelector<HTMLDetailsElement>(".model-usage")!, this.app.pkg);
     make.forEach((fn, k) => {
       const host = new StageHost(this, k, this.section(k).querySelector<HTMLElement>(".nb-stage-body")!);
       this.stages.push(host);
@@ -505,6 +528,7 @@ export class Wizard {
   filesChanged(paths: string[] | null) {
     const from = paths === null ? 0 : Math.min(...paths.map(firstAffected));
     this.pendingFrom = Math.min(this.pendingFrom, this.assessmentOnly && from !== Infinity ? 0 : from);
+    if (!paths || paths.some((p) => !p || /^(llm-calls|jobs)(\/|$)/.test(p))) this.usage?.follow();
     if (this.followingFiles) return this.refreshStates();
   }
 
@@ -535,19 +559,31 @@ export class Wizard {
     const open = openStages(this.paddedStates(), { originalCode: this.trackPlanUnused, chosen: this.chosen });
     this.stages.forEach((s, k) => {
       const sec = this.section(k);
-      const st = this.states[k];
       const changed = s.open !== open[k];
       s.open = open[k];
       s.body.hidden = !open[k];
       sec.classList.toggle("is-open", open[k]);
       sec.querySelector("[data-toggle]")!.setAttribute("aria-expanded", String(open[k]));
-      sec.querySelector("[data-stage-state]")!.innerHTML = this.statusTagHtml(st);
-      sec.querySelector("[data-stage-summary]")!.textContent = stageReceiptText(k, st, this.facts);
       if (!changed) return;
       if (open[k] && s.loaded) reload(s); // it may have changed while folded
       s.repoll();
     });
-    this.drawNav();
+    this.showProgress();
+  }
+
+  /** What runs in a stage, or how far it got: below its heading (also while it is folded), in its tag and in the outline. */
+  showProgress() {
+    const states = this.stages.map((s, k) => (s.running.size ? "running" : this.states[k]));
+    const show = (el: Element, html: string) => { if (el.innerHTML !== html) el.innerHTML = html; }; // a screen reader reads each change
+    this.stages.forEach((s, k) => {
+      const sec = this.section(k);
+      const progress = sec.querySelector<HTMLElement>(".stage-progress")!;
+      progress.hidden = !s.running.size;
+      show(progress, [...s.running.values()].map(({ label, completed, total }) => taskProgress(label, completed, total)).join(""));
+      show(sec.querySelector("[data-stage-state]")!, this.statusTagHtml(states[k]));
+      sec.querySelector("[data-stage-summary]")!.textContent = states[k] === "running" ? "" : stageReceiptText(k, states[k], this.facts);
+    });
+    this.drawNav(states);
   }
 
   private statusTagHtml(st: StepState | undefined): string {
@@ -636,6 +672,11 @@ export class Wizard {
         : this.assessmentOnly
           ? [resources.some((r) => r.path === "report.html") ? "done" : "todo"]
           : stepStates({ originalCode: this.originalCode, resources, jobs, targets, actions });
+      if (!this.assessmentOnly && !this.extractionOnly) {
+        const step = auto?.status === "running" ? automationStep(auto.stage, this.originalCode) : undefined;
+        if (step !== undefined) this.states[step] = "running";
+        if (lastOf("install_deps") === "running") this.states[this.originalCode ? 3 : 5] = "running";
+      }
       if (!!inputsBefore !== !!this.facts.inputCount) this.autoHost?.draw(true); // it asks for the inputs
       const reload = new Set<StageHost>();
       this.syncStages((s) => reload.add(s));
@@ -664,12 +705,13 @@ export class Wizard {
     }
   }
 
-  private drawNav() {
+  private drawNav(states: (StepState | undefined)[]) {
     const stages = this.stages.map(({ part }, k) => ({
       id: this.stageId(k),
       label: this.assessmentOnly ? part.title : `${k + 1}. ${part.title}`,
-      state: toSidebarStageState(this.states[k]),
-      detail: stageReceiptText(k, this.states[k], this.facts),
+      state: toSidebarStageState(states[k]),
+      stateLabel: states[k] && STATE_LABEL[states[k]],
+      detail: states[k] === "running" ? undefined : stageReceiptText(k, states[k], this.facts),
     }));
     const navKey = JSON.stringify(stages);
     if (navKey === this.lastNavKey) return;
