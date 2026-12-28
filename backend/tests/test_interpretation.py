@@ -276,7 +276,8 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
         assert f"## For {audience} " in text and "Computational verdict status:" in text
         assert "source=descriptive" not in text and "source=linked_check" not in text
         assert "A matching value or sign cannot establish which calculation produced it" in text
-        assert "Never infer that nobody performed the check" in text
+        assert "The match alone cannot show whether the code used" in text
+        assert "Leave out any account of who inspected the code" in text
 
     r = confined.put(url + "/interpretation", json={})
     assert r.status_code == 201, r.text

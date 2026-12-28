@@ -838,6 +838,8 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
         evidence = [{"source": "linked_check", "locator": key, "quote": quote},
                     {"source": "descriptive", "locator": "coverage", "quote": "scripts inspected="}]
         payload = {"overall_assessment": "conclusions_supported_with_caveats", "executive_summary": "The checks cover different results.",
+                   "scope_and_limitations": [{"topic": "Longer follow-up", "summary": "Only the earlier result was checked.",
+                                              "impact": "undetermined", "target_ids": [], "evidence": evidence[:1]}],
                    "false_assurance_flags": [{"title": "Different contrasts", "target_ids": ["T001", key],
                                                "issue_type": "contrast_or_label", "impact": "qualifying",
                                                "explanation": "The two numbers refer to different outcomes.", "evidence": evidence}]}
@@ -858,6 +860,8 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
             assert client.get(p + "/interpretation/prompt").json()["prompt"] == text
             it = out.json()["interpretation"]
             assert f"{remote.id}/comparison.json" in it["provenance"]["sources_consulted"]
+            note = it["scope_and_limitations"][0]
+            assert not note["target_ids"] and note["evidence"][0]["verbatim"]
             flag = it["false_assurance_flags"][0]
             assert flag["deterministic_statuses"][key] == ("match" if remote is b else "verified (comparison: match)")
             assert all(ev["verbatim"] for ev in flag["evidence"])

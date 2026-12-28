@@ -1055,6 +1055,9 @@ def generate(pkg: Package, *, audience: InterpretationAudience | None = None, in
     for name in ("claim_assessments", "false_assurance_flags", "paper_error_candidates", "scope_and_limitations"):
         for i, item in enumerate(getattr(parsed, name)):
             ref_errors += _evidence_errors(f"{name}[{i}].evidence", item.evidence, parts, valid_targets)
+            if name == "scope_and_limitations" and not item.target_ids:
+                # A note about an untested claim can cite a row to explain what was tested instead.
+                continue
             for e in item.evidence:
                 if e.source == "linked_check" and e.locator in checks.statuses and e.locator not in item.target_ids:
                     ref_errors.append(f"{name}[{i}].target_ids: include the linked target {e.locator!r} with its prefix")
