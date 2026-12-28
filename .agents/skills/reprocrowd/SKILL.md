@@ -5,7 +5,7 @@ description: Run ReproCrowd's automated reproduction workflow on an existing pac
 
 # ReproCrowd automated workflow
 
-`rc automation` drives the same backend coordinator as the desktop app's **Automated workflow** card (step 1, Inputs). The service runs each pass; `rc` only starts, follows and resumes it. Setup: `backend/README.md`. Contract: `docs/contracts.md#automated-workflow`.
+`rc automation` drives the same backend coordinator as **Full AI** in the desktop app (the choice at the top of a check). The service runs each pass; `rc` only starts, follows and resumes it. Setup: `backend/README.md`. Contract: `docs/contracts.md#automated-workflow`.
 
 ## Boundaries
 

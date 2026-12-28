@@ -1,16 +1,21 @@
-// Continuous single-canvas workflow notebook rendered inside the unified shell (#scroll > #thread):
-// - Every stage renders vertically with a .sep editorial divider and status indicator.
-// - To prevent duplicate DOM IDs (#rp-log, #rp-events, #rp-profile, keyboard listeners), ONLY the active stage
-//   mounts its full interactive body (#rp-body); other stages display compact 1-line receipts with an Open action.
-// - The paper-scoped sidebar (#route) mirrors stage states and jumps straight to any stage smoothly.
-// - Loads package provenance and exposes confirmPureAiEdit() so step modules can guard Pure AI-voiding actions.
-import { isBackendDown, pkg, type Info } from "../api";
+// The workflow of one check, as part of a page (check-view.ts): the Full AI / Step by step choice, then every stage under
+// its heading, in order.
+// - A stage with something in it is drawn in full, and so is the next one to do. Stages that haven't been reached, and
+//   those the person folded, show their heading with a one-line summary.
+// - Each stage has its own StageHost: it loads, draws and polls that stage only. Ids repeat between stages, so a stage
+//   looks things up below its own body, never in the document.
+// - The sidebar outline mirrors the stage states and follows the scroll position.
+// - Forms and questions open in the page (panel.ts); only the Full AI warning is a pop-up (confirmPureAiEdit).
+import { isBackendDown, type Info, type Pkg } from "../api";
 import { reportProblem } from "../errors";
+import { INLINE, keepPanels, pressed, selectorOf } from "../panel";
 import { confirmVoidPureAi } from "../pure-ai-guard";
-import type { Sidebar, SidebarStage } from "../sidebar";
+import { keepPlace, type Outline, type OutlineItem } from "../outline";
+import type { SidebarStage } from "../sidebar";
 import type { UiState } from "../state";
 import type { AutomationState, Document, Job, PackageProvenance, PackageSummary } from "../types";
 import { esc, isBackendFailure, showError } from "../util";
+import { AutomationPanel } from "./automation";
 import { CodegenStep } from "./codegen";
 import { CurationStep } from "./curation";
 import { InputsStep } from "./inputs";
@@ -21,10 +26,17 @@ import { OriginalCodeStep, ScriptStep } from "./script";
 import { bindUsage } from "./usage";
 import { automationStep, STATE_ICON, STATE_LABEL, StepState, stepStates } from "./step-states";
 
-/** Whether a package window shows the focused 2-step Extraction stage view. */
-export function isExtractionView(track: PackageSummary["track"], hashParams: URLSearchParams): boolean {
-  return hashParams.get("stage") === "extraction" || (!!hashParams.get("paper") && track === null);
+/** Which stages are unfolded: everything up to the last one with something in it, and the next one to do. The authors'
+ * code track doesn't use the analysis plan, so that stays folded there. What the person folded or unfolded wins. */
+export function openStages(states: (StepState | undefined)[], opts: { originalCode?: boolean; chosen?: Map<number, boolean> } = {}): boolean[] {
+  const reached = states.reduce((last, st, k) => (st && st !== "todo" ? k : last), 0);
+  const next = states.indexOf("todo");
+  const until = Math.max(reached, next);
+  return states.map((_, k) => opts.chosen?.get(k) ?? (k <= until && !(opts.originalCode && k === 2)));
 }
+
+/** What a view of a package shows: the whole workflow, only the descriptive assessment, or only the paper's extraction. */
+export type ViewKind = "workflow" | "assessment" | "extraction";
 
 export interface StageReceiptFacts {
   originalCode: boolean;
@@ -61,7 +73,7 @@ export function stageReceiptText(index: number, st: StepState | undefined, f: St
     case 1:
       return f.targets !== undefined && f.targets > 0 ? `${f.targets} target${f.targets === 1 ? "" : "s"}` : "No targets yet";
     case 2:
-      if (f.originalCode) return "Optional context (Track A uses entrypoints)";
+      if (f.originalCode) return "Optional for this check";
       return f.actions !== undefined && f.actions > 0 ? `${f.actions} analysis step${f.actions === 1 ? "" : "s"}` : "No analysis plan yet";
     case 3:
       if (f.originalCode) return f.assistStatus ? `Setup assistant: ${f.assistStatus}` : "Entrypoints & environment";
@@ -79,6 +91,7 @@ export function stageReceiptText(index: number, st: StepState | undefined, f: St
 }
 
 export interface AppContext {
+  readonly pkg: Pkg;
   readonly state: UiState;
   save(): void;
   info(): Info;
@@ -90,10 +103,17 @@ export interface AppContext {
   jats(): string;
   loadDoc(name: string): Promise<Document>;
   status(msg: string, kind?: "info" | "error"): void;
-  /** Optional shell hooks when rendered in the unified single-canvas notebook. */
-  sidebar?: Sidebar;
-  stagesContainer?: HTMLElement;
-  scrollContainer?: HTMLElement;
+  /** Where the Full AI / Step by step choice goes. */
+  autoContainer: HTMLElement;
+  stagesContainer: HTMLElement;
+  scrollContainer: HTMLElement;
+  outline: Outline;
+  /** Before the stages' ids, so that they are unique on a page with several checks. */
+  prefix: string;
+  /** Part of a paper's page, with the paper's own inputs above it. */
+  inPaper: boolean;
+  /** The stages for the page's outline, whenever they change. */
+  onStages(stages: OutlineItem[]): void;
   onProvenance?(prov: PackageProvenance | null): void;
 }
 
@@ -103,7 +123,7 @@ export interface Step {
   load(): Promise<void>;
   /** Render into the body (synchronous; uses what load fetched). */
   draw(body: HTMLElement): void;
-  /** Called every pollMs while the step is shown, if defined. */
+  /** Called every pollMs while the step is unfolded, if defined. */
   poll?(): Promise<void>;
   /** Polling interval in ms (defaults to 3000); returning <= 0 disables polling. */
   pollMs?(): number;
@@ -116,63 +136,271 @@ export function taskProgress(label: string, completed?: number, total?: number):
     <progress aria-label="${name}" value="${completed}" max="${total}"></progress></div>`;
 }
 
+/** One stage of the page (or the Full AI panel, index -1): what a Step uses to draw itself, run something, and reach the
+ * rest of the workflow. */
+export class StageHost {
+  /** What runs in it, by key: shown below its heading. */
+  readonly running = new Map<string, { label: string; completed?: number; total?: number }>();
+  /** The step, set right after it is made with this host. */
+  part!: Step;
+  /** What the stage showed is loaded and drawn. */
+  loaded = false;
+  open = false;
+  /** Its first load is under way or waits for the stages above it. */
+  loading = false;
+  /** What the package held when the stage last loaded (see Wizard.refreshStates). */
+  seen?: string;
+  /** How often this window had saved something in the package when the stage began to load. */
+  saves = 0;
+  private seq = 0;
+  private timer?: number;
+  /** Fields the person changed since the last draw: a refresh that wasn't asked for keeps them. */
+  private touched = new Set<HTMLElement>();
+  private folds = new Map<string, boolean>();
+
+  constructor(private readonly wizard: Wizard, readonly index: number, readonly body: HTMLElement) {
+    body.setAttribute(INLINE, "");
+    body.addEventListener("input", (e) => {
+      const el = e.target as HTMLElement;
+      if (el.matches("textarea, select, input")) this.touched.add(el);
+    });
+  }
+
+  private foldKey(d: HTMLDetailsElement) {
+    return `${selectorOf(d, this.body)}|${d.querySelector("summary")?.textContent?.replace(/\d+/g, "").trim() ?? ""}`;
+  }
+
+  get app() { return this.wizard.app; }
+  /** Requests to the package this stage works on. */
+  get pkg() { return this.wizard.app.pkg; }
+  get extractionOnly() { return this.wizard.extractionOnly; }
+  get assessmentOnly() { return this.wizard.assessmentOnly; }
+  get originalCode() { return this.wizard.originalCode; }
+  get titles() { return this.wizard.titles; }
+  /** Full AI is running or being started: what it works on can't be changed by hand. */
+  get automating() { return this.wizard.auto.active; }
+  get inputsBusy() { return this.wizard.inputsBusy; }
+  /** How many input files the package has, once known. */
+  get inputCount() { return this.wizard.inputCount; }
+  /** Something was already made in this package. */
+  get begun() { return this.wizard.begun; }
+  go(step: number) { return this.wizard.go(step); }
+  setStatus(msg: string, kind: "info" | "error" = "info") { this.wizard.setStatus(msg, kind); }
+  confirmPureAiEdit(actionLabel: string) { return this.wizard.confirmPureAiEdit(actionLabel); }
+  setProvenance(p: PackageProvenance) { this.wizard.setProvenance(p); }
+  refreshStates() { return this.wizard.refreshStates(); }
+  /** The stage saved something and shows it already: the next look at the package needn't draw it again. */
+  async upToDate() {
+    this.saves = await this.pkg.saves();
+    this.seen = undefined;
+  }
+  /** Something the stages below build on changed here without being saved. */
+  changed() { this.wizard.refreshAfter(this.index); }
+  /** Full AI started, stopped or moved on: the inputs lock or unlock with it. */
+  automationChanged() { this.wizard.automationChanged(); }
+
+  showLoading() {
+    this.body.innerHTML = `<p class="muted"><span class="spinner" aria-hidden="true"></span> Loading ${esc(this.part.title)}…</p>`;
+  }
+
+  /** Load and draw the stage. `quiet`: it wasn't asked for, so what the person is entering in it stays. */
+  async render(quiet = false) {
+    const seq = ++this.seq;
+    if (!this.loaded) this.showLoading();
+    let saves = 0;
+    try {
+      saves = await this.pkg.saves();
+      await this.part.load();
+    } catch (e) {
+      if (seq !== this.seq) return;
+      if (this.loaded && isBackendDown(e)) return; // the banner says so; what is shown stays
+      this.loaded = false;
+      this.body.innerHTML = isBackendDown(e)
+        ? `<p class="muted">Waiting for the ReproCrowd backend (see the message at the top). This loads again when it's back.</p><button id="rp-retry">Retry</button>`
+        : `<p class="warn">Couldn't load ${esc(this.part.title)}. The banner at the top has the details.</p><button id="rp-retry">Retry</button>`;
+      if (!isBackendDown(e)) reportProblem(`Loading ${this.part.title}`, e);
+      this.body.querySelector("#rp-retry")?.addEventListener("click", () => void this.render());
+      return;
+    }
+    if (seq !== this.seq) return;
+    this.loaded = true;
+    this.seen = undefined;
+    this.saves = saves;
+    this.draw(quiet);
+    if (!quiet) void this.wizard.refreshStates();
+    else if (this.index >= 0) this.wizard.settle();
+  }
+
+  /** Redraw the stage from what it already loaded. */
+  draw(quiet = false) {
+    this.wizard.showProgress();
+    if (!this.loaded) return;
+    const active = document.activeElement as HTMLElement | null;
+    const focus = active && active !== this.body && this.body.contains(active) && !active.closest("dialog") ? selectorOf(active, this.body) : "";
+    const typed = quiet
+      ? [...this.touched].filter((el) => this.body.contains(el)).map((el) => [selectorOf(el, this.body), el] as [string, HTMLInputElement])
+      : [];
+    keepPlace(this.app.scrollContainer, this.body, () => keepPanels(this.body, () => {
+      // A file notification can redraw the stage before the browser delivers the toggle event.
+      for (const d of this.body.querySelectorAll("details")) this.folds.set(this.foldKey(d), d.open);
+      this.part.draw(this.body);
+      for (const d of this.body.querySelectorAll("details")) {
+        const open = this.folds.get(this.foldKey(d));
+        if (open !== undefined && open !== d.open) d.open = open;
+      }
+    }));
+    this.touched.clear();
+    for (const [selector, old] of typed) {
+      const el = this.body.querySelector<HTMLInputElement>(selector);
+      if (!el || el.type === "file") continue;
+      if (el.type === "checkbox" || el.type === "radio") el.checked = old.checked;
+      else el.value = old.value;
+      this.touched.add(el);
+    }
+    if (focus && document.activeElement !== active) this.body.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
+    this.repoll();
+  }
+
+  /** Set the polling again, e.g. after a job started: its pace is the step's. */
+  repoll() {
+    clearInterval(this.timer);
+    this.timer = undefined;
+    const ms = this.part.poll ? this.part.pollMs?.() ?? 3000 : 0;
+    if (!this.open || !this.loaded || this.wizard.paused || ms <= 0) return;
+    this.timer = window.setInterval(() => void this.part.poll!().catch(() => {}), ms);
+  }
+
+  startTask(key: string, label: string) {
+    this.running.set(key, { label });
+    this.setStatus(this.index < 0 ? `${label}…` : ""); // a stage shows it below its heading
+    this.draw();
+  }
+
+  /** Run fn with `key` marked as running (buttons disable), errors shown where the person is, then reload this stage
+   * and the ones that build on it. */
+  async busy<T>(key: string, label: string, fn: (progress: (completed: number, total: number) => void) => Promise<T>): Promise<T | undefined> {
+    const at = pressed();
+    this.startTask(key, label);
+    let failed: unknown;
+    try {
+      const r = await fn((completed, total) => {
+        if (!this.running.has(key)) return;
+        this.running.set(key, { label, completed, total });
+        this.wizard.showProgress();
+      });
+      this.setStatus(`${label}: done`);
+      return r;
+    } catch (e) {
+      failed = e;
+      const where = isBackendFailure(e) ? " (details in the banner above)" : "";
+      this.setStatus(isBackendDown(e) ? `${label} failed: the ReproCrowd backend isn't available` : `${label} failed${where}`, "error");
+      return undefined;
+    } finally {
+      this.running.delete(key);
+      this.wizard.showProgress();
+      await this.render();
+      if (failed !== undefined) showError(label, failed, at);
+      this.wizard.refreshAfter(this.index);
+      this.wizard.usage?.follow(); // it may have called a model
+    }
+  }
+}
+
+interface ManifestResource { path: string; hash?: string; reprocrowd?: { kind?: string } }
+
+/** First stage that reads this file. Later stages build on it. Job progress and history have their own
+ * readers, so just check signatures for those. Unknown paths (including an overflow) invalidate the page. */
+function firstAffected(path: string): number {
+  const [name, child] = path.split("/", 2);
+  if (name === "jobs") {
+    if (child === "passages") return 1;
+    if (child === "figures") return 5;
+    return Infinity;
+  }
+  if (name === "llm-calls" || name === "datapackage.json" || (name === ".reprocrowd" && child === "history")) return Infinity;
+  if (["targets.json", "same_results.json", "main_claims.json"].includes(name)) return 1;
+  if (["actions.json", "step_settings.json"].includes(name)) return 2;
+  if (["Snakefile", "_targets.R", "code", "ports", "original_code.json", "repairs.json", "analysis_plan.json", "results_schema.json"].includes(name)) return 3;
+  if (name === "attempts.json") return 4;
+  if (["outputs", "comparison.json", "verdict.json"].includes(name)) return 5;
+  if (["archive", "report.html", "interpretation.json", "descriptive.json"].includes(name)) return 6;
+  return 0;
+}
+
 export class Wizard {
-  readonly steps: Step[];
-  readonly running = new Map<string, { step: number; label: string; completed?: number; total?: number }>();
   extractionOnly = false;
   assessmentOnly = false;
   provenance: PackageProvenance | null = null;
-  private stagesRoot: HTMLElement;
-  private body: HTMLElement;
-  private pollTimer?: number;
-  private seq = 0;
-  private drawnStep = -1;
+  auto!: AutomationPanel;
+  usage?: ReturnType<typeof bindUsage>;
+  private stages: StageHost[] = [];
+  private autoHost!: StageHost;
+  private readonly stagesRoot: HTMLElement;
+  private readonly autoRoot: HTMLElement;
   private started = false;
-  /** The route's step states and receipt facts, refreshed on every load and while anything runs. */
+  /** The stages' states and summary facts, refreshed on every load and while anything runs. */
   private states: (StepState | undefined)[] = [];
-  private receiptFacts: StageReceiptFacts = {
-    originalCode: false,
-    extractionOnly: false,
-    inputCount: 0,
-    hasReport: false,
-    hasScript: false,
-  };
-  private statesSeq = 0;
+  private facts: StageReceiptFacts = { originalCode: false, extractionOnly: false, inputCount: 0, hasReport: false, hasScript: false };
+  /** Stages the person folded or unfolded themselves. */
+  private readonly chosen = new Map<number, boolean>();
+  private followingFiles = false;
+  private pendingFrom = Infinity;
+  private refreshing?: Promise<void>;
+  private again = false;
   private statesTimer?: number;
+  private settleTimer?: number;
   private lastNavKey = "";
+  /** The stage somebody asked for or is at. */
+  private at = 0;
+  /** Its check is closed: nothing is read until it opens again. */
+  paused = false;
 
   constructor(readonly app: AppContext) {
-    this.stagesRoot = app.stagesContainer ?? document.querySelector<HTMLElement>("#nb-stages") ?? document.querySelector<HTMLElement>("#rp-body")!;
-    this.body = document.createElement("div");
-    this.body.id = "rp-body";
-    this.body.className = "nb-stage-body";
-    this.steps = [
-      new InputsStep(this),
-      new CurationStep(this, "targets"),
-      new CurationStep(this, "actions"),
-      new ScriptStep(this),
-      new CodegenStep(this),
-      new RunStep(this),
-      new ReportStep(this),
-    ];
+    this.stagesRoot = app.stagesContainer;
+    this.autoRoot = app.autoContainer;
+    this.stagesRoot.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-toggle]");
+      if (b) this.fold(Number(b.dataset.toggle), !this.stages[Number(b.dataset.toggle)].open);
+    });
   }
 
-  get step() {
-    return Math.max(0, Math.min(this.app.state.step, this.steps.length - 1));
+  private stageId(k: number) {
+    return `${this.app.prefix}stage-${k}`;
+  }
+
+  private section(k: number) {
+    return this.stagesRoot.querySelector<HTMLElement>(`[data-stage="${k}"]`)!;
   }
 
   get originalCode() {
     return this.app.summary().track === "original_code";
   }
 
+  get titles() {
+    return this.stages.map((s) => s.part.title);
+  }
+
+  get inputsBusy() {
+    return ["upload", "fetch", "delete"].some((k) => !!this.stages[0]?.running.has(k));
+  }
+
+  get begun() {
+    const f = this.facts;
+    return !!f.targets || !!f.actions || f.hasScript || f.hasReport || !!f.runStatus || !!f.codegenStatus || !!f.assistStatus;
+  }
+
+  setProvenance(prov: PackageProvenance | null) {
+    this.provenance = prov;
+    this.app.onProvenance?.(prov);
+  }
+
   /**
-   * Confirmation gate for any interactive edit, manual run, or manual revision that voids Pure AI provenance.
+   * Confirmation gate for any interactive edit, manual run, or manual revision that voids Full AI provenance.
    * Always fetches fresh provenance so a recent baseline restore or external change never bypasses the warning.
    */
   async confirmPureAiEdit(actionLabel: string): Promise<boolean> {
     try {
-      this.provenance = await pkg.get<PackageProvenance>("/provenance");
-      this.app.onProvenance?.(this.provenance);
+      this.setProvenance(await this.app.pkg.get<PackageProvenance>("/provenance"));
     } catch (e) {
       showError("Checking workflow provenance", e);
       return false;
@@ -184,150 +412,178 @@ export class Wizard {
     });
   }
 
-  /** Show the saved step inside the continuous vertical notebook. */
-  async start(assessment = false, extractionOnly = false) {
-    this.assessmentOnly = assessment;
-    this.extractionOnly = extractionOnly;
-    if (assessment) {
-      this.steps.splice(0, this.steps.length, new ReportStep(this, true));
-    } else if (extractionOnly) {
-      const inputs = new InputsStep(this);
-      inputs.title = "Paper & Text";
-      const targets = new CurationStep(this, "targets");
-      targets.title = "Extraction";
-      this.steps.splice(0, this.steps.length, inputs, targets);
-    } else if (this.originalCode) {
-      const setup = new OriginalCodeStep(this);
-      this.steps[3] = setup;
-      this.steps[4] = new LookupMappingsStep(this, setup);
-    }
-    this.receiptFacts = {
-      ...this.receiptFacts,
-      originalCode: this.originalCode,
-      extractionOnly: this.extractionOnly,
-    };
-    this.started = true;
-    this.mountNotebookSkeleton();
-    await this.render();
-    if (this.step > 0) this.scrollToStage(this.step, "auto");
-  }
-
-  async go(step: number) {
-    if (!this.started || step < 0 || step >= this.steps.length) return;
-    this.app.state.step = step;
-    this.app.save();
-    await this.render();
-    if (this.step === step) this.scrollToStage(step, "smooth");
-  }
-
-  scrollToStage(step: number, behavior: ScrollBehavior = "smooth") {
-    const effective: ScrollBehavior = behavior === "smooth" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : behavior;
-    if (step === 0 && this.app.scrollContainer) {
-      this.app.scrollContainer.scrollTo({ top: 0, behavior: effective });
-      return;
-    }
-    const el = this.stagesRoot.querySelector<HTMLElement>(`#stage-${step}`);
-    if (el) el.scrollIntoView({ behavior: effective, block: "start" });
-  }
-
-  /** Load and draw the current step (updating inactive stage receipts cleanly). */
-  async render() {
-    const seq = ++this.seq;
-    const i = this.step;
-    const s = this.steps[i];
-    this.syncStageChrome();
-    if (this.drawnStep !== i) {
-      this.body.innerHTML = `<p class="muted pad"><span class="spinner" aria-hidden="true"></span> Loading ${esc(s.title)}…</p>`;
-    }
-    try {
-      await s.load();
-    } catch (e) {
-      if (seq !== this.seq) return;
-      this.body.innerHTML = isBackendDown(e)
-        ? `<div class="card"><p class="muted">Waiting for the ReproCrowd backend (see the message at the top). This step loads again when it's back.</p><button id="rp-retry">Retry</button></div>`
-        : `<div class="card"><p class="warn">Couldn't load this step. The banner at the top has the details.</p><button id="rp-retry">Retry</button></div>`;
-      if (!isBackendDown(e)) reportProblem(`Loading step ${i + 1} (${s.title})`, e);
-      this.body.querySelector("#rp-retry")?.addEventListener("click", () => void this.render());
-      return;
-    }
-    if (seq !== this.seq) return;
-    this.draw();
-    if (this.steps.length >= 1) void this.refreshStates();
-  }
-
-  /** Redraw the current step from what it already loaded (keeps scroll position). */
-  draw() {
-    const i = this.step;
-    const same = this.drawnStep === i;
-    const scroller = this.app.scrollContainer;
-    const top = scroller?.scrollTop ?? 0;
-    this.syncStageChrome();
-    this.steps[i].draw(this.body);
-    if (same && scroller) scroller.scrollTop = top;
-    this.drawnStep = i;
-    this.managePolling();
-  }
-
-  /** Build the vertical notebook section list once. Active stage owns `#rp-body`; others show 1-line receipts. */
-  private mountNotebookSkeleton() {
-    this.stagesRoot.innerHTML = `<details class="model-usage sm">
-      <summary>Model usage</summary>
-      <div class="actions"><span role="status"></span><button type="button" class="ghost small-btn">Refresh</button></div>
-      <div class="usage-calls"></div>
-    </details>` + this.steps
-      .map(
-        (s, k) => `<section class="nb-stage" id="stage-${k}" data-step="${k}">
-          <div class="sep nb-sep">
-            <span class="nb-sep-title">${this.assessmentOnly ? esc(s.title) : `${k + 1}. ${esc(s.title)}`}</span>
-            <span class="nb-sep-state" data-stage-state="${k}"></span>
-          </div>
-          <div class="stage-progress sm" role="status" hidden></div>
-          <div class="nb-receipt" data-stage-receipt="${k}" hidden>
-            <span class="nb-receipt-text sm m" data-stage-summary="${k}"></span>
-            <button type="button" class="ghost small-btn" data-open-stage="${k}">Open</button>
-          </div>
-          <div class="nb-slot" data-stage-slot="${k}"></div>
-        </section>`,
-      )
-      .join("");
-    bindUsage(this.stagesRoot.querySelector<HTMLDetailsElement>(".model-usage")!);
-    this.stagesRoot.querySelectorAll<HTMLButtonElement>("[data-open-stage]").forEach((b) => {
-      b.addEventListener("click", () => void this.go(Number(b.dataset.openStage)));
+  /** Draw the stages; with `at`, go to that one. */
+  async start(kind: ViewKind, at?: number) {
+    const assessment = this.assessmentOnly = kind === "assessment";
+    const extractionOnly = this.extractionOnly = kind === "extraction";
+    const make: ((w: StageHost) => Step)[] = assessment
+      ? [(w) => new ReportStep(w, true)]
+      : extractionOnly
+        ? [(w) => Object.assign(new InputsStep(w), { title: "Paper & Text" }), (w) => Object.assign(new CurationStep(w, "targets"), { title: "Extraction" })]
+        : [(w) => new InputsStep(w), (w) => new CurationStep(w, "targets"), (w) => new CurationStep(w, "actions"), (w) => (this.originalCode ? new OriginalCodeStep(w) : new ScriptStep(w)),
+          (w) => (this.originalCode ? new LookupMappingsStep(w, this.stages[3].part as OriginalCodeStep) : new CodegenStep(w)), (w) => new RunStep(w), (w) => new ReportStep(w)];
+    this.facts = { ...this.facts, originalCode: this.originalCode, extractionOnly };
+    this.stages = [];
+    const h = this.app.inPaper ? "h3" : "h2";
+    this.stagesRoot.innerHTML = make.map((_, k) => `<section class="nb-stage" id="${this.stageId(k)}" data-stage="${k}" aria-labelledby="${this.stageId(k)}-title">
+        <${h} class="nb-head"><button type="button" class="nb-toggle" data-toggle="${k}" aria-controls="${this.stageId(k)}-body" aria-expanded="false">
+          <span class="nb-title" id="${this.stageId(k)}-title"></span><span class="nb-summary" data-stage-summary="${k}"></span><span class="nb-state" data-stage-state="${k}"></span></button></${h}>
+        <div class="stage-progress sm" role="status" hidden></div>
+        <div class="nb-stage-body" id="${this.stageId(k)}-body" hidden></div>
+      </section>`).join("") + `<details class="model-usage sm"><summary>Model usage</summary><p role="status"></p><div class="usage-calls"></div></details>`;
+    this.usage = bindUsage(this.stagesRoot.querySelector<HTMLDetailsElement>(".model-usage")!, this.app.pkg);
+    make.forEach((fn, k) => {
+      const host = new StageHost(this, k, this.section(k).querySelector<HTMLElement>(".nb-stage-body")!);
+      this.stages.push(host);
+      host.part = fn(host);
+      this.section(k).querySelector(".nb-title")!.textContent = assessment ? host.part.title : `${k + 1}. ${host.part.title}`;
     });
+    this.autoHost = new StageHost(this, -1, this.autoRoot);
+    this.auto = new AutomationPanel(this.autoHost);
+    this.autoHost.part = this.auto;
+    this.autoHost.open = !assessment;
+
+    this.at = Math.max(0, Math.min(at ?? 0, this.stages.length - 1));
+    this.started = true;
+    if (at !== undefined) {
+      this.chosen.set(this.at, true);
+      this.app.outline.pin(this.stageId(this.at));
+    }
+    await this.refreshStates();
+    if (at !== undefined) {
+      this.chosen.delete(this.at); // it stays open: only what the person folds counts as their choice
+      this.lockOpen(this.at);
+    }
+    await Promise.all([assessment ? undefined : this.autoHost.render(true), this.loadOpen()]);
+    if (at !== undefined) this.scrollToPinned(this.at, "auto");
+    this.followingFiles = true;
+    if (this.pendingFrom !== Infinity) void this.refreshStates();
   }
 
-  /** Update stage dividers, receipts, `#rp-body` placement, and sidebar outline. */
-  private syncStageChrome() {
-    const active = this.step;
-    const states = this.states.slice();
-    for (const task of this.running.values()) states[task.step] = "running";
-    if (!this.stagesRoot.querySelector("#stage-0")) this.mountNotebookSkeleton();
+  /** Go to a stage, unfolding it if needed. */
+  async go(step: number) {
+    if (!this.started || step < 0 || step >= this.stages.length) return;
+    this.at = step;
+    this.lockOpen(step);
+    this.syncStages();
+    this.app.outline.go(this.stageId(step));
+    const loaded = this.stages[step].loaded;
+    await this.stages[step].render(loaded);
+    if (!loaded) this.scrollToPinned(step);
+  }
 
-    for (let k = 0; k < this.steps.length; k++) {
-      const sec = this.stagesRoot.querySelector<HTMLElement>(`#stage-${k}`);
-      if (!sec) continue;
-      const isOn = k === active;
-      sec.classList.toggle("is-active", isOn);
-      const tasks = [...this.running.values()].filter((task) => task.step === k);
-      const st = states[k];
-      const progress = sec.querySelector<HTMLElement>(".stage-progress")!;
-      progress.hidden = !tasks.length;
-      const message = tasks.map(({ label, completed, total }) =>
-        taskProgress(label, completed, total)).join("");
-      if (progress.innerHTML !== message) progress.innerHTML = message;
-      const badgeEl = sec.querySelector<HTMLElement>(`[data-stage-state="${k}"]`);
-      const badge = this.statusTagHtml(st);
-      if (badgeEl && badgeEl.innerHTML !== badge) badgeEl.innerHTML = badge;
-      const receipt = sec.querySelector<HTMLElement>(`[data-stage-receipt="${k}"]`);
-      const summaryEl = sec.querySelector<HTMLElement>(`[data-stage-summary="${k}"]`);
-      const slot = sec.querySelector<HTMLElement>(`[data-stage-slot="${k}"]`);
-      if (receipt) receipt.hidden = isOn;
-      if (summaryEl) summaryEl.textContent = stageReceiptText(k, st, this.receiptFacts);
-      if (isOn && slot && this.body.parentElement !== slot) {
-        slot.append(this.body);
-      }
+  /** Keep a stage unfolded that would be folded by itself, e.g. one that hasn't been reached. */
+  private lockOpen(k: number) {
+    if (!openStages(this.paddedStates(), { originalCode: this.trackPlanUnused, chosen: this.chosen })[k]) this.chosen.set(k, true);
+  }
+
+  private fold(k: number, open: boolean) {
+    this.chosen.set(k, open);
+    this.syncStages();
+    void this.loadOpen();
+  }
+
+  get inputCount() { return this.facts.inputCount; }
+
+  private get trackPlanUnused() {
+    return this.originalCode && !this.extractionOnly && !this.assessmentOnly;
+  }
+
+  private paddedStates() {
+    return this.stages.map((_, k) => this.states[k]);
+  }
+
+  /** Load the open stages that haven't been yet. The current stage and the top of the page come first: the backend
+   * answers one request at a time, and in a large package some stages below take seconds. */
+  private async loadOpen() {
+    const due = this.stages.filter((s) => s.open && !s.loaded && !s.loading);
+    for (const s of due) {
+      s.loading = true;
+      s.showLoading();
     }
+    const first = due.filter((s) => s.index < 2 || s.index === this.at);
+    for (const batch of [first, due.filter((s) => !first.includes(s))])
+      await Promise.all(batch.map(async (s) => {
+        try {
+          if (!s.loaded) await s.render(true);
+        } finally {
+          s.loading = false;
+        }
+      }));
+  }
 
+  /** Reload everything shown, e.g. once the backend is back. */
+  async render() {
+    if (!this.started) return;
+    await this.refreshStates();
+    await Promise.all([this.assessmentOnly ? undefined : this.autoHost.render(true), ...this.stages.filter((s) => s.open).map((s) => s.render(true))]);
+  }
+
+  /** Once stages have loaded, note what they show, so that the next change is seen as one. */
+  settle() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => void this.refreshStates(), 500);
+  }
+
+  /** One number holds the union of pending changes, even during a long run. A lost watch means reload everything. */
+  filesChanged(paths: string[] | null) {
+    const from = paths === null ? 0 : Math.min(...paths.map(firstAffected));
+    this.pendingFrom = Math.min(this.pendingFrom, this.assessmentOnly && from !== Infinity ? 0 : from);
+    if (!paths || paths.some((p) => !p || /^(llm-calls|jobs)(\/|$)/.test(p))) this.usage?.follow();
+    if (this.followingFiles) return this.refreshStates();
+  }
+
+  pause(paused: boolean) {
+    this.paused = paused;
+    if (paused) clearTimeout(this.statesTimer);
+    for (const s of [this.autoHost, ...this.stages]) s?.repoll();
+    if (!paused && this.started) void this.refreshStates();
+  }
+
+  /** Something was done in stage `index`: reload the stages below it, and how the package was made. */
+  refreshAfter(index: number) {
+    for (const s of this.stages) if (s.index > index && s.open && s.loaded) void s.render(true);
+    if (!this.assessmentOnly && index >= 0) void this.autoHost.render(true);
+  }
+
+  automationChanged() {
+    this.stages[0]?.draw(true);
+  }
+
+  /** Loading a stage moves what is below it: go there again, unless the person has scrolled on. */
+  private scrollToPinned(k: number, behavior?: ScrollBehavior) {
+    if (this.app.outline.isPinned(this.stageId(k))) this.app.outline.go(this.stageId(k), behavior);
+  }
+
+  /** Headings, summaries and which stages are unfolded. */
+  private syncStages(reload = (s: StageHost) => { void s.render(true); }) {
+    const open = openStages(this.paddedStates(), { originalCode: this.trackPlanUnused, chosen: this.chosen });
+    this.stages.forEach((s, k) => {
+      const sec = this.section(k);
+      const changed = s.open !== open[k];
+      s.open = open[k];
+      s.body.hidden = !open[k];
+      sec.classList.toggle("is-open", open[k]);
+      sec.querySelector("[data-toggle]")!.setAttribute("aria-expanded", String(open[k]));
+      if (!changed) return;
+      if (open[k] && s.loaded) reload(s); // it may have changed while folded
+      s.repoll();
+    });
+    this.showProgress();
+  }
+
+  /** What runs in a stage, or how far it got: below its heading (also while it is folded), in its tag and in the outline. */
+  showProgress() {
+    const states = this.stages.map((s, k) => (s.running.size ? "running" : this.states[k]));
+    const show = (el: Element, html: string) => { if (el.innerHTML !== html) el.innerHTML = html; }; // a screen reader reads each change
+    this.stages.forEach((s, k) => {
+      const sec = this.section(k);
+      const progress = sec.querySelector<HTMLElement>(".stage-progress")!;
+      progress.hidden = !s.running.size;
+      show(progress, [...s.running.values()].map(({ label, completed, total }) => taskProgress(label, completed, total)).join(""));
+      show(sec.querySelector("[data-stage-state]")!, this.statusTagHtml(states[k]));
+      sec.querySelector("[data-stage-summary]")!.textContent = states[k] === "running" ? "" : stageReceiptText(k, states[k], this.facts);
+    });
     this.drawNav(states);
   }
 
@@ -337,26 +593,56 @@ export class Wizard {
     return `<span class="tag ${cls}">${st === "running" ? `<span class="spin" aria-hidden="true"></span>` : esc(STATE_ICON[st])} ${esc(STATE_LABEL[st])}</span>`;
   }
 
-  /** Reads step states, receipt counts, and package provenance without disturbing edits. */
-  async refreshStates() {
-    clearTimeout(this.statesTimer);
-    const seq = ++this.statesSeq;
-    let automating = false;
+  /** What each stage shows, as a text to compare: when it changes behind a stage's back (Full AI, the command line), the
+   * stage is drawn again. */
+  private signatures(resources: ManifestResource[], jobs: Job[], targets: unknown, actions: unknown): string[] {
+    const files = (...kinds: string[]) => resources.filter((r) => kinds.includes(r.reprocrowd?.kind ?? "")).map((r) => [r.path, r.hash]);
+    const last = (...types: Job["type"][]) => jobs.filter((j) => types.includes(j.type)).map((j) => [j.id, j.status]);
+    const inputs = files("input");
+    const all = [resources.map((r) => [r.path, r.hash]), jobs.map((j) => [j.id, j.status]), targets];
+    const code = files("script", "code");
+    const parts: unknown[] = this.extractionOnly ? [[], [targets, resources.length]] : this.assessmentOnly ? [all] : [
+      inputs, [targets], [targets, actions, inputs], [targets, actions, inputs, code, last("original_code_assist")],
+      [targets, code, last("codegen", "original_code_assist")], [targets, actions, code, last("run", "codegen", "original_code_assist"), all], all];
+    return parts.map((p) => JSON.stringify(p));
+  }
+
+  /** Coalesce changes during a read or redraw into one follow-up pass. */
+  refreshStates(): Promise<void> {
+    this.again = true;
+    return this.refreshing ??= this.followChanges();
+  }
+
+  private async followChanges() {
     try {
-      const [manifest, jobs, targets, actions, auto, prov] = await Promise.all([
-        pkg.get<{ resources?: { path: string; reprocrowd?: { kind?: string } }[] }>("/manifest"),
-        pkg.get<Job[]>("/jobs"),
-        pkg.get<unknown[]>("/targets").then((v) => v.length).catch(() => undefined),
-        this.originalCode ? undefined : pkg.get<unknown[]>("/actions").then((v) => v.length).catch(() => undefined),
-        pkg.get<AutomationState | null>("/automation").catch(() => null),
-        pkg.get<PackageProvenance>("/provenance").catch(() => null),
-      ]);
-      if (seq !== this.statesSeq) return;
-      automating = auto?.status === "running";
-      if (prov !== null || this.provenance !== null) {
-        this.provenance = prov;
-        this.app.onProvenance?.(prov);
+      while (this.again) {
+        this.again = false;
+        await this.readStates();
       }
+    } finally {
+      this.refreshing = undefined;
+    }
+  }
+
+  /** Reads step states, receipt counts, and package provenance without disturbing edits. */
+  private async readStates() {
+    if (this.paused) return;
+    clearTimeout(this.statesTimer);
+    let running = false;
+    try {
+      const [manifest, jobs, targetList, actionList, auto, prov] = await Promise.all([
+        this.app.pkg.get<{ resources?: ManifestResource[] }>("/manifest"),
+        this.app.pkg.get<Job[]>("/jobs"),
+        this.app.pkg.get<unknown[]>("/targets").catch(() => undefined),
+        this.originalCode ? undefined : this.app.pkg.get<unknown[]>("/actions").catch(() => undefined),
+        this.app.pkg.get<AutomationState | null>("/automation").catch(() => null),
+        this.app.pkg.get<PackageProvenance>("/provenance").catch(() => null),
+      ]);
+      const saves = await this.app.pkg.saves(); // after the rest, so that a save in between counts
+      running = auto?.status === "running" || jobs.some((j) => j.status === "running");
+      if (prov !== null || this.provenance !== null) this.setProvenance(prov);
+      const targets = targetList?.length;
+      const actions = actionList?.length;
       const resources = (manifest.resources ?? []).map((r) => ({ path: r.path, kind: r.reprocrowd?.kind ?? "" }));
       const autoState: StepState | undefined = auto?.status === "running"
         ? "running"
@@ -365,8 +651,9 @@ export class Wizard {
           : auto?.status === "paused" || auto?.status === "cancelled" || auto?.status === "interrupted"
             ? "stopped"
             : undefined;
+      const inputsBefore = this.facts.inputCount;
       const lastOf = (type: Job["type"]) => [...jobs].reverse().find((j) => j.type === type)?.status;
-      this.receiptFacts = {
+      this.facts = {
         originalCode: this.originalCode,
         extractionOnly: this.extractionOnly,
         inputCount: resources.filter((r) => r.kind === "input").length,
@@ -391,86 +678,56 @@ export class Wizard {
         if (step !== undefined) this.states[step] = "running";
         if (lastOf("install_deps") === "running") this.states[this.originalCode ? 3 : 5] = "running";
       }
-      this.syncStageChrome();
+      if (!!inputsBefore !== !!this.facts.inputCount) this.autoHost?.draw(true); // it asks for the inputs
+      const reload = new Set<StageHost>();
+      this.syncStages((s) => reload.add(s));
+      // Progress still updates through signatures while busy. Keep file edits until the first idle pass,
+      // even when a file has been restored to the exact bytes recorded in the manifest.
+      const idle = !running && !this.auto.active && !this.stages.some((s) => s.running.size);
+      const from = this.followingFiles && idle ? this.pendingFrom : Infinity;
+      if (from !== Infinity) {
+        this.pendingFrom = Infinity;
+        if (!this.assessmentOnly) reload.add(this.autoHost);
+      }
+      this.signatures(manifest.resources ?? [], jobs, targetList, actionList).forEach((sig, k) => {
+        const s = this.stages[k];
+        const stale = s.seen !== undefined ? s.seen !== sig : s.saves !== saves;
+        if (s.loaded) s.seen = sig;
+        if ((stale || k >= from) && s.open && !s.running.size && s.loaded) reload.add(s);
+      });
+      await Promise.all([...reload].map((s) => s.render(true)));
+      if (this.followingFiles) await this.loadOpen();
     } catch (e) {
       if (isBackendDown(e)) return;
+      reportProblem("Reading the package", e);
     }
-    if (seq === this.statesSeq && (automating || this.states.includes("running"))) {
+    if (!this.paused && (running || this.pendingFrom !== Infinity)) {
       this.statesTimer = window.setTimeout(() => void this.refreshStates(), 4000);
     }
   }
 
   private drawNav(states: (StepState | undefined)[]) {
-    const sidebar = this.app.sidebar;
-    if (!sidebar) return;
-    const i = this.step;
-    const stages = this.steps.map((s, k) => {
-      const st = states[k];
-      return {
-        id: `stage-${k}`,
-        label: this.assessmentOnly ? s.title : `${k + 1}. ${s.title}`,
-        state: toSidebarStageState(st),
-        stateLabel: st && STATE_LABEL[st],
-        detail: k === i || st === "running" ? undefined : stageReceiptText(k, st, this.receiptFacts),
-        active: k === i,
-      };
-    });
+    const stages = this.stages.map(({ part }, k) => ({
+      id: this.stageId(k),
+      label: this.assessmentOnly ? part.title : `${k + 1}. ${part.title}`,
+      state: toSidebarStageState(states[k]),
+      stateLabel: states[k] && STATE_LABEL[states[k]],
+      detail: states[k] === "running" ? undefined : stageReceiptText(k, states[k], this.facts),
+    }));
     const navKey = JSON.stringify(stages);
     if (navKey === this.lastNavKey) return;
     this.lastNavKey = navKey;
-    sidebar.setStages(stages);
+    this.app.onStages(stages.map((s, k) => ({ ...s, go: () => void this.go(k), seen: () => this.inView(k) })));
   }
 
-  private managePolling() {
-    clearInterval(this.pollTimer);
-    this.pollTimer = undefined;
-    const s = this.steps[this.step];
-    if (!this.started || !s.poll) return;
-    const ms = s.pollMs?.() ?? 3000;
-    if (ms <= 0) return;
-    const i = this.step;
-    this.pollTimer = window.setInterval(() => {
-      if (this.step !== i) return;
-      s.poll!().catch(() => {});
-    }, ms);
-  }
-
-  /** Re-arm polling after a step changed its pace (e.g. a job started). */
-  repoll() {
-    this.managePolling();
+  /** The stage the person is at, for the next time the package opens. */
+  private inView(k: number) {
+    if (this.assessmentOnly || this.app.state.step === k) return;
+    this.app.state.step = k;
+    this.app.save();
   }
 
   setStatus(msg: string, kind: "info" | "error" = "info") {
     this.app.status(msg, kind);
-  }
-
-  startTask(key: string, label: string) {
-    this.running.set(key, { step: this.step, label });
-    this.setStatus("");
-    this.draw();
-  }
-
-  /** Run fn with `key` marked as running (buttons disable), errors in a pop-up (or the problem banner), then reload
-   * the step. */
-  async busy<T>(key: string, label: string, fn: (progress: (completed: number, total: number) => void) => Promise<T>): Promise<T | undefined> {
-    this.startTask(key, label);
-    try {
-      const r = await fn((completed, total) => {
-        const task = this.running.get(key);
-        if (!task) return;
-        this.running.set(key, { ...task, completed, total });
-        this.syncStageChrome();
-      });
-      this.setStatus(`${label}: done`);
-      return r;
-    } catch (e) {
-      const where = isBackendFailure(e) ? "details in the banner above" : "details in the pop-up";
-      this.setStatus(isBackendDown(e) ? `${label} failed: the ReproCrowd backend isn't available` : `${label} failed (${where})`, "error");
-      showError(label, e);
-      return undefined;
-    } finally {
-      this.running.delete(key);
-      await this.render();
-    }
   }
 }

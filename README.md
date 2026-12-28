@@ -147,8 +147,8 @@ Apple silicon Macs runs ARM64 Linux, which works like any other Linux.
   separately, and a file they share is downloaded once. Files
   already in the package are never overwritten: a fetched file with a taken name is saved under a
   free name, which the dialog shows before anything is downloaded.
-- **Automated workflow** (step 1, below the input files) takes you to the local report. **Review targets first**
-  pauses after extraction for your edits. Recreation generates a master script. Computational scans the
+- **Full AI** (the choice under the paper's title) does every step up to the local report. **Pause after the targets**
+  in its settings stops after extraction for your edits. **Step by step** leaves each stage to you. Recreation generates a master script. Computational scans the
   authors' files, configures scripts and mappings, then uses the actual logs to fix failed extractions.
   With execution consent, the app can run unreviewed AI repairs and translations. Consent also covers installing
   missing R and Python packages outside the sandbox. The app uses the OS sandbox when available. Without it, scripts

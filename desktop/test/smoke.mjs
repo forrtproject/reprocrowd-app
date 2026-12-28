@@ -95,13 +95,26 @@ const shot = async (name) => {
     await win.screenshot({ path: out, animations: "disabled", timeout: 25_000 });
   }
 };
+/** Requests about the package under test name it. */
+let packageId;
+const inPackage = (method, ...args) => call("package", packageId, method, ...args);
+const openRecreation = async () => {
+  await win.click('[data-work="recreation"]');
+  await win.waitForSelector("#route [data-stage-id=recreation-stage-6]", { timeout: 120_000 });
+  const folder = new URLSearchParams((await win.evaluate(() => location.hash)).slice(1)).get("paper");
+  packageId = (await call("listPackages")).find((p) => p.paper_path === folder && p.track === "recreation").id;
+};
+const goStage = async (k) => {
+  await win.click(`#route [data-stage-id=recreation-stage-${k}]`);
+  await win.waitForSelector(`#route [data-stage-id=recreation-stage-${k}].on`);
+};
 const call = (method, ...args) =>
   win.evaluate(async ([m, a]) => {
     const r = await window.reprocrowd.call(m, a);
     if (r.err !== undefined) throw new Error(`${m}: ${r.err} ${JSON.stringify(r.problem ?? {})}`);
     return r.ok;
   }, [method, args]);
-const P = (sub, method = "GET", body) => call("pkg", method, sub, body);
+const P = (sub, method = "GET", body) => inPackage("pkg", method, sub, body);
 let current = "";
 const step = (msg) => console.log(`• ${(current = msg)}`);
 const t0 = Date.now();
@@ -141,9 +154,8 @@ try {
   await win.fill("#nr-form [name=folder]", path.join(packagesRoot, "local-paper"));
   await Promise.all([win.waitForEvent("load"), win.click("#nr-create")]);
   await win.click('[data-add="recreation"]', { timeout: 90_000 }); // a new paper starts with no checks
-  await Promise.all([win.waitForEvent("load"), win.click('[data-work="recreation"]')]);
-  await win.waitForSelector("#route button", { timeout: 120_000 });
-  const { jats: local } = await call("connect");
+  await openRecreation();
+  const { jats: local } = await inPackage("connect");
   const doc = (await P(`/extractions/${local}`)).data;
   assert.deepEqual(doc.sections.map((s) => s.title), ["Methods", "Results"]);
 
@@ -154,7 +166,7 @@ try {
   for (const [i, t] of targets.entries()) await P("/targets", "POST", { ...t, refs: [{ extraction: local, id: sents[Math.min(i + 1, sents.length - 1)] }] });
   await P("/actions", "POST", { kind: "analysis", summary: "everything", refs: [{ extraction: local, id: sents[1] }], produces: ["T001", "T002", "T003"] });
   await P("/script", "PUT", { template: "snakemake" });
-  const folder = (await call("info")).folder;
+  const folder = (await inPackage("info")).folder;
   fs.writeFileSync(path.join(folder, "Snakefile"), snakefile(`import json, os
 os.makedirs("outputs", exist_ok=True)
 json.dump({"results": [{"id": "T001", "value": 2.3149}, {"id": "T002", "value": "Yes"}, {"id": "T003", "table": [["A", 512.38]]}]}, open("outputs/results.json", "w"))
@@ -169,14 +181,13 @@ print("analysis ran")`));
   }
   assert.equal(j.status, "succeeded", `the run job: ${JSON.stringify(j, null, 2)}`);
   await win.reload();
-  await win.waitForSelector("#route button");
+  await win.waitForSelector("#route [data-stage-id=recreation-stage-6]");
 
   step("every workflow step renders");
-  const steps = await win.locator("#route button").count();
+  const steps = await win.locator("#route li.sub").count();
   for (let k = 0; k < steps; k++) {
-    await win.locator("#route button").nth(k).click();
-    await win.waitForFunction((n) => document.querySelectorAll("#route button")[n]?.classList.contains("on"), k);
-    await win.waitForFunction(() => !document.querySelector("#rp-body > p.muted.pad .spinner"), { timeout: 30_000 });
+    await goStage(k);
+    await win.waitForFunction((n) => { const body = document.querySelector(`#recreation-stage-${n}-body`); return body && !body.hidden && body.children.length && !body.querySelector(":scope > p.muted .spinner"); }, k, { timeout: 30_000 });
     await win.waitForTimeout(300);
     await shot(`2-step-${k + 1}`);
   }
@@ -217,7 +228,7 @@ print("analysis ran")`));
   console.log(`  OS sandbox: ${isolation.available ? isolation.backend : "none (staged workspace)"}`);
   const stagedBefore = new Set(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("reprocrowd-stage-")));
   // A second run replaces outputs/summary.txt from the first one: allowed, it is the run's own output.
-  const again = await win.evaluate(async () => window.reprocrowd.call("pkg", ["POST", "/jobs", { type: "run" }]));
+  const again = await win.evaluate(async (id) => window.reprocrowd.call("package", [id, "pkg", "POST", "/jobs", { type: "run" }]), packageId);
   assert.equal(again.err, undefined, `the run job beside other projects: ${JSON.stringify(again)}`);
   let k;
   for (let i = 0; i < 240; i++) {

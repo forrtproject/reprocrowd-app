@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import * as applog from "./applog";
 import * as backend from "./backend";
 import * as docling from "./docling";
-import { Api, bindPackage, makeApi } from "./api";
+import { Api, closePackages, makeApi, unwatch } from "./api";
 import { quitHandler } from "./quit";
 import { get } from "./service";
 import { initUpdater, promptUpdate } from "./updater";
@@ -46,7 +46,12 @@ function apiFor(wc: WebContents): Api {
     apis.set(wc.id, api);
     wc.once("destroyed", () => {
       apis.delete(wc.id);
-      bindPackage(wc, null);
+      closePackages(wc);
+      unwatch(wc);
+    });
+    // Every page of the app is a load of its own.
+    wc.on("did-start-navigation", (e) => {
+      if (e.isMainFrame && !e.isSameDocument) unwatch(wc);
     });
   }
   return api;

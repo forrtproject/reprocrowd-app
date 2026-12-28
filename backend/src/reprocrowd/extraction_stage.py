@@ -90,7 +90,7 @@ def require_items(cur: Curation, *, fresh: bool) -> list:
         if not f.manual and not any(r.entries for r in f.llm_runs):
             detail = f"The extraction found no usable {kind}" + (f" ({rejected} rejected as invalid)" if rejected else "") + "."
         else:
-            detail = f"All {kind} are disabled or deleted; the automated workflow doesn't extract them again over your choices."
+            detail = f"All {kind} are disabled or deleted; Full AI doesn't extract them again over your choices."
         raise Stopped(f"{kind}_empty", detail, hint=f"Add or enable {kind} (rc {kind[:-1]} add / rc {kind[:-1]} edit), then resume.",
                       rejected=rejected, fresh=fresh)
     return items
@@ -238,7 +238,7 @@ def run(pkg: Package, options: Options, cancel: Event | None = None) -> Extracti
             raise ApiError(503, "automation_stopping", "The service is stopping. Run the extraction again after it restarts.")
         slot = None if str(slot_path) in _running else locks.hold(slot_path)
         if slot is None:
-            raise conflict("automation_running", "the automated workflow or an extraction is already running in this package; wait for it, or cancel it where it was started")
+            raise conflict("automation_running", "a Full AI run or an extraction is already running in this package; wait for it, or cancel it where it was started")
         _running[str(slot_path)] = stop
         _progress[pkg.root] = ("running", "starting", "")
     try:

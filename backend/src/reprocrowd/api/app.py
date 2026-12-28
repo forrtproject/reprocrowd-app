@@ -70,7 +70,7 @@ TAGS = [
     {"name": "actions", "description": "Analysis steps described in the paper (the former analysis plan)."},
     {"name": "script", "description": "Master-script templates rendered from targets and actions."},
     {"name": "jobs", "description": "Long-running work (coding agent, pipeline run) followed asynchronously, with live progress events."},
-    {"name": "automation", "description": "The automated workflow: the existing steps in order, up to the local report, pausing where a person is needed."},
+    {"name": "automation", "description": "Full AI: the existing steps in order, up to the local report, pausing where a person is needed."},
     {"name": "comparison", "description": "Reproduced results compared with the targets."},
     {"name": "report", "description": "The reproduction report and the ZIP of the package."},
     {"name": "database", "description": "Submission to the package database (optional)."},
@@ -1402,13 +1402,13 @@ def get_provenance(pkg: Pkg):
 
 
 @api.get("/packages/{pkg}/provenance/diff", tags=["packages"], response_model=BaselineDiff,
-         summary="Compare current files with the pure AI baseline", responses=errors("baseline_missing", "baseline_corrupt"))
+         summary="Compare current files with the Full AI baseline", responses=errors("baseline_missing", "baseline_corrupt"))
 def provenance_diff(pkg: Pkg):
     return package_provenance.diff_from_baseline(pkg)
 
 
 @api.post("/packages/{pkg}/provenance:restore-baseline", tags=["packages"], response_model=PackageProvenance,
-          summary="Restore tracked products from the pure AI baseline",
+          summary="Restore tracked products from the Full AI baseline",
           responses=errors("baseline_missing", "baseline_corrupt", "baseline_inputs_changed", "automation_running", "job_running"))
 def restore_baseline(pkg: Pkg):
     return package_provenance.restore_baseline(pkg)
@@ -1484,7 +1484,7 @@ AUTOMATION_PAUSES = ("source_missing", "source_ambiguous", "inputs_missing", "ta
                      "mapping_review_required", "isolation_unavailable", "exec_restriction_unsupported", "automation_interrupted", "automation_cancelled")
 
 
-@api.get("/packages/{pkg}/automation", tags=["automation"], response_model=automation.AutomationState | None, summary="The automated workflow's state",
+@api.get("/packages/{pkg}/automation", tags=["automation"], response_model=automation.AutomationState | None, summary="The Full AI run's state",
          description="null if it never ran here. `status` running, paused (a person must act: see `problem`, with `place` and `hint`), completed "
                      "(`outcome`: the report and, for original code, the verdict), failed, cancelled, or interrupted (its process stopped while it ran). "
                      "Example pause and failure codes: " + ", ".join(f"`{c}`" for c in AUTOMATION_PAUSES) +
@@ -1493,7 +1493,7 @@ def get_automation(pkg: Pkg):
     return automation.status(pkg)
 
 
-@api.post("/packages/{pkg}/automation", tags=["automation"], status_code=202, response_model=automation.AutomationState, summary="Start or resume the automated workflow",
+@api.post("/packages/{pkg}/automation", tags=["automation"], status_code=202, response_model=automation.AutomationState, summary="Start or resume Full AI",
           description="Runs the existing steps in order in the service, up to the local report: target (and action) extraction with the LLM profile, "
                       "for Recreation the master script, editing-only code generation and up to `max_revisions` informed revisions "
                       "after the first attempt, even if it failed (default 2, 0 to disable), for Computational the setup assistant, automatic repairs "
@@ -1507,7 +1507,7 @@ def post_automation(pkg: Pkg, body: automation.AutomationRequest):
 
 
 @api.post("/packages/{pkg}/automation:cancel", tags=["automation"], response_model=automation.AutomationState | None,
-          summary="Cancel the automated workflow",
+          summary="Cancel the Full AI run",
           description="Request cancellation of a running pass, including its current extraction call or job. If the pass has already stopped, "
                       "returns its recorded state. A pass in another process can only be cancelled there (`automation_elsewhere`).",
           responses=errors("automation_elsewhere"))

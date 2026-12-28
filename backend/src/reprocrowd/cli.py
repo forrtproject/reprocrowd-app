@@ -900,7 +900,7 @@ def provenance_cmd(pkg: str, json_: bool = typer.Option(False, "--json", help="M
 
 @provenance.command("diff")
 def provenance_diff(pkg: str, json_: bool = typer.Option(False, "--json")):
-    """List file changes since the pure AI baseline."""
+    """List file changes since the Full AI baseline."""
     data = call("GET", f"/packages/{pkg}/provenance/diff")
     if json_:
         out(data)
@@ -1207,7 +1207,7 @@ def repairs_replay(patch_file: Path = typer.Argument(..., help="repairs/patch.js
 
 # ---------- automated workflow ----------
 
-auto = typer.Typer(help="The automated workflow: the existing steps in order, up to the local report. It pauses where a person is needed "
+auto = typer.Typer(help="Full AI: the existing steps in order, up to the local report. It pauses where a person is needed "
                         "(target review, original-code set-up, mappings, consent to run). Sharing and deposits stay manual. Exit codes: 0 completed, "
                         "3 paused (see problem.code and problem.hint), 4 running (status only), 1 failed, cancelled, interrupted or none, 2 service unreachable. The final state "
                         "is printed as JSON on stdout.", no_args_is_help=True)
@@ -1244,7 +1244,7 @@ def _auto_report(state: dict | None) -> None:
     """The state on stdout, a summary on stderr, and the exit code of its status."""
     typer.echo(json.dumps(state, indent=2, ensure_ascii=False))
     if state is None:
-        typer.echo("no automated workflow has run in this package", err=True)
+        typer.echo("Full AI has not run in this package", err=True)
     elif state["status"] == "running":
         typer.echo(f"running: {state['stage']}" + (f" (job {state['job']})" if state.get("job") else ""), err=True)
     elif (p := state.get("problem")):
@@ -1340,7 +1340,7 @@ def automation_start(pkg: str, mode: str = typer.Option("full", help="full (to t
                      compare_figures: Optional[bool] = typer.Option(None, "--compare-figures/--no-compare-figures", help=_FIGURES_HELP),
                      llm_profile: Optional[str] = None, llm_model: Optional[str] = None, agent_profile: Optional[str] = None, agent_model: Optional[str] = None,
                      follow_: bool = typer.Option(True, "--follow/--detach", help="wait for it to stop (pause, completion, failure)")):
-    """Start the automated workflow on a package that has its paper (parsed) and inputs."""
+    """Start Full AI on a package that has its paper (parsed) and inputs."""
     if mode not in ("full", "review-targets", "extraction"):
         raise typer.BadParameter("mode is full, review-targets or extraction")
     body = _auto_body("start", mode.replace("-", "_"), allow_execution, extraction, template, targets_recipe, actions_recipe,
@@ -1588,7 +1588,7 @@ _PAPER_EXIT = {"completed": 0, "current": 0, "paused": 3}
 
 
 def _paper_track(pid: str, current: dict | None, body: dict, *, stop: threading.Event | None = None) -> dict:
-    """One track's automated workflow: wait for a running pass, resume a stopped one, otherwise start one unless the
+    """One track's Full AI run: wait for a running pass, resume a stopped one, otherwise start one unless the
     recorded result is current."""
     try:
         state = call("GET", f"/packages/{pid}/automation")

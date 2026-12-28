@@ -103,7 +103,7 @@ def test_missing_package_hints_follow_the_declarations():
     log, lang, text = ("ModuleNotFoundError: No module named 'sklearn'", "python", "`requirements.txt` lists it")
     declared = {"r": {"effectsize"}, "python": {"scikit-learn"}}
     [hint] = [h for h in classify_failure(log, declared=declared) if h.kind == "missing_package"]
-    assert text in hint.suggestion and "automated workflow installs" in hint.suggestion
+    assert text in hint.suggestion and "Full AI installs" in hint.suggestion
     # the authors' code has no install.R of ours: the hint names the install job instead
     [hint] = [h for h in classify_failure(log) if h.kind == "missing_package"]
     assert "install.R" not in hint.suggestion and "requirements.txt" not in hint.suggestion and "rc install-deps" in hint.suggestion
