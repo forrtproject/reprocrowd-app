@@ -18,7 +18,7 @@ import { openInTerminal, searchPath, spawnDetached, splitCommand, which } from "
 import { get, post, request, ResponseType, ServiceError } from "./service";
 import { applyTheme, loadSettings, saveSettings, secretStorageKind, serverOf, setSecret, getSecret, hasSecret, userData, zenodoKey, ZenodoServer } from "./settings";
 import * as updater from "./updater";
-import { watchFolder } from "./watch";
+import { notAsRecorded, watchFolder } from "./watch";
 import type { Check, NewPaper, Paper, RunIsolationStatus } from "../renderer/types";
 
 /** Read-only backend endpoints any window may call. */
@@ -320,6 +320,23 @@ export function makeApi(wc: WebContents) {
     } finally {
       if (running === p) running = null;
     }
+  }
+
+  /** What this window is saving, by package: its page shows that already, so the watcher needn't report it. */
+  const saving = new Map<string, { root: string; running: number; ended: number; count: number }>();
+  const SAVES = new Set(["upload", "addFiles", "deposit", "depositAction", "pilotSubmit"]);
+  const JUST_NOW = 3000; // the watcher reports a change at most 2 s after it
+  async function withoutOwn(root: string, paths: string[]) {
+    for (const s of saving.values()) {
+      if (!s.running && Date.now() - s.ended > JUST_NOW) continue;
+      const below = path.relative(root, s.root).replaceAll("\\", "/");
+      if (below.startsWith("..")) continue;
+      const prefix = below && `${below}/`;
+      const inside = paths.filter((p) => p && p.startsWith(prefix));
+      const others = new Set((await notAsRecorded(s.root, inside.map((p) => p.slice(prefix.length)))).map((p) => prefix + p));
+      paths = paths.filter((p) => !inside.includes(p) || others.has(p));
+    }
+    return paths;
   }
 
   async function summary(id: string) {
@@ -725,7 +742,8 @@ export function makeApi(wc: WebContents) {
       shell.showItemInFolder(entry.paper_path ? path.join(entry.paper_path, "paper.json") : path.join(entry.path, "datapackage.json"));
     },
     openPackage: async (id: string) => {
-      await summary(id); // exists
+      const { path: root } = await summary(id);
+      if (!saving.has(id)) saving.set(id, { root, running: 0, ended: 0, count: 0 });
       const ids = opened.get(wc.id);
       if (ids) ids.add(id);
       else opened.set(wc.id, new Set([id]));
@@ -737,7 +755,8 @@ export function makeApi(wc: WebContents) {
       watching.set(wc.id, own);
       const root = "paper" in of ? (await get<Paper>("/v1/papers", { path: of.paper }, LONG)).path : (await summary(of.package)).path as string;
       if (watching.get(wc.id) !== own) return false;
-      const stop = await watchFolder(root, (paths) => {
+      const stop = await watchFolder(root, async (changed) => {
+        const paths = changed && await withoutOwn(root, changed);
         if (watching.get(wc.id) === own && !wc.isDestroyed()) wc.send("files-changed", paths);
       });
       if (!stop) return false;
@@ -883,8 +902,20 @@ export function makeApi(wc: WebContents) {
     package: async (id: string, method: string, ...args: unknown[]) => {
       if (!opened.get(wc.id)?.has(id)) throw new Error("This window hasn't opened that package.");
       const api = packageApi(id) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+      if (method === "saves") return saving.get(id)!.count;
       if (!Object.hasOwn(api, method)) throw new Error(`unknown package method ${method}`);
-      return api[method](...args);
+      // What a job writes after it was started is news to the page.
+      const own = method === "pkg" ? args[0] !== "GET" && !/^\/(jobs|automation)\b/.test(String(args[1])) : SAVES.has(method);
+      if (!own) return api[method](...args);
+      const s = saving.get(id)!;
+      s.running++;
+      try {
+        return await api[method](...args);
+      } finally {
+        s.running--;
+        s.count++;
+        s.ended = Date.now();
+      }
     },
   };
 }

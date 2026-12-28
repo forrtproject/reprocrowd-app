@@ -260,6 +260,8 @@ export function forPackage(id: string) {
     addFiles: <T>(kind: "inputs", directory = false) => on<T[]>("addFiles", kind, directory),
     openInEditor: () => on<string>("openInEditor"),
     reveal: (rel = "") => on<void>("reveal", rel),
+    /** How often this window has saved something in the package: what was loaded at another count may be out of date. */
+    saves: () => on<number>("saves"),
     loadState: () => on<any>("loadState"),
     saveState: (state: unknown) => on<void>("saveState", state),
     depositPreview: (opts: { note: string; exclude?: string[] }) => on<DepositPreview>("depositPreview", opts),

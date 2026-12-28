@@ -972,6 +972,7 @@ export class CurationStep implements Step {
       try {
         await this.w.pkg.patch(`/${this.kind}/${encodeURIComponent(id)}`, patch);
         await this.refresh();
+        await this.w.upToDate();
       } catch (e) {
         showError(`Changing ${id}`, e);
       }
@@ -1053,6 +1054,7 @@ export class CurationStep implements Step {
       try {
         await this.w.pkg.patch(`${P}/${encodeURIComponent(id)}`, patch);
         await this.refresh();
+        await this.w.upToDate();
         const notice = table.closest(".card")?.querySelector("[data-curation-verbatim]");
         if (notice) notice.innerHTML = verbatimNotice(this.verbatim, this.verbatimUnavailable);
         // Redraw only for changes that alter the row's layout; otherwise keep focus on the next field.

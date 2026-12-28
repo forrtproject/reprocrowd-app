@@ -1,5 +1,6 @@
 // Fast checks of model scoping and the local profile settings transaction. No Electron, processes or settings writes.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,12 +13,20 @@ async function load(file) {
 }
 globalThis.window = { reprocrowd: {} };
 {
-  const { skipped, watchFolder } = await load('src/main/watch.ts');
+  const { notAsRecorded, skipped, watchFolder } = await load('src/main/watch.ts');
   assert.ok(skipped('recreation/.reprocrowd/libs/r/x') && skipped('inputs/renv/library/x') && skipped('.git'));
   assert.ok(!skipped('recreation/.reprocrowd/history/events.jsonl') && !skipped('inputs/libs/a.R') && !skipped('renv/activate.R'));
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rc-watch-')));
   const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
   write('inputs/a.csv', 'a');
+  // What the package recorded while saving is the window's own change; other contents aren't.
+  const sha = (text) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+  write('own/datapackage.json', JSON.stringify({ resources: [{ path: 'targets.json', hash: sha('[1]'), bytes: 3 }, { path: 'actions.json', hash: sha('[1]'), bytes: 3 }, { path: 'gone.R', hash: sha(''), bytes: 0 }] }));
+  write('own/targets.json', '[1]');
+  write('own/actions.json', '[2]');
+  assert.deepEqual(await notAsRecorded(path.join(root, 'own'), ['targets.json', 'actions.json', 'gone.R', 'new.R', 'datapackage.json', '.targets.json.ab12', '.reprocrowd/history/events.jsonl']), ['actions.json', 'gone.R', 'new.R']);
+  assert.deepEqual(await notAsRecorded(root, ['inputs/a.csv']), ['inputs/a.csv'], 'without a manifest nothing is known');
+  fs.rmSync(path.join(root, 'own'), { recursive: true });
   write('.reprocrowd/libs/r/pkg/x', '');
   const seen = new Set();
   let batches = 0;
@@ -104,7 +113,7 @@ globalThis.window = { reprocrowd: {} };
   const wizard = new Wizard({ pkg: forPackage('p1'), stagesContainer: { addEventListener() {} }, autoContainer: {}, onStages() {}, summary: () => ({ track: 'recreation' }) });
   const drawn = [];
   const stage = index => ({
-    index, open: true, loaded: true, running: new Set(),
+    index, open: true, loaded: true, running: new Set(), saves: 0,
     async render(quiet) { assert.ok(quiet); drawn.push(index); },
   });
   const stages = Array.from({ length: 7 }, (_, i) => stage(i));
@@ -114,12 +123,23 @@ globalThis.window = { reprocrowd: {} };
     '/manifest': { resources: [{ path: 'Snakefile', hash: 'unchanged', reprocrowd: { kind: 'script' } }] },
     '/jobs': [], '/automation': null, '/targets': [], '/actions': [], '/provenance': null,
   };
-  window.reprocrowd.call = async (_method, [, , , route]) => {
+  let saves = 0;
+  window.reprocrowd.call = async (_method, [, method, , route]) => {
+    if (method === 'saves') return { ok: saves };
     if (route === '/manifest') reads++;
     return { ok: { data: replies[route] } };
   };
   window.setTimeout = setTimeout;
   await wizard.refreshStates();
+  assert.deepEqual(drawn, []);
+  // A stage that was loading while the window saved something can't tell whether it shows it.
+  saves = 1;
+  stages[1].seen = undefined;
+  await wizard.refreshStates();
+  assert.deepEqual(drawn.splice(0), [1]);
+  stages[1].saves = 1;
+  await wizard.refreshStates();
+  assert.deepEqual(drawn, []);
   await wizard.filesChanged(['Snakefile']);
   assert.deepEqual(drawn.splice(0), [-1, 3, 4, 5, 6]);
   wizard.auto.active = true;

@@ -97,8 +97,9 @@ export class RunStep implements Step {
     this.w.pkg.get<CodeCheckReport>("/code-checks").then(
       (cc) => {
         if (seq !== this.codeChecksSeq) return;
+        const changed = JSON.stringify(cc) !== JSON.stringify(this.codeChecks);
         this.codeChecks = cc;
-        this.w.draw();
+        if (changed) this.w.draw();
       },
       () => {
         if (seq !== this.codeChecksSeq) return;

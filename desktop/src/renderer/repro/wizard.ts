@@ -141,6 +141,8 @@ export class StageHost {
   loading = false;
   /** What the package held when the stage last loaded (see Wizard.refreshStates). */
   seen?: string;
+  /** How often this window had saved something in the package when the stage began to load. */
+  saves = 0;
   private seq = 0;
   private timer?: number;
   /** Fields the person changed since the last draw: a refresh that wasn't asked for keeps them. */
@@ -178,6 +180,11 @@ export class StageHost {
   confirmPureAiEdit(actionLabel: string) { return this.wizard.confirmPureAiEdit(actionLabel); }
   setProvenance(p: PackageProvenance) { this.wizard.setProvenance(p); }
   refreshStates() { return this.wizard.refreshStates(); }
+  /** The stage saved something and shows it already: the next look at the package needn't draw it again. */
+  async upToDate() {
+    this.saves = await this.pkg.saves();
+    this.seen = undefined;
+  }
   /** Something the stages below build on changed here without being saved. */
   changed() { this.wizard.refreshAfter(this.index); }
   /** Full AI started, stopped or moved on: the inputs lock or unlock with it. */
@@ -191,7 +198,9 @@ export class StageHost {
   async render(quiet = false) {
     const seq = ++this.seq;
     if (!this.loaded) this.showLoading();
+    let saves = 0;
     try {
+      saves = await this.pkg.saves();
       await this.part.load();
     } catch (e) {
       if (seq !== this.seq) return;
@@ -207,6 +216,7 @@ export class StageHost {
     if (seq !== this.seq) return;
     this.loaded = true;
     this.seen = undefined;
+    this.saves = saves;
     this.draw(quiet);
     if (!quiet) void this.wizard.refreshStates();
     else if (this.index >= 0) this.wizard.settle();
@@ -591,6 +601,7 @@ export class Wizard {
         this.app.pkg.get<AutomationState | null>("/automation").catch(() => null),
         this.app.pkg.get<PackageProvenance>("/provenance").catch(() => null),
       ]);
+      const saves = await this.app.pkg.saves(); // after the rest, so that a save in between counts
       running = auto?.status === "running" || jobs.some((j) => j.status === "running");
       if (prov !== null || this.provenance !== null) this.setProvenance(prov);
       const targets = targetList?.length;
@@ -638,7 +649,7 @@ export class Wizard {
       }
       this.signatures(manifest.resources ?? [], jobs, targetList, actionList).forEach((sig, k) => {
         const s = this.stages[k];
-        const stale = s.seen !== undefined && s.seen !== sig;
+        const stale = s.seen !== undefined ? s.seen !== sig : s.saves !== saves;
         if (s.loaded) s.seen = sig;
         if ((stale || k >= from) && s.open && !s.running.size && s.loaded) reload.add(s);
       });

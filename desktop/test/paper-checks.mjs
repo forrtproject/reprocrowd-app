@@ -129,6 +129,7 @@ try {
   await win.locator(".original-note details summary").first().click();
   await win.locator(".original-note blockquote").first().scrollIntoViewIfNeeded();
   await shot("citations");
+  await win.waitForTimeout(3500); // the same contents right after the app saved them would be its own change
   await win.getByText("Only in the scripts", {exact: false}).click();
   const observation = win.getByText("Unreported sensitivity model");
   await observation.waitFor();

@@ -1,5 +1,6 @@
 // Watches the folder a window shows, so that its page can follow changes made outside the app (an editor, the command line,
 // an analysis writing its outputs). One folder per window, only while its page is open. No Electron here, so tests can use it.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -121,4 +122,39 @@ export async function watchFolder(root: string, report: (paths: string[] | null)
     stop();
     return false;
   }
+}
+
+async function sha256(file: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return `sha256:${hash.digest("hex")}`;
+}
+
+/** The package's own records, which only the backend writes, and the temporary files (".name.xyz") it writes them through. */
+const RECORDS = /^(datapackage\.json$|\.reprocrowd\/)|(^|\/)\.[^/]+\.[^/.]+$/;
+
+/**
+ * The paths (relative to a package's folder) that aren't exactly what the package recorded when it wrote them. While the
+ * window saves something itself, the others are its own changes, which its page already shows; an edit made elsewhere in
+ * the same moment has other contents.
+ */
+export async function notAsRecorded(root: string, paths: string[]): Promise<string[]> {
+  let recorded: Map<string, { hash?: string; bytes?: number }>;
+  try {
+    const manifest = JSON.parse(await fs.promises.readFile(path.join(root, "datapackage.json"), "utf8"));
+    recorded = new Map(manifest.resources.map((r: { path: string }) => [r.path, r]));
+  } catch {
+    return paths;
+  }
+  const same = await Promise.all(paths.map(async (rel) => {
+    const known = recorded.get(rel);
+    if (!known) return RECORDS.test(rel);
+    try {
+      const file = path.join(root, rel);
+      return (await fs.promises.stat(file)).size === known.bytes && (await sha256(file)) === known.hash;
+    } catch {
+      return false; // gone, or being replaced
+    }
+  }));
+  return paths.filter((_, i) => !same[i]);
 }
