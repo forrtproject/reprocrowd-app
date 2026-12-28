@@ -59,6 +59,21 @@ Every article below is CC BY 4.0 according to Crossref. PLOS served JATS for all
 
 Candidates came from the #2 comments and from a [PLOS search API](https://api.plos.org) query: research articles from 2021–2025 in the Psychology subject area that mention `osf.io` and an "R script", sorted by views. The shortlist is therefore PLOS-only and psychology-heavy. A Europe PMC query across other open-access journals (eLife, Royal Society Open Science, PeerJ) would broaden it, but the search service was unavailable that day.
 
+## Repeat the sentence parser check
+
+The parser test uses João Vieira, São Luís Castro and Alessandra S. Souza (2023), [Psychological barriers moderate the attitude-behavior gap for climate change](https://doi.org/10.1371/journal.pone.0287404), *PLOS ONE*, 18(7), e0287404. The publisher's [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) manuscript XML retrieved on 27 December 2026 uses JATS 1.1d3. The [test](../../backend/tests/test_sentence_ids.py) pins the exact file by SHA-256 and checks sentence IDs in the abstract, methods, results and conclusions, including the captions of Table 4 and Figure 6.
+
+Run from the project root. The command removes the temporary download when it finishes. Without the environment variable the offline suite skips this case and still checks the synthetic fixture.
+
+```sh
+(
+  paper_dir=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$paper_dir"' EXIT
+  curl -fsSL 'https://journals.plos.org/plosone/article/file?id=10.1371/journal.pone.0287404&type=manuscript' -o "$paper_dir/vieira.jats.xml" &&
+  REPROCROWD_VIEIRA_JATS="$paper_dir/vieira.jats.xml" uv run --project backend pytest backend/tests/test_sentence_ids.py -k vieira
+)
+```
+
 ## Redistribution
 
 The article text is CC BY 4.0, which permits redistribution with attribution. Three repositories carry an explicit licence: CC BY 4.0 (Vieira, Marx) and CC0 1.0 (Upshaw). The other OSF projects set no licence. Without a licence, even local test runs rely on the authors' sharing statement or an applicable legal basis, such as a text-and-data-mining or research exception. Their data and code should not be copied into this repository or into published packages unless the authors grant a licence.

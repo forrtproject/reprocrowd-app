@@ -97,6 +97,11 @@ _ALL = (
         "Lists each result separately and copies table rows directly from the parsed paper. Long selections can be "
         "split into sections that the model reads in parallel.",
         _prompt("targets-compact"), "target-llm-output", compact_targets.convert, derived_from="targets/linen-lantern"),
+    Recipe("targets", "rainy-silver-acorn",
+        "Lists each result separately and copies table rows from the paper. Keeps plots of findings and analysed sample "
+        "sizes while skipping explanatory diagrams, worked examples and screening counts.",
+        _prompt("targets-rainy-silver-acorn"), "target-llm-output", compact_targets.convert,
+           derived_from="targets/windy-russet-thicket"),
     Recipe("targets", "inland-slate-thistle",
         "Groups related results by finding and copies table rows directly from the parsed paper. On long selections, "
         "the model may read sections separately, so a finding can appear in more than one group.",
@@ -137,7 +142,7 @@ _ALL = (
            derived_from="actions/starry-copper-plover"),
 )
 RECIPES: dict[str, Recipe] = {r.name: r for r in _ALL}
-DEFAULTS: dict[Task, str] = {"targets": "targets/windy-russet-thicket", "actions": "actions/snowy-lilac-cove",
+DEFAULTS: dict[Task, str] = {"targets": "targets/rainy-silver-acorn", "actions": "actions/snowy-lilac-cove",
                               "passages": "passages/inland-amber-ember", "same-results": "same-results/autumn-linen-cavern",
                               "main-claims": "main-claims/wooded-velvet-meadow",
                               "step-settings": "step-settings/inland-jade-dune"}

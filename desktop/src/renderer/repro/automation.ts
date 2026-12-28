@@ -4,6 +4,7 @@
 // each start or resume and never stored. (The problem's `hint` names rc commands, for the CLI; here the stage's button
 // stands in for it.)
 import { RUN_AGAIN } from "../shared-extraction";
+import { automationStep } from "./step-states";
 import { bindRecipe, loadRecipes, recipePicker, type Recipe } from "./recipes";
 import { ApiError, cliModel, host } from "../api";
 import type { AutomationMode, AutomationPlace, AutomationRequest, AutomationState, BaselineDiff, FailureHint, PackageProvenance, ProvenanceComponent, ProvenanceMode, ScriptState, TemplateView } from "../types";
@@ -386,7 +387,7 @@ export class AutomationPanel implements Step {
     const box = (cls: string, html: string) => `<section class="auto ${cls}" id="auto-card" aria-label="${extractionOnly ? "Extraction" : "How it runs"}">${html}</section>`;
     if (s?.status === "running") {
       // the installation shows in the Run stage, or for the authors' code in the Original code stage
-      const where = s.stage === "codegen" || s.stage === "correction" || s.stage === "revision" ? 4 : s.stage === "run" ? 5 : s.stage === "dependencies" ? (original ? 3 : 5) : undefined;
+      const where = ["codegen", "correction", "revision", "run", "dependencies"].includes(s.stage) ? automationStep(s.stage, original) : undefined;
       return box("auto-live", `<p role="status"><span class="spinner" aria-hidden="true"></span> <b>${name}</b> ${esc(STAGES[s.stage])}…${s.cancel_requested ? " <b>Stopping</b>" : ""}</p>
         <div class="auto-actions">${where !== undefined ? `<button id="auto-show" data-step="${where}">Show progress</button>` : ""}<button id="auto-cancel" ${this.busy || s.cancel_requested ? "disabled" : ""}>Interrupt / Stop</button></div>`);
     }

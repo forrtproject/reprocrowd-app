@@ -147,7 +147,7 @@ def test_the_selection_is_recorded_reused_and_followed_up(pkg, monkeypatch):
     assert "- from sec6.p1.s1: 14.3" in more.call.prompt
 
 
-@pytest.mark.parametrize("recipe", ["targets/windy-russet-thicket", "targets/inland-slate-thistle"])
+@pytest.mark.parametrize("recipe", [recipes.DEFAULTS["targets"], "targets/windy-russet-thicket", "targets/inland-slate-thistle"])
 def test_every_target_recipe_reads_a_selection(pkg, monkeypatch, recipe):
     """Single-call and chunked, flat and grouped: a finding of the follow-up keeps its values, though its key is one the first answers use too."""
     grouped = recipes.RECIPES[recipe].schema.startswith("target-nested")

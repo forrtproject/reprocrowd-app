@@ -2,12 +2,13 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import zipfile
 
 import pytest
 from PIL import Image
 
-from reprocrowd import extractor, sandbox
+from reprocrowd import _rds_worker, extractor, sandbox
 from reprocrowd.extractor import extract
 
 
@@ -199,6 +200,34 @@ def test_rds_that_expands_beyond_the_limit_is_refused(rds_artifact):
     assert lookup(rds_artifact.parent, "bomb.rds", "rds_path", path=[]).error_code == "artifact_too_large"
 
 
+def test_rds_compact_factor_respects_worker_heap_limit(rds_artifact, monkeypatch):
+    # R can store both sequences compactly. Reading even the first label needs temporary vectors.
+    compact = rds_artifact.with_name("compact.rds")
+    source = """
+codes <- 1:5000000
+saveRDS(structure(codes, levels=as.character(codes), class="factor"), commandArgs(TRUE)[1])
+"""
+    subprocess.run([shutil.which("Rscript"), "--vanilla", "-e", source, str(compact)], check=True, timeout=15)
+    # Exercise a small limit so a regression never needs a gigabyte in the test.
+    monkeypatch.setattr(_rds_worker, "VECTOR_BYTES", 64 * 1024**2)
+    result = lookup(compact.parent, compact.name, "rds_path", path=[{"index": 1}])
+    assert not result.ok and result.error_code == "invalid_artifact", result
+    assert "memory" in result.error_detail.lower() or "allocate" in result.error_detail.lower()
+    assert lookup(rds_artifact.parent, rds_artifact.name, "rds_path", path=[{"key": "estimate"}]).ok
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux address space limit")
+def test_rds_worker_address_space_limit():
+    import resource
+
+    before = resource.getrlimit(resource.RLIMIT_AS)
+    probe = [sys.executable, "-I", "-c", "import resource; print(*resource.getrlimit(resource.RLIMIT_AS))"]
+    limits = subprocess.check_output(_rds_worker.limit_command(probe), text=True).split()
+    expected = min([_rds_worker.ADDRESS_BYTES] + [n for n in before if n != resource.RLIM_INFINITY])
+    assert list(map(int, limits)) == [expected, expected]
+    assert resource.getrlimit(resource.RLIMIT_AS) == before
+
+
 def test_rds_refuses_unconfined(tmp_path, monkeypatch):
     (tmp_path / "data.rds").touch()
     monkeypatch.setattr(sandbox, "probe_sandbox",
@@ -387,6 +416,8 @@ def test_batched_rds_extraction_uses_one_rscript_call(rds_artifact):
     ]
     cache.prefetch_rds(rds_artifact.parent, rds_artifact.name, steps_list, run_process=spy_run)
     assert len(calls) == 1
+    if sys.platform.startswith("linux"):
+        assert "reprocrowd._rds_worker" in calls[0]
     r1 = extract({"artifact_relpath": rds_artifact.name, "kind": "rds_path", "selector": {"path": steps_list[0]}},
                  rds_artifact.parent, run_process=spy_run, cache=cache)
     r2 = extract({"artifact_relpath": rds_artifact.name, "kind": "rds_path", "selector": {"path": steps_list[1]}},

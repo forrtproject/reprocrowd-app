@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from lxml import etree, html
 from pydantic import ValidationError
 
-from . import sandbox, table_layout
+from . import _rds_worker, sandbox, table_layout
 from .drivers import driver_path
 from .errors import ApiError
 from .schemas.curation import Target
@@ -1125,7 +1125,14 @@ def _rds_exec(data: bytes, spec_payload: Any, run_process: Callable | None, read
             raise _ExtractionError("rds_requires_sandbox", str(error)) from error
         if not isolation["confined"]:
             raise _ExtractionError("rds_requires_sandbox", "RDS extraction requires a verified OS sandbox.")
+        argv = _rds_worker.limit_command(argv)
         env = {
+            "R_MAX_VSIZE": str(_rds_worker.VECTOR_BYTES),
+            # Keep BLAS thread pools from reserving most of the address space at startup.
+            "OPENBLAS_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
+            "BLIS_NUM_THREADS": "1",
             "PATH": "/usr/bin:/bin",
             "HOME": str(scratch),
             "TMPDIR": str(scratch),
