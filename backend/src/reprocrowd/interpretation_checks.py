@@ -134,7 +134,7 @@ class AdditionalChecks:
     def text(self) -> str:
         headings = {
             "descriptive": "Descriptive check of the authors' scripts against the paper (advisory, no execution)",
-            "linked_check": "Execution results from the linked package for this paper",
+            "linked_check": "Execution results from the linked package for this paper (script and log unavailable here)",
         }
         return "".join(f"\n\n### {headings[k]} (source={k})\n{v}" for k, v in self.parts.items())
 
@@ -161,7 +161,7 @@ class AdditionalChecks:
         statuses = _deterministic_status_map(cmp, v)
         # Passage IDs and paper citations belong to the local package only.
         targets = [t.model_copy(update={"refs": []}) for t in frozen_targets(other) if t.id in statuses]
-        rows, fields = _format_target_rows(targets, cmp, v)
+        rows, fields = _format_target_rows(targets, cmp, v, linked=True)
         starts = [(tid, start) for tid, owner, start, _ in fields if owner == "target" and rows.startswith("- **", start)]
 
         def entries() -> Iterator[tuple[str, str]]:

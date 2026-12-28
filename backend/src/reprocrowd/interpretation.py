@@ -37,6 +37,7 @@ from .grounding import (
     is_verbatim,
     load_extractions,
     load_text_fulltexts,
+    norm,
     truncate_head_tail,
 )
 from .package import Package
@@ -427,7 +428,8 @@ def _clip_fields(fields: list[_Field], spans: list[tuple[int, int, int]], offset
             if start + offset < hi and end + offset > lo]
 
 
-def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None) -> tuple[str, list[_Field]]:
+def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict | None, *,
+                        linked: bool = False) -> tuple[str, list[_Field]]:
     """Format each target’s comparison and Computational outcome. The summary gives package attribution."""
     cmp_by_id = {r.target: r for r in cmp.rows} if cmp else {}
     claim_by_id = {c.target_id: c for c in v.claims} if v else {}
@@ -457,6 +459,9 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
             if c.provenance:
                 v_str += f" prov={c.provenance}"
             parts.append(("verdict", v_str))
+            if r and t.type == "number" and c.observed_raw is not None and not c.derivation:
+                # The comparison may have converted units or reversed the contrast.
+                parts.append(("verdict", f"observed_raw={c.observed_raw!r}"))
         if r:
             parts += [("comparison", f"cmp={r.status}"), ("comparison", f"expected={r.expected_text!r}"), ("comparison", f"reproduced={r.reproduced_text!r}")]
             if error := _error_text(r):
@@ -474,7 +479,7 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
             parts.append(("target", "refs=[" + ", ".join(f"{ref.extraction}:{ref.id}" for ref in t.refs) + "]"))
         parts.append(("target", f"desc={t.description!r}"))
         if r and r.note:
-            parts.append(("comparison", f"note={r.note!r}"))
+            parts.append(("comparison", f"result_note={r.note!r}"))
         elif t.note:
             parts.append(("target", f"target_note={t.note!r}"))
         if c and c.reason:
@@ -482,8 +487,16 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
         if c and c.figure_attestation:
             att = c.figure_attestation
             parts.append(("verdict", f"figure_attestation={att.verdict!r} (by {att.attested_by}: {att.note!r})"))
+        # A linked target has a single citation source. For a local target show
+        # each artifact on its own line under the shared target description.
+        separate = c is not None and r is not None and not linked
+        if separate:
+            parts.sort(key=lambda part: ("target", "verdict", "comparison").index(part[0]))
         for i, (owner, value) in enumerate(parts):
-            append(t.id, owner, value, " | " if i else "\n")
+            if separate and i and owner != parts[i - 1][0]:
+                append(t.id, owner, f"    [source={owner}] {value}", "\n")
+            else:
+                append(t.id, owner, value, " | " if i else "\n")
 
         # Include non-matching table cells so the LLM sees exactly what differed inside tables.
         if r and r.cells:
@@ -495,7 +508,8 @@ def _format_target_rows(targets: list, cmp: Comparison | None, v: PackageVerdict
                     if cell.status not in MATCHING:
                         col_lbl = headers[ci] if ci < len(headers) else str(ci)
                         dev_s = f", {error}" if (error := _error_text(cell)) else ""
-                        diffs.append(f"    cell({row_lbl!r}, {col_lbl!r}): exp={cell.expected!r} vs rep={cell.reproduced!r} [{cell.status}{dev_s}]")
+                        note = f" cell_note={cell.reason!r}" if cell.reason else ""
+                        diffs.append(f"    cell({row_lbl!r}, {col_lbl!r}): exp={cell.expected!r} vs rep={cell.reproduced!r} [{cell.status}{dev_s}]{note}")
             if diffs:
                 for diff in diffs[:_MAX_NON_MATCHING_CELLS]:
                     append(t.id, "comparison", diff, "\n")
@@ -991,19 +1005,52 @@ def _cited_entry(e: EvidenceExcerpt, cited: str) -> str:
     return cited
 
 
+# Values use Python's repr. A space within a value, e.g. the one before the
+# unrounded number in reproduced='-2 (-2.4)', is not a safe place to end it.
+_OPEN_VALUE = re.compile(r"""\b(?:expected|reproduced|observed|observed_raw|exp|rep)=(?:'(?:[^'\\]|\\.)*|"(?:[^"\\]|\\.)*)$""")
+
+
+def _result_quote(quote: str, row: str) -> bool:
+    return (is_verbatim(quote, row, whole_tokens=True)
+            and not any(_OPEN_VALUE.search(fragment) for fragment in norm(quote).split("...")))
+
+
+def _split_local_quote(e: EvidenceExcerpt, parts: dict[str, str]) -> list[EvidenceExcerpt]:
+    """Recover two citations when a model joins fields from both files for one target.
+
+    Both excerpts must verify independently and unambiguously. Never relabel a
+    wrong-source quote or discard an unmatched fragment to make the rest pass.
+    """
+    if e.source not in ("verdict", "comparison") or not _TARGET_ID.fullmatch(e.locator):
+        return []
+    if not parts.get("verdict") or not parts.get("comparison"):
+        return []
+    rows = {src: _cited_entry(e, parts[src]) for src in ("verdict", "comparison")}
+    for boundary in re.finditer(r"\||…|\.\.\.|\n| +(?=\[source=)", e.quote):
+        left, right = e.quote[:boundary.start()].strip(), e.quote[boundary.end():].strip()
+        for first, second in (("verdict", "comparison"), ("comparison", "verdict")):
+            if (_result_quote(left, rows[first]) and _result_quote(right, rows[second])
+                    and not _result_quote(left, rows[second]) and not _result_quote(right, rows[first])):
+                return [EvidenceExcerpt(source=first, locator=e.locator, quote=left),
+                        EvidenceExcerpt(source=second, locator=e.locator, quote=right)]
+    return []
+
+
 def _cite(pkg: Package, items: list[EvidenceExcerpt], parts: dict[str, str]) -> list[CitedEvidence]:
     """Path-sanitized citations, each marked verbatim if every part of its quote (parts joined by '…') is in the entry its locator
     names within the cited source."""
     out = []
     for e in items:
         entry = _cited_entry(e, _cited_text(e, parts))
-        verbatim = is_verbatim(e.quote, entry)
+        verbatim = _result_quote(e.quote, entry) if e.source in ("verdict", "comparison", "linked_check") else is_verbatim(e.quote, entry)
         if not verbatim and e.source in ("script", "run_log"):
             # The prompt adds line numbers. A continuous quote can omit them, but
             # must still respect the cited range and any gaps left by _cited_entry.
             verbatim = is_verbatim(e.quote, re.sub(r"^L\d+: ", "", entry, flags=re.MULTILINE))
-        out.append(CitedEvidence(source=e.source, locator=verdict.public_text(pkg, e.locator)[:200], quote=verdict.public_text(pkg, e.quote),
-                                 verbatim=verbatim))
+        split = _split_local_quote(e, parts) if not verbatim else []
+        for item in split or [e]:
+            out.append(CitedEvidence(source=item.source, locator=verdict.public_text(pkg, item.locator)[:200],
+                                     quote=verdict.public_text(pkg, item.quote), verbatim=verbatim or bool(split)))
     return out
 
 

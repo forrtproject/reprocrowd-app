@@ -130,8 +130,8 @@ class EvidenceExcerpt(Model):
 class CitedEvidence(EvidenceExcerpt):
     """Stored citation, checked by the backend against the context the model was sent."""
 
-    verbatim: bool = Field(description="the quote appears word for word (ignoring case, spacing and quote marks; parts joined by '…') in the "
-                                       "context sent to the model; false: a paraphrase or a combination, not checked against the source")
+    verbatim: bool = Field(description="each fragment of the quote was verified in order within the cited entry sent to the model, "
+                                       "allowing differences in case, spacing and typography. False means the exact quote could not be verified.")
 
 
 # ---------- LLM output models (what the model produces) ----------

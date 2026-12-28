@@ -323,6 +323,116 @@ def test_track_a_interpretation_verified_and_blocked(confined, pkg_a, tmp_path):
     assert confined.get(bp + "/validation").json()["valid"] is True
 
 
+def test_mixed_local_quote_saved_as_two_verified_citations(confined, pkg_a, tmp_path, monkeypatch):
+    """Replay a live response that quoted both the outcome and the compared values under verdict."""
+    from test_descriptive import _custom_profile
+
+    url = one(confined, pkg_a, tmp_path, -2, "-2")
+    assert confined.put(url + "/report", json={}).status_code == 201
+    verdict = "verdict=verified (exact) prov=unmodified_author_code"
+    comparison = "cmp=match | expected='-2' | reproduced='-2 (-2)'"
+    text = confined.post(url + "/interpretation:preview", json={}).json()["prompt"]
+    assert f"\n    [source=verdict] {verdict}" in text and "\n    [source=comparison] cmp=match" in text
+    _custom_profile(monkeypatch, "mixed", {
+        "overall_assessment": "conclusions_supported", "executive_summary": "The code returned the reported difference.",
+        "scope_and_limitations": [{"topic": "Calculation", "summary": "The calculation is unverified.", "impact": "undetermined",
+                                   "evidence": [{"source": "verdict", "locator": "T001", "quote": f"{verdict} | {comparison}"}]}],
+    })
+    response = confined.put(url + "/interpretation", json={"profile": "mixed"})
+    assert response.status_code == 201, response.text
+    saved = json.loads(pkg_a.path("interpretation.json").read_bytes())
+    assert saved["scope_and_limitations"][0]["evidence"] == [
+        {"source": "verdict", "locator": "T001", "quote": verdict, "verbatim": True},
+        {"source": "comparison", "locator": "T001", "quote": comparison, "verbatim": True},
+    ]
+    html = confined.get(url + "/report").text
+    assert "Verdict · <code>T001</code>" in html and "Comparison · <code>T001</code>" in html
+    assert "Quote unverified" not in html
+
+
+def test_mixed_quote_requires_two_complete_source_specific_matches_for_one_target(tmp_path):
+    from reprocrowd import interpretation
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    parts = {"verdict": "- **T001** [number] | verdict=verified\n- **T002** [number] | verdict=failed_verification",
+             "comparison": "- **T001** [number] | cmp=match | expected='-2'\n- **T002** [number] | cmp=deviation"}
+
+    def cite(quote, source="verdict", locator="T001"):
+        item = EvidenceExcerpt(source=source, locator=locator, quote=quote)
+        return interpretation._cite(Package("example", tmp_path), [item], parts)
+
+    for quote in ("cmp=match … verdict=verified", "cmp=match\nverdict=verified"):
+        result = cite(quote, source="comparison")
+        assert [(e.source, e.verbatim) for e in result] == [("comparison", True), ("verdict", True)]
+    for quote in ("verdict=verified | cmp=deviation", "verdict=verified | cmp=match | expected='-9'",
+                  "verdict=verified | invented | cmp=match", "verdict=verified | cmp", "cmp=match",
+                  "**T001** | cmp=match"):
+        [unsplit] = cite(quote)
+        assert not unsplit.verbatim and unsplit.quote == quote and unsplit.source == "verdict"
+    assert not cite("verdict=verified | cmp=deviation", locator="T001, T002")[0].verbatim
+    del parts["comparison"]
+    assert not cite("verdict=verified | cmp=match")[0].verbatim
+
+
+@pytest.mark.parametrize("source,short,actual,other", [
+    ("verdict", "verdict=verified", "verdict=verified_within_rounding", "cmp=rounding_match"),
+    ("verdict", "prov=translated", "prov=translated_with_approved_change", "cmp=match"),
+    ("comparison", "reproduced='-2'", "reproduced='-2  (-2.4)'", "verdict=verified"),
+    ("comparison", "reproduced='-2", "reproduced='-2  (-2.4)'", "verdict=verified"),
+    ("comparison", "expected='<", "expected='< 5 %'", "verdict=verified"),
+    ("comparison", "rep='49", "rep='49 (49.1)'", "verdict=verified"),
+    ("comparison", "rel_error=3.25", "rel_error=3.25%", "verdict=failed_verification"),
+    ("comparison", "units_off=1", "units_off=10", "verdict=failed_verification"),
+    ("comparison", "rel_error=3", "rel_error=3.25%", "verdict=failed_verification"),
+])
+def test_incomplete_fields_never_verify_in_single_mixed_or_linked_quotes(tmp_path, source, short, actual, other):
+    from reprocrowd import interpretation
+    from reprocrowd.package import Package
+    from reprocrowd.schemas.interpretation import EvidenceExcerpt
+
+    second = "comparison" if source == "verdict" else "verdict"
+    parts = {source: f"- **T001** {actual}", second: f"- **T001** {other}",
+             "linked_check": f"[computational/T001] {actual} | {other}"}
+    for cited, locator, quote in [(source, "T001", short), (source, "T001", f"{short} | {other}"),
+                                  ("linked_check", "computational/T001", short)]:
+        item = EvidenceExcerpt(source=cited, locator=locator, quote=quote)
+        [stored] = interpretation._cite(Package("example", tmp_path), [item], parts)
+        assert not stored.verbatim and stored.quote == quote
+
+
+def test_computational_contrast_keeps_raw_output_separate_from_comparison(confined, pkg_a, tmp_path):
+    from test_original_code_e2e import cell
+
+    direction = {"code_label": "without cue minus with cue", "paper_wording": "with cue minus without cue", "statistic": "estimate"}
+    url = one(confined, pkg_a, tmp_path, 50, "-50", m=cell(reversed_contrast=direction), description=direction["paper_wording"])
+    assert confined.put(url + "/report", json={}).status_code == 201
+    text = confined.post(url + "/interpretation:preview", json={"audience": "reviewers"}).json()["prompt"]
+    assert "observed_raw='50'" in text and "cmp=match | expected='-50' | reproduced='-50" in text
+    assert "The code prints this contrast the other way round" in text
+    assert "Never present a converted value as raw output" in text
+    assert "note in result_note or verdict_reason" in text
+
+
+def test_table_notes_identify_the_cell_with_the_reversed_contrast(confined, pkg_a, tmp_path):
+    from test_contrasts import REVERSE, NOTE
+    from test_original_code_e2e import py, writes
+    from test_original_code_run import configure, run_job
+    from test_original_code_stage1 import mapping
+
+    cells = [[{"row": 1, "col": "rt", "reversed_contrast": REVERSE}, {"row": 1, "col": "other"}]]
+    table = mapping(artifact_relpath="res.csv", kind="table_cells", selector={"cells": cells})
+    url, _ = configure(confined, pkg_a, tmp_path, {"a.py": writes(res__csv="rt,other\n49,17\n")},
+                       entrypoints=[py()], mappings=[table], targets=[target([["-50", "18"]], type="table")])
+    assert run_job(confined, pkg_a, url)["status"] == "succeeded"
+    assert confined.put(url + "/report", json={}).status_code == 201
+    text = confined.post(url + "/interpretation:preview", json={}).json()["prompt"]
+    reversed_cell, other = [line for line in text.splitlines() if line.startswith("    cell(")]
+    assert "exp='-50' vs rep='49'" in reversed_cell and f"cell_note={NOTE!r}" in reversed_cell
+    assert "rep='17'" in other and "cell_note=" not in other
+    assert "rep shows the output before any sign reversal" in text
+
+
 def test_track_a_privacy_excludes_repairs_source_and_sanitizes_paths(confined, pkg_a, tmp_path, monkeypatch):
     """repairs.json holds author source lines and must never enter the prompt; REPRODUCTION-NOTES.txt is included;
     local machine paths in LLM quotes are sanitized before storing interpretation.json."""
@@ -395,7 +505,7 @@ def test_context_includes_table_cell_diffs_notes_and_rerun_staleness(client, pkg
     assert client.put(p + "/report", json={"partial_units": 5}).status_code == 201
 
     pv = client.post(p + "/interpretation:preview", json={}).json()["prompt"]
-    assert "ML used instead of REML" in pv
+    assert "result_note='ML used instead of REML" in pv
     assert "using ML rather than REML for AIC comparison" in pv
     assert "cell('A', 'M'): exp='512.4' vs rep='599.9' [deviation" in pv
 
@@ -469,7 +579,7 @@ def test_citations_are_checked_against_what_was_sent(client, pkg, monkeypatch):
         {"topic": "t", "summary": "s", "impact": "negligible", "paper_refs": [{"extraction": "ex-paper-tei", "id": "sec3.p1.s1"}]}]})
     errs = interp_mod._validate_references(Package(pkg, root), out, {"T001"}, sent_paper="")
     assert any("wasn't among the paper excerpts" in e for e in errs)
-    assert "paraphrased" in (root / "report.html").read_text()
+    assert "Quote unverified" in (root / "report.html").read_text()
 
 
 @pytest.mark.parametrize("source", ["script", "run_log"])

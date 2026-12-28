@@ -75,7 +75,7 @@ function interpretationFindings(it: InterpretationView["interpretation"]) {
     ...it.scope_and_limitations.map((x) => [x.topic, x.summary, x.evidence] as const),
   ];
   return findings.map(([title, text, evidence]) => `<details><summary>${esc(title)}</summary><p>${esc(text)}</p>
-    ${evidence.map((e) => `<blockquote>${esc(e.quote)}<br><small>${esc(e.source.replaceAll("_", " "))} · ${esc(e.locator)}${e.verbatim ? "" : " · Paraphrased"}</small></blockquote>`).join("")}</details>`).join("");
+    ${evidence.map((e) => `<blockquote>${esc(e.quote)}<br><small>${esc(e.source.replaceAll("_", " "))} · ${esc(e.locator)}${e.verbatim ? "" : " · Quote unverified"}</small></blockquote>`).join("")}</details>`).join("");
 }
 
 export class ReportStep implements Step {

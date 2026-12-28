@@ -5,7 +5,7 @@ The rc:interpretation comments delimit it, so that report.withdraw_interpretatio
 Free text goes through the `prose` filter: paragraphs and "- " lists, everything escaped. -#}
 {% import "_report_macros.j2" as rm with context %}
 {%- macro evidence(items) -%}
-{% if items %}<details><summary>Cited evidence ({{ items|length }})</summary><ol class="ev">{% for ev in items %}<li><span class="where">{{ ev.source|replace("_", " ")|capitalize }} · <code>{{ ev.locator }}</code>{% if not ev.verbatim %} · <i title="Not matched word for word in the source sent to the model">paraphrased</i>{% endif %}</span><q>{{ ev.quote }}</q></li>{% endfor %}</ol></details>{% endif %}
+{% if items %}<details><summary>Cited evidence ({{ items|length }})</summary><ol class="ev">{% for ev in items %}<li><span class="where">{{ ev.source|replace("_", " ")|capitalize }} · <code>{{ ev.locator }}</code>{% if not ev.verbatim %} · <i title="Not matched word for word in the source sent to the model">Quote unverified</i>{% endif %}</span><q>{{ ev.quote }}</q></li>{% endfor %}</ol></details>{% endif %}
 {%- endmacro -%}
 {%- macro targets_line(item, show_status=true) -%}
 {% if item.target_ids %}

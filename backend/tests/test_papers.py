@@ -851,6 +851,10 @@ def test_interpret_all_current_checks_from_either_report(client, tmp_path, sandb
             text = pv.json()["prompt"]
             assert f"## For {audience} " in text and "[D01]" in text
             assert f"[{key}]" in text and "- **T001**" in text
+            assert "script and log unavailable here" in text
+            assert "explicitly attribute them to that note" in text
+            if audience == "reviewers":
+                assert "A note about a contrast cannot rule out" in text
             # A prefixed example for the local track previously led the model to copy an invalid ID.
             local_check = "computational" if local is a else "recreation"
             assert f"{local_check}/T001" not in text

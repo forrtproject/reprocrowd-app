@@ -47,19 +47,29 @@ def norm(text: str) -> str:
     return " ".join(text.split())
 
 
-def is_verbatim(quote: str, target_text: str, *, min_fragment: int = MIN_FRAGMENT) -> bool:
-    """True if every ellipsis-separated part of ``quote`` (>= ``min_fragment`` normalized chars) appears in order without overlap."""
+def is_verbatim(quote: str, target_text: str, *, min_fragment: int = MIN_FRAGMENT, whole_tokens: bool = False) -> bool:
+    """Match fragments in order without overlap. For result fields, keep literal
+    quotes and require token boundaries so a prefix cannot change a status or value.
+    """
     cited = norm(target_text)
     if not cited:
         return False
-    frags = [f.strip(" \"'") for f in re.split(r"\s*(?:\u2026|\.\.\.)\s*", norm(quote))]
+    frags = [f.strip(" " if whole_tokens else " \"'") for f in re.split(r"\s*(?:\u2026|\.\.\.)\s*", norm(quote))]
     frags = [f for f in frags if f]
     cursor = 0
     for frag in frags:
-        start = cited.find(frag, cursor)
-        if len(frag) < min_fragment or start < 0:
+        if len(frag) < min_fragment:
             return False
-        cursor = start + len(frag)
+        if whole_tokens:
+            match = re.compile(r"(?<![\w.+−-])" + re.escape(frag) + r"(?![\w%]|[.,]\d)").search(cited, cursor)
+            if not match:
+                return False
+            cursor = match.end()
+        else:
+            start = cited.find(frag, cursor)
+            if start < 0:
+                return False
+            cursor = start + len(frag)
     return bool(frags)
 
 
