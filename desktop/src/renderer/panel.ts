@@ -23,10 +23,10 @@ let last: Spot | null = null;
 const panels: Panel[] = [];
 
 /** A selector for `el` below `root` that still finds it after a redraw: by ids and data attributes; with its exact place
- * where those also fit another element. */
+ * where those also fit another element. Empty for `root` itself. */
 export function selectorOf(el: Element, root: Element): string {
   const loose = partsOf(el, root, false).join(" ");
-  return root.querySelector(loose) === el ? loose : partsOf(el, root, true).join(" > ");
+  return !loose || root.querySelector(loose) === el ? loose : partsOf(el, root, true).join(" > ");
 }
 
 function partsOf(el: Element, root: Element, exact: boolean): string[] {
@@ -57,7 +57,7 @@ function remember(target: EventTarget | null) {
   const form = panels.filter((p) => p.dlg.contains(el)).at(-1);
   const within = form?.dlg ?? root;
   const selector = selectorOf(el, within);
-  last = { root, find: () => (el.isConnected ? el : (within.isConnected ? within.querySelector<HTMLElement>(selector) : null) ?? form?.spot.find() ?? null) };
+  last = { root, find: () => (el.isConnected ? el : (selector && within.isConnected ? within.querySelector<HTMLElement>(selector) : null) ?? form?.spot.find() ?? null) };
 }
 
 /** The control pressed last. Keep it before waiting for something, and pass it to `panel()` as `at`: the person may

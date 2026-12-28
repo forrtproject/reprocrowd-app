@@ -352,6 +352,10 @@ try {
   await form.waitFor({ state: "detached", timeout: 10_000 });
   assert.equal((await targets()).length, 2);
 
+  // A press beside the controls of a stage is not an error.
+  await win.evaluate(() => document.querySelector("#recreation-stage-1 .nb-stage-body").click());
+  assert.deepEqual(errors, []);
+
   // What a control asked for opens below it, also when something else was pressed while it was loading.
   await win.click("#targets-llm:enabled");
   await form.locator(".tree-box input").first().waitFor();

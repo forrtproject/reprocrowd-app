@@ -191,6 +191,8 @@ export class CheckView {
       else whyEl.hidden = false;
     });
     onPress(reportBtn, () => this.reveal("report", "report.html"));
+    let zipPath = "";
+    onPress(zipBtn, () => this.reveal("ZIP", zipPath));
     const note = (text: string) => {
       preview.srcdoc = `<p style="font:15px 'Source Sans 3',system-ui;color:#6b7280;padding:2em">${esc(text)}</p>`;
     };
@@ -212,12 +214,14 @@ export class CheckView {
       try {
         const zip = await pkg.get<ArchiveInfo>("/archive/status");
         line.innerHTML = `ZIP: <code>${esc(zip.path)}</code>, as it was made ${esc(when(zip.created_at))}`;
-        onPress(zipBtn, () => this.reveal("ZIP", zip.path));
+        zipPath = zip.path;
         say(zipBtn);
       } catch (e) {
-        if (e instanceof ApiError && e.code === "archive_missing") return void (line.textContent = "No ZIP was made of this reproduction, and none can be made while it is read-only.");
-        if (!(e instanceof ApiError) || e.problem?.status !== 409) reportProblem("Checking the ZIP", e);
-        line.textContent = `The ZIP in this package can't be shared as it is: ${(e as Error).message}`;
+        const missing = e instanceof ApiError && e.code === "archive_missing";
+        if (!missing && (!(e instanceof ApiError) || e.problem?.status !== 409)) reportProblem("Checking the ZIP", e);
+        line.textContent = missing ? "No ZIP was made of this reproduction, and none can be made while it is read-only."
+          : `The ZIP in this package can't be shared as it is: ${(e as Error).message}`;
+        say(zipBtn, missing ? "There is no ZIP to show." : "This ZIP can't be shared as it is.");
       }
     };
     await Promise.all([showReport(), showZip()]);
