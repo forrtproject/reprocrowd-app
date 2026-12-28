@@ -34,6 +34,9 @@ const stateFile = (id: string) => path.join(userData(), "ui-state", `${id.replac
 
 /** Forget the packages a window opened. */
 export const closePackages = (wc: WebContents) => void opened.delete(wc.id);
+function mustBeOpen(wc: WebContents, id: string) {
+  if (!opened.get(wc.id)?.has(id)) throw new Error("This window hasn't opened that package.");
+}
 
 const watching = new Map<number, { stop?: () => void }>(); // webContents id → the folder its page watches
 /** Stop watching for the page a window showed. */
@@ -750,6 +753,7 @@ export function makeApi(wc: WebContents) {
     },
     /** Watch a folder the page shows, a paper's or a package's, until the page is left. False when it can't be watched. */
     watch: async (of: { paper: string } | { package: string }) => {
+      if ("package" in of) mustBeOpen(wc, of.package);
       unwatch(wc);
       const own: { stop?: () => void } = {};
       watching.set(wc.id, own);
@@ -765,6 +769,7 @@ export function makeApi(wc: WebContents) {
       return true;
     },
     openLibrary: async () => {
+      closePackages(wc); // a paper or package was left
       if (running) running.cancelled = true; // an opening still under way stops at the end of its step
     },
     openUrl: openOutside,
@@ -900,7 +905,7 @@ export function makeApi(wc: WebContents) {
     },
     /** A request to a package the window has opened. */
     package: async (id: string, method: string, ...args: unknown[]) => {
-      if (!opened.get(wc.id)?.has(id)) throw new Error("This window hasn't opened that package.");
+      mustBeOpen(wc, id);
       const api = packageApi(id) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
       if (method === "saves") return saving.get(id)!.count;
       if (!Object.hasOwn(api, method)) throw new Error(`unknown package method ${method}`);
